@@ -371,6 +371,107 @@ pub fn cmd_install_stage2(_args: &mut Args) -> Result<String> {
     ))
 }
 
+/// Length of a type `0xA5` boot record (stage 1, NOR `0x000..0x200`).
+const BOOT_RECORD: usize = 512;
+
+/// The checksum the mask ROM wants in a boot record's first halfword.
+fn boot_record_sum(rec: &[u8]) -> u16 {
+    rec[2..BOOT_RECORD]
+        .chunks_exact(2)
+        .fold(0x1234u16, |s, h| s.wrapping_add(u16::from_le_bytes([h[0], h[1]])))
+}
+
+fn is_boot_record(rec: &[u8]) -> bool {
+    rec.len() >= BOOT_RECORD && rec[2] == 0xA5 && u16::from_le_bytes([rec[0], rec[1]]) == boot_record_sum(rec)
+}
+
+/// The two sectors `install-boot` writes.
+#[derive(Debug)]
+struct BootSectors {
+    /// Stage 2's sector: the vendor boot record (descrambled), stage 2.
+    boot: Vec<u8>,
+    /// Sector 0: stage 1, then the vendor bytes from `0x200` on, unchanged.
+    sector0: Vec<u8>,
+}
+
+/// Plan the boot sectors for a player that still holds the firmware in
+/// `backup`. Refuses when the chip `cur` differs from the backup anywhere
+/// below the vendor data except in the two sectors themselves (an
+/// interrupted run can be repeated): then it is another player, or not the
+/// stock firmware any more.
+fn plan_boot(
+    cur: &[u8],
+    backup: &[u8],
+    descrambled: &[u8],
+    stage1: &[u8],
+    stage2: &[u8],
+) -> Result<BootSectors> {
+    let sector = SECTOR as usize;
+    if [cur, backup, descrambled].iter().any(|c| c.len() != NOR_SIZE as usize) {
+        bail!("not a whole-chip image");
+    }
+    if !is_boot_record(descrambled) {
+        bail!("the descrambled backup does not start with a valid boot record");
+    }
+    if stage1.len() <= 16 || stage1.len() > BOOT_RECORD || stage1[..16].iter().any(|&b| b != 0) {
+        bail!("stage 1 image invalid ({} bytes)", stage1.len());
+    }
+    if stage2.len() > dual::STAGE2_MAX as usize || stage2.get(..4) != Some(&STAGE2_MAGIC.to_le_bytes()[..]) {
+        bail!("stage 2 image invalid ({} bytes)", stage2.len());
+    }
+    for a in (SECTOR..full::FREE_END).step_by(sector) {
+        let r = a as usize..a as usize + sector;
+        if a != dual::BOOT_SECTOR && cur[r.clone()] != backup[r] {
+            bail!("the player differs from the backup at {a:#x}: not writing its boot sectors");
+        }
+    }
+    let mut boot = vec![0xFF; sector];
+    boot[..0x400].copy_from_slice(&descrambled[..0x400]);
+    boot[0x400..0x400 + stage2.len()].copy_from_slice(stage2);
+    let mut sector0 = backup[..sector].to_vec();
+    sector0[..BOOT_RECORD].fill(0);
+    sector0[..stage1.len()].copy_from_slice(stage1);
+    sector0[2..4].copy_from_slice(&[0xA5, 0x01]);
+    let sum = boot_record_sum(&sector0);
+    sector0[..2].copy_from_slice(&sum.to_le_bytes());
+    Ok(BootSectors { boot, sector0 })
+}
+
+/// `install-boot --i-have-a-backup`: Orpheus's boot stages on a player with
+/// the stock firmware. Stage 2 first, sector 0 last: until then the stock
+/// firmware starts, from then on USB recovery until `install-full` wrote
+/// the firmware. `restore vendor` undoes it.
+pub fn cmd_install_boot(args: &mut Args) -> Result<String> {
+    if !args.flag("i-have-a-backup") {
+        bail!("install-boot rewrites the boot record (sector 0); pass --i-have-a-backup");
+    }
+    backup_verify()?;
+    let read = |n: &str| std::fs::read(super::DUMPS.join(n)).with_context(|| format!("read {n}"));
+    let backup = read("nor_backup_8m.bin")?;
+    let descrambled = read("nor_descrambled_8m.bin")?;
+    let stage1 = std::fs::read(orpheus_host::adfu::payload_path("ym03boot1.raw"))
+        .context("read stage 1 (`make ym03boot1.raw` in the companion repository's payloads/)")?;
+    std::fs::metadata(orpheus_host::adfu::payload_path("norprog0.bin"))
+        .context("the sector-0 payload is missing")?;
+    let b = crate::build::build_fw("stage2", "stage2", true, None)?;
+    let (stage2, base) = crate::build::flatten(&b.elf)?;
+    if base != orpheus_proto::layout::STAGE2_LOAD {
+        bail!("stage 2 links at {base:#x}, expected 0x102400");
+    }
+    let payload = norprog_payload()?;
+    let mut d = to_ymon()?;
+    let (cur, jedec) = nor::read(&mut d, 0, NOR_SIZE as usize)?;
+    if jedec != orpheus_host::flows::JEDEC {
+        bail!("unexpected flash chip (JEDEC {jedec:06x}); not a YM03?");
+    }
+    let plan = plan_boot(&cur, &backup, &descrambled, &stage1, &stage2)?;
+    log("the player matches the backup; writing stage 2, then the boot record");
+    nor::write_full(&mut d, &payload, dual::BOOT_SECTOR, &plan.boot, &mut |s| log(s))?;
+    nor::write_sector0(&mut d, &plan.sector0, &backup, &mut |s| log(s))?;
+    Ok("boot stages installed; the player starts in USB recovery until `install-full` (or `restore vendor`)"
+        .into())
+}
+
 /// Run the freshly built stage 2 from RAM (as stage 1 would: loaded at
 /// 0x102400, entered at +0x11) to prove its paths before it goes to NOR.
 /// `--adfu` sets the mailbox ADFU word first.
@@ -404,6 +505,73 @@ pub fn cmd_stage2_ramtest(args: &mut Args) -> Result<String> {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     Ok(format!("final state: {}", last.name()))
+}
+
+#[cfg(test)]
+mod boot_tests {
+    use super::*;
+
+    fn chip() -> (Vec<u8>, Vec<u8>) {
+        let mut raw: Vec<u8> = (0..NOR_SIZE).map(|i| (i ^ (i >> 9)) as u8).collect();
+        raw[dual::BOOT_SECTOR as usize..full::FREE_END as usize].fill(0xFF);
+        let mut plain = vec![0x5A; NOR_SIZE as usize];
+        plain[2] = 0xA5;
+        let sum = boot_record_sum(&plain);
+        plain[..2].copy_from_slice(&sum.to_le_bytes());
+        (raw, plain)
+    }
+
+    fn stages() -> (Vec<u8>, Vec<u8>) {
+        let mut s1 = vec![0u8; 304];
+        s1[16..].fill(0x47);
+        let mut s2 = STAGE2_MAGIC.to_le_bytes().to_vec();
+        s2.resize(900, 0x33);
+        (s1, s2)
+    }
+
+    /// 2026-12-22: no command could install the boot stages on a player
+    /// with the stock firmware (`install-stage2` wants the vendor record
+    /// copy the reference player had from the Rockbox port).
+    #[test]
+    fn regress_boot_stages_on_a_stock_player() {
+        let (raw, plain) = chip();
+        let (s1, s2) = stages();
+        let p = plan_boot(&raw, &raw, &plain, &s1, &s2).unwrap();
+        assert!(is_boot_record(&p.sector0));
+        assert_eq!(p.sector0[4..16], [0; 12]);
+        assert_eq!(p.sector0[16..304], s1[16..]);
+        assert_eq!(p.sector0[304..512], [0; 208]);
+        assert_eq!(p.sector0[512..], raw[512..4096], "vendor bytes after the record stay");
+        assert_eq!(p.boot[..0x400], plain[..0x400]);
+        // What `install-stage2` checks before it replaces stage 2 later.
+        assert_eq!(p.boot[2], 0xA5);
+        assert_eq!(p.boot[0x400..0x400 + s2.len()], s2);
+        assert!(p.boot[0x400 + s2.len()..].iter().all(|&b| b == 0xFF));
+        assert_eq!((p.boot.len(), p.sector0.len()), (4096, 4096));
+    }
+
+    #[test]
+    fn boot_stages_only_over_the_backed_up_firmware() {
+        let (raw, plain) = chip();
+        let (s1, s2) = stages();
+        let with = |at: usize| {
+            let mut c = raw.clone();
+            c[at] ^= 1;
+            plan_boot(&c, &raw, &plain, &s1, &s2)
+        };
+        assert!(with(0x1000).is_err());
+        assert!(with(0x7D_EFFF).is_err());
+        // A torn earlier run, and vendor data the stock firmware updates.
+        assert!(with(0).is_ok());
+        assert!(with(dual::BOOT_SECTOR as usize + 5).is_ok());
+        assert!(with(full::FREE_END as usize).is_ok());
+        let mut bad = plain.clone();
+        bad[100] ^= 1;
+        assert!(plan_boot(&raw, &raw, &bad, &s1, &s2).is_err());
+        assert!(plan_boot(&raw, &raw, &plain, &[0; 513], &s2).is_err());
+        assert!(plan_boot(&raw, &raw, &plain, &[1; 304], &s2).is_err());
+        assert!(plan_boot(&raw, &raw, &plain, &s1, &s2[1..]).is_err());
+    }
 }
 
 #[cfg(test)]

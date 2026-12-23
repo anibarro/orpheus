@@ -1490,7 +1490,9 @@ These are repeated in `CLAUDE.md`; they are here with their reasons.
    to brick, but a half-written vendor area cannot be re-created without the
    backup.
 2. **Verify the backups before the first NOR write of a session** (`sha256sum`
-   of `dumps/nor_backup_8m.bin` begins `ad45687e`). If the files are missing,
+   of `dumps/nor_backup_8m.bin` begins `ad45687e`; for a player other than
+   the reference one, equals the hash recorded for its own backup in
+   `dumps/nor_backup_8m.sha256`). If the files are missing,
    stop and tell the user.
 3. **Program-and-verify always**; a failed verify stops the command.
 4. **Do not change regulator voltages, charger current or charger voltage

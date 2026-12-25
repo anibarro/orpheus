@@ -2861,7 +2861,8 @@ static mut CHAIN: core::mem::MaybeUninit<orpheus_dsp::Chain> = core::mem::MaybeU
 #[inline(never)]
 pub fn init_chain() {
     // SAFETY: before any task runs; afterwards only the audio task uses it.
-    unsafe { (*(&raw mut CHAIN)).write(orpheus_dsp::Chain::new(orpheus_dsp::OutWidth::Bits16, false)) };
+    unsafe { (*(&raw mut CHAIN)).write(orpheus_dsp::Chain::parts(orpheus_dsp::OutWidth::Bits16, false)) }
+        .start();
     // The battery logger's, the step counter's and the radio's state in
     // SRAM3, one after the other, before any task runs (here, not in the
     // resident `main`).

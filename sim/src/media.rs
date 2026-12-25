@@ -843,6 +843,18 @@ impl Media {
         self.refresh();
     }
 
+    /// Put a file on the card, its folder made (tests).
+    pub fn put_file(&mut self, path: &str, data: &[u8]) {
+        let vol = self.volume();
+        if let Some((dir, _)) = path.rsplit_once('/').filter(|(d, _)| !d.is_empty()) {
+            let _ = block_on(vol.create_dir(dir));
+        }
+        let mut f = block_on(vol.open(path, OpenMode::Truncate)).expect("open");
+        block_on(vol.write(&mut f, data)).expect("write");
+        block_on(vol.close(f)).expect("close");
+        self.refresh();
+    }
+
     /// The titles in the play queue.
     #[must_use]
     pub fn queue_titles(&self) -> Vec<String> {

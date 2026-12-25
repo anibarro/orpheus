@@ -1443,6 +1443,14 @@ impl Server {
         self.job.is_some() || self.qjob.is_some() || self.games.is_some()
     }
 
+    /// The next job is a playlist's work, which may take minutes (a big
+    /// folder into a list): the loops take turns with it, a book read
+    /// aloud and an alert do not wait for its end.
+    #[must_use]
+    pub fn long_job(&self) -> bool {
+        cfg!(feature = "playlists") && self.job_kind() >= JOB_LISTS
+    }
+
     /// The current track's play position.
     #[cfg(feature = "playlists")]
     #[must_use]

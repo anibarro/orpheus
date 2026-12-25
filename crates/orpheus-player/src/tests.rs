@@ -626,3 +626,44 @@ fn auto_bookmark_continues_long_files() {
     sim.play(&mut p, &mut st, 3 * u64::from(RATE));
     assert_eq!(p.auto_marks().get(t3), None, "played to its end");
 }
+
+/// A track of a CUE sheet starts at its place in the file
+/// ([`Command::StartAt`]). 2026-12-25, found while merging WavPack and
+/// APE: the place was a `SeekMs` sent after the queue, so when the file
+/// could not be played ("APE level too high") the *next* track started
+/// there; and a sheet's first track (place 0) of a long disc image began
+/// where the image had been left.
+#[test]
+fn regress_a_cue_tracks_place_is_only_its_own() {
+    let long = 60 * 60 * u64::from(RATE);
+    let start = |broken: bool, kept: bool, ms: u32| {
+        let (mut p, mut st, mut sim) = setup(&[long, 300_000]);
+        if kept {
+            sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 1, len: 2, start: 0 }));
+            sim.play(&mut p, &mut st, 120 * u64::from(RATE));
+            sim.run(&mut p, &mut st, cmd(Command::Pause));
+            assert_eq!(p.auto_marks().get(track(0)), Some(120 * RATE));
+        }
+        if broken {
+            sim.broken.push(0);
+        }
+        // The firmware's order: both before the file is opened.
+        let mut out = Actions::default();
+        p.handle(cmd(Command::PlayQueue { id: 2, len: 2, start: 0 }), &mut st, &mut out);
+        p.handle(cmd(Command::StartAt(ms)), &mut st, &mut out);
+        sim.played.clear();
+        for a in out.iter() {
+            if let Some(e) = sim.act(a) {
+                sim.run(&mut p, &mut st, e);
+            }
+        }
+        sim.play(&mut p, &mut st, 1000);
+        sim.played[0]
+    };
+    let at = 60 * u64::from(RATE);
+    for kept in [false, true] {
+        assert_eq!(start(false, kept, 60_000), (0, at, at + 1000), "kept: {kept}");
+        assert_eq!(start(false, kept, 0), (0, 0, 1000), "kept: {kept}");
+        assert_eq!(start(true, kept, 60_000), (1, 0, 1000), "skipped, kept: {kept}");
+    }
+}

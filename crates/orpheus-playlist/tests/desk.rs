@@ -325,23 +325,23 @@ fn lists_are_found_and_shown() {
 fn tracks_go_to_the_queue() {
     everywhere("queue", |d| {
         let bob = found(d, "bob");
-        assert_eq!(d.act(From::List(bob), To::Queue), Outcome::Taken { n: 3, at: 0, start_ms: 0 });
+        assert_eq!(d.act(From::List(bob), To::Queue), Outcome::Taken { n: 3, at: 0, start_ms: None });
         assert_eq!(d.names(), ["Café.mp3", "2 Two.mp3", "1 One.mp3"]);
         // Played from the last row: the third track of those there are.
-        assert_eq!(d.act(From::Around(bob, 3), To::Queue), Outcome::Taken { n: 3, at: 2, start_ms: 0 });
+        assert_eq!(d.act(From::Around(bob, 3), To::Queue), Outcome::Taken { n: 3, at: 2, start_ms: None });
         d.tracks.clear();
         // From a missing row: the next one there is.
-        assert_eq!(d.act(From::Around(bob, 2), To::Queue), Outcome::Taken { n: 3, at: 2, start_ms: 0 });
+        assert_eq!(d.act(From::Around(bob, 2), To::Queue), Outcome::Taken { n: 3, at: 2, start_ms: None });
         d.tracks.clear();
-        assert_eq!(d.act(From::Around(bob, 5), To::Queue), Outcome::Taken { n: 3, at: 2, start_ms: 0 });
+        assert_eq!(d.act(From::Around(bob, 5), To::Queue), Outcome::Taken { n: 3, at: 2, start_ms: None });
         d.tracks.clear();
-        assert_eq!(d.act(From::Row(bob, 1), To::Queue), Outcome::Taken { n: 1, at: 0, start_ms: 0 });
+        assert_eq!(d.act(From::Row(bob, 1), To::Queue), Outcome::Taken { n: 1, at: 0, start_ms: None });
         assert_eq!(d.names(), ["2 Two.mp3"]);
         assert_eq!(d.act(From::Row(bob, 2), To::Queue), Outcome::Nothing);
         assert_eq!(d.act(From::Row(bob, 99), To::Queue), Outcome::Nothing);
         assert_eq!(d.act(From::List(FOUND_FROM + 60), To::Queue), Outcome::Nothing);
         let f = locate(d.vol, "/Music/Ann/First");
-        assert_eq!(d.act(From::Folder(f), To::Queue), Outcome::Taken { n: 3, at: 0, start_ms: 0 });
+        assert_eq!(d.act(From::Folder(f), To::Queue), Outcome::Taken { n: 3, at: 0, start_ms: None });
         assert_eq!(d.names(), ["1 One.mp3", "2 Two.mp3", "3 Three.flac"]);
         let f = locate(d.vol, "/Music");
         assert_eq!(d.act(From::Folder(f), To::Queue), Outcome::Nothing);
@@ -351,16 +351,65 @@ fn tracks_go_to_the_queue() {
         assert_eq!(d.names().len(), 2);
         d.cap = 256;
         d.feed = vec![locate(d.vol, "/top.mp3"), locate(d.vol, "/Music/Bob/Café.mp3")];
-        assert_eq!(d.act(From::Driver(7), To::Queue), Outcome::Taken { n: 2, at: 0, start_ms: 0 });
+        assert_eq!(d.act(From::Driver(7), To::Queue), Outcome::Taken { n: 2, at: 0, start_ms: None });
         assert_eq!(d.names(), ["top.mp3", "Café.mp3"]);
         // A CUE's tracks are one file, played from the track's place.
         let cue = locate(d.vol, "/disc.cue");
         d.desk.opened(cue);
-        for (row, start_ms) in [(0, 0), (1, 60_000)] {
+        for (row, start_ms) in [(0, Some(0)), (1, Some(60_000))] {
             assert_eq!(d.act(From::Around(OPENED, row), To::Queue), Outcome::Taken { n: 1, at: 0, start_ms });
             assert_eq!(d.names(), ["top.mp3"]);
         }
     });
+}
+
+/// A list whose first entries are missing still fills the queue: rows are
+/// passed over, not counted (2026-12-25: 200 missing entries of 600 left a
+/// queue of 56, 300 of them "Nothing to add" though half the list was
+/// there).
+#[test]
+fn regress_missing_entries_take_no_place_in_the_queue() {
+    let list = |missing: usize, there: usize| {
+        let mut l = String::from("#EXTM3U\n");
+        (0..missing).for_each(|i| l.push_str(&format!("../Music/Ann/First/gone {i}.mp3\n")));
+        (0..there).for_each(|_| l.push_str("../top.mp3\n../Music/Bob/Café.mp3\n"));
+        l
+    };
+    let d = image("missing", FORMATS[0]);
+    let mut c = vec![CacheSlot::EMPTY; 8];
+    let mut vol = mount(d, None, &mut c);
+    // (missing, pairs there, row asked for) -> (tracks, at).
+    for (missing, there, row, want) in [
+        (200, 200, 0, Some((256, 0))),
+        (300, 200, 0, Some((256, 0))),
+        // A row in the list's middle, and its last one.
+        (300, 200, 310, Some((256, 10))),
+        (300, 200, 699, Some((256, 255))),
+        // The end of a list near the row: what there is.
+        (300, 10, 319, Some((20, 19))),
+        (300, 0, 0, None),
+        // Not without end: each is a look into a folder.
+        (2000, 1, 0, None),
+    ] {
+        vol.set_write_prefix(None);
+        block_on(put(&mut vol, "/Playlists/Alpha.m3u8", list(missing, there).as_bytes())).unwrap();
+        let mut d = Driver::new(&mut vol, all);
+        let id = found(&mut d, "Alpha");
+        let got = d.act(From::Around(id, row), To::Queue);
+        let label = format!("{missing} missing, {there} pairs, row {row}: {got:?}");
+        match (got, want) {
+            (Outcome::Taken { at, start_ms: None, .. }, Some(w)) => {
+                assert_eq!((d.tracks.len(), at), w, "{label}");
+                assert_eq!(
+                    d.names()[at as usize],
+                    if (row as usize).saturating_sub(missing) % 2 == 0 { "top.mp3" } else { "Café.mp3" },
+                    "{label}"
+                );
+            }
+            (Outcome::Nothing, None) => {}
+            _ => panic!("{label}"),
+        }
+    }
 }
 
 #[test]
@@ -497,7 +546,7 @@ fn work_that_overlaps() {
                 out,
                 [
                     Did::Place(Err(())),
-                    Did::Done(Outcome::Taken { n: 1, at: 0, start_ms: 0 }),
+                    Did::Done(Outcome::Taken { n: 1, at: 0, start_ms: None }),
                     Did::Done(Outcome::Nothing)
                 ]
             );

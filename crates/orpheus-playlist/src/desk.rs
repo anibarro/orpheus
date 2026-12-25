@@ -50,6 +50,12 @@ const _: () = assert!(core::mem::size_of::<Work>() < 2048 && core::mem::align_of
 const SETS: u32 = 16;
 /// Entries written between two flushes.
 const BATCH: u32 = 16;
+/// `From::Around`: rows before the one asked for that come along, the
+/// queue's length, and how many rows are tried to fill it (missing entries
+/// are passed over, each a look into its folder).
+const BEFORE: u32 = 128;
+const QUEUE: u32 = 256;
+const TRIED: u32 = 1024;
 
 /// What the player is told once; constant while it runs.
 #[derive(Clone, Copy)]
@@ -142,11 +148,12 @@ pub enum To {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// To the queue: how many, which was asked for (`From::Around`), and
-    /// where in it to start (a track of a CUE).
+    /// where in it to start (a track of a CUE; `None`: its file is taken
+    /// as any other).
     Taken {
         n: u32,
         at: u32,
-        start_ms: u32,
+        start_ms: Option<u32>,
     },
     /// Into the list `list`: how many.
     Added {
@@ -310,7 +317,7 @@ pub struct Desk {
     phase: Phase,
     done: u32,
     at: u32,
-    start_ms: u32,
+    start_ms: Option<u32>,
     /// The last track taken.
     last: Locator,
     fed: Fed,
@@ -464,7 +471,7 @@ impl Desk {
             phase: Phase::Start,
             done: 0,
             at: 0,
-            start_ms: 0,
+            start_ms: None,
             last: NOWHERE,
             fed: Fed::Nothing,
             full: false,
@@ -970,7 +977,7 @@ impl Desk {
             Phase::Start => {
                 self.done = 0;
                 self.at = 0;
-                self.start_ms = 0;
+                self.start_ms = None;
                 self.last = NOWHERE;
                 self.full = false;
                 self.fed = Fed::Nothing;
@@ -1154,8 +1161,8 @@ impl Desk {
                     let (first, end) = match a.from {
                         From::Row(_, r) => (r, r.saturating_add(1)),
                         From::Around(_, r) => {
-                            let first = r.min(n).saturating_sub(128).min(n.saturating_sub(256));
-                            (first, first + 256)
+                            let first = r.min(n).saturating_sub(BEFORE).min(n.saturating_sub(QUEUE));
+                            (first, first.saturating_add(TRIED))
                         }
                         _ => (0, n),
                     };
@@ -1175,7 +1182,8 @@ impl Desk {
                             if i < r && !again {
                                 self.at += 1;
                             } else if i == r {
-                                self.start_ms = self.rows.entry.start_ms;
+                                self.start_ms =
+                                    (self.list.fmt == Format::Cue).then_some(self.rows.entry.start_ms);
                                 self.at -= u32::from(again && self.at > 0);
                             }
                         }

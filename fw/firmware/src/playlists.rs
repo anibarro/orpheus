@@ -515,7 +515,7 @@ pub async fn queue(
     mem: &mut [u8],
     id: u32,
     start: Option<u32>,
-) -> Option<(u32, u32)> {
+) -> Option<(u32, Option<u32>)> {
     // What was asked for before is finished first.
     finish(vol, srv, mem).await;
     act(From::Around(id, start.unwrap_or(0)), To::Queue);

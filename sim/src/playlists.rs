@@ -89,7 +89,9 @@ impl SimPlaylists {
                 Did::Track(_) => self.desk.full(),
                 Did::Feed(_) => self.desk.feed(feed.next()),
                 Did::Done(o) => match o {
-                    Outcome::Taken { at, start_ms, .. } => (got.at, got.start_ms) = (at as usize, start_ms),
+                    Outcome::Taken { at, start_ms, .. } => {
+                        (got.at, got.start_ms) = (at as usize, start_ms.unwrap_or(0));
+                    }
                     Outcome::Added { list, .. } => {
                         let fav = list == desk::FAVOURITES;
                         got.event = Some(if fav { playlist_event::FAVOURITE } else { playlist_event::ADDED });

@@ -878,6 +878,7 @@ pub(super) async fn play_midi(
         lib_find: None,
         prev_dir: u32::MAX,
         chore_since: 0,
+        job_ran: false,
         dec: DecPeak(0),
         join: 0,
         early: None,

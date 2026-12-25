@@ -242,10 +242,11 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
             let a = s.sys.jack.capture.take().unwrap_or_default();
             format!("{:016x} {}", fnv(a.iter().flatten().map(|v| *v as u16)), s.sys.jack.engine.rate())
         }),
-        // JACK-2: what a receiver in front of the IR adapter got.
+        // JACK-2: what a receiver in front of the IR adapter got, and the
+        // level at the jack.
         ("ir-remote", IR_SEND, |s| {
             let v: Vec<String> = s.sys.ir.frames().iter().map(|f| format!("{f:?}")).collect();
-            v.join(" ")
+            format!("{} {}", s.sys.ir.peak, v.join(" "))
         }),
     ]
 }

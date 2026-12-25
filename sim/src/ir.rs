@@ -63,6 +63,8 @@ pub struct SimIr {
     pub carrier: f64,
     /// Frames in which right was not −left.
     pub unbalanced: u64,
+    /// The highest level on the left contact since `set:irclear`.
+    pub peak: u16,
     /// Samples given to the jack.
     pub samples: u64,
     ms: u64,
@@ -79,6 +81,7 @@ impl Default for SimIr {
             unknown: Vec::new(),
             carrier: 0.0,
             unbalanced: 0,
+            peak: 0,
             samples: 0,
             ms: 0,
         }
@@ -183,6 +186,7 @@ impl SimIr {
         }
         self.demod.push(&b);
         self.samples += b.len() as u64;
+        self.peak = b.iter().map(|f| f[0].unsigned_abs()).fold(self.peak, u16::max);
         self.listen(false);
         if !jack.state().sounding {
             self.listen(true);
@@ -220,5 +224,6 @@ impl SimIr {
         self.seen.clear();
         self.unknown.clear();
         self.samples = 0;
+        self.peak = 0;
     }
 }

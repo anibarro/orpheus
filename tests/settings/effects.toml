@@ -135,7 +135,7 @@
 "key-click" = "the key clicks the sound output gets for a few key presses on Home and in Music (05 §3)"
 "seq-play" = "the Sequencer: a new project's kit, length and swing, then the demo beat played 2.5 s from its grid (its notes, the metronome, the count-in) and the key clicks of two keys pressed while it plays (SEQ-2)"
 "jack-out" = "the headphone jack as the Jack tools use it (M18, orpheus-jack): what the signal generator puts out in 300 ms after OK and one step up of its frequency, and the engine's rate (JACK-1)"
-"ir-remote" = "what a receiver in front of the IR adapter gets: the LG remote's power button, Vol+ pressed on it, then five seconds of the search (JACK-2: the samples for the jack through orpheus_ir::receiver)"
+"ir-remote" = "what a receiver in front of the IR adapter gets, and the level at the jack: the LG remote's power button, Vol+ pressed on it, then five seconds of the search (JACK-2: the samples for the jack through orpheus_ir::receiver)"
 # Host-crate contexts (a host test of the crate that does it).
 "radio-tape" = "the radio's tape (UI-5e, 05 §7.3.1): what a tape of a scripted programme leaves on a card image — its files (names, format, rate, loudness), the playlist, the pieces the splitter cuts and the deck's sides (orpheus-tape host tests over Config::from_settings)"
 "audio" = "the rendered sound of music (EQ, bass, balance, crossfeed, channels, ReplayGain): the settings → chain mapping of the browser build (sim/web Sound::from_settings) over the real orpheus-dsp chain; the pause fade and the key click of orpheus-dsp (VER-13)"
@@ -317,12 +317,12 @@ name = "Settings › Sound › Volume limit"
 scope = "global"
 values = [10, 20, 30]
 default = 30
-contexts = ["Volume", "volume", "jack-out"]
+contexts = ["Volume", "volume", "jack-out", "ir-remote"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
-oracle = "Volume (service): Vol+ stops at the limit; the volume overlay's scale ends there. The firmware's volume_step clamps the same way (fw services). jack-out (JACK-1): the Jack tools refuse a level above it, 1.5 dB a step below 30, unless Line level 0x121C is on."
-tests = ["sim/tests/settings_matrix.rs::matrix::s0107", "sim/tests/jack.rs::volume_limit_and_line_level", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
-cover = { "jack-out" = ["sim/tests/settings_matrix.rs::matrix::s0107", "sim/tests/jack.rs::volume_limit_and_line_level"], "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0107"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0107"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+oracle = "Volume (service): Vol+ stops at the limit; the volume overlay's scale ends there. The firmware's volume_step clamps the same way (fw services). jack-out (JACK-1): the Jack tools refuse a level above it, 1.5 dB a step below 30, unless Line level 0x121C is on. ir-remote (JACK-2): codes go out at that level; at step 10 the simulated receiver gets none."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0107", "sim/tests/jack.rs::volume_limit_and_line_level", "sim/tests/ir.rs::the_volume_limit_holds", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "jack-out" = ["sim/tests/settings_matrix.rs::matrix::s0107", "sim/tests/jack.rs::volume_limit_and_line_level"], "ir-remote" = ["sim/tests/settings_matrix.rs::matrix::s0107", "sim/tests/ir.rs::the_volume_limit_holds"], "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0107"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0107"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 
 [[setting]]
 id = "0x0108"
@@ -3030,11 +3030,11 @@ name = "Jack tools › Signal generator › Output › Line level"
 scope = "local"
 values = ["off", "on"]
 default = 0
-contexts = ["jack-out"]
+contexts = ["jack-out", "ir-remote"]
 unaffected = ["@screens", "@services", "audio"]
-oracle = "On: Settings › Sound › Volume limit does not limit the Jack tools; off: a level above it is refused."
-tests = ["sim/tests/settings_matrix.rs::matrix::s121c", "sim/tests/jack.rs::volume_limit_and_line_level", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
-cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s121c"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s121c"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"], "jack-out" = ["sim/tests/settings_matrix.rs::matrix::s121c", "sim/tests/jack.rs::volume_limit_and_line_level"] }
+oracle = "On: Settings › Sound › Volume limit does not limit the Jack tools; off: a level above it is refused, and the IR remote's codes go out at it."
+tests = ["sim/tests/settings_matrix.rs::matrix::s121c", "sim/tests/jack.rs::volume_limit_and_line_level", "sim/tests/ir.rs::the_volume_limit_holds", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s121c"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s121c"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"], "ir-remote" = ["sim/tests/ir.rs::the_volume_limit_holds"], "jack-out" = ["sim/tests/settings_matrix.rs::matrix::s121c", "sim/tests/jack.rs::volume_limit_and_line_level"] }
 
 [[setting]]
 id = "0x121D"

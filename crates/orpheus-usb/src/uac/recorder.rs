@@ -2,7 +2,7 @@
 //! clock to packets on the computer's.
 
 use super::packet::Packetiser;
-use super::ring::GUARD;
+use super::ring::{GUARD, wrap};
 
 /// Follows a ring of `len` mono samples: the ADC's, or the playback ring
 /// for the loopback source.
@@ -31,20 +31,20 @@ impl Recorder {
     /// `read` gives a sample of the ring. Returns the samples put into
     /// `out`: the nominal number, one more or one less.
     pub fn packet(&mut self, pos: u32, read: impl Fn(u32) -> i32, out: &mut [i32]) -> usize {
-        let pos = pos % self.len;
-        let mut waiting = (pos + self.len - self.at) % self.len;
+        let pos = wrap(pos, self.len);
+        let mut waiting = wrap(pos + self.len - self.at, self.len);
         if !self.running || waiting > self.len - 2 * GUARD {
             if self.running {
                 self.skipped = self.skipped.wrapping_add(1);
             }
             self.running = true;
             waiting = 2 * self.reserve;
-            self.at = (pos + self.len - waiting) % self.len;
+            self.at = wrap(pos + self.len - waiting, self.len);
         }
         let n = (self.packets.next(waiting) as usize).min(out.len());
-        for o in &mut out[..n] {
+        for o in out.iter_mut().take(n) {
             *o = read(self.at);
-            self.at = (self.at + 1) % self.len;
+            self.at = wrap(self.at + 1, self.len);
         }
         n
     }

@@ -38,6 +38,15 @@ impl Spans {
     }
 }
 
+/// `x` round a ring of `len`. No way to panic: the USB interrupt runs all
+/// of this, and what it can reach has to be resident, panics too.
+pub(super) const fn wrap(x: u32, len: u32) -> u32 {
+    match x.checked_rem(len) {
+        Some(x) => x,
+        None => 0,
+    }
+}
+
 /// Fill accounting of a ring of `len` frames.
 #[derive(Clone, Debug)]
 pub struct Ring {
@@ -61,7 +70,7 @@ impl Ring {
     /// much silence.
     #[must_use]
     pub const fn new(len: u32, target: u32) -> Self {
-        Self { len, target, w: target % len, r: 0, fill: target as i32, played: 0 }
+        Self { len, target, w: wrap(target, len), r: 0, fill: target as i32, played: 0 }
     }
 
     const fn spans(&self, from: u32, n: u32) -> Spans {
@@ -72,15 +81,15 @@ impl Ring {
 
     /// The write position goes back to `target` ahead of the DAC.
     pub const fn refill(&mut self) {
-        self.w = (self.r + self.target) % self.len;
+        self.w = wrap(self.r + self.target, self.len);
         self.fill = self.target as i32;
     }
 
     /// The DAC is at frame `pos` of the ring. Must be called more than once
     /// per round. Returns the part just played.
     pub fn played_to(&mut self, pos: u32) -> Spans {
-        let pos = pos % self.len;
-        let d = (pos + self.len - self.r) % self.len;
+        let pos = wrap(pos, self.len);
+        let d = wrap(pos + self.len - self.r, self.len);
         let s = self.spans(self.r, d);
         self.r = pos;
         self.played = self.played.wrapping_add(d);
@@ -98,7 +107,7 @@ impl Ring {
     /// Where the next `n` frames go ([`Ring::fits`]).
     pub const fn write(&mut self, n: u32) -> Spans {
         let s = self.spans(self.w, n);
-        self.w = (self.w + n) % self.len;
+        self.w = wrap(self.w + n, self.len);
         self.fill += n as i32;
         s
     }
@@ -106,7 +115,7 @@ impl Ring {
     /// The newest `n` frames.
     #[must_use]
     pub const fn newest(&self, n: u32) -> Spans {
-        self.spans((self.w + self.len - n) % self.len, n)
+        self.spans(wrap(self.w + self.len - n, self.len), n)
     }
 
     /// Frames waiting for the DAC.
@@ -136,6 +145,11 @@ const LOW: i32 = (FADE + LATE + 48) as i32;
 /// Frames of silence after which a stop was a pause, not a gap.
 const PAUSE: u32 = 24_000;
 
+/// How far ahead of the DAC [`Player::monitor`] adds: 3 ms, less than the
+/// sound is ever ahead while the ring runs.
+pub const LEAD: u32 = 144;
+const _: () = assert!((LEAD as i32) < LOW);
+
 /// Smallest target that leaves room for the fades and a late packet.
 pub const MIN_TARGET: u32 = 2 * LOW as u32;
 
@@ -163,6 +177,14 @@ pub struct Player<'m> {
     /// Times the ring ran dry and went on, times it was too full.
     pub dry: u32,
     pub overfull: u32,
+    /// Largest samples since they were last taken, left and right.
+    pub peak: [i16; 2],
+    /// Frames of the ring, counted as [`Ring::played`], that the monitor
+    /// has done.
+    monitored: u32,
+    /// A packet's samples between conversion and ring (here, not on the
+    /// interrupt's stack).
+    pcm: [i16; 2 * MAX_FRAMES],
 }
 
 /// `x` times `n / FADE`.
@@ -184,14 +206,23 @@ impl<'m> Player<'m> {
             faded: 0,
             dry: 0,
             overfull: 0,
+            peak: [0; 2],
+            monitored: 0,
+            pcm: [0; 2 * MAX_FRAMES],
         }
+    }
+
+    fn cell(&self, at: u32) -> Option<&Cell<u32>> {
+        self.mem.get(wrap(at, self.mem.len() as u32) as usize)
     }
 
     /// Fade the newest `n` frames to silence.
     fn fade_out(&self, n: u32) {
         let n = n.min(FADE);
         for (i, at) in self.ring.newest(n).places().enumerate() {
-            self.mem[at].set(scale(self.mem[at].get(), (n - 1 - i as u32) * FADE / n));
+            if let (Some(c), Some(k)) = (self.mem.get(at), ((n - 1 - i as u32) * FADE).checked_div(n)) {
+                c.set(scale(c.get(), k));
+            }
         }
     }
 
@@ -199,7 +230,9 @@ impl<'m> Player<'m> {
     /// not: silences what was played and catches the ring running dry.
     pub fn poll(&mut self, pos: u32) {
         for at in self.ring.played_to(pos).places() {
-            self.mem[at].set(0);
+            if let Some(c) = self.mem.get(at) {
+                c.set(0);
+            }
         }
         if self.state == State::Running && self.ring.fill() <= LOW {
             self.fade_out((self.ring.fill() - LATE as i32).max(0) as u32);
@@ -218,8 +251,7 @@ impl<'m> Player<'m> {
     /// A packet of the computer's ([`Player::poll`] first). Returns the
     /// frames it held.
     pub fn packet(&mut self, v: Version, w: Width, bytes: &[u8]) -> u32 {
-        let mut pcm = [0i16; 2 * MAX_FRAMES];
-        let n = (self.convert.convert(v, w, bytes, &mut pcm) / 2) as u32;
+        let n = (self.convert.convert(v, w, bytes, &mut self.pcm) / 2) as u32;
         if n == 0 {
             return 0;
         }
@@ -245,15 +277,39 @@ impl<'m> Player<'m> {
             self.state = State::Full;
             return n;
         }
-        for (at, f) in self.ring.write(n).places().zip(pcm.chunks_exact(2)) {
+        for (at, f) in self.ring.write(n).places().zip(self.pcm.chunks_exact(2)) {
+            for (p, &v) in self.peak.iter_mut().zip(f) {
+                *p = (*p).max(v.saturating_abs());
+            }
             let mut x = u32::from(f[0] as u16) | u32::from(f[1] as u16) << 16;
             if self.faded < FADE {
                 x = scale(x, self.faded);
                 self.faded += 1;
             }
-            self.mem[at].set(x);
+            if let Some(c) = self.mem.get(at) {
+                c.set(x);
+            }
         }
         n
+    }
+
+    /// Mix what the microphone heard into the next [`LEAD`] frames, on
+    /// both sides: `next` gives its samples one by one, at the ring's rate.
+    /// Call after [`Player::poll`], as often; works without packets too.
+    pub fn monitor(&mut self, mut next: impl FnMut() -> i16) {
+        let played = self.ring.played();
+        // Late (or the first call): what the DAC has played is gone.
+        if played.wrapping_sub(self.monitored) as i32 > 0 {
+            self.monitored = played;
+        }
+        while self.monitored.wrapping_sub(played) < LEAD {
+            let ahead = self.monitored.wrapping_sub(played);
+            let Some(c) = self.cell(self.ring.r + ahead) else { return };
+            let (x, m) = (c.get(), next());
+            let one = |s: u32| u32::from((s as u16 as i16).saturating_add(m) as u16);
+            c.set(one(x) | one(x >> 16) << 16);
+            self.monitored = self.monitored.wrapping_add(1);
+        }
     }
 
     fn start(&mut self) {
@@ -265,7 +321,7 @@ impl<'m> Player<'m> {
     /// loopback source). Played frames are silence.
     #[must_use]
     pub fn mono(&self, at: u32) -> i32 {
-        let x = self.mem[at as usize % self.mem.len()].get();
+        let x = self.cell(at).map_or(0, Cell::get);
         (i32::from(x as u16 as i16) + i32::from((x >> 16) as i16)) << 15
     }
 }
@@ -395,6 +451,27 @@ mod tests {
         assert_eq!((b.p.dry, b.p.overfull), (0, 0));
         assert!(jump(&b.heard) <= SMOOTH);
         assert_eq!(*b.heard.last().unwrap(), LEVEL);
+    }
+
+    /// The monitor is heard once per sample, with and without packets, and
+    /// adds to the computer's sound without clipping over.
+    #[test]
+    fn the_monitor_mixes_in_once() {
+        let m = mem();
+        let mut b = bench(&m);
+        for ms in 0..300 {
+            b.p.monitor(|| 1000);
+            b.step((100..200).contains(&ms).then_some(&pcm(LEVEL, 48)));
+        }
+        let at = |ms: usize| b.heard[ms * 48];
+        assert_eq!((at(50), at(150), at(290)), (1000, LEVEL + 1000, 1000));
+        assert!(b.heard[..100 * 48].iter().all(|&x| x == 1000), "no frame twice, none left out");
+        let mut b = bench(&m);
+        for _ in 0..50 {
+            b.p.monitor(|| 20_000);
+            b.step(Some(&pcm(LEVEL, 48)));
+        }
+        assert_eq!(*b.heard.last().unwrap(), i16::MAX);
     }
 
     /// Whatever arrives, whenever: inside the ring, nothing repeats.

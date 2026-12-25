@@ -851,6 +851,80 @@ now runs from the rodata window instead:
   than the `Font`s, at the same offset: every glyph loaded both lines in
   turn (MIDI under the Home marquee 3,710 line loads/s instead of 3,280).
 
+### 3.7 Code banks (PG-4, 2026-12-25)
+
+**The need.** Paged code can be linked into 128 code pages and what the
+constants leave of 64 rodata pages, 1.5 MiB together. With AU-11 (WavPack,
+APE) and RAM-1 merged the room for code is 10,273 B, below the 16 KiB floor;
+finished features need 250–350 KB more. The NOR slot has the space
+(1,630,208 of 2,093,056 B used).
+
+**Cheaper means, measured on that image** (1,225,662 B of paged code,
+330,559 B of constants):
+
+| Means | Gives | Verdict |
+|---|---|---|
+| Built-in fonts (70 KB) and the speech lexicon (32 KB) read from the store through a function instead of mapped | at most 103 KB, as room for cold code only | needs a RAM cache and changes to the UI's text drawing and the lexicon's lookup; not needed with banks, which free the same window |
+| Opt-level "z" for more code | nothing left without a deadline: PG-3 did it; what is "s" are codecs, DSP, synth, file system, USB, executor | done |
+| The machine outliner | 169–215 KB (PG-3's measurement) | refused in PG-3: resident image over budget, clusters scattered, frames hidden from `xtask stack` |
+| Identical functions folded by the linker (`--icf=all`) | 5,144 B (`--icf=safe`: 0) | not worth two names for one address in `hot.toml` and the profiler |
+| Several instances of one generic with one name | 1,746 B | nothing |
+| Developer-channel code out of the image | 40 KB | the tools the tests need; it goes into a bank |
+
+**The mechanism.** The end of the code window, the **bank window**, is shared
+by up to 15 groups of code, the banks. Which bank is in it is the pager's
+state. The question is what makes a stale reference impossible: a function
+pointer, a vtable, a future's `drop`, a return address, held while another
+bank is in the window. The answer is that **no address in the bank window is
+ever given out**:
+
+* Every bank is *linked* at addresses of its own, `0x400000 + bank * 256 KiB`,
+  where there is no memory and the MPU denies everything (region 0 is 8 MiB
+  from 0 now, with the two sub-regions below `0x200000` disabled). So every
+  function has one address for all time, and the ELF, the profiler, the
+  stack check and `addr2line` see an ordinary program.
+* A call from outside, a function pointer or a vtable entry leads to the link
+  address. The fetch faults; the handler makes the bank current, writes the
+  **run address** in the window into the stacked PC and returns
+  (`PagerCore::jump`). No NOR access: the line's own fault follows if it is
+  not loaded.
+* Inside a bank, calls are relative and work at the run address. Calls out of
+  a bank (`BL`, `B.W`) are relative too and would miss by the distance between
+  link and run address: `pagelink` moves exactly those in the page store
+  (every one has a relocation). Absolute references need no change.
+* **Returns.** What a call left in the window must be there again when it
+  returns. When a call changes the bank, the pager keeps its return address
+  and the bank that leaves, and puts a **gate** into LR: an address in the
+  denied region. The return faults there, the bank of before comes back, and
+  the call returns where it should. All code runs on one stack, interrupts
+  and the RT executor included, so calls nest and the last gate is the first
+  used; the gate's number is checked. A tail call out of a bank finds a gate
+  in LR and makes no new entry.
+* A call into the bank that is current costs one exception (no change of
+  bank); calls inside a bank and out of it cost nothing.
+
+**Why it is sound**, for each thing that could break it:
+
+| Hazard | Why it cannot happen |
+|---|---|
+| Function pointers, vtables, wakers and futures (also their drop code) that outlive the switch | they hold link addresses, valid always; using one brings the bank in |
+| An interrupt or the RT executor uses another bank while thread mode is in one | its call pushes the bank and its return restores it, before thread mode runs again |
+| A return into a bank that left | the call that made it leave restores it first (gates, last in first out) |
+| Generic instances used by several banks | reached from two banks: they stay in the common window (`pagelink`) |
+| A fault while switching | the switch is one run of the MemManage handler at priority 0 |
+| Data in the window (literal pools, jump tables) | read PC-relative by the running function only; `pagelink` refuses an absolute reference to it and keeps functions that take an address in themselves (`ADR` other than for a jump table) out of banks |
+| A bug in all this | a fetch in the window beyond the current bank, a link address with no bank, a gate out of turn, more than 16 nested changes: each a fatal fault of its own kind, recorded |
+
+**What it does not do.** Two banks do not run faster than one: they share the
+same 32 lines. Code of a deadline or a `hot.toml` cluster never goes into a
+bank (`stack --check` fails when a cluster's path reaches one), so steady
+playback never changes the bank. The slot is the next limit: 2,093,056 B,
+≈ 450 KB beyond today's image for code and constants together. Stage 2 does
+not change: the header's reserved bytes describe the banks, their pages
+follow the rodata pages, and an installed firmware's update check accepts
+the image (it bounds the pages it knows and compares the whole file's
+SHA-256).
+
 ### 4.1 Priority levels
 
 The NVIC has exactly four priority levels (datasheet; 01 U-CPU-1), which is

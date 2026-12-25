@@ -67,10 +67,11 @@ struct Block {
 impl Block {
     fn take() -> Option<Self> {
         let held = BOUNCE_CLAIM.take()?;
+        let block = &raw mut BOUNCE;
         // SAFETY: the claim is held, so this is the only reference to the
         // static; it lives no longer than the claim (both are in `Self`,
         // private to this file, and only `Card` keeps one).
-        Some(Self { mem: unsafe { &mut *(&raw mut BOUNCE) }, _held: held })
+        Some(Self { mem: unsafe { &mut *block }, _held: held })
     }
 }
 

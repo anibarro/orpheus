@@ -18,6 +18,11 @@ fn usb_devchan_corpus() {
     replay::replay("usb_devchan", bodies::usb_devchan);
 }
 
+#[test]
+fn usb_uac_corpus() {
+    replay::replay("usb_uac", bodies::usb_uac);
+}
+
 /// Operation encoder for `usb_scsi`.
 struct Script(Vec<u8>);
 
@@ -156,6 +161,45 @@ fn devchan_seeds() -> Vec<(String, Vec<u8>)> {
     v
 }
 
+/// What a computer asks a sound card: rates, volumes, mute, both ways,
+/// and the player's own changes, for the variants that differ.
+fn uac_seeds() -> Vec<(String, Vec<u8>)> {
+    let mut v = Vec::new();
+    for (name, sel) in [("uac2", 0x10u8), ("uac1", 0x11), ("uac2-play", 0x00), ("uac1-capture", 0x19)] {
+        let mut d = vec![sel];
+        let mut op = |rt: u8, req: u8, value: u16, index: u16, data: &[u8], len: u8| {
+            let n = if rt & 0x80 == 0 { data.len() as u8 } else { len };
+            d.extend(setup(rt, req, value, index, u16::from(n)));
+            d.push(if rt & 0x80 == 0 { n } else { 16 });
+            d.extend_from_slice(data);
+        };
+        for clock in [0x0100, 0x0200] {
+            op(0xA1, 2, 0x0100, clock, &[], 26);
+            op(0x21, 1, 0x0100, clock, &48_000u32.to_le_bytes(), 0);
+            op(0xA1, 1, 0x0200, clock, &[], 1);
+        }
+        op(0x21, 1, 0x0100, 0x0300, &[2], 0);
+        for unit in [0x0500, 0x0800] {
+            for req in [1, 2, 0x81, 0x82, 0x83, 0x84] {
+                op(0xA1, req, 0x0200, unit, &[], 8);
+            }
+            op(0x21, 1, 0x0200, unit, &(-1000i16).to_le_bytes(), 0);
+            op(0x21, 1, 0x0100, unit, &[1], 0);
+        }
+        for e in [0x01, 0x82] {
+            op(0x22, 1, 0x0100, e, &48_000u32.to_le_bytes()[..3], 0);
+            op(0xA2, 0x81, 0x0100, e, &[], 3);
+        }
+        op(0x81, 6, 0x2200, 3, &[], 64);
+        op(0x21, 0x0A, 0x0400, 3, &[], 0);
+        for k in [0u8, 1, 2, 0x83] {
+            d.extend([0xFF, k, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        v.push((name.to_string(), d));
+    }
+    v
+}
+
 #[test]
 fn seeds() {
     let s = scsi_seeds();
@@ -166,6 +210,11 @@ fn seeds() {
     for (_, x) in &d {
         bodies::usb_devchan(x);
     }
+    let u = uac_seeds();
+    for (_, x) in &u {
+        bodies::usb_uac(x);
+    }
+    replay::write_seeds("usb_uac", &u);
     replay::write_seeds("usb_scsi", &s);
     replay::write_seeds("usb_devchan", &d);
 }

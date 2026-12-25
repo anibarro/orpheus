@@ -355,3 +355,79 @@ proptest! {
         let _ = dc::REQ_UPDATE;
     }
 }
+
+/// Sound-card requests: every request type and code, every selector,
+/// channel and entity up to one past the last, every data length to 6 with
+/// fills that are valid, off by one and extreme. The body's oracles check
+/// each (`usb_uac`).
+#[test]
+fn every_sound_card_request() {
+    let fills: [[u8; 6]; 7] = [
+        [0; 6],
+        [0xFF; 6],
+        [1, 0, 0, 0, 0, 0],
+        [2, 0, 0, 0, 0, 0],
+        [0x80, 0xBB, 0, 0, 0, 0],
+        [0x44, 0xAC, 0, 0, 0, 0],
+        [0x00, 0x80, 0, 0, 0, 0],
+    ];
+    for sel in 0..0x40u8 {
+        for rt in [0x21u8, 0x22, 0xA1, 0xA2, 0x81, 0x20, 0xC1] {
+            for req in [0u8, 1, 2, 3, 6, 0x0A, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0xFF] {
+                let mut script = vec![sel];
+                let mut n = 0;
+                for cs in [0u8, 1, 2, 3, 0x22, 0xFF] {
+                    for ch in [0u8, 1, 2, 0xFF] {
+                        for (hi, lo) in (0..=10u8).map(|e| (e, 0)).chain([
+                            (5, 1),
+                            (0xFF, 0),
+                            (0, 1),
+                            (0, 3),
+                            (0, 0x81),
+                            (0, 0x82),
+                            (1, 0x82),
+                        ]) {
+                            let k = n % (7 * fills.len());
+                            let len = (k % 7).min(6);
+                            script.extend([rt, req, ch, cs, lo, hi, [0, 1, 8, 255][n % 4], 0]);
+                            script.push(len as u8);
+                            if rt & 0x80 == 0 {
+                                script.extend(&fills[k / 7][..len]);
+                            }
+                            n += 1;
+                            if n % 390 == 0 {
+                                bodies::usb_uac(&script);
+                                script.truncate(1);
+                            }
+                        }
+                    }
+                }
+                bodies::usb_uac(&script);
+            }
+        }
+    }
+}
+
+/// The two controls with data, exhaustively: every length against every
+/// control of every variant.
+#[test]
+fn sound_card_data_lengths() {
+    for sel in 0..0x40u8 {
+        for (rt, index) in (1..=9u16).map(|e| (0x21u8, e << 8)).chain([(0x22, 1), (0x22, 0x81), (0x22, 0x82)])
+        {
+            let mut script = vec![sel];
+            for cs in [1u8, 2] {
+                for len in 0..=6usize {
+                    for v in [0u32, 1, 2, 3, 16_000, 44_100, 48_000, 48_001, 0x8000, 0xFF60, u32::MAX] {
+                        script.extend([rt, 1, 0, cs, index as u8, (index >> 8) as u8, len as u8, 0]);
+                        script.push(len as u8);
+                        let mut d = v.to_le_bytes().to_vec();
+                        d.resize(6, 0);
+                        script.extend(&d[..len]);
+                    }
+                }
+            }
+            bodies::usb_uac(&script);
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! Playing time from the first bytes of a stream, where the format puts it
 //! there: FLAC `STREAMINFO`, the MPEG Xing/Info/VBRI header (or the
-//! bitrate of a constant-rate stream), WAV `fmt `/`data`, AIFF `COMM`.
+//! bitrate of a constant-rate stream), WAV `fmt `/`data`, AIFF `COMM`, the
+//! first WavPack block header, the Monkey's Audio header.
 
 use orpheus_audio::probe::{MpegHeader, Sync, find_mpeg_sync};
 use orpheus_audio::{Format, View};
@@ -26,6 +27,8 @@ pub fn duration_ms(format: Format, head: &[u8], head_at: u64, file_len: u64) -> 
         Format::Mpeg => mpeg(head, file_len.saturating_sub(head_at)),
         Format::Wav => wav(head),
         Format::Aiff => aiff(head),
+        Format::WavPack => wavpack(head),
+        Format::Ape => ape(head),
         _ => None,
     }
 }
@@ -125,6 +128,48 @@ fn aiff(h: &[u8]) -> Option<u32> {
     None
 }
 
+/// Total frames and the rate's code; an unusual rate (code 15) is in the
+/// first block's metadata, id 0x27.
+fn wavpack(h: &[u8]) -> Option<u32> {
+    const RATES: [u32; 15] = [
+        6000, 8000, 9600, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000,
+        192_000,
+    ];
+    let total = le32(h, 12)?;
+    if h.get(..4)? != b"wvpk" || total == u32::MAX {
+        return None;
+    }
+    let high = u64::from(*h.get(11)?);
+    let frames = (u64::from(total) + (high << 32)).saturating_sub(high);
+    let code = (le32(h, 24)? >> 23 & 15) as usize;
+    if let Some(&rate) = RATES.get(code) {
+        return ms(frames, rate);
+    }
+    let mut o = 32;
+    while let Some(&[id, n]) = h.get(o..o + 2).and_then(|b| b.first_chunk()) {
+        let (mut head, mut size) = (2, usize::from(n) * 2);
+        if id & 0x80 != 0 {
+            size += usize::from(*h.get(o + 2)?) << 9 | usize::from(*h.get(o + 3)?) << 17;
+            head = 4;
+        }
+        if id & 0x3F == 0x27 {
+            return ms(frames, le32(h, o + head)? & if id & 0x40 != 0 { 0xFF_FFFF } else { 0x7FFF_FFFF });
+        }
+        o += head + size;
+    }
+    None
+}
+
+/// Files of version 3.98 and later (earlier ones do not play).
+fn ape(h: &[u8]) -> Option<u32> {
+    if h.get(..4)? != b"MAC " || u16::from_le_bytes([*h.get(4)?, *h.get(5)?]) < 3980 {
+        return None;
+    }
+    let p = h.get(le32(h, 8)? as usize..)?;
+    let (per_frame, last, frames) = (le32(p, 4)?, le32(p, 8)?, le32(p, 12)?);
+    ms(u64::from(frames.checked_sub(1)?) * u64::from(per_frame) + u64::from(last), le32(p, 20)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +229,22 @@ mod tests {
         // 44100 as 80-bit extended.
         a.extend_from_slice(&[0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]);
         assert_eq!(duration_ms(Format::Aiff, &a, 0, 1 << 22), Some(2000));
+    }
+
+    #[test]
+    fn wavpack_and_ape() {
+        let wv = include_bytes!("../../codecs/wavpack/tests/data/sine_44100_2.wv");
+        assert_eq!(duration_ms(Format::WavPack, wv, 0, 1 << 20), Some(300));
+        assert_eq!(duration_ms(Format::WavPack, &wv[..20], 0, 1 << 20), None);
+        // The rate in a metadata piece of its own.
+        let mut odd = Vec::from(&wv[..32]);
+        odd[26] |= 0x80;
+        odd[27] |= 0x07;
+        assert_eq!(duration_ms(Format::WavPack, &odd, 0, 1 << 20), None);
+        odd.extend_from_slice(&[0x21, 1, 0, 0, 0x67, 2, 0x58, 0xAC, 0, 0]);
+        assert_eq!(duration_ms(Format::WavPack, &odd, 0, 1 << 20), Some(299));
+        let ape = include_bytes!("../../codecs/ape/tests/data/fast_8000_1.ape");
+        assert_eq!(duration_ms(Format::Ape, ape, 0, 1 << 20), Some(9500));
+        assert_eq!(duration_ms(Format::Ape, &ape[..70], 0, 1 << 20), None);
     }
 }

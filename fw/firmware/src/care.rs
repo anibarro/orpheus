@@ -157,8 +157,10 @@ async fn format_unmounted(slot: &mut Option<Volume<'static, Card>>, arena: &mut 
 /// ended instead: after a failed format neither "Try again" nor a restart
 /// could format the card, and a storage request was never answered.
 pub async fn rescue(slot: &mut Option<Volume<'static, Card>>, arena: &mut [u8]) {
-    crate::state::CARD_READY.store(false, Ordering::Relaxed);
+    // Only without a volume: this also runs after every USB card reader
+    // session, and clearing the flag there left "No card" on every app.
     while slot.is_none() {
+        crate::state::CARD_READY.store(false, Ordering::Relaxed);
         match select3(
             crate::media::REQS.receive(),
             crate::audio::CMDS.receive(),

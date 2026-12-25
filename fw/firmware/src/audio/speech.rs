@@ -14,7 +14,8 @@
 //!   Music takes the DAC back with [`end_alone`].
 
 use super::{DAC_CH, DmaCh, HALF, PCM_ADDR, PCM_FRAMES, PLAYED, PcmOut, RATE, dac};
-use core::sync::atomic::Ordering;
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicBool, Ordering};
 use orpheus_tts::mix::{self, Mixer, Source};
 
 use crate::speech::{
@@ -36,19 +37,26 @@ struct Rt {
     clear_to: u32,
 }
 
-static mut RT: Option<Rt> = None;
+/// Written by the first [`rt`]. Not an `Option`: its `None` is not all zeros,
+/// so these 276 B were in the resident image (`.data`) instead of `.bss`.
+static mut RT: MaybeUninit<Rt> = MaybeUninit::uninit();
+static RT_BUILT: AtomicBool = AtomicBool::new(false);
 
 /// The card task's speech state (built on first use).
 #[inline(never)]
 fn rt() -> &'static mut Rt {
     // SAFETY: only the card task (one task on the RT executor) calls this.
     let slot = unsafe { &mut *(&raw mut RT) };
-    slot.get_or_insert_with(|| Rt {
-        mix: Mixer::new(mix::RATE),
-        src: RingSource::new(),
-        out: PcmOut::new(),
-        clear_to: 0,
-    })
+    if !RT_BUILT.swap(true, Ordering::Relaxed) {
+        slot.write(Rt {
+            mix: Mixer::new(mix::RATE),
+            src: RingSource::new(),
+            out: PcmOut::new(),
+            clear_to: 0,
+        });
+    }
+    // SAFETY: written above, now or in an earlier call.
+    unsafe { slot.assume_init_mut() }
 }
 
 /// Speech to mix: a cheap test for `Out::piece` (every piece).

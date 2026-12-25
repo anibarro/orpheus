@@ -169,6 +169,14 @@ pub struct Media {
     indexed: HashSet<u32>,
     win0: u32,
     pending_win: Option<(u32, u64)>,
+    /// Set: every folder and library list opened from now on is empty, and
+    /// the card needs this many ms to say so. (Elsewhere the simulator
+    /// answers at once; the player never does.)
+    pub empty_after_ms: Option<u64>,
+    /// Time left until that answer; `Some(0)` once it is given.
+    empty_left: Option<u64>,
+    /// The library list opened last under `empty_after_ms`.
+    empty_list: LibList,
     text: Vec<u8>,
     text_file: Option<FileRef>,
     text_win: u32,
@@ -267,6 +275,9 @@ impl Media {
             indexed: HashSet::new(),
             win0: 0,
             pending_win: None,
+            empty_after_ms: None,
+            empty_left: None,
+            empty_list: LibList::Artists,
             text: Vec::new(),
             text_file: None,
             text_win: 0,
@@ -545,6 +556,12 @@ impl Media {
     }
 
     pub fn browse(&mut self, dir: DirId, filter: BrowseFilter) -> Listing {
+        if let Some(ms) = self.empty_after_ms {
+            self.empty_left = Some(ms);
+            self.rows.clear();
+            self.listing = Listing { dir, count: 0, sorted: false, complete: false };
+            return self.listing;
+        }
         if self.listing.dir == dir && self.filter == filter && !self.rows.is_empty() {
             return self.listing;
         }
@@ -1151,6 +1168,15 @@ impl Media {
             self.win0 = w;
             self.data(data::BROWSE);
         }
+        if let Some(left) = self.empty_left.filter(|l| *l > 0) {
+            self.empty_left = Some(left.saturating_sub(ms));
+            if left <= ms {
+                self.listing.complete = true;
+                self.listing.sorted = true;
+                self.data(data::BROWSE);
+                self.data(data::LIBRARY);
+            }
+        }
         if let Some(t) = tick(&mut self.text_pending) {
             self.text_win = t;
             self.data(data::TEXT);
@@ -1357,11 +1383,19 @@ impl Media {
     }
 
     pub fn lib_open(&mut self, list: LibList) -> LibListing {
+        if let Some(ms) = self.empty_after_ms {
+            self.empty_left = Some(ms);
+            self.empty_list = list;
+            return LibListing { list, count: 0, complete: false };
+        }
         let l = self.lib.as_mut().map(|lib| lib.open(self.vol.as_mut().expect("mounted"), list));
         l.unwrap_or(LibListing { list, count: 0, complete: true })
     }
 
     pub fn lib_listing(&self) -> LibListing {
+        if let Some(left) = self.empty_left {
+            return LibListing { list: self.empty_list, count: 0, complete: left == 0 };
+        }
         self.lib
             .as_ref()
             .map_or(LibListing { list: LibList::Artists, count: 0, complete: false }, SimLib::listing)

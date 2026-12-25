@@ -205,3 +205,27 @@ fn root_dir_id() {
     let l = s.sys.browse(DirId::ROOT, Default::default());
     assert!(l.count >= 5);
 }
+
+/// Regression: an empty folder in Files, and an empty list in Music, stayed
+/// a blank screen on the player (2026-12-25, a freshly formatted card):
+/// "Empty folder" was drawn only with a full repaint, and the card's
+/// answer, which comes after the first draw, asked for none. The simulator
+/// answered at once, so no golden image showed it.
+#[test]
+fn regress_empty_folder_stayed_blank() {
+    for (script, screen) in
+        [("goto:Files", "Files"), ("set:library=ready goto:Music wait:100 down*2 ok", "MusicLibrary")]
+    {
+        let mut s = AppSim::new();
+        s.sys.media.empty_after_ms = Some(300);
+        run(&mut s, &format!("{script} wait:100"));
+        assert_eq!(s.screen(), screen, "{script}");
+        let waiting = s.fb.clone();
+        run(&mut s, "wait:400");
+        let told = s.fb.clone();
+        assert!(told != waiting, "{script}: nothing said once the list is known to be empty");
+        s.shell.invalidate();
+        run(&mut s, "wait:20");
+        assert!(told == s.fb, "{script}: a full repaint shows something else");
+    }
+}

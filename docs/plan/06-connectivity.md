@@ -381,6 +381,100 @@ player's **microphone** appears to the host as an audio input.
   volume and route changes, host suspend/resume, re-plug); Windows and
   macOS by the owner (user check). M13 measures its audio quality.
 
+**As built (UAC-1…4, 2026-12-25; the firmware feature `usb-audio` is off
+until it fits, and the personality itself has not run on the player yet).**
+Class, arithmetic and ring: `orpheus_usb::uac` (host-tested); player side:
+`fw/firmware/src/uac.rs`; screen: `orpheus-apps` `screens::soundcard`.
+UAC-0 measured the ground: isochronous OUT, feedback and IN at once at
+high speed, DAC and ADC together at any two rates.
+
+*Changes from the text above:*
+
+* **Volume goes through the host.** The controller has four data FIFOs:
+  playback, feedback, capture and one more; two interrupt endpoints cannot
+  share one (U-USB-16, measured). The one interrupt endpoint is the HID
+  consumer control's; the audio class's change notifications are not in
+  the descriptors. The player's volume keys are sent as HID Volume Up and
+  Down (menu: Mute); the host changes its own volume and sets the feature
+  unit, so both sides agree without a notification. A host that ignores
+  the keys: Up/Down on the sound card's screen set the player's own
+  volume, which the host then does not learn. **Lead's decision; the owner can
+  reverse it** (volume notifications instead of media keys): the endpoint
+  is the only thing to swap.
+* **No choice of the output route.** The Bluetooth module takes its audio
+  behind the headphone amplifier (U-BT-2): muting the amplifier would
+  silence Bluetooth too. The screen names the route.
+* **A packet passes a buffer and the CPU.** One DMA per packet between
+  the FIFO and a word-aligned buffer in SRAM0 (one DMA over several
+  packets does not work, UAC-0), then a conversion into the DAC's ring:
+  the width, the dither, the fades and the monitor touch every sample.
+* **No resampler.** The feedback works, so the adaptive fallback
+  (`uac::adaptive`) stays a host-tested module the firmware does not link.
+* **Memory**: no partition and no statics. While no music plays the
+  decoder's arena is idle; the card task lends about 11 KiB of it for as
+  long as the personality runs, and the DAC's ring is 4 KiB of the PCM
+  ring in SRAM3.
+  The packet handler runs in the USB interrupt and is resident with
+  everything it reaches, about 4 KB; it is written so that it cannot
+  panic, because the panics' text would add 12 KB (`check-resident`).
+
+*Details:*
+
+* Descriptors (golden: `crates/orpheus-usb/tests/uac/*.txt`): alternate
+  settings 1 (16 bit) and 2 (24 bit: 4-byte slots in UAC2, 3-byte in
+  UAC1); packets every 1 ms at both speeds, at most nominal + 1 frames;
+  playback 44.1/48 kHz, capture 16/48 kHz or, through the clock selector,
+  at the playback's rate (loopback). 96 kHz waits for U-AUD-2.
+* Ring: 1,024 frames, kept at 384 (8 ms at 48 kHz). Feedback: the rate
+  measured over about a second of bus frames plus 2 frames/s per frame of
+  distance, within ±1 %. Simulated ±2,000 ppm, 0.7 ms jitter, missed
+  readings.
+* **Gaps**: hosts pause (75 ms measured). A ring that runs low is faded out
+  over what is left, refilled to its target with the next packet and
+  faded in (2 ms); a ring too full fades out, drops packets down to its
+  target and fades in. Both are counted on the screen; a stop over half a
+  second is a pause and is not.
+* Volume: 0…−60 dB on the DAC's digital volume (0.375 dB steps); input
+  gain on the ADC's digital gain (0.526 dB), AGC off.
+* Monitor: the microphone is added to the ring 3 ms ahead of the DAC,
+  while the ADC runs at the playback's rate.
+* The developer channel stays on EP0. Its WebUSB interface is left out
+  (`embassy-usb` is built for four interfaces, the card has four), so the
+  browser tools cannot open the player while it is a sound card.
+* **One user of the output and the microphone at a time.** What the user
+  starts last has them; the computer sees an ended card unplugged:
+
+  | | starts while the card is on | when the card starts |
+  |---|---|---|
+  | Music, the Sequencer | the card ends | stops, its place kept |
+  | Radio | the card ends; both go on if the radio is the card's source | stops, unless it is the source |
+  | Recording, the radio's tape | the card ends (the Recorder's meters alone do not end it) | ends, the file saved |
+  | Jack tools | the card ends | end |
+  | A book read aloud | the card ends | waits until the card ends |
+  | Alarm, timer | sounds instead of the computer, at the player's volume; the card stays | rings on |
+  | Screen reader, key click | silent | silent |
+
+  OK, Next and Prev with the screen off or the keys locked are the
+  computer's, as the volume keys are. In the firmware the card task sees
+  what needs its arena (music, recordings, Jack tools) and `Fw` the rest;
+  both call `uac::end`. Tests: `sim/tests/soundcard.rs`, `one_output`.
+* **The microphone is sent only while the panel shows it.** While a
+  computer records it, the status bar has a red microphone beside the
+  battery (the one icon that is never left out), a full screen a badge in
+  its corner. Until the frame with the icon is on the panel, and whenever
+  the panel is dark, the packets carry silence. A computer that begins to
+  record lights the screen, which then does not time out; the Power key
+  still darkens it. The radio and the played sound as sources need none of
+  this.
+* **Refusing it**: Menu › Source › No input (kept): the computer is offered
+  an output only. Mute input is for the moment: it is the feature unit's
+  mute, which the computer can take back.
+* Not measured: streaming at full speed (UAC1), drift over 5 minutes and
+  more, the analogue output, the microphone over USB. Run list:
+  `docs/status-inbox/UAC-2-device.md`; script `tools/uac/alsa_test.py`.
+* A USB MIDI interface (SEQ-2's clock output) needs a fifth endpoint and
+  has no FIFO left beside the duplex card.
+
 ## 3. Disk and CD emulation ("USB Drive" app)
 
 Purpose: boot a computer from an `.iso` or `.img` on the card.

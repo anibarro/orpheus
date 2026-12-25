@@ -1029,3 +1029,33 @@ symbols = [
     "orpheus_codec_ape::range::*",
     "orpheus_codec_ape::ApeDecoder>::*",
 ]
+
+# AAC and ALAC per frame (AU-10, 2026-12-25; firmware features `aac` and
+# `alac`, off: without them these clusters are empty and take no room). The
+# image did not link with AAC, so the places are not tuned: no `starts_over`
+# (it may leave up to 31 lines empty), and AAC's 20 lines or so do not fit
+# the cache beside the playback clusters' 32, like Vorbis and Opus, which
+# also play at High. To do with the first image that has room: `xtask dev
+# prof --faults` of both, then `starts_over = "mp3-frame"` for ALAC. They
+# come last so that they do not move the clusters above, whose places count.
+[[cluster]]
+name = "alac-frame"
+bins = ["firmware"]
+fits_with = ["play-pcm", "play-block", "play-fill"]
+symbols = [
+    "<orpheus_codec_alac::AlacDecoder as orpheus_audio::decoder::Decoder>::decode",
+    "orpheus_codec_alac::frame::*",
+    "<orpheus_codec_alac::frame::*",
+    "<orpheus_mp4::track::Track>::next",
+]
+
+[[cluster]]
+name = "aac-frame"
+bins = ["firmware"]
+symbols = [
+    "<orpheus_codec_aac::AacDecoder as orpheus_audio::decoder::Decoder>::decode",
+    "orpheus_codec_aac::channel::*",
+    "<orpheus_codec_aac::channel::*",
+    "orpheus_codec_aac::math::dct4",
+    "<orpheus_codec_aac::Adts>::*",
+]

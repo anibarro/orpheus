@@ -115,7 +115,9 @@ pub fn kind_of(name: &str, is_dir: bool) -> EntryKind {
         EntryKind::OtpImport
     } else if is_audio_name(name) {
         EntryKind::Audio
-    } else if ext_is(name, &["m3u", "m3u8", "pls"]) {
+    } else if ext_is(name, &["m3u", "m3u8", "pls"])
+        || (crate::services::playlist::ON && ext_is(name, &["cue"]))
+    {
         EntryKind::Playlist
     } else if ext_is(name, &["jpg", "jpeg", "png", "bmp", "gif", "qoi"]) {
         EntryKind::Image

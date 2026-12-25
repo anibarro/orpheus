@@ -132,6 +132,16 @@ pub struct Ask {
     pub dec_us: u32,
 }
 
+/// Whether books card work goes before the piece of a job (a listing, an
+/// Up next title, a playlist's step) when both may wait. A listing is short
+/// and goes first. A playlist's work (`long`: a folder of thousands of
+/// tracks into a list, entries looked up one by one) takes turns with it:
+/// a book being read aloud needs its next page within seconds.
+#[must_use]
+pub fn books_first(books: bool, job: bool, long: bool, job_ran: bool) -> bool {
+    books && (!job || (long && job_ran))
+}
+
 /// What [`decide`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -1011,5 +1021,30 @@ mod tests {
         let p = Piece::new(0, 10_000, 0).with_io(0x1_FFFF);
         assert!(!p.worked(0x1_FFFF) && p.worked(0x2_0000));
         assert_eq!(core::mem::size_of::<Option<Piece>>(), 28);
+    }
+
+    /// 2026-12-25, found while merging read aloud with the playlists: the
+    /// books' card work came after every job, and a playlist's (thousands
+    /// of entries, one or a few a chore) is one job for minutes: the book
+    /// read aloud over the music fell silent until it was done.
+    #[test]
+    fn regress_a_long_playlist_leaves_read_aloud_its_turns() {
+        // 1000 steps of a playlist's work; a book asks all the time.
+        let (mut ran, mut wait, mut most) = (false, 0, 0);
+        let mut left = 1000;
+        while left > 0 {
+            if books_first(true, true, true, ran) {
+                (ran, wait) = (false, 0);
+            } else {
+                (ran, wait, left) = (true, wait + 1, left - 1);
+                most = most.max(wait);
+            }
+        }
+        assert_eq!(most, 1, "jobs in a row while the book waited");
+        // A listing goes first, and nothing waits for work that is not there.
+        assert!(!books_first(true, true, false, true));
+        assert!(books_first(true, false, false, true));
+        assert!(!books_first(false, true, true, true));
+        assert!(!books_first(false, false, false, false));
     }
 }

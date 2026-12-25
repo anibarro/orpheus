@@ -211,6 +211,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bringup-uac"
+version = "0.1.0"
+dependencies = [
+ "atj2157-hal",
+ "critical-section",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-sync",
+ "embassy-time",
+ "embassy-usb",
+ "embassy-usb-driver",
+ "orpheus-proto",
+ "orpheus-usb",
+ "static_cell",
+ "yoton-bsp",
+]
+
+[[package]]
 name = "bringup-usb"
 version = "0.1.0"
 dependencies = [
@@ -665,6 +683,7 @@ dependencies = [
  "orpheus-otp",
  "orpheus-pager",
  "orpheus-player",
+ "orpheus-playlist",
  "orpheus-power",
  "orpheus-proto",
  "orpheus-rec",
@@ -884,6 +903,22 @@ name = "orpheus-bt"
 version = "0.1.0"
 
 [[package]]
+name = "orpheus-codec-aac"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-mp4",
+]
+
+[[package]]
+name = "orpheus-codec-alac"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-mp4",
+]
+
+[[package]]
 name = "orpheus-codec-ape"
 version = "0.1.0"
 dependencies = [
@@ -953,6 +988,8 @@ name = "orpheus-codecs"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-aac",
+ "orpheus-codec-alac",
  "orpheus-codec-ape",
  "orpheus-codec-flac",
  "orpheus-codec-mp3",
@@ -961,6 +998,7 @@ dependencies = [
  "orpheus-codec-vorbis",
  "orpheus-codec-wav",
  "orpheus-codec-wavpack",
+ "orpheus-mp4",
 ]
 
 [[package]]
@@ -1042,6 +1080,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-mp4"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+]
+
+[[package]]
 name = "orpheus-ogg"
 version = "0.1.0"
 dependencies = [
@@ -1071,6 +1116,14 @@ version = "0.1.0"
 dependencies = [
  "orpheus-fs",
  "orpheus-proto",
+]
+
+[[package]]
+name = "orpheus-playlist"
+version = "0.1.0"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-meta",
 ]
 
 [[package]]
@@ -1150,6 +1203,7 @@ dependencies = [
  "embassy-futures",
  "embassy-usb",
  "embassy-usb-driver",
+ "orpheus-dsp",
  "orpheus-fs",
  "orpheus-proto",
 ]

@@ -103,9 +103,17 @@ pub const fn kind_of_code(c: u32) -> LibKind {
         2 => LibKind::Genre,
         3 => LibKind::GenreArtist,
         4 => LibKind::GenreAlbum,
+        PLAYLIST => LibKind::Playlist,
         _ => LibKind::Track,
     }
 }
+
+/// `Row::file.dir` of a track, a playlist, a playlist's missing entry.
+#[cfg_attr(not(feature = "playlists"), allow(dead_code))]
+pub const TRACK: u32 = kind_code(ItemKind::Track);
+pub const PLAYLIST: u32 = 6;
+#[cfg_attr(not(feature = "playlists"), allow(dead_code))]
+pub const MISSING: u32 = 7;
 
 fn now_ms() -> u64 {
     time::now_us() / 1000
@@ -163,7 +171,7 @@ impl LibState {
         }
         self.miss_dir = None;
         self.generation = self.generation.wrapping_add(1);
-        if l.is_none() {
+        if l.is_none() && self.list.is_none_or(LibList::in_library) {
             self.list = None;
         }
     }
@@ -185,7 +193,16 @@ type Slot = Option<Suspended>;
 /// task lends to everything else is shorter by this much). No playback
 /// uses that part: the largest decoder need (Opus, 60,008 B) plus the 2 KiB
 /// kept free while playing leave 3.4 KiB of the 64 KiB unused.
-pub const STATE: usize = SLOT_BYTES + ((core::mem::size_of::<Option<Place>>() + 7) & !7);
+pub const STATE: usize = PLACE_END + LISTS_BYTES;
+const PLACE_END: usize = SLOT_BYTES + ((core::mem::size_of::<Option<Place>>() + 7) & !7);
+#[cfg(feature = "playlists")]
+const LISTS_BYTES: usize = (core::mem::size_of::<Lists>() + 7) & !7;
+#[cfg(not(feature = "playlists"))]
+const LISTS_BYTES: usize = 0;
+/// The playlists' state (`crate::playlists`), after the place.
+#[cfg(feature = "playlists")]
+type Lists = Option<crate::playlists::State>;
+const _: () = assert!(crate::audio::ARENA - STATE >= 60_008 + 2048);
 const SLOT_BYTES: usize = (core::mem::size_of::<Slot>() + 7) & !7;
 
 /// Where the [`Slot`] is ([`init`]); only the card task touches it.
@@ -204,6 +221,8 @@ pub fn init(mem: &'static mut [u8]) {
         unsafe {
             p.write(None);
             p.cast::<u8>().add(SLOT_BYTES).cast::<Option<Place>>().write(None);
+            #[cfg(feature = "playlists")]
+            p.cast::<u8>().add(PLACE_END).cast::<Lists>().write(None);
             *(&raw mut SLOT) = p;
         }
     }
@@ -226,6 +245,18 @@ fn place_ref() -> Option<&'static mut Option<Place>> {
     unsafe {
         let p = *(&raw const SLOT);
         if p.is_null() { None } else { p.cast::<u8>().add(SLOT_BYTES).cast::<Option<Place>>().as_mut() }
+    }
+}
+
+/// The playlists' state. `None` before [`init`].
+#[cfg(feature = "playlists")]
+pub fn lists_ref() -> Option<&'static mut Lists> {
+    const { assert!(core::mem::align_of::<Lists>() <= 8) };
+    // SAFETY: as `place_ref`: written by `init`, only the card task calls
+    // this, and no caller keeps the borrow over another call.
+    unsafe {
+        let p = *(&raw const SLOT);
+        if p.is_null() { None } else { p.cast::<u8>().add(PLACE_END).cast::<Lists>().as_mut() }
     }
 }
 
@@ -289,6 +320,8 @@ fn open_into(io: &Io<'_, '_>, st: &mut LibState) -> bool {
 /// After a mount: open the library; without one, build it soon.
 pub async fn mounted(vol: &mut Vol, srv: &mut Server) {
     let st = &mut srv.lib;
+    #[cfg(feature = "playlists")]
+    crate::playlists::mounted(vol);
     if !with_lib_io(vol, Mode::Read, |io| open_into(io, st)).await {
         srv.lib.due = Some(now_ms() + START_DELAY_MS);
     }
@@ -310,6 +343,8 @@ pub fn card_leaving(srv: &mut Server) {
 /// The card is back from the USB host: open the library again and update
 /// it soon (the host may have changed the music).
 pub async fn card_back(vol: &mut Vol, srv: &mut Server) {
+    #[cfg(feature = "playlists")]
+    crate::playlists::mounted(vol);
     let st = &mut srv.lib;
     with_lib_io(vol, Mode::Read, |io| open_into(io, st)).await;
     srv.lib.due = Some(now_ms() + UPDATE_DELAY_MS);
@@ -558,6 +593,14 @@ fn load_letters(io: &Io<'_, '_>, lib: &Library, l: List, count: u32, lgen: u32) 
 
 /// Make `list` the listing (`Req::LibList`).
 pub async fn open_list(vol: &mut Vol, srv: &mut Server, list: LibList) {
+    #[cfg(feature = "playlists")]
+    {
+        crate::playlists::hide();
+        if !list.in_library() {
+            crate::playlists::open_list(srv, list);
+            return;
+        }
+    }
     let dir = list_dir(list);
     let lgen = srv.start_listing(dir);
     srv.lib.list = Some(list);
@@ -577,6 +620,11 @@ pub async fn open_list(vol: &mut Vol, srv: &mut Server, list: LibList) {
 
 /// The window of the library listing from near `first` (`Req::Want`).
 pub async fn window(vol: &mut Vol, srv: &Server, first: u32) {
+    #[cfg(feature = "playlists")]
+    if srv.lib.list.is_some_and(|l| !l.in_library()) {
+        crate::playlists::window(first);
+        return;
+    }
     let (Some(lib), Some(list)) = (srv.lib.lib.as_ref(), srv.lib.list) else { return };
     let (dir, lgen) = (list_dir(list), srv.listing_gen());
     with_lib(vol, lib, |io| publish_list(io, lib, list, dir, lgen, Some(first))).await;

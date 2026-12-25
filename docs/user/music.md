@@ -38,13 +38,14 @@ card is changed.
 
 ## Playing
 
-* **Formats**: MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex, WavPack and
-  Monkey's Audio (APE), and MIDI files (below). AAC and ALAC are **in
-  progress**.
-* **WavPack** (`.wv`): lossless and hybrid files, mono and stereo. A `.wvc`
-  correction file next to a hybrid file is not used. DSD and surround files
-  do not play.
-* **Monkey's Audio** (`.ape`): the levels Fast, Normal and High, of files
+* **Formats**: MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI
+  files (below). AAC, ALAC, WavPack and Monkey's Audio (APE) are **in
+  progress**: their decoders are built, but the player's firmware has no
+  room for them yet.
+* **WavPack** (`.wv`, once it is in): lossless and hybrid files, mono and
+  stereo. A `.wvc` correction file next to a hybrid file is not used. DSD
+  and surround files do not play.
+* **Monkey's Audio** (`.ape`, once it is in): the levels Fast, Normal and High, of files
   made with version 3.99 or later. Extra High and Insane need
   more memory and processor time than the player has, and are skipped.
   Seeking takes longer than in other formats: decoding starts up to seven
@@ -73,7 +74,11 @@ enough, it leaves out the effects (chorus, delay, reverb) and then some
 notes rather than stop. The lyrics of `.kar` files show in the
 simulator; on the player that view is **in progress**.
 
+## Playlists
+
+Music › Playlists: [Playlists](playlists.md). Not on the player yet.
+
 ## Not yet
 
-**In progress**: playlists (`.m3u`), Favourites, fades on skip, playback
-speed (hidden until it is built).
+**In progress**: fades on skip, playback speed (hidden until it is
+built).

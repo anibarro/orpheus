@@ -50,6 +50,9 @@ use embassy_usb_driver as drv;
 
 use crate::interrupt::{self, Level};
 
+#[cfg(feature = "usb-iso")]
+pub mod iso;
+
 const BASE: usize = 0xC014_0000;
 const fn r(off: usize) -> Reg {
     Reg::at(BASE + off)
@@ -225,6 +228,8 @@ fn on_irq() {
     }
     if g & 2 != 0 {
         let s = GISR1.read() & !GIMR1.read();
+        #[cfg(feature = "usb-iso")]
+        let s = iso::service(s);
         for (k, waker) in FIFO_WAKERS.iter().enumerate() {
             let bits = 3u32 << (2 * k);
             if s & bits != 0 {
@@ -259,6 +264,8 @@ fn hw_bus_reset() {
     GIMR1.write(0x000F_00FF);
     CONFIGURED.store(false, Ordering::Relaxed);
     FIFO_OUT_READY.store(0, Ordering::Relaxed);
+    #[cfg(feature = "usb-iso")]
+    iso::on_reset();
     DMA_EN.write(1);
     // EP0 starts clean: a SETUP latched before the reset is stale, and the
     // SETUP interrupt is unmasked whatever became of an earlier read (it is

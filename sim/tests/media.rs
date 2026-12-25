@@ -82,7 +82,7 @@ fn accelerated_scroll_crosses_the_big_folder() {
 fn delete_updates_the_listing() {
     let mut s = sim("next ok down*2 ok down*2 ok ok wait:100");
     let before = s.sys.listing().count;
-    run(&mut s, "menu down*5 ok next ok wait:100");
+    run(&mut s, "menu down*6 ok next ok wait:100");
     assert_eq!(s.sys.listing().count, before - 1);
     assert!(s.sys.media.log.iter().any(|l| l.contains("deleted /Music/Sigur Rós/Takk…/01 Glósóli.mp3")));
 }

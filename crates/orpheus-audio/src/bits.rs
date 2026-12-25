@@ -90,6 +90,23 @@ impl<'a> BitReader<'a> {
         ((v << (32 - n)) as i32) >> (32 - n)
     }
 
+    /// The next `n` (1..=32) bits, not consumed.
+    #[inline]
+    pub fn peek(&mut self, n: u32) -> u32 {
+        if self.nbits < n {
+            self.refill();
+        }
+        (self.cache >> (64 - n)) as u32
+    }
+
+    /// Consume `n` (0..=32) bits just [peeked](Self::peek).
+    #[inline]
+    pub fn drop(&mut self, n: u32) {
+        let n = n.min(self.nbits);
+        self.cache <<= n;
+        self.nbits -= n;
+    }
+
     #[inline]
     pub fn bit(&mut self) -> bool {
         self.read(1) != 0
@@ -184,7 +201,9 @@ mod tests {
         assert!(!r.overrun());
         assert_eq!(r.read(7), 0);
         assert!(!r.overrun());
-        r.read(1);
+        assert_eq!(r.peek(9), 0);
+        assert!(!r.overrun());
+        r.drop(1);
         assert!(r.overrun());
         let mut z = BitReader::new(View::new(&[0u8; 4], &[]));
         let c = z.unary();

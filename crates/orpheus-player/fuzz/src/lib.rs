@@ -124,6 +124,7 @@ fn command(o: &mut Ops<'_>) -> Command {
         18 => Command::SleepAfterTrack,
         19 => Command::Gapless(o.b() & 1 != 0),
         20 => Command::AutoBookmark(o.b() & 1 != 0),
+        21 => Command::StartAt(o.u32()),
         // As the firmware's queue edit sends it: the current track keeps
         // its position, which is inside the new queue (`queue::edit` only
         // removes tracks after it, so the queue is never empty).

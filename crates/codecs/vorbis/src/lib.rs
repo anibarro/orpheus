@@ -163,7 +163,8 @@ impl VorbisDecoder<'_> {
         let id = setup::ident(&mut Bits::new(v, &pk[0])).map_err(bad)?;
         match peek_packets(&v, src.at_end(), &mut pk) {
             Ok(()) => {
-                let sz = setup::setup(&mut Bits::new(v, &pk[2]), &id, None).map_err(bad)?;
+                let mut sz = Sizes::default();
+                setup::setup(&mut Bits::new(v, &pk[2]), &id, &mut sz, None).map_err(bad)?;
                 Ok((id, Some(sz)))
             }
             Err(PageErr::Need(n)) if n <= MAX_PEEK && !src.at_end() => Err(OpenError::NeedData(n)),
@@ -179,7 +180,8 @@ impl VorbisDecoder<'_> {
     #[inline(never)]
     fn load_setup(&mut self, v: View<'_>, p: &Packet) -> Result<(), DecodeError> {
         let fail = |e: SetupError| DecodeError::Unsupported(bad(e));
-        let sz = setup::setup(&mut Bits::new(v, p), &self.id, None).map_err(fail)?;
+        let mut sz = Sizes::default();
+        setup::setup(&mut Bits::new(v, p), &self.id, &mut sz, None).map_err(fail)?;
         let full = |e: orpheus_audio::ArenaFull| {
             DecodeError::Unsupported(Unsupported::ArenaTooSmall { needed: e.needed, capacity: e.capacity })
         };
@@ -194,7 +196,7 @@ impl VorbisDecoder<'_> {
             modes: ar.slice::<Mode>(sz.modes).map_err(full)?,
         };
         self.bufs.classes = ar.slice::<u8>(sz.classes.max(1)).map_err(full)?;
-        setup::setup(&mut Bits::new(v, p), &self.id, Some((&mut s, &sz))).map_err(fail)?;
+        setup::setup(&mut Bits::new(v, p), &self.id, &mut sz, Some(&mut s)).map_err(fail)?;
         self.setup = Some(s);
         Ok(())
     }

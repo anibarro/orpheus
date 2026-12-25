@@ -562,6 +562,9 @@ pub struct PlayerSnap {
     pub rate: u32,
     pub channels: u8,
     pub bits: u8,
+    /// The time stretch has no room beside this decoder (`audio::tempo`).
+    #[cfg(feature = "speed")]
+    pub fixed_speed: bool,
     /// Average bit rate, kbit/s (`orpheus_apps::services::average_kbps`).
     pub kbps: u16,
     pub a_ms: Option<u32>,
@@ -590,6 +593,24 @@ pub struct PlayerSnap {
 }
 
 impl PlayerSnap {
+    /// This track plays at 1× whatever the setting (without the feature
+    /// `speed`, every one: nobody asks, no room is kept for the answer).
+    #[must_use]
+    pub const fn is_fixed_speed(&self) -> bool {
+        #[cfg(feature = "speed")]
+        return self.fixed_speed;
+        #[cfg(not(feature = "speed"))]
+        true
+    }
+
+    #[cfg_attr(not(feature = "speed"), allow(clippy::unused_self, clippy::needless_pass_by_ref_mut))]
+    pub fn fix_speed(&mut self, _fixed: bool) {
+        #[cfg(feature = "speed")]
+        {
+            self.fixed_speed = _fixed;
+        }
+    }
+
     pub const IDLE: PlayerSnap = PlayerSnap {
         source: Source::Idle,
         position_ms: 0,
@@ -606,6 +627,8 @@ impl PlayerSnap {
         rate: 0,
         channels: 0,
         bits: 0,
+        #[cfg(feature = "speed")]
+        fixed_speed: false,
         kbps: 0,
         a_ms: None,
         b_ms: None,
@@ -661,7 +684,7 @@ impl BmWin {
 }
 
 pub static BROWSE: Mutex<RefCell<BrowseWin>> = Mutex::new(RefCell::new(BrowseWin::EMPTY));
-pub static TEXT: Mutex<RefCell<TextWin>> = Mutex::new(RefCell::new(TextWin::EMPTY));
+const _: () = assert!(TEXT_WIN <= orpheus_proto::prof::PARCEL_MAX);
 pub static PLAYER: Mutex<RefCell<PlayerSnap>> = Mutex::new(RefCell::new(PlayerSnap::IDLE));
 
 /// Indexed tags for the open track. Keep these separate from the UI snapshot.
@@ -1103,13 +1126,14 @@ impl Server {
         }
     }
 
-    async fn cursor(vol: &mut Vol, entry: Option<FileRef>) -> Option<DirCursor> {
+    /// `e` is only scratch: the caller has a [`DirEntry`] for the listing
+    /// anyway (888 B of the card task's future each, RAM-1).
+    async fn cursor(vol: &mut Vol, entry: Option<FileRef>, e: &mut DirEntry) -> Option<DirCursor> {
         match entry {
             None => Some(vol.root()),
             Some(f) => {
-                let mut e = DirEntry::new();
-                vol.open_locator(loc(f), &mut e).await.ok()?;
-                vol.dir_cursor(&e).ok()
+                vol.open_locator(loc(f), e).await.ok()?;
+                vol.dir_cursor(e).ok()
             }
         }
     }
@@ -1350,7 +1374,8 @@ impl Server {
         self.lgen = self.lgen.wrapping_add(1);
         let lgen = self.lgen;
         let listing_of = |count, sorted| Listing { dir, count, sorted, complete: true };
-        let Some(start) = Self::cursor(vol, entry).await else {
+        let mut e = DirEntry::new();
+        let Some(start) = Self::cursor(vol, entry, &mut e).await else {
             self.dircl = u32::MAX;
             critical_section::with(|cs| {
                 let mut w = BROWSE.borrow(cs).borrow_mut();
@@ -1370,7 +1395,6 @@ impl Server {
             return;
         }
         let mut cur = start;
-        let mut e = DirEntry::new();
         // The index's signature covers every entry, shown or not.
         let mut sig = Signature::default();
         let mut n = 0u32;
@@ -1678,7 +1702,7 @@ impl Server {
     /// The listing (published unsorted) has no current index: its folder's
     /// cursor read again for the background build (`Job::Unsorted`).
     async fn unsorted(&mut self, vol: &mut Vol) {
-        if let Some(start) = Self::cursor(vol, self.entry).await {
+        if let Some(start) = Self::cursor(vol, self.entry, &mut DirEntry::new()).await {
             self.want_build(start, Spec::from(self.filter));
         }
     }
@@ -1694,6 +1718,7 @@ impl Server {
         mut skip: u32,
         mut n: u32,
     ) {
+        let mut e = DirEntry::new();
         let mut cur = match cur {
             Some(c) => c,
             None => {
@@ -1701,14 +1726,13 @@ impl Server {
                 // asked for one by one after it.
                 crate::audio::piece_left();
                 let k = ((start / WINDOW) as usize).min(CHECKPOINTS - 1);
-                let Some(mut c) = Self::cursor(vol, self.entry).await else { return };
+                let Some(mut c) = Self::cursor(vol, self.entry, &mut e).await else { return };
                 if vol.seek_dir(&mut c, self.checkpoints[k]).await.is_err() {
                     return;
                 }
                 c
             }
         };
-        let mut e = DirEntry::new();
         while n < WINDOW {
             if !crate::audio::piece_left() {
                 self.job = Some(Job::Win { cur: Some(cur), start, skip, n });
@@ -1991,10 +2015,10 @@ impl Server {
 
     /// Before the card goes to the USB host: no index is trusted after it
     /// comes back; a build in progress is given up and its files removed.
-    pub async fn card_leaving(&mut self, vol: &mut Vol) {
+    pub async fn card_leaving(&mut self, vol: &mut Vol, scratch: &mut [u8]) {
         // Books: the reading state and the files its jobs left, written
         // before the card goes.
-        Own(crate::books::card_leaving(vol)).await;
+        Own(crate::books::card_leaving(vol, scratch)).await;
         crate::library::card_leaving(self);
         // The host may rename or replace queued files: no Up next title is
         // kept across the hand-over.
@@ -2024,7 +2048,7 @@ impl Server {
         }
         let start = first.saturating_sub(WINDOW / 4).min(self.count.saturating_sub(1));
         let k = ((start / WINDOW) as usize).min(CHECKPOINTS - 1);
-        let Some(mut cur) = Self::cursor(vol, self.entry).await else { return };
+        let Some(mut cur) = Self::cursor(vol, self.entry, &mut e).await else { return };
         if vol.seek_dir(&mut cur, self.checkpoints[k]).await.is_err() {
             return;
         }
@@ -2070,14 +2094,10 @@ impl Server {
                 }
             }
         }
-        let text = &*buf;
-        critical_section::with(|cs| {
-            let mut w = TEXT.borrow(cs).borrow_mut();
-            w.file = file;
-            w.offset = offset;
-            w.len = got as u32;
-            w.buf[..got].copy_from_slice(&text[..got]);
-        });
+        // To the UI through the profiler's block (RAM-1; `false` while a
+        // capture has it: the viewer asks again at the next key).
+        let head = [file.dir, file.index, offset, got as u32];
+        critical_section::with(|cs| atj2157_hal::prof::parcel_put(cs, head, &buf[..got]));
         ready(tag::TEXT);
     }
 
@@ -2259,6 +2279,7 @@ impl Server {
             // the UI into the watchdog (2,061 entries read by then).
             if steps.is_multiple_of(8) {
                 let took = embassy_time::Instant::now().saturating_duration_since(chunk_start);
+                // WAITS: rest
                 embassy_time::Timer::after(took.max(embassy_time::Duration::from_millis(2))).await;
                 chunk_start = embassy_time::Instant::now();
             }
@@ -2320,8 +2341,8 @@ impl Server {
         self.qlen = 0;
         self.queue_id = 0;
         let mut found = None;
-        let mut cur = Self::cursor(vol, entry).await?;
         let mut e = DirEntry::new();
+        let mut cur = Self::cursor(vol, entry, &mut e).await?;
         while (self.qlen as usize) < QUEUE {
             match vol.read_dir(&mut cur, &mut e).await {
                 Ok(true) => {}
@@ -2665,6 +2686,8 @@ pub struct Sound {
 pub mod opt {
     pub const FADE: u8 = 1;
     pub const RESUME: u8 = 2;
+    /// Now Playing › Speed (0x0206): the choice in three bits from here.
+    pub const SPEED_SHIFT: u8 = 2;
     pub const VALID: u8 = 0x80;
 }
 
@@ -2691,6 +2714,17 @@ pub static SOUND: Mutex<RefCell<Sound>> = Mutex::new(RefCell::new(Sound {
 pub fn opts() -> u8 {
     critical_section::with(|cs| SOUND.borrow(cs).borrow().opts)
 }
+
+/// Now Playing › Speed (0x0206), percent (100 until the UI has published
+/// it).
+#[must_use]
+pub fn speed() -> u16 {
+    if cfg!(feature = "speed") { u16::from(SPEED.load(core::sync::atomic::Ordering::Relaxed)) } else { 100 }
+}
+
+/// [`speed`], taken out of [`Sound::opts`] when they are published: read
+/// several times a block.
+static SPEED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(100);
 pub static SOUND_GEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Publish new Sound settings (no-op when unchanged).
@@ -2702,6 +2736,11 @@ pub fn publish_sound(s: Sound) {
         c
     });
     if changed {
+        let speed = orpheus_apps::settings::SPEEDS.get(usize::from(s.opts >> opt::SPEED_SHIFT & 7));
+        let speed = speed.and_then(|&p| u8::try_from(p).ok()).unwrap_or(100);
+        if cfg!(feature = "speed") {
+            SPEED.store(speed, core::sync::atomic::Ordering::Relaxed);
+        }
         SOUND_GEN.fetch_add(1, core::sync::atomic::Ordering::Release);
     }
 }
@@ -2713,8 +2752,6 @@ pub fn apply_sound(chain: &mut orpheus_dsp::Chain) {
     let s = critical_section::with(|cs| *SOUND.borrow(cs).borrow());
     let bands: [Band; 5] =
         core::array::from_fn(|i| Band::peaking(EQ5_FREQS[i], EQ5_Q100, i16::from(s.eq[i]) * 100));
-    chain.set_eq(&bands);
-    chain.set_bass(i16::from(s.bass) * 100);
     chain.set_balance(s.balance.saturating_mul(10));
     chain.set_crossfeed(match s.crossfeed {
         1 => Some(CrossfeedParams::DEFAULT),
@@ -2732,5 +2769,5 @@ pub fn apply_sound(chain: &mut orpheus_dsp::Chain) {
         2 | 3 => RgMode::Album,
         _ => RgMode::Off,
     };
-    chain.set_replaygain(RgSettings { mode, ..RgSettings::default() });
+    chain.set_sound(&bands, i16::from(s.bass) * 100, RgSettings { mode, ..RgSettings::default() });
 }

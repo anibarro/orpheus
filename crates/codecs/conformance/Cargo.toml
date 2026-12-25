@@ -16,6 +16,7 @@ orpheus-mp4 = { path = "../mp4" }
 md-5 = "0.10"
 
 [dev-dependencies]
+bytemuck = "1.25"
 proptest.workspace = true
 
 [lints]

@@ -240,6 +240,26 @@ pub fn raise_for_floor(mode: PowerMode, current: Level, floor: Level) -> Option<
     (mode == PowerMode::Auto && current < floor).then_some(floor)
 }
 
+/// A playback loop that has run this long (µs) without waiting for the DAC
+/// cannot keep up at the current level ([`stuck`]). Longer than the
+/// longest block's decode (FLAC: 57 ms of a 93-ms block at Base).
+pub const STUCK_US: u32 = 100_000;
+/// The same when a chore ran meanwhile: it may have been the card that
+/// took the time, not the decoder.
+pub const STUCK_CHORE_US: u32 = 500_000;
+
+/// The playback loop has not waited for `busy_us`: raise the clock now,
+/// from the loop itself. The governor cannot: it steps in thread mode,
+/// which runs only while the loop waits, so the level a stream outgrows
+/// would stay for as long as the stream needs more (2026-12-25: Opus at
+/// High through its hybrid frames, 40 underruns at the start of a track,
+/// thread mode held 2.5 s; a longer stretch ends in the watchdog). Once
+/// the loop waits again the governor finds the level the stream needs.
+#[must_use]
+pub const fn stuck(busy_us: u32, chore: bool) -> bool {
+    busy_us >= if chore { STUCK_CHORE_US } else { STUCK_US }
+}
+
 /// How heavy a codec's decoding is, for its clock floor ([`track_floor`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decoding {
@@ -264,6 +284,15 @@ pub const fn track_floor(d: Decoding, rate: u32) -> u8 {
         Decoding::Blocky => 1,
         Decoding::Light => 0,
     }
+}
+
+/// A codec track's floor at a playback speed (`percent`; AU-6): above 1×
+/// the decoder makes up to twice the sound a second and the time stretch
+/// adds its searches (≤ 15 % of 48 MHz), one level more; at 1× and slower
+/// the track's own.
+#[must_use]
+pub const fn tempo_floor(track: u8, percent: u16) -> u8 {
+    if percent > 100 && track < 4 { track + 1 } else { track }
 }
 
 /// The audio task's clock floor (0 Base, 1 Mid, 2 High, 3 Turbo, 4 Max:
@@ -716,6 +745,9 @@ mod tests {
         assert_eq!(track_floor(Light, 48_000), 0);
         assert_eq!(track_floor(Light, 44_100), 0);
         assert_eq!(track_floor(Paged, 44_100), 2);
+        // Playback speed: one level more above 1×.
+        assert_eq!([50, 100, 110, 200].map(|p| tempo_floor(track_floor(Paged, 44_100), p)), [2, 2, 3, 3]);
+        assert_eq!((tempo_floor(4, 200), tempo_floor(0, 125)), (4, 1));
         assert_eq!(audio_floor(track_floor(Blocky, 96_000), false, false, false), 2);
         assert_eq!(audio_floor(track_floor(Blocky, 96_000), false, true, false), 0);
     }
@@ -771,5 +803,60 @@ mod tests {
         assert_eq!(demand_mhz(0, Max), 288);
         assert_eq!(demand_mhz(50, High), 72);
         assert_eq!(Governor::default(), Governor::new());
+    }
+
+    /// A stream of 20-ms frames against the DAC's ring (64 ms), the
+    /// governor stepping once a second but only when the loop has waited
+    /// since (thread mode). `mcycles` and `loads_us` a frame: what it costs
+    /// at any level, and the NOR's part, the same at the PLL levels.
+    /// Returns the longest time without a wait (µs) and the audio lost (µs).
+    fn stream(kcycles: u32, loads_us: u32, frames: u32, rule: impl Fn(u32) -> bool) -> (u32, u32) {
+        const FRAME: i64 = 20_000;
+        const RING: i64 = 64_000;
+        let mut g = Governor::new();
+        let mut level = High;
+        let (mut t, mut head, mut lost, mut longest) = (0i64, RING, 0i64, 0i64);
+        let (mut waited, mut stepped, mut idle) = (0i64, 0i64, 0i64);
+        for _ in 0..frames {
+            let work = i64::from(kcycles * 1_000 / u32::from(level.mhz()) + loads_us);
+            t += work;
+            head += FRAME - work;
+            if head < 0 {
+                lost -= head;
+                head = 0;
+            }
+            if head > RING {
+                longest = longest.max(t - waited);
+                let w = head - RING;
+                (t, head, idle) = (t + w, RING, idle + w);
+                waited = t;
+                if t - stepped >= 1_000_000 {
+                    let idle_pct = (idle * 100 / (t - stepped)) as u32;
+                    let i = Input { idle_pct, current: level, floor: High, active: periph::AUDIO, cap: Max };
+                    level = g.step(i, PowerMode::Auto).unwrap_or(level);
+                    (stepped, idle) = (t, 0);
+                }
+            } else if rule((t - waited) as u32) {
+                level = raise_for_floor(PowerMode::Auto, level, Max).unwrap_or(level);
+            }
+        }
+        (longest.max(t - waited) as u32, lost as u32)
+    }
+
+    /// Regression (2026-12-25, "Vesti la giubba (1907).opus", whose first
+    /// 1.4 s are hybrid frames): 40 underruns at the start of the track
+    /// and once a reset. The frames took more than their time at the
+    /// codec's floor, High, and the governor never ran to raise it.
+    #[test]
+    fn regress_a_stream_too_heavy_for_its_level_kept_the_governor_from_raising_it() {
+        // As measured with the equaliser on: 33 ms a frame at High, 19 at Max.
+        let (held, lost) = stream(3_900, 5_500, 600, |busy| stuck(busy, false));
+        assert!(held < 1_500_000, "thread mode held {held} us");
+        assert!(lost < 64_000, "{lost} us of audio lost");
+        // Without the rule: never a wait, past the watchdog's 5.6 s.
+        let (held, lost) = stream(3_900, 5_500, 600, |_| false);
+        assert!(held > 5_600_000 && lost > 5_000_000, "{held} {lost}");
+        // A stream the floor carries is left alone.
+        assert!(!stuck(57_000, false) && !stuck(300_000, true) && stuck(STUCK_CHORE_US, true));
     }
 }

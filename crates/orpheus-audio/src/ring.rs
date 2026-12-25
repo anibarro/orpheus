@@ -123,6 +123,16 @@ impl<'a> StreamRing<'a> {
         &mut *self.buf
     }
 
+    /// The ring's memory itself, for as long as the ring is not used
+    /// (another task borrows the pool, RAM-1). Until a new ring is made
+    /// from it this one has no room and is at its end: every read finds
+    /// nothing.
+    pub fn take_buf(&mut self) -> &'a mut [u8] {
+        let buf = core::mem::take(&mut self.buf);
+        *self = Self::new(&mut []);
+        buf
+    }
+
     /// The reader has read the current stream to its end.
     #[must_use]
     pub fn eof(&self) -> bool {
@@ -683,5 +693,31 @@ mod tests {
         r.skip_to(20_000);
         assert!(r.eof());
         assert!(r.space(1, 100).is_none());
+    }
+
+    /// RAM-1: while the ring's memory is lent to another task the ring is
+    /// empty, has no room and is at its end, whatever it held before; a
+    /// ring made from the memory that came back plays.
+    #[test]
+    fn a_ring_without_its_memory_reads_nothing() {
+        let mut buf = [7u8; 64];
+        let mut r = StreamRing::new(&mut buf);
+        r.reset(Some(100));
+        let n = r.space(1, 64).unwrap().buf.len();
+        r.wrote(Target::Current, n);
+        r.begin_next(Some(5));
+        let mem = r.take_buf();
+        assert_eq!(mem.len(), 64);
+        assert_eq!((r.capacity(), r.available(), r.eof(), r.has_next()), (0, 0, true, false));
+        assert!(r.space(1, 64).is_none());
+        r.reset(Some(3));
+        assert!(r.space(1, 64).is_none(), "no room, not even for a new stream");
+        r.wrote(Target::Current, 9);
+        assert!(r.peek(1).is_none());
+        assert_eq!(r.lend().len(), 0);
+        assert_eq!(r.take_buf().len(), 0);
+        let mut r = StreamRing::new(mem);
+        r.reset(Some(3));
+        assert_eq!(r.space(1, 64).unwrap().buf.len(), 64);
     }
 }

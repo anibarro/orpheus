@@ -9,7 +9,7 @@
 //! read-only unless the file is in `/.orpheus/` and the player is in test
 //! mode, CLAUDE.md rule 5) and maps its runs into the extent table, which
 //! lives in the decoder arena after the USB transfer buffer
-//! (`audio::usb_extents`). Then it hands the card over exactly as for the
+//! (`orpheus_audio::pool::Use::Drive`). Then it hands the card over exactly as for the
 //! card reader (`audio::release`) and the USB task serves the computer's
 //! SCSI/MMC commands through `ImageDevice`, which reads and writes only the
 //! card sectors of the file's runs. Back in the app (or a new personality)
@@ -69,7 +69,7 @@ pub struct Want {
 #[derive(Clone, Copy, Debug)]
 pub struct Mapped {
     pub export: Export,
-    /// Runs in `audio::usb_extents`.
+    /// Runs in the pool's extent table.
     pub runs: usize,
 }
 

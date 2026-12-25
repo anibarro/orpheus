@@ -771,6 +771,18 @@ pub(crate) struct NewEntry {
     pub modified: DateTime,
 }
 
+/// Where and how `create_entry` writes a new entry set.
+struct NewSet {
+    /// Entries in the set.
+    need: u32,
+    /// UTF-16 units of the name.
+    len16: usize,
+    /// FAT: the short name and its case bits.
+    sfn: [u8; 11],
+    nt: u8,
+    start: DirPos,
+}
+
 /// Result of a path walk.
 pub(crate) struct Walk<'p> {
     pub parent: DirSpec,
@@ -1691,7 +1703,42 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         } else {
             1 + len16.div_ceil(13) as u32
         };
-        // One pass: existence, free run, short-name collisions.
+        // Each phase is a future of its own (RAM-1): their states share the
+        // same bytes of this one, which is part of every future and every
+        // stack frame that creates a file.
+        let (track, sfn) = self.find_room(parent, name, need, short).await?;
+        let start = if track.found { track.run_start } else { self.make_room(parent, &track, need).await? };
+        let nt = short.map_or(0, |(_, nt)| nt);
+        let set = NewSet { need, len16, sfn, nt, start };
+        let main = self.write_set(parent, name, &ne, &set).await?;
+        Ok(EntryInfo {
+            attr: ne.attr,
+            first_cluster: ne.first,
+            size: ne.size,
+            valid: ne.valid,
+            contig: ne.contig,
+            start: Self::loc_of(&start, parent),
+            main,
+            count: need as u8,
+            index: start.index,
+            created: ne.created,
+            modified: ne.modified,
+            sfn,
+            has_lfn: exfat || short.is_none(),
+        })
+    }
+
+    /// [`create_entry`](Self::create_entry)'s one pass over the directory:
+    /// that the name does not exist, a free run of `need` entries, and the
+    /// short name to use.
+    async fn find_room(
+        &mut self,
+        parent: &DirSpec,
+        name: &str,
+        need: u32,
+        short: Option<([u8; 11], u8)>,
+    ) -> Result<(FreeTrack, [u8; 11]), D::Error> {
+        let exfat = self.g.is_exfat();
         let mut cands = [[0u8; 11]; 8];
         if !exfat && short.is_none() {
             for (k, c) in cands.iter_mut().enumerate() {
@@ -1702,8 +1749,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         let mut track = FreeTrack::new(need);
         let mut pos = self.start_pos(parent);
         let mut m = Matcher::new(name);
-        let spec = *parent;
-        while let Some(info) = self.next_set(&spec, &mut pos, &mut m, Some(&mut track)).await? {
+        while let Some(info) = self.next_set(parent, &mut pos, &mut m, Some(&mut track)).await? {
             if m.ok || (info.has_lfn && !exfat && self.sfn_matches(&info, name)) {
                 return Err(Error::AlreadyExists);
             }
@@ -1730,34 +1776,49 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                 cands[k]
             }
         };
-        let nt = short.map_or(0, |(_, nt)| nt);
-        // Space.
-        let start = if track.found {
+        Ok((track, sfn))
+    }
+
+    /// No free run of `need` entries: grow the directory; where the new
+    /// set starts.
+    async fn make_room(
+        &mut self,
+        parent: &mut DirSpec,
+        track: &FreeTrack,
+        need: u32,
+    ) -> Result<DirPos, D::Error> {
+        let trailing = track.run_len;
+        let cb = self.g.cluster_bytes() / 32;
+        let missing = need - trailing;
+        let clusters = missing.div_ceil(cb);
+        let mut first_new = END;
+        if parent.first == 0 && !self.g.is_exfat() {
+            return Err(Error::DirectoryFull);
+        }
+        let (_, count_before) = self.dir_last_cluster(parent).await?;
+        for _ in 0..clusters {
+            let c = self.grow_dir(parent).await?;
+            if first_new == END {
+                first_new = c;
+            }
+        }
+        Ok(if trailing > 0 {
             track.run_start
         } else {
-            let trailing = if track.run_len > 0 { track.run_len } else { 0 };
-            let cb = self.g.cluster_bytes() / 32;
-            let missing = need - trailing;
-            let clusters = missing.div_ceil(cb);
-            let mut first_new = END;
-            if parent.first == 0 && !exfat {
-                return Err(Error::DirectoryFull);
-            }
-            let (_, count_before) = self.dir_last_cluster(parent).await?;
-            for _ in 0..clusters {
-                let c = self.grow_dir(parent).await?;
-                if first_new == END {
-                    first_new = c;
-                }
-            }
-            if trailing > 0 {
-                track.run_start
-            } else {
-                DirPos { cluster: first_new, off: 0, index: count_before * cb }
-            }
-        };
-        // Write the entries.
-        let spec = *parent;
+            DirPos { cluster: first_new, off: 0, index: count_before * cb }
+        })
+    }
+
+    /// Write the entries of `set`; where its main entry is.
+    async fn write_set(
+        &mut self,
+        spec: &DirSpec,
+        name: &str,
+        ne: &NewEntry,
+        set: &NewSet,
+    ) -> Result<EntryLoc, D::Error> {
+        let &NewSet { need, len16, sfn, nt, start } = set;
+        let exfat = self.g.is_exfat();
         let mut p = start;
         let (d, t) = ne.modified.to_fat();
         let (cd, ct) = ne.created.to_fat();
@@ -1808,11 +1869,11 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                 let mut e = gen_entry(k);
                 if k == 0 {
                     e[2..4].copy_from_slice(&sum.to_le_bytes());
-                    main = Self::loc_of(&p, &spec);
+                    main = Self::loc_of(&p, spec);
                 }
-                let loc = Self::loc_of(&p, &spec);
+                let loc = Self::loc_of(&p, spec);
                 self.modify_entry(loc, |d| d.copy_from_slice(&e)).await?;
-                self.advance(&spec, &mut p).await?;
+                self.advance(spec, &mut p).await?;
             }
         } else {
             let ck = sfn_checksum(&sfn);
@@ -1838,29 +1899,15 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                     e[24..26].copy_from_slice(&d.to_le_bytes());
                     e[26..28].copy_from_slice(&(ne.first as u16).to_le_bytes());
                     e[28..32].copy_from_slice(&(ne.size.min(u64::from(u32::MAX)) as u32).to_le_bytes());
-                    main = Self::loc_of(&p, &spec);
+                    main = Self::loc_of(&p, spec);
                     e
                 };
-                let loc = Self::loc_of(&p, &spec);
+                let loc = Self::loc_of(&p, spec);
                 self.modify_entry(loc, |d| d.copy_from_slice(&e)).await?;
-                self.advance(&spec, &mut p).await?;
+                self.advance(spec, &mut p).await?;
             }
         }
-        Ok(EntryInfo {
-            attr: ne.attr,
-            first_cluster: ne.first,
-            size: ne.size,
-            valid: ne.valid,
-            contig: ne.contig,
-            start: Self::loc_of(&start, &spec),
-            main,
-            count: need as u8,
-            index: start.index,
-            created: ne.created,
-            modified: ne.modified,
-            sfn,
-            has_lfn: exfat || short.is_none(),
-        })
+        Ok(main)
     }
 
     /// Mark an entry set deleted.
@@ -1934,6 +1981,30 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         }
         validate_name::<D::Error>(w.name)?;
         let mut parent = w.parent;
+        let c = self.new_dir_cluster(&parent).await?;
+        let now = self.now;
+        let cb = u64::from(self.g.cluster_bytes());
+        let ne = NewEntry {
+            attr: ATTR_DIR,
+            first: c,
+            size: if self.g.is_exfat() { cb } else { 0 },
+            valid: if self.g.is_exfat() { cb } else { 0 },
+            contig: self.g.is_exfat(),
+            created: now,
+            modified: now,
+        };
+        match self.create_entry(&mut parent, w.name, ne).await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                let _ = self.release_cluster(c).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// The first cluster of a new directory in `parent`, on the medium
+    /// before an entry names it.
+    async fn new_dir_cluster(&mut self, parent: &DirSpec) -> Result<u32, D::Error> {
         let c = self.alloc_cluster(0, !self.g.is_exfat()).await?;
         let now = self.now;
         if self.g.is_exfat() {
@@ -1962,23 +2033,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             // the directory (both are directory sectors in the cache).
             self.cache.flush_range(&mut self.dev, lba, 1).await?;
         }
-        let cb = u64::from(self.g.cluster_bytes());
-        let ne = NewEntry {
-            attr: ATTR_DIR,
-            first: c,
-            size: if self.g.is_exfat() { cb } else { 0 },
-            valid: if self.g.is_exfat() { cb } else { 0 },
-            contig: self.g.is_exfat(),
-            created: now,
-            modified: now,
-        };
-        match self.create_entry(&mut parent, w.name, ne).await {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                let _ = self.release_cluster(c).await;
-                Err(e)
-            }
-        }
+        Ok(c)
     }
 
     /// Remove a file or an empty directory.

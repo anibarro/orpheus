@@ -85,6 +85,7 @@ pub async fn card_bench(vol: &mut Volume<'static, Card>, arena: &mut [u8], args:
                     if phase == 1 {
                         bad += check(buf, k);
                     }
+                    // WAITS: rest
                     embassy_time::Timer::after_millis(2).await;
                 }
             }
@@ -202,6 +203,7 @@ pub async fn hs_scan(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &s
             if *m == b'.' && best.is_none() {
                 best = Some((delays, time::now_us() - t0));
             }
+            // WAITS: rest
             embassy_time::Timer::after_millis(2).await;
         }
     }

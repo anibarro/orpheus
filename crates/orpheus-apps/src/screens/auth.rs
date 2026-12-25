@@ -264,30 +264,37 @@ impl AuthScreen {
         let t = svc.unix_time();
         for k in 0..ROWS {
             let i = usize::from(self.top) + k;
-            let mut r = RowCache::default();
-            if i < usize::from(self.count)
-                && let Some(e) = svc.auth_entry(i)
-            {
-                r.code = svc.auth_code(i);
-                r.step = match t {
-                    Some(t) if !e.is_hotp() => t / u64::from(e.period.max(1)),
-                    _ => 0,
-                };
-                r.name = StrBuf::from(e.name());
-                r.has_issuer = !e.issuer.is_empty();
-                r.period = e.period;
-                r.digits = e.digits;
-                if i == usize::from(self.focus) {
-                    self.acct = e.account;
-                }
+            self.rows[k] = RowCache::default();
+            if i < usize::from(self.count) && self.load_row(svc, k, i, t) {
+                self.rows[k].code = svc.auth_code(i);
             }
-            self.rows[k] = r;
         }
         #[cfg(feature = "otp-entry")]
         if self.view(svc) == View::Check {
             self.draft_row(svc);
         }
         self.serial = self.serial.wrapping_add(1);
+    }
+
+    /// Row `k` from entry `i` (all but its code); false if it cannot be
+    /// read. A function of its own: the entry is not on the stack under the
+    /// code's HMAC (RAM-1; the UI task's deepest path).
+    #[inline(never)]
+    fn load_row<S: Services + ?Sized>(&mut self, svc: &mut S, k: usize, i: usize, t: Option<u64>) -> bool {
+        let Some(e) = svc.auth_entry(i) else { return false };
+        let r = &mut self.rows[k];
+        r.step = match t {
+            Some(t) if !e.is_hotp() => t / u64::from(e.period.max(1)),
+            _ => 0,
+        };
+        r.name = StrBuf::from(e.name());
+        r.has_issuer = !e.issuer.is_empty();
+        r.period = e.period;
+        r.digits = e.digits;
+        if i == usize::from(self.focus) {
+            self.acct = e.account;
+        }
+        true
     }
 
     /// A TOTP code on screen rolled over (or the clock came or went).

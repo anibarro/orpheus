@@ -14,7 +14,8 @@
 //!   Music takes the DAC back with [`end_alone`].
 
 use super::{DAC_CH, DmaCh, HALF, PCM_ADDR, PCM_FRAMES, PLAYED, PcmOut, RATE, dac};
-use core::sync::atomic::Ordering;
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicBool, Ordering};
 use orpheus_tts::mix::{self, Mixer, Source};
 
 use crate::speech::{
@@ -36,19 +37,26 @@ struct Rt {
     clear_to: u32,
 }
 
-static mut RT: Option<Rt> = None;
+/// Written by the first [`rt`]. Not an `Option`: its `None` is not all zeros,
+/// so these 276 B were in the resident image (`.data`) instead of `.bss`.
+static mut RT: MaybeUninit<Rt> = MaybeUninit::uninit();
+static RT_BUILT: AtomicBool = AtomicBool::new(false);
 
 /// The card task's speech state (built on first use).
 #[inline(never)]
 fn rt() -> &'static mut Rt {
     // SAFETY: only the card task (one task on the RT executor) calls this.
     let slot = unsafe { &mut *(&raw mut RT) };
-    slot.get_or_insert_with(|| Rt {
-        mix: Mixer::new(mix::RATE),
-        src: RingSource::new(),
-        out: PcmOut::new(),
-        clear_to: 0,
-    })
+    if !RT_BUILT.swap(true, Ordering::Relaxed) {
+        slot.write(Rt {
+            mix: Mixer::new(mix::RATE),
+            src: RingSource::new(),
+            out: PcmOut::new(),
+            clear_to: 0,
+        });
+    }
+    // SAFETY: written above, now or in an earlier call.
+    unsafe { slot.assume_init_mut() }
 }
 
 /// Speech to mix: a cheap test for `Out::piece` (every piece).
@@ -85,6 +93,27 @@ pub(super) fn mix_i32(s: &mut [i32], n: usize, ch: usize) {
     let n = n.min(s.len());
     rt.mix.mix_i32(&mut s[..n], ch, crate::speech::gains(), &mut rt.src);
     DUCK.store(rt.mix.music_gain(), Ordering::Relaxed);
+}
+
+/// The next samples over a computer's sound (the USB sound card, 06 §2.7):
+/// speech at `rate` mixed into `s`, one channel of the player's own sounds.
+/// Returns the gain of the computer's sound under it (Q16).
+#[cfg(feature = "usb-audio")]
+#[inline(never)]
+pub(super) fn over_computer(s: &mut [i16], rate: u32) -> u32 {
+    let rt = rt();
+    rt.mix.set_rate(rate);
+    rt.src.paced = true;
+    rt.mix.mix_i16(s, 1, crate::speech::computer_gains(), &mut rt.src);
+    let duck = rt.mix.music_gain();
+    DUCK.store(duck, Ordering::Relaxed);
+    duck
+}
+
+/// The computer's sound is gone: what is left of the speech goes on alone.
+#[cfg(feature = "usb-audio")]
+pub(super) fn end_over_computer() {
+    DUCK.store(mix::Q16_ONE, Ordering::Relaxed);
 }
 
 fn ring_at(a: u32) -> *mut u32 {
@@ -326,7 +355,7 @@ pub(super) async fn wait() {
 
 /// The card is with USB (`release`): speech alone until the card comes
 /// back (this future is dropped then).
-pub(super) async fn serve() -> core::convert::Infallible {
+pub(crate) async fn serve() -> core::convert::Infallible {
     loop {
         alone();
         wait().await;

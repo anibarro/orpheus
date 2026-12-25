@@ -155,6 +155,17 @@ enum JobKind {
     Change(RekeyJob),
 }
 
+/// The derivation of a set-up or PIN change run to its end, in a frame of
+/// its own: the job (its PRF states, ≈ 240 B, more than once with moves)
+/// is off the stack before the sealing (RAM-1).
+#[inline(never)]
+fn rekeyed(job: Job) -> Option<crate::vault::Rekeyed> {
+    match job.kind {
+        JobKind::Create(j) | JobKind::Change(j) => Some(j.finish()),
+        JobKind::Unlock(_) => None,
+    }
+}
+
 impl Job {
     fn new(kind: JobKind) -> Job {
         let total = match &kind {
@@ -433,10 +444,8 @@ impl<S: Storage> Authenticator<S> {
     /// holds only its result (BOOK-1/2: the job moved into the future was
     /// copied on the firmware's stack under the sealing).
     pub fn finish_create(&mut self, job: Job, now_ms: u64) -> impl Future<Output = Event> + '_ {
-        let j = match job.kind {
-            JobKind::Create(j) => Some(j.finish()),
-            _ => None,
-        };
+        let create = job.work() == Work::Create;
+        let j = if create { rekeyed(job) } else { None };
         self.create_with(j, now_ms)
     }
 
@@ -469,10 +478,8 @@ impl<S: Storage> Authenticator<S> {
         now_ms: u64,
         scratch: &'a mut [u8],
     ) -> impl Future<Output = Event> + 'a {
-        let j = match job.kind {
-            JobKind::Change(j) => Some(j.finish()),
-            _ => None,
-        };
+        let change = job.work() == Work::ChangePin;
+        let j = if change { rekeyed(job) } else { None };
         self.change_with(j, now_ms, scratch)
     }
 

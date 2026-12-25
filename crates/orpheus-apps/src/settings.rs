@@ -247,6 +247,9 @@ pub const OUTPUT: &[Choice] = ch![S(Str::Headphones), S(Str::AppBluetooth)];
 ///   stored FM radio reads as Microphone.
 pub const RETIRED: &[u16] = &[0x0301, 0x0C07, 0x030B, 0x0801];
 
+/// Now Playing › Speed (0x0206): the choices, percent.
+pub const SPEEDS: [u16; 8] = [50, 75, 90, 100, 110, 125, 150, 200];
+
 /// Settings-store key of the last connected Bluetooth device (6 bytes, as
 /// the module sends the address; the firmware's `bt::LAST_KEY`).
 pub const BT_LAST_KEY: u16 = 0x06F0;
@@ -830,10 +833,10 @@ pub fn all() -> impl Iterator<Item = &'static Setting> {
 /// The item lists by the high byte of their keys: groups `0x01..=0x0C`
 /// in [`GROUPS`]' order, the apps' items `0x0D`, the games' `0x0E`, the
 /// reading settings `0x0F` (Books), Accessibility `0x10`, the Sequencer's
-/// `0x11`, the Jack tools' `0x12`, the infrared remote's `0x13` (not here
-/// yet), the USB sound card's `0x14` (empty without their features) (a
-/// test holds every key to its list's byte). Plain slices, so a lookup
-/// touches one list and no closure.
+/// `0x11`, the Jack tools' `0x12`, the infrared remote's `0x13`, the USB
+/// sound card's `0x14` (empty without their features) (a test holds every
+/// key to its list's byte). Plain slices, so a lookup touches one list and
+/// no closure.
 static LISTS: [&[Setting]; LIST_COUNT] = {
     #[cfg(feature = "games")]
     let games: &'static [Setting] = &crate::games::SETTINGS;
@@ -851,6 +854,10 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
     let jack: &'static [Setting] = &crate::jack::SETTINGS;
     #[cfg(all(not(feature = "jack"), feature = "sound-card"))]
     let jack: &'static [Setting] = &[];
+    #[cfg(feature = "ir")]
+    let ir: &'static [Setting] = &crate::ir::SETTINGS;
+    #[cfg(all(not(feature = "ir"), feature = "sound-card"))]
+    let ir: &'static [Setting] = &[];
     [
         SOUND,
         PLAYBACK,
@@ -872,9 +879,8 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
         seq,
         #[cfg(any(feature = "jack", feature = "sound-card"))]
         jack,
-        // 0x13: the infrared remote's.
-        #[cfg(feature = "sound-card")]
-        &[],
+        #[cfg(any(feature = "ir", feature = "sound-card"))]
+        ir,
         #[cfg(feature = "sound-card")]
         &crate::soundcard::SETTINGS,
     ]
@@ -883,6 +889,8 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
 /// Number of lists (high bytes `0x01..=LIST_COUNT`).
 const LIST_COUNT: usize = if cfg!(feature = "sound-card") {
     20
+} else if cfg!(feature = "ir") {
+    19
 } else if cfg!(feature = "jack") {
     18
 } else {
@@ -918,15 +926,14 @@ fn list_of(id: SettingId) -> Option<usize> {
 }
 
 /// Settings kept (stored, with their key and value) but offered in no
-/// menu: Speed (0x0206) until the time stretch it needs exists (04 §5.1;
-/// owner 2026-11-26: "take speed off the menu for now"); Output (0x0604)
-/// because the YM03 has no route to choose: the Bluetooth module takes
-/// its audio after the headphone amplifier (U-BT-2), so the jack and a
-/// connected sink always carry the same sound and neither can be muted
-/// alone (VER-13, 2026-11-27).
+/// menu: Output (0x0604), because the YM03 has no route to choose: the
+/// Bluetooth module takes its audio after the headphone amplifier (U-BT-2),
+/// so the jack and a connected sink always carry the same sound and neither
+/// can be muted alone (VER-13, 2026-11-27); Speed (0x0206) in a build
+/// without the time stretch (feature `speed`, AU-6).
 #[must_use]
 pub const fn hidden(id: SettingId) -> bool {
-    id.0 == 0x0206 || id.0 == 0x0604
+    id.0 == 0x0604 || (id.0 == 0x0206 && !cfg!(feature = "speed"))
 }
 
 /// Look an item up by key.
@@ -955,14 +962,18 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 /// Number of stored items (the games' settings with the `games` feature,
 /// the reading settings' word with `books`, the Sequencer's word with
 /// `seq`, the screen reader's speech rate and word with `screen-reader`,
-/// the signal generator's with `jack`, the USB sound card's word with
-/// `sound-card`).
+/// the signal generator's with `jack`, the IR remote's with `ir`, the USB
+/// sound card's word with `sound-card`).
 pub const STORED: usize =
-    99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED + JACK_STORED + CARD_STORED;
+    99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED + JACK_STORED + IR_STORED + CARD_STORED;
 #[cfg(feature = "jack")]
 const JACK_STORED: usize = crate::jack::STORED_SETTINGS;
 #[cfg(not(feature = "jack"))]
 const JACK_STORED: usize = 0;
+#[cfg(feature = "ir")]
+const IR_STORED: usize = crate::ir::STORED_SETTINGS;
+#[cfg(not(feature = "ir"))]
+const IR_STORED: usize = 0;
 const CARD_STORED: usize = cfg!(feature = "sound-card") as usize;
 #[cfg(feature = "screen-reader")]
 const READER_STORED: usize = 2;
@@ -1771,6 +1782,17 @@ mod tests {
         let mut d = SettingsCache::new();
         d.load(0x030C, &w[0].1);
         assert_eq!(d.get(id::LIST_ROLL), 0, "persisted off");
+    }
+
+    #[test]
+    fn speeds_are_the_choices() {
+        let Kind::Choice(c) = def(id::SPEED).unwrap().kind else { panic!() };
+        assert_eq!(c.len(), SPEEDS.len());
+        for (c, s) in c.iter().zip(SPEEDS) {
+            assert!(matches!(c, Choice::Speed(v) if *v == s));
+        }
+        assert_eq!(SPEEDS[def(id::SPEED).unwrap().default as usize], 100);
+        assert_eq!(hidden(id::SPEED), !cfg!(feature = "speed"));
     }
 
     #[test]

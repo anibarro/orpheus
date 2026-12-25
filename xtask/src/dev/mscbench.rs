@@ -37,6 +37,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use orpheus_host::devchan::DevChannel;
 use orpheus_proto::devchan::REQ_TEST;
 
+use super::player::{RunImage, build_text};
 use super::prof::{self, Phase};
 use crate::args::{Args, num};
 use crate::util::{log, root};
@@ -328,6 +329,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     if find_block().is_some() {
         bail!("a card reader block device is already present: switch back first (`usb dev`)");
     }
+    // Which image is measured: the numbers are compared between slots.
+    let build = DevChannel::open(Duration::from_secs(10))?.info()?.build_id;
+    let image = RunImage::new(&test_cmd("boot status")?, build_text(&build));
     let _ = test_cmd("stop")?;
     switch("usb msc")?;
     let dev = wait_for("the card reader's block device", Duration::from_secs(30), find_block)?;
@@ -416,7 +420,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let s = test_cmd("status")?;
     let state = s.split_whitespace().next().unwrap_or("").to_string();
     let r = result?;
-    Ok(format!("{r}; player {state} after"))
+    Ok(format!("{r}; player {state} after; {image}"))
 }
 
 #[cfg(test)]

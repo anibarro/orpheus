@@ -105,11 +105,84 @@ What merged without a conflict and was wrong, or was found by looking:
   handle: an error on FAT, the old bytes on exFAT until they are reused).
 * While the jack tools have the output, playlist work asked for before
   waits until they are closed; their screens cannot ask for any.
-* **Not mine, not changed:** while a *MIDI* file plays, books get no card
-  work at all (`audio/synth.rs::chore_step` has no books chore), so a book
-  cannot open or be read on until it ends or is paused. Found by reading.
+* **While a MIDI file played, books got no card work at all**: no book
+  opened, and one read aloud fell silent at the end of the text in memory.
+  Found by reading, fixed on wp/au12b-device (below).
 * The player gives up after ten files in a row it cannot play (as in a
   folder), also when later ones of the list would play.
+
+## wp/au12b-device: rehearsal of the merge with wp/device (75796ef0)
+
+Kept for the lead, not for the player. Git named five conflicts. Three more
+places merged and were wrong: read aloud's sentence search used the Books
+desk's old buffer (lent per step since RAM-1); `jack.rs::quiet` polled
+thread mode every 1 ms from the RT executor (a signal now); the pool's room
+for a USB personality's future is 4,752 bytes with `playlists`, 7,064
+without (its assertion knew one; both futures fit in either).
+
+Then, in a commit of its own, **books beside MIDI**: the MIDI loop gives
+books and playlist work turns, and only from what the load governor does not
+need (04 §9). Read aloud and MIDI sound together, the MIDI lowered or paused
+as other music (Settings › Accessibility). What the user can see: in a song's
+densest passages, with the clock at its top, a card step that needs more than
+the ring can spare waits; then a book opens late, or the reading pauses until
+the passage is over.
+
+The reset when a track starts with a book open (until the DAC runs, a chore's
+budget had no end and `books::chore` laid out the whole rest of the book) is
+fixed on wp/device (f4484920), merged here with ca4628ea; a MIDI file has the
+bound too. The device worker reports it reproduced and gone on the player.
+Open and theirs: `job:bread` pieces of 200-294 ms while a book is laid out.
+
+**integration-2026-12** (028e134e, then 79f91600) merged without a conflict
+for git. Wrong all the same: the USB sound card served jobs without memory,
+and to their end before anything else (`audio::job_piece` now, from the arena
+behind its block); RAM-1's test of the arena's limit used the codec tests'
+old helper. Books get no card work while the sound card is on (open).
+
+**A fault of this package**, found on the way: with `playlists` on, a long job
+in the idle and paused loops never rested and kept the screen, USB and the
+watchdog's feeding from running. Fixed (`regress_a_long_job_leaves_thread_mode_its_turns`).
+
+| Firmware, room for code (floor 16,384 B) | `playlists` off | on |
+|---|---|---|
+| a3c7a6d7: with wp/device | 16,327 B (57 short) | does not link: 33 groups of 16 KiB, 32 fit |
+| 2bbe2d15: and books beside MIDI | 16,337 B (47 short) | not built |
+| ec2cbc20: and integration-2026-12 | 12,081 B (4,303 short) | does not link: 33 groups, 32 fit |
+| c69a1578: and AU-6 (fbc9da31) | 8,076 B (8,308 short) | not built |
+| and MP4 tags only with `mp4` | **11,240 B (5,144 short)** | does not link: 33 groups, 32 fit |
+
+The last row with `playlists` off: resident 59,684 B, .bss 139,424 B, stack
+margin 13,628 B, `check-resident` passes; `size --check` **fails** on the room
+for code alone (accepted until PG-4). With `speed`: it links, 2,432 B of room,
+resident 59,708 B, stack margin 13,620 B, `check-resident` passes.
+
+**AU-6 merged** (c69a1578). The time stretch outlives a gapless join, so its
+state must lie at the same bytes for every file: `pool::Beside::claim_end`
+takes the arena's last bytes and leaves the block copies a whole piece.
+Stereo Opus takes 60,032 B (AU-6 had counted 60,008); with what the library
+keeps since RAM-1 the state was 8 bytes short, and Speed would have stayed at
+1.0× for every stereo Opus file without a word. `STATE_MIN` is 2,336 B now
+and `audio/tempo.rs` asserts the room at build time. With `playlists` on it
+does not fit (INTEGRATION.md). `check-resident`: the one function it named,
+`orpheus_dsp::eq::section`, runs on a sound change and while the equaliser
+glides after it, never per sample; listed with the reason.
+
+**What 028e134e had linked with its features off** (4,256 B): most of it the
+MP4 tag reader (`TagReader::step` +3,104 B, `length::duration_ms` +532 B,
+`after_leading` 164 B). It hangs on the feature `mp4` now (`orpheus-meta`,
+`orpheus-library`; on by default, off in the firmware): 3,164 B back. Left:
+the probe's ADTS check (about 650 B; it makes the player refuse a raw AAC
+file by name instead of searching it for MPEG frames), and small changes to
+code that is used.
+
+Checks at 3c2980e2 (the same code; only this entry came after): 2,881
+workspace tests with the goldens (14 ignored), settings matrix (0 errors),
+host clippy, `site --check`, fmt, `playlist_scan` for 61 s (77,305 runs);
+firmware clippy by itself, with `speed`, `mp4`, `playlists`,
+`usb-audio,playlists` and all features; firmware build, stack and
+check-resident pass, `size --check` fails as above. Not run: the full gate,
+anything on a player.
 
 ## Not built
 
@@ -163,3 +236,10 @@ firmware build, size, stack and check-resident as shipped: passed. With
 * A book read aloud, over music, paused and alone, while a folder of
   hundreds of songs is added to a list: the reading has no gap.
 * A list with 1,000 missing entries at its start: how long until it plays.
+* With a long book just opened (`books status`: `laid=0`), start a MIDI file:
+  no reset (needs the bound above).
+* With `playlists` on: a folder of thousands of songs into a list with nothing
+  playing, and paused: the screen and USB answer all the time.
+* While a dense MIDI file plays (Etude 2, Hill Song): open a book, turn
+  pages, read it aloud for some minutes; the same in Battery saver. `syn:`
+  must show no more shedding and no more underruns than without the book.

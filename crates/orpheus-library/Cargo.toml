@@ -7,12 +7,17 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = ["mp4"]
+# Tags of MP4 files (`orpheus-meta`).
+mp4 = ["orpheus-meta/mp4"]
+
 [dependencies]
 orpheus-apps = { path = "../orpheus-apps" }
 orpheus-audio = { path = "../orpheus-audio" }
 orpheus-fs = { path = "../orpheus-fs" }
 orpheus-index = { path = "../orpheus-index" }
-orpheus-meta = { path = "../orpheus-meta" }
+orpheus-meta = { path = "../orpheus-meta", default-features = false }
 orpheus-player = { path = "../orpheus-player" }
 
 [dev-dependencies]

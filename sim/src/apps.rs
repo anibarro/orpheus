@@ -152,6 +152,8 @@ pub struct HostServices {
     /// Jack tools on Home: off (not in the player's firmware);
     /// `set:jack=on`.
     pub jack_on_home: bool,
+    /// The IR remote (M18, JACK-2): its state, files and a fake receiver.
+    pub ir: crate::ir::SimIr,
     /// Key clicks the sound output got (Settings › Sound › Key click, 05
     /// §3; the firmware mixes each into its output).
     pub clicks: u32,
@@ -250,6 +252,7 @@ impl HostServices {
             seq_on_home: false,
             jack: SimJack::default(),
             jack_on_home: false,
+            ir: crate::ir::SimIr::default(),
             clicks: 0,
             hold_clicks: 0,
             timer_hold: Some(services::TimerHold::default()),
@@ -349,6 +352,38 @@ impl HostServices {
     }
 }
 
+impl orpheus_apps::ir::IrService for HostServices {
+    fn ir(&self) -> Option<&orpheus_apps::ir::IrState> {
+        self.ir.get()
+    }
+
+    fn ir_mut(&mut self) -> Option<&mut orpheus_apps::ir::IrState> {
+        self.ir.get_mut()
+    }
+
+    fn ir_request(&mut self, r: orpheus_apps::ir::IrRequest) {
+        use orpheus_apps::jack::{JackRequest, JackService};
+        if !self.jack.keep {
+            self.jack_request(JackRequest::Keep);
+        }
+        self.ir.request(r);
+    }
+
+    fn ir_lease(&self) -> orpheus_apps::ir::Lease {
+        self.ir.lease()
+    }
+
+    fn ir_send(&mut self, held: bool) -> bool {
+        use orpheus_apps::jack::JackService;
+        let code = self.ir.get().filter(|_| self.jack.keep).map(|st| *st.deck.code());
+        code.is_some_and(|c| self.jack_code(&c, held))
+    }
+
+    fn ir_end(&mut self) {
+        self.ir.end();
+    }
+}
+
 impl orpheus_apps::seq::SeqService for HostServices {
     fn seq(&self) -> &orpheus_seq::Studio {
         &self.seq.studio
@@ -424,6 +459,10 @@ impl orpheus_apps::jack::JackService for HostServices {
                 let _ = self.jack.engine.rig.set(usize::from(i), v);
             }
             R::AllOff => self.jack.engine.all_off(),
+            R::Keep => {
+                self.jack_begin();
+                self.jack.keep(limits);
+            }
             R::Close => self.jack.close(),
             R::SavePreset(i, c) => self.jack.save(&mut self.media, usize::from(i), c),
         }
@@ -435,8 +474,10 @@ impl orpheus_apps::jack::JackService for HostServices {
         code: &orpheus_jack::keyed::Code<{ orpheus_apps::jack::CODE_SEGMENTS }>,
         held: bool,
     ) -> bool {
+        let limits = orpheus_apps::jack::limits(self);
         self.jack_begin();
-        self.jack.engine.key(*code, held);
+        self.jack.keep(limits);
+        self.jack.engine.key(code, held);
         self.jack_events();
         true
     }
@@ -1071,6 +1112,10 @@ impl System for HostServices {
     }
 
     fn mini_player(&self) -> Option<MiniPlayer<'_>> {
+        // Kept for the IR remote, whose screens say what goes out.
+        if self.jack.keep {
+            return None;
+        }
         services::mini_player(self)
     }
 
@@ -1487,6 +1532,12 @@ impl Host for HostServices {
             }
             "jackcapture" => self.jack.capture = on.then(Vec::new),
             "jackfail" => self.jack.fail = on,
+            "irdemo" => {
+                if !crate::ir::SimIr::add_demo(&mut self.media) {
+                    bail!("irdemo: the card cannot be written");
+                }
+            }
+            "irclear" => self.ir.clear(),
             "seqdemo" => {
                 if self.seq.add_demo(&mut self.media).is_none() {
                     bail!("seqdemo: the card is full of projects");
@@ -1699,6 +1750,10 @@ impl Host for HostServices {
         self.media.state().source == Source::Playing
     }
 
+    fn computer_plays(&self) -> bool {
+        self.sound_card.info(self.usb == UsbState::Host).play.is_some()
+    }
+
     fn speech_step(&mut self, speaking: bool, now_ms: u64) {
         let c = services::reader_config(self);
         let src = self.playing().map(|p| p.source);
@@ -1798,8 +1853,21 @@ impl Host for HostServices {
             self.sound_card_end();
         }
         self.jack.load(&mut self.media);
-        self.jack_watch();
-        self.jack.advance(ms);
+        // The IR remote's deck gives its codes to the millisecond.
+        let step = if self.ir.lease() == orpheus_apps::ir::Lease::No { ms.max(1) } else { 1 };
+        let mut left = ms;
+        while left > 0 {
+            left = left.saturating_sub(step);
+            self.jack_watch();
+            let mut new = self.ir.serve(&mut self.media, &mut self.jack);
+            let now = self.ir.now();
+            new |= orpheus_apps::ir::pump(self, now);
+            if new {
+                self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::IR, value: 0 }));
+            }
+            self.jack.advance(step);
+            self.ir.hear(step, &mut self.jack);
+        }
         self.jack_events();
         self.update.advance(ms);
         self.now_ms += ms;
@@ -2035,6 +2103,9 @@ impl HostServices {
         let on = |id| self.settings.get(id) != 0;
         let (gapless, auto, fade) = (on(id::GAPLESS), on(id::AUTO_BOOKMARK), on(id::FADE_ON_PAUSE));
         self.media.set_options(gapless, auto, fade);
+        let speed = usize::try_from(self.settings.get(id::SPEED)).ok();
+        let speed = speed.and_then(|i| orpheus_apps::settings::SPEEDS.get(i).copied());
+        self.media.set_speed(speed.unwrap_or(100));
     }
 
     /// The fake module's events as service events (and the status bar's

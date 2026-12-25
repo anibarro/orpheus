@@ -81,6 +81,8 @@ pub mod limiter;
 pub mod math;
 pub mod matrix;
 pub mod meter;
+pub mod spectrum;
+pub mod stretch;
 
 pub use biquad::{BiquadCascade, Coeffs, Shape, SoftCascade};
 pub use chain::{CHUNK, Chain, EqPreamp, Format, OutWidth, PAUSE_FADE_MS};
@@ -91,3 +93,4 @@ pub use eq::{Band, MAX_BANDS, Preset};
 pub use gain::{RgMode, RgSettings, RgTags};
 pub use matrix::ChannelMode;
 pub use meter::{Levels, MeterMode};
+pub use stretch::Stretch;

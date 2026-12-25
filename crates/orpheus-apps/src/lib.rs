@@ -17,6 +17,8 @@ pub mod games;
 pub mod icons;
 #[cfg(test)]
 mod id_tests;
+#[cfg(feature = "ir")]
+pub mod ir;
 #[cfg(feature = "jack")]
 pub mod jack;
 #[cfg(feature = "read-aloud")]

@@ -79,6 +79,10 @@ ir = ["jack", "dep:orpheus-ir", "dep:orpheus-fs", "orpheus-ui/volume-keys"]
 # the browser build and the firmware (its default feature `speech`, with the
 # speech voice, since PG-2, 2026-11-27).
 screen-reader = ["orpheus-ui/screen-reader"]
+# Now Playing › Speed (AU-6, 04 §5.1): offers the setting 0x0206, for a
+# player that has the time stretch. On in the simulator and the browser
+# build; in the firmware with its feature `speed`.
+speed = []
 # BOOK-3 (05 §7.15): the Books app reads the open book aloud with the
 # speech voice (`read_aloud`): its keys, menu rows, settings (the word
 # 0x0F81) and the marked sentence.

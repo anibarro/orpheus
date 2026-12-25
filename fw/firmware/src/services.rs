@@ -56,6 +56,8 @@ pub struct Fw {
     pub qwin: &'static mut media::QueueWin,
     pub bms: &'static mut media::BmWin,
     pub player: media::PlayerSnap,
+    /// The Levels view's hold marks.
+    pub hold: core::cell::Cell<orpheus_dsp::spectrum::Hold>,
     /// Up next has asked for queue rows from this far after the current
     /// track (the window then follows the track); the last window
     /// requested (first, queue generation).
@@ -269,6 +271,7 @@ impl Fw {
             qwin: UI_QWIN.take(),
             bms: UI_BMS.take(),
             player: media::PlayerSnap::IDLE,
+            hold: core::cell::Cell::new(orpheus_dsp::spectrum::Hold::new()),
             qwant: None,
             qreq: (u32::MAX, u32::MAX),
             bm_seen: 0,
@@ -1324,6 +1327,7 @@ impl PlayerService for Fw {
             b_ms: p.b_ms,
             buffer_pct: 0,
             cpu_pct: 0,
+            fixed_speed: p.is_fixed_speed(),
             art: p.art,
         }
     }
@@ -1362,7 +1366,11 @@ impl PlayerService for Fw {
         None
     }
     fn levels(&self) -> Levels {
-        Levels::default()
+        let (peak, bands) = crate::audio::levels::levels();
+        let mut hold = self.hold.get();
+        let marks = hold.update(peak);
+        self.hold.set(hold);
+        Levels { peak, hold: marks, bands }
     }
     fn resume_title(&self) -> Option<&str> {
         let p = &self.player;
@@ -2200,6 +2208,7 @@ impl Fw {
 
 impl Fw {
     /// The open book is read aloud (BOOK-3), or paused in it.
+    #[cfg(feature = "speech")]
     pub fn read_aloud_on(&self) -> bool {
         #[cfg(feature = "read-aloud")]
         let on = self.reading.aloud.is_on();

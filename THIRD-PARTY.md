@@ -71,5 +71,10 @@ licence:
 
 `About this card.txt` and `Music/Demo tour.m3u8` are the project's own.
 
+The time stretch in `crates/orpheus-dsp/src/stretch.rs` follows the method
+of W. Verhelst and S. Hermans, "Waveform similarity based overlap-add
+(WSOLA) for time-scale modification of speech", ICASSP 1993. The code is the
+project's own; no implementation was copied.
+
 The Rockbox port in the companion repository is GPL and is used only as a
 hardware reference; no Rockbox code is copied (decision D-1).

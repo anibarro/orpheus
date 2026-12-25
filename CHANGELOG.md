@@ -179,7 +179,11 @@ the player, but not yet tried by a person; the open checks are in
   (decision D-4 as revised).
 - Restart (power menu) and a reboot save the place first, so the track
   reopens paused where it was.
-- Playback speed is hidden from the menus until time stretching is built.
+- Playback speed (0.5× to 2×, the pitch kept) is in Now Playing's menu again
+  in the simulator and on the website; not on the player yet (no room for it).
+- A skip or a seek fades out and in (10 ms), and a decoder that comes late
+  leaves a short silence instead of the last 64 ms again (not yet checked on
+  the player).
 - Brightness uses the original firmware's levels 1–11 (default 6); a
   brightness chosen before is not carried over.
 - Bluetooth volume: the player always plays at its own volume and sends
@@ -243,8 +247,7 @@ the player, but not yet tried by a person; the open checks are in
 - Menus are English only on the player; Russian and Japanese run in the
   simulator. CJK file names need the font pack (in progress).
 - Storage › Clear caches, Check card and Format card, System ›
-  Diagnostics, and Now Playing's Lyrics and Levels views do nothing on the
-  player yet.
+  Diagnostics, and Now Playing's Lyrics view do nothing on the player yet.
 - Hybrid-mode Opus still causes more flash reads than other codecs.
 
 [Unreleased]: https://github.com/timschmidt/orpheus/commits/main

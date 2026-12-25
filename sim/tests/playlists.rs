@@ -179,7 +179,7 @@ fn deleted(s: &AppSim) -> Vec<String> {
 
 /// Now Playing's Delete file… question, on the album's first song.
 fn ask_in_now_playing() -> AppSim {
-    let s = sim("set:queue=album goto:NowPlaying wait:100 menu down*9 ok wait:50");
+    let s = sim("set:queue=album goto:NowPlaying wait:100 menu down*10 ok wait:50");
     assert!(deleted(&s).is_empty());
     s
 }

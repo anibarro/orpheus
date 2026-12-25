@@ -256,13 +256,14 @@ mod released {
         use orpheus_apps::services::{AuthRequest, AuthService};
         use orpheus_apps::soundcard::{Request as Card, SoundCardService};
         type Taker = (&'static str, fn(&mut AppSim));
-        let all: [Taker; 6] = [
+        let all: [Taker; 7] = [
             ("card reader", |s| s.sys.select_usb(UsbMode::FileTransfer)),
             ("charging only", |s| s.sys.select_usb(UsbMode::ChargeOnly)),
             ("sound card", |s| s.sys.sound_card_request(Card::Start)),
             ("USB Drive", |s| drive(s)),
             ("a code typed", |s| s.sys.auth_request(AuthRequest::Type(0))),
             ("power off", |s| s.sys.power(PowerRequest::PowerOff)),
+            ("restart", |s| s.sys.power(PowerRequest::Restart)),
         ];
         for (name, take) in all {
             let mut s = open("set:vault=unlocked");

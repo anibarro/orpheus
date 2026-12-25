@@ -368,6 +368,11 @@ input; input gain; source (microphone, FM radio, what is played, no input);
 channels; monitor; USB Audio version. Back asks while a stream is open, then
 takes the card away. While a computer records the microphone, every screen
 shows a red microphone and stays lit (06 §2.7, with what ends the card).
+The screen reader speaks over the computer's sound; Up/Down say the output's
+new level, the volume keys the volume; the card is found, used and stopped
+with the screen dark (`sim/tests/soundcard.rs`, `stopped_by_ear_alone`). It
+says when a computer begins and ends to record the microphone, on every
+screen (06 §2.7).
 
 ### 6.6 Errors
 
@@ -466,8 +471,7 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   fades the output to silence over 60 ms (the decoder runs on until the
   chain's fade is done, the faded end plays out, then the DAC stops);
   playing again fades in over 60 ms. Off: the DAC stops at once, playing
-  again is at full level. The fade around a skip (05 §7.1 "fade on
-  pause/skip") is not built: a skip stops and restarts the output.
+  again is at full level. A skip fades too (AU-6, below).
 * **Gapless** (0x0203, on): off, nothing is read ahead and each track that
   ends is followed by a fresh start (the PCM ring plays out, the DAC
   stops, the next file opens: a short silence). The decoders still trim
@@ -480,12 +484,22 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   end it forgets the place. The 30-second places reach the card at the
   next save (pause, stop, track change, power-off), not while playing.
   They are not shown in Bookmarks.
-* **Speed** (Now Playing's menu, 0x0206) has no effect: 04 §5.1 specifies a
-  pitch-kept time stretch (WSOLA, 4 KiB of state, < 15 % CPU) that is not
-  built, and RAM for it has no home yet (VER-13 entry in
-  `tests/settings/effects.toml`). Proposal (owner/lead): take Speed off
-  Now Playing's menu until the time-stretch package lands, or mark it
-  "not built" there.
+* **Speed** (Now Playing's menu, 0x0206): built by AU-6, below.
+
+**As built (AU-6, 2026-12-25; not yet run on a player).**
+
+* **Speed** is back in Now Playing's menu: 0.5× to 2× at the same pitch
+  (04 §5.1). The place, the A–B section, seeks and the time left are the
+  track's own time; a gapless join stays gapless. A MIDI file, and one
+  whose decoder leaves the stretch no memory (04 §5.1 lists them), play at 1×
+  and the row then shows 1.0× (`PlayerState::fixed_speed`). In the firmware
+  Speed is its feature `speed`, off by default until PG-4 (04 §5.1): the
+  player does not offer it yet. A decoder that does not keep up at a faster
+  speed plays the rest of its track at 1×, and the row says so.
+  The setting is kept and applies to the next track that can be stretched.
+* **Skips and seeks** fade out and in over 10 ms.
+* **Levels** shows the sound being played, on the player and in the
+  simulator (which without sound measures a made-up piece).
 
 **As built (UI-NP, 2026-11-28).** Owner's request (verbatim): "On the now
 playing screen which displays album art in the upper left, album artist and

@@ -668,3 +668,57 @@ fn pause_fades_out_and_in_over_60_ms() {
     assert_eq!(c.active(), 0);
     assert_eq!(run16(&mut c, &x[..2 * 4410], 441), &x[..2 * 4410]);
 }
+
+/// `process_to16` (the way into the time stretch) is `process` on a copy:
+/// the same samples for 16-bit and wider sources, with stages on, through
+/// the decimator, in buffers of any size and alignment.
+#[test]
+fn process_to16_is_process_on_a_copy() {
+    let x = music16(6000, 5);
+    let wide: Vec<i32> = x.iter().map(|&v| (i32::from(v) << 16) | 0x5A00).collect();
+    let chain = |fmt: Format| {
+        let mut c = Chain::new(OutWidth::Bits16, false);
+        c.set_format(fmt).unwrap();
+        c.set_bass(600);
+        c
+    };
+    let hi = Format { rate: 96_000, ..FMT24 };
+    for fmt in [FMT16, FMT24, hi] {
+        for (len, skip) in [(700usize, 0usize), (701, 1), (333, 0), (5, 1)] {
+            let (mut a, mut b) = (chain(fmt), chain(fmt));
+            let (mut src16, mut src32) = (x.clone(), wide.clone());
+            let src = if fmt.kind == SampleKind::I16 {
+                PcmBlock::I16(&mut src16)
+            } else {
+                PcmBlock::I32(&mut src32)
+            };
+            let mut buf = vec![0i16; len + skip];
+            let (mut at, mut out) = (0, 0);
+            loop {
+                let (used, made) = a.process_to16(&src, at, &mut buf[skip..]);
+                if used == 0 {
+                    break;
+                }
+                assert!(used % 2 == 0 && made <= used);
+                let want: Vec<i16> = if fmt.kind == SampleKind::I16 {
+                    let mut v = x[at..at + used].to_vec();
+                    let n = b.process(&mut PcmBlock::I16(&mut v));
+                    v[..n].to_vec()
+                } else {
+                    let mut v = wide[at..at + used].to_vec();
+                    let n = b.process(&mut PcmBlock::I32(&mut v));
+                    v[..n].iter().map(|&s| (s >> 16) as i16).collect()
+                };
+                assert_eq!(&buf[skip..skip + made], &want[..], "{fmt:?} {len} at {at}");
+                at += used;
+                out += made;
+            }
+            // A buffer without room for one wide frame takes nothing.
+            if at > 0 || len > 5 {
+                assert_eq!(at, x.len(), "{fmt:?} {len}");
+                let div = if fmt.rate == 96_000 { 2 } else { 1 };
+                assert!(out.abs_diff(x.len() / div) <= 2, "{fmt:?} {len}: {out}");
+            }
+        }
+    }
+}

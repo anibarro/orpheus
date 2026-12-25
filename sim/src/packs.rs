@@ -873,7 +873,7 @@ pub const JA: &[(Str, &str)] = &[
     (RemScreen, "画面"),
     (RemStaysOn, "常時オン"),
     (RemGoesDark, "消灯"),
-    (RemBrowser, "PDF・ブラウザ"),
+    (RemBrowser, "PDF ブラウザ"),
     (RemGeneric, "標準"),
     (RemMedia, "メディア"),
     (RemCustom, "カスタム"),

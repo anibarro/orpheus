@@ -147,6 +147,8 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         ("np_details", "set:0x0d03=4 set:queue={album} set:track=1 goto:NowPlaying wait:100"),
         ("np_levels", "set:0x0d03=5 set:queue={album} set:pos=12000 goto:NowPlaying wait:100"),
         ("np_menu", "set:queue={album} goto:NowPlaying wait:100 menu"),
+        // Scrolled to Speed (AU-6).
+        ("np_menu_speed", "set:0x0206=6 set:queue={album} goto:NowPlaying wait:100 menu down*6"),
         ("np_idle", "goto:NowPlaying wait:100"),
         ("eq", "set:queue={album} goto:Equaliser wait:100"),
         ("eq_custom", "set:queue={album} goto:Equaliser up*3 next up*2 next down*2 wait:100"),
@@ -1123,16 +1125,16 @@ fn library_cases(add: &mut dyn FnMut(String, String)) {
         ("recent", format!("{lib} down*7 ok wait:100")),
         ("menu", format!("{lib} down ok wait:100 menu")),
         ("play", format!("{lib} down ok wait:100 down*2 ok wait:100 ok wait:100 down ok wait:100")),
-        // Now Playing's menu without Speed (hidden until the time stretch,
-        // owner 2026-11-26): Go to album is the 9th row down.
-        ("np_menu", "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*8".into()),
+        // Now Playing's menu with playlists' two rows and Speed: Go to album is
+        // the 10th row, Go to artist the 11th.
+        ("np_menu", "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*9".into()),
         (
             "goto_album",
-            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*8 ok wait:100".into(),
+            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*9 ok wait:100".into(),
         ),
         (
             "goto_artist",
-            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*9 ok wait:100".into(),
+            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*10 ok wait:100".into(),
         ),
     ];
     for (t, l) in [("dark", "latin"), ("light", "cjk")] {

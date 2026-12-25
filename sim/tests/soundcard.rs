@@ -30,6 +30,22 @@ fn info(s: &AppSim) -> Info {
 const OPEN: &str = "set:0x1405=1 set:uachost=both set:usb=host wait:100 expect-screen:UsbConnect down*4 ok \
                     wait:200 expect-screen:SoundCard";
 
+/// Now Playing › Levels shows the player's music (AU-6, merged with UAC-4):
+/// it stops for the sound card, and the bars are at rest while the computer
+/// plays (the card's own screen has its meters).
+#[test]
+fn levels_of_the_music_rest_under_the_sound_card() {
+    let bars = |s: &AppSim| {
+        let l = s.sys.levels();
+        l.peak.iter().chain(&l.bands).map(|&x| u32::from(x)).sum::<u32>()
+    };
+    let mut s = sim("set:queue=takk set:track=1 wait:500");
+    assert!(bars(&s) > 0);
+    run(&mut s, OPEN);
+    assert!(info(&s).phase != Phase::Off);
+    assert_eq!((bars(&s), s.sys.media.state().source == Source::Playing), (0, false));
+}
+
 /// The first time, nothing is offered to the computer before the notice
 /// about the jack is read; Back leaves it at that; read once, it does not
 /// come again.
@@ -450,6 +466,69 @@ mod one_output {
         assert!(s.sys.tools().ringing().is_some() && info(&s).phase.is_on());
     }
 
+    fn texts(s: &AppSim) -> Vec<String> {
+        s.a11y.as_ref().unwrap().speech.texts().into_iter().map(String::from).collect()
+    }
+
+    /// The screen reader speaks over the computer's sound (owner,
+    /// 2026-12-25): the card and its streams stay, the computer is lowered,
+    /// silenced or left as Music while speaking says, and nothing of the
+    /// voice is in what the computer records. In the other order too: the
+    /// card, started, does not silence the reader. The key click stays
+    /// silent.
+    #[test]
+    fn screen_reader() {
+        for (mode, low) in [(0, 16_462), (1, 0), (2, 65_536)] {
+            let mut s = sim(&format!("set:0x0108=1 set:0x100D={mode} set:uacmic=-40 {CARD}"));
+            let (clicks, recorded) = (s.sys.clicks, info(&s).input);
+            run(&mut s, "set:0x1004=1 wait:9000 next wait:1500");
+            assert_eq!(texts(&s).last().map(String::as_str), Some("Files, button, 2 of 13"));
+            let sp = &s.a11y.as_ref().unwrap().speech;
+            assert_eq!((sp.duck_min, sp.ducked > 16_000), (low, low < 65_536), "mode {mode}");
+            assert_eq!(info(&s).phase, Phase::Active);
+            assert_eq!((s.sys.clicks, info(&s).input), (clicks, recorded));
+            assert_eq!(s.sys.speech_pauses, 0, "there is nothing to pause");
+        }
+        let mut s = sim("set:0x1004=1 wait:300");
+        start_card(&mut s);
+        run(&mut s, "wait:2000 set:usb=host wait:3000");
+        let n = texts(&s).len();
+        run(&mut s, "down wait:1000");
+        assert_eq!(texts(&s)[n..], ["Output minus 2 dB, In use"]);
+    }
+
+    /// By ear alone, the screen dark: the card is found, used and stopped.
+    /// Every step says where it led.
+    #[test]
+    fn stopped_by_ear_alone() {
+        let mut s = sim(&format!("set:0x1004=1 set:timers=run set:0x0302=0 set:0x1401=3 {OPEN} wait:9000"));
+        assert!(!s.shell.gate.screen_on);
+        let mut step = |keys: &str, said: &str| {
+            run(&mut s, &format!("{keys} wait:300"));
+            assert_eq!(texts(&s).last().map(String::as_str), Some(said), "{keys}");
+            assert!(!s.shell.gate.screen_on, "{keys}");
+            info(&s).phase
+        };
+        const ASKED: &str = "Stop sound card?, dialog. The computer is using it. Stop, button, 2 of 2";
+        step("back", ASKED);
+        step("prev", "Cancel, button, 1 of 2");
+        assert_eq!(step("ok", "Sound card. Output 0 dB, In use"), Phase::Active);
+        step("back", ASKED);
+        assert_eq!(step("ok", "Home. Music, button, 1 of 13"), Phase::Off);
+        assert_eq!(s.sys.log.last(), Some(&Logged::Usb(UsbMode::ChargeOnly)));
+    }
+
+    /// An alarm over the computer: the reader says it.
+    #[test]
+    fn alarm_and_screen_reader() {
+        let mut s = card();
+        run(&mut s, &format!("set:0x1004=1 wait:1500 {ALARM} wait:500"));
+        assert!(texts(&s).iter().any(|t| t.starts_with("Alarm. 07:00")), "{:?}", texts(&s));
+        run(&mut s, "ok wait:500");
+        assert_eq!(info(&s).phase, Phase::Active);
+        assert!(s.sys.tools().ringing().is_none());
+    }
+
     /// After something ended the card, OK on its screen starts it again.
     #[test]
     fn started_again_from_its_screen() {
@@ -467,6 +546,7 @@ mod one_output {
 /// can be refused.
 mod microphone {
     use super::*;
+    use orpheus_ui::a11y::mic::{BEGAN, ENDED};
     use orpheus_ui::widgets::bars::MIC_BADGE;
 
     /// A computer records, the microphone hears -20 dBFS.
@@ -549,6 +629,133 @@ mod microphone {
         assert!(info(&s).controls.capture.mute && !s.shell.mic_shown());
     }
 
+    /// The screen reader's settings; a card that waits for its computer.
+    const READER: &str = "set:0x1004=1 set:0x1405=1 set:uacmic=-20 set:uachost=ready set:usb=host \
+                          goto:SoundCard wait:12000";
+
+    fn said(s: &AppSim) -> Vec<String> {
+        s.a11y.as_ref().unwrap().speech.texts().into_iter().map(String::from).collect()
+    }
+
+    fn notices(s: &AppSim) -> Vec<String> {
+        said(s).into_iter().filter(|t| t.contains("microphone")).collect()
+    }
+
+    /// The samples of speech since `from` that are not silence.
+    fn sounded(s: &AppSim, from: usize) -> usize {
+        s.a11y.as_ref().unwrap().speech.audio[from..].iter().filter(|&&x| x != 0).count()
+    }
+
+    /// With the screen reader on the icon is not enough (owner's rule: never
+    /// recorded without the player plainly showing it): one sentence when it
+    /// begins, on every screen, and one when it ends. The computer gets
+    /// silence until the first has begun to sound.
+    #[test]
+    fn said_on_every_screen() {
+        for screen in ["SoundCard", "Home", "Settings", "Recorder", "Files", "Charging"] {
+            let mut s = sim(&format!("{READER} goto:{screen} wait:9000"));
+            assert!(notices(&s).is_empty(), "{screen}");
+            let from = s.a11y.as_ref().unwrap().speech.audio.len();
+            run(&mut s, "set:uachost=record");
+            let mut waited = 0;
+            while sent(&s) == -60 {
+                s.advance(10);
+                waited += 10;
+                assert!(waited < 500, "{screen}");
+                assert!(sent(&s) == -60 || sounded(&s, from) > 0, "{screen}");
+            }
+            assert_eq!(notices(&s), [BEGAN], "{screen}");
+            run(&mut s, "wait:20000");
+            assert_eq!((notices(&s).len(), sent(&s)), (1, -20), "{screen}");
+            run(&mut s, "set:uachost=ready wait:900");
+            assert_eq!(notices(&s).len(), 1, "{screen}");
+            run(&mut s, "wait:300");
+            assert_eq!(notices(&s), [BEGAN, ENDED], "{screen}");
+        }
+    }
+
+    /// Locked and dark, by the Power key or by the screen timers: said, and
+    /// the screen lit as without the reader.
+    #[test]
+    fn said_with_the_screen_dark() {
+        for dark in ["power wait:3000", "set:timers=run set:0x0302=0 set:0x1401=0 wait:12000"] {
+            let mut s = sim(&format!("{READER} goto:Home wait:9000 {dark}"));
+            assert!(!s.shell.gate.screen_on, "{dark}");
+            run(&mut s, "set:uachost=record wait:600");
+            assert_eq!((notices(&s), sent(&s)), (vec![BEGAN.to_string()], -20), "{dark}");
+            // Dark again by hand: the computer gets silence, as without the
+            // reader; the end is said all the same.
+            s.shell.gate.screen_on = false;
+            run(&mut s, "wait:3000");
+            assert!(!s.shell.gate.screen_on && sent(&s) == -60, "{dark}");
+            run(&mut s, "set:uachost=ready wait:1500");
+            assert_eq!(notices(&s), [BEGAN, ENDED], "{dark}");
+            assert!(!s.shell.gate.screen_on, "{dark}");
+        }
+    }
+
+    /// A program that opens and closes the stream for ten minutes gets a
+    /// dozen sentences at the most, and the last one is true.
+    #[test]
+    fn a_program_that_flaps_is_not_followed() {
+        let mut s = sim(READER);
+        for _ in 0..200 {
+            run(&mut s, "set:uachost=record wait:1000 set:uachost=ready wait:2000");
+        }
+        assert!((2..=12).contains(&notices(&s).len()), "{}", notices(&s).len());
+        assert!(said(&s).len() <= 14, "nor does the card's screen: {:?}", said(&s));
+        run(&mut s, "wait:40000");
+        assert_eq!(notices(&s).last().map(String::as_str), Some(ENDED));
+    }
+
+    /// A key cuts the sentence off: it comes again after what the key says.
+    #[test]
+    fn a_key_does_not_hide_it() {
+        let mut s = sim(&format!("{READER} goto:Home wait:9000 set:uachost=record wait:300 next wait:5000"));
+        assert_eq!(said(&s)[said(&s).len() - 3..], [BEGAN, "Files, button, 2 of 13", BEGAN]);
+        run(&mut s, "wait:9000 next wait:5000");
+        assert_eq!(notices(&s).len(), 2);
+    }
+
+    /// "Where am I" names it on every screen while it lasts, and only then.
+    #[test]
+    fn where_am_i_names_it() {
+        for screen in ["SoundCard", "Home", "Settings", "Charging"] {
+            let mut s = sim(&format!("{READER} set:uachost=record goto:{screen} wait:12000"));
+            let n = said(&s).len();
+            run(&mut s, "chord:back+ok:800 wait:9000");
+            assert_eq!((said(&s)[n].as_str(), said(&s).len()), (BEGAN, n + 2), "{screen}: {:?}", said(&s));
+            run(&mut s, "set:uachost=ready wait:9000");
+            let n = said(&s).len();
+            run(&mut s, "chord:back+ok:800 wait:1000");
+            assert!(said(&s)[n..].iter().all(|t| t != BEGAN), "{screen}");
+        }
+    }
+
+    /// The reader turned on in a recording says it after its own words, off
+    /// it says nothing.
+    #[test]
+    fn the_reader_comes_on_in_a_recording() {
+        let mut s = sim(&format!("{REC} wait:3000"));
+        assert_eq!((said(&s).len(), sent(&s)), (0, -20));
+        run(&mut s, "set:0x1004=1 wait:100");
+        assert_eq!(sent(&s), -60);
+        run(&mut s, "wait:9000");
+        assert_eq!((notices(&s), sent(&s)), (vec![BEGAN.to_string()], -20));
+        assert_eq!(said(&s)[0], "Screen reader on");
+        run(&mut s, "set:0x1004=0 wait:100");
+        assert_eq!(sent(&s), -20);
+    }
+
+    /// Muted, refused or not the microphone at all: nothing to say.
+    #[test]
+    fn nothing_said_without_the_microphone() {
+        for source in [1, 2, 3] {
+            let s = sim(&format!("set:0x1401={source} {READER} set:uachost=both wait:9000"));
+            assert!(notices(&s).is_empty(), "source {source}");
+        }
+    }
+
     /// The radio and the computer's own sound are no microphone: no icon,
     /// and they go on with the screen off.
     #[test]
@@ -559,5 +766,149 @@ mod microphone {
             assert!(!s.shell.mic_shown() && !s.shell.gate.screen_on);
             assert_eq!(sent(&s), -20, "source {source}");
         }
+    }
+}
+
+/// The reader's real speech over a real stream: the voice, the mixer, the
+/// levels and the ring as the firmware joins them (`fw/firmware/src/
+/// uac.rs`, `converters`), a computer whose clock is off, packets that come
+/// up to 0.7 ms late and a card task that comes up to 1 ms late.
+mod under_the_speech {
+    use super::*;
+    use orpheus_tts::mix::{Gains, Mixer, MusicMode, Q16_ONE, Source as Speech};
+    use orpheus_usb::uac::Width;
+    use orpheus_usb::uac::desk::{Desk, Voice};
+    use orpheus_usb::uac::feedback::Feedback;
+    use orpheus_usb::uac::ring::{FULL, Player};
+    use std::cell::Cell;
+
+    /// Samples at 16 kHz as the speech ring gives them.
+    struct Said<'a>(&'a [i16]);
+    impl Speech for Said<'_> {
+        fn next(&mut self) -> Option<i16> {
+            let (&x, rest) = self.0.split_first()?;
+            self.0 = rest;
+            Some(x)
+        }
+        fn sounding(&self) -> bool {
+            !self.0.is_empty()
+        }
+        fn stopped(&mut self) -> bool {
+            false
+        }
+        fn drop_stopped(&mut self) {}
+    }
+
+    struct Heard {
+        /// Left, as the DAC converts it, before its volume.
+        sound: Vec<i16>,
+        /// The DAC's volume code by millisecond.
+        dac: Vec<u8>,
+        gaps: (u32, u32),
+        lowest: i32,
+    }
+
+    /// Plays `said` from the first second on over a computer that sends
+    /// `level`, the volumes' codes being `pc` and `own`.
+    fn play(rate: u32, ppm: i64, pc: u8, own: u8, level: i16, mode: MusicMode, said: &[i16]) -> Heard {
+        const LEN: usize = 1024;
+        let mem: Vec<Cell<u32>> = (0..LEN).map(|_| Cell::new(0)).collect();
+        let mut p = Player::new(&mem, 384);
+        let (mut desk, mut fb) = (Desk::new(pc), Feedback::new(rate, 384));
+        let (mut mixer, mut src) = (Mixer::new(rate), Said(said));
+        let (mut under, mut dac) = (FULL, pc);
+        let mut h = Heard { sound: Vec::new(), dac: Vec::new(), gaps: (0, 0), lowest: i32::MAX };
+        let mut rng = 0x2545_F491u32;
+        let mut late = |most: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            u64::from(rng) % most
+        };
+        let (mut at, mut acc) = (0u64, 0u64);
+        let end = 1500 + said.len() as u64 / 16 + 1000;
+        // (Time in µs, whether it is the card task's turn.)
+        let mut turns: Vec<(u64, bool)> = (1..end).map(|ms| (ms * 1000 + late(700), false)).collect();
+        turns.extend((1..end / 2).map(|k| (k * 2000 + 500 + late(1000), true)));
+        turns.sort_unstable();
+        let per_s = (i64::from(rate) + i64::from(rate) * ppm / 1_000_000) as u64;
+        for (t, card) in turns {
+            while at < t * per_s / 1_000_000 {
+                h.sound.push(mem[at as usize % LEN].get() as u16 as i16);
+                at += 1;
+            }
+            let pos = (at % LEN as u64) as u32;
+            if !card {
+                p.poll(pos);
+                fb.update(((t / 1000) & 0x7FF) as u16, p.ring.played(), p.ring.fill());
+                acc += u64::from(u32::from_le_bytes(fb.high_speed())) * 8;
+                let n = (acc >> 16) as usize;
+                acc &= 0xFFFF;
+                p.packet(Version::Uac2, Width::S16, &level.to_le_bytes().repeat(2 * n));
+                h.lowest = h.lowest.min(p.ring.fill());
+                h.dac.push(dac);
+                continue;
+            }
+            let speech = t > 1_000_000 && (src.sounding() || mixer.music_gain() != Q16_ONE);
+            if let Some(more) = desk.wants()
+                && speech
+            {
+                mixer.mix_i16(more, 1, Gains::over_computer(0, mode), &mut src);
+                under = mixer.music_gain();
+            }
+            p.poll(pos);
+            dac = desk.step(pc, own, if speech { Voice::Over(under) } else { Voice::Quiet }, &mut p);
+            desk.lay(&mut p, None::<fn() -> i16>);
+        }
+        h.gaps = (p.dry, p.overfull);
+        h
+    }
+
+    fn speech() -> Vec<i16> {
+        let mut s = sim(&format!("set:0x1004=1 set:0x1005=6 {OPEN} wait:3000 back wait:6000"));
+        s.a11y.as_mut().unwrap().speech.drain(20_000);
+        s.a11y.unwrap().speech.audio
+    }
+
+    /// Not a packet is lost, whichever volume is the higher; the DAC is at
+    /// the player's volume or above it while the reader speaks, and back at
+    /// the computer's after.
+    #[test]
+    fn the_stream_has_no_gap() {
+        let said = speech().repeat(4);
+        assert!(said.len() > 20 * 16_000, "{}", said.len());
+        for rate in [44_100, 48_000] {
+            for ppm in [-500, 0, 500] {
+                for (pc, own) in [(191, 131), (91, 171), (0, 171)] {
+                    let h = play(rate, ppm, pc, own, 12_000, MusicMode::Lower, &said);
+                    assert_eq!(h.gaps, (0, 0), "{rate} {ppm} {pc}/{own}");
+                    assert!(h.lowest > 300, "{rate} {ppm} {pc}/{own}: {}", h.lowest);
+                    let mid = h.dac.len() / 2;
+                    assert_eq!((h.dac[900], h.dac[mid]), (pc, pc.max(own)));
+                    assert_eq!(h.dac.last(), Some(&pc));
+                }
+            }
+        }
+    }
+
+    /// Every sample of the speech is heard, once, in its place: over a
+    /// computer that sends silence the DAC gets just what the mixer makes
+    /// of it (but for the first 2 ms, faded in).
+    #[test]
+    fn the_speech_is_whole() {
+        let said = speech();
+        let (mut mixer, mut src) = (Mixer::new(48_000), Said(&said));
+        let mut want = vec![0i16; said.len() * 3 + 4800];
+        for b in want.chunks_mut(96) {
+            mixer.mix_i16(b, 1, Gains::over_computer(0, MusicMode::Lower), &mut src);
+        }
+        let first = 200 + want.iter().position(|&x| x != 0).unwrap();
+        let h = play(48_000, 0, 91, 171, 0, MusicMode::Lower, &said);
+        let from = 48_000 + first;
+        let shift = (from - 200..from + 2000)
+            .find(|&o| h.sound[o..o + 4000] == want[first..first + 4000])
+            .expect("the speech");
+        let n = want.len() - first - 200;
+        assert!(h.sound[shift..shift + n] == want[first..first + n]);
     }
 }

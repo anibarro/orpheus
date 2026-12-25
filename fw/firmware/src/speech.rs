@@ -122,6 +122,13 @@ pub(crate) fn gains() -> Gains {
     Gains::of(g & 0xF, MusicMode::from_index(g >> 4))
 }
 
+/// [`gains`] over a computer's sound (the USB sound card).
+#[cfg(feature = "usb-audio")]
+pub(crate) fn computer_gains() -> Gains {
+    let g = GAINS.load(Ordering::Relaxed);
+    Gains::over_computer(g & 0xF, MusicMode::from_index(g >> 4))
+}
+
 /// The last speech-alone session's samples in three places (AQ-0b,
 /// developer `ui speech` `tap=`): as taken from the speech ring
 /// (pre-mixer), as written to the PCM ring (post-mixer), as the DMA played
@@ -262,8 +269,77 @@ impl mix::Source for RingSource {
 /// What the UI task's reader speaks through (`ui.rs`).
 pub struct FwSpeech;
 
+/// One utterance whose fate the UI follows (UAC-4: the computer hears the
+/// microphone once the user hears that it does).
+#[cfg(feature = "usb-audio")]
+mod notice {
+    use orpheus_ui::a11y::mic::{Notice, NoticeVoice};
+
+    use super::*;
+
+    static STATE: AtomicU8 = AtomicU8::new(OVER);
+    /// It is the next text in the queue; it is spoken, its first sample at
+    /// [`AT`] of the ring; spoken; stopped, not heard or heard in part.
+    const WAITS: u8 = 0;
+    const SOUNDS: u8 = 1;
+    const OVER: u8 = 2;
+    const CUT: u8 = 3;
+    const CUT_SHORT: u8 = 4;
+    static AT: AtomicU32 = AtomicU32::new(0);
+
+    impl NoticeVoice for FwSpeech {
+        fn notice(&mut self, text: &str) {
+            self.stop();
+            self.say(text);
+            STATE.store(WAITS, Ordering::Relaxed);
+        }
+
+        fn noticed(&self) -> Notice {
+            match STATE.load(Ordering::Relaxed) {
+                // (The card task took of it: heard within 10 ms.)
+                SOUNDS
+                    if TAIL.load(Ordering::Relaxed).wrapping_sub(AT.load(Ordering::Relaxed)) as i32 > 0 =>
+                {
+                    Notice::Sounds
+                }
+                WAITS | SOUNDS => Notice::Waits,
+                CUT => Notice::Cut(false),
+                CUT_SHORT => Notice::Cut(true),
+                _ => Notice::Over,
+            }
+        }
+
+        fn speaking(&self) -> bool {
+            speaking()
+        }
+    }
+
+    /// All speech is dropped.
+    pub(super) fn stopped() {
+        match FwSpeech.noticed() {
+            Notice::Waits => STATE.store(CUT, Ordering::Relaxed),
+            Notice::Sounds => STATE.store(CUT_SHORT, Ordering::Relaxed),
+            _ => {}
+        }
+    }
+
+    /// The speech task is done with an utterance, and begins `text`.
+    pub(super) fn next(text: bool) {
+        match STATE.load(Ordering::Relaxed) {
+            SOUNDS => STATE.store(OVER, Ordering::Relaxed),
+            WAITS if text => {
+                AT.store(HEAD.load(Ordering::Relaxed), Ordering::Relaxed);
+                STATE.store(SOUNDS, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// What sounds or waits is dropped and faded out.
 fn flush() {
+    #[cfg(feature = "usb-audio")]
+    notice::stopped();
     critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().clear());
     FLUSH_TO.store(HEAD.load(Ordering::Relaxed), Ordering::Relaxed);
     GEN.fetch_add(1, Ordering::Release);
@@ -697,6 +773,8 @@ fn silence(sp: &mut Speaker) {
 fn next_utterance(sp: &mut Speaker, st: &mut State) -> bool {
     let mut text = StrBuf::<255>::new();
     let u = critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().pop(&mut text));
+    #[cfg(feature = "usb-audio")]
+    notice::next(matches!(u, Some(Utterance::Text)));
     match u {
         Some(Utterance::Text) => {
             apply(sp, st);

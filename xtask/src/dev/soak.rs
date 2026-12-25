@@ -1726,6 +1726,8 @@ pub struct Caps {
 /// One run's state.
 pub struct Ctx {
     pub b: Budget,
+    /// The firmware that ran, read from the player at the start.
+    pub image: player::RunImage,
     pub caps: Caps,
     homes: Vec<Vec<u16>>,
     pub stress: bool,
@@ -1788,6 +1790,7 @@ impl Ctx {
         Self {
             oracles: Oracles::new(b.clone(), base_uptime, base_fault),
             b,
+            image: player::RunImage::default(),
             caps,
             homes,
             stress: false,
@@ -2453,6 +2456,7 @@ fn new_ctx(rig: &mut dyn Rig, b: &Budget, caps: Caps, homes: &[Vec<u16>], stress
     let up = rig.health()?.uptime_ms;
     let fault = rig.fault()?.map(|f| f.count);
     let mut c = Ctx::new(b.clone(), caps, homes.to_vec(), up, fault);
+    c.image = player::image(rig);
     c.stress = stress;
     c.next_sample = rig.wall_ms();
     Ok(c)
@@ -2567,6 +2571,30 @@ fn lost_evidence(rig: &mut dyn Rig, rebooted: bool) {
             log(&format!("   log: {l}"));
         }
     }
+}
+
+/// The lines of the player's log that explain a finding: since its last
+/// boot, every `pcm:` line (an underrun's cause is only there) and the last
+/// ones of any kind, at most 24.
+fn finding_lines(lines: &[String]) -> Vec<&String> {
+    let boot = lines.iter().rposition(|l| l.as_bytes() == orpheus_proto::logring::BOOT_MARK);
+    let run = &lines[boot.map_or(0, |b| b + 1)..];
+    let tail = run.len().saturating_sub(10);
+    let v: Vec<&String> =
+        run.iter().enumerate().filter(|(i, l)| *i >= tail || l.starts_with("pcm:")).map(|(_, l)| l).collect();
+    let skip = v.len().saturating_sub(24);
+    v[skip..].to_vec()
+}
+
+/// Read and print them before a replay reboots the player and the log ring
+/// moves on (2026-12-25: a finding was kept without its label).
+fn finding_log(rig: &mut dyn Rig) -> Vec<String> {
+    let all = rig.log_lines().unwrap_or_default();
+    let v: Vec<String> = finding_lines(&all).into_iter().cloned().collect();
+    for l in &v {
+        log(&format!("   log: {l}"));
+    }
+    v
 }
 
 /// Reconnect and take a sample. A player whose USB recovers by itself
@@ -2722,6 +2750,7 @@ pub fn session(rig: &mut dyn Rig, ctx: &mut Ctx, c: &Config, homes: &[Vec<u16>])
     // A profile ends here, before any replay reboots the player (T-8).
     super::prof::hook(rig.is_sim(), super::prof::Phase::End);
     if let Some(f) = ctx.findings.first().cloned() {
+        let player_log = finding_log(rig);
         let history = out.history.clone();
         let mut header = vec![
             format!(
@@ -2732,8 +2761,11 @@ pub fn session(rig: &mut dyn Rig, ctx: &mut Ctx, c: &Config, homes: &[Vec<u16>])
                 f.detail
             ),
             format!("{} actions before the finding", history.len()),
+            format!("found on: {}", ctx.image),
             "replay: cargo xtask dev soak --replay <this file> [--sim]".into(),
         ];
+        header.extend(player_log.iter().map(|l| format!("log: {l}")));
+        ctx.notes.extend(player_log.iter().map(|l| format!("player log: {l}")));
         let mut actions = history.clone();
         if c.minimise && !f.kind.after_run() {
             let mut budget = c.max_replays;
@@ -2867,11 +2899,11 @@ fn csv_header() -> String {
     for u in UB {
         let _ = write!(h, ",ub_{u}");
     }
-    h.push_str(",loads_per_s,evictions_per_s,loads,evictions,code_faults,ro_faults,idle_pct,clock_level,clock_switches,stack_free,head_min,card_errors,load_errors,battery_mv,ring_halves");
+    h.push_str(",loads_per_s,evictions_per_s,loads,evictions,code_faults,ro_faults,idle_pct,clock_level,clock_switches,stack_free,head_min,card_errors,load_errors,battery_mv,ring_halves,slot,build");
     h
 }
 
-pub fn csv(samples: &[Sample], derived: &[[f64; 4]]) -> String {
+pub fn csv(samples: &[Sample], derived: &[[f64; 4]], image: &player::RunImage) -> String {
     let mut t = csv_header();
     t.push('\n');
     for (i, s) in samples.iter().enumerate() {
@@ -2897,7 +2929,7 @@ pub fn csv(samples: &[Sample], derived: &[[f64; 4]]) -> String {
         }
         let _ = writeln!(
             t,
-            ",{:.0},{:.0},{},{},{},{},{:.1},{},{},{},{},{},{},{},{:.0}",
+            ",{:.0},{:.0},{},{},{},{},{:.1},{},{},{},{},{},{},{},{:.0},{},{}",
             d[0],
             d[1],
             s.c.loads,
@@ -2912,7 +2944,9 @@ pub fn csv(samples: &[Sample], derived: &[[f64; 4]]) -> String {
             s.c.card_errors,
             s.c.load_errors,
             s.c.battery_mv,
-            d[3]
+            d[3],
+            image.slot,
+            image.build
         );
     }
     t
@@ -3093,6 +3127,7 @@ impl Report<'_> {
             yes(self.ctx.caps.pos),
             yes(self.ctx.caps.soak_words)
         );
+        let _ = writeln!(t, "image: {}", self.ctx.image);
         let _ = writeln!(t, "folders: {}", self.folders.join(" | "));
         for n in self.after.iter().chain(&self.ctx.notes) {
             let _ = writeln!(t, "note: {n}");
@@ -3113,7 +3148,7 @@ impl Report<'_> {
         std::fs::create_dir_all(dir)?;
         let text = self.text();
         std::fs::write(dir.join("summary.txt"), &text)?;
-        let data = csv(&self.ctx.samples, &self.ctx.oracles.derived);
+        let data = csv(&self.ctx.samples, &self.ctx.oracles.derived, &self.ctx.image);
         std::fs::write(dir.join("samples.csv"), &data)?;
         std::fs::write(
             dir.join("actions.soak"),
@@ -3127,6 +3162,8 @@ impl Report<'_> {
             "scenario": self.scenario.name(),
             "seed": self.seed,
             "player": self.player,
+            "slot": self.ctx.image.slot,
+            "build": self.ctx.image.build,
             "pass": self.pass(),
             "minutes": self.minutes,
             "actions": self.actions,
@@ -3265,9 +3302,24 @@ fn stamp() -> String {
 
 pub const HISTORY_HEADER: &str = "date,commit,scenario,seed,minutes,actions,samples,pass,findings,loads_per_s_mean,\
                                   loads_per_s_max,evictions_per_s_max,stack_free_min,underruns_total,\
-                                  underruns_in_disruptions,head_min,card_errors,drift_ppm,clock_ppm,idle_pct_mean";
+                                  underruns_in_disruptions,head_min,card_errors,drift_ppm,clock_ppm,idle_pct_mean,slot,build";
 
-/// `metrics/soak/history.csv` (VER-10 history): one row per player run;
+/// The history with `row` added. Older files have fewer columns (`slot` and
+/// `build` came on 2026-12-25): their rows keep their values and get empty
+/// fields, so every row matches the header.
+fn history_with(old: &str, row: &str) -> String {
+    let cols = HISTORY_HEADER.split(',').count();
+    let mut t = format!("{HISTORY_HEADER}\n");
+    for l in old.lines().skip(1).chain([row]).filter(|l| !l.is_empty()) {
+        t.push_str(l);
+        t.extend(std::iter::repeat_n(',', cols.saturating_sub(l.split(',').count())));
+        t.push('\n');
+    }
+    t
+}
+
+/// `metrics/soak/history.csv` (VER-10 history): one row per player run
+/// (`commit` is the host tool's, `slot` and `build` are the image that ran);
 /// returns the previous row of the same scenario, if any.
 fn history_row(r: &Report<'_>, stamp: &str) -> Result<Option<String>> {
     let dir = root().join("metrics/soak");
@@ -3277,7 +3329,7 @@ fn history_row(r: &Report<'_>, stamp: &str) -> Result<Option<String>> {
     let prev = old.lines().rfind(|l| l.split(',').nth(2) == Some(r.scenario.name())).map(str::to_string);
     let st = &r.ctx.oracles.stats;
     let row = format!(
-        "{stamp},{},{},{},{:.1},{},{},{},{},{:.0},{:.0},{:.0},{},{},{},{},{},{},{},{:.1}",
+        "{stamp},{},{},{},{:.1},{},{},{},{},{:.0},{:.0},{:.0},{},{},{},{},{},{},{},{:.1},{},{}",
         crate::util::git_commit(),
         r.scenario.name(),
         r.seed,
@@ -3296,12 +3348,11 @@ fn history_row(r: &Report<'_>, stamp: &str) -> Result<Option<String>> {
         st.card_errors,
         st.drift.map_or(String::new(), |(_, p)| format!("{p:.0}")),
         st.clock_ppm.map_or(String::new(), |p| format!("{p:.0}")),
-        st.idle_pct_mean()
+        st.idle_pct_mean(),
+        r.ctx.image.slot,
+        r.ctx.image.build
     );
-    let mut text = if old.is_empty() { format!("{HISTORY_HEADER}\n") } else { old };
-    text.push_str(&row);
-    text.push('\n');
-    std::fs::write(&p, text)?;
+    std::fs::write(&p, history_with(&old, &row))?;
     Ok(prev)
 }
 
@@ -3477,6 +3528,8 @@ pub fn cmd(args: &mut Args) -> Result<String> {
                 ctx.wait(rig, 3000)?;
                 ctx.sample(rig)?;
             }
+            log(&format!("   {}, {} underruns", ctx.image, ctx.oracles.stats.underruns_total));
+            finding_log(rig);
             Ok(ctx)
         };
         let r = ran(rig);
@@ -3607,7 +3660,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         std::fs::create_dir_all(&m)?;
         std::fs::write(
             m.join(format!("{}-{st}-seed{seed}.csv", scenario.name())),
-            csv(&ctx.samples, &ctx.oracles.derived),
+            csv(&ctx.samples, &ctx.oracles.derived, &ctx.image),
         )?;
         if let Some(prev) = history_row(&rep, &st)? {
             log(&format!("   previous {} run: {prev}", scenario.name()));
@@ -3629,6 +3682,49 @@ mod tests {
         assert!(super::fallback_start("slot B, start 1, after A failed").is_some());
         assert!(super::fallback_start("slot A, start 1").is_none());
         assert!(super::fallback_start("not started by stage 2").is_none());
+    }
+
+    /// Regression (2026-12-25): a soak's underrun was saved without its
+    /// `pcm: head … ub=` line, and the replays pushed it out of the ring.
+    #[test]
+    fn regress_soak_finding_keeps_its_log_lines() {
+        let boot = String::from_utf8(orpheus_proto::logring::BOOT_MARK.to_vec()).unwrap();
+        let mut l = vec!["pcm: head -1 ub=old".to_string(), boot, "pcm: head -2568 ub=dec:90ms".into()];
+        l.extend((0..30).map(|i| format!("chore: {i}")));
+        let v = finding_lines(&l);
+        assert_eq!(v[0], "pcm: head -2568 ub=dec:90ms");
+        assert_eq!((v.len(), v[10].as_str()), (11, "chore: 29"));
+        l.extend((0..40).map(|i| format!("pcm: head -{i}")));
+        assert_eq!(finding_lines(&l).len(), 24);
+        assert!(finding_lines(&[]).is_empty());
+    }
+
+    /// Regression (2026-12-25): a soak of the old image in slot B was filed
+    /// under the commit the host tool was built from, and read as a fault of
+    /// the new image. The row names the slot and the build that ran.
+    #[test]
+    fn regress_soak_history_names_the_image_that_ran() {
+        let img = player::RunImage::new("slot B, start 1", "4b7d7107".into());
+        assert_eq!((img.slot.as_str(), img.build.as_str()), ("B", "4b7d7107"));
+        assert_eq!(player::RunImage::new("not started by stage 2", String::new()).slot, "");
+        assert_eq!(player::RunImage::new("slot A, start 2, after B failed", String::new()).slot, "A");
+        // A file from before the columns: its rows stay readable.
+        let cols = HISTORY_HEADER.split(',').count();
+        let old_header = HISTORY_HEADER.strip_suffix(",slot,build").unwrap();
+        let old_row =
+            "20261128-173534,39de74a0130b,music,1,18.3,13,113,1,,2111,4347,4952,5152,0,0,688,0,-460,-23,47.8";
+        let new_row = format!("{old_row},B,4b7d7107");
+        let t = history_with(&format!("{old_header}\n{old_row}\n"), &new_row);
+        let l: Vec<&str> = t.lines().collect();
+        assert_eq!(l, [HISTORY_HEADER, &format!("{old_row},,"), &new_row]);
+        assert!(l.iter().all(|r| r.split(',').count() == cols));
+        assert_eq!(history_with("", &new_row).lines().count(), 2);
+        // Adding to a current file changes no older row.
+        assert!(history_with(&t, &new_row).starts_with(&t));
+        // The samples of a run carry the image as well.
+        let s = csv(&[Sample::default()], &[], &img);
+        assert!(s.lines().nth(1).unwrap().ends_with(",B,4b7d7107"), "{s}");
+        assert_eq!(csv_header().split(',').count(), s.lines().nth(1).unwrap().split(',').count());
     }
 
     use super::*;

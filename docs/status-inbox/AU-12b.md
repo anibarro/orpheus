@@ -128,7 +128,38 @@ densest passages, with the clock at its top, a card step that needs more than
 the ring can spare waits; then a book opens late, or the reading pauses until
 the passage is over.
 
-NUMBERS
+**Not without a second fix**: until the DAC runs (the first two halves of a
+file) a chore's budget has no end, and `books::chore` lays out the rest of an
+open book in one go. On the player this is the likely cause of the reset when
+a track starts with a book open (by reading). A MIDI file has it too now that
+it gives books turns: merge 2bbe2d15 together with the bound for a piece
+without a deadline (`orpheus_audio::chore`, wp/device).
+
+**integration-2026-12** (028e134e, then 79f91600) merged without a conflict
+for git. Wrong all the same: the USB sound card served jobs without memory,
+and to their end before anything else (`audio::job_piece` now, from the arena
+behind its block); RAM-1's test of the arena's limit used the codec tests'
+old helper. Books get no card work while the sound card is on (open).
+
+**A fault of this package**, found on the way: with `playlists` on, a long job
+in the idle and paused loops never rested and kept the screen, USB and the
+watchdog's feeding from running. Fixed (`regress_a_long_job_leaves_thread_mode_its_turns`).
+
+| Firmware, room for code (floor 16,384 B) | `playlists` off | on |
+|---|---|---|
+| a3c7a6d7: with wp/device | 16,327 B (57 short) | does not link: 33 groups of 16 KiB, 32 fit |
+| 2bbe2d15: and books beside MIDI | 16,337 B (47 short) | not built |
+| ec2cbc20: and integration-2026-12 | **12,081 B (4,303 short)** | does not link: 33 groups, 32 fit |
+
+At ec2cbc20 with `playlists` off: resident 59,932 B, .bss 139,112 B, stack
+margin 13,628 B, `check-resident` passes; `size --check` **fails** on the room
+for code alone.
+
+Checks: 2,837 workspace tests with the goldens and the settings matrix
+(b583aef1 with the arena test's fix, 87849dfe); host clippy, `site --check` and `playlist_scan` for
+61 s (45,744 runs) at ec2cbc20; firmware clippy by itself, with `playlists`,
+with `usb-audio`, and with all eight optional features. Not run: the full
+gate, anything on a player.
 
 ## Not built
 
@@ -182,6 +213,10 @@ firmware build, size, stack and check-resident as shipped: passed. With
 * A book read aloud, over music, paused and alone, while a folder of
   hundreds of songs is added to a list: the reading has no gap.
 * A list with 1,000 missing entries at its start: how long until it plays.
+* With a long book just opened (`books status`: `laid=0`), start a MIDI file:
+  no reset (needs the bound above).
+* With `playlists` on: a folder of thousands of songs into a list with nothing
+  playing, and paused: the screen and USB answer all the time.
 * While a dense MIDI file plays (Etude 2, Hill Song): open a book, turn
   pages, read it aloud for some minutes; the same in Battery saver. `syn:`
   must show no more shedding and no more underruns than without the book.

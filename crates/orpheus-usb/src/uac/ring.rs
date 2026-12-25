@@ -256,7 +256,9 @@ impl<'m> Player<'m> {
         for (i, at) in self.ring.newest(n).places().enumerate() {
             let ahead = self.ring.fill() - n as i32 + i as i32;
             let laid = if ahead >= 0 && ahead < over {
-                self.laid.get(wrap(played.wrapping_add(ahead as u32), LEAD) as usize).map_or(0, |&v| i32::from(v))
+                self.laid
+                    .get(wrap(played.wrapping_add(ahead as u32), LEAD) as usize)
+                    .map_or(0, |&v| i32::from(v))
             } else {
                 0
             };

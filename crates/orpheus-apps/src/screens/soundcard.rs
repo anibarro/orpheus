@@ -490,22 +490,32 @@ impl<S: Services + ?Sized> Screen<S> for SoundCardScreen {
         }
         let info = cx.svc.sound_card();
         let c = &info.controls;
-        d.focus(orpheus_ui::a11y::Role::Text, l.get(phase_label(info.phase)));
-        for (label, f, level, plus) in [
-            (l.get(Str::Output), info.play, c.play, false),
-            (l.get(source_label(options(&*cx.svc).source)), info.capture, c.capture, true),
-        ] {
+        // The output's volume with it: said when Up or Down changes it.
+        let mut b = StrBuf::<64>::new();
+        b.push_str(l.get(Str::Output));
+        b.push(' ');
+        if c.play.mute {
+            b.push_str(l.get(Str::RadioMuted));
+        } else {
+            push_db(c.play.volume, false, &mut b);
+        }
+        d.focus(orpheus_ui::a11y::Role::Text, l.get(phase_label(info.phase))).value(b.as_str());
+        for (label, f) in
+            [(l.get(Str::Output), info.play), (l.get(source_label(options(&*cx.svc).source)), info.capture)]
+        {
             d.say(label);
-            let mut b = StrBuf::<32>::new();
             if let Some(f) = f {
+                b.clear();
                 push_format(f, &mut b);
                 d.say(b.as_str());
-                b.clear();
             }
-            if level.mute {
+        }
+        if options(&*cx.svc).source != Source::Off {
+            if c.capture.mute {
                 d.say(l.get(Str::RadioMuted));
             } else {
-                push_db(level.volume, plus, &mut b);
+                b.clear();
+                push_db(c.capture.volume, true, &mut b);
                 d.say(b.as_str());
             }
         }

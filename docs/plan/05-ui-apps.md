@@ -368,6 +368,9 @@ input; input gain; source (microphone, FM radio, what is played, no input);
 channels; monitor; USB Audio version. Back asks while a stream is open, then
 takes the card away. While a computer records the microphone, every screen
 shows a red microphone and stays lit (06 §2.7, with what ends the card).
+The screen reader speaks over the computer's sound; Up/Down say the output's
+new level, the volume keys the volume; the card is found, used and stopped
+with the screen dark (`sim/tests/soundcard.rs`, `stopped_by_ear_alone`).
 
 ### 6.6 Errors
 

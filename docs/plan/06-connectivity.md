@@ -438,6 +438,29 @@ high speed, DAC and ADC together at any two rates.
   gain on the ADC's digital gain (0.526 dB), AGC off.
 * Monitor: the microphone is added to the ring 3 ms ahead of the DAC,
   while the ADC runs at the playback's rate.
+* **The player's own voices** (the screen reader, an alarm; owner,
+  2026-12-25) are laid over the same 3 ms by the card task every 2 ms; no
+  packet waits for them. Speech is resampled from 16 kHz as over music
+  (04 §8) and follows Speech volume and Music while speaking: Lowered
+  (−12 dB), Paused (the player cannot pause a computer: silenced while the
+  reader speaks), Unchanged. The computer's level is applied where the DAC's
+  position is followed, thus with every packet: a card task held up leaves
+  a gap in the voice, never in the stream.
+  * *Two volumes, one DAC* (`orpheus_usb::uac::desk`): while the player
+    speaks the DAC is at the higher of the computer's volume and the
+    player's, and the lower one is scaled in the samples. With the
+    computer's the higher (its default is 0 dB) nothing about the DAC
+    changes. Otherwise its volume moves in silence: 2 ms fade-out, 3 ms
+    until it is played, fade-in; under 12 ms of the computer's sound are
+    missing at each end of what is said (simulated).
+  * *Recording*: the microphone and the radio come from the ADC, the
+    loopback source is read where packets are written, 3 ms and more
+    before the voice is laid over: none carries it, and the loopback is
+    not lowered either.
+  * Simulated (`sim/tests/soundcard.rs`, `under_the_speech`): real speech
+    over a stream at 44.1 and 48 kHz, clocks ±500 ppm apart, packets up to
+    0.7 ms and the card task up to 1 ms late: no gap, every sample of the
+    speech heard once.
 * The developer channel stays on EP0. Its WebUSB interface is left out
   (`embassy-usb` is built for four interfaces, the card has four), so the
   browser tools cannot open the player while it is a sound card.
@@ -452,7 +475,8 @@ high speed, DAC and ADC together at any two rates.
   | Jack tools | the card ends | end |
   | A book read aloud | the card ends | waits until the card ends |
   | Alarm, timer | sounds instead of the computer, at the player's volume; the card stays | rings on |
-  | Screen reader, key click | silent | silent |
+  | Screen reader | speaks over the lowered computer, at the player's volume; the card stays | speaks on |
+  | Key click | silent | silent |
 
   OK, Next and Prev with the screen off or the keys locked are the
   computer's, as the volume keys are. In the firmware the card task sees

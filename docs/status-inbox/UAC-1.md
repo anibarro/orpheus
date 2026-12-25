@@ -32,7 +32,6 @@ and does not fit yet (bytes below).
   HID Volume Up/Down (lead's decision; the owner can reverse it).
 * No output route setting, no resampler fallback, no WebUSB interface while
   the player is a sound card (EP0's developer channel stays).
-* The screen reader is silent while it is one.
 * Not built: MIDI clock out over USB (SEQ-2): no FIFO is left.
 
 **After the merge with integration-2026-12** (WavPack/APE, jack tools, read
@@ -116,12 +115,8 @@ the audio level and below wait for it), the card reader's throughput.
 
 * With the radio as the source, is the computer's playback still heard? The
   amplifier's input is the tuner's then (step 12 of the list).
-* With the screen dark the computer gets silence from the player's
-  microphone. The screen stays lit while it is recorded; turned off by hand
-  in a call, the caller is not heard. Wanted like this?
-* The screen reader is silent while the card is on: a user who cannot see
-  the screen has no spoken way out of it but the cable. Speak over the
-  computer's sound instead, as an alarm does?
+* Should the reader say that a computer began to record the microphone? Now
+  "where am I" on the card's screen says it, the red icon is only seen.
 
 **User checks**
 

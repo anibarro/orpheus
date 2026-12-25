@@ -983,6 +983,8 @@ voice. **Off by default: it does not fit the code window** (below).
     a key click is dropped under it, an alert ends it; a block of music
     takes the DAC back (`begin_block` → `end_alone`), the speech not yet
     heard going on over the music.
+  * *over a computer* (the USB sound card, 06 §2.7): resampled as over
+    music, laid over the stream's ring 3 ms ahead of the DAC.
 * **Stops.** `stop` clears the queue and marks the ring's head (`FLUSH_TO`,
   then `GEN`): the card task fades what it still has of the stopped speech
   over 3 ms (`Mixer`, `Source::stopped`) and drops the rest; alone it also

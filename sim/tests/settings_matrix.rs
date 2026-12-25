@@ -217,6 +217,17 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
                 s.sys.speech_pauses, st.source
             )
         }),
+        // UAC-4: the screen reader over a computer's sound, on the sound
+        // card's screen: what was said, the audio's hash, the computer's
+        // sound lowered or silenced under it, the card at the end.
+        ("speech-sound-card", SPEECH_CARD, |s| {
+            let a = s.a11y.as_mut().expect("the apps have a reader");
+            a.speech.drain(20_000);
+            let log: Vec<String> = a.speech.log.iter().map(orpheus_sim::speech::Said::line).collect();
+            let (ducked, low, hash) = (a.speech.ducked, a.speech.duck_min, a.speech.audio_hash());
+            let on = s.sys.sound_card.is_on();
+            format!("{log:?} {hash:016x} ducked={ducked} low={low} pauses={} on={on}", s.sys.speech_pauses)
+        }),
         // BOOK-3: a book read aloud, a sentence on: the words with their
         // times, the audio's hash.
         ("read-aloud", READ_ALOUD, |s| {
@@ -269,6 +280,11 @@ const SPEECH: &str = "set:0x1004=1 wait:1500 next wait:1500 down wait:1500 chord
 /// The `speech-music` journey (see `service_scripts`): an album playing,
 /// the reader on over it, two moves on Home.
 const SPEECH_MUSIC: &str = "set:queue=takk wait:300 set:0x1004=1 wait:1500 next wait:1500 down wait:1500";
+
+/// The `speech-sound-card` journey (see `service_scripts`): the card in use,
+/// the reader on, its volume down, Back's question and its two answers.
+const SPEECH_CARD: &str = "set:uachost=both goto:SoundCard wait:50 ok wait:50 set:usb=host wait:200 \
+     expect-screen:SoundCard set:0x1004=1 wait:2500 down wait:1000 vol- wait:1000 back wait:2500 prev wait:1500";
 
 /// The `read-aloud` journey (see `service_scripts`): the Tale's second
 /// sentence on. (Down, not Up, to the menu's last row: List roll-around may be

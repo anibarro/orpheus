@@ -140,6 +140,8 @@ then passed with it).
 | UI-4b: missing entries counted as places in the queue: a list with 300 of them at its start did not play, one with 200 gave 56 tracks | 12-25 | UI-4b | `orpheus-playlist` `tests/desk.rs::regress_missing_entries_take_no_place_in_the_queue` | new, R |
 | UI-4b with BOOK-3: a book read aloud got no card work until a playlist's (thousands of entries: minutes) was done; an alert waited too when nothing played | 12-25 | UI-4b | `orpheus-audio` `chore::tests::regress_a_long_playlist_leaves_read_aloud_its_turns` (while a track plays; the idle and paused loops need a check on the player) | new, R |
 | BOOK-3: "CHAPTER I." was spoken "chapter I" (the letter): an initial's rule came before the Roman numerals | 12-25 | BOOK-3 | `orpheus-tts` `convert::tests::regress_chapter_one_was_a_letter` | new |
+| UAC-4: the computer stopped sending while an alarm sounded: the stream's fade-out cut 2 ms of the beep | 12-25 | UAC-4 | `orpheus-usb` `uac::ring::tests::regress_a_streams_end_cut_into_the_alarm` | new, R |
+| A11Y-1: "where am I" said a screen's summary before the focus and again after it | 12-25 | UAC-4 | `orpheus-ui` `a11y::tests::regress_where_am_i_said_the_summary_twice` | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

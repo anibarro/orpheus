@@ -60,4 +60,13 @@ Music, the radio and recordings stop when the player becomes a sound card, and
 a book being read aloud waits. Start one of them (or the signal generator), and
 the player stops being a sound card; press OK on its screen to go on. Only the
 radio goes on beside it, as the **Source**. An alarm sounds instead of the
-computer. The screen reader is silent. The memory card stays with the player.
+computer. The memory card stays with the player.
+
+## With the screen reader
+
+The [screen reader](screen-reader.md) speaks over the computer's sound, at the
+player's own volume; the computer does not record it. **Music while speaking**
+lowers the computer's sound, silences it (Paused) or leaves it. Up and Down say
+the new output volume. To stop by ear: **Back**; if the computer is using the
+card, "Stop sound card?" follows with Stop chosen: **OK** stops, **Prev** goes
+to Cancel. Key clicks stay silent.

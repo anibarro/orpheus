@@ -107,6 +107,9 @@ pub struct SimSpeech {
     /// Music plays (set by the simulator each step): speech is mixed over
     /// it (the firmware's `Mixer`).
     pub music: bool,
+    /// A computer plays through the USB sound card: speech is laid over it
+    /// (the firmware's `orpheus_usb::uac::desk`).
+    pub computer: bool,
     /// Output samples rendered over music with the music lowered, and the
     /// lowest music gain (Q16) they had (Music while speaking › Lowered).
     pub ducked: u64,
@@ -156,6 +159,7 @@ impl SimSpeech {
             gain: mix::Q15_ONE,
             mode: MusicMode::Lower,
             music: false,
+            computer: false,
             ducked: 0,
             duck_min: mix::Q16_ONE,
             reading: Reading::default(),
@@ -254,8 +258,8 @@ impl SimSpeech {
     fn put(&mut self, s: i16) {
         // Speech volume (exact at Normal: the goldens' hashes stand).
         let s = mix::scale(s, self.gain);
-        if self.music && s != 0 {
-            let g = self.mode.duck_q16();
+        if (self.music || self.computer) && s != 0 {
+            let g = if self.music { self.mode.duck_q16() } else { self.mode.computer_q16() };
             if g < mix::Q16_ONE {
                 self.ducked += 1;
                 self.duck_min = self.duck_min.min(g);

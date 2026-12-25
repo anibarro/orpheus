@@ -1,5 +1,5 @@
 # A11Y-1 spoken journey `sound_card` (sim/tests/screen_reader.rs)
-# set:0x1004=1 set:0x1405=1 set:uachost=both set:usb=host wait:2500 down*4 wait:2500 ok wait:6000 down wait:1500 vol- wait:1500 menu wait:2500 down*4 wait:2500 ok wait:2500 back wait:1500 back wait:2500 chord:back+ok:800 wait:6000 back wait:5000 back wait:2500 back wait:4000 down wait:1500 ok wait:4000
+# set:0x1004=1 set:0x1405=1 set:uachost=both set:usb=host wait:2500 down*4 wait:2500 ok wait:6000 down wait:1500 vol- wait:1500 menu wait:2500 down*4 wait:2500 ok wait:2500 back wait:1500 back wait:2500 chord:back+ok:800 wait:8000 back wait:4000 prev wait:1500 ok wait:3000 back wait:4000 ok wait:4000
      33 earcon reader-on
      33 say Screen reader on
      33 say PC connected. Charge only, 1 of 6
@@ -12,7 +12,9 @@
    2800 stop
    2800 say Sound card, 5 of 6
    5460 earcon enter
-   5460 say Sound card. In use
+   5460 say Sound card. In use, Output 0 dB
+  11500 say Output minus 2 dB
+  13100 stop
   13100 say Volume 28
   14760 earcon menu
   14760 say Menu. Mute computer, 1 of 8
@@ -29,18 +31,21 @@
   22860 say Menu. Mute computer, 1 of 8
   24400 stop
   24460 earcon back
-  24460 say Sound card. In use
-  27520 say Sound card. Output. 48 kHz, 16 bit. minus 5 dB. Microphone. 48 kHz, 16 bit. 0 dB. In use. Output. 48 kHz, 16 bit. minus 5 dB. Microphone. 48 kHz, 16 bit. 0 dB
-  33860 stop
-  33920 earcon dialog
-  33920 say Stop sound card?, dialog. The computer is using it. Stop, button, 2 of 2
-  38960 stop
-  39020 earcon back
-  39020 say Sound card. In use
-  41620 earcon dialog
-  41620 say Stop sound card?, dialog. The computer is using it. Stop, button, 2 of 2
-  45660 stop
-  45660 earcon end
-  47320 earcon back
-  47320 say Home. Music, button, 1 of 13
-audio 16000 Hz mono, 821232 samples, fnv64 141a9cee5d1ce1fa
+  24460 say Sound card. In use, Output minus 5 dB
+  27000 stop
+  27520 say Sound card. Output. 48 kHz, 16 bit. Microphone. 48 kHz, 16 bit. 0 dB. In use, Output minus 5 dB
+  35860 stop
+  35920 earcon dialog
+  35920 say Stop sound card?, dialog. The computer is using it. Stop, button, 2 of 2
+  39960 stop
+  39960 say Cancel, button, 1 of 2
+  41560 stop
+  41620 earcon back
+  41620 say Sound card. In use, Output minus 5 dB
+  44660 stop
+  44720 earcon dialog
+  44720 say Stop sound card?, dialog. The computer is using it. Stop, button, 2 of 2
+  48760 stop
+  48820 earcon back
+  48820 say Home. Music, button, 1 of 13
+audio 16000 Hz mono, 845232 samples, fnv64 934d2e50f96861e9

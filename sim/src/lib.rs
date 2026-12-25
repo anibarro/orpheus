@@ -162,6 +162,11 @@ pub trait Host: System + Default + Sized {
     fn set_reader(&mut self, _on: bool) -> Vec<Event> {
         Vec::new()
     }
+    /// A computer plays through the player (the USB sound card: the speech
+    /// is laid over it).
+    fn computer_plays(&self) -> bool {
+        false
+    }
     /// Music plays (the speech is mixed over it: Music while speaking,
     /// TTS-3).
     fn music_playing(&self) -> bool {
@@ -507,6 +512,7 @@ impl<H: Host> Sim<H> {
             self.sys.advance(dt);
             if let Some(a) = self.a11y.as_mut() {
                 a.speech.music = self.sys.music_playing();
+                a.speech.computer = self.sys.computer_plays();
                 a.speech.advance(dt);
                 self.sys.speech_step(a.speech.busy(), self.now.0);
                 if let Some(c) = a.chords.poll(self.now, self.mapper.timing.hold) {

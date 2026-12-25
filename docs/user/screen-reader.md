@@ -68,7 +68,8 @@ In the player's firmware since 2026-11-27. On the player the automated
 tests heard "Home. Music, button, 1 of 12" and saw music lowered under the
 speech; the key combinations were tried by hand. A full listening session
 on the player is still open. Speech waits while the Recorder records and
-does not sound over the radio. The simulator's window and the Try it page
+does not sound over the radio; it does over a computer's sound while the
+player is a [USB sound card](usb-sound-card.md). The simulator's window and the Try it page
 do not speak.
 
 ## Not yet

@@ -32,7 +32,7 @@ Up and Down cycle through the views; the player remembers your choice.
 | Up next | The queue. OK jumps to a track; Menu removes or moves it |
 | Details | Codec, bit rate, sample rate, channels, file |
 | Lyrics | The words in time, from an `.lrc` file beside the song or a `.kar` file: in the simulator and the browser; **in progress** on the player (empty there) |
-| Levels | **In progress** (empty on the player) |
+| Levels | How loud the left and right sound is, and its bass to treble in 16 bars |
 
 ![Big art](../shots/media_np_bigart_dark_latin.png)
 ![Up next](../shots/media_np_upnext_dark_latin.png)
@@ -52,9 +52,11 @@ dropout at the start of a track (known issue).
 * **Equaliser…**, **Sleep timer…**
 * **Go to album / artist** (songs from the library), **Go to folder**
 * On a track in Up next: **Remove from queue**, **Move up**, **Move down**
+* **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a
+  piece. Very low notes can warble. MIDI files and stereo Opus files always
+  play at 1.0×, and the menu shows that
 
-Speed is hidden until it is built. **Add to Favourites** and **Delete
-file** are listed but **in progress**.
+**Add to Favourites** and **Delete file** are listed but **in progress**.
 
 ## Sound
 

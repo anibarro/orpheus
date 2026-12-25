@@ -2069,6 +2069,9 @@ pub struct PlayerState {
     /// Stream ring fill and decoder CPU load, percent (Details view).
     pub buffer_pct: u8,
     pub cpu_pct: u8,
+    /// The current track plays at 1× whatever Now Playing › Speed says: its
+    /// decoder leaves the time stretch no memory (AU-6: Opus stereo, MIDI).
+    pub fixed_speed: bool,
     /// Album art of the current track: 0 while there is none (yet), else
     /// a value that changes when it does (Now Playing redraws then and
     /// asks for it with `PictureService::show_picture`).

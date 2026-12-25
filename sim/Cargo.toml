@@ -12,6 +12,7 @@ publish = false
 window = ["dep:minifb"]
 
 [dependencies]
+orpheus-dsp = { path = "../crates/orpheus-dsp" }
 orpheus-ui = { path = "../crates/orpheus-ui", features = ["screen-reader"] }
 orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "books", "midi", "seq", "screen-reader"] }
 # The screen reader's speech (A11Y-1): text to 16 kHz audio.

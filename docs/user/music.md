@@ -66,5 +66,4 @@ simulator; on the player that view is **in progress**.
 
 ## Not yet
 
-**In progress**: playlists (`.m3u`), Favourites, fades on skip, playback
-speed (hidden until it is built).
+**In progress**: playlists (`.m3u`), Favourites.

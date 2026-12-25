@@ -1419,8 +1419,8 @@ matrix, measured like code coverage.
 * **Second round (2026-11-26)**: Key click, Fade on pause, Gapless,
   Resume at start-up, Seek step and Auto-bookmark long files have their
   effect (04 §2.2, 04 §5.1, 05 §3, §6.1, §7.1 "As built (VER-13)");
-  16 settings remain `gap` (Speed: 04 §5.1's time stretch is not built,
-  see its entry), 63 reviewed exclusions.
+  16 settings remain `gap` (Speed, 0x0206, was one until AU-6 built the
+  time stretch, 2026-12-25), 63 reviewed exclusions.
 * **Display, Power, Date & time, USB (VER-13 follow-up, 2026-11-26).**
   Backlight timeout, Lock delay, Screen saver, Animations, Rotate, Power
   mode, Keys when locked, Time zone, Correction, Set from RDS, Read-only

@@ -293,11 +293,52 @@ once to a 56 × 56 RGB565 thumbnail cached under `.orpheus/cache/art/`.
 §7.1), driven by Settings › Sound › Fade on pause. The firmware decodes on
 after a pause until the fade is done, lets the faded end play out
 (`PcmOut::finish`) and then stops the DAC; `status` `fade=` is the last
-pause's fade (60, or 0 when it stopped at once). Fades around seek, skip and
-underrun are not built. The key click (`orpheus_dsp::click`) is mixed into
-each piece after the chain only while it sounds. Speed (the WSOLA row) is
-not built: Now Playing's Speed has no effect (05 §7.1 "As built
-(VER-13)").
+pause's fade (60, or 0 when it stopped at once). The key click
+(`orpheus_dsp::click`) is mixed into each piece after the chain only while
+it sounds.
+
+**As built (AU-6, 2026-12-25; host-tested, not yet run on a player).** The
+decimator and the dither were already there and in the firmware's chain;
+speed, the other fades and the Levels tap are new.
+
+* **Speed** (`orpheus_dsp::stretch::Stretch`): WSOLA, after Verhelst and
+  Hermans (ICASSP 1993), our own derivation. Exactly 4,096 B of state. A cut
+  every 17 ms with a 3 ms overlap, placed by a search over 18 ms (16.9 ms at
+  44.1 kHz stereo, 15.0 ms at 48 kHz stereo: what the state holds). A cut
+  waits for an onset to pass, so that a transient is neither skipped nor
+  played twice. At 1× the samples are the source's.
+  Host measurements (`crates/orpheus-dsp/tests/stretch.rs`), 0.5× to 2×:
+
+  | What | Measured |
+  |---|---|
+  | Pitch of tones ≥ 60 Hz (44.1 kHz), ≥ 80 Hz (48 kHz stereo) | within 0.8 cents |
+  | THD+N of those tones | −21 to −93 dB |
+  | Below that | warbles: 60 Hz at 48 kHz stereo and 2×, +34 cents, −13 dB; 50 Hz worse |
+  | Level | tones within 0.1 dB, music 0.02 dB, voice −0.25 dB at 2×; peaks never above the source's |
+  | Length over a minute | −30 to +6 ms; the reported place within 0.9 frame |
+  | Clicks lost, of 40 | 0 up to 1.5×, 1 at 2× |
+  | Clicks heard twice, of 40 | 5 at 0.5×, 1 at 0.75× and 0.9× |
+  | Estimated cost, of 48 MHz | 44.1 kHz stereo 1.5–13.8 % (16–150 cycles a frame), 48 kHz stereo ≤ 14.6 %, 44.1 kHz mono ≤ 10.8 % |
+
+  The cost is a cycle model (`orpheus_dsp::cost`), not a measurement on the
+  M4. Decoding at 2× also costs twice as much a second; the governor's floor
+  is one level higher above 1× (`governor::tempo_floor`).
+* **Where the 4 KiB live**: at the end of the decoder arena's spare part
+  (fw `audio/tempo.rs`), beside any decoder that leaves room for them; no
+  static RAM.
+  **Refused** (the track plays at 1×, the menu shows 1.0×) when the decoder
+  and file I/O's 2,048 B leave less than 4,096 B of the 64,432 B arena:
+  **Opus in stereo** (60,008 B, 1,720 B too many) and **MIDI** (the synth
+  takes the whole pool).
+* **Fades** (`orpheus_audio::pcm::Edge`): a seek and a skip fade what the
+  ring still holds out over 10 ms and the new sound in over 10 ms. An
+  underrun decays over 5 ms to silence and fades back in; the DMA interrupt
+  silences each half it has played, so a late decoder no longer repeats the
+  ring's last lap (`regress_underrun_replayed_the_last_lap`).
+* **Levels** (`orpheus_dsp::spectrum`): read from the PCM ring when the view
+  draws, at most every 66 ms and only while it shows, so the audio path does
+  no work for it. Peaks of 64 ms per channel, a 256-point FFT into 16 bands,
+  0–255 for −60 to 0 dBFS, and hold marks.
 
 Fixed point first; the FPU where the benchmark says so. The DAC path itself
 has no EQ, tone or rate-conversion hardware (audio.md §7), but the SoC has an

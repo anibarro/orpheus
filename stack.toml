@@ -201,6 +201,17 @@ callers = [
 ]
 targets = ["embassy_executor::raw::waker::*"]
 
+# The sound card (feature `usb-audio`, off in the shipping image): its
+# signals to the card task and the key sender, and the class's futures.
+[[indirect]]
+callers = [
+    "firmware::uac::request",
+    "firmware::uac::test_command",
+    "<firmware::frame::Own<firmware::usbdev::run_uac::*",
+]
+targets = ["embassy_executor::raw::waker::*"]
+optional = true
+
 # `dyn ByteSource` / `dyn SeekSource` (orpheus-audio): the codecs' and the
 # tag reader's input. Implementations: the audio ring, the stream ring and
 # its look-ahead, slices and windows, the tag reader's window, the picture

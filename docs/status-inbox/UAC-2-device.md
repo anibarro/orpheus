@@ -39,7 +39,7 @@ Expected: 480M, card "YM03 sound card", playback 2 channels `S16_LE` and
 `S32_LE` at 44100/48000 (`0x01` ASYNC, sync `0x81`), capture 1 channel at
 16000/48000, controls: two volumes, two switches, clock selector; a HID
 input device with volume and media keys. No errors in `dmesg`. The screen
-says "Connected". `dev log`: `uac: on`.
+says "Ready". `dev log`: `uac: on`.
 
 **3. Formats.** `python3 tools/uac/alsa_test.py formats` → `passed`. Then
 `dev cmd 'usb audio stats'`: `odd=0 fail=0`, `irq_us` below 200 (UAC-0

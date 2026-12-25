@@ -45,13 +45,25 @@ misreading shared by both is possible; the captures are the outside check.
   strings, layouts and the keyed engine), without orpheus-fs, which the
   firmware has. `AppScreen` stays 848 B.
 
-**To connect at the merge**
-* Implement `IrService` in the firmware: poll every ~20 ms while `busy`,
-  render 48 kHz frames into the keyed output, pause the music, DSP, volume
-  and key click bypassed, Bluetooth output off. `sim/src/ir.rs` is the model.
-* The jack tools' row: `Nav::Push(screens::IR, Arg(0))`.
-* Volume limit: `Deck::limits` takes `Limits`; with the volume limit
-  applied the range drops.
+**To connect at the merge** (read against wp/jack 031825b5; not built
+together)
+* The row: in `screens/jack.rs`, `TOOLS`, add
+  `(Str::IrTitle, crate::screens::IR)` (with the feature `ir`). Its
+  `Nav::Push(*s, Arg(0))` opens the app.
+* The output: `Deck` renders its own `Keyed` (`Deck::render`). Either the
+  owner of the jack takes frames from it while `Deck::sending()`, or the
+  deck passes its `Code` to `JackService::jack_code` / `jack_release`. For
+  the second, `CODE_SEGMENTS` is 256 there and `MAX_DURS` 640 here: every
+  built-in protocol fits 256, long raw codes (air conditioners) do not.
+* `IrService` in the firmware: `ir_request` runs `ir::card::run` in the card
+  task and sends the service event `other::IR` (20) when done;
+  `IrState::poll` every ~20 ms while the state exists (event when it returns
+  true); `ir_focus(Away)` gives the state up; the music waits while
+  `Deck::active()`. `sim/src/ir.rs` is the model.
+* Settings: `LISTS` byte 0x12 is an empty list here, wp/jack's there;
+  `LIST_COUNT` is 19 with `ir`.
+* Volume limit: `Deck::limits` takes `Limits`; with the volume limit applied
+  the range drops.
 
 **Open questions**
 * 56 kHz (some set-top boxes) needs 96 kHz output (U-AUD-16); refused with a
@@ -79,3 +91,17 @@ misreading shared by both is possible; the captures are the outside check.
   protocol and run it through `orpheus_ir::receiver` (carrier, edges).
 * Stack margin and RAM with the feature on; card throughput unchanged (no
   card work except listing `/IR`, opening a file and writing favourites).
+
+**Gate** (host; the feature is off in the firmware build)
+* Pass: `cargo fmt --check`, workspace clippy, `brand --check`,
+  `site --check`, `build --release`, `size --check` (resident 61,340 B, bss
+  146,944 B), `check-resident`, `stack --check` (margin 4,112 B of the
+  4,096 B budget).
+* `test all` was run as its parts, to save disk: host (2,508
+  tests passed, 0 failed, 14 ignored), golden, pagelink, codecs and
+  `settings-matrix --check` pass. Fuzz: `ir_file` 60 s (42,994 runs) and
+  `ui_keys` without a crash; `ui_keys` only replayed its 810 stored inputs
+  (647 s on the loaded machine), no new ones.
+* Not run: the other targets of `fuzz-smoke` (their builds do not fit the
+  disk space left; this package does not touch them), coverage, ASan, Miri
+  and every step on the player.

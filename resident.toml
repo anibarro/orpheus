@@ -451,8 +451,15 @@ symbols = [
     "*orpheus_apps::screens::drive::*",
     "*orpheus_apps::screens::steps::*",
     "*orpheus_apps::screens::edit::*",
+    "*orpheus_apps::screens::soundcard::*",
     "*firmware::care::*",
 ]
+
+# The jack tools' screen (feature `jack`). Their engine and the card task's
+# side feed the DAC: nothing with an audio deadline goes into a bank.
+[[bin.firmware.banks.bank]]
+name = "jack"
+symbols = ["*orpheus_apps::screens::jack::*"]
 
 # Test commands of the developer channel, one call per command. Its status
 # replies and polling are not here.
@@ -461,7 +468,6 @@ name = "dev"
 symbols = [
     "*firmware::usbdev::Fw as orpheus_usb::devchan::Target>::test_command*",
     "firmware::bench::*",
-    "*firmware::audio::Apart<firmware::audio::ram_tone*",
 ]
 
 [bin.bringup-pagetoy]

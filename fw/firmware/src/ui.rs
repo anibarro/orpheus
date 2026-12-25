@@ -493,6 +493,9 @@ impl Ui {
         crate::jack::interrupt();
         #[cfg(feature = "ir")]
         crate::ir::ui_release();
+        // No key stays down on a computer (UI-6b).
+        #[cfg(feature = "remote")]
+        crate::remote::release_for_shutdown().await;
         // A recording is stopped and saved first (AU-13).
         crate::rec::stop_for_power_off().await;
         // The game in progress goes to its save file (05 §7.13).
@@ -606,6 +609,9 @@ impl Ui {
 fn apply_backlight(ui: &mut Ui) {
     use core::sync::atomic::Ordering::Relaxed;
     let ringing = ui.fw.tools.ringing().is_some();
+    // The remote's countdown flashes it too (UI-6b).
+    #[cfg(feature = "remote")]
+    let ringing = ringing || orpheus_apps::remote::flash(&*ui.fw, now());
     let want = services::backlight(&*ui.fw, ui.screen_on, ringing, now().0);
     let duty = want.map_or(0, Duty::get);
     let sh = crate::drain::shared();
@@ -716,6 +722,9 @@ fn apply_settings(ui: &mut Ui) {
         ui.shell.mic_wakes(&*ui.fw);
         tm.keep_on(crate::uac::mic_wanted())
     };
+    // UI-6b: a show runs on the remote.
+    #[cfg(feature = "remote")]
+    let tm = orpheus_apps::remote::timeouts(&*ui.fw, tm);
     if ui.timer.step(&mut ui.shell.gate, tm, t) {
         ui.shell.invalidate();
     }
@@ -1395,6 +1404,8 @@ pub async fn ui() {
         ui.fw.sync_jack();
         #[cfg(feature = "usb-audio")]
         ui.fw.sync_sound_card();
+        #[cfg(feature = "remote")]
+        ui.fw.sync_remote();
         // SENS-1 / UI-5c: the Steps app counts while it is open.
         let steps_open = ui.shell.top_id() == screens::STEPS;
         ui.fw.sync_steps(steps_open);
@@ -1443,6 +1454,7 @@ pub async fn ui() {
                 && !ui.fw.jack_busy()
                 && !ui.fw.read_aloud_speaks()
                 && !crate::services::sound_card_on()
+                && !crate::services::show_running(ui.fw)
                 && !ui.fw.tools.stopwatch.running()
                 && !ui.fw.tools.timer.running()
                 && ui.fw.tools.ringing().is_none();

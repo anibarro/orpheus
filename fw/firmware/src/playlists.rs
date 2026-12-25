@@ -381,7 +381,7 @@ async fn step_as(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], mine: bool) ->
     let Some(Some(s)) = state() else { return Did::Idle };
     let Some(w) = work(mem) else { return Did::Idle };
     if s.tell != 0 {
-        if media::READY.try_send(media::tag::LISTS | u16::from(s.tell)).is_ok() {
+        if media::ready(media::tag::LISTS | u16::from(s.tell)) {
             s.tell = 0;
         }
         return Did::More;
@@ -398,7 +398,9 @@ async fn step_as(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], mine: bool) ->
     let did = poll_fn(|cx| Poll::Ready(step_now(vol, cx, s, w, tracks))).await;
     match did {
         Did::Track(_) | Did::Done(Outcome::Taken { .. }) if mine => {}
-        Did::Rows => media::ready(media::tag::LIBRARY),
+        Did::Rows => {
+            media::ready(media::tag::LIBRARY);
+        }
         Did::Track(l) => enqueue(srv, s, l),
         Did::Feed(_) => {
             let t = fed(vol, srv, s.source, s.row).await;
@@ -447,7 +449,7 @@ fn enqueue(srv: &Server, s: &mut State, l: Locator) {
     } else {
         Edit::Add(l)
     };
-    if media::PLAY.try_send(PlayReq::Edit(e)).is_err() {
+    if !media::play(PlayReq::Edit(e)) {
         s.track = Some(l);
         s.at = s.at.and_then(|p| p.checked_sub(1)).filter(|p| *p > srv.current_pos());
     }

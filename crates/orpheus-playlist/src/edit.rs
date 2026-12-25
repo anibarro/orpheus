@@ -100,6 +100,12 @@ impl<'b> Record<'b> {
         true
     }
 
+    fn put_path(&mut self, folder: &str, target: &str) -> bool {
+        let n = self.b.get_mut(self.len..).and_then(|b| relative_to(folder, target, b));
+        self.len += n.unwrap_or(0);
+        n.is_some()
+    }
+
     /// Add an entry of a list in `folder` for the file `target`; `false`,
     /// and nothing added, if there is no room (or the path cannot be
     /// written on a line). An empty title writes no `#EXTINF` line.
@@ -115,7 +121,7 @@ impl<'b> Record<'b> {
                     && self.put(b",")
                     && self.put(title.as_bytes())
                     && self.put(b"\n")))
-            && relative_to(folder, target, |s| self.put(s.as_bytes()))
+            && self.put_path(folder, target)
             && self.put(b"\n");
         if !ok {
             self.len = keep;

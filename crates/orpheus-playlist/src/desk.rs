@@ -1307,7 +1307,7 @@ impl Desk {
             title = text(edit::bytes(&mut cx.vol, f, e.title, &mut cx.w.win)?, cx.cfg.code_page);
         }
         if self.target.is_none() {
-            let f = match id {
+            match id {
                 NEW => {
                     if cx.cfg.free {
                         cx.vol.set_write_prefix(None);
@@ -1315,17 +1315,12 @@ impl Desk {
                     let r = edit::create(&mut cx.vol, cx.cfg.home, cx.cfg.new_name, cx.e, &mut cx.w.a);
                     cx.vol.set_write_prefix(cx.cfg.guard);
                     r?;
-                    self.look_home(cx)?;
                     cx.vol.stat(cx.w.a.as_str(), cx.e)?;
                     self.made = cx.e.locator();
-                    self.unguarded(cx, |vol, w| vol.open(w.a.as_str(), OpenMode::ReadWrite))?
                 }
                 FAVOURITES => {
                     cx.w.a.clear();
                     let _ = cx.w.a.push_str(cx.cfg.home) && cx.w.a.push(cx.cfg.favourites);
-                    let f = self.unguarded(cx, |vol, w| edit::open_append(vol, w.a.as_str()))?;
-                    self.look_home(cx)?;
-                    f
                 }
                 _ => {
                     if !self.into.path(cx, false)? {
@@ -1335,9 +1330,13 @@ impl Desk {
                     if self.locate(cx, id)?.is_none() || !cx.w.a.push(cx.e.name()) {
                         return Err(Error::NotFound);
                     }
-                    self.unguarded(cx, |vol, w| vol.open(w.a.as_str(), OpenMode::ReadWrite))?
                 }
-            };
+            }
+            let f = self.unguarded(cx, |vol, w| edit::open_append(vol, w.a.as_str()))?;
+            if self.home == 0 {
+                // Its folder was made for it.
+                self.look_home(cx)?;
+            }
             self.target = Some(f);
         }
         if !self.into.path(cx, false)? {

@@ -421,13 +421,14 @@ pub fn try_request(r: Req) -> bool {
     REQS.try_send(r).is_ok()
 }
 
-/// Send a player request.
-pub fn play(r: PlayReq) {
-    let _ = PLAY.try_send(r);
+/// Send a player request; false if the queue is full.
+pub fn play(r: PlayReq) -> bool {
+    PLAY.try_send(r).is_ok()
 }
 
-pub(crate) fn ready(t: u16) {
-    let _ = READY.try_send(t);
+/// Tell the UI; false if its queue is full.
+pub(crate) fn ready(t: u16) -> bool {
+    READY.try_send(t).is_ok()
 }
 
 // ------------------------------------------------------------------ names
@@ -1456,9 +1457,14 @@ impl Server {
         if self.dir != dir {
             return;
         }
-        if let Ok(entry) = entry {
-            // In pieces, also when idle.
-            self.browse(vol, dir, entry, filter, None).await;
+        if let Ok(entry) = entry
+            && let Some(cur) = Self::cursor(vol, entry).await
+        {
+            // As a listing asked for while a track plays: in pieces.
+            self.entry = entry;
+            self.filter = filter;
+            self.dircl = cur.dir_cluster();
+            self.job = Some(Job::Count { cur, sig: Signature::default(), n: 0 });
             return;
         }
         let lgen = self.lgen;

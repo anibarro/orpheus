@@ -239,39 +239,48 @@ fn next_utf8(it: &mut Percent<'_>) -> Option<char> {
     core::str::from_utf8(&b[..n]).ok()?.chars().next()
 }
 
-/// How a playlist in `folder` names the file `target` (both absolute):
-/// `../Music/a.mp3`, handed to `put` in parts; `false` if `put` refuses or
-/// there is no name. Other players and computers resolve it wherever the
-/// card is mounted.
-pub fn relative_to(folder: &str, target: &str, mut put: impl FnMut(&str) -> bool) -> bool {
-    let mut f = folder.split('/').filter(|s| !s.is_empty()).peekable();
-    let mut t = target.split('/').filter(|s| !s.is_empty()).peekable();
-    while let (Some(a), Some(b)) = (f.peek(), t.peek()) {
-        // The last name of the target is the file's, never a folder's.
-        if a != b || t.clone().nth(1).is_none() {
+/// How a playlist in `folder` names the file `target` (both absolute, as
+/// [`resolve`] makes them): `../Music/a.mp3`, at the start of `out`; its
+/// length, or `None` if it does not fit or there is no name. Other players
+/// and computers resolve it wherever the card is mounted.
+pub fn relative_to(folder: &str, target: &str, out: &mut [u8]) -> Option<usize> {
+    let mut f = folder.trim_matches('/').as_bytes();
+    let mut t = target.trim_start_matches('/').as_bytes();
+    // The last name of the target is the file's, never a folder's.
+    while !f.is_empty() {
+        let n = f.iter().position(|&b| b == b'/').unwrap_or(f.len());
+        if t.get(n) != Some(&b'/') || t[..n] != f[..n] {
             break;
         }
-        f.next();
-        t.next();
+        f = f.get(n + 1..).unwrap_or(&[]);
+        t = &t[n + 1..];
     }
-    if t.peek().is_none() {
-        return false;
+    if matches!(t.last(), None | Some(b'/')) {
+        return None;
     }
-    // A name that starts like a comment or an address stays a path.
-    if f.peek().is_none()
-        && t.peek().is_some_and(|n| n.starts_with(['#', ' ']) || n.contains(':'))
-        && !put("./")
-    {
-        return false;
+    let mut len = 0;
+    let mut put = |s: &[u8]| {
+        out.get_mut(len..len + s.len())?.copy_from_slice(s);
+        len += s.len();
+        Some(())
+    };
+    if !f.is_empty() {
+        for _ in 0..=f.iter().filter(|&&b| b == b'/').count() {
+            put(b"../")?;
+        }
+    } else if matches!(t[0], b'#' | b' ') || t.iter().take_while(|&&b| b != b'/').any(|&b| b == b':') {
+        // A name that starts like a comment or an address stays a path.
+        put(b"./")?;
     }
-    let mut first = true;
-    f.map(|_| "..").chain(t).all(|p| (core::mem::take(&mut first) || put("/")) && put(p))
+    put(t)?;
+    Some(len)
 }
 
 /// [`relative_to`] into a [`Path`].
 pub fn relative(folder: &str, target: &str, out: &mut Path) -> bool {
-    out.clear();
-    relative_to(folder, target, |s| out.push_str(s))
+    let n = relative_to(folder, target, &mut out.b);
+    out.len = n.unwrap_or(0) as u16;
+    n.is_some()
 }
 
 #[cfg(test)]

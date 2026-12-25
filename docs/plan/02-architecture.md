@@ -182,10 +182,15 @@ For a new feature, in this order:
 
    | Stream | Need | To claim |
    |---|---|---|
-   | Opus stereo | 60,008 | 2,360 |
+   | Opus stereo | 60,032 | 2,336 |
    | Vorbis, the largest of 264 made with libvorbis (8-192 kHz, mono and stereo, every quality) | 55,169 | 7,199 |
    | FLAC stereo, blocks of 4,608 | 38,413 | 23,955 |
    | FLAC stereo, blocks of 7,602 (the longest that plays) | 62,365 | 3 |
+
+   `Beside::claim`'s address depends on the decoder's need. What must
+   outlive the file (the time stretch's state, over a gapless join) takes
+   the arena's last bytes with `Beside::claim_end`: the same place for every
+   file. The next file finds it there if its own claim reaches as far.
 
    So 4 KiB is there for every Vorbis file libvorbis makes and for ordinary
    FLAC, and **not** for Opus stereo.

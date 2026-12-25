@@ -522,6 +522,7 @@ fn contexts_are_the_manifest_screens_and_services() {
 /// setting (pairwise), time to pass, or a file to look into.
 mod effects {
     use super::{AppSim, PLAY, fnv, run};
+    use orpheus_apps::services::PlayerCmd;
     use orpheus_apps::services::ToolsService;
     use orpheus_apps::tools::Alert;
 
@@ -664,6 +665,68 @@ mod effects {
         let (on, off) = (after(1), after(0));
         assert_eq!((on.0, on.2, off.0, off.2), (1, Some(true), 1, Some(false)));
         assert_eq!(on.1 - off.1, orpheus_sim::media::GAP_MS, "{on:?} {off:?}");
+    }
+
+    /// Now Playing › menu › Speed (0x0206): the row, below the menu's first
+    /// page, shows each value; for a MIDI file always 1.0×.
+    #[test]
+    fn speed_shows_in_the_menu() {
+        let menu = |queue: &str, v: i16| {
+            frame(&format!(
+                "set:0x0206={v} set:queue={queue} wait:100 set:pause=1 set:pos=5000 goto:NowPlaying wait:100 menu down*6"
+            ))
+        };
+        let album: std::collections::BTreeSet<u64> = (0..8).map(|v| menu("takk", v)).collect();
+        assert_eq!(album.len(), 8, "a frame for each speed");
+        let midi: std::collections::BTreeSet<u64> = (0..8).map(|v| menu("midi", v)).collect();
+        assert_eq!(midi.len(), 1, "MIDI at 1×");
+    }
+
+    /// Now Playing › Speed (0x0206; AU-6): the place in the track moves by
+    /// the speed; an A–B section, a track's end and the next track follow
+    /// it; paused nothing moves. A MIDI file plays at 1× whatever the
+    /// setting (the synth leaves the stretch no memory on the player) and
+    /// its menu says so.
+    #[test]
+    fn speed_moves_the_place_in_the_track() {
+        use orpheus_apps::settings::SPEEDS;
+        let speeds = || SPEEDS.into_iter().zip(0i16..);
+        for (speed, v) in speeds() {
+            let speed = u32::from(speed);
+            let mut s = sim(&format!("set:0x0206={v} set:queue=takk wait:200 set:pos=10000"));
+            run(&mut s, "wait:10000");
+            assert_eq!(s.sys.media.state().position_ms, 10_000 + 100 * speed, "{speed} %");
+            // A section of 2 s comes round after 2 s of the track.
+            run(&mut s, "set:pos=20000");
+            s.sys.media.command(PlayerCmd::SetA, 0);
+            run(&mut s, "set:pos=22000");
+            s.sys.media.command(PlayerCmd::SetB, 0);
+            run(&mut s, &format!("wait:{}", 1000 * 100 / speed + 100));
+            let at = s.sys.media.state().position_ms;
+            assert!((20_900..=21_250).contains(&at), "{speed} %: {at}");
+            s.sys.media.command(PlayerCmd::ClearAb, 0);
+            // The end of the track in the player's time.
+            let d = s.sys.media.state().duration_ms;
+            run(&mut s, &format!("set:pos={} wait:900", d - 10 * speed));
+            assert_eq!(s.sys.media.state().queue_pos, 0, "{speed} %");
+            run(&mut s, "wait:200");
+            let st = s.sys.media.state();
+            assert_eq!((st.queue_pos, st.position_ms <= 250), (1, true), "{speed} %: {}", st.position_ms);
+            run(&mut s, "set:pause=1");
+            let at = s.sys.media.state().position_ms;
+            run(&mut s, "wait:3000");
+            assert_eq!(s.sys.media.state().position_ms, at);
+        }
+        let midi = |v: i16| {
+            let mut s = sim(&format!("set:0x0206={v} set:queue=midi wait:200 set:pos=1000 wait:2000"));
+            assert!(s.sys.media.state().fixed_speed);
+            let at = s.sys.media.state().position_ms;
+            run(&mut s, "goto:NowPlaying wait:100 menu down*6");
+            s.draw();
+            (at, fnv(s.fb.iter().copied()))
+        };
+        assert_eq!(midi(7), midi(3), "MIDI at 1×");
+        assert_eq!(midi(7).0, 3000);
     }
 
     /// Settings › Playback › Auto-bookmark long files (0x0207): a podcast

@@ -27,7 +27,7 @@ use orpheus_audio::pool::{Loan, Reclaim, Use};
 
 /// The stream ring's bytes (a power of two).
 pub const RING: usize = 16 * 1024;
-/// The decoder arena's bytes: the largest need (Opus stereo 60,008 B;
+/// The decoder arena's bytes: the largest need (Opus stereo 60,032 B;
 /// Vorbis q10 55,140 B), the 2 KiB kept free while playing
 /// (`audio::SPARE`) and [`KEPT`].
 pub const ARENA: usize = 64 * 1024;

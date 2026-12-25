@@ -506,7 +506,7 @@ enum Run {
 /// Something waits for the outer part: a stop, a player or card request,
 /// the player's actions, a fade to pause, a log to write.
 #[inline(never)]
-fn attention(b: &Blk) -> bool {
+fn attention(b: &Blk<'_>) -> bool {
     STOP.load(Ordering::Relaxed)
         || b.fading
         || !b.flow.is_empty()
@@ -519,7 +519,7 @@ fn attention(b: &Blk) -> bool {
 /// One piece's render of `want` frames, timed (`dec:` in `status`):
 /// `Ready((frames, µs, µs of them in the pager's line loads))`.
 #[inline(never)]
-fn render_piece(st: &mut MidiState, b: &mut Blk, want: usize) -> Pull<(usize, u32, u32)> {
+fn render_piece(st: &mut MidiState, b: &mut Blk<'_>, want: usize) -> Pull<(usize, u32, u32)> {
     let (t0, l0, u0) = (time::now_us(), pager_loads(), super::now32());
     let p0 = atj2157_hal::pager::LOAD_US.load(Ordering::Relaxed);
     let n = match st.player.render(st.pcm.get_mut(..2 * want).unwrap_or_default()) {
@@ -552,7 +552,7 @@ fn render_piece(st: &mut MidiState, b: &mut Blk, want: usize) -> Pull<(usize, u3
 #[allow(clippy::too_many_arguments)]
 async fn pieces(
     st: &mut MidiState,
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     out: &mut PcmOut,
     chain: &mut orpheus_dsp::Chain,
     rested: &mut u64,
@@ -622,7 +622,7 @@ enum Head {
 /// A request that arrived, a stop, the player's actions (as `head` does
 /// for a codec; a seek is the caller's).
 async fn head(
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     got: Option<Result<PlayReq, Req>>,
     vol: &mut Volume<'static, Card>,
     srv: &mut Server,
@@ -683,7 +683,7 @@ async fn head(
 /// A request or a listing piece as a chore, when `chore::decide` lets it
 /// run (the codec loop's rules). `Some`: the file's playback ends.
 async fn chore_step(
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     vol: &mut Volume<'static, Card>,
     srv: &mut Server,
     out: &mut PcmOut,
@@ -838,6 +838,7 @@ pub(super) async fn play_midi(
         rate: RATE_HZ,
         channels: 2,
         bits: 16,
+        fixed_speed: true,
         size,
         kbps: orpheus_apps::services::average_kbps(0, size, duration_ms),
     };
@@ -875,6 +876,8 @@ pub(super) async fn play_midi(
         dsp: DSP_ON.load(Ordering::Relaxed),
         driven,
         pos,
+        stretch: super::tempo::Held::default(),
+        floor: super::NO_FLOOR,
         frames: 0,
         flow,
         sound_gen,
@@ -923,10 +926,11 @@ pub(super) async fn play_midi(
                 Head::End(e) => break 'play e,
                 Head::Seek(t) => {
                     // The DAC stops for the re-scan (not an underrun).
-                    out.stop();
+                    out.hush().await;
                     if state.player.seek(t).is_err() || !run_steps(vol, file, state, blocks).await {
                         break 'play failed(srv, b.driven, t!(b"seek failed"));
                     }
+                    out.edge.rise(super::fade_frames(super::EDGE_MS));
                     b.pos = state.player.position();
                     // Not measured for a while (cold notes and patches).
                     state.gov.restart();
@@ -1034,9 +1038,7 @@ pub(super) async fn play_midi(
         out.finish().await;
         end
     } else {
-        if out.running {
-            out.stop();
-        }
+        out.hush().await;
         end
     };
     // `crc on`: the CRC of every frame written (with `dsp off`, the

@@ -31,6 +31,15 @@ pub struct Patterns {
 }
 
 impl Patterns {
+    fn lists_mut(&mut self) -> [(&'static str, &mut Vec<String>); 4] {
+        [
+            ("symbols", &mut self.symbols),
+            ("sections", &mut self.sections),
+            ("files", &mut self.files),
+            ("exclude", &mut self.exclude),
+        ]
+    }
+
     fn extend(&mut self, o: &Self) {
         self.symbols.extend(o.symbols.iter().cloned());
         self.sections.extend(o.sections.iter().cloned());
@@ -74,6 +83,58 @@ impl Patterns {
     }
 }
 
+/// The border of a set of resident functions (`check-resident`,
+/// [`crate::resident::border`]): what they call and who calls them is
+/// resident, in a `hot.toml` cluster, or named here.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Border {
+    /// The set: the resident functions these select.
+    pub of: Vec<String>,
+    /// Paged functions outside the clusters that the set may call.
+    #[serde(default)]
+    pub calls: Vec<String>,
+    /// Paged functions outside the clusters that may call into the set.
+    #[serde(default)]
+    pub callers: Vec<String>,
+}
+
+impl Border {
+    fn lists_mut(&mut self) -> [(&'static str, &mut Vec<String>); 3] {
+        [("of", &mut self.of), ("calls", &mut self.calls), ("callers", &mut self.callers)]
+    }
+}
+
+/// Where a pattern stands and what it is matched with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    Symbols,
+    Sections,
+    Files,
+}
+
+/// One pattern of `resident.toml` other than a root, as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// The list, e.g. `bin.firmware.cold.symbols`.
+    pub list: String,
+    pub over: Over,
+    /// With its leading `?`, if it may match nothing.
+    pub pattern: String,
+}
+
+impl Listed {
+    /// Whether an input section of the image has what the pattern asks for.
+    pub fn matches(&self, s: &InputSection) -> bool {
+        let p = optional_pattern(&self.pattern).1;
+        match self.over {
+            Over::Symbols => s.symbols.iter().any(|y| symbol_matches(p, &demangle(&y.name))),
+            Over::Sections => glob(p, &s.name),
+            Over::Files => glob(p, &s.file),
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BinRules {
@@ -85,6 +146,8 @@ struct BinRules {
     paged: Patterns,
     #[serde(default)]
     cold: Patterns,
+    #[serde(default)]
+    border: Option<Border>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -119,6 +182,12 @@ pub struct Rules {
     /// instead of the code window, unless a `hot.toml` cluster claims it or
     /// it is larger than a rodata group.
     pub cold: Patterns,
+    /// The set of resident functions whose border `check-resident` checks.
+    pub border: Option<Border>,
+    /// Every pattern above but the roots, as written: each must match
+    /// something in the image unless it starts with `?`
+    /// ([`optional_pattern`]; the lists above have it without the mark).
+    pub listed: Vec<Listed>,
 }
 
 impl Rules {
@@ -128,13 +197,27 @@ impl Rules {
     }
 
     pub fn parse(text: &str, bin: &str) -> Result<Self> {
-        let f: RulesFile = toml::from_str(text)?;
+        let mut f: RulesFile = toml::from_str(text)?;
+        let mut listed = Vec::new();
+        for (what, p) in [("resident", &mut f.resident), ("paged", &mut f.paged), ("cold", &mut f.cold)] {
+            unmark(what, p.lists_mut(), &mut listed);
+        }
+        if let Some(b) = f.bin.get_mut(bin) {
+            for (what, p) in [("resident", &mut b.resident), ("paged", &mut b.paged), ("cold", &mut b.cold)] {
+                unmark(&format!("bin.{bin}.{what}"), p.lists_mut(), &mut listed);
+            }
+            if let Some(o) = &mut b.border {
+                unmark(&format!("bin.{bin}.border"), o.lists_mut(), &mut listed);
+            }
+        }
         let mut r = Self {
             roots: f.roots,
             vector_skip: f.vector_skip,
             resident: f.resident,
             paged: f.paged,
             cold: f.cold,
+            border: f.bin.get(bin).and_then(|b| b.border.clone()),
+            listed,
         };
         if let Some(b) = f.bin.get(bin) {
             r.roots.extend(b.roots.iter().cloned());
@@ -143,6 +226,22 @@ impl Rules {
             r.cold.extend(&b.cold);
         }
         Ok(r)
+    }
+}
+
+/// Notes the patterns of `lists` in `listed` and takes the `?` of the
+/// optional ones off.
+fn unmark<const N: usize>(what: &str, lists: [(&str, &mut Vec<String>); N], listed: &mut Vec<Listed>) {
+    for (name, list) in lists {
+        let over = match name {
+            "sections" => Over::Sections,
+            "files" => Over::Files,
+            _ => Over::Symbols,
+        };
+        for p in list {
+            listed.push(Listed { list: format!("{what}.{name}"), over, pattern: p.clone() });
+            *p = optional_pattern(p).1.to_string();
+        }
     }
 }
 
@@ -228,7 +327,8 @@ pub fn parse_hot(text: &str) -> Result<Vec<Cluster>> {
     Ok(f.cluster)
 }
 
-/// A pattern of `hot.toml` (`stop`) or `stack.toml` (`targets`) that may
+/// A pattern of `resident.toml`, `hot.toml` (`stop`) or `stack.toml`
+/// (`targets`) that may
 /// match nothing: written with a leading `?` (the code of a firmware
 /// feature that a build may leave out, PG-2). Returns whether it may, and
 /// the pattern without the mark.

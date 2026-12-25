@@ -191,7 +191,7 @@ type Slot = Option<Suspended>;
 /// Bytes at the end of the decoder arena that hold the build's [`Slot`]
 /// and where the library file was found (`place_ref`; the arena the card
 /// task lends to everything else is shorter by this much). No playback
-/// uses that part: the largest decoder need (Opus, 60,008 B) plus the 2 KiB
+/// uses that part: the largest decoder need (Opus, 60,032 B) plus the 2 KiB
 /// kept free while playing leave 3.4 KiB of the 64 KiB unused.
 pub const STATE: usize = PLACE_END + LISTS_BYTES;
 const PLACE_END: usize = SLOT_BYTES + ((core::mem::size_of::<Option<Place>>() + 7) & !7);
@@ -202,7 +202,7 @@ const LISTS_BYTES: usize = 0;
 /// The playlists' state (`crate::playlists`), after the place.
 #[cfg(feature = "playlists")]
 type Lists = Option<crate::playlists::State>;
-const _: () = assert!(crate::pool::ARENA - STATE >= 60_008 + 2048);
+const _: () = assert!(crate::pool::ARENA - STATE >= orpheus_codecs::opus_arena(2) + 2048);
 const SLOT_BYTES: usize = (core::mem::size_of::<Slot>() + 7) & !7;
 
 /// Where the [`Slot`] is ([`init`]); only the card task touches it.

@@ -538,8 +538,9 @@ pub async fn keys_pump(ep: &mut usb::EndpointIn) -> ! {
 
 /// The sound card, from the USB task's [`borrow`] to its [`give_back`].
 /// Requests of the screens for the card are served meanwhile, as during
-/// music, with the arena behind the lent block for their reads. The music player, a recording, the tape or the
-/// Jack tools started meanwhile end the sound card and come after it.
+/// music, with the arena behind the lent block for their reads. The
+/// music player, a recording, the tape or the Jack tools started meanwhile
+/// end the sound card and come after it.
 pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Server, arena: &mut [u8]) {
     let pad = arena.as_ptr().align_offset(core::mem::align_of::<Block>());
     let Some((lent, spare)) = arena.split_at_mut_checked(pad + core::mem::size_of::<Block>()) else {
@@ -553,6 +554,10 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
     // SAFETY: channel 5 is the card task's, which plays nothing now; the
     // ring is inside its PCM ring.
     let ch = unsafe { dma::Channel::steal(DAC_CH) };
+    // The card task's half interrupt counts and clears halves of the whole
+    // PCM ring: it would wipe this shorter ring, played or not. Nothing
+    // here waits for it (`Engine::track` asks the DMA).
+    ch.disable_irq();
     dac::set_rate(controls(|c| c.play_rate));
     ch.start(
         dac::DMA_MODE_S16 | dma::mode::RELOAD,
@@ -579,6 +584,7 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
         }
     });
     ch.abort();
+    crate::audio::dac_irq();
     stop_adc();
     crate::audio::uac_floor(false);
     log::line(b"uac: off");

@@ -22,6 +22,7 @@
 //! * [`packet`]: the size of each capture packet;
 //! * [`ring`]: the playback ring between packets and the DAC's DMA, and
 //!   its recovery from a host that pauses;
+//! * [`desk`]: the levels while the player itself speaks;
 //! * [`recorder`]: from the ADC's ring to packets;
 //! * [`convert`]: 16/24-bit samples between USB and the converters;
 //! * [`adaptive`]: the resampler for a controller without feedback;
@@ -35,6 +36,7 @@ pub mod adaptive;
 pub mod class;
 pub mod convert;
 pub mod desc;
+pub mod desk;
 pub mod feedback;
 pub mod keys;
 pub mod packet;

@@ -122,6 +122,13 @@ pub(crate) fn gains() -> Gains {
     Gains::of(g & 0xF, MusicMode::from_index(g >> 4))
 }
 
+/// [`gains`] over a computer's sound (the USB sound card).
+#[cfg(feature = "usb-audio")]
+pub(crate) fn computer_gains() -> Gains {
+    let g = GAINS.load(Ordering::Relaxed);
+    Gains::over_computer(g & 0xF, MusicMode::from_index(g >> 4))
+}
+
 /// The last speech-alone session's samples in three places (AQ-0b,
 /// developer `ui speech` `tap=`): as taken from the speech ring
 /// (pre-mixer), as written to the PCM ring (post-mixer), as the DMA played

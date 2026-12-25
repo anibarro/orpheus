@@ -1,0 +1,46 @@
+# A11Y-1 spoken journey `sound_card` (sim/tests/screen_reader.rs)
+# set:0x1004=1 set:0x1405=1 set:uachost=both set:usb=host wait:2500 down*4 wait:2500 ok wait:6000 down wait:1500 vol- wait:1500 menu wait:2500 down*4 wait:2500 ok wait:2500 back wait:1500 back wait:2500 chord:back+ok:800 wait:6000 back wait:5000 back wait:2500 back wait:4000 down wait:1500 ok wait:4000
+     33 earcon reader-on
+     33 say Screen reader on
+     33 say PC connected. Charge only, 1 of 6
+   2500 stop
+   2500 say File transfer, 2 of 6
+   2600 stop
+   2600 say Present disk image, 3 of 6
+   2700 stop
+   2700 say Keyboard, 4 of 6
+   2800 stop
+   2800 say Sound card, 5 of 6
+   5460 earcon enter
+   5460 say Sound card. In use
+  13100 say Volume 28
+  14760 earcon menu
+  14760 say Menu. Mute computer, 1 of 8
+  17300 stop
+  17300 say Mute player, switch, off, 2 of 8
+  17400 stop
+  17400 say Mute input, switch, off, 3 of 8
+  17500 stop
+  17500 say Input gain, submenu, 4 of 8
+  17600 stop
+  17600 say Source, submenu, 5 of 8
+  20260 say Source, menu. Microphone, option, selected, 1 of 4
+  22800 stop
+  22860 say Menu. Mute computer, 1 of 8
+  24400 stop
+  24460 earcon back
+  24460 say Sound card. In use
+  27520 say Sound card. Output. 48 kHz, 16 bit. minus 5 dB. Microphone. 48 kHz, 16 bit. 0 dB. In use. Output. 48 kHz, 16 bit. minus 5 dB. Microphone. 48 kHz, 16 bit. 0 dB
+  33860 stop
+  33920 earcon dialog
+  33920 say Stop sound card?, dialog. The computer is using it. Stop, button, 2 of 2
+  38960 stop
+  39020 earcon back
+  39020 say Sound card. In use
+  41620 earcon dialog
+  41620 say Stop sound card?, dialog. The computer is using it. Stop, button, 2 of 2
+  45660 stop
+  45660 earcon end
+  47320 earcon back
+  47320 say Home. Music, button, 1 of 13
+audio 16000 Hz mono, 821232 samples, fnv64 141a9cee5d1ce1fa

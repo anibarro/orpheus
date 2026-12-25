@@ -465,6 +465,15 @@ fn spoken_journeys() -> Vec<(&'static str, &'static str)> {
             "set:0x1004=1 set:timers=run set:0x0302=0 wait:2500 wait:4000 next wait:2500 ok wait:2500 back wait:2000",
         ),
         ("interrupt", "set:0x1004=1 wait:300 ok wait:200 down down down wait:2500"),
+        // The USB sound card (UAC-4): in use, its volume, its menu, where am
+        // I, and stopped by ear alone.
+        (
+            "sound_card",
+            "set:0x1004=1 set:0x1405=1 set:uachost=both set:usb=host wait:2500 down*4 wait:2500 ok wait:6000 \
+             down wait:1500 vol- wait:1500 menu wait:2500 down*4 wait:2500 ok wait:2500 back wait:1500 back \
+             wait:2500 chord:back+ok:800 wait:6000 back wait:5000 back wait:2500 back wait:4000 down wait:1500 ok \
+             wait:4000",
+        ),
     ]
 }
 

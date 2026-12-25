@@ -1525,6 +1525,7 @@ dependencies = [
  "orpheus-proto",
  "orpheus-sdcard",
  "orpheus-settings",
+ "static_cell",
 ]
 
 [[package]]

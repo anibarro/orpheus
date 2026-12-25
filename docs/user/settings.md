@@ -11,7 +11,7 @@ or changes, Back goes up a level.
 | Group | What is in it | State |
 |---|---|---|
 | **Sound** | Equaliser, balance, bass, crossfeed, channel mode (stereo, mono, swapped), ReplayGain, volume limit, key click, fade on pause | Works |
-| **Playback** | Shuffle, repeat, gapless, resume at start-up, seek step, speed ([Now Playing](now-playing.md); in progress on the player), bookmark long files, tag code page | Works |
+| **Playback** | Shuffle, repeat, gapless, resume at start-up, seek step, [speed](now-playing.md), bookmark long files, tag code page | Works; speed is **in progress** |
 | **Display** | Brightness, backlight, auto-lock, theme, accent colour, screen saver (a dim clock), animations, rotate 180°, clock in status bar, list roll-around, Home screen apps | Works; wallpaper is **in progress** |
 | **Power** | [Power mode](power.md), sleep timer, auto-off, keys when locked (none, volume, volume and playback), battery | Auto-off and low-battery switch-off are **being checked** unplugged |
 | **Date and time** | Time, date, 24-hour clock, date format, time zone, clock correction (seconds a day), set from radio (RDS) | Works; the clock has stopped after some restarts (known issue: set it again) |

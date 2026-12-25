@@ -37,6 +37,8 @@ use orpheus_sim::AppSim;
 const PLAY: &str = "set:queue=takk set:track=1 set:pos=47000";
 const STOPWATCH: &str = "next*7 ok wait:100 expect-screen:Stopwatch";
 const BOOKS: &str = "set:books=on goto:Books wait:50 expect-screen:Books";
+/// The Jack tools (M18); the note about USB was read.
+const JACK: &str = "set:jack=on set:0x121D=1 goto:JackTools wait:50 expect-screen:JackTools";
 const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen:Sequencer";
 
 /// Screen context → journey from a fresh simulator at Home.
@@ -96,6 +98,8 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("BookMenu", format!("{BOOKS} down ok wait:50 expect-screen:Reader ok wait:50 expect-screen:BookMenu down*8")),
         ("Sequencer", SEQ.into()),
         ("SeqGrid", format!("{SEQ} down ok wait:50 expect-screen:SeqGrid")),
+        ("JackTools", JACK.into()),
+        ("Generator", format!("{JACK} ok wait:50 expect-screen:Generator")),
     ];
     for (g, name) in [
         "Settings.Sound",
@@ -228,8 +232,18 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
                 s.sys.clicks
             )
         }),
+        // JACK-1: the signal generator started and its frequency stepped
+        // up once: every sample that went out, and the engine's rate.
+        ("jack-out", JACK_OUT, |s| {
+            let a = s.sys.jack.capture.take().unwrap_or_default();
+            format!("{:016x} {}", fnv(a.iter().flatten().map(|v| *v as u16)), s.sys.jack.engine.rate())
+        }),
     ]
 }
+
+/// The `jack-out` journey (see `service_scripts`).
+const JACK_OUT: &str = "set:jack=on set:0x121D=1 goto:JackTools ok wait:50 expect-screen:Generator \
+     set:jackcapture=on ok wait:200 up wait:100";
 
 /// The `speech` journey (see `service_scripts`).
 const SPEECH: &str = "set:0x1004=1 wait:1500 next wait:1500 down wait:1500 chord:back+ok:700 wait:3000";
@@ -1870,5 +1884,121 @@ mod matrix {
     #[test]
     fn s1107() {
         row(0x1107);
+    }
+    #[test]
+    fn s1201() {
+        row(0x1201);
+    }
+    #[test]
+    fn s1202() {
+        row(0x1202);
+    }
+    #[test]
+    fn s1203() {
+        row(0x1203);
+    }
+    #[test]
+    fn s1204() {
+        row(0x1204);
+    }
+    #[test]
+    fn s1205() {
+        row(0x1205);
+    }
+    #[test]
+    fn s1206() {
+        row(0x1206);
+    }
+    #[test]
+    fn s1207() {
+        row(0x1207);
+    }
+    #[test]
+    fn s1208() {
+        row(0x1208);
+    }
+    #[test]
+    fn s1209() {
+        row(0x1209);
+    }
+    #[test]
+    fn s120a() {
+        row(0x120A);
+    }
+    #[test]
+    fn s120b() {
+        row(0x120B);
+    }
+    #[test]
+    fn s120c() {
+        row(0x120C);
+    }
+    #[test]
+    fn s120d() {
+        row(0x120D);
+    }
+    #[test]
+    fn s120e() {
+        row(0x120E);
+    }
+    #[test]
+    fn s120f() {
+        row(0x120F);
+    }
+    #[test]
+    fn s1210() {
+        row(0x1210);
+    }
+    #[test]
+    fn s1211() {
+        row(0x1211);
+    }
+    #[test]
+    fn s1212() {
+        row(0x1212);
+    }
+    #[test]
+    fn s1213() {
+        row(0x1213);
+    }
+    #[test]
+    fn s1214() {
+        row(0x1214);
+    }
+    #[test]
+    fn s1215() {
+        row(0x1215);
+    }
+    #[test]
+    fn s1216() {
+        row(0x1216);
+    }
+    #[test]
+    fn s1217() {
+        row(0x1217);
+    }
+    #[test]
+    fn s1218() {
+        row(0x1218);
+    }
+    #[test]
+    fn s1219() {
+        row(0x1219);
+    }
+    #[test]
+    fn s121a() {
+        row(0x121A);
+    }
+    #[test]
+    fn s121b() {
+        row(0x121B);
+    }
+    #[test]
+    fn s121c() {
+        row(0x121C);
+    }
+    #[test]
+    fn s121d() {
+        row(0x121D);
     }
 }

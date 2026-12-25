@@ -39,6 +39,7 @@ pub mod demo;
 pub mod drive;
 pub mod fallback;
 pub mod games;
+pub mod jack;
 pub mod library;
 pub mod media;
 pub mod packs;

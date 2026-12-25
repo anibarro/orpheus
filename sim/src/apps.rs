@@ -40,6 +40,7 @@ use crate::books::SimBooks;
 use crate::bt::FakeBt;
 use crate::drive::SimDrive;
 use crate::games::SimGames;
+use crate::jack::SimJack;
 use crate::media::Media;
 use crate::radio::SimRadio;
 use crate::recorder::SimRecorder;
@@ -136,6 +137,11 @@ pub struct HostServices {
     pub seq: SimSeq,
     /// The Sequencer on Home: off (not on the player yet); `set:seq=on`.
     pub seq_on_home: bool,
+    /// The Jack tools (M18): the engine, the open profile, the presets.
+    pub jack: SimJack,
+    /// Jack tools on Home: off (not in the player's firmware);
+    /// `set:jack=on`.
+    pub jack_on_home: bool,
     /// Key clicks the sound output got (Settings › Sound › Key click, 05
     /// §3; the firmware mixes each into its output).
     pub clicks: u32,
@@ -228,6 +234,8 @@ impl HostServices {
             books_on_home: true,
             seq: SimSeq::default(),
             seq_on_home: false,
+            jack: SimJack::default(),
+            jack_on_home: false,
             clicks: 0,
             hold_clicks: 0,
             timer_hold: Some(services::TimerHold::default()),
@@ -304,6 +312,125 @@ impl orpheus_apps::seq::SeqService for HostServices {
     }
 }
 
+impl orpheus_apps::jack::JackService for HostServices {
+    fn jack(&self) -> orpheus_apps::jack::JackState {
+        self.jack.state()
+    }
+
+    fn jack_profile(&self, f: &mut dyn FnMut(&orpheus_jack::profile::Profile)) {
+        if self.jack.opened == orpheus_apps::jack::Opened::Yes {
+            f(&self.jack.engine.rig.profile);
+        }
+    }
+
+    fn jack_preset(&self, i: usize) -> Option<orpheus_jack::generator::Config> {
+        self.jack.preset(i)
+    }
+
+    fn jack_saved(&self) -> Option<bool> {
+        Some(self.jack.saved)
+    }
+
+    fn jack_request(&mut self, r: orpheus_apps::jack::JackRequest) {
+        use orpheus_apps::jack::JackRequest as R;
+        let limits = orpheus_apps::jack::limits(self);
+        match r {
+            R::Generate(c) => {
+                if c.check(&limits).is_ok() {
+                    self.jack_begin();
+                    self.jack.generate(&c, limits);
+                }
+            }
+            R::Stop => self.jack.stop(),
+            R::Open(file) => {
+                self.jack_begin();
+                let path = self.media.file_path(file);
+                self.jack.open(&mut self.media, path.as_deref(), limits);
+            }
+            // The parser checked every signal of the profile.
+            R::Press(i) => {
+                let _ = self.jack.engine.rig.press(usize::from(i));
+            }
+            R::Set(i, v) => {
+                let _ = self.jack.engine.rig.set(usize::from(i), v);
+            }
+            R::AllOff => self.jack.engine.all_off(),
+            R::Close => self.jack.close(),
+            R::SavePreset(i, c) => self.jack.save(&mut self.media, usize::from(i), c),
+        }
+        self.jack_events();
+    }
+
+    fn jack_code(
+        &mut self,
+        code: &orpheus_jack::keyed::Code<{ orpheus_apps::jack::CODE_SEGMENTS }>,
+        held: bool,
+    ) -> bool {
+        self.jack_begin();
+        self.jack.engine.key(*code, held);
+        self.jack_events();
+        true
+    }
+
+    fn jack_release(&mut self) {
+        self.jack.engine.release_key();
+    }
+
+    fn jack_dir(&mut self) -> Option<DirId> {
+        SimJack::dir(&mut self.media)
+    }
+}
+
+impl HostServices {
+    /// The output is the jack's: the music pauses, the radio and a
+    /// recording stop, Bluetooth audio is off.
+    fn jack_begin(&mut self) {
+        if self.jack.on() {
+            return;
+        }
+        if self.media.state().source == Source::Playing {
+            PlayerService::command(self, PlayerCmd::PlayPause);
+        }
+        if self.radio.info().phase.is_on() {
+            self.radio.request(RadioRequest::Stop);
+            self.radio_events();
+        }
+        if self.rec.phase.is_recording() {
+            self.rec.stop(orpheus_rec::session::StopReason::User, &mut self.media);
+        }
+        if self.jack.bt_audio.is_none() {
+            self.jack.bt_audio = Some(core::mem::replace(&mut self.bt.audio, false));
+        }
+    }
+
+    /// After anything that may have changed the engine: Bluetooth audio
+    /// back when the mode is over, an event for the screens.
+    fn jack_events(&mut self) {
+        if !self.jack.on()
+            && let Some(a) = self.jack.bt_audio.take()
+        {
+            self.bt.audio = a;
+        }
+        if self.jack.changed() {
+            self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::JACK, value: 0 }));
+        }
+    }
+
+    /// What ends the mode from outside: music, the radio, a recording, the
+    /// card lent to a computer (and an alert, a computer connected and the
+    /// power going off where they happen).
+    fn jack_watch(&mut self) {
+        let busy = self.media.state().source == Source::Playing
+            || self.radio.info().phase.is_on()
+            || self.rec.phase.is_recording()
+            || self.card == CardState::UsbOwned;
+        if busy && self.jack.on() {
+            self.jack.interrupt();
+        }
+        self.jack_events();
+    }
+}
+
 impl SettingsService for HostServices {
     fn setting(&self, sid: SettingId) -> i16 {
         self.settings.get(sid)
@@ -357,6 +484,15 @@ impl PowerService for HostServices {
     fn power(&mut self, req: PowerRequest) {
         if req == PowerRequest::LockKeys {
             self.lock_request = true;
+        }
+        if matches!(
+            req,
+            PowerRequest::PowerOff
+                | PowerRequest::Restart
+                | PowerRequest::StartOriginal
+                | PowerRequest::Recovery
+        ) {
+            self.jack.interrupt();
         }
         self.log.push(Logged::Power(req));
     }
@@ -446,6 +582,15 @@ impl StorageService for HostServices {
 
 impl PlaybackService for HostServices {
     fn playing(&self) -> Option<Playing<'_>> {
+        // The jack gives a signal (or may: a profile is open).
+        if self.jack.on() {
+            return Some(Playing {
+                source: Source::Jack,
+                title: self.lang.get(orpheus_apps::strings::Str::AppJackTools),
+                artist: "",
+                progress: 0,
+            });
+        }
         // The radio's tape: the red dot and the station (● FM).
         if self.tape.phase.is_on() {
             return Some(Playing {
@@ -792,6 +937,7 @@ impl SystemService for HostServices {
             App::Games => self.games_on_home,
             App::Books => self.books_on_home,
             App::Sequencer => self.seq_on_home,
+            App::JackTools => self.jack_on_home,
             _ => true,
         }
     }
@@ -857,6 +1003,7 @@ impl System for HostServices {
         // says so).
         if services::key_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && orpheus_apps::seq::key_click_allowed(self)
+            && !self.jack.on()
         {
             self.clicks += 1;
         }
@@ -865,6 +1012,7 @@ impl System for HostServices {
     fn key_hold_click(&mut self) {
         if services::hold_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && orpheus_apps::seq::key_click_allowed(self)
+            && !self.jack.on()
         {
             self.clicks += 1;
             self.hold_clicks += 1;
@@ -977,6 +1125,10 @@ impl Host for HostServices {
                     "host" => UsbState::Host,
                     _ => bail!("usb: off, charger, host"),
                 };
+                // The computer's ground meets whatever is at the jack.
+                if self.usb == UsbState::Host {
+                    self.jack.interrupt();
+                }
                 evs.push(Event::Service(ServiceEvent::Usb { host: self.usb == UsbState::Host }));
             }
             "bt" => {
@@ -1212,6 +1364,25 @@ impl Host for HostServices {
                 self.set_setting(id::HOME_HIDDEN, if on { hidden & !bit } else { hidden | bit });
                 self.events.push(Event::Service(ServiceEvent::SettingChanged(id::HOME_HIDDEN.0)));
             }
+            "jack" => {
+                self.jack_on_home = on;
+                let hidden = self.settings.get(id::HOME_HIDDEN);
+                let bit = 1 << (App::JackTools as u8);
+                self.set_setting(id::HOME_HIDDEN, if on { hidden & !bit } else { hidden | bit });
+                self.events.push(Event::Service(ServiceEvent::SettingChanged(id::HOME_HIDDEN.0)));
+            }
+            "profiles" => {
+                if !SimJack::demo(&mut self.media) {
+                    bail!("profiles: could not write");
+                }
+            }
+            "profile" => {
+                if !SimJack::test_profile(&mut self.media, v) {
+                    bail!("profile: could not write");
+                }
+            }
+            "jackcapture" => self.jack.capture = on.then(Vec::new),
+            "jackfail" => self.jack.fail = on,
             "seqdemo" => {
                 if self.seq.add_demo(&mut self.media).is_none() {
                     bail!("seqdemo: the card is full of projects");
@@ -1318,6 +1489,10 @@ impl Host for HostServices {
             "BookGoTo" => screens::BOOK_GOTO,
             "Sequencer" => screens::SEQ,
             "SeqGrid" => screens::SEQ_GRID,
+            "JackTools" => screens::JACK,
+            "Generator" => screens::JACK_GEN,
+            "JackPresets" => screens::JACK_PRESETS,
+            "JackSettings" => screens::JACK_PAGE,
             "SeqTransport" => screens::SEQ_TRANSPORT,
             "SeqStep" => screens::SEQ_STEP,
             "SeqTrack" => screens::SEQ_TRACK,
@@ -1458,6 +1633,10 @@ impl Host for HostServices {
         // The Sequencer plays on whatever the screen shows (or whether it
         // is on): the firmware's synth task.
         self.seq.advance(ms);
+        self.jack.load(&mut self.media);
+        self.jack_watch();
+        self.jack.advance(ms);
+        self.jack_events();
         self.update.advance(ms);
         self.now_ms += ms;
         if self.clock_run {
@@ -1472,6 +1651,8 @@ impl Host for HostServices {
         if let Some(e) = tools::poll_service(self, self.now_ms) {
             if e == services::tools_event::ALERT {
                 self.wake = true;
+                // The alarm has the output.
+                self.jack.interrupt();
             }
             self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::TOOLS, value: e }));
         }

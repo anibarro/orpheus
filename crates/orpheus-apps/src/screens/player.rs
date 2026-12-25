@@ -21,7 +21,8 @@ use super::rows::Rows;
 use super::{CHOICE, EQUALISER, FILES, LIBRARY, LibraryScreen};
 use crate::icons;
 use crate::services::{
-    ArtSize, FileOp, LibList, PicReq, PicState, PlayerCmd, PlayerService, Services, TrackInfo, data,
+    ArtSize, FileOp, LibList, PicReq, PicState, Pick, PlayerCmd, PlayerService, Services, TrackInfo, data,
+    playlist,
 };
 use crate::settings::{self, EQ_BANDS_HZ, NP_VIEWS, SettingId, id};
 use crate::strings::{Lang, Str};
@@ -151,6 +152,7 @@ const M_SLEEP: u16 = 8;
 const M_FOLDER: u16 = 10;
 const M_DELETE: u16 = 11;
 const M_DETAILS: u16 = 12;
+const M_PLAYLIST: u16 = 18;
 const M_REMOVE: u16 = 13;
 const M_UP: u16 = 14;
 const M_DOWN: u16 = 15;
@@ -159,6 +161,9 @@ const M_ARTIST: u16 = 17;
 const DLG_DELETE: u16 = 11;
 
 impl NowPlayingScreen {
+    /// Open on Up next (Playlists › Queue).
+    pub const UP_NEXT: Arg = Arg(1);
+
     fn set_view<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, v: u8) {
         self.view = v % VIEWS;
         cx.svc.set_setting(id::NP_VIEW, i16::from(self.view));
@@ -686,9 +691,13 @@ impl NowPlayingScreen {
 }
 
 impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
-    fn enter(&mut self, cx: &mut Cx<'_, S>, _arg: Arg) {
+    fn enter(&mut self, cx: &mut Cx<'_, S>, arg: Arg) {
         self.lang = cx.svc.lang();
         self.view = u8::try_from(cx.svc.setting(id::NP_VIEW)).unwrap_or(0) % VIEWS;
+        if arg == Self::UP_NEXT {
+            // Playlists › Queue; the view last used stays the setting's.
+            self.view = V_UP_NEXT;
+        }
         self.now = cx.now;
         self.overlay_until = cx.now.add_ms(OVERLAY_MS);
         if self.view == V_UP_NEXT {
@@ -764,8 +773,9 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                 if let Some(t) = cx.svc.track() {
                     let f = t.file;
                     cx.svc.command(PlayerCmd::Next);
-                    if cx.svc.file_op(FileOp::Delete(f)) {
-                        cx.ui.toast(self.lang.get(Str::Deleted));
+                    // `other::PLAYLIST` says when it is gone.
+                    if !cx.svc.file_op(FileOp::Delete(f)) {
+                        cx.ui.toast(self.lang.get(Str::CouldNotChange));
                     }
                 }
                 return Nav::Stay;
@@ -930,7 +940,10 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                 }
                 out.toggle(M_SHUFFLE, l.get(Str::Shuffle), svc.setting(id::SHUFFLE) != 0);
                 out.sub(M_REPEAT, l.get(Str::Repeat));
-                out.action(M_FAV, l.get(Str::AddFavourites));
+                if playlist::ON {
+                    out.action(M_FAV, l.get(Str::AddFavourites));
+                    out.action(M_PLAYLIST, l.get(Str::AddToPlaylist));
+                }
                 out.action(M_BOOKMARK, l.get(Str::BookmarkHere));
                 out.sub(M_AB, l.get(Str::AbRepeat));
                 if !settings::hidden(id::SPEED) {
@@ -950,6 +963,9 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                     out.action(M_FOLDER, l.get(Str::GoToFolder));
                     out.action(M_DELETE, l.get(Str::DeleteFile));
                 }
+                if self.view != V_DETAILS {
+                    out.action(M_DETAILS, l.get(Str::ViewDetails));
+                }
             }
             Some(M_REPEAT) => {
                 out.title(l.get(Str::Repeat));
@@ -967,7 +983,6 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             }
             Some(_) => {}
         }
-        let _ = M_DETAILS;
     }
 
     fn wants(&self) -> Wants {
@@ -1046,9 +1061,18 @@ impl NowPlayingScreen {
             }
             M_SHUFFLE => cx.svc.set_setting(id::SHUFFLE, i16::try_from(value).unwrap_or(0)),
             20..=22 => cx.svc.set_setting(id::REPEAT, i16::try_from(mid - M_REPEAT_0).unwrap_or(0)),
+            // The toast comes when it is on the card (`other::PLAYLIST`).
             M_FAV => {
-                cx.svc.command(PlayerCmd::Favourite);
-                cx.ui.toast(lang.get(Str::AddedFavourites));
+                if let Some(f) = cx.svc.track().map(|t| t.file) {
+                    cx.svc.command(PlayerCmd::Hold(Pick::File(f)));
+                    cx.svc.command(PlayerCmd::AddTo(playlist::FAVOURITES));
+                }
+            }
+            M_PLAYLIST => {
+                if let Some(f) = cx.svc.track().map(|t| t.file) {
+                    cx.svc.command(PlayerCmd::Hold(Pick::File(f)));
+                    return Nav::Push(LIBRARY, LibraryScreen::CHOOSE);
+                }
             }
             M_BOOKMARK => {
                 cx.svc.command(PlayerCmd::Bookmark);
@@ -1076,7 +1100,10 @@ impl NowPlayingScreen {
                 }
             }
             M_DELETE => {
-                let name = cx.svc.track().map_or("", |t| t.path.rsplit('/').next().unwrap_or(t.path));
+                let name = cx.svc.track().map_or("", |t| {
+                    let n = t.path.rsplit('/').next().unwrap_or(t.path);
+                    if n.is_empty() { t.title } else { n }
+                });
                 cx.ui.dialog(DialogSpec::destructive(
                     DLG_DELETE,
                     lang.get(Str::DeleteQ),

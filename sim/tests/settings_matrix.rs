@@ -52,7 +52,7 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("Charging", "set:charge=charging set:battery=64 goto:Charging expect-screen:Charging".into()),
         ("UsbConnect", "set:usb=host wait:100".into()),
         ("Music", "ok wait:100 expect-screen:Music".into()),
-        ("Folders", "ok down*8 ok wait:100 expect-screen:Folders".into()),
+        ("Folders", "ok down*7 ok wait:100 expect-screen:Folders".into()),
         ("MusicLibrary", "set:library=ready ok down ok wait:100 expect-screen:MusicLibrary".into()),
         ("NowPlaying", format!("{PLAY} goto:NowPlaying wait:100")),
         ("NowPlaying.Menu", format!("{PLAY} goto:NowPlaying wait:100 menu")),

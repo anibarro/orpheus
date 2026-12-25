@@ -24,6 +24,7 @@ orpheus-codecs = { path = "../../crates/codecs" }
 orpheus-dsp = { path = "../../crates/orpheus-dsp" }
 orpheus-fs = { path = "../../crates/orpheus-fs" }
 orpheus-player = { path = "../../crates/orpheus-player" }
+orpheus-playlist = { path = "../../crates/orpheus-playlist", optional = true }
 orpheus-index = { path = "../../crates/orpheus-index" }
 orpheus-library = { path = "../../crates/orpheus-library" }
 orpheus-bt = { path = "../../crates/orpheus-bt" }
@@ -63,6 +64,10 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
+# Playlists (UI-4b, 05 §7.1): their card work in the card task
+# (`src/playlists.rs`). Off: over the code-room and stack budgets when last
+# measured (docs/status-inbox/AU-12b.md).
+playlists = ["orpheus-apps/playlists", "dep:orpheus-playlist"]
 
 [lints]
 workspace = true

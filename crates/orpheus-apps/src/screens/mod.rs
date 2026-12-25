@@ -69,7 +69,7 @@ use orpheus_ui::gfx::Gfx;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, ScreenId, ScreenSet, Wants};
 
-use crate::services::{Services, UsbMode, bt_event, other, radio_event, tools_event};
+use crate::services::{Services, UsbMode, bt_event, other, playlist_event, radio_event, tools_event};
 use crate::settings::id;
 use crate::strings::Str;
 
@@ -696,6 +696,20 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                     b.push_str(lang.get(Str::StationsFound));
                     cx.ui.toast(b.as_str());
                 }
+                Nav::Stay
+            }
+            // The card task answers a while after the menu (it finds the
+            // file's folder first): the user may be anywhere by then.
+            ServiceEvent::Other { kind: other::PLAYLIST, value } => {
+                cx.ui.toast(lang.get(match value {
+                    playlist_event::ADDED => Str::AddedToPlaylist,
+                    playlist_event::FAVOURITE => Str::AddedFavourites,
+                    playlist_event::ALREADY => Str::AlreadyFavourite,
+                    playlist_event::REMOVED => Str::RemovedFromPlaylist,
+                    playlist_event::DELETED => Str::Deleted,
+                    playlist_event::NOTHING => Str::NothingToPlay,
+                    _ => Str::CouldNotChange,
+                }));
                 Nav::Stay
             }
             // The timer or an alarm rings: the alert goes over whatever

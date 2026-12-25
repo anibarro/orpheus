@@ -7,8 +7,9 @@
 //!   A list from which much was removed keeps the comments;
 //! * **create**: a new file, never one that exists.
 
-use orpheus_fs::{BlockDevice, DirEntry, Error, File, OpenMode, SeekFrom, Volume};
+use orpheus_fs::{BlockDevice, DirEntry, Error, File, OpenMode, SeekFrom};
 
+use crate::card::Card;
 use crate::path::{Path, relative_to};
 use crate::scan::{Entry, Scan, Span, Step, WINDOW};
 
@@ -29,8 +30,8 @@ pub enum Piece {
 
 /// Read one window of `f` and go through its lines up to the next entry
 /// for which `want` is true. At most three sectors.
-pub async fn piece<D: BlockDevice>(
-    vol: &mut Volume<'_, D>,
+pub fn piece<D: BlockDevice>(
+    vol: &mut Card<'_, '_, '_, D>,
     f: &mut File,
     s: &mut Scan,
     buf: &mut [u8; WINDOW],
@@ -40,7 +41,7 @@ pub async fn piece<D: BlockDevice>(
     let base = s.at();
     let n = (size.saturating_sub(base) as usize).min(WINDOW);
     f.set_position(u64::from(base));
-    let n = vol.read_exact_or_eof(f, &mut buf[..n]).await?;
+    let n = vol.read(f, &mut buf[..n])?;
     let last = base.saturating_add(n as u32) >= size;
     loop {
         let from = (s.at() - base) as usize;
@@ -58,15 +59,15 @@ pub async fn piece<D: BlockDevice>(
 
 /// The bytes of `span` (an entry's path or title; at most what `buf`
 /// holds).
-pub async fn bytes<'b, D: BlockDevice>(
-    vol: &mut Volume<'_, D>,
+pub fn bytes<'b, D: BlockDevice>(
+    vol: &mut Card<'_, '_, '_, D>,
     f: &mut File,
     span: Span,
     buf: &'b mut [u8],
 ) -> Result<&'b [u8], Error<D::Error>> {
     let n = usize::from(span.len).min(buf.len());
     f.set_position(u64::from(span.off));
-    let n = vol.read_exact_or_eof(f, &mut buf[..n]).await?;
+    let n = vol.read(f, &mut buf[..n])?;
     Ok(&buf[..n])
 }
 
@@ -137,26 +138,26 @@ fn digits(mut v: u32, d: &mut [u8; 10]) -> &[u8] {
 
 /// Open the list `path` to append to, made with its folders' last level if
 /// there is none.
-pub async fn open_append<D: BlockDevice>(
-    vol: &mut Volume<'_, D>,
+pub fn open_append<D: BlockDevice>(
+    vol: &mut Card<'_, '_, '_, D>,
     path: &str,
 ) -> Result<File, Error<D::Error>> {
-    match vol.open(path, OpenMode::ReadWrite).await {
+    match vol.open(path, OpenMode::ReadWrite) {
         Err(Error::NotFound) => {
             if let Some((dir, _)) = path.rsplit_once('/') {
-                make_dir(vol, dir).await?;
+                make_dir(vol, dir)?;
             }
-            vol.open(path, OpenMode::Create).await
+            vol.open(path, OpenMode::Create)
         }
         r => r,
     }
 }
 
-async fn make_dir<D: BlockDevice>(vol: &mut Volume<'_, D>, dir: &str) -> Result<(), Error<D::Error>> {
+fn make_dir<D: BlockDevice>(vol: &mut Card<'_, '_, '_, D>, dir: &str) -> Result<(), Error<D::Error>> {
     if dir.is_empty() {
         return Ok(());
     }
-    match vol.create_dir(dir).await {
+    match vol.create_dir(dir) {
         Err(Error::AlreadyExists) => Ok(()),
         r => r,
     }
@@ -165,30 +166,30 @@ async fn make_dir<D: BlockDevice>(vol: &mut Volume<'_, D>, dir: &str) -> Result<
 /// Write the records behind the end of the list; a last line without its
 /// end gets one first. The list on the card grows with the next flush
 /// (`Volume::flush_file`): until then a power cut leaves the old one.
-pub async fn append<D: BlockDevice>(
-    vol: &mut Volume<'_, D>,
+pub fn append<D: BlockDevice>(
+    vol: &mut Card<'_, '_, '_, D>,
     f: &mut File,
     r: &Record<'_>,
 ) -> Result<(), Error<D::Error>> {
     if f.size() == 0 {
-        vol.write(f, HEADER).await?;
+        vol.write(f, HEADER)?;
     } else {
         let mut b = [0u8];
         f.seek(SeekFrom::End(-1));
-        vol.read_exact_or_eof(f, &mut b).await?;
+        vol.read(f, &mut b)?;
         f.seek(SeekFrom::End(0));
         if b[0] != b'\n' && b[0] != b'\r' {
-            vol.write(f, b"\n").await?;
+            vol.write(f, b"\n")?;
         }
     }
-    vol.write(f, r.as_bytes()).await?;
+    vol.write(f, r.as_bytes())?;
     Ok(())
 }
 
 /// Take the entry `e` (from a scan of this very file) out of the M3U `f`:
 /// its path line and its title line become comments.
-pub async fn remove<D: BlockDevice>(
-    vol: &mut Volume<'_, D>,
+pub fn remove<D: BlockDevice>(
+    vol: &mut Card<'_, '_, '_, D>,
     f: &mut File,
     e: &Entry,
 ) -> Result<(), Error<D::Error>> {
@@ -198,10 +199,10 @@ pub async fn remove<D: BlockDevice>(
     if !e.info.is_empty() {
         // `#EXTINF:` no longer: the next path must not take the title.
         f.set_position(u64::from(e.info.off) + 1);
-        vol.write(f, b"-").await?;
+        vol.write(f, b"-")?;
     }
     let mut b = [0u8; 4];
-    let head = bytes(vol, f, Span { off: e.path.off, len: e.path.len.min(4) }, &mut b).await?;
+    let head = bytes(vol, f, Span { off: e.path.off, len: e.path.len.min(4) }, &mut b)?;
     // The whole first character, so that the file stays UTF-8.
     let n = match head.first() {
         Some(0xC2..=0xDF) => 2,
@@ -211,20 +212,20 @@ pub async fn remove<D: BlockDevice>(
     };
     let n = if head.get(..n).is_some_and(|c| core::str::from_utf8(c).is_ok()) { n } else { 1 };
     f.set_position(u64::from(e.path.off));
-    vol.write(f, &b"####"[..n]).await?;
-    vol.flush_file(f).await
+    vol.write(f, &b"####"[..n])?;
+    vol.flush_file(f)
 }
 
 /// Make a list `folder/base N.m3u8` with the first free number; its path is
 /// in `out`.
-pub async fn create<D: BlockDevice>(
-    vol: &mut Volume<'_, D>,
+pub fn create<D: BlockDevice>(
+    vol: &mut Card<'_, '_, '_, D>,
     folder: &str,
     base: &str,
     e: &mut DirEntry,
     out: &mut Path,
 ) -> Result<(), Error<D::Error>> {
-    make_dir(vol, folder).await?;
+    make_dir(vol, folder)?;
     for n in 1..=999 {
         out.clear();
         let mut d = [0u8; 10];
@@ -237,14 +238,14 @@ pub async fn create<D: BlockDevice>(
         {
             return Err(Error::NameTooLong);
         }
-        match vol.stat(out.as_str(), e).await {
+        match vol.stat(out.as_str(), e) {
             Err(Error::NotFound) => {}
             Ok(()) => continue,
             Err(x) => return Err(x),
         }
-        let mut f = vol.open(out.as_str(), OpenMode::CreateNew).await?;
-        vol.write(&mut f, HEADER).await?;
-        return vol.close(f).await;
+        let mut f = vol.open(out.as_str(), OpenMode::CreateNew)?;
+        vol.write(&mut f, HEADER)?;
+        return vol.flush_file(&mut f);
     }
     Err(Error::AlreadyExists)
 }

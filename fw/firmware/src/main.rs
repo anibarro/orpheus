@@ -36,6 +36,8 @@ mod kbd;
 mod library;
 mod media;
 mod pictures;
+#[cfg(feature = "playlists")]
+mod playlists;
 mod rec;
 mod sensor;
 mod services;

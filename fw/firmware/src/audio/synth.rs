@@ -726,7 +726,7 @@ async fn chore_step(
             end = Some(Ok(End::Pending));
         }
     } else {
-        srv.step(vol).await;
+        srv.step(vol, spare).await;
     }
     note_as(super::UB_SERVE, kind as u8, t0);
     piece_end(kind, matches!(v, Verdict::Starved { .. }));

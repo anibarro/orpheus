@@ -5,6 +5,7 @@
 
 use orpheus_fs::{BlockDevice, DirCursor, DirEntry, Error, Locator, Volume};
 
+use crate::card::Card;
 use crate::path::Path;
 
 /// Folder levels looked into, the root's included.
@@ -56,6 +57,17 @@ impl Tree {
         Self::start(vol, Some(dir), 0)
     }
 
+    /// Start again where it is (no second walk on the stack): the way to
+    /// `goal`, or every file.
+    pub fn restart<D: BlockDevice>(&mut self, vol: &Volume<'_, D>, goal: Option<u32>) {
+        self.cur[0] = vol.root();
+        self.depth = 0;
+        self.limit = if goal.is_some() { 0 } else { DEPTH as u8 - 1 };
+        self.cut = false;
+        self.goal = goal;
+        self.sets = 0;
+    }
+
     fn start<D: BlockDevice>(vol: &Volume<'_, D>, goal: Option<u32>, limit: u8) -> Self {
         Self {
             cur: [vol.root(); DEPTH],
@@ -75,9 +87,9 @@ impl Tree {
     }
 
     /// Read at most `sets` entries on.
-    pub async fn step<D: BlockDevice>(
+    pub fn step<D: BlockDevice>(
         &mut self,
-        vol: &mut Volume<'_, D>,
+        vol: &mut Card<'_, '_, '_, D>,
         e: &mut DirEntry,
         sets: u32,
     ) -> Result<Visit, Error<D::Error>> {
@@ -90,7 +102,7 @@ impl Tree {
             }
             self.sets += 1;
             let d = usize::from(self.depth);
-            let more = match vol.read_dir(&mut self.cur[d], e).await {
+            let more = match vol.read_dir(&mut self.cur[d], e) {
                 Ok(m) => m,
                 Err(x @ Error::Io(_)) => return Err(x),
                 // A damaged folder: the others are still good.
@@ -146,15 +158,15 @@ fn hidden(name: &str) -> bool {
 
 /// The path a chain of folder entries (and, last, perhaps a file) spells.
 /// One entry read each. `Ok(false)`: longer than a [`Path`].
-pub async fn spell<D: BlockDevice>(
-    vol: &mut Volume<'_, D>,
+pub fn spell<D: BlockDevice>(
+    vol: &mut Card<'_, '_, '_, D>,
     chain: &[Locator],
     e: &mut DirEntry,
     out: &mut Path,
 ) -> Result<bool, Error<D::Error>> {
     out.clear();
     for l in chain {
-        vol.open_locator(*l, e).await?;
+        vol.open_locator(*l, e)?;
         if !out.push(e.name()) {
             return Ok(false);
         }

@@ -16,10 +16,12 @@
 //! keep their number while the card stays in the player.
 
 use core::cmp::Ordering;
+use core::task::Waker;
 
 use orpheus_fs::{BlockDevice, DirEntry, Error, File, Locator, OpenMode, PathWalk, Volume};
 use orpheus_meta::text::{CodePage, Text};
 
+use crate::card::Card;
 use crate::edit::{self, Piece, Record};
 use crate::path::{Path, relative, resolve};
 use crate::scan::{Entry, Format, Marks, Scan, WINDOW, label, text};
@@ -139,10 +141,12 @@ pub enum To {
 /// How an action ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// To the queue: how many, and which was asked for (`From::Around`).
+    /// To the queue: how many, which was asked for (`From::Around`), and
+    /// where in it to start (a track of a CUE).
     Taken {
         n: u32,
         at: u32,
+        start_ms: u32,
     },
     /// Into the list `list`: how many.
     Added {
@@ -209,13 +213,13 @@ impl Way {
         self.chain.get(..usize::from(self.depth)).unwrap_or(&[])
     }
 
-    async fn path<D: BlockDevice>(&self, cx: &mut Cx<'_, '_, D>, b: bool) -> Result<bool, Error<D::Error>> {
+    fn path<D: BlockDevice>(&self, cx: &mut Cx<'_, '_, D>, b: bool) -> Result<bool, Error<D::Error>> {
         let out = if b { &mut cx.w.b } else { &mut cx.w.a };
         if self.home {
             out.clear();
             return Ok(out.push_str(cx.cfg.home));
         }
-        spell(cx.vol, self.chain(), cx.e, out).await
+        spell(&mut cx.vol, self.chain(), cx.e, out)
     }
 }
 
@@ -306,6 +310,9 @@ pub struct Desk {
     phase: Phase,
     done: u32,
     at: u32,
+    start_ms: u32,
+    /// The last track taken.
+    last: Locator,
     fed: Fed,
     full: bool,
     target: Option<File>,
@@ -327,7 +334,7 @@ enum Fed {
 
 /// Everything a call works with.
 struct Cx<'a, 'c, D: BlockDevice> {
-    vol: &'a mut Volume<'c, D>,
+    vol: Card<'a, 'c, 'a, D>,
     e: &'a mut DirEntry,
     w: &'a mut Work,
     cfg: &'a Config,
@@ -351,7 +358,7 @@ impl Rows {
     }
 
     /// The next entry, unresolved.
-    async fn entry<D: BlockDevice>(
+    fn entry<D: BlockDevice>(
         &mut self,
         l: &mut List,
         cx: &mut Cx<'_, '_, D>,
@@ -359,13 +366,12 @@ impl Rows {
         let Some(f) = l.file.as_mut().filter(|_| self.row < self.end) else { return Ok(None) };
         loop {
             let skip = &mut self.skip;
-            let r = edit::piece(cx.vol, f, &mut self.scan, &mut cx.w.win, |_| {
+            let r = edit::piece(&mut cx.vol, f, &mut self.scan, &mut cx.w.win, |_| {
                 *skip == 0 || {
                     *skip -= 1;
                     false
                 }
-            })
-            .await?;
+            })?;
             match r {
                 Piece::Entry(e) => return Ok(Some(e)),
                 // At most `Marks`' stride of entries: a few windows.
@@ -379,17 +385,17 @@ impl Rows {
     }
 
     /// The next entry and the file it names, in stretches.
-    async fn next<D: BlockDevice>(
+    fn next<D: BlockDevice>(
         &mut self,
         l: &mut List,
         cx: &mut Cx<'_, '_, D>,
     ) -> Result<RowStep, Error<D::Error>> {
         if !self.have {
-            let Some(e) = self.entry(l, cx).await? else { return Ok(RowStep::End) };
+            let Some(e) = self.entry(l, cx)? else { return Ok(RowStep::End) };
             (self.entry, self.have, self.walk) = (e, true, PathWalk::START);
         }
         let row = self.row;
-        let r = self.find(l, cx).await?;
+        let r = self.find(l, cx)?;
         if let RowStep::Row(..) = r {
             self.have = false;
             self.row = row + 1;
@@ -397,24 +403,24 @@ impl Rows {
         Ok(r)
     }
 
-    async fn find<D: BlockDevice>(
+    fn find<D: BlockDevice>(
         &mut self,
         l: &mut List,
         cx: &mut Cx<'_, '_, D>,
     ) -> Result<RowStep, Error<D::Error>> {
         let no = RowStep::Row(self.row, None);
-        if self.entry.clipped || !l.way.path(cx, false).await? {
+        if self.entry.clipped || !l.way.path(cx, false)? {
             return Ok(no);
         }
         let Some(f) = l.file.as_mut() else { return Ok(no) };
-        let raw = edit::bytes(cx.vol, f, self.entry.path, &mut cx.w.win).await?;
+        let raw = edit::bytes(&mut cx.vol, f, self.entry.path, &mut cx.w.win)?;
         if resolve(cx.w.a.as_str(), raw, cx.cfg.code_page, &mut cx.w.b).is_err()
             || !(cx.cfg.audio)(cx.w.b.name())
         {
             return Ok(no);
         }
         loop {
-            match cx.vol.walk_step(&mut self.walk, cx.w.b.as_str(), SETS).await {
+            match cx.vol.walk_step(&mut self.walk, cx.w.b.as_str(), SETS) {
                 Ok(Some(l)) => return Ok(RowStep::Row(self.row, Some(l))),
                 Ok(None) if (cx.cfg.left)() => {}
                 Ok(None) => return Ok(RowStep::More),
@@ -458,6 +464,8 @@ impl Desk {
             phase: Phase::Start,
             done: 0,
             at: 0,
+            start_ms: 0,
+            last: NOWHERE,
             fed: Fed::Nothing,
             full: false,
             target: None,
@@ -561,25 +569,28 @@ impl Desk {
     // ----------------------------------------------------------- working
 
     /// One piece: card operations while [`Config::left`] says so, at least
-    /// one. An error of the card ends what it hit.
-    pub async fn step<D: BlockDevice>(
+    /// one. An error of the card ends what it hit. `waker`: the task's
+    /// (`crate::card`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step<D: BlockDevice>(
         &mut self,
         vol: &mut Volume<'_, D>,
+        waker: &Waker,
         e: &mut DirEntry,
         w: &mut Work,
         cfg: &Config,
         shelf: &mut impl Shelf,
     ) -> Did {
-        let mut cx = Cx { vol, e, w, cfg };
+        let mut cx = Cx { vol: Card::new(vol, waker), e, w, cfg };
         let mut rows = false;
         loop {
             let r = if let Some(dir) = self.place {
-                self.step_place(&mut cx, dir).await
+                self.step_place(&mut cx, dir)
             } else if let Some(a) = self.acts[0] {
-                self.step_act(&mut cx, a).await
+                self.step_act(&mut cx, a)
             } else if self.showing() {
                 rows = true;
-                self.step_show(&mut cx, shelf).await
+                self.step_show(&mut cx, shelf)
             } else {
                 Ok(Did::Idle)
             };
@@ -625,24 +636,24 @@ impl Desk {
 
     /// Find the way to `dir` into `way`; true when `way` is it. `Err`
     /// ([`Error::NotFound`]): no such folder.
-    async fn seek<D: BlockDevice>(
+    fn seek<D: BlockDevice>(
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         dir: u32,
     ) -> Result<Option<Way>, Error<D::Error>> {
         if self.home == UNKNOWN {
-            self.look_home(cx).await?;
+            self.look_home(cx)?;
         }
         if dir == self.home && dir != 0 {
             return Ok(Some(Way { dir, home: true, ..Way::NONE }));
         }
         if self.goal != dir {
-            self.tree = Tree::to(cx.vol, dir);
+            self.tree.restart(&cx.vol, Some(dir));
             self.goal = dir;
             // A search of the card starts again.
             self.looking = false;
         }
-        match self.tree.step(cx.vol, cx.e, SETS).await? {
+        match self.tree.step(&mut cx.vol, cx.e, SETS)? {
             Visit::Found => {
                 let mut w = Way { dir, ..Way::NONE };
                 for (to, l) in w.chain.iter_mut().zip(self.tree.chain()) {
@@ -660,8 +671,8 @@ impl Desk {
         }
     }
 
-    async fn look_home<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>) -> Result<(), Error<D::Error>> {
-        self.home = match cx.vol.stat(cx.cfg.home, cx.e).await {
+    fn look_home<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>) -> Result<(), Error<D::Error>> {
+        self.home = match cx.vol.stat(cx.cfg.home, cx.e) {
             Ok(()) if cx.e.is_dir() => cx.e.first_cluster(),
             Err(x @ Error::Io(_)) => return Err(x),
             _ => 0,
@@ -669,7 +680,8 @@ impl Desk {
         Ok(())
     }
 
-    async fn step_place<D: BlockDevice>(
+    #[inline(never)]
+    fn step_place<D: BlockDevice>(
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         dir: u32,
@@ -677,11 +689,11 @@ impl Desk {
         // Not through `seek`: the browser wants the folder's own entry,
         // also for the home folder.
         if self.goal != dir {
-            self.tree = Tree::to(cx.vol, dir);
+            self.tree.restart(&cx.vol, Some(dir));
             self.goal = dir;
             self.looking = false;
         }
-        let r = match self.tree.step(cx.vol, cx.e, SETS).await? {
+        let r = match self.tree.step(&mut cx.vol, cx.e, SETS)? {
             Visit::Found => Ok(self.tree.chain().last().copied()),
             Visit::End => Err(()),
             _ => return Ok(Did::More),
@@ -694,7 +706,7 @@ impl Desk {
     // ------------------------------------------------------ a list opens
 
     /// The entry of list `id`; `None`: there is no such file.
-    async fn locate<D: BlockDevice>(
+    fn locate<D: BlockDevice>(
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         id: u32,
@@ -705,7 +717,7 @@ impl Desk {
                 if !(cx.w.b.push_str(cx.cfg.home) && cx.w.b.push(cx.cfg.favourites)) {
                     return Ok(None);
                 }
-                return match cx.vol.stat(cx.w.b.as_str(), cx.e).await {
+                return match cx.vol.stat(cx.w.b.as_str(), cx.e) {
                     Ok(()) => Ok(Some(cx.e.locator())),
                     Err(x @ Error::Io(_)) => Err(x),
                     Err(_) => Ok(None),
@@ -720,7 +732,7 @@ impl Desk {
         if l == NOWHERE {
             return Ok(None);
         }
-        match cx.vol.open_locator(l, cx.e).await {
+        match cx.vol.open_locator(l, cx.e) {
             Ok(()) => Ok(Some(l)),
             Err(x @ Error::Io(_)) => Err(x),
             Err(_) => Ok(None),
@@ -729,14 +741,10 @@ impl Desk {
 
     /// Bring the list `id` into `self.list`, a step at a time: its file,
     /// its folder, its entries counted. True: it is open.
-    async fn open<D: BlockDevice>(
-        &mut self,
-        cx: &mut Cx<'_, '_, D>,
-        id: u32,
-    ) -> Result<bool, Error<D::Error>> {
+    fn open<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, id: u32) -> Result<bool, Error<D::Error>> {
         if self.list.id != id {
             self.close();
-            let at = self.locate(cx, id).await?;
+            let at = self.locate(cx, id)?;
             let fmt = Format::of(cx.e.name());
             self.list.marks = Marks::new();
             self.list.count = None;
@@ -753,11 +761,10 @@ impl Desk {
         let l = &mut self.list;
         if let (Some(s), Some(f)) = (l.count.as_mut(), l.file.as_mut()) {
             let marks = &mut l.marks;
-            let r = edit::piece(cx.vol, f, s, &mut cx.w.win, |e| {
+            let r = edit::piece(&mut cx.vol, f, s, &mut cx.w.win, |e| {
                 marks.push(e);
                 false
-            })
-            .await?;
+            })?;
             if r == Piece::End {
                 l.count = None;
             }
@@ -765,7 +772,7 @@ impl Desk {
         }
         if l.file.is_some() && l.way.depth == 0 && !l.way.home && l.way.dir != cx.vol.root().dir_cluster() {
             let dir = l.way.dir;
-            match self.seek(cx, dir).await? {
+            match self.seek(cx, dir)? {
                 Some(w) => self.list.way = w,
                 None => return Ok(false),
             }
@@ -775,7 +782,8 @@ impl Desk {
 
     // ------------------------------------------------------------ showing
 
-    async fn step_show<D: BlockDevice>(
+    #[inline(never)]
+    fn step_show<D: BlockDevice>(
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         shelf: &mut impl Shelf,
@@ -783,7 +791,7 @@ impl Desk {
         match self.show {
             Some(Show::Found) => {
                 if !self.looked {
-                    self.look(cx).await?;
+                    self.look(cx)?;
                     if self.looked {
                         // Rows moved while lists came in.
                         self.named = 0;
@@ -803,7 +811,7 @@ impl Desk {
                 };
                 self.named += 1;
                 let at = self.found.get(usize::from(slot)).copied().unwrap_or(NOWHERE);
-                let name = match cx.vol.open_locator(at, cx.e).await {
+                let name = match cx.vol.open_locator(at, cx.e) {
                     Ok(()) => label(&[], cx.e.name().as_bytes(), cx.cfg.code_page),
                     Err(x @ Error::Io(_)) => return Err(x),
                     Err(_) => Text::default(),
@@ -812,7 +820,7 @@ impl Desk {
             }
             Some(Show::List(id)) => {
                 if self.list.id != id || self.list.count.is_some() {
-                    self.open(cx, id).await?;
+                    self.open(cx, id)?;
                     return Ok(Did::More);
                 }
                 shelf.list(self.list.marks.count(), true);
@@ -820,14 +828,14 @@ impl Desk {
                     if self.named == 0 {
                         self.rows = Rows::of(&self.list, self.first, self.first.saturating_add(self.size));
                     }
-                    let Some(e) = self.rows.entry(&mut self.list, cx).await? else {
+                    let Some(e) = self.rows.entry(&mut self.list, cx)? else {
                         // All named: now see which are there.
                         self.named = self.size;
                         self.checking = true;
                         self.rows = Rows::of(&self.list, self.first, self.first.saturating_add(self.size));
                         return Ok(Did::More);
                     };
-                    let t = self.name_of(cx, &e).await?;
+                    let t = self.name_of(cx, &e)?;
                     shelf.row(self.rows.row, self.rows.row, t.as_str(), e.seconds);
                     self.rows.row += 1;
                     self.named = self.rows.row - self.first;
@@ -837,10 +845,10 @@ impl Desk {
                     }
                     return Ok(Did::More);
                 }
-                if !self.open(cx, id).await? {
+                if !self.open(cx, id)? {
                     return Ok(Did::More);
                 }
-                match self.rows.next(&mut self.list, cx).await? {
+                match self.rows.next(&mut self.list, cx)? {
                     RowStep::Row(i, None) => shelf.missing(i),
                     RowStep::End => self.checking = false,
                     _ => {}
@@ -851,21 +859,23 @@ impl Desk {
         Ok(Did::More)
     }
 
-    async fn name_of<D: BlockDevice>(
+    #[inline(never)]
+    fn name_of<D: BlockDevice>(
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         e: &Entry,
     ) -> Result<Text, Error<D::Error>> {
         let Some(f) = self.list.file.as_mut() else { return Ok(Text::default()) };
         let span = if e.title.is_empty() { e.path } else { e.title };
-        let b = edit::bytes(cx.vol, f, span, &mut cx.w.win).await?;
+        let b = edit::bytes(&mut cx.vol, f, span, &mut cx.w.win)?;
         Ok(if e.title.is_empty() { label(&[], b, cx.cfg.code_page) } else { text(b, cx.cfg.code_page) })
     }
 
     /// One step of the search for lists.
-    async fn look<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>) -> Result<(), Error<D::Error>> {
+    #[inline(never)]
+    fn look<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>) -> Result<(), Error<D::Error>> {
         if self.home == UNKNOWN {
-            return self.look_home(cx).await;
+            return self.look_home(cx);
         }
         if !self.looking {
             self.looking = true;
@@ -873,16 +883,16 @@ impl Desk {
             self.n = 0;
             self.slots = 0;
             // The home folder first, by itself: it may be a hidden one.
-            self.dir = if self.home == 0 { None } else { cx.vol.open_dir(cx.cfg.home).await.ok() };
-            self.tree = Tree::files(cx.vol);
+            self.dir = if self.home == 0 { None } else { cx.vol.open_dir(cx.cfg.home).ok() };
+            self.tree.restart(&cx.vol, None);
         }
         if self.dir.is_some() {
-            return self.look_in_home(cx).await;
+            return self.look_in_home(cx);
         }
         let home = self.home;
-        match self.tree.step(cx.vol, cx.e, SETS).await? {
+        match self.tree.step(&mut cx.vol, cx.e, SETS)? {
             Visit::File if home == 0 || cx.e.locator().dir != home => {
-                self.keep(cx).await?;
+                self.keep(cx)?;
             }
             Visit::End => {
                 self.looking = false;
@@ -893,15 +903,15 @@ impl Desk {
         Ok(())
     }
 
-    async fn look_in_home<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>) -> Result<(), Error<D::Error>> {
+    fn look_in_home<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>) -> Result<(), Error<D::Error>> {
         for _ in 0..SETS {
             let Some(c) = self.dir.as_mut() else { break };
-            if !cx.vol.read_dir(c, cx.e).await? {
+            if !cx.vol.read_dir(c, cx.e)? {
                 self.dir = None;
                 break;
             }
             let mine = cx.e.name().eq_ignore_ascii_case(cx.cfg.favourites);
-            if !cx.e.is_dir() && !mine && self.keep(cx).await? {
+            if !cx.e.is_dir() && !mine && self.keep(cx)? {
                 break;
             }
         }
@@ -909,7 +919,7 @@ impl Desk {
     }
 
     /// The file in `cx.e`, if it is a list, among those found, by name.
-    async fn keep<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>) -> Result<bool, Error<D::Error>> {
+    fn keep<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>) -> Result<bool, Error<D::Error>> {
         if !matches!(Format::of(cx.e.name()), Some(Format::M3u | Format::Pls))
             || cx.e.name().starts_with('.')
             || usize::from(self.slots) >= FOUND
@@ -924,7 +934,7 @@ impl Desk {
             let mid = (lo + hi) / 2;
             let slot = self.order.get(mid).copied().unwrap_or(0);
             let other = self.found.get(usize::from(slot)).copied().unwrap_or(NOWHERE);
-            match cx.vol.open_locator(other, cx.e).await {
+            match cx.vol.open_locator(other, cx.e) {
                 Err(x @ Error::Io(_)) => return Err(x),
                 Ok(()) if (cx.cfg.order)(cx.w.b.as_str(), cx.e.name()) == Ordering::Less => hi = mid,
                 _ => lo = mid + 1,
@@ -955,15 +965,13 @@ impl Desk {
 
     // ------------------------------------------------------------- acting
 
-    async fn step_act<D: BlockDevice>(
-        &mut self,
-        cx: &mut Cx<'_, '_, D>,
-        a: Act,
-    ) -> Result<Did, Error<D::Error>> {
+    fn step_act<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, a: Act) -> Result<Did, Error<D::Error>> {
         match self.phase {
             Phase::Start => {
                 self.done = 0;
                 self.at = 0;
+                self.start_ms = 0;
+                self.last = NOWHERE;
                 self.full = false;
                 self.fed = Fed::Nothing;
                 self.target = None;
@@ -982,15 +990,16 @@ impl Desk {
                 self.phase = if matches!(a.to, To::List(_)) { Phase::Target } else { Phase::Tracks };
                 Ok(Did::More)
             }
-            Phase::Target => self.step_target(cx, a).await,
-            Phase::Twice => self.step_twice(cx, a).await,
-            Phase::Tracks => self.step_tracks(cx, a).await,
-            Phase::End => self.finish(cx, a).await,
+            Phase::Target => self.step_target(cx, a),
+            Phase::Twice => self.step_twice(cx, a),
+            Phase::Tracks => self.step_tracks(cx, a),
+            Phase::End => self.finish(cx, a),
         }
     }
 
     /// Open the list tracks go into.
-    async fn step_target<D: BlockDevice>(
+    #[inline(never)]
+    fn step_target<D: BlockDevice>(
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         a: Act,
@@ -1001,7 +1010,7 @@ impl Desk {
                 // Made when the first track is there to go into it.
                 self.into = Way { dir: 0, home: true, ..Way::NONE };
             } else {
-                let Some(at) = self.locate(cx, id).await? else { return Ok(self.end(Outcome::Failed)) };
+                let Some(at) = self.locate(cx, id)? else { return Ok(self.end(Outcome::Failed)) };
                 if Format::of(cx.e.name()) != Some(Format::M3u) {
                     return Ok(self.end(Outcome::Failed));
                 }
@@ -1010,7 +1019,7 @@ impl Desk {
                     return Ok(Did::More);
                 }
             }
-        } else if let Some(w) = self.seek(cx, self.into.dir).await? {
+        } else if let Some(w) = self.seek(cx, self.into.dir)? {
             self.into = w;
         } else {
             return Ok(Did::More);
@@ -1023,26 +1032,23 @@ impl Desk {
 
     /// Whether the one track is among the Favourites already: `Work::b`
     /// against each entry, as it would be written.
-    async fn step_twice<D: BlockDevice>(
-        &mut self,
-        cx: &mut Cx<'_, '_, D>,
-        a: Act,
-    ) -> Result<Did, Error<D::Error>> {
+    #[inline(never)]
+    fn step_twice<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, a: Act) -> Result<Did, Error<D::Error>> {
         if self.target.is_none() {
-            let there = self.locate(cx, FAVOURITES).await?;
+            let there = self.locate(cx, FAVOURITES)?;
             self.target = if there.is_some() { cx.vol.open_entry(cx.e).ok() } else { None };
             if self.target.is_none() {
                 self.phase = Phase::Tracks;
                 return Ok(Did::More);
             }
         }
-        match self.track(cx, a).await? {
+        match self.track(cx, a)? {
             Next::More => return Ok(Did::More),
             Next::End => return Ok(self.end(Outcome::Nothing)),
             Next::Track(_) => {}
         }
         let Some(f) = self.target.as_mut() else { return Ok(Did::More) };
-        self.into.path(cx, false).await?;
+        self.into.path(cx, false)?;
         let Work { win, a: folder, b: target } = &mut *cx.w;
         if !relative(cx.cfg.home, target.as_str(), folder) {
             return Ok(self.end(Outcome::Failed));
@@ -1053,11 +1059,10 @@ impl Desk {
             // An entry's bytes are looked at in the window it was read in.
             let r = {
                 let mut last = Entry::NONE;
-                let r = edit::piece(cx.vol, f, &mut self.twice, win, |e| {
+                let r = edit::piece(&mut cx.vol, f, &mut self.twice, win, |e| {
                     last = *e;
                     usize::from(e.path.len) == folder.as_str().len()
-                })
-                .await?;
+                })?;
                 if let Piece::Entry(_) = r {
                     same = last.path.of(win, base) == folder.as_str().as_bytes();
                 }
@@ -1092,11 +1097,7 @@ impl Desk {
 
     /// The next track of the action's source. For a list its path is in
     /// `Work::b`.
-    async fn track<D: BlockDevice>(
-        &mut self,
-        cx: &mut Cx<'_, '_, D>,
-        a: Act,
-    ) -> Result<Next, Error<D::Error>> {
+    fn track<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, a: Act) -> Result<Next, Error<D::Error>> {
         match a.from {
             From::File(l) => {
                 if self.done > 0 {
@@ -1105,11 +1106,11 @@ impl Desk {
                 if a.to == To::Queue {
                     return Ok(Next::Track(l));
                 }
-                self.path_of(cx, l).await
+                self.path_of(cx, l)
             }
             From::Folder(entry) => {
                 if self.dir.is_none() {
-                    match cx.vol.open_locator(entry, cx.e).await {
+                    match cx.vol.open_locator(entry, cx.e) {
                         Ok(()) => {}
                         Err(x @ Error::Io(_)) => return Err(x),
                         Err(_) => return Ok(Next::End),
@@ -1123,7 +1124,7 @@ impl Desk {
                         let Some(c) = self.dir.as_mut() else { return Ok(Next::End) };
                         let mut got = None;
                         for _ in 0..SETS {
-                            if !cx.vol.read_dir(c, cx.e).await? {
+                            if !cx.vol.read_dir(c, cx.e)? {
                                 return Ok(Next::End);
                             }
                             let n = cx.e.name();
@@ -1137,15 +1138,15 @@ impl Desk {
                         l
                     }
                 };
-                self.fed_path(cx, a, l).await
+                self.fed_path(cx, a, l)
             }
             From::Driver(_) => match self.fed {
                 Fed::Nothing => Ok(Next::More),
                 Fed::End => Ok(Next::End),
-                Fed::Track(l) => self.fed_path(cx, a, l).await,
+                Fed::Track(l) => self.fed_path(cx, a, l),
             },
             From::List(id) | From::Row(id, _) | From::Around(id, _) => {
-                if !self.open(cx, id).await? {
+                if !self.open(cx, id)? {
                     return Ok(Next::More);
                 }
                 if self.rows.end == 0 {
@@ -1163,16 +1164,25 @@ impl Desk {
                         return Ok(Next::End);
                     }
                 }
-                match self.rows.next(&mut self.list, cx).await? {
+                match self.rows.next(&mut self.list, cx)? {
                     RowStep::More => Ok(Next::More),
                     RowStep::End => Ok(Next::End),
                     RowStep::Row(i, l) => {
-                        if let From::Around(_, r) = a.from
-                            && i < r
-                            && l.is_some()
-                        {
-                            self.at += 1;
+                        // The tracks of a CUE are places in one file: it
+                        // is taken once.
+                        let again = self.list.fmt == Format::Cue && l == Some(self.last);
+                        if let (From::Around(_, r) | From::Row(_, r), Some(_)) = (a.from, l) {
+                            if i < r && !again {
+                                self.at += 1;
+                            } else if i == r {
+                                self.start_ms = self.rows.entry.start_ms;
+                                self.at -= u32::from(again && self.at > 0);
+                            }
                         }
+                        if again {
+                            return Ok(Next::More);
+                        }
+                        self.last = l.unwrap_or(self.last);
                         Ok(l.map_or(Next::More, Next::Track))
                     }
                 }
@@ -1180,13 +1190,13 @@ impl Desk {
         }
     }
 
-    async fn fed_path<D: BlockDevice>(
+    fn fed_path<D: BlockDevice>(
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         a: Act,
         l: Locator,
     ) -> Result<Next, Error<D::Error>> {
-        let r = if a.to == To::Queue { Next::Track(l) } else { self.path_of(cx, l).await? };
+        let r = if a.to == To::Queue { Next::Track(l) } else { self.path_of(cx, l)? };
         if !matches!(r, Next::More) {
             self.fed = Fed::Nothing;
         }
@@ -1195,30 +1205,31 @@ impl Desk {
     }
 
     /// The path of the file `l` into `Work::b`.
-    async fn path_of<D: BlockDevice>(
+    fn path_of<D: BlockDevice>(
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         l: Locator,
     ) -> Result<Next, Error<D::Error>> {
         if self.source.dir != l.dir {
-            match self.seek(cx, l.dir).await {
+            match self.seek(cx, l.dir) {
                 Ok(Some(w)) => self.source = w,
                 Ok(None) => return Ok(Next::More),
                 Err(Error::NotFound) => return Ok(Next::End),
                 Err(x) => return Err(x),
             }
         }
-        if !self.source.path(cx, true).await? {
+        if !self.source.path(cx, true)? {
             return Ok(Next::End);
         }
-        match cx.vol.open_locator(l, cx.e).await {
+        match cx.vol.open_locator(l, cx.e) {
             Ok(()) if cx.w.b.push(cx.e.name()) => Ok(Next::Track(l)),
             Err(x @ Error::Io(_)) => Err(x),
             _ => Ok(Next::End),
         }
     }
 
-    async fn step_tracks<D: BlockDevice>(
+    #[inline(never)]
+    fn step_tracks<D: BlockDevice>(
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         a: Act,
@@ -1228,12 +1239,12 @@ impl Desk {
             return Ok(Did::More);
         }
         if a.to == To::Out {
-            return self.step_out(cx, a).await;
+            return self.step_out(cx, a);
         }
         if let (From::Driver(t), Fed::Nothing) = (a.from, self.fed) {
             return Ok(Did::Feed(t));
         }
-        let l = match self.track(cx, a).await? {
+        let l = match self.track(cx, a)? {
             Next::More => return Ok(Did::More),
             Next::End => {
                 self.phase = Phase::End;
@@ -1246,11 +1257,11 @@ impl Desk {
             To::Queue => return Ok(Did::Track(l)),
             To::Bin => {
                 let list = Format::of(cx.w.b.name()).is_some();
-                let r = self.unguarded(cx, async |vol, w| {
-                    vol.remove(w.b.as_str()).await?;
-                    vol.flush().await
+                let r = self.unguarded(cx, |vol, w| {
+                    vol.remove(w.b.as_str())?;
+                    vol.flush()
                 });
-                if r.await.is_err() {
+                if r.is_err() {
                     return Ok(self.end(Outcome::Failed));
                 }
                 if list {
@@ -1262,7 +1273,7 @@ impl Desk {
             _ => {}
         }
         // Into a list.
-        if self.write(cx, a).await.is_err() {
+        if self.write(cx, a).is_err() {
             return Ok(self.end(Outcome::Failed));
         }
         Ok(Did::More)
@@ -1270,28 +1281,30 @@ impl Desk {
 
     /// Run a change of the card outside the write prefix, if that is
     /// allowed.
-    async fn unguarded<'c, D: BlockDevice, R>(
+    #[inline(never)]
+    fn unguarded<'c, D: BlockDevice, R>(
         &self,
         cx: &mut Cx<'_, 'c, D>,
-        f: impl AsyncFnOnce(&mut Volume<'c, D>, &mut Work) -> Result<R, Error<D::Error>>,
+        f: impl FnOnce(&mut Card<'_, 'c, '_, D>, &mut Work) -> Result<R, Error<D::Error>>,
     ) -> Result<R, Error<D::Error>> {
         if cx.cfg.free {
             cx.vol.set_write_prefix(None);
         }
-        let r = f(cx.vol, cx.w).await;
+        let r = f(&mut cx.vol, cx.w);
         cx.vol.set_write_prefix(cx.cfg.guard);
         r
     }
 
     /// Append the track in `Work::b` to the target.
-    async fn write<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, a: Act) -> Result<(), Error<D::Error>> {
+    #[inline(never)]
+    fn write<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, a: Act) -> Result<(), Error<D::Error>> {
         let To::List(id) = a.to else { return Ok(()) };
         // The title of a list's entry goes with it.
         let (mut title, mut seconds) = (Text::default(), 0);
         if let (From::List(_) | From::Row(..), Some(f)) = (a.from, self.list.file.as_mut()) {
             let e = self.rows.entry;
             seconds = e.seconds;
-            title = text(edit::bytes(cx.vol, f, e.title, &mut cx.w.win).await?, cx.cfg.code_page);
+            title = text(edit::bytes(&mut cx.vol, f, e.title, &mut cx.w.win)?, cx.cfg.code_page);
         }
         if self.target.is_none() {
             let f = match id {
@@ -1299,38 +1312,35 @@ impl Desk {
                     if cx.cfg.free {
                         cx.vol.set_write_prefix(None);
                     }
-                    let r = edit::create(cx.vol, cx.cfg.home, cx.cfg.new_name, cx.e, &mut cx.w.a).await;
+                    let r = edit::create(&mut cx.vol, cx.cfg.home, cx.cfg.new_name, cx.e, &mut cx.w.a);
                     cx.vol.set_write_prefix(cx.cfg.guard);
                     r?;
-                    self.look_home(cx).await?;
-                    cx.vol.stat(cx.w.a.as_str(), cx.e).await?;
+                    self.look_home(cx)?;
+                    cx.vol.stat(cx.w.a.as_str(), cx.e)?;
                     self.made = cx.e.locator();
-                    self.unguarded(cx, async |vol, w| vol.open(w.a.as_str(), OpenMode::ReadWrite).await)
-                        .await?
+                    self.unguarded(cx, |vol, w| vol.open(w.a.as_str(), OpenMode::ReadWrite))?
                 }
                 FAVOURITES => {
                     cx.w.a.clear();
                     let _ = cx.w.a.push_str(cx.cfg.home) && cx.w.a.push(cx.cfg.favourites);
-                    let f =
-                        self.unguarded(cx, async |vol, w| edit::open_append(vol, w.a.as_str()).await).await?;
-                    self.look_home(cx).await?;
+                    let f = self.unguarded(cx, |vol, w| edit::open_append(vol, w.a.as_str()))?;
+                    self.look_home(cx)?;
                     f
                 }
                 _ => {
-                    if !self.into.path(cx, false).await? {
+                    if !self.into.path(cx, false)? {
                         return Err(Error::NameTooLong);
                     }
                     // Its name (the way was read into `cx.e` too).
-                    if self.locate(cx, id).await?.is_none() || !cx.w.a.push(cx.e.name()) {
+                    if self.locate(cx, id)?.is_none() || !cx.w.a.push(cx.e.name()) {
                         return Err(Error::NotFound);
                     }
-                    self.unguarded(cx, async |vol, w| vol.open(w.a.as_str(), OpenMode::ReadWrite).await)
-                        .await?
+                    self.unguarded(cx, |vol, w| vol.open(w.a.as_str(), OpenMode::ReadWrite))?
                 }
             };
             self.target = Some(f);
         }
-        if !self.into.path(cx, false).await? {
+        if !self.into.path(cx, false)? {
             return Err(Error::NameTooLong);
         }
         let Some(f) = self.target.as_mut() else { return Ok(()) };
@@ -1339,63 +1349,61 @@ impl Desk {
         if !r.push_from(title.as_str(), seconds, folder.as_str(), target.as_str()) {
             return Err(Error::NameTooLong);
         }
-        edit::append(cx.vol, f, &r).await?;
+        edit::append(&mut cx.vol, f, &r)?;
         if self.done % BATCH == 0 {
-            cx.vol.flush_file(f).await?;
+            cx.vol.flush_file(f)?;
         }
         Ok(())
     }
 
     /// Take an entry off its list.
-    async fn step_out<D: BlockDevice>(
-        &mut self,
-        cx: &mut Cx<'_, '_, D>,
-        a: Act,
-    ) -> Result<Did, Error<D::Error>> {
+    #[inline(never)]
+    fn step_out<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, a: Act) -> Result<Did, Error<D::Error>> {
         let From::Row(id, row) = a.from else { return Ok(self.end(Outcome::Failed)) };
-        if !self.open(cx, id).await? {
+        if !self.open(cx, id)? {
             return Ok(Did::More);
         }
         let mut rows = Rows::of(&self.list, row, row.saturating_add(1));
-        let e = rows.entry(&mut self.list, cx).await?;
+        let e = rows.entry(&mut self.list, cx)?;
         let Some(e) = e else { return Ok(self.end(Outcome::Failed)) };
-        if self.list.fmt != Format::M3u || !self.list.way.path(cx, false).await? {
+        if self.list.fmt != Format::M3u || !self.list.way.path(cx, false)? {
             return Ok(self.end(Outcome::Failed));
         }
         // Its name (the way was read into `cx.e` too).
-        if self.locate(cx, id).await?.is_none() || !cx.w.a.push(cx.e.name()) {
+        if self.locate(cx, id)?.is_none() || !cx.w.a.push(cx.e.name()) {
             return Ok(self.end(Outcome::Failed));
         }
-        let r = self.unguarded(cx, async |vol, w| {
-            let mut f = vol.open(w.a.as_str(), OpenMode::ReadWrite).await?;
-            edit::remove(vol, &mut f, &e).await
+        let r = self.unguarded(cx, |vol, w| {
+            let mut f = vol.open(w.a.as_str(), OpenMode::ReadWrite)?;
+            edit::remove(vol, &mut f, &e)
         });
-        let ok = r.await.is_ok();
+        let ok = r.is_ok();
         // Its rows are counted again.
         self.close();
         Ok(self.end(if ok { Outcome::Removed } else { Outcome::Failed }))
     }
 
-    async fn finish<D: BlockDevice>(
-        &mut self,
-        cx: &mut Cx<'_, '_, D>,
-        a: Act,
-    ) -> Result<Did, Error<D::Error>> {
+    #[inline(never)]
+    fn finish<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, a: Act) -> Result<Did, Error<D::Error>> {
         self.rows = IDLE_ROWS;
         let n = self.done;
         let To::List(id) = a.to else {
-            let o = if n == 0 { Outcome::Nothing } else { Outcome::Taken { n, at: self.at.min(n - 1) } };
+            let o = if n == 0 {
+                Outcome::Nothing
+            } else {
+                Outcome::Taken { n, at: self.at.min(n - 1), start_ms: self.start_ms }
+            };
             return Ok(self.end(o));
         };
         if let Some(mut f) = self.target.take() {
-            cx.vol.flush_file(&mut f).await?;
+            cx.vol.flush_file(&mut f)?;
         }
         if self.list.id == id || self.list.id == OPENED {
             self.close();
         }
         if self.made != NOWHERE && self.looked {
-            cx.vol.open_locator(self.made, cx.e).await?;
-            self.keep(cx).await?;
+            cx.vol.open_locator(self.made, cx.e)?;
+            self.keep(cx)?;
             self.named = 0;
         }
         Ok(self.end(if n == 0 { Outcome::Nothing } else { Outcome::Added { list: id, n } }))

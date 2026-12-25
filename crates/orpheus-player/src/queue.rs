@@ -51,6 +51,10 @@ pub const EDIT_MAX: usize = 256;
 pub enum Edit<T> {
     /// Insert right after the current track.
     PlayNext(T),
+    /// Insert at this position; at least right after the current track, at
+    /// most at the end (Play next on a list: its tracks arrive one by one,
+    /// and the player may move on meanwhile).
+    Insert(u32, T),
     /// Append at the end.
     Add(T),
     /// Remove the track at this position (after the current one).
@@ -75,7 +79,7 @@ pub fn edit<T: Copy>(q: &mut [T], len: usize, at: u32, order: Option<&Shuffle>, 
     }
     let after = |i: u32| i > at && (i as usize) < len;
     let ok = match e {
-        Edit::PlayNext(_) | Edit::Add(_) => len < cap,
+        Edit::PlayNext(_) | Edit::Insert(..) | Edit::Add(_) => len < cap,
         Edit::Remove(i) => after(i),
         Edit::MoveUp(i) => after(i) && i > at + 1,
         Edit::MoveDown(i) => after(i) && (i as usize) + 1 < len,
@@ -89,8 +93,8 @@ pub fn edit<T: Copy>(q: &mut [T], len: usize, at: u32, order: Option<&Shuffle>, 
     let at = at as usize;
     // Element moves through `get`: no panic paths in the firmware.
     Some(match e {
-        Edit::PlayNext(x) => {
-            let p = (at + 1).min(len);
+        Edit::PlayNext(x) | Edit::Insert(_, x) => {
+            let p = if let Edit::Insert(p, _) = e { (p as usize).max(at + 1) } else { at + 1 }.min(len);
             for i in (p..len).rev() {
                 copy(q, i, i + 1);
             }
@@ -280,6 +284,11 @@ mod tests {
         };
         assert_eq!(run(1, Edit::PlayNext(99)), Some(std::vec![10, 11, 99, 12, 13, 14]));
         assert_eq!(run(4, Edit::PlayNext(99)), Some(std::vec![10, 11, 12, 13, 14, 99]));
+        // A list's tracks one by one: after those before them, never at or
+        // before the track that plays by now, never past the end.
+        assert_eq!(run(1, Edit::Insert(3, 99)), Some(std::vec![10, 11, 12, 99, 13, 14]));
+        assert_eq!(run(3, Edit::Insert(2, 99)), Some(std::vec![10, 11, 12, 13, 99, 14]));
+        assert_eq!(run(1, Edit::Insert(9, 99)), Some(std::vec![10, 11, 12, 13, 14, 99]));
         assert_eq!(run(1, Edit::Add(99)), Some(std::vec![10, 11, 12, 13, 14, 99]));
         assert_eq!(run(1, Edit::Remove(3)), Some(std::vec![10, 11, 12, 14]));
         assert_eq!(run(1, Edit::Remove(4)), Some(std::vec![10, 11, 12, 13]));

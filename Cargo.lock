@@ -1277,6 +1277,7 @@ dependencies = [
  "orpheus-meta",
  "orpheus-midi",
  "orpheus-otp",
+ "orpheus-playlist",
  "orpheus-power",
  "orpheus-proto",
  "orpheus-rec",

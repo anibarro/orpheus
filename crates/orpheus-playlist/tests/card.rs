@@ -5,9 +5,11 @@
 mod common;
 
 use common::{Fmt, make_image, scratch};
+use core::task::Waker;
 use orpheus_fs::host::{FaultyDisk, RamDisk, block_on};
 use orpheus_fs::{BlockDevice, CacheSlot, DirEntry, Error, File, MountOptions, OpenMode, Volume};
 use orpheus_meta::text::CodePage;
+use orpheus_playlist::card::Card;
 use orpheus_playlist::edit::{self, Piece, Record};
 use orpheus_playlist::scan::text;
 use orpheus_playlist::{Entry, Format, Path, Scan, Tree, Visit, WINDOW, resolve, tree};
@@ -28,6 +30,10 @@ where
     D::Error: core::fmt::Debug,
 {
     block_on(Volume::mount(d, c, MountOptions::default())).unwrap()
+}
+
+fn on<'a, 'c, D: BlockDevice>(vol: &'a mut Volume<'c, D>) -> Card<'a, 'c, 'static, D> {
+    Card::new(vol, Waker::noop())
 }
 
 fn put<D: BlockDevice>(vol: &mut Volume<'_, D>, path: &str, data: &[u8])
@@ -77,13 +83,13 @@ where
         let mut buf = [0; WINDOW];
         let mut out = Vec::new();
         loop {
-            match edit::piece(vol, &mut f, &mut s, &mut buf, |_| true).await.unwrap() {
+            match edit::piece(&mut on(vol), &mut f, &mut s, &mut buf, |_| true).unwrap() {
                 Piece::Entry(e) => {
                     let mut b = [0; WINDOW];
-                    let t = edit::bytes(vol, &mut f, e.title, &mut b).await.unwrap();
+                    let t = edit::bytes(&mut on(vol), &mut f, e.title, &mut b).unwrap();
                     let t = text(t, CodePage::Windows1252).as_str().to_string();
                     let mut p = Path::new();
-                    let raw = edit::bytes(vol, &mut f, e.path, &mut b).await.unwrap();
+                    let raw = edit::bytes(&mut on(vol), &mut f, e.path, &mut b).unwrap();
                     resolve(folder, raw, CodePage::Windows1252, &mut p).unwrap();
                     out.push((e, t, p.as_str().to_string()));
                 }
@@ -122,7 +128,7 @@ fn playlists_are_found_and_folders_spelled() {
         let mut t = Tree::files(&vol);
         block_on(async {
             loop {
-                match t.step(&mut vol, &mut e, 3).await.unwrap() {
+                match t.step(&mut on(&mut vol), &mut e, 3).unwrap() {
                     Visit::More => {}
                     Visit::End => break,
                     Visit::Found => panic!("nothing was looked for"),
@@ -130,7 +136,7 @@ fn playlists_are_found_and_folders_spelled() {
                         let l = e.locator();
                         let mut chain = t.chain().to_vec();
                         chain.push(l);
-                        assert!(tree::spell(&mut vol, &chain, &mut e, &mut p).await.unwrap());
+                        assert!(tree::spell(&mut on(&mut vol), &chain, &mut e, &mut p).unwrap());
                         found.push((l, p.as_str().to_string()));
                     }
                 }
@@ -146,13 +152,13 @@ fn playlists_are_found_and_folders_spelled() {
             let mut t = Tree::to(&vol, l.dir);
             block_on(async {
                 loop {
-                    match t.step(&mut vol, &mut e, 5).await.unwrap() {
+                    match t.step(&mut on(&mut vol), &mut e, 5).unwrap() {
                         Visit::More => {}
                         Visit::Found => break,
                         x => panic!("{path}: {x:?}"),
                     }
                 }
-                assert!(tree::spell(&mut vol, t.chain(), &mut e, &mut p).await.unwrap());
+                assert!(tree::spell(&mut on(&mut vol), t.chain(), &mut e, &mut p).unwrap());
             });
             assert_eq!(p.as_str(), path.rsplit_once('/').unwrap().0);
         }
@@ -160,7 +166,7 @@ fn playlists_are_found_and_folders_spelled() {
         let mut t = Tree::to(&vol, 0x00FF_FFF0);
         let end = block_on(async {
             loop {
-                match t.step(&mut vol, &mut e, 64).await.unwrap() {
+                match t.step(&mut on(&mut vol), &mut e, 64).unwrap() {
                     Visit::More => {}
                     x => break x,
                 }
@@ -198,15 +204,15 @@ async fn add<D: BlockDevice>(
     path: &str,
     items: &[(&str, &str)],
 ) -> Result<(), Error<D::Error>> {
-    let mut f = edit::open_append(vol, path).await?;
+    let mut f = edit::open_append(&mut on(vol), path)?;
     let mut b = [0; WINDOW];
-    edit::append(vol, &mut f, &record(&mut b, items, path.rsplit_once('/').unwrap().0)).await?;
+    edit::append(&mut on(vol), &mut f, &record(&mut b, items, path.rsplit_once('/').unwrap().0))?;
     vol.flush_file(&mut f).await
 }
 
 async fn take<D: BlockDevice>(vol: &mut Volume<'_, D>, path: &str, e: &Entry) -> Result<(), Error<D::Error>> {
     let mut f = vol.open(path, OpenMode::ReadWrite).await?;
-    edit::remove(vol, &mut f, e).await
+    edit::remove(&mut on(vol), &mut f, e)
 }
 
 #[test]
@@ -246,7 +252,7 @@ fn new_lists_get_free_names() {
     put(&mut vol, "/Playlists/playlist 2.M3U8", b"mine");
     let (mut e, mut p) = (DirEntry::new(), Path::new());
     for want in ["/Playlists/Playlist 1.m3u8", "/Playlists/Playlist 3.m3u8"] {
-        block_on(edit::create(&mut vol, "/Playlists", "Playlist", &mut e, &mut p)).unwrap();
+        edit::create(&mut on(&mut vol), "/Playlists", "Playlist", &mut e, &mut p).unwrap();
         assert_eq!(p.as_str(), want);
     }
     assert_eq!(get(&mut vol, "/Playlists/playlist 2.M3U8").unwrap(), b"mine");

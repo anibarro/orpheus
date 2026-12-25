@@ -14,17 +14,19 @@ use std::sync::Mutex;
 use orpheus_apps::browse::{DirId, EntryKind, FileRef, is_hidden_name, kind_of, letter_of, natural_cmp};
 use orpheus_apps::services::{
     ArtSize, Bookmark, BrowseFilter, DateTime, Entry, Levels, LibList, LibListing, LibNow, LibRow,
-    LibraryState, Listing, LyricLine, PicError, PicInfo, PicReq, PicSource, PicState, PlayerCmd, PlayerState,
-    QueueEntry, SortBy, TrackInfo, data,
+    LibraryState, Listing, LyricLine, PicError, PicInfo, PicReq, PicSource, PicState, Pick, PlayerCmd,
+    PlayerState, QueueEntry, SortBy, TrackInfo, data, other, playlist_event,
 };
 use orpheus_audio::{Format, SliceSource};
 use orpheus_fs::host::{Base, OverlayDisk, block_on};
 use orpheus_fs::{CacheSlot, DirEntry, MountOptions, OpenMode, Volume};
-use orpheus_ui::event::{DataReady, Event, Source};
+use orpheus_playlist::desk::{From, To};
+use orpheus_ui::event::{DataReady, Event, ServiceEvent, Source};
 use orpheus_ui::geom::Rect;
 use orpheus_ui::gfx::Gfx;
 
 use crate::library::SimLib;
+use crate::playlists::SimPlaylists;
 use crate::{card, pictures};
 
 /// A file of the card image as it was built (pictures for the viewer).
@@ -186,6 +188,10 @@ pub struct Media {
     pub library: LibraryState,
     /// The library, once built (`set:library=ready`).
     lib: Option<SimLib>,
+    /// Playlists (UI-4b).
+    lists: SimPlaylists,
+    /// What "Add to playlist…" adds (`PlayerCmd::Hold`).
+    held: Option<Pick>,
     /// Every folder has been read (paths of the library's tracks).
     learnt_all: bool,
     art_small: Vec<u16>,
@@ -254,6 +260,8 @@ impl Media {
         let mut dir_paths = HashMap::new();
         dir_paths.insert(0, String::new());
         Media {
+            lists: SimPlaylists::new(&vol),
+            held: None,
             vol: Some(vol),
             base,
             duration_probe: None,
@@ -631,10 +639,33 @@ impl Media {
         self.dir_paths.get(&dir.0).map_or("", |p| p.rsplit('/').next().unwrap_or(""))
     }
 
+    fn list_event(&mut self, value: Option<u32>) {
+        if let Some(value) = value {
+            self.log.push(format!("playlist event {value}"));
+            self.events.push(Event::Service(ServiceEvent::Other { kind: other::PLAYLIST, value }));
+        }
+    }
+
+    /// Where the tracks of a [`Pick`] come from.
+    fn pick(&mut self, p: Pick) -> Option<(From, Vec<orpheus_fs::Locator>)> {
+        let loc = |f: FileRef| orpheus_fs::Locator { dir: f.dir, index: f.index };
+        let vol = self.vol.as_mut().expect("mounted");
+        Some(match p {
+            Pick::File(f) => (From::File(loc(f)), Vec::new()),
+            Pick::Folder(f) => (From::Folder(loc(f)), Vec::new()),
+            Pick::List(LibList::Playlist(id)) => (From::List(id), Vec::new()),
+            Pick::Row(LibList::Playlist(id), r) => (From::Row(id, r), Vec::new()),
+            Pick::List(l) => (From::Driver(0), self.lib.as_ref()?.tracks(vol, l, None, 256)),
+            Pick::Row(l, r) => (From::Driver(0), self.lib.as_ref()?.tracks(vol, l, Some(r), 256)),
+            Pick::Queue => (From::Driver(0), self.queue.iter().map(|q| loc(q.file)).collect()),
+        })
+    }
+
     pub fn delete(&mut self, f: FileRef) -> bool {
         let Some(path) = self.file_paths.get(&f).cloned() else { return false };
         let ok = block_on(self.vol.as_mut().expect("mounted").remove(&path)).is_ok();
-        if ok && path.starts_with("/Recordings") {
+        if ok {
+            self.list_event(Some(playlist_event::DELETED));
             // The library's journal (04 §6.4, UI-5e): gone before any
             // rescan, as the firmware's delete records it.
             let name = path.rsplit('/').next().unwrap_or("");
@@ -762,6 +793,60 @@ impl Media {
             self.refresh();
         }
         DIR
+    }
+
+    /// Lists as other programs write them (`set:playlists=demo`, UI-4b): an
+    /// extended M3U with missing entries and an address, an old one in
+    /// Windows-1252 with backslashes, a PLS, a CUE sheet.
+    pub fn add_playlist_demo(&mut self) {
+        let latin: Vec<u8> = "\\Music\\Sigur R\u{f3}s\\Takk\u{85}\\01 Gl\u{f3}s\u{f3}li.mp3\r\n\
+            Music\\Sigur R\u{f3}s\\Takk\u{85}\\03 Me\u{f0} bl\u{f3}\u{f0}nasir.mp3\r\n"
+            .chars()
+            .map(|c| c as u8)
+            .collect();
+        let lists: [(&str, &[u8]); 4] = [
+            (
+                "/Music/Road trip.m3u8",
+                "\u{feff}#EXTM3U\n#EXTINF:241,First of all\nSigur R\u{f3}s/Takk\u{2026}/01 Gl\u{f3}s\u{f3}li.mp3\n\
+                 Old card/Gone.mp3\n/Music/\u{41a}\u{438}\u{43d}\u{43e}/\u{417}\u{432}\u{435}\u{437}\u{434}\u{430} \
+                 \u{43f}\u{43e} \u{438}\u{43c}\u{435}\u{43d}\u{438} \u{421}\u{43e}\u{43b}\u{43d}\u{446}\u{435}/02 \
+                 \u{41f}\u{430}\u{447}\u{43a}\u{430} \u{441}\u{438}\u{433}\u{430}\u{440}\u{435}\u{442}.mp3\n\
+                 http://radio.example/\n./Sigur R\u{f3}s/../Sigur R\u{f3}s/Takk\u{2026}/02 Hopp\u{ed}polla.mp3\n"
+                    .as_bytes(),
+            ),
+            ("/Latin.m3u", &latin),
+            (
+                "/Music/Streams.pls",
+                b"[playlist]\nFile1=http://radio.example/live\nTitle1=A station\nNumberOfEntries=1\nVersion=2\n",
+            ),
+            (
+                "/Music/Talk.cue",
+                b"FILE \"Podcasts/A very long conversation about the history of portable music players.mp3\" MP3\n  \
+                  TRACK 01 AUDIO\n    TITLE \"Opening\"\n    INDEX 01 00:00:00\n  \
+                  TRACK 02 AUDIO\n    TITLE \"Second half\"\n    INDEX 01 01:00:00\n",
+            ),
+        ];
+        // A second album of an artist (All songs below the albums).
+        let vaka = crate::card::mp3_with_tags("Vaka", "Sigur R\u{f3}s", "( )", 1);
+        let vol = self.volume();
+        let _ = block_on(vol.create_dir("/Music/Sigur R\u{f3}s/( )"));
+        if let Ok(mut f) = block_on(vol.open("/Music/Sigur R\u{f3}s/( )/01 Vaka.mp3", OpenMode::CreateNew)) {
+            let _ = block_on(vol.write(&mut f, &vaka));
+            let _ = block_on(vol.close(f));
+        }
+        for (path, data) in lists {
+            if let Ok(mut f) = block_on(vol.open(path, OpenMode::CreateNew)) {
+                let _ = block_on(vol.write(&mut f, data));
+                let _ = block_on(vol.close(f));
+            }
+        }
+        self.refresh();
+    }
+
+    /// The titles in the play queue.
+    #[must_use]
+    pub fn queue_titles(&self) -> Vec<String> {
+        self.queue.iter().map(|q| q.title.clone()).collect()
     }
 
     /// Duration, title and karaoke lines of a MIDI file (MIDI-1).
@@ -1021,6 +1106,55 @@ impl Media {
                 Self::shuffle(&mut files, 0xC0FFEE);
                 self.set_queue(files, 0);
             }
+            PlayerCmd::PlayLib { list: LibList::Playlist(id), start, shuffle } => {
+                let from = From::Around(id, start.unwrap_or(0));
+                let vol = self.vol.as_mut().expect("mounted");
+                let got = self.lists.act(vol, from, To::Queue, Vec::new(), 256);
+                self.list_event(got.event);
+                if got.tracks.is_empty() {
+                    return;
+                }
+                let mut files = self.paths_of(&got.tracks);
+                if shuffle {
+                    Self::shuffle(&mut files, 0x5EED);
+                }
+                self.set_queue(files, if shuffle { 0 } else { got.at });
+                if !shuffle {
+                    self.position = got.start_ms;
+                }
+            }
+            PlayerCmd::Enqueue { pick, next } => {
+                let room = 256usize.saturating_sub(self.queue.len());
+                let Some((from, feed)) = self.pick(pick) else { return };
+                let vol = self.vol.as_mut().expect("mounted");
+                let got = self.lists.act(vol, from, To::Queue, feed, room);
+                self.list_event(got.event);
+                let files = self.paths_of(&got.tracks);
+                if self.queue.is_empty() {
+                    // As the firmware (`Server::edit`): with nothing loaded
+                    // they start a queue.
+                    if !files.is_empty() {
+                        self.set_queue(files, 0);
+                    }
+                } else {
+                    let at = if next { self.pos + 1 } else { self.queue.len() };
+                    let items: Vec<QItem> = files.iter().map(|(f, p)| self.load_item(*f, p)).collect();
+                    self.queue.splice(at..at, items);
+                }
+            }
+            PlayerCmd::Hold(p) => self.held = Some(p),
+            PlayerCmd::AddTo(list) => {
+                let Some((from, feed)) = self.held.take().and_then(|p| self.pick(p)) else { return };
+                let vol = self.vol.as_mut().expect("mounted");
+                let got = self.lists.act(vol, from, To::List(list), feed, 0);
+                self.list_event(got.event);
+            }
+            PlayerCmd::Unlist { list, row } => {
+                let vol = self.vol.as_mut().expect("mounted");
+                let got = self.lists.act(vol, From::Row(list, row), To::Out, Vec::new(), 0);
+                self.list_event(got.event);
+            }
+            PlayerCmd::OpenList(f) => self.lists.opened(f),
             PlayerCmd::PlayLib { list, start, shuffle } => {
                 let Some(lib) = self.lib.as_ref() else { return };
                 let (locs, at) = lib.queue(self.vol.as_mut().expect("mounted"), list, start, 256);
@@ -1052,7 +1186,6 @@ impl Media {
                     self.bookmarks.push((t, self.position));
                 }
             }
-            PlayerCmd::Favourite => {}
             PlayerCmd::PlayBookmark(i) => {
                 if let Some((t, at)) = self.bookmarks.get(i as usize).cloned()
                     && let Some(p) = self.queue.iter().position(|q| q.title == t)
@@ -1357,30 +1490,43 @@ impl Media {
     }
 
     pub fn lib_open(&mut self, list: LibList) -> LibListing {
+        if !list.in_library() {
+            return self.lists.open(self.vol.as_mut().expect("mounted"), list);
+        }
+        self.lists.hide();
         let l = self.lib.as_mut().map(|lib| lib.open(self.vol.as_mut().expect("mounted"), list));
         l.unwrap_or(LibListing { list, count: 0, complete: true })
     }
 
     pub fn lib_listing(&self) -> LibListing {
+        if let Some(l) = self.lists.listing() {
+            return l;
+        }
         self.lib
             .as_ref()
             .map_or(LibListing { list: LibList::Artists, count: 0, complete: false }, SimLib::listing)
     }
 
     pub fn lib_row(&self, i: u32) -> Option<LibRow<'_>> {
+        if self.lists.listing().is_some() {
+            return self.lists.row(i);
+        }
         self.lib.as_ref()?.row(i)
     }
 
     pub fn lib_position(&self, id: u32) -> Option<u32> {
+        if self.lists.listing().is_some() {
+            return self.lists.position(id);
+        }
         self.lib.as_ref()?.position(id)
     }
 
     pub fn lib_letter(&self, i: u32) -> Option<char> {
-        self.lib.as_ref()?.letter(i)
+        self.lib.as_ref().filter(|_| self.lists.listing().is_none())?.letter(i)
     }
 
     pub fn lib_seek_letter(&self, from: u32, forward: bool) -> Option<(u32, char)> {
-        self.lib.as_ref()?.seek_letter(from, forward)
+        self.lib.as_ref().filter(|_| self.lists.listing().is_none())?.seek_letter(from, forward)
     }
 
     pub fn lib_now(&self) -> Option<LibNow> {

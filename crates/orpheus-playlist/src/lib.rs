@@ -22,6 +22,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod card;
 pub mod desk;
 pub mod edit;
 pub mod path;

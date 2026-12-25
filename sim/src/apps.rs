@@ -1139,6 +1139,7 @@ impl Host for HostServices {
                 });
                 evs.push(Event::Service(ServiceEvent::Other { kind: services::other::LIBRARY, value: 0 }));
             }
+            "playlists" => self.media.add_playlist_demo(),
             "queue" => {
                 // Start an album: takk, kino, yoasobi, podcast; midi writes
                 // the MIDI demo songs to /Music/MIDI first (MIDI-1).

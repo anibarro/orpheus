@@ -224,7 +224,8 @@ impl From<orpheus_apps::services::LibList> for List {
             U::GenreAlbumTracks(i) => List::GenreAlbumTracks(i),
             U::GenreTracks(i) => List::GenreTracks(i),
             U::GenreArtistTracks(i) => List::GenreArtistTracks(i),
-            U::Recent => List::Recent,
+            // Playlists are not the library's (`LibList::in_library`).
+            U::Recent | U::Playlists | U::Playlist(_) => List::Recent,
         }
     }
 }

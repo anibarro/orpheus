@@ -426,7 +426,7 @@ fn jadd(i: usize, v: u32) {
     jset(i, if was == J_NONE { v } else { was.saturating_add(v).min(J_NONE - 1) });
 }
 
-fn now32() -> u32 {
+pub(crate) fn now32() -> u32 {
     time::now_us() as u32
 }
 
@@ -483,12 +483,17 @@ const SEED_US: [u32; KINDS] = [
     // conversion piece (a 512-byte read, up to two writes), a layout
     // piece (a 512-byte read, or 512 bytes of index written)
     20_000, 20_000, 15_000, 15_000, 15_000,
+    // playlists (`crate::playlists`, one step of the desk): reads (at most
+    // 4 sectors in its smallest piece), writes (at most 11 written), the
+    // lists' folder made once (a whole cluster zeroed)
+    15_000, 20_000, 40_000,
     // requests: browse, want, text, queue-win, release, image, picture,
     // lib-list, rebuild, drain, sensor, alert, otp, delete, update, games
     // (its first piece, as `job:games`), books (a wake-up while playing),
-    // care (only noted for the idle loop while playing)
+    // care (only noted for the idle loop while playing), lists (noted: the
+    // work is `job:l…`)
     10_000, 15_000, 15_000, 2_000, 1_000, 1_000, 30_000, 20_000, 1_000, 15_000, 15_000, 1_000, 25_000, 30_000,
-    30_000, 15_000, 1_000, 1_000,
+    30_000, 15_000, 1_000, 1_000, 1_000,
 ];
 
 /// The chore kinds' measured needs (zeros: the seeds stand until measured;
@@ -1184,7 +1189,7 @@ impl PcmOut {
 
 /// Largest measured need: Opus stereo 60,008 B (59,488 B + the 520-B PVQ
 /// row, AU-8), Vorbis q10 55,140 B.
-const ARENA: usize = 64 * 1024;
+pub(crate) const ARENA: usize = 64 * 1024;
 /// Arena bytes kept free of the decoder for file I/O while it plays (the
 /// text window, the player state image).
 const SPARE: usize = 2048;
@@ -2147,7 +2152,7 @@ async fn pause(
         alert_tone(out).await;
     }
     while srv.has_job() && media::REQS.is_empty() && media::PLAY.is_empty() {
-        srv.step(vol).await;
+        srv.step(vol, spare).await;
     }
     // Books card work while the DAC is stopped (no scratch: the decoder
     // is loaded; folders may be made).
@@ -2207,7 +2212,7 @@ async fn chores(
             end = Some(Ok(End::Pending));
         }
     } else if due.what == Chore::Job {
-        srv.step(vol).await;
+        srv.step(vol, spare).await;
         T_SERVE.fetch_add(now32().wrapping_sub(t0), Ordering::Relaxed);
         note_as(UB_SERVE, due.kind as u8, t0);
     } else if due.what == Chore::Books {
@@ -3368,6 +3373,8 @@ async fn load_state(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut
 /// gone; Resume continues later) and its state is saved.
 async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) {
     srv.play_req(PlayReq::Cmd(Command::Stop));
+    #[cfg(feature = "playlists")]
+    Apart(crate::playlists::finish(vol, srv, scratch)).await;
     save_store(vol, srv, scratch).await;
     if crate::drain::due() {
         drain_flush(vol, scratch).await;
@@ -3478,6 +3485,8 @@ async fn request_flow(
             // The resume record with the position, then the volume: before
             // `SHUT_DOWN` lets the power go.
             srv.feed(Event::Shutdown);
+            #[cfg(feature = "playlists")]
+            Apart(crate::playlists::finish(vol, srv, arena)).await;
             save_store(vol, srv, arena).await;
             // The battery log's last rows (the UI ended it), the steps.
             drain_flush(vol, arena).await;
@@ -3499,6 +3508,17 @@ async fn request_flow(
             }
             srv.queue_dirty = !save_queue(vol, arena, srv).await;
             srv.start_queue(None, true, seed)
+        }
+        #[cfg(feature = "playlists")]
+        PlayReq::PlayLib { list: orpheus_apps::services::LibList::Playlist(id), start, shuffle } => {
+            // Nothing in it that is on the card: the old queue stays.
+            let (at, ms) = crate::playlists::queue(vol, srv, arena, id, start).await?;
+            srv.queue_dirty = !save_queue(vol, arena, srv).await;
+            if ms > 0 {
+                // A CUE sheet's track: a place in its file.
+                media::play(PlayReq::Cmd(Command::SeekMs(ms)));
+            }
+            srv.start_queue(start.map(|_| at), shuffle, time::now_us() as u32)
         }
         // Without a library (gone with the card) the old queue stays.
         PlayReq::PlayLib { .. } if srv.lib.lib.is_none() => Flow::default(),
@@ -3985,7 +4005,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         } else {
             // A listing left in pieces by playback: finished now.
             while srv.has_job() && !work_waiting() {
-                Apart(srv.step(vol)).await;
+                Apart(srv.step(vol, arena)).await;
             }
             // Books card work (05 §7.15), before anything else uses the
             // arena in this pass: its first 35,072 bytes are an EPUB's

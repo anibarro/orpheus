@@ -6,6 +6,7 @@
 mod common;
 
 use common::{Fmt, make_image, scratch};
+use core::task::Waker;
 use orpheus_fs::host::{FaultyDisk, HostError, RamDisk, block_on};
 use orpheus_fs::{BlockDevice, CacheSlot, DirEntry, Error, Locator, MountOptions, OpenMode, Sector, Volume};
 use orpheus_meta::text::CodePage;
@@ -210,7 +211,8 @@ impl<'v, 'c> Driver<'v, 'c> {
             self.e = DirEntry::new();
             let d = self.vol.device();
             (d.read, d.written) = (0, 0);
-            let did = block_on(self.desk.step(self.vol, &mut self.e, &mut self.w, &self.cfg, &mut self.rows));
+            let did =
+                self.desk.step(self.vol, Waker::noop(), &mut self.e, &mut self.w, &self.cfg, &mut self.rows);
             let d = self.vol.device();
             self.most = (self.most.0.max(d.read), self.most.1.max(d.written));
             match did {
@@ -323,23 +325,23 @@ fn lists_are_found_and_shown() {
 fn tracks_go_to_the_queue() {
     everywhere("queue", |d| {
         let bob = found(d, "bob");
-        assert_eq!(d.act(From::List(bob), To::Queue), Outcome::Taken { n: 3, at: 0 });
+        assert_eq!(d.act(From::List(bob), To::Queue), Outcome::Taken { n: 3, at: 0, start_ms: 0 });
         assert_eq!(d.names(), ["Café.mp3", "2 Two.mp3", "1 One.mp3"]);
         // Played from the last row: the third track of those there are.
-        assert_eq!(d.act(From::Around(bob, 3), To::Queue), Outcome::Taken { n: 3, at: 2 });
+        assert_eq!(d.act(From::Around(bob, 3), To::Queue), Outcome::Taken { n: 3, at: 2, start_ms: 0 });
         d.tracks.clear();
         // From a missing row: the next one there is.
-        assert_eq!(d.act(From::Around(bob, 2), To::Queue), Outcome::Taken { n: 3, at: 2 });
+        assert_eq!(d.act(From::Around(bob, 2), To::Queue), Outcome::Taken { n: 3, at: 2, start_ms: 0 });
         d.tracks.clear();
-        assert_eq!(d.act(From::Around(bob, 5), To::Queue), Outcome::Taken { n: 3, at: 2 });
+        assert_eq!(d.act(From::Around(bob, 5), To::Queue), Outcome::Taken { n: 3, at: 2, start_ms: 0 });
         d.tracks.clear();
-        assert_eq!(d.act(From::Row(bob, 1), To::Queue), Outcome::Taken { n: 1, at: 0 });
+        assert_eq!(d.act(From::Row(bob, 1), To::Queue), Outcome::Taken { n: 1, at: 0, start_ms: 0 });
         assert_eq!(d.names(), ["2 Two.mp3"]);
         assert_eq!(d.act(From::Row(bob, 2), To::Queue), Outcome::Nothing);
         assert_eq!(d.act(From::Row(bob, 99), To::Queue), Outcome::Nothing);
         assert_eq!(d.act(From::List(FOUND_FROM + 60), To::Queue), Outcome::Nothing);
         let f = locate(d.vol, "/Music/Ann/First");
-        assert_eq!(d.act(From::Folder(f), To::Queue), Outcome::Taken { n: 3, at: 0 });
+        assert_eq!(d.act(From::Folder(f), To::Queue), Outcome::Taken { n: 3, at: 0, start_ms: 0 });
         assert_eq!(d.names(), ["1 One.mp3", "2 Two.mp3", "3 Three.flac"]);
         let f = locate(d.vol, "/Music");
         assert_eq!(d.act(From::Folder(f), To::Queue), Outcome::Nothing);
@@ -349,8 +351,15 @@ fn tracks_go_to_the_queue() {
         assert_eq!(d.names().len(), 2);
         d.cap = 256;
         d.feed = vec![locate(d.vol, "/top.mp3"), locate(d.vol, "/Music/Bob/Café.mp3")];
-        assert_eq!(d.act(From::Driver(7), To::Queue), Outcome::Taken { n: 2, at: 0 });
+        assert_eq!(d.act(From::Driver(7), To::Queue), Outcome::Taken { n: 2, at: 0, start_ms: 0 });
         assert_eq!(d.names(), ["top.mp3", "Café.mp3"]);
+        // A CUE's tracks are one file, played from the track's place.
+        let cue = locate(d.vol, "/disc.cue");
+        d.desk.opened(cue);
+        for (row, start_ms) in [(0, 0), (1, 60_000)] {
+            assert_eq!(d.act(From::Around(OPENED, row), To::Queue), Outcome::Taken { n: 1, at: 0, start_ms });
+            assert_eq!(d.names(), ["top.mp3"]);
+        }
     });
 }
 
@@ -478,7 +487,7 @@ fn work_that_overlaps() {
             d.rows = Rows::default();
             d.desk.show(Show::List(bob), 0, 32);
             for _ in 0..steps {
-                let _ = block_on(d.desk.step(d.vol, &mut e, &mut w, &d.cfg, &mut d.rows));
+                let _ = d.desk.step(d.vol, Waker::noop(), &mut e, &mut w, &d.cfg, &mut d.rows);
             }
             assert!(d.desk.act(From::Row(bob, 1), To::Queue));
             d.desk.find(0x00FF_FF00);
@@ -486,7 +495,11 @@ fn work_that_overlaps() {
             let out = d.run();
             assert_eq!(
                 out,
-                [Did::Place(Err(())), Did::Done(Outcome::Taken { n: 1, at: 0 }), Did::Done(Outcome::Nothing)]
+                [
+                    Did::Place(Err(())),
+                    Did::Done(Outcome::Taken { n: 1, at: 0, start_ms: 0 }),
+                    Did::Done(Outcome::Nothing)
+                ]
             );
             assert_eq!(d.names(), ["2 Two.mp3"]);
             assert_eq!(d.rows, whole, "after {steps} steps");
@@ -497,7 +510,7 @@ fn work_that_overlaps() {
             d.rows = Rows::default();
             d.desk.show(Show::Found, 0, 32);
             for _ in 0..steps {
-                let _ = block_on(d.desk.step(d.vol, &mut e, &mut w, &d.cfg, &mut d.rows));
+                let _ = d.desk.step(d.vol, Waker::noop(), &mut e, &mut w, &d.cfg, &mut d.rows);
             }
             let l = locate(d.vol, "/Music/Ann/First/1 One.mp3");
             d.desk.find(l.dir);

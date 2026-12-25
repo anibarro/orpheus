@@ -111,14 +111,17 @@ pub const FIND_SETS: u32 = 16;
 /// card work's kinds from [`JOB_BOOKS`] on (`crate::books::kind`,
 /// `orpheus_books::shelf::Kind`: writes, the library search, reads, a
 /// conversion piece, a layout piece).
-pub const JOB_KINDS: usize = 7 + orpheus_books::shelf::KINDS;
+pub const JOB_KINDS: usize = JOB_LISTS + 3;
+/// Playlists (`crate::playlists::kind`): reads, writes, their folder made.
+pub const JOB_LISTS: usize = JOB_BOOKS + orpheus_books::shelf::KINDS;
 pub const JOB_BOOKS: usize = 7;
 pub const JOB_NAMES: [&str; JOB_KINDS] = [
     "count", "index", "focus", "rows", "win", "qtitle", "games", "bwrite", "bscan", "bread", "bconv", "blay",
+    "lread", "lwrite", "lfolder",
 ];
 const _: () = {
     let n = orpheus_books::shelf::KIND_NAMES;
-    assert!(n.len() == JOB_KINDS - JOB_BOOKS);
+    assert!(n.len() == JOB_LISTS - JOB_BOOKS);
 };
 
 /// A listing being made while a track plays, one piece per chore.
@@ -152,6 +155,8 @@ pub mod tag {
     pub use orpheus_apps::services::data::{BROWSE, LIBRARY, PICTURE, QUEUE, TEXT};
     /// The Authenticator's import file was read or deleted (`OtpJob`).
     pub const OTP: u16 = 0x100;
+    /// Playlists: `playlist_event` in the low byte.
+    pub const LISTS: u16 = 0x200;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -208,10 +213,18 @@ pub enum Req {
     /// Settings › Storage's card work (`crate::care`): for the idle loop,
     /// which hands the card over as for USB, runs it, and takes it back.
     Care(orpheus_apps::services::StorageRequest),
+    /// Playlists (`crate::playlists`).
+    #[cfg_attr(not(feature = "playlists"), allow(dead_code))]
+    Lists(ListAsk),
 }
 
+#[cfg(feature = "playlists")]
+pub type ListAsk = crate::playlists::Ask;
+#[cfg(not(feature = "playlists"))]
+pub type ListAsk = core::convert::Infallible;
+
 /// Request kinds ([`Req::kind`]) and their names for the log.
-pub const REQ_KINDS: usize = 18;
+pub const REQ_KINDS: usize = 19;
 pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "browse",
     "want",
@@ -231,6 +244,7 @@ pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "games",
     "books",
     "care",
+    "lists",
 ];
 
 impl Req {
@@ -257,6 +271,7 @@ impl Req {
             Req::Games(_) => 15,
             Req::Books => 16,
             Req::Care(_) => 17,
+            Req::Lists(_) => 18,
         }
     }
 
@@ -1124,7 +1139,25 @@ impl Server {
     /// whole idle arena (no playback), so small folders are indexed at once.
     pub async fn serve(&mut self, vol: &mut Vol, r: Req, scratch: &mut [u8], idle: bool) -> bool {
         match r {
+            // Go to folder: a folder no listing led to.
+            #[cfg(feature = "playlists")]
+            Req::Browse { dir, entry: None, filter } if dir != DirId::ROOT => {
+                crate::playlists::hide();
+                self.start_listing(dir);
+                self.lib.list = None;
+                crate::playlists::find(dir, filter);
+                true
+            }
+            #[cfg(feature = "playlists")]
+            Req::Lists(a) => {
+                crate::playlists::ask(a);
+                true
+            }
+            #[cfg(not(feature = "playlists"))]
+            Req::Lists(a) => match a {},
             Req::Browse { dir, entry, filter } => {
+                #[cfg(feature = "playlists")]
+                crate::playlists::hide();
                 Own(self.browse(vol, dir, entry, filter, idle.then_some(scratch))).await;
                 true
             }
@@ -1171,9 +1204,18 @@ impl Server {
                 true
             }
             Req::Delete(f) => {
-                Own(crate::rec::delete(vol, f)).await;
-                // The file may be queued: Up next titles are looked up again.
-                self.titles_stale();
+                // Any file: the desk answers when it is gone.
+                #[cfg(feature = "playlists")]
+                crate::playlists::delete(f);
+                #[cfg(not(feature = "playlists"))]
+                {
+                    use orpheus_apps::services::playlist_event as ev;
+                    let gone = Own(crate::rec::delete(vol, f)).await;
+                    // The file may be queued: Up next titles are looked up
+                    // again.
+                    self.titles_stale();
+                    ready(tag::LISTS | if gone { ev::DELETED as u16 } else { ev::FAILED as u16 });
+                }
                 true
             }
             Req::Update(op) => {
@@ -1380,7 +1422,54 @@ impl Server {
     /// A listing piece is waiting (while a track plays).
     #[must_use]
     pub fn has_job(&self) -> bool {
+        #[cfg(feature = "playlists")]
+        if crate::playlists::busy() {
+            return true;
+        }
         self.job.is_some() || self.qjob.is_some() || self.games.is_some()
+    }
+
+    /// The current track's play position.
+    #[cfg(feature = "playlists")]
+    #[must_use]
+    pub fn current_pos(&self) -> u32 {
+        self.player.as_ref().and_then(|p| p.current()).map_or(0, |c| c.pos)
+    }
+
+    /// Track `i` of the queue in play order.
+    #[cfg(feature = "playlists")]
+    #[must_use]
+    pub fn queued(&self, i: u32) -> Option<Locator> {
+        let p = self.player.as_ref().filter(|p| i < p.len().min(self.qlen))?;
+        self.queue.get(p.item_at(i) as usize).copied()
+    }
+
+    /// Go to folder: the folder's own entry was found (or not).
+    #[cfg(feature = "playlists")]
+    pub async fn placed(
+        &mut self,
+        vol: &mut Vol,
+        dir: DirId,
+        filter: BrowseFilter,
+        entry: Result<Option<FileRef>, ()>,
+    ) {
+        if self.dir != dir {
+            return;
+        }
+        if let Ok(entry) = entry {
+            // In pieces, also when idle.
+            self.browse(vol, dir, entry, filter, None).await;
+            return;
+        }
+        let lgen = self.lgen;
+        critical_section::with(|cs| {
+            let mut w = BROWSE.borrow(cs).borrow_mut();
+            w.listing = Listing { dir, count: 0, sorted: true, complete: true };
+            w.lgen = lgen;
+            w.first = 0;
+            w.n = 0;
+        });
+        ready(tag::BROWSE);
     }
 
     /// A games card operation is left in pieces.
@@ -1409,6 +1498,8 @@ impl Server {
             return 5;
         }
         match self.job {
+            #[cfg(feature = "playlists")]
+            None if crate::playlists::busy() => JOB_LISTS + crate::playlists::kind(),
             Some(Job::Count { .. }) | None => 0,
             Some(Job::Find { .. } | Job::Unsorted) => 1,
             Some(Job::Rows { start: u32::MAX, .. }) => 2,
@@ -1423,7 +1514,7 @@ impl Server {
     /// rows. Up next titles come first, one per operation. The window is
     /// published as it fills, with `complete: false` until it is whole (the
     /// UI asks for nothing meanwhile).
-    pub async fn step(&mut self, vol: &mut Vol) {
+    pub async fn step(&mut self, vol: &mut Vol, mem: &mut [u8]) {
         if self.games.is_some() {
             Own(self.games_step(vol)).await;
             return;
@@ -1442,7 +1533,10 @@ impl Server {
             return;
         }
         match self.job.take() {
-            None => {}
+            #[cfg(feature = "playlists")]
+            None => Own(crate::playlists::step(vol, self, mem)).await,
+            #[cfg(not(feature = "playlists"))]
+            None => _ = mem,
             Some(Job::Count { mut cur, mut sig, mut n }) => {
                 let mut e = DirEntry::new();
                 let mut k = 0;
@@ -1981,7 +2075,7 @@ impl Server {
     /// Queued files may have changed on the card: a new queue generation,
     /// so no title is kept from the window ([`Server::keep_titles`]) and
     /// the UI asks for it again.
-    fn titles_stale(&mut self) {
+    pub(crate) fn titles_stale(&mut self) {
         self.qgen = self.qgen.wrapping_add(1);
         self.qjob = None;
         self.publish();
@@ -2409,7 +2503,7 @@ impl Server {
         let Some(pl) = self.player.as_ref() else { return Flow::default() };
         let len = pl.len().min(self.qlen);
         let Some(cur) = pl.current().filter(|_| len > 0) else {
-            let (Edit::PlayNext(l) | Edit::Add(l)) = e else { return Flow::default() };
+            let (Edit::PlayNext(l) | Edit::Insert(_, l) | Edit::Add(l)) = e else { return Flow::default() };
             self.queue[0] = l;
             self.set_queue_len(serial, 1);
             self.queue_dirty = true;

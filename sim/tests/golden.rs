@@ -112,10 +112,10 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         ("files_big_sorted", "next ok down*2 ok ok wait:600 down*3 wait:100"),
         ("files_letter", "next ok down*2 ok ok wait:600 press:next wait:700"),
         ("files_menu", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu"),
-        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*6 ok"),
-        ("files_props", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*4 ok"),
-        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*5 ok"),
-        ("files_hidden", "next ok menu down*4 ok menu wait:100"),
+        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*7 ok"),
+        ("files_props", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*5 ok"),
+        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*6 ok"),
+        ("files_hidden", "next ok menu down*7 ok menu wait:100"),
         // A firmware file: not built yet (a disk image opens USB Drive since USB-6).
         ("files_notice", "next ok wait:100 down*7 ok expect-screen:Notice"),
         ("files_disk_image", "next ok down ok wait:100 ok expect-screen:DriveOptions"),
@@ -124,7 +124,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         ("music", "ok wait:100 expect-screen:Music"),
         ("music_playing", "set:queue={album} ok wait:100"),
         ("music_resume", "set:0x0204=0 set:resume=1 ok wait:100"),
-        ("music_folders", "ok down*8 ok wait:100 expect-screen:Folders"),
+        ("music_folders", "ok down*7 ok wait:100 expect-screen:Folders"),
         ("bookmarks", "set:queue={album} set:pos=61000 set:bookmark=1 ok down*10 ok wait:100"),
         ("np", "set:queue={album} set:track=1 set:pos=47000 goto:NowPlaying wait:100"),
         ("np_paused", "set:queue={album} set:track=1 set:pos=47000 goto:NowPlaying ok wait:100"),
@@ -169,6 +169,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
     }
     pictures_cases(add);
     library_cases(add);
+    playlist_cases(add);
     bluetooth_cases(add);
     radio_cases(add);
     tape_cases(add);
@@ -875,7 +876,7 @@ fn bluetooth_cases(add: &mut dyn FnMut(String, String)) {
 
 /// AU-12: the music library, built for real from the card image
 /// (`set:library=ready`). Music root rows: Shuffle all, Artists, Albums,
-/// Songs, Genres, Playlists, Recently added, Folders, Bookmarks.
+/// Songs, Genres, Playlists, Folders, Recently added, Bookmarks.
 fn library_cases(add: &mut dyn FnMut(String, String)) {
     let lib = "set:library=ready ok wait:100";
     let journeys: &[(&str, String)] = &[
@@ -886,24 +887,52 @@ fn library_cases(add: &mut dyn FnMut(String, String)) {
         ("albums", format!("{lib} down*2 ok wait:100 down*3")),
         ("songs", format!("{lib} down*3 ok wait:100")),
         ("genres", format!("{lib} down*4 ok wait:100")),
-        ("recent", format!("{lib} down*6 ok wait:100")),
+        ("recent", format!("{lib} down*7 ok wait:100")),
         ("menu", format!("{lib} down ok wait:100 menu")),
         ("play", format!("{lib} down ok wait:100 down*2 ok wait:100 ok wait:100 down ok wait:100")),
         // Now Playing's menu without Speed (hidden until the time stretch,
-        // owner 2026-11-26): Go to album is the 8th row down.
-        ("np_menu", "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*7".into()),
+        // owner 2026-11-26): Go to album is the 9th row down.
+        ("np_menu", "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*8".into()),
         (
             "goto_album",
-            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*7 ok wait:100".into(),
+            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*8 ok wait:100".into(),
         ),
         (
             "goto_artist",
-            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*8 ok wait:100".into(),
+            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*9 ok wait:100".into(),
         ),
     ];
     for (t, l) in [("dark", "latin"), ("light", "cjk")] {
         for (name, script) in journeys {
             add(format!("library_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+        }
+    }
+}
+
+/// UI-4b: playlists over lists as other programs write them
+/// (`set:playlists=demo`).
+fn playlist_cases(add: &mut dyn FnMut(String, String)) {
+    let lists = "set:playlists=demo set:library=ready ok down*5 ok wait:100";
+    let journeys: &[(&str, String)] = &[
+        ("root", lists.into()),
+        ("entries", format!("{lists} down*4 ok wait:100 down")),
+        ("entries_menu", format!("{lists} down*4 ok wait:100 menu down*6")),
+        ("favourites_empty", format!("{lists} ok wait:100")),
+        ("queue", format!("{lists} set:queue=kino down ok wait:100")),
+        ("cue", "set:playlists=demo next ok down*2 ok wait:100 up ok wait:100".into()),
+        ("choose", format!("{lists} down*4 ok wait:100 menu down*5 ok wait:100")),
+        ("added", format!("{lists} down*4 ok wait:100 menu down*5 ok wait:100 down ok wait:100")),
+        ("container_menu", format!("{lists} down*4 menu down*2")),
+        ("files_menu", "set:playlists=demo next ok down*2 ok wait:100 menu down*4".into()),
+        ("np_menu", "set:queue=kino goto:NowPlaying wait:100 menu down*3".into()),
+        (
+            "all_songs",
+            "set:playlists=demo set:library=ready ok down ok wait:100 down ok wait:100 down*2".into(),
+        ),
+    ];
+    for (t, l) in [("dark", "latin"), ("light", "cjk")] {
+        for (name, script) in journeys {
+            add(format!("playlist_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
         }
     }
 }
@@ -1014,9 +1043,10 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ),
         ("usb_read_only", "set:0x0902=1 set:usb=host expect-screen:UsbConnect down"),
         ("no_card", "set:card=absent ok expect-screen:Notice"),
-        // Every app opens since USB-6 (USB Drive was the last): a
-        // playlist (Files › Music › Mix.m3u8) is what is not built yet.
-        ("not_yet", "next ok wait:100 down*2 ok wait:100 down*5 ok expect-screen:Notice"),
+        // Every app opens since USB-6, playlists since UI-4b: an update
+        // file (Files › update.yfw, the last entry) is what Files does not
+        // open.
+        ("not_yet", "next ok wait:100 up ok expect-screen:Notice"),
         ("battery_low", "set:battery=5 expect-screen:Notice"),
         ("charging", "set:charge=charging set:battery=64 goto:Charging expect-screen:Charging"),
         ("usb", "set:usb=host expect-screen:UsbConnect"),

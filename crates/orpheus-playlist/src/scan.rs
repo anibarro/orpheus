@@ -369,7 +369,13 @@ pub fn label(title: &[u8], path: &[u8], cp: CodePage) -> Text {
     if !t.is_empty() {
         return t;
     }
-    let name = path.rsplit(|&b| b == b'/' || b == b'\\').next().unwrap_or(path);
+    let slash = |b: &u8| matches!(b, b'/' | b'\\');
+    let end = path.iter().rposition(|b| !slash(b)).map_or(0, |i| i + 1);
+    let name = path.get(..end).unwrap_or(path).rsplit(slash).next().unwrap_or(path);
+    if end < path.len() {
+        // A folder or a site: all of its name.
+        return text(name, cp);
+    }
     let stem = name.iter().rposition(|&b| b == b'.').filter(|&i| i > 0).unwrap_or(name.len());
     text(&name[..stem], cp)
 }
@@ -442,6 +448,17 @@ mod tests {
     use super::*;
     use std::string::{String, ToString};
     use std::vec::Vec;
+
+    /// 2026-12-25: an entry that ends in a slash (`http://radio.example/`)
+    /// was an empty row in the list.
+    #[test]
+    fn regress_label_of_an_address() {
+        let l = |p: &str| label(b"", p.as_bytes(), CodePage::Windows1252).as_str().to_string();
+        assert_eq!(l("http://radio.example/"), "radio.example");
+        assert_eq!(l("Albums\\Live.1999\\"), "Live.1999");
+        assert_eq!(l("a/b/02 Song.mp3"), "02 Song");
+        assert_eq!(l("///"), "");
+    }
 
     /// All entries, read through windows of `win` bytes.
     pub fn all(fmt: Format, data: &[u8], win: usize) -> Vec<Entry> {

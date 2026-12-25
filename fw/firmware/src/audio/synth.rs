@@ -828,8 +828,8 @@ pub(super) async fn play_midi(
         size,
         kbps: orpheus_apps::services::average_kbps(0, size, duration_ms),
     };
-    media::player_update(|p| show.apply(p));
     let driven = st.track.is_some();
+    media::player_update(|p| show.apply(p, driven));
     let mut flow = media::Flow::default();
     let info = orpheus_audio::StreamInfo {
         rate: RATE_HZ,

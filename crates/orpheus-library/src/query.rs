@@ -287,16 +287,19 @@ impl Library {
             if (len as usize) < HEADER || store.read_at(file, 0, &mut b)? != HEADER {
                 continue;
             }
-            let Some(h) = Header::decode(&b) else { continue };
-            if u64::from(len) != h.file_len() {
-                continue;
-            }
-            let l = Library::from_parts(file, slot as u8, &h);
+            let Some(l) = Self::open_header(file, slot as u8, len, &b) else { continue };
             if best.is_none_or(|x| l.generation.wrapping_sub(x.generation) as i32 > 0) {
                 best = Some(l);
             }
         }
         Ok(best)
+    }
+
+    // Keep header decoding and construction off the file-read stack.
+    #[inline(never)]
+    fn open_header(file: FileName, slot: u8, len: u32, bytes: &[u8; HEADER]) -> Option<Library> {
+        let h = Header::decode(bytes)?;
+        (u64::from(len) == h.file_len()).then(|| Library::from_parts(file, slot, &h))
     }
 
     pub(crate) fn slot(&self) -> u8 {

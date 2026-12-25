@@ -1,0 +1,52 @@
+[package]
+name = "ats2851-prototype"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ats2851_packed_boot)", "cfg(ats2851_xip)", "cfg(ats2851_external_bonds)", "cfg(ats2851_bond_build_id)"] }
+
+[dependencies]
+nanoaudio-core = "0.1.1"
+nanoaudio-sbc = "0.1.1"
+orpheus-bt = { path = "../crates/orpheus-bt" }
+orpheus-proto = { path = "../crates/orpheus-proto" }
+
+[features]
+default = ["replay"]
+replay = []
+ram-probe = []
+qemu-user = ["ram-probe"]
+audio-check = []
+
+[[bin]]
+name = "ats2851-replay"
+path = "src/replay.rs"
+required-features = ["replay"]
+
+[[bin]]
+name = "ats2851-probe"
+path = "src/probe.rs"
+required-features = ["ram-probe"]
+test = false
+bench = false
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# Size-tune the firmware crates. The default "s" also covers SBC and build-std memory routines.
+[profile.release.package.ats2851-prototype]
+opt-level = "z"
+
+[profile.release.package.orpheus-bt]
+opt-level = "z"
+
+[profile.release.package.orpheus-proto]
+opt-level = "z"

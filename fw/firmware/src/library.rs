@@ -46,7 +46,8 @@ use orpheus_index::card::{CardIo, Handles, Mode, Place};
 use orpheus_index::{FileName, LetterTable};
 use orpheus_library::card::{CardTags, TagState};
 use orpheus_library::{
-    Config, FindStep, Item, ItemKind, LIBRARY_DIR, Library, List, Progress, SampleStep, Suspended,
+    Config, FindStep, Item, ItemKind, LIBRARY_DIR, Library, List, Progress, SampleStep, StrRef, Suspended,
+    TrackRef,
 };
 
 use crate::media::{self, Io, QUEUE, Server, Vol, WINDOW};
@@ -668,43 +669,71 @@ pub async fn sample(vol: &mut Vol, srv: &mut Server, seed: u32) -> bool {
     true
 }
 
-/// One step of the search for the track at `st`'s locator; when it is
-/// over, its place is published (and a miss remembered for its folder).
-/// `Some(found)` when over.
-#[inline(never)]
-fn find(io: &Io<'_, '_>, lib: &Library, st: &mut FindStep) -> Option<bool> {
-    let mut s = io.store();
-    let r = match lib.find_step(&mut s, st) {
-        Ok(None) => return None,
-        Ok(Some(r)) => r,
-        Err(_) => None,
-    };
-    let now = r.and_then(|id| {
-        lib.track(&mut s, id).ok().map(|t| LibNow { track: id, album: t.album_id, artist: t.artist_id })
-    });
-    media::player_update(|p| p.lib_now = now);
-    Some(now.is_some())
+enum NowLookup {
+    Locate(FindStep),
+    Tags { strings: [StrRef; 3], next: usize },
 }
 
-/// Start looking for the track at `loc` in the library ("Go to album /
-/// artist"); `None` (and no place published) without a library or when
-/// its folder missed before. The track before is the hint: an album's next
-/// track is usually the next row.
-pub fn find_begin(srv: &Server, loc: Locator) -> Option<FindStep> {
+pub(crate) struct FindNow {
+    track: TrackRef,
+    generation: u32,
+    lookup: NowLookup,
+}
+
+/// One probe for the current track or one read of an indexed tag.
+/// `Some(found)` once there is no more work for this track.
+#[inline(never)]
+fn find(io: &Io<'_, '_>, lib: &Library, st: &mut FindNow) -> Option<bool> {
+    let mut s = io.store();
+    match &mut st.lookup {
+        NowLookup::Locate(step) => {
+            let r = match lib.find_step(&mut s, step) {
+                Ok(None) => return None,
+                Ok(Some(r)) => r,
+                Err(_) => None,
+            };
+            let row = r.and_then(|id| lib.track(&mut s, id).ok());
+            let now = row.map(|t| LibNow { track: t.id, album: t.album_id, artist: t.artist_id });
+            media::player_update(|p| p.lib_now = now);
+            if let Some(t) = row.filter(|t| t.r == st.track) {
+                st.lookup = NowLookup::Tags { strings: [t.artist, t.album, t.genre], next: 0 };
+                None
+            } else {
+                Some(now.is_some())
+            }
+        }
+        NowLookup::Tags { strings, next } => {
+            let mut scratch = [0; 128];
+            let text = lib.text(&mut s, strings[*next], &mut scratch).unwrap_or_default();
+            media::track_tag(st.track, *next, text);
+            *next += 1;
+            (*next == strings.len()).then_some(true)
+        }
+    }
+}
+
+/// Start looking for the current track in the library. The previous row is a
+/// hint because the next track of an album usually follows it.
+pub(crate) fn find_begin(srv: &Server, track: TrackRef) -> Option<FindNow> {
+    let loc = track.locator();
     let lib = srv.lib.lib.as_ref().filter(|_| srv.lib.miss_dir != Some(loc.dir));
     let Some(lib) = lib else {
         media::player_update(|p| p.lib_now = None);
         return None;
     };
     let hint = critical_section::with(|cs| media::PLAYER.borrow(cs).borrow().lib_now.map(|n| n.track));
-    Some(lib.find_begin(loc, hint))
+    Some(FindNow {
+        track,
+        generation: srv.lib.generation,
+        lookup: NowLookup::Locate(lib.find_begin(loc, hint)),
+    })
 }
 
 /// Steps of [`find`] in one library session while the chore's budget lasts
 /// (`audio::piece_left` before each; at least one, at most 64 as
 /// [`find_all`]).
 #[inline(never)]
-fn find_some(io: &Io<'_, '_>, lib: &Library, st: &mut FindStep) -> Option<bool> {
+fn find_some(io: &Io<'_, '_>, lib: &Library, st: &mut FindNow) -> Option<bool> {
     for _ in 0..64 {
         if !crate::audio::piece_left() {
             break;
@@ -719,12 +748,16 @@ fn find_some(io: &Io<'_, '_>, lib: &Library, st: &mut FindStep) -> Option<bool> 
 /// Steps of a search begun with [`find_begin`] (one library session; each
 /// step at most three small reads) while the chore's budget lasts: true
 /// when it is over.
-pub async fn find_more(vol: &mut Vol, srv: &mut Server, st: &mut FindStep, loc: Locator) -> bool {
+pub(crate) async fn find_more(vol: &mut Vol, srv: &mut Server, st: &mut FindNow) -> bool {
+    if st.generation != srv.lib.generation {
+        let Some(next) = find_begin(srv, st.track) else { return true };
+        *st = next;
+    }
     let Some(lib) = srv.lib.lib.as_ref() else { return true };
     match with_lib(vol, lib, |io| find_some(io, lib, st)).await {
         None => false,
         Some(found) => {
-            srv.lib.miss_dir = (!found).then_some(loc.dir);
+            srv.lib.miss_dir = (!found).then_some(st.track.dir);
             true
         }
     }
@@ -732,7 +765,7 @@ pub async fn find_more(vol: &mut Vol, srv: &mut Server, st: &mut FindStep, loc: 
 
 /// The whole search in one session.
 #[inline(never)]
-fn find_all(io: &Io<'_, '_>, lib: &Library, mut st: FindStep) -> bool {
+fn find_all(io: &Io<'_, '_>, lib: &Library, mut st: FindNow) -> bool {
     for _ in 0..64 {
         if let Some(found) = find(io, lib, &mut st) {
             return found;
@@ -743,9 +776,9 @@ fn find_all(io: &Io<'_, '_>, lib: &Library, mut st: FindStep) -> bool {
 
 /// The track that opens, in the library, all at once (no audio is playing
 /// yet).
-pub async fn find_now(vol: &mut Vol, srv: &mut Server, loc: Locator) {
-    let Some(st) = find_begin(srv, loc) else { return };
+pub(crate) async fn find_now(vol: &mut Vol, srv: &mut Server, track: TrackRef) {
+    let Some(st) = find_begin(srv, track) else { return };
     let Some(lib) = srv.lib.lib.as_ref() else { return };
     let found = with_lib(vol, lib, |io| find_all(io, lib, st)).await;
-    srv.lib.miss_dir = (!found).then_some(loc.dir);
+    srv.lib.miss_dir = (!found).then_some(track.dir);
 }

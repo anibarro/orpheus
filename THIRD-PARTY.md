@@ -25,6 +25,12 @@ used; nothing of the texts is kept).
 The browser build (`sim/web`, the website's Try it page) contains the
 codecs, fonts and glyphs above in compiled form; the page links this file.
 
+The ATS2851 prototype uses the MIT-licensed `nanoaudio-sbc` and
+`nanoaudio-core` crates at the versions locked in `fw-bt/Cargo.lock`.
+Their published source packages include the license notices.
+[nanoaudio-sbc](https://crates.io/crates/nanoaudio-sbc/0.1.1) ·
+[nanoaudio-core](https://crates.io/crates/nanoaudio-core/0.1.1)
+
 Its demo card (`sim/web/demo/card/`, served as `try/pkg/demo.bin`; the
 player's version is built by `cargo xtask demo-card`) holds third-party
 works, each pinned with its source, SHA-256, licence and changes in

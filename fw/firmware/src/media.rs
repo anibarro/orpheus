@@ -39,13 +39,14 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use critical_section::Mutex;
+use critical_section::{CriticalSection, Mutex};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use orpheus_apps::browse::{EntryKind, is_hidden_name, kind_of};
 use orpheus_apps::services::{
     BrowseFilter, DateTime, DirId, FileRef, LibList, LibNow, LibraryState, Listing, PicReq, PicState,
 };
+use orpheus_bt::TrackInfo;
 use orpheus_index::LetterTable;
 use orpheus_player::image::StoreImage;
 use orpheus_player::{Action, Actions, Bookmark, Command, Config, Event, Player, Repeat, State, TrackRef};
@@ -535,6 +536,10 @@ pub struct PlayerSnap {
     /// The current track; while idle, the track a resume continues.
     pub title: Name,
     pub file: FileRef,
+    /// The title and duration belong to the same open playback item.
+    pub track_ready: bool,
+    /// Changes when a decoder publishes a new playback item.
+    pub track_gen: u32,
     pub size: u64,
     pub codec: &'static str,
     pub rate: u32,
@@ -575,6 +580,8 @@ impl PlayerSnap {
         shuffled: false,
         title: Name::EMPTY,
         file: FileRef { dir: 0, index: 0 },
+        track_ready: false,
+        track_gen: 0,
         size: 0,
         codec: "",
         rate: 0,
@@ -636,6 +643,66 @@ impl BmWin {
 pub static BROWSE: Mutex<RefCell<BrowseWin>> = Mutex::new(RefCell::new(BrowseWin::EMPTY));
 pub static TEXT: Mutex<RefCell<TextWin>> = Mutex::new(RefCell::new(TextWin::EMPTY));
 pub static PLAYER: Mutex<RefCell<PlayerSnap>> = Mutex::new(RefCell::new(PlayerSnap::IDLE));
+
+/// Indexed tags for the open track. Keep these separate from the UI snapshot.
+#[derive(Clone, Copy)]
+pub(crate) struct TrackTags {
+    artist: Name<{ TrackInfo::FIELD_BYTES[1] }>,
+    album: Name<{ TrackInfo::FIELD_BYTES[2] }>,
+    genre: Name<{ TrackInfo::FIELD_BYTES[3] }>,
+    ready: bool,
+}
+
+impl TrackTags {
+    pub(crate) fn fields(&self) -> [&str; 3] {
+        if self.ready { [self.artist.as_str(), self.album.as_str(), self.genre.as_str()] } else { [""; 3] }
+    }
+}
+
+static TRACK_TAGS: Mutex<RefCell<TrackTags>> = Mutex::new(RefCell::new(TrackTags {
+    artist: Name::EMPTY,
+    album: Name::EMPTY,
+    genre: Name::EMPTY,
+    ready: false,
+}));
+
+pub(crate) fn track_tags(cs: CriticalSection<'_>) -> TrackTags {
+    *TRACK_TAGS.borrow(cs).borrow()
+}
+
+pub(crate) fn open_track(track: TrackRef, title: Name) {
+    critical_section::with(|cs| {
+        let mut p = PLAYER.borrow(cs).borrow_mut();
+        p.title = title;
+        p.file = FileRef { dir: track.dir, index: track.index };
+        p.track_ready = false;
+        TRACK_TAGS.borrow(cs).borrow_mut().ready = false;
+    });
+}
+
+/// Stage one library string. Publish the complete set as a new UART update.
+pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
+    critical_section::with(|cs| {
+        let mut p = PLAYER.borrow(cs).borrow_mut();
+        if p.file != (FileRef { dir: track.dir, index: track.index }) {
+            return;
+        }
+        let mut tags = TRACK_TAGS.borrow(cs).borrow_mut();
+        match index {
+            0 => tags.artist = Name::new(text),
+            1 => tags.album = Name::new(text),
+            2 => {
+                tags.genre = Name::new(text);
+                tags.ready = !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
+                if tags.ready {
+                    p.track_gen = p.track_gen.wrapping_add(1);
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
 pub static QWINDOW: Mutex<RefCell<QueueWin>> = Mutex::new(RefCell::new(QueueWin::EMPTY));
 pub static BMS: Mutex<RefCell<BmWin>> = Mutex::new(RefCell::new(BmWin::EMPTY));
 /// The letter runs of the current sorted listing (listing generation,
@@ -1606,17 +1673,22 @@ impl Server {
                 if n - n0 >= PIECE_ROWS || !crate::audio::piece_left() {
                     return (n, false);
                 }
-                let found = io.with_vol(|vol, cx| spin(cx, vol.open_locator(r.loc, e)).is_ok());
-                let row = if found {
-                    Self::row(e)
-                } else {
-                    Row { name: Name::new("?"), kind: r.kind, size: r.size, file: fref(r.loc), ..Row::EMPTY }
-                };
-                critical_section::with(|cs| BROWSE.borrow(cs).borrow_mut().rows[n as usize] = row);
+                Self::fill_index_row(io, r, e, n as usize);
                 n += 1;
             }
         }
         (n, true)
+    }
+
+    // Keep the per-entry open and row construction off the index-read stack.
+    #[inline(never)]
+    fn fill_index_row(io: &Io<'_, '_>, r: &orpheus_index::Row, e: &mut DirEntry, slot: usize) {
+        let row = if io.with_vol(|vol, cx| spin(cx, vol.open_locator(r.loc, e)).is_ok()) {
+            Self::row(e)
+        } else {
+            Row { name: Name::new("?"), kind: r.kind, size: r.size, file: fref(r.loc), ..Row::EMPTY }
+        };
+        critical_section::with(|cs| BROWSE.borrow(cs).borrow_mut().rows[slot] = row);
     }
 
     /// The index to serve a listing from: the current one, or (idle,
@@ -1710,13 +1782,7 @@ impl Server {
                 _ => break,
             };
             for r in &rows[..got] {
-                let found = io.with_vol(|vol, cx| spin(cx, vol.open_locator(r.loc, e)).is_ok());
-                let row = if found {
-                    Self::row(e)
-                } else {
-                    Row { name: Name::new("?"), kind: r.kind, size: r.size, file: fref(r.loc), ..Row::EMPTY }
-                };
-                critical_section::with(|cs| BROWSE.borrow(cs).borrow_mut().rows[n as usize] = row);
+                Self::fill_index_row(io, r, e, n as usize);
                 n += 1;
             }
         }

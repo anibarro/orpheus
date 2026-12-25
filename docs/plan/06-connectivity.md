@@ -448,6 +448,10 @@ correct sense data.
 
 ## 4. Bluetooth
 
+This section covers the player's interface to the stock module. The
+[ATS2851 firmware plan](10-bluetooth-controller.md) covers replacing
+the module software and adding optional personalities.
+
 ### 4.1 What is on the board
 
 An autonomous Bluetooth audio **transmitter** module (answers an identity
@@ -479,7 +483,9 @@ Crate `orpheus-bt` (protocol, host-testable) + `yoton-bsp::bt` (UART, pins).
 * **State machine**: Off → Starting (identity, settings) → Idle → Inquiry →
   Connecting → Connected → Streaming; paired-device list from the module;
   auto-reconnect to the last device with the stock configuration's limits (a
-  bounded number of attempts at power-on and on mode entry).
+  bounded number of attempts at power-on, on mode entry and after a Ready
+  event restarts an interrupted connection). Resume uses the new paired list
+  and respects explicit Disconnect and Forget.
 * **Audio**: nothing changes in the pipeline. The DAC plays as for headphones;
   the module is told "audio started/stopped" (command 0x05). Volume while
   streaming: keep the DAC at a fixed reference level and send absolute volume
@@ -500,8 +506,11 @@ Crate `orpheus-bt` (protocol, host-testable) + `yoton-bsp::bt` (UART, pins).
   setting until known.
 * **Remote control**: headset keys (event 0x01: play, pause, stop, next,
   previous) go to the playback service; sink volume changes (0x25/0x26) update
-  the volume state; track title/artist/album are sent with command 0x31 at
-  each track change.
+  the volume state. Command 0x31 sends title, album, genre and artist in the
+  factory player's wire order at each track change. The player sends its
+  filename title and decoder duration, refreshes after reconnect, and clears
+  on stop. Artist, album and genre come from the matching library entry when
+  available.
 * **Radio and recorder monitor over Bluetooth** work for free if the module's
   tap is after the headphone mixer (FM is an analogue bypass into that mixer);
   to be observed, not designed.

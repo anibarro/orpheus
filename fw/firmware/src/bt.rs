@@ -21,7 +21,7 @@
 //!   command, which runs the same sequence by hand (CLAUDE.md rule 6: no
 //!   other restricted command exists here).
 //! * Headset keys go to the player; playback start/stop goes to the
-//!   module (command 0x05); the connected device's name and the last
+//!   module (command 0x05); track metadata uses command 0x31. The connected device's name and the last
 //!   device (saved by the UI under [`LAST_KEY`]) go to the UI.
 //! * The Bluetooth app (WP UI-6a) asks through [`request`]: scan, stop,
 //!   connect to an address, cancel, disconnect, forget, the sink's
@@ -51,7 +51,7 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use orpheus_apps::services::{BT_DEVICES, BtAddr, BtDevice, BtKind, BtList, BtPhase};
 use orpheus_bt::driver::{Driver, Port, SHUTDOWN_WAIT_MS};
 use orpheus_bt::transmitter::Device;
-use orpheus_bt::{Addr, Config, Key, Output, State};
+use orpheus_bt::{Addr, Config, Key, Output, State, TrackInfo};
 use orpheus_ui::event::{BtState, Source};
 use yoton_bsp::bt::{self as hw, Link, Mode};
 
@@ -520,6 +520,31 @@ fn find(d: &Driver, a: Addr) -> Option<&Device> {
     t.paired().iter().chain(t.found()).find(|x| x.addr == a)
 }
 
+/// Read only the published track, away from the audio task and card I/O.
+#[inline(never)]
+fn sync_track(d: &mut Driver, port: &mut HwPort, s: &mut Session, now: u64) -> bool {
+    if !matches!(d.state(), State::Connected | State::Streaming) {
+        return false;
+    }
+    let (source, ready, generation, title, duration_ms, tags) = critical_section::with(|cs| {
+        let p = crate::media::PLAYER.borrow(cs).borrow();
+        (p.source, p.track_ready, p.track_gen, p.title, p.duration_ms, crate::media::track_tags(cs))
+    });
+    let [artist, album, genre] = tags.fields();
+    let track = match source {
+        Source::Playing | Source::Paused if ready => Some((
+            generation,
+            TrackInfo {
+                length_s: (duration_ms / 1000).min(u32::from(u16::MAX)) as u16,
+                fields: [title.as_str(), artist, album, genre],
+            },
+        )),
+        Source::Playing | Source::Paused => return false,
+        Source::Idle | Source::Recording | Source::Radio => None,
+    };
+    d.request(now, port, &mut |o| s.on_output(o), |t, now, tx| t.sync_track(track, now, tx))
+}
+
 #[embassy_executor::task]
 pub async fn bt() {
     hw::init();
@@ -597,6 +622,9 @@ pub async fn bt() {
             d.request(now_ms(), &mut port, &mut |o| s.on_output(o), |t, now, tx| {
                 t.set_audio_active(playing, now, tx);
             });
+            flush(d, &mut port).await;
+        }
+        if sync_track(d, &mut port, &mut s, now_ms()) {
             flush(d, &mut port).await;
         }
         publish(d, &mut s);

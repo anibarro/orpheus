@@ -274,6 +274,8 @@ mod tests {
         seen: Vec<u8>,
         /// Answers nothing (a dead module or swapped lines).
         silent: bool,
+        omit_paired_records: bool,
+        reject_connect: bool,
         decoder: Decoder,
         enables: Vec<bool>,
     }
@@ -300,7 +302,7 @@ mod tests {
                 self.ev(0x00, &[id]);
                 match id {
                     0x06 if p == [2] => self.ev(0x06, b"ATS2851\0"),
-                    0x2A => {
+                    0x2A if !self.omit_paired_records => {
                         let mut r = std::vec![1, 0];
                         r.extend_from_slice(&SPEAKER.0);
                         r.extend_from_slice(b"Speaker\0");
@@ -317,7 +319,7 @@ mod tests {
                         let mut r = std::vec![5, 0];
                         r.extend_from_slice(&p[..6]);
                         self.ev(0x02, &r);
-                        r[0] = 0;
+                        r[0] = if self.reject_connect { 4 } else { 0 };
                         self.ev(0x02, &r);
                     }
                     0x24 => {
@@ -368,6 +370,107 @@ mod tests {
             m.receive(&f);
             d.tx_sent();
         }
+    }
+
+    fn streaming(cfg: Config) -> (Driver, Module) {
+        let mut driver = Driver::new(cfg);
+        let mut module = Module::default();
+        let mut outputs = Vec::new();
+        driver.power(true, 0, &mut module, &mut |o| outputs.push(o));
+        run(&mut driver, &mut module, 0, 200, &mut outputs);
+        driver
+            .request(210, &mut module, &mut |_| {}, |t, now, tx| {
+                t.set_audio_active(true, now, tx);
+                t.set_volume(14, now, tx)?;
+                t.connect(SPEAKER, now, tx)
+            })
+            .unwrap();
+        flush(&mut driver, &mut module);
+        run(&mut driver, &mut module, 220, 400, &mut outputs);
+        assert_eq!(driver.state(), State::Streaming);
+        module.seen.clear();
+        (driver, module)
+    }
+
+    /// 2026-11-29. Ready after a controller restart reran UART setup but
+    /// left an interrupted stream idle because the reconnect budget was zero.
+    #[test]
+    fn regress_ready_restores_an_interrupted_stream() {
+        for disconnect_first in [false, true] {
+            let (mut driver, mut module) = streaming(Config::default());
+            let mut outputs = Vec::new();
+            if disconnect_first {
+                let mut event = std::vec![1, 0];
+                event.extend_from_slice(&SPEAKER.0);
+                module.ev(2, &event);
+                run(&mut driver, &mut module, 410, 420, &mut outputs);
+                assert_eq!(driver.state(), State::Idle);
+            }
+            module.ev(0x23, &[]);
+            run(&mut driver, &mut module, 430, 650, &mut outputs);
+            assert_eq!(driver.state(), State::Streaming);
+            assert_eq!(module.enables, [true]);
+            assert_eq!(module.seen, [0x06, 0x30, 0x2a, 0x03, 0x26, 0x05]);
+            let link_changes: Vec<_> = outputs
+                .into_iter()
+                .filter(|event| matches!(event, Output::Disconnected | Output::Connected(_)))
+                .collect();
+            assert_eq!(link_changes, [Output::Disconnected, Output::Connected(SPEAKER)]);
+        }
+    }
+
+    #[test]
+    fn ready_honors_disconnect_forget_reconnect_setting_and_bond_list() {
+        enum Reason {
+            Disabled,
+            Disconnect,
+            Forget,
+            MissingBond,
+        }
+
+        for reason in [Reason::Disabled, Reason::Disconnect, Reason::Forget, Reason::MissingBond] {
+            let cfg = Config {
+                auto_reconnect: !matches!(reason, Reason::Disabled),
+                paired_timeout_ms: 50,
+                ..Config::default()
+            };
+            let (mut driver, mut module) = streaming(cfg);
+            match reason {
+                Reason::Disconnect => {
+                    driver
+                        .request(410, &mut module, &mut |_| {}, |t, now, tx| t.disconnect(now, tx))
+                        .unwrap();
+                }
+                Reason::Forget => driver
+                    .request(410, &mut module, &mut |_| {}, |t, now, tx| t.forget(Some(SPEAKER), now, tx))
+                    .unwrap(),
+                Reason::MissingBond => module.omit_paired_records = true,
+                Reason::Disabled => {}
+            }
+            flush(&mut driver, &mut module);
+            module.seen.clear();
+            let mut outputs = Vec::new();
+            module.ev(0x23, &[]);
+            run(&mut driver, &mut module, 420, 650, &mut outputs);
+            assert_eq!(driver.state(), State::Idle);
+            assert_eq!(module.enables, [true]);
+            assert_eq!(module.seen, [0x06, 0x30, 0x2a]);
+        }
+    }
+
+    #[test]
+    fn repeat_ready_does_not_refill_an_exhausted_reconnect_budget() {
+        let cfg = Config { reconnect_attempts: 2, reconnect_gap_ms: 20, ..Config::default() };
+        let (mut driver, mut module) = streaming(cfg);
+        let mut outputs = Vec::new();
+        module.reject_connect = true;
+        module.ev(0x23, &[]);
+        run(&mut driver, &mut module, 420, 650, &mut outputs);
+        assert_eq!(module.seen.iter().filter(|&&opcode| opcode == 3).count(), 2);
+        assert_eq!(driver.state(), State::Idle);
+        module.ev(0x23, &[]);
+        run(&mut driver, &mut module, 660, 900, &mut outputs);
+        assert_eq!(module.seen.iter().filter(|&&opcode| opcode == 3).count(), 2);
     }
 
     #[test]
@@ -523,6 +626,42 @@ mod tests {
         assert_eq!(d.transmitter().identity(), b"ATS2851\0");
         let ds = d.transmitter().decode_stats();
         assert!(ds.skipped > 0 && ds.bad_checksum + ds.bad_length > 0, "{ds:?}");
+    }
+
+    /// Replay the first identity exchange recorded on the factory BT8 on
+    /// 2026-11-29. Round byte timestamps up to the player's millisecond clock.
+    #[test]
+    fn startup_with_factory_ready_and_delayed_identity() {
+        let mut driver = Driver::new(Config::default());
+        let mut module = Module { silent: true, ..Module::default() };
+        let mut outputs = Vec::new();
+        driver.power(true, 0, &mut module, &mut |event| outputs.push(event));
+
+        module.to_host.push(0);
+        run(&mut driver, &mut module, 1, 951, &mut outputs);
+        assert!(module.seen.is_empty());
+        assert_eq!(driver.state(), State::Starting);
+
+        module.to_host.extend_from_slice(&[0xaa, 0, 1, 0x23, 0xdc]);
+        driver.poll(962, &mut module, &mut |event| outputs.push(event));
+        assert_eq!(driver.tx_pending(), [0xaa, 0, 2, 0x06, 0x02, 0xf6]);
+        flush(&mut driver, &mut module);
+        run(&mut driver, &mut module, 970, 1150, &mut outputs);
+        assert_eq!(module.seen, [0x06]);
+
+        module.to_host.extend_from_slice(&[0xaa, 0, 2, 0, 0x06, 0xf8]);
+        module.silent = false;
+        driver.poll(1151, &mut module, &mut |event| outputs.push(event));
+        flush(&mut driver, &mut module);
+        module.to_host.extend_from_slice(b"\xaa\0\x09\x06ATS2851\0\x39");
+        run(&mut driver, &mut module, 1152, 1302, &mut outputs);
+
+        assert_eq!(driver.state(), State::Idle);
+        assert_eq!(driver.transmitter().identity(), b"ATS2851\0");
+        let link = driver.transmitter().link_stats();
+        assert_eq!((link.resent, link.timeouts), (0, 0));
+        assert_eq!(module.seen, [0x06, 0x30, 0x2a]);
+        assert_eq!(module.enables, [true]);
     }
 
     /// The enable line follows the state machine even if an `Enable`

@@ -27,7 +27,9 @@
 
 use crate::frame::{Decoder, Frame, MAX_TX_FRAME};
 use crate::link::{CommandLayer, DEFAULT_RETRIES, Poll, Transport};
-use crate::proto::{Addr, Command, Event, Key, LinkState, volume_from_sink, volume_to_sink};
+use crate::proto::{
+    Addr, Command, Event, Key, LinkState, META_FIELD_ORDER, META_FIELDS, volume_from_sink, volume_to_sink,
+};
 
 /// Paired records the module reports at most.
 pub const MAX_PAIRED: usize = 8;
@@ -68,7 +70,7 @@ pub enum State {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// Reconnect to the last device after start-up.
+    /// Reconnect to the last device after start-up or an unexpected restart.
     pub auto_reconnect: bool,
     /// Connection attempts after start-up (bounded).
     pub reconnect_attempts: u8,
@@ -249,9 +251,21 @@ impl Queue {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrackInfo<'a> {
     pub length_s: u16,
-    /// Title, then three more ID3-style fields (which of artist / album /
-    /// genre the sink shows where is unknown, bluetooth.md §3.6).
+    /// Title, artist, album and genre, in that order.
     pub fields: [&'a str; 4],
+}
+
+impl TrackInfo<'_> {
+    /// Maximum UTF-8 bytes for each field in `fields` order.
+    pub const FIELD_BYTES: [usize; 4] = {
+        let mut sizes = [0; 4];
+        let mut wire = 0;
+        while wire < META_FIELD_ORDER.len() {
+            sizes[META_FIELD_ORDER[wire]] = META_FIELDS[wire];
+            wire += 1;
+        }
+        sizes
+    };
 }
 
 pub struct Transmitter {
@@ -279,6 +293,7 @@ pub struct Transmitter {
     found_len: u8,
     last_device: Option<Addr>,
     audio_active: bool,
+    sent_track: Option<u32>,
     /// The player's volume (0–31): pushed to the sink at every connection
     /// and on every change while connected (06 §4.2; the sink's absolute
     /// volume is 0 after every connection on BlueZ, so without this the
@@ -293,6 +308,8 @@ pub struct Transmitter {
     connect_deadline: Option<u64>,
     reconnect_left: u8,
     reconnect_at: Option<u64>,
+    /// A live connection can be resumed if the module subsequently sends Ready.
+    resume_on_ready: bool,
     restarts: u8,
     restart_at: Option<u64>,
     /// The shutdown command (0x24) is out: no restarts, no other commands.
@@ -324,12 +341,14 @@ impl Transmitter {
             found_len: 0,
             last_device: None,
             audio_active: false,
+            sent_track: None,
             volume: None,
             volume_sync_until: 0,
             want: None,
             connect_deadline: None,
             reconnect_left: 0,
             reconnect_at: None,
+            resume_on_ready: false,
             restarts: 0,
             restart_at: None,
             shutting_down: false,
@@ -451,6 +470,7 @@ impl Transmitter {
         self.want = None;
         self.connect_deadline = None;
         self.reconnect_at = None;
+        self.sent_track = None;
     }
 
     fn start(&mut self, now: u64) {
@@ -459,6 +479,7 @@ impl Transmitter {
         self.paired_len = 0;
         self.paired_total = 0;
         self.restart_at = None;
+        self.resume_on_ready = false;
         self.reconnect_left = if self.cfg.auto_reconnect { self.cfg.reconnect_attempts } else { 0 };
         self.emit(Output::Enable(true));
         self.set_state(State::Starting);
@@ -469,6 +490,9 @@ impl Transmitter {
     /// set-up commands.
     fn ready(&mut self, was_connected: bool) {
         self.clear_session();
+        if core::mem::take(&mut self.resume_on_ready) {
+            self.reconnect_left = if self.cfg.auto_reconnect { self.cfg.reconnect_attempts } else { 0 };
+        }
         if was_connected {
             self.emit(Output::Disconnected);
         }
@@ -696,6 +720,12 @@ impl Transmitter {
     fn on_link(&mut self, st: LinkState, addr: Addr, now: u64) {
         match st {
             LinkState::Connected => {
+                if self.last_device != Some(addr)
+                    || !matches!(self.state, State::Connected | State::Streaming)
+                {
+                    self.resume_on_ready = true;
+                    self.sent_track = None;
+                }
                 self.note_paired(addr);
                 self.want = None;
                 self.connect_deadline = None;
@@ -964,6 +994,7 @@ impl Transmitter {
             }
             _ => return Err(Refused),
         }
+        self.resume_on_ready = false;
         self.pump(now, tx);
         Ok(())
     }
@@ -972,6 +1003,7 @@ impl Transmitter {
         if self.state == State::Inquiry && self.want.is_some() {
             // Asked for during an inquiry, not started yet.
             self.want = None;
+            self.resume_on_ready = false;
             return Ok(());
         }
         if self.state != State::Connecting {
@@ -979,6 +1011,7 @@ impl Transmitter {
         }
         self.reconnect_left = 0;
         self.enqueue(&Command::CancelConnect, DEFAULT_RETRIES)?;
+        self.resume_on_ready = false;
         self.pump(now, tx);
         Ok(())
     }
@@ -989,6 +1022,7 @@ impl Transmitter {
         }
         self.want = None;
         self.enqueue(&Command::Disconnect, DEFAULT_RETRIES)?;
+        self.resume_on_ready = false;
         self.pump(now, tx);
         Ok(())
     }
@@ -1013,6 +1047,7 @@ impl Transmitter {
         }
         if a.is_none() || a == self.last_device {
             self.last_device = None;
+            self.resume_on_ready = false;
         }
         self.pump(now, tx);
         Ok(())
@@ -1086,6 +1121,27 @@ impl Transmitter {
         Ok(())
     }
 
+    /// Queue the current track once per generation and connection. `None`
+    /// clears the previously sent track. Call again if the queue is busy.
+    /// Returns true when an update was queued.
+    pub fn sync_track(
+        &mut self,
+        track: Option<(u32, TrackInfo<'_>)>,
+        now: u64,
+        tx: &mut impl Transport,
+    ) -> bool {
+        let revision = track.map(|(revision, _)| revision);
+        if revision == self.sent_track {
+            return false;
+        }
+        let info = track.map_or_else(TrackInfo::default, |(_, info)| info);
+        if self.send_metadata(&info, now, tx).is_err() {
+            return false;
+        }
+        self.sent_track = revision;
+        true
+    }
+
     /// Send track metadata (seven commands, each resent up to three times
     /// as the vendor does).
     pub fn send_metadata(
@@ -1100,8 +1156,8 @@ impl Transmitter {
         }
         self.enqueue(&Command::MetaBegin, 3)?;
         self.enqueue(&Command::MetaLength(t.length_s), 3)?;
-        for (i, f) in t.fields.iter().enumerate() {
-            self.enqueue(&Command::MetaField(i as u8, f), 3)?;
+        for (wire, field) in META_FIELD_ORDER.into_iter().enumerate() {
+            self.enqueue(&Command::MetaField(wire as u8, t.fields[field]), 3)?;
         }
         self.enqueue(&Command::MetaEnd, 3)?;
         self.pump(now, tx);
@@ -1364,6 +1420,10 @@ mod tests {
         assert_eq!(sent[1], ev(0x31, &[1, 0, 215]));
         assert_eq!(sent[2].len(), 5 + 73);
         assert_eq!(sent[4].len(), 5 + 21);
+        assert_eq!(&sent[2][4..9], b"\x02Song");
+        assert_eq!(&sent[3][4..10], b"\x03Album");
+        assert_eq!(&sent[4][4..10], b"\x04Genre");
+        assert_eq!(&sent[5][4..11], b"\x05Artist");
         assert_eq!(sent[6], ev(0x31, &[0xFF]));
         o.extend(outputs(&mut t));
         // Stop playback, disconnect.

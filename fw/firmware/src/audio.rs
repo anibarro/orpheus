@@ -848,7 +848,7 @@ impl Ring {
     #[inline(never)]
     fn show_handed(&mut self) {
         if let Some(n) = self.shown.take() {
-            publish_track(n.track, &n.title);
+            media::open_track(n.track, n.title);
         }
     }
 
@@ -1614,7 +1614,7 @@ struct Shown {
 }
 
 impl Shown {
-    fn apply(&self, p: &mut media::PlayerSnap) {
+    fn apply(&self, p: &mut media::PlayerSnap, has_track: bool) {
         p.source = if self.paused { Source::Paused } else { Source::Playing };
         p.position_ms = self.start_ms;
         p.duration_ms = self.duration_ms;
@@ -1624,6 +1624,8 @@ impl Shown {
         p.bits = self.bits;
         p.size = self.size;
         p.kbps = self.kbps;
+        p.track_ready = has_track;
+        p.track_gen = p.track_gen.wrapping_add(1);
     }
 }
 
@@ -1667,7 +1669,7 @@ struct Blk {
     serve_due: bool,
     pf_due: Option<u32>,
     meta: u8,
-    lib_find: Option<orpheus_library::FindStep>,
+    lib_find: Option<crate::library::FindNow>,
     /// The folder of the track before (a gapless track in the same folder
     /// keeps its art: an album's cover).
     prev_dir: u32,
@@ -1886,7 +1888,7 @@ fn after_block(b: &mut Blk, ring: &mut Ring, srv: &mut Server, samples: usize) -
         b.prev_dir = critical_section::with(|cs| media::PLAYER.borrow(cs).borrow().file.dir);
         ring.show_handed();
         let show = b.show;
-        media::player_update(|p| show.apply(p));
+        media::player_update(|p| show.apply(p, b.driven));
     }
     if b.driven {
         b.flow.merge(srv.position(pos));
@@ -2214,14 +2216,13 @@ async fn chores(
         note_as(UB_SERVE, due.kind as u8, t0);
     } else if b.meta == 1 {
         // A folder that missed before, or no library: nothing to look for.
-        b.lib_find = b.st.track.and_then(|t| crate::library::find_begin(srv, t.locator()));
+        b.lib_find = b.st.track.and_then(|track| crate::library::find_begin(srv, track));
         b.meta = if b.lib_find.is_some() { 2 } else { 3 };
         jset(J_LIB_US, 0);
     } else if b.meta == 2 {
-        // One probe per chore.
-        let done = match (b.lib_find.as_mut(), b.st.track) {
-            (Some(f), Some(t)) => crate::library::find_more(vol, srv, f, t.locator()).await,
-            _ => true,
+        let done = match b.lib_find.as_mut() {
+            Some(f) => crate::library::find_more(vol, srv, f).await,
+            None => true,
         };
         if done {
             b.meta = 3;
@@ -2546,10 +2547,10 @@ async fn play_file(
     };
     // After a gapless change the UI hears of the new track once its
     // decoder runs (`after_block`).
-    if !st.gapless {
-        media::player_update(|p| show.apply(p));
-    }
     let driven = st.track.is_some();
+    if !st.gapless {
+        media::player_update(|p| show.apply(p, driven));
+    }
     // The player's answer to `Opened`: a long file's automatic bookmark
     // (a seek, carried out at the first block).
     let mut flow = Flow::default();
@@ -2631,7 +2632,7 @@ async fn play_file(
     if join != 0 {
         // A gapless track shorter than two halves: show it anyway.
         ring.show_handed();
-        media::player_update(|p| show.apply(p));
+        media::player_update(|p| show.apply(p, driven));
     }
     // At the natural end ask the player what comes next: the file read
     // ahead is handed over with the DAC running (gapless), anything else
@@ -2950,7 +2951,7 @@ async fn play_item(
                     return after(srv.feed(Event::OpenFailed));
                 };
                 // Its place in the music library ("Go to album / artist").
-                Apart(crate::library::find_now(vol, srv, h.0.locator())).await;
+                Apart(crate::library::find_now(vol, srv, h.0)).await;
                 // Album art while the arena is still free (AU-14).
                 Apart(crate::pictures::track_art(vol, ring, arena, srv, h.0.locator())).await;
                 h
@@ -3034,18 +3035,9 @@ async fn open_target(
     }
     match keep {
         Some(k) => *k = media::Name::title(name),
-        None => publish_track(track, &media::Name::title(name)),
+        None => media::open_track(track, media::Name::title(name)),
     }
     Some((track, ext, n as u8))
-}
-
-/// The track now playing, for the UI.
-fn publish_track(t: TrackRef, title: &media::Name) {
-    let l = t.locator();
-    media::player_update(|p| {
-        p.title = *title;
-        p.file = orpheus_apps::services::FileRef { dir: l.dir, index: l.index };
-    });
 }
 
 /// Open a file for writing under `/.orpheus/`, creating the folder if needed.

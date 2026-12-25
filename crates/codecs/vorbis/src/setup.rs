@@ -257,6 +257,47 @@ fn tree_nodes(used: u16) -> usize {
     usize::from(used.max(2)) - 1
 }
 
+#[inline(never)]
+fn floor_order(f: &mut Floor1, n: usize) -> R<()> {
+    // Sort at most 65 positions directly in the table. Insertion sort
+    // keeps the setup frame small enough for the playback task's stack.
+    for (i, &x) in f.x[..n].iter().enumerate() {
+        let mut at = i;
+        while at > 0 {
+            let prev = f.sorted[at - 1];
+            let px = f.x[usize::from(prev)];
+            check(px != x)?;
+            if px < x {
+                break;
+            }
+            f.sorted[at] = prev;
+            at -= 1;
+        }
+        f.sorted[at] = i as u8;
+    }
+
+    // Neighbours among the positions already decoded by the floor.
+    for i in 2..n {
+        let xi = f.x[i];
+        let (mut lo, mut hi) = (0usize, 1usize);
+        let (mut lx, mut hx) = (0u16, u16::MAX);
+        for j in 0..i {
+            let xj = f.x[j];
+            if xj < xi && xj >= lx {
+                lx = xj;
+                lo = j;
+            }
+            if xj > xi && xj <= hx {
+                hx = xj;
+                hi = j;
+            }
+        }
+        f.low[i] = lo as u8;
+        f.high[i] = hi as u8;
+    }
+    Ok(())
+}
+
 /// Parse the setup header; with `out`, fill the tables (`pass1` from a
 /// previous counting pass over the same bytes).
 pub(crate) fn setup(b: &mut Bits<'_>, id: &Ident, mut out: Option<(&mut Setup<'_>, &Sizes)>) -> R<Sizes> {
@@ -425,34 +466,7 @@ pub(crate) fn setup(b: &mut Bits<'_>, id: &Ident, mut out: Option<(&mut Setup<'_
         }
         check(!b.eop)?;
         f.values = n as u8;
-        // Sorted order and neighbours.
-        let mut idx = [0u8; MAX_X];
-        for (i, v) in idx.iter_mut().enumerate().take(n) {
-            *v = i as u8;
-        }
-        idx[..n].sort_unstable_by_key(|&i| f.x[usize::from(i)]);
-        for w in idx[..n].windows(2) {
-            check(f.x[usize::from(w[0])] != f.x[usize::from(w[1])])?;
-        }
-        f.sorted = idx;
-        for i in 2..n {
-            let xi = f.x[i];
-            let (mut lo, mut hi) = (0usize, 1usize);
-            let (mut lx, mut hx) = (0u16, u16::MAX);
-            for j in 0..i {
-                let xj = f.x[j];
-                if xj < xi && xj >= lx {
-                    lx = xj;
-                    lo = j;
-                }
-                if xj > xi && xj <= hx {
-                    hx = xj;
-                    hi = j;
-                }
-            }
-            f.low[i] = lo as u8;
-            f.high[i] = hi as u8;
-        }
+        floor_order(&mut f, n)?;
         if let Some((o, _)) = out.as_mut() {
             *o.floors.get_mut(fi).ok_or(SetupError::Invalid)? = f;
         }

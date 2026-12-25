@@ -54,6 +54,10 @@ Two tracks run side by side from the start:
 M5 is the first point where the user can live with the player. Everything
 before it is the shortest path there; do not pull later features forward.
 
+The hardware research and work packages for a Rust ATS2851 replacement
+are in the [controller firmware plan](10-bluetooth-controller.md).
+M8 and M9 continue to use the stock module and existing authenticator path.
+
 ## 3. Work packages
 
 ### M0 — Foundations

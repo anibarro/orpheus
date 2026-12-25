@@ -1,0 +1,20 @@
+[package]
+name = "ats2851-toolchain-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "codegen.rs"
+
+[[bin]]
+name = "inspect-aota"
+path = "inspect_aota.rs"
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+orpheus-proto = { path = "../../crates/orpheus-proto" }
+
+[profile.release]
+panic = "abort"
+
+[workspace]

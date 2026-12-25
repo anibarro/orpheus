@@ -6,6 +6,7 @@
 
 mod args;
 mod brand;
+mod bt_controller;
 mod build;
 mod cover;
 mod demo;
@@ -49,6 +50,12 @@ usage: cargo xtask <command> [options]
                                    the two-pass paged link alone
   check-resident [--bin NAME]      prove nothing reachable from the roots is paged
   bringup NAME [--debug]           build a RAM-only bring-up image (fw/bringup/NAME)
+  bt-controller [--audio|--peer|--peer-mips|--peer-bluez|--check-runtime]
+                                   verify ATS2851 UART, SBC replay or virtual Classic peer
+  bt-controller --ram-image [--ram-probe NAME] --ram-base ADDRESS --ram-bytes BYTES
+                                   build a fixed-address ATS2851 ELF and flat RAM image
+  bt-controller --xip-image --flash-base ADDRESS --flash-bytes BYTES --ram-base ADDRESS --ram-bytes BYTES
+                                   build an ATS2851 flash image with a writable SRAM segment
   size [--check] [--bin NAME] [--elf PATH]
                                    size report; --check enforces budgets.toml
   stack [--check] [--top N] [--root PATTERN] [--elf PATH]
@@ -127,6 +134,7 @@ fn main() -> ExitCode {
     let r = match cmd.as_str() {
         "build" => build::cmd_build(&mut args),
         "bringup" => build::cmd_bringup(&mut args),
+        "bt-controller" => bt_controller::cmd(&mut args),
         "pagelink" => pagelink::cmd(&mut args),
         "check-resident" => resident::cmd(&mut args),
         "size" => size::cmd(&mut args),

@@ -5,10 +5,9 @@
 //! ```
 //!
 //! `LEN` (big-endian) counts ID and parameters; `CHK` makes the byte sum
-//! from `LEN_H` through `CHK` zero. No escaping: the receiver hunts for
-//! `AA`, rejects `LEN` above 44 and drops frames with a bad checksum. This
-//! decoder additionally rescans the bytes of a rejected candidate, so an
-//! `AA` inside garbage does not hide the frame that follows it.
+//! from `LEN_H` through `CHK` zero. Frames have no escaping. The player
+//! accepts `LEN` up to 44, and the module accepts `LEN` up to 74 for longer
+//! commands. The decoder rescans rejected candidates for later `AA` bytes.
 
 /// Start-of-frame byte.
 pub const SYNC: u8 = 0xAA;
@@ -73,34 +72,40 @@ pub fn encode(id: u8, params: &[u8], out: &mut [u8]) -> Result<usize, EncodeErro
     encode_unchecked(id, params, out)
 }
 
-/// A received frame.
+/// An event received by the player.
+pub type Frame = WireFrame<MAX_RX_PARAMS>;
+
+/// A command received by the module, including the longer metadata records.
+pub type CommandFrame = WireFrame<MAX_TX_PARAMS>;
+
+#[doc(hidden)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Frame {
+pub struct WireFrame<const PARAMS: usize> {
     pub id: u8,
     len: u8,
-    params: [u8; MAX_RX_PARAMS],
+    params: [u8; PARAMS],
 }
 
-impl core::fmt::Debug for Frame {
+impl<const PARAMS: usize> core::fmt::Debug for WireFrame<PARAMS> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Frame").field("id", &self.id).field("params", &self.params()).finish()
     }
 }
 
-impl Frame {
-    /// Build a frame value (tests, replay). `params` longer than
-    /// [`MAX_RX_PARAMS`] are cut.
+impl<const PARAMS: usize> WireFrame<PARAMS> {
+    /// Build a frame value (tests, replay). Excess parameters are cut.
     #[must_use]
     pub fn new(id: u8, params: &[u8]) -> Self {
-        let n = params.len().min(MAX_RX_PARAMS);
-        let mut p = [0u8; MAX_RX_PARAMS];
+        const { assert!(PARAMS <= u8::MAX as usize) }
+        let n = params.len().min(PARAMS);
+        let mut p = [0u8; PARAMS];
         p[..n].copy_from_slice(&params[..n]);
         Self { id, len: n as u8, params: p }
     }
 
     #[must_use]
     pub fn params(&self) -> &[u8] {
-        &self.params[..usize::from(self.len).min(MAX_RX_PARAMS)]
+        &self.params[..usize::from(self.len).min(PARAMS)]
     }
 }
 
@@ -116,30 +121,45 @@ pub struct DecodeStats {
 
 const CAND: usize = 4 + MAX_RX_LEN;
 
-enum Step {
+enum Step<const PARAMS: usize> {
     More,
-    Frame(Frame),
+    Frame(WireFrame<PARAMS>),
     Fail,
 }
 
-/// Streaming decoder. Feed it any chunking of the byte stream.
-pub struct Decoder {
-    buf: [u8; CAND],
+/// Streaming decoder for event frames arriving at the player.
+pub type Decoder = StreamDecoder<MAX_RX_PARAMS, CAND, { 2 * CAND }>;
+
+/// Streaming decoder for command frames arriving at the module.
+pub type CommandDecoder = StreamDecoder<MAX_TX_PARAMS, MAX_TX_FRAME, { 2 * MAX_TX_FRAME }>;
+
+#[doc(hidden)]
+pub struct StreamDecoder<const PARAMS: usize, const CANDIDATE: usize, const REPLAY: usize> {
+    buf: [u8; CANDIDATE],
     n: usize,
     pub stats: DecodeStats,
 }
 
-impl Default for Decoder {
+impl<const PARAMS: usize, const CANDIDATE: usize, const REPLAY: usize> Default
+    for StreamDecoder<PARAMS, CANDIDATE, REPLAY>
+{
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Decoder {
+impl<const PARAMS: usize, const CANDIDATE: usize, const REPLAY: usize>
+    StreamDecoder<PARAMS, CANDIDATE, REPLAY>
+{
     #[must_use]
     pub const fn new() -> Self {
+        const {
+            assert!(PARAMS <= u8::MAX as usize);
+            assert!(CANDIDATE == PARAMS + 5);
+            assert!(REPLAY == 2 * CANDIDATE);
+        }
         Self {
-            buf: [0; CAND],
+            buf: [0; CANDIDATE],
             n: 0,
             stats: DecodeStats { frames: 0, skipped: 0, bad_length: 0, bad_checksum: 0 },
         }
@@ -150,7 +170,7 @@ impl Decoder {
         self.n = 0;
     }
 
-    fn step(&mut self, c: u8) -> Step {
+    fn step(&mut self, c: u8) -> Step<PARAMS> {
         if self.n == 0 {
             if c == SYNC {
                 self.buf[0] = c;
@@ -171,7 +191,7 @@ impl Decoder {
             return Step::More;
         }
         let len = usize::from(u16::from_be_bytes([self.buf[1], self.buf[2]]));
-        if len == 0 || len > MAX_RX_LEN {
+        if len == 0 || len > PARAMS + 1 {
             self.stats.bad_length += 1;
             return Step::Fail;
         }
@@ -188,13 +208,13 @@ impl Decoder {
             return Step::Fail;
         }
         self.stats.frames += 1;
-        Step::Frame(Frame::new(cand[3], &cand[4..cand.len() - 1]))
+        Step::Frame(WireFrame::new(cand[3], &cand[4..cand.len() - 1]))
     }
 
     /// Feed one byte; `out` receives every completed frame (a rejected
     /// candidate can release more than one when rescanned).
-    pub fn push(&mut self, b: u8, out: &mut impl FnMut(Frame)) {
-        let mut pending = [0u8; 2 * CAND];
+    pub fn push(&mut self, b: u8, out: &mut impl FnMut(WireFrame<PARAMS>)) {
+        let mut pending = [0u8; REPLAY];
         pending[0] = b;
         let (mut i, mut np) = (0usize, 1usize);
         while i < np {
@@ -206,11 +226,12 @@ impl Decoder {
                 Step::Fail => {
                     // Replay everything after the rejected AA, ahead of the
                     // bytes not yet processed.
-                    // `held` ≤ CAND and `np - i` ≤ CAND: `next` holds both
+                    // `held` and `np - i` are each at most CANDIDATE:
+                    // `next` holds both
                     // (written with `get` to keep panic paths out).
-                    let held = self.n.min(CAND);
+                    let held = self.n.min(CANDIDATE);
                     self.n = 0;
-                    let mut next = [0u8; 2 * CAND];
+                    let mut next = [0u8; REPLAY];
                     let mut t = 0;
                     for &c in
                         self.buf.get(1..held).unwrap_or(&[]).iter().chain(pending.get(i..np).unwrap_or(&[]))
@@ -229,7 +250,7 @@ impl Decoder {
     }
 
     /// Feed a chunk.
-    pub fn feed(&mut self, bytes: &[u8], mut out: impl FnMut(Frame)) {
+    pub fn feed(&mut self, bytes: &[u8], mut out: impl FnMut(WireFrame<PARAMS>)) {
         for &b in bytes {
             self.push(b, &mut out);
         }

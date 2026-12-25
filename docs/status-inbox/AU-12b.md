@@ -176,11 +176,13 @@ the probe's ADTS check (about 650 B; it makes the player refuse a raw AAC
 file by name instead of searching it for MPEG frames), and small changes to
 code that is used.
 
-Checks: 2,837 workspace tests with the goldens and the settings matrix
-(b583aef1 with the arena test's fix, 87849dfe); host clippy, `site --check` and `playlist_scan` for
-61 s (45,744 runs) at ec2cbc20; firmware clippy by itself, with `playlists`,
-with `usb-audio`, and with all eight optional features. Not run: the full
-gate, anything on a player.
+Checks at 3c2980e2 (the same code; only this entry came after): 2,881
+workspace tests with the goldens (14 ignored), settings matrix (0 errors),
+host clippy, `site --check`, fmt, `playlist_scan` for 61 s (77,305 runs);
+firmware clippy by itself, with `speed`, `mp4`, `playlists`,
+`usb-audio,playlists` and all features; firmware build, stack and
+check-resident pass, `size --check` fails as above. Not run: the full gate,
+anything on a player.
 
 ## Not built
 

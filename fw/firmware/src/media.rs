@@ -1889,10 +1889,10 @@ impl Server {
 
     /// Before the card goes to the USB host: no index is trusted after it
     /// comes back; a build in progress is given up and its files removed.
-    pub async fn card_leaving(&mut self, vol: &mut Vol) {
+    pub async fn card_leaving(&mut self, vol: &mut Vol, scratch: &mut [u8]) {
         // Books: the reading state and the files its jobs left, written
         // before the card goes.
-        Own(crate::books::card_leaving(vol)).await;
+        Own(crate::books::card_leaving(vol, scratch)).await;
         crate::library::card_leaving(self);
         // The host may rename or replace queued files: no Up next title is
         // kept across the hand-over.

@@ -16,11 +16,10 @@
 //! RAM, all fixed (sizes in `tests/ram.rs` and docs/STATUS.md): the
 //! [`Shelf`] (5.5 KB: the 2 KiB text window, the library's row window and
 //! sort order, the contents window, the page-index cache, the book's state
-//! with its bookmarks) and the [`Desk`] (7.7 KB: the card work of the
+//! with its bookmarks) and the [`Desk`] (5.8 KB: the card work of the
 //! moment — the search, the conversion or the layout, never two at once —
-//! the open book's files, a 1 KiB I/O buffer and a directory entry, which
-//! keep the step's future small: on the player it is part of the card
-//! task's).
+//! the open book's files); for each step the caller lends 1.9 KB more
+//! ([`StepMem`]: an I/O buffer and a directory entry).
 
 use orpheus_fs::{BlockDevice, DirCursor, DirEntry, File, OpenMode, Volume};
 
@@ -773,9 +772,7 @@ pub const KIND_NAMES: [&str; KINDS] = ["bwrite", "bscan", "bread", "bconv", "bla
 /// Bytes of the card side's I/O buffer ([`Desk`]): the largest read or
 /// write one step makes into or from RAM of its own (the layout's last
 /// index write, 128 entries; the library header and order; a record; the
-/// reading state). In the desk, not in the step's future: on the player
-/// that future is part of the card task's (static) future and its poll
-/// frames.
+/// reading state), lent for the step ([`StepMem`]).
 const IO: usize = 1024;
 const _: () = assert!(
     TAIL * INDEX_ENTRY <= IO
@@ -816,10 +813,37 @@ pub struct Desk {
     mkdir_wait: bool,
     /// The open in progress: its next step ([`Desk::open_more`]).
     opening: Option<Opening>,
+}
+
+/// Memory a step works in and leaves behind (1.9 KB): the caller lends it
+/// for the step and may use it for anything else before the next one. Every
+/// step fills what it reads. On the player it is the card task's scratch of
+/// the moment (RAM-1; it was a part of the [`Desk`] before), here not a
+/// local of the step, whose future is part of that task's static one.
+pub struct StepMem {
     /// The steps' reads and writes of their own ([`IO`]).
     io: [u8; IO],
-    /// A directory entry (a book's size and time when it opens).
+    /// A directory entry (the search; a book's size and time when it opens).
     entry: DirEntry,
+}
+
+impl Default for StepMem {
+    fn default() -> Self {
+        StepMem::new()
+    }
+}
+
+impl StepMem {
+    #[must_use]
+    pub const fn new() -> StepMem {
+        StepMem { io: [0; IO], entry: DirEntry::new() }
+    }
+
+    /// As if something else had used it since the last step.
+    fn spoil(&mut self) {
+        self.io.fill(0xA5);
+        self.entry = DirEntry::new();
+    }
 }
 
 impl Default for Desk {
@@ -834,6 +858,9 @@ impl Default for Desk {
 pub struct Books {
     pub shelf: Shelf,
     pub desk: Desk,
+    /// Spoiled before every step, so that a step which counts on what the
+    /// last one left there fails in the tests and the simulator.
+    mem: StepMem,
 }
 
 impl core::ops::Deref for Books {
@@ -852,12 +879,12 @@ impl core::ops::DerefMut for Books {
 impl Books {
     #[must_use]
     pub fn new() -> Books {
-        Books { shelf: Shelf::new(), desk: Desk::new() }
+        Books { shelf: Shelf::new(), desk: Desk::new(), mem: StepMem::new() }
     }
 
     /// [`Desk::step_with`] without the scratch.
     pub async fn step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, m: &dyn Metrics) -> bool {
-        self.desk.step_with(&mut self.shelf, vol, m, None).await
+        self.step_with(vol, m, None).await
     }
 
     /// [`Desk::step_with`].
@@ -867,7 +894,8 @@ impl Books {
         m: &dyn Metrics,
         scratch: Option<&mut [u8]>,
     ) -> bool {
-        self.desk.step_with(&mut self.shelf, vol, m, scratch).await
+        self.mem.spoil();
+        self.desk.step_with(&mut self.shelf, vol, &mut self.mem, m, scratch).await
     }
 
     /// [`Desk::needs_scratch`].
@@ -1056,8 +1084,6 @@ impl Desk {
             mkdir: true,
             mkdir_wait: false,
             opening: None,
-            io: [0; IO],
-            entry: DirEntry::new(),
         }
     }
 
@@ -1155,7 +1181,13 @@ impl Desk {
     /// reading state written, the files the jobs left closed, the sector
     /// cache written back (at most `max` steps); then the desk starts
     /// afresh and [`Shelf::card_back`] reopens what was open.
-    pub async fn suspend<D: BlockDevice>(&mut self, sh: &mut Shelf, vol: &mut Volume<'_, D>, max: u32) {
+    pub async fn suspend<D: BlockDevice>(
+        &mut self,
+        sh: &mut Shelf,
+        vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
+        max: u32,
+    ) {
         let b = &mut sh.book;
         if b.dirty && b.phase == Phase::Ready {
             sh.save = Some(SaveRec::of(b));
@@ -1172,7 +1204,7 @@ impl Desk {
                 break;
             }
             if sh.save.is_some() {
-                self.save_state(sh, vol).await;
+                self.save_state(sh, vol, t).await;
                 continue;
             }
             if self.flush {
@@ -1199,6 +1231,7 @@ impl Desk {
         &mut self,
         sh: &mut Shelf,
         vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
         m: &dyn Metrics,
         scratch: Option<&mut [u8]>,
     ) -> bool {
@@ -1247,13 +1280,13 @@ impl Desk {
             sh.book.moves = 0;
         }
         if sh.save.is_some() {
-            self.save_state(sh, vol).await;
+            self.save_state(sh, vol, t).await;
             return true;
         }
-        if let Some(rec) = stage_names(&mut self.retitle, &mut self.io) {
+        if let Some(rec) = stage_names(&mut self.retitle, &mut t.io) {
             if let Ok(mut lf) = vol.open(sh.lib.scope.library(), OpenMode::ReadWrite).await {
                 lf.set_position(files::lib_record_at(rec) + files::LIB_NAMES_AT as u64);
-                if vol.write(&mut lf, &self.io[..files::LIB_NAMES]).await.is_ok() {
+                if vol.write(&mut lf, &t.io[..files::LIB_NAMES]).await.is_ok() {
                     let _ = vol.flush_file(&mut lf).await;
                 }
             }
@@ -1277,10 +1310,10 @@ impl Desk {
             return true;
         }
         if let Work::Scan(_) = self.work {
-            return self.scan_step(sh, vol, scratch).await;
+            return self.scan_step(sh, vol, t, scratch).await;
         }
         if sh.lib.phase == LibPhase::Loading {
-            self.load_library(sh, vol).await;
+            self.load_library(sh, vol, t).await;
             return true;
         }
         // Rows already loaded: nothing done, and the work below goes on in
@@ -1289,17 +1322,17 @@ impl Desk {
         // BOOK-1/2b.)
         if let Some(first) = sh.lib.want
             && sh.lib.phase == LibPhase::Ready
-            && self.rows_step(sh, vol, first).await
+            && self.rows_step(sh, vol, t, first).await
         {
             return true;
         }
         // 3. Opening a book.
         if let Some(row) = sh.open.take() {
-            self.open_book(sh, vol, row).await;
+            self.open_book(sh, vol, t, row).await;
             return true;
         }
         if let Some(at) = self.opening {
-            self.open_more(sh, vol, at).await;
+            self.open_more(sh, vol, t, at).await;
             return true;
         }
         if let Work::Convert(_) = self.work {
@@ -1313,10 +1346,10 @@ impl Desk {
             self.load_window(sh, vol).await;
             return true;
         }
-        if sh.book.pending.is_some() && self.resolve(sh, vol).await {
+        if sh.book.pending.is_some() && self.resolve(sh, vol, t).await {
             return true;
         }
-        if sh.book.page_no.is_none() && self.find_page_no(sh, vol).await {
+        if sh.book.page_no.is_none() && self.find_page_no(sh, vol, t).await {
             return true;
         }
         if let Some(first) = sh.book.toc_want.take() {
@@ -1326,14 +1359,19 @@ impl Desk {
         if !sh.book.complete
             && let Some(p) = sh.params
         {
-            return self.layout_step(sh, vol, p, m).await;
+            return self.layout_step(sh, vol, t, p, m).await;
         }
         false
     }
     // ----- library ------------------------------------------------------
 
-    async fn load_library<D: BlockDevice>(&mut self, sh: &mut Shelf, vol: &mut Volume<'_, D>) {
-        let buf = &mut self.io[..LIB_HEADER + LIB_ORDER];
+    async fn load_library<D: BlockDevice>(
+        &mut self,
+        sh: &mut Shelf,
+        vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
+    ) {
+        let buf = &mut t.io[..LIB_HEADER + LIB_ORDER];
         let ok = match vol.open(sh.lib.scope.library(), OpenMode::Read).await {
             Ok(mut f) => vol.read_exact_or_eof(&mut f, buf).await.is_ok_and(|n| n == LIB_HEADER + LIB_ORDER),
             Err(_) => false,
@@ -1358,6 +1396,7 @@ impl Desk {
         &mut self,
         sh: &mut Shelf,
         vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
         first: u16,
     ) -> bool {
         let lib = &mut sh.lib;
@@ -1378,7 +1417,7 @@ impl Desk {
             lib.phase = LibPhase::Unknown;
             return true;
         };
-        let rec = &mut self.io[..LIB_RECORD];
+        let rec = &mut t.io[..LIB_RECORD];
         for row in have..end.min(have + 2) {
             let Some(r) = lib.record_of(row as u16) else { break };
             f.set_position(files::lib_record_at(r));
@@ -1404,6 +1443,7 @@ impl Desk {
         &mut self,
         sh: &mut Shelf,
         vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
         scratch: Option<&mut [u8]>,
     ) -> bool {
         let scope = sh.lib.scope;
@@ -1432,10 +1472,10 @@ impl Desk {
             return true;
         }
         if job.cand.is_some() {
-            return Self::meta_step(job, vol, &mut sh.lib, &mut self.io, scratch).await;
+            return Self::meta_step(job, vol, &mut sh.lib, &mut t.io, scratch).await;
         }
         if job.depth == 0 || usize::from(job.count) >= MAX_BOOKS {
-            Self::finish_scan(job, vol, &mut sh.lib, &mut self.io, scope).await;
+            Self::finish_scan(job, vol, &mut sh.lib, &mut t.io, scope).await;
             drop_work(&mut self.work, &mut self.orphans);
             self.flush = true;
             return true;
@@ -1446,7 +1486,7 @@ impl Desk {
                 job.depth = 0;
                 return true;
             };
-            let more = vol.read_dir(&mut cur, &mut self.entry).await.unwrap_or(false);
+            let more = vol.read_dir(&mut cur, &mut t.entry).await.unwrap_or(false);
             job.stack[d] = Some((cur, plen));
             if !more {
                 // Back in the parent folder.
@@ -1457,18 +1497,18 @@ impl Desk {
                 }
                 continue;
             }
-            let name = self.entry.name();
-            let attr = self.entry.attributes();
+            let name = t.entry.name();
+            let attr = t.entry.attributes();
             if name.starts_with('.')
                 || attr & 0x06 != 0
                 || name.eq_ignore_ascii_case("System Volume Information")
             {
                 continue;
             }
-            if self.entry.is_dir() {
+            if t.entry.is_dir() {
                 if usize::from(job.depth) < SCAN_DEPTH {
                     let here = job.path.len();
-                    if let Ok(c) = vol.dir_cursor(&self.entry)
+                    if let Ok(c) = vol.dir_cursor(&t.entry)
                         && job.path.push("/")
                         && job.path.push(name)
                     {
@@ -1481,8 +1521,8 @@ impl Desk {
                 continue;
             }
             let Some(format) = Format::from_name(name) else { continue };
-            if let Ok(f) = vol.open_entry(&self.entry)
-                && begin_meta(job, &self.entry, format, f)
+            if let Ok(f) = vol.open_entry(&t.entry)
+                && begin_meta(job, &t.entry, format, f)
             {
                 return true;
             }
@@ -1591,12 +1631,18 @@ impl Desk {
     /// The first step of an open: the book's library record (path, title,
     /// format). The rest follows in steps of one file operation each
     /// ([`Desk::open_more`]).
-    async fn open_book<D: BlockDevice>(&mut self, sh: &mut Shelf, vol: &mut Volume<'_, D>, row: u16) {
+    async fn open_book<D: BlockDevice>(
+        &mut self,
+        sh: &mut Shelf,
+        vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
+        row: u16,
+    ) {
         let b = &mut sh.book;
         let fail = |b: &mut Book| b.phase = Phase::Failed;
         let Some(rec_i) = sh.lib.record_of(row) else { return fail(b) };
         let Ok(mut lf) = vol.open(sh.lib.scope.library(), OpenMode::Read).await else { return fail(b) };
-        let rec = &mut self.io[..LIB_RECORD];
+        let rec = &mut t.io[..LIB_RECORD];
         lf.set_position(files::lib_record_at(rec_i));
         if !vol.read_exact_or_eof(&mut lf, rec).await.is_ok_and(|n| n == LIB_RECORD) {
             return fail(b);
@@ -1612,24 +1658,30 @@ impl Desk {
     /// five path walks, 49–77 ms and once 256 ms on the owner's card while
     /// music played, against chore budgets of 26–30 ms: two underruns at
     /// every open).
-    async fn open_more<D: BlockDevice>(&mut self, sh: &mut Shelf, vol: &mut Volume<'_, D>, at: Opening) {
+    async fn open_more<D: BlockDevice>(
+        &mut self,
+        sh: &mut Shelf,
+        vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
+        at: Opening,
+    ) {
         let b = &mut sh.book;
         self.opening = None;
         match at {
             // The book as it is now.
             Opening::Stat => {
-                if vol.stat(b.src.as_str(), &mut self.entry).await.is_err() {
+                if vol.stat(b.src.as_str(), &mut t.entry).await.is_err() {
                     b.phase = Phase::Failed;
                     return;
                 }
-                b.src_size = u32::try_from(self.entry.size()).unwrap_or(u32::MAX);
-                b.src_stamp = files::stamp(self.entry.modified());
+                b.src_size = u32::try_from(t.entry.size()).unwrap_or(u32::MAX);
+                b.src_stamp = files::stamp(t.entry.modified());
                 // The suite's books start where a fresh book does.
                 self.opening = Some(if b.ram_only { Opening::Cache } else { Opening::State });
             }
             // Position and bookmarks.
             Opening::State => {
-                let st = &mut self.io[..STATE_BYTES];
+                let st = &mut t.io[..STATE_BYTES];
                 if let Ok(mut f) = vol.open(self.path.file(BOOKS_DIR, b.id, "pos"), OpenMode::Read).await
                     && vol.read_exact_or_eof(&mut f, st).await.is_ok_and(|n| n == STATE_BYTES)
                     && take_state(b, st)
@@ -1935,9 +1987,9 @@ impl Desk {
     /// The reading state waiting in the model (`sh.save`) written: its
     /// bytes into the desk's buffer first (the 460-byte record is not kept
     /// in the step's future), the position file, the library's progress.
-    async fn save_state<D: BlockDevice>(&mut self, sh: &mut Shelf, vol: &mut Volume<'_, D>) {
-        let Some((id, rec, row, progress)) = stage_save(sh, &mut self.io) else { return };
-        let data = &self.io[..STATE_BYTES];
+    async fn save_state<D: BlockDevice>(&mut self, sh: &mut Shelf, vol: &mut Volume<'_, D>, t: &mut StepMem) {
+        let Some((id, rec, row, progress)) = stage_save(sh, &mut t.io) else { return };
+        let data = &t.io[..STATE_BYTES];
         let path = self.path.file(BOOKS_DIR, id, "pos");
         // In place when it exists (one sector, nothing allocated).
         let mut done = false;
@@ -2013,6 +2065,7 @@ impl Desk {
         &mut self,
         sh: &mut Shelf,
         vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
         offset: u32,
     ) -> Option<(u32, Mark)> {
         let b = &mut sh.book;
@@ -2052,7 +2105,7 @@ impl Desk {
         };
         let first = probe * IDX_CACHE as u32;
         let n = (written - first).min(IDX_CACHE as u32) as usize;
-        let raw = &mut self.io[..IDX_CACHE * INDEX_ENTRY];
+        let raw = &mut t.io[..IDX_CACHE * INDEX_ENTRY];
         f.set_position(INDEX_HEADER as u64 + u64::from(first) * INDEX_ENTRY as u64);
         let got = vol.read_exact_or_eof(f, &mut raw[..n * INDEX_ENTRY]).await.unwrap_or(0) / INDEX_ENTRY;
         for (k, c) in raw.chunks_exact(INDEX_ENTRY).take(got).enumerate() {
@@ -2078,13 +2131,18 @@ impl Desk {
         Some((first + k as u32, b.idx_cache[k]))
     }
 
-    async fn find_page_no<D: BlockDevice>(&mut self, sh: &mut Shelf, vol: &mut Volume<'_, D>) -> bool {
+    async fn find_page_no<D: BlockDevice>(
+        &mut self,
+        sh: &mut Shelf,
+        vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
+    ) -> bool {
         let top = sh.book.top.offset;
         if !sh.book.known(top) {
             return false;
         }
         let was = sh.book.search;
-        match self.page_of(sh, vol, top).await {
+        match self.page_of(sh, vol, t, top).await {
             Some((k, _)) => {
                 sh.book.page_no = Some(k);
                 true
@@ -2094,13 +2152,18 @@ impl Desk {
     }
 
     /// Work on the pending jump. True if it did card work or finished.
-    async fn resolve<D: BlockDevice>(&mut self, sh: &mut Shelf, vol: &mut Volume<'_, D>) -> bool {
+    async fn resolve<D: BlockDevice>(
+        &mut self,
+        sh: &mut Shelf,
+        vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
+    ) -> bool {
         let Some(p) = sh.book.pending else { return false };
         let top = sh.book.top;
         match p {
             Pending::Prev | Pending::Up => {
                 let was = sh.book.search;
-                match self.page_of(sh, vol, top.offset.saturating_sub(1)).await {
+                match self.page_of(sh, vol, t, top.offset.saturating_sub(1)).await {
                     Some((k, m)) => {
                         sh.book.pending = None;
                         let skip = if p == Pending::Up { Skip::Before(top.offset) } else { Skip::None };
@@ -2113,7 +2176,7 @@ impl Desk {
             }
             Pending::At(at) => {
                 let was = sh.book.search;
-                match self.page_of(sh, vol, at).await {
+                match self.page_of(sh, vol, t, at).await {
                     Some((k, m)) => {
                         sh.book.pending = None;
                         sh.book.view(m, Skip::None);
@@ -2173,6 +2236,7 @@ impl Desk {
         &mut self,
         sh: &mut Shelf,
         vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
         p: Params,
         m: &dyn Metrics,
     ) -> bool {
@@ -2223,7 +2287,7 @@ impl Desk {
         }
         // Held entries out first (64 at a time).
         if job.tail_n >= 64 {
-            let raw = &mut self.io[..64 * INDEX_ENTRY];
+            let raw = &mut t.io[..64 * INDEX_ENTRY];
             for (k, mk) in job.tail[..64].iter().enumerate() {
                 raw[k * INDEX_ENTRY..(k + 1) * INDEX_ENTRY].copy_from_slice(&files::encode_mark(*mk));
             }
@@ -2275,7 +2339,7 @@ impl Desk {
                 *tail_n += 1;
             }
         });
-        let raw = &mut self.io[..TAIL * INDEX_ENTRY];
+        let raw = &mut t.io[..TAIL * INDEX_ENTRY];
         for (k, mk) in job.tail[..job.tail_n].iter().enumerate() {
             raw[k * INDEX_ENTRY..(k + 1) * INDEX_ENTRY].copy_from_slice(&files::encode_mark(*mk));
         }

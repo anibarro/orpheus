@@ -2109,7 +2109,7 @@ async fn pause(
     // Books card work while the DAC is stopped (no scratch: the decoder
     // is loaded; folders may be made).
     if crate::books::wants() {
-        Apart(crate::books::run_paused(vol)).await;
+        Apart(crate::books::run_paused(vol, spare)).await;
     }
 }
 
@@ -2168,7 +2168,7 @@ async fn chores(
         T_SERVE.fetch_add(now32().wrapping_sub(t0), Ordering::Relaxed);
         note_as(UB_SERVE, due.kind as u8, t0);
     } else if due.what == Chore::Books {
-        Apart(crate::books::chore(vol)).await;
+        Apart(crate::books::chore(vol, spare)).await;
         T_SERVE.fetch_add(now32().wrapping_sub(t0), Ordering::Relaxed);
         note_as(UB_SERVE, due.kind as u8, t0);
     } else if b.meta == 1 {
@@ -3348,7 +3348,7 @@ async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &
         drain_flush(vol, scratch).await;
     }
     sensor_flush(vol, scratch, true).await;
-    srv.card_leaving(vol).await;
+    srv.card_leaving(vol, scratch).await;
 }
 
 // ------------------------------------------------------------ index build

@@ -220,6 +220,69 @@ fn a_long_raw_code() {
     assert_eq!(marks, 292);
 }
 
+/// Random walks through the app, with music that takes the output and card
+/// work on its way: a full redraw is always what was on the panel, a long
+/// Back leads home, and nothing goes on there. (The fuzz target `ui_keys`
+/// does not open the Jack tools.)
+#[test]
+fn random_walks() {
+    const STEPS: [&str; 16] = [
+        "up",
+        "down",
+        "down",
+        "prev",
+        "next",
+        "ok",
+        "ok",
+        "back",
+        "menu",
+        "volup",
+        "press:ok",
+        "release:ok",
+        "wait:3",
+        "wait:40",
+        "wait:700",
+        "play",
+    ];
+    let mut lost = 0;
+    for walk in 0u32..60 {
+        let mut s = sim(&format!("set:queue=takk wait:200 set:0x1301={} {LIST}", walk % 2));
+        let mut x = walk.wrapping_mul(2_654_435_761) | 1;
+        let mut path = String::new();
+        for _ in 0..60 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let step = STEPS[(x >> 8) as usize % STEPS.len()];
+            path.push_str(step);
+            path.push(' ');
+            if step == "play" {
+                s.sys.command(PlayerCmd::PlayPause);
+                run(&mut s, "wait:1");
+            } else {
+                run(&mut s, step);
+            }
+            lost += u32::from(s.sys.ir_lease() == Lease::Lost);
+            s.draw();
+            let before = s.fb.clone();
+            s.shell.invalidate();
+            s.draw();
+            // The overlay of the volume keys blends over itself (F-UI-1).
+            let ours = s.screen().starts_with("Ir") || s.screen() == "JackTools";
+            if ours && s.fb != before && !s.shell.overlay_shown() {
+                panic!("walk {walk}: stale frame on {} after {path}", s.screen());
+            }
+        }
+        run(
+            &mut s,
+            "release:ok wait:200 hold:back wait:50 back*3 hold:back wait:50 expect-screen:Home wait:500",
+        );
+        assert!(!s.sys.ir.busy() && !s.sys.jack.on(), "walk {walk}: {path}");
+        assert_eq!(s.sys.ir_lease(), Lease::No, "walk {walk}: {path}");
+    }
+    assert!(lost > 50, "{lost}");
+}
+
 mod settings_effects {
     use super::*;
 

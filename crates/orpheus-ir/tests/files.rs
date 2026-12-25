@@ -425,7 +425,9 @@ fn macros() {
 fn searching() {
     let mut b = Bench::new(FILE);
     b.deck.search_start(Set::Known, 500, b.now());
-    b.run(1300);
+    // Stopped in the pause after Sony's second frame (the third would begin
+    // in the engine's ramp down).
+    b.run(1280);
     b.deck.stop();
     b.run(300);
     // Samsung 108 ms + 500, NEC 108 + 500, Sony.

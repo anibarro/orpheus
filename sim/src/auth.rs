@@ -12,9 +12,9 @@ use embassy_futures::block_on;
 use orpheus_apps::services::{
     AuthEntry, AuthOutcome, AuthRequest, Code, UsbState, VaultState, auth_event, other,
 };
+use orpheus_hid::Layout;
 use orpheus_hid::host::FakeHost;
 use orpheus_hid::typist::{self, Transport, TypistConfig};
-use orpheus_hid::Layout;
 use orpheus_otp::service::{Authenticator, Event as AuthEvent, Job, SCRATCH};
 use orpheus_otp::vault::SECTOR;
 use orpheus_otp::{Storage, service};

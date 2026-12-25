@@ -61,11 +61,10 @@ const DLG_NOT_YET: u16 = 0x1501;
 /// The link as the cable's row shows it.
 fn link_label(l: Link) -> Str {
     match l {
-        Link::Off => Str::RemConnect,
+        Link::Off | Link::Taken => Str::RemConnect,
         Link::Waiting => Str::RemWaiting,
         Link::Live => Str::RemConnected,
         Link::Asleep => Str::RemAsleep,
-        Link::Taken => Str::RemTaken,
     }
 }
 
@@ -377,6 +376,7 @@ impl PresentScreen {
     fn trouble(s: &Shown) -> Option<Str> {
         (s.link != Link::Live).then(|| match s.link {
             Link::Off => Str::BtNotConnected,
+            Link::Taken => Str::RemTaken,
             l => link_label(l),
         })
     }

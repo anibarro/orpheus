@@ -26,6 +26,8 @@ mod pictures;
 mod player;
 mod radio;
 mod recorder;
+#[cfg(feature = "remote")]
+mod remote;
 mod rows;
 #[cfg(feature = "salvo")]
 mod salvo;
@@ -33,8 +35,6 @@ mod salvo;
 mod seq;
 #[cfg(feature = "games")]
 mod solitaire;
-#[cfg(feature = "remote")]
-mod remote;
 #[cfg(feature = "sound-card")]
 mod soundcard;
 mod steps;
@@ -68,11 +68,11 @@ pub use pictures::PictureScreen;
 pub use player::{EqualiserScreen, NowPlayingScreen};
 pub use radio::{PresetsScreen, RadioScreen};
 pub use recorder::RecorderScreen;
+#[cfg(feature = "remote")]
+pub use remote::{PresentScreen, RemoteListScreen, RemoteView};
 pub use rows::{MAX_ROWS, RowData, Rows};
 #[cfg(feature = "seq")]
 pub use seq::{GridScreen, KeysScreen, LiveScreen, SeqEdit, SeqEditScreen, SeqListScreen, SongScreen};
-#[cfg(feature = "remote")]
-pub use remote::{PresentScreen, RemoteListScreen, RemoteView};
 #[cfg(feature = "sound-card")]
 pub use soundcard::SoundCardScreen;
 pub use steps::{DAY_SHORT, StepsScreen, push_distance, push_energy, push_grouped, steps_hint};

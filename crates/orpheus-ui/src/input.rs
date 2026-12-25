@@ -653,6 +653,24 @@ mod tests {
         assert_eq!(drain(&mut m, 0), [(Key::Down, KeyPhase::Down), (Key::Next, KeyPhase::Down)]);
     }
 
+    /// UI-6b: with the screen dark in a show the remote's keys pass and do
+    /// not wake it; Back and Menu do, and locked keys stay locked (the
+    /// Power key's own rules are the shell's).
+    #[cfg(feature = "key-rules")]
+    #[test]
+    fn dark_keys() {
+        let mut g = KeyGate::new();
+        (g.screen_on, g.dark_keys) = (false, true);
+        for k in Key::ALL {
+            let pass = !matches!(k, Key::Back | Key::Menu);
+            let mut g2 = g;
+            assert_eq!(matches!(g2.filter(k, KeyPhase::Down), Gate::Pass(..)), pass, "{k:?}");
+            let mut locked = g;
+            (locked.locked, locked.when_locked) = (true, LockedKeys::None);
+            assert_eq!(matches!(locked.filter(k, KeyPhase::Down), Gate::Pass(..)), k == Key::Power, "{k:?}");
+        }
+    }
+
     #[test]
     fn gate_wake_and_lock() {
         let mut g = KeyGate::new();

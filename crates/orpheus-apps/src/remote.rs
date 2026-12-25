@@ -475,3 +475,57 @@ pub fn link_changed<S: RemoteService + ?Sized>(s: &mut S) {
         s.remote_request(Request::Disconnect);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use crate::settings::{SettingsCache, all, def};
+
+    /// Every setting is in the table, packed without overlaps, valid by
+    /// default and in the effects manifest (VER-13); four store keys, whose
+    /// defaults hold those of their fields.
+    #[test]
+    fn settings_table() {
+        let manifest = include_str!("../../../tests/settings/effects.toml");
+        let cache = SettingsCache::new();
+        let mut used = std::collections::BTreeMap::<u16, u16>::new();
+        for s in &SETTINGS {
+            assert!(def(s.id).is_some_and(|d| d.id == s.id), "{:#06x}", s.id.0);
+            assert_eq!(s.validate(s.default), s.default);
+            assert_eq!(cache.get(s.id), s.default, "{:#06x}", s.id.0);
+            let key = std::format!("id = \"0x{:04X}\"", s.id.0);
+            assert!(manifest.contains(&key), "{key} missing from tests/settings/effects.toml");
+            if let Some((w, shift, bits)) = s.pack {
+                assert!(def(w).is_some_and(Setting::stored));
+                let mask = (((1u32 << bits) - 1) << shift) as u16;
+                let u = used.entry(w.0).or_default();
+                assert_eq!(*u & mask, 0, "{:#06x} overlaps", s.id.0);
+                *u |= mask;
+            }
+        }
+        assert_eq!(all().filter(|s| (s.id.0 >> 8) == 0x15 && s.stored()).count(), STORED_SETTINGS);
+        assert_eq!((PROFILES.len(), ACTIONS.len()), (Profile::ALL.len(), 32));
+        assert_eq!(key_id(CUSTOM_KEYS - 1), SettingId(0x1517));
+    }
+
+    /// The timer: it runs with the show, keeps its time between shows, and
+    /// a reset during a show starts it over.
+    #[test]
+    fn the_show() {
+        let s = |n: u64| Instant(n * 1000);
+        let mut r = Remote::new();
+        r.show(true, s(10));
+        r.show(true, s(20));
+        assert_eq!(r.seconds(s(25)), 15, "started once");
+        r.show(false, s(30));
+        assert_eq!(r.seconds(s(99)), 20);
+        r.show(true, s(100));
+        assert_eq!(r.seconds(s(105)), 25);
+        r.reset(s(110));
+        assert!(r.running() && r.seconds(s(112)) == 2);
+        r.show(false, s(112));
+        r.reset(s(113));
+        assert_eq!(r.seconds(s(120)), 0);
+    }
+}

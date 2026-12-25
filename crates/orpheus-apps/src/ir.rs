@@ -446,13 +446,15 @@ pub fn pace<S: SettingsService + ?Sized>(s: &S) -> u32 {
     PACE_MS.get(i).copied().unwrap_or(PACE_MS[0])
 }
 
-/// Columns the open remote is shown with (1: a list).
+/// Columns the open remote is shown with (1: a list); at most two with
+/// large text.
 pub fn columns<S: SettingsService + IrService + ?Sized>(s: &S) -> u8 {
     let own = s.ir().deck.remote().columns;
+    let most = if s.setting(crate::settings::id::TEXT_SIZE) > 0 { 2 } else { u8::MAX };
     match s.setting(id::VIEW) {
         1 => 1,
-        2 if own < 2 => 3,
-        _ => own,
+        2 if own < 2 => 3.min(most),
+        _ => own.min(most),
     }
 }
 

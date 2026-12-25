@@ -436,16 +436,12 @@ impl IrRemoteScreen {
                     let edge = g.pal.mix(Role::Bg, Role::Accent, 160);
                     g.stroke_round(rect, 3, edge);
                 }
-                let (font, c) = (g.ui(focus), g.c(front));
-                g.text_in(
-                    rect.x + 2,
-                    r as i16 * row_h + base,
-                    cell - 6,
-                    label(st, i as u8),
-                    font,
-                    c,
-                    Align::Center,
-                );
+                let (text, room) = (label(st, i as u8), cell - 6);
+                // Bold only where it fits: a cut name says less.
+                let bold = g.ui(true);
+                let bold = focus && g.measure(text, bold) <= room;
+                let (font, c) = (g.ui(bold), g.c(front));
+                g.text_in(rect.x + 2, r as i16 * row_h + base, room, text, font, c, Align::Center);
             }
         }
         if bar > 0 {
@@ -540,9 +536,7 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
         } else {
             let list = &mut self.list;
             let src = ButtonsSrc(st, self.lang.get(Str::IrMacro));
-            g.with_area(Rect::new(0, CONTENT.y, w, CONTENT.h), |g| {
-                list.draw(&src, g, dirty, cx.now, Role::Bg)
-            });
+            g.with_area(Rect::new(0, 0, w, CONTENT.h), |g| list.draw(&src, g, dirty, cx.now, Role::Bg));
         }
         let key = (self.presses, st.deck.sending());
         if self.strip != Some(key) || st.deck.running().is_some() {
@@ -617,7 +611,7 @@ pub struct IrSearchScreen {
     drawn: Option<(Set, u16, bool, bool)>,
 }
 
-/// The set's name: a protocol's or "Known remotes".
+/// The set's name: a protocol's or "Known codes".
 fn set_name(s: Set, l: Lang) -> &'static str {
     match s {
         Set::Known => l.get(Str::IrKnown),

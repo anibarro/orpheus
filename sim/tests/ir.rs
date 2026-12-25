@@ -187,6 +187,10 @@ mod settings_effects {
             let s = sim(&format!("set:0x1302={v} set:irdemo=1 goto:Ir wait:50 down*2 ok wait:50"));
             assert_eq!(orpheus_apps::ir::columns(&s.sys), columns, "{v}");
         }
+        // Large text leaves room for two.
+        let s = sim("set:0x1001=1 goto:Ir wait:50 down*2 ok wait:50");
+        assert_eq!(s.sys.ir.state.title(), "TV · Samsung");
+        assert_eq!(orpheus_apps::ir::columns(&s.sys), 2);
     }
 
     /// 0x1303: the time between two codes of the search.

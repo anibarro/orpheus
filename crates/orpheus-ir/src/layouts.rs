@@ -25,7 +25,7 @@ pub const LAYOUTS: [Layout; 8] = [
         name: "TV · Samsung",
         text: "layout: grid 3
 Power = samsung 7 2
-Source = samsung 7 1
+Input = samsung 7 1
 Mute = samsung 7 15
 Vol+ = samsung 7 7
 Up = samsung 7 96
@@ -145,7 +145,7 @@ Power = rc5 20 12
         text: "layout: grid 3
 On = nec 0x4E87 0x3A
 Off = nec 0x4E87 0x39
-Source = nec 0x4E87 0x10
+Input = nec 0x4E87 0x10
 Vol+ = nec 0x4E87 0x08
 Up = nec 0x4E87 0x13
 Mute = nec 0x4E87 0x59

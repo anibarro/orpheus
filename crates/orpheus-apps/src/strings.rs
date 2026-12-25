@@ -1248,7 +1248,7 @@ strings! {
     #[cfg(feature = "ir")]
     IrTitle = "IR remote",
     #[cfg(feature = "ir")]
-    IrHint = "IR adapter, not headphones",
+    IrHint = "Not for headphones",
     #[cfg(feature = "ir")]
     IrFavourites = "Favourites",
     #[cfg(feature = "ir")]
@@ -1260,11 +1260,11 @@ strings! {
     #[cfg(feature = "ir")]
     IrMacro = "Macro",
     #[cfg(feature = "ir")]
-    IrKnown = "Known remotes",
+    IrKnown = "Known codes",
     #[cfg(feature = "ir")]
     IrTipRunning = "OK when it reacts",
     #[cfg(feature = "ir")]
-    IrTipStopped = "OK start · ▲▼ one by one",
+    IrTipStopped = "OK start · ▲▼ step",
     #[cfg(feature = "ir")]
     IrAdd = "Add to favourites",
     #[cfg(feature = "ir")]
@@ -1296,7 +1296,7 @@ strings! {
     #[cfg(feature = "ir")]
     IrLeftOut = "left out",
     #[cfg(feature = "ir")]
-    IrVolumeKeys = "Volume keys",
+    IrVolumeKeys = "Vol keys",
     #[cfg(feature = "ir")]
     IrKeysPlayer = "Player",
     #[cfg(feature = "ir")]
@@ -1304,7 +1304,7 @@ strings! {
     #[cfg(feature = "ir")]
     IrView = "View",
     #[cfg(feature = "ir")]
-    IrViewFile = "As in the file",
+    IrViewFile = "From file",
     #[cfg(feature = "ir")]
     IrViewList = "List",
     #[cfg(feature = "ir")]
@@ -1312,7 +1312,7 @@ strings! {
     #[cfg(feature = "ir")]
     IrLoading = "Loading…",
     #[cfg(feature = "ir")]
-    IrPace = "Time per code",
+    IrPace = "Per code",
 }
 
 /// Number of strings.

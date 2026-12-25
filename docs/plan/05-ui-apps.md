@@ -2627,8 +2627,8 @@ player, with an adapter or on a device).**
 * **Built in**: TV (Samsung, LG, Sony, Panasonic, RC5), amplifier and CD
   player (RC5), projector (InFocus). No air conditioner: no code we may
   bundle; the manual shows how to write one.
-* **Screens**: OK sends while held. Volume keys (player / this remote), View
-  (as in the file / list / grid) and Time per code (1, 0.5, 2, 4 s) are in
+* **Screens**: OK sends while held. Vol keys (player / this remote), View
+  (from file / list / grid) and Per code (1, 0.5, 2, 4 s) are in
   the menus, packed in the word `0x1380`.
 * **For the player**: `IrState` is needed only while the app is open
   (`IrService::ir_focus`); its size and what else is missing are in the

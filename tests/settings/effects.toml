@@ -2697,7 +2697,7 @@ cover = { "seq-play" = ["crates/orpheus-apps/src/seq.rs::tests::settings_table"]
 
 [[setting]]
 id = "0x1301"
-name = "IR remote › a remote › Menu › Volume keys"
+name = "IR remote › a remote › Menu › Vol keys"
 scope = "local"
 values = ["Player", "This remote"]
 default = 0
@@ -2711,7 +2711,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1301"], "@servic
 id = "0x1302"
 name = "IR remote › a remote › Menu › View"
 scope = "local"
-values = ["As in the file", "List", "Grid"]
+values = ["From file", "List", "Grid"]
 default = 0
 contexts = ["IrRemote", "IrRemote.List"]
 unaffected = ["@screens", "@services", "audio"]
@@ -2721,7 +2721,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1302"], "@servic
 
 [[setting]]
 id = "0x1303"
-name = "IR remote › Find a code › Menu › Time per code"
+name = "IR remote › Find a code › Menu › Per code"
 scope = "local"
 values = ["1 s", "0.5 s", "2 s", "4 s"]
 default = 0

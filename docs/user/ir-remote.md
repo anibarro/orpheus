@@ -21,20 +21,20 @@ Panasonic, RC5), an amplifier and a CD player (RC5), a projector (InFocus).
 |---|---|
 | **OK** | Send the button; hold it to repeat |
 | **Up / Down / Prev / Next** | Move |
-| **Menu** | Add to favourites (or remove), View, Volume keys |
+| **Menu** | Add to favourites (or remove), View, Vol keys |
 | **Back** | Stop a macro; back to the list |
 
 The line at the bottom shows the last code sent. **View** is a list, a grid
-or what the file asks for. **Volume keys** can press the remote's volume
+or what the file asks for. **Vol keys** can press the remote's volume
 buttons.
 
 ## Find a code
 
 For a device whose remote you do not have. Point the adapter at it, choose
-a protocol with **Prev / Next** ("Known remotes" first) and press **OK**: a
+a protocol with **Prev / Next** ("Known codes" first) and press **OK**: a
 power code goes out every second. Press OK when the device reacts, then
 **Up** to go back one code at a time. **Menu** keeps the code as a
-favourite and sets the time per code.
+favourite and sets the time for each (Per code).
 
 ## Your own files
 

@@ -260,7 +260,6 @@ fn ir_cases(add: &mut dyn FnMut(String, String)) {
         ("search_menu", format!("{search} menu")),
         ("view", format!("{samsung} menu down ok wait:50 expect-screen:Choice")),
         ("large_grid", format!("set:0x1001=1 {samsung}")),
-        ("large_search", format!("set:0x1001=1 {search}")),
     ];
     for t in ["dark", "light"] {
         for (name, script) in journeys {

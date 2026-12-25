@@ -59,8 +59,9 @@ misreading shared by both is possible; the captures are the outside check.
 * The search's NEC power functions (8 first, then others) are a guess at
   what is common.
 * No air-conditioner codes are built in; Sony has no digits or standby-only
-  key for want of an unambiguous source. LIRC's RC5/RC6 and `toggle_bit`
-  remotes are left out and counted.
+  key for want of an unambiguous source. LIRC's RC5/RC6
+  remotes are left out and counted; with the old `toggle_bit` keyword codes
+  are sent without toggling.
 * `cargo clippy -p orpheus-ir` alone fails in `orpheus-synth/src/fx.rs`
   (`needless_return` without the `delay` feature; older than this package);
   the workspace run is clean.

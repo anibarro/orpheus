@@ -2617,8 +2617,9 @@ player, with an adapter or on a device).**
   notations for the decoder that checks them; Samsung and Kaseikyo, only in
   the second, are checked against captures published by others.
 * **LIRC**: space-encoded and raw remotes. RC5, RC6, RC-MM and the other
-  encodings are left out and counted; `toggle_bit` (not `_mask`) and
-  two-code keys likewise.
+  encodings are left out and counted, and so are keys with several codes.
+  `toggle_bit_mask` works; with the older `toggle_bit` the code is sent as
+  written, without toggling.
 * **Files**: at most 16 KiB and 96 buttons each, 24 files listed from
   `/IR/` (`.txt .ir .conf .csv .hex`; the format is found from the text).
   The own format is described in `orpheus_ir::own` and the manual.

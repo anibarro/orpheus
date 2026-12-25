@@ -50,7 +50,30 @@ account. The first version had the journal compiled in without the feature:
 5,365 B less room for code and a stack margin of 3,856 B, so it is behind
 the feature too.
 
-**Tests.** @TESTS
+**Tests** (merged tree, integration 028e134e).
+
+* Vault: 10 power-cut tests (`orpheus-otp/tests/powercut.rs`: a cut at each
+  step of set-up, edits, compaction, wipe, PIN ↔ passphrase and changes of
+  either; the old vault's fixture; a newer journal left alone), run with the
+  feature; `xtask test host` also runs the crate without it, as the
+  firmware has it.
+* Fuzz, 240 s each on a busy machine, no crash: `otp_journal` (new) 16,456
+  runs, `otp_vault` 58,742, `otp_uri` 19,736,771.
+* `TextEntry`: unit tests and the property `any_keys` (4,000 cases). It
+  found a bug in the merged run: holding OK on the delete key of an empty
+  field reported an edit. Fixed, with
+  `regress_text_entry_clear_of_nothing_is_no_edit`.
+* Simulator: 12 journeys (`sim/tests/auth_entry.rs`), one of them with the
+  display turned by 180°; 10 more screens in the screen reader's lint; 115
+  new goldens `auth_type_*`; no existing golden changed.
+* Gate steps, run singly: fmt, clippy (both, and the firmware's with
+  `otp-entry`), `test host`, `test golden`, `settings-matrix --check`, `brand --check`, `build`,
+  `size --check`, `check-resident`, `stack --check` (feature off): pass.
+  `site --check`: **fails** on `docs/user/music.md` (617 words of 600), which
+  comes from the merge of AU-10, not from here.
+* Not run: anything on a player; `cargo xtask gate` as a whole; coverage,
+  ASan, Miri; the `ui_keys` fuzzer (it cannot reach these
+  screens: they need `set:otpentry=on`).
 
 **Questions for the owner.** (The conservative answer is what is built.)
 

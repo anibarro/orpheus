@@ -117,6 +117,9 @@ static ON: AtomicBool = AtomicBool::new(false);
 static SHARED: AtomicPtr<Shared> = AtomicPtr::new(core::ptr::null_mut());
 /// The UI looks at the profile.
 static READING: AtomicBool = AtomicBool::new(false);
+/// It has stopped ([`quiet`]; stays set until the next look).
+static READ_DONE: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
 /// Counts changes for the UI ([`crate::services::Fw::sync_jack`]).
 pub static GEN: AtomicU32 = AtomicU32::new(0);
 /// The DAC code of the user's volume, set when the mode ends.
@@ -180,6 +183,7 @@ pub fn with_profile(f: &mut dyn FnMut(&Profile)) {
         f(p);
     }
     READING.store(false, Ordering::SeqCst);
+    READ_DONE.signal(());
 }
 
 #[must_use]
@@ -391,10 +395,11 @@ fn wanted() -> bool {
         || radio_on()
 }
 
-/// Until the UI has stopped looking at the profile.
+/// Until the UI has stopped looking at the profile. A signal, no timer: this
+/// task preempts the one it waits for (02 §3.2 item 7).
 async fn quiet() {
     while READING.load(Ordering::SeqCst) {
-        Timer::after_millis(1).await;
+        READ_DONE.wait().await;
     }
 }
 

@@ -202,7 +202,7 @@ const LISTS_BYTES: usize = 0;
 /// The playlists' state (`crate::playlists`), after the place.
 #[cfg(feature = "playlists")]
 type Lists = Option<crate::playlists::State>;
-const _: () = assert!(crate::audio::ARENA - STATE >= 60_008 + 2048);
+const _: () = assert!(crate::pool::ARENA - STATE >= 60_008 + 2048);
 const SLOT_BYTES: usize = (core::mem::size_of::<Slot>() + 7) & !7;
 
 /// Where the [`Slot`] is ([`init`]); only the card task touches it.
@@ -495,6 +495,7 @@ pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
         }
         let dt = time::now_us() - t0;
         let _ = select(
+            // WAITS: rest
             Timer::after_micros(dt.clamp(2_000, 100_000)),
             select3(
                 crate::audio::CMDS.ready_to_receive(),
@@ -708,6 +709,7 @@ pub async fn sample(vol: &mut Vol, srv: &mut Server, seed: u32) -> bool {
         }
         // At most half the CPU, as the card walk (`build_all_queue`).
         let took = embassy_time::Instant::now().saturating_duration_since(t0);
+        // WAITS: rest
         embassy_time::Timer::after(took.max(embassy_time::Duration::from_millis(2))).await;
     }
     if k == 0 {

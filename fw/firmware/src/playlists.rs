@@ -43,7 +43,8 @@ const _: () = assert!(
         && desk::NEW == playlist::NEW
 );
 /// What a chore is lent at least (`audio::chores`).
-const _: () = assert!(core::mem::size_of::<Work>() + core::mem::align_of::<Work>() <= 2048);
+const _: () =
+    assert!(core::mem::size_of::<Work>() + core::mem::align_of::<Work>() <= orpheus_audio::pool::SPARE);
 
 /// A step outside a chore ends its card operations after this.
 const IDLE_US: u32 = 15_000;
@@ -543,6 +544,7 @@ pub async fn queue(
         }
         // Thread mode (the screen, USB) gets its turns.
         let took = u64::from(crate::audio::now32().wrapping_sub(t0));
+        // WAITS: rest
         embassy_time::Timer::after_micros((took / 4).max(200)).await;
     }
 }
@@ -559,6 +561,7 @@ pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8]) {
             let _ = media::PLAY.try_receive();
         }
         step(vol, srv, mem).await;
+        // WAITS: rest
         embassy_time::Timer::after_micros(200).await;
     }
 }

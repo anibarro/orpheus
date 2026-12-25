@@ -124,6 +124,7 @@ impl Uart {
             if reg::sta(self.n).read() & reg::sta::UTBB == 0 {
                 return true;
             }
+            // WAITS: hardware (the UART)
             Timer::after_micros(500).await;
         }
         false
@@ -178,6 +179,7 @@ impl Uart {
                 if waits > 200 {
                     return false;
                 }
+                // WAITS: hardware (the UART)
                 Timer::after_micros(500).await;
             }
         }

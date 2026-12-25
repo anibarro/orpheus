@@ -24,7 +24,7 @@ use orpheus_ui::Key;
 use serde::Deserialize;
 
 use super::mask::{self, Compared, MaskFile, Masks};
-use super::player::{self, Player, SimPlayer, UsbPlayer};
+use super::player::{self, Player, RunImage, SimPlayer, UsbPlayer};
 use super::script::{self, Item, Step};
 use crate::args::Args;
 use crate::util::{log, out_dir, root};
@@ -655,7 +655,13 @@ fn stamp() -> String {
 }
 
 /// Write `summary.txt`, `summary.json` and `index.html`; returns the text.
-pub fn write_report(out: &Path, player: &str, results: &[JourneyResult], notes: &[String]) -> Result<String> {
+pub fn write_report(
+    out: &Path,
+    player: &str,
+    image: &RunImage,
+    results: &[JourneyResult],
+    notes: &[String],
+) -> Result<String> {
     let mut t = String::new();
     let failed = results.iter().filter(|r| !r.pass()).count();
     let _ = writeln!(t, "Orpheus on-device suite ({player}): {} journeys, {failed} failed", results.len());
@@ -721,6 +727,8 @@ pub fn write_report(out: &Path, player: &str, results: &[JourneyResult], notes: 
     std::fs::write(out.join("summary.txt"), &t)?;
     let json = serde_json::json!({
         "player": player,
+        "slot": image.slot,
+        "build": image.build,
         "pass": failed == 0,
         "notes": notes,
         "journeys": results.iter().map(|r| serde_json::json!({
@@ -870,7 +878,8 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         }
         &mut usb
     };
-    let mut notes = Vec::new();
+    let image = player::image(p);
+    let mut notes = vec![format!("image: {image}")];
     // Baseline: uptime, fault record; nothing playing (the mini-player
     // would change Home).
     let h0 = p.health()?;
@@ -948,7 +957,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         // CLAUDE.md rule 4: every test ends in a reboot.
         p.reboot()?;
     }
-    let text = write_report(&out, if sim { "simulator" } else { "player" }, &results, &notes)?;
+    let text = write_report(&out, if sim { "simulator" } else { "player" }, &image, &results, &notes)?;
     print!("{text}");
     let failed =
         results.iter().filter(|r| !r.pass()).count() + notes.iter().filter(|n| n.starts_with("FAIL")).count();
@@ -1042,7 +1051,7 @@ mod tests {
             }
             results.push(r);
         }
-        let t = write_report(&out, "simulator", &results, &[]).unwrap();
+        let t = write_report(&out, "simulator", &RunImage::default(), &results, &[]).unwrap();
         assert!(t.contains(", 0 failed"));
         assert!(out.join("index.html").exists() && out.join("summary.json").exists());
         assert!(out.join(&js[0].name).join(format!("{}.diff.png", results[0].shots[0].name)).exists());
@@ -1095,7 +1104,7 @@ mod tests {
         let exp = expected(&f, &[&missing]).unwrap();
         let r = run_journey(&mut p, &f, &missing, &exp, &masks, &homes, &out);
         assert!(r.pass() && r.skipped.is_some(), "{r:?}");
-        let t = write_report(&out, "simulator", &[r], &[]).unwrap();
+        let t = write_report(&out, "simulator", &RunImage::default(), &[r], &[]).unwrap();
         assert!(t.contains("needs            skip") && t.contains("skipped: `books status`"), "{t}");
         let there = j("books status ~ ^books: lib=");
         let r = run_journey(&mut p, &f, &there, &exp, &masks, &homes, &out);
@@ -1120,7 +1129,7 @@ mod tests {
         assert!(!r.pass());
         let out = std::env::temp_dir().join(format!("orpheus-suite-r-{}", std::process::id()));
         std::fs::create_dir_all(&out).unwrap();
-        let t = write_report(&out, "player", &[r], &[]).unwrap();
+        let t = write_report(&out, "player", &RunImage::default(), &[r], &[]).unwrap();
         assert!(t.contains("1 failed") && t.contains("3 pixels differ") && t.contains("FAILED: no match"));
         assert!(t.contains("!s@v:3/0,10"), "{t}");
         let _ = std::fs::remove_dir_all(&out);

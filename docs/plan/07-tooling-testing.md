@@ -1144,6 +1144,13 @@ replayable), `summary.txt`/`.json`, `index.html` (nine inline SVG charts
 with the budgets dashed and findings marked; no scripts, no CDN). Player
 runs also write `metrics/soak/<scenario>-<UTC>-seed<N>.csv` and a row in
 `metrics/soak/history.csv` (the previous row of the scenario is printed).
+In both, `slot` and `build` are the image that ran, read from the player at
+the start (`boot status`, `INFO`); `commit` in the history is only the host
+tool's. Rows from before 2026-12-25 have them empty. `dev suite`, `dev
+fuzz-ui` and `dev msc-bench` name the slot and the build in their reports as
+well; `dev prof` always kept the build id. A finding keeps the player's log
+lines since its boot (the `pcm: head … ub=` label), as `# log:` lines in the
+saved sequence and as notes in the summary.
 
 Findings: replayed from a fresh boot each time (prologue as above): the
 last 2, 4, 8 … actions until it reproduces, then `ddmin`, at most

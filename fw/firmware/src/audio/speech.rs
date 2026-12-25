@@ -326,7 +326,7 @@ pub(super) async fn wait() {
 
 /// The card is with USB (`release`): speech alone until the card comes
 /// back (this future is dropped then).
-pub(super) async fn serve() -> core::convert::Infallible {
+pub(crate) async fn serve() -> core::convert::Infallible {
     loop {
         alone();
         wait().await;

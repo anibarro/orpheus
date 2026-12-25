@@ -171,6 +171,17 @@ pub struct Media {
     indexed: HashSet<u32>,
     win0: u32,
     pending_win: Option<(u32, u64)>,
+    /// Set: every folder and library list opened from now on is empty, and
+    /// the card needs this many ms to say so. (Elsewhere the simulator
+    /// answers at once; the player never does.)
+    pub empty_after_ms: Option<u64>,
+    /// The card task cannot answer the text viewer (a failed read, or the
+    /// profiler has the memory the window goes through): requests are lost.
+    pub text_lost: bool,
+    /// Time left until that answer; `Some(0)` once it is given.
+    empty_left: Option<u64>,
+    /// The library list opened last under `empty_after_ms`.
+    empty_list: LibList,
     text: Vec<u8>,
     text_file: Option<FileRef>,
     text_win: u32,
@@ -275,6 +286,10 @@ impl Media {
             indexed: HashSet::new(),
             win0: 0,
             pending_win: None,
+            empty_after_ms: None,
+            text_lost: false,
+            empty_left: None,
+            empty_list: LibList::Artists,
             text: Vec::new(),
             text_file: None,
             text_win: 0,
@@ -553,6 +568,12 @@ impl Media {
     }
 
     pub fn browse(&mut self, dir: DirId, filter: BrowseFilter) -> Listing {
+        if let Some(ms) = self.empty_after_ms {
+            self.empty_left = Some(ms);
+            self.rows.clear();
+            self.listing = Listing { dir, count: 0, sorted: false, complete: false };
+            return self.listing;
+        }
         if self.listing.dir == dir && self.filter == filter && !self.rows.is_empty() {
             return self.listing;
         }
@@ -728,7 +749,7 @@ impl Media {
             && offset >= ws
             && (offset as usize + 600 <= ws as usize + win.len()
                 || ws as usize + win.len() == self.text.len());
-        if !have {
+        if !have && !self.text_lost {
             self.text_pending = Some((offset.saturating_sub(512) / 512 * 512, LOAD_MS));
         }
     }
@@ -1296,6 +1317,15 @@ impl Media {
             self.win0 = w;
             self.data(data::BROWSE);
         }
+        if let Some(left) = self.empty_left.filter(|l| *l > 0) {
+            self.empty_left = Some(left.saturating_sub(ms));
+            if left <= ms {
+                self.listing.complete = true;
+                self.listing.sorted = true;
+                self.data(data::BROWSE);
+                self.data(data::LIBRARY);
+            }
+        }
         if let Some(t) = tick(&mut self.text_pending) {
             self.text_win = t;
             self.data(data::TEXT);
@@ -1502,6 +1532,11 @@ impl Media {
     }
 
     pub fn lib_open(&mut self, list: LibList) -> LibListing {
+        if let Some(ms) = self.empty_after_ms {
+            self.empty_left = Some(ms);
+            self.empty_list = list;
+            return LibListing { list, count: 0, complete: false };
+        }
         if !list.in_library() {
             return self.lists.open(self.vol.as_mut().expect("mounted"), list);
         }
@@ -1511,6 +1546,9 @@ impl Media {
     }
 
     pub fn lib_listing(&self) -> LibListing {
+        if let Some(left) = self.empty_left {
+            return LibListing { list: self.empty_list, count: 0, complete: left == 0 };
+        }
         if let Some(l) = self.lists.listing() {
             return l;
         }

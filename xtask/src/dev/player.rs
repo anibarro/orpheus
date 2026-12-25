@@ -101,6 +101,56 @@ pub struct Health {
     pub stack_size: u32,
 }
 
+/// The firmware image a run was made on, read from the player: the slot
+/// stage 2 started and the running build's id. The host's commit says only
+/// which tool ran (2026-12-25: a soak of the old image in slot B was filed
+/// under the commit of the new one).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunImage {
+    /// `A`, `B`, or empty when the firmware does not say.
+    pub slot: String,
+    /// The build id, or `simulator`; empty when it could not be read.
+    pub build: String,
+}
+
+impl RunImage {
+    /// From the reply of `boot status` (`slot B, start 1`) and the build id.
+    pub fn new(boot_status: &str, build: String) -> Self {
+        let slot = boot_status
+            .trim()
+            .strip_prefix("slot ")
+            .and_then(|r| r.split([',', ' ']).next())
+            .filter(|s| matches!(*s, "A" | "B"))
+            .unwrap_or_default();
+        Self { slot: slot.into(), build }
+    }
+}
+
+impl std::fmt::Display for RunImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let or = |s: &'_ str| if s.is_empty() { "unknown".to_string() } else { s.to_string() };
+        write!(f, "slot {}, build {}", or(&self.slot), or(&self.build))
+    }
+}
+
+/// `INFO`'s build id: text where it is printable, else hex.
+pub fn build_text(id: &[u8]) -> String {
+    if id.iter().all(|&c| c == 0 || c.is_ascii_graphic()) {
+        String::from_utf8_lossy(id).trim_end_matches('\0').to_string()
+    } else {
+        id.iter().map(|x| format!("{x:02x}")).collect()
+    }
+}
+
+/// The image `p` runs now (best effort: unknown parts stay empty).
+pub fn image(p: &mut dyn Player) -> RunImage {
+    let boot = regex::Regex::new("^slot |^not started|^unknown")
+        .ok()
+        .and_then(|re| command(p, "boot status", Some(&re), 3000).ok())
+        .unwrap_or_default();
+    RunImage::new(&boot, p.build_id().unwrap_or_default())
+}
+
 pub trait Player {
     /// A key edge (`orpheus_ui::Key`; never Power: the script refuses it).
     fn key(&mut self, k: Key, down: bool) -> Result<()>;
@@ -113,6 +163,10 @@ pub trait Player {
     /// The frame buffer, RGB565.
     fn frame(&mut self) -> Result<Vec<u16>>;
     fn health(&mut self) -> Result<Health>;
+    /// The running build's id (`INFO`); the simulator has none.
+    fn build_id(&mut self) -> Result<String> {
+        Ok("simulator".into())
+    }
     /// The fault record (it survives resets), if one was written.
     fn fault(&mut self) -> Result<Option<FaultRecord>>;
     /// The firmware's log ring, oldest line first (empty where there is
@@ -370,6 +424,9 @@ impl Player for UsbPlayer {
     fn health(&mut self) -> Result<Health> {
         let i = self.d()?.info()?;
         Ok(Health { uptime_ms: i.uptime_ms, stack_free: i.reserved & 0xFFFF, stack_size: i.reserved >> 16 })
+    }
+    fn build_id(&mut self) -> Result<String> {
+        Ok(build_text(&self.d()?.info()?.build_id))
     }
     fn fault(&mut self) -> Result<Option<FaultRecord>> {
         Ok(FaultRecord::from_bytes(&self.d()?.peek(fault::BASE, fault::SIZE)?))

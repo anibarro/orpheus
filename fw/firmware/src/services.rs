@@ -426,7 +426,13 @@ impl Fw {
                 self.wanted.filter(|_| changed)
             }
             media::tag::TEXT => {
-                *self.text = *media::TEXT.borrow(cs).borrow();
+                if let Some([dir, index, offset, len]) =
+                    atj2157_hal::prof::parcel_take(cs, &mut self.text.buf)
+                {
+                    self.text.file = FileRef { dir, index };
+                    self.text.offset = offset;
+                    self.text.len = len;
+                }
                 None
             }
             media::tag::QUEUE => {
@@ -2098,7 +2104,7 @@ impl AuthService for Fw {
     // the decoded entry sat in the frame above the code's HMAC (VER-10).
     #[inline(never)]
     fn auth_entry(&mut self, i: usize) -> Option<AuthEntry> {
-        embassy_futures::block_on(self.auth.entry(i)).ok().map(|e| AuthEntry::of(&e))
+        embassy_futures::block_on(core::pin::pin!(self.auth.entry(i))).ok().map(|e| AuthEntry::of(&e))
     }
     fn auth_code(&mut self, i: usize) -> Option<Code> {
         self.auth_code_now(i, crate::vault::unix_now())

@@ -140,6 +140,10 @@ then passed with it).
 | UI-4b: missing entries counted as places in the queue: a list with 300 of them at its start did not play, one with 200 gave 56 tracks | 12-25 | UI-4b | `orpheus-playlist` `tests/desk.rs::regress_missing_entries_take_no_place_in_the_queue` | new, R |
 | UI-4b with BOOK-3: a book read aloud got no card work until a playlist's (thousands of entries: minutes) was done; an alert waited too when nothing played | 12-25 | UI-4b | `orpheus-audio` `chore::tests::regress_a_long_playlist_leaves_read_aloud_its_turns` (while a track plays; the idle and paused loops need a check on the player) | new, R |
 | BOOK-3: "CHAPTER I." was spoken "chapter I" (the letter): an initial's rule came before the Roman numerals | 12-25 | BOOK-3 | `orpheus-tts` `convert::tests::regress_chapter_one_was_a_letter` | new |
+| Format card failed on a card that stays busy for more than a second (the write was given up at 1.0 s) | 12-25 | DEVICE | `orpheus_sdcard::regress_write_given_up_while_the_card_was_still_busy`; `dev ram sd --test sd --arg 0xE4A5E001 --arg LBA` (overwrites that part of the card) | new |
+| After a failed format, or with an unreadable card, the card task ended: no second try, storage requests never answered | 12-25 | DEVICE | on the player: Settings › Storage › Format card with an unreadable card | device (card task glue) |
+| Format card on an unreadable card failed at once (RAM-1 with the rescue path: the card's only bounce block was taken for good by the first, dropped `Card`) | 12-25 | DEVICE | `orpheus_sdcard::regress_card_opened_once_only`; on the player as the row above | new |
+| An empty folder in Files, or an empty list in Music, stayed a blank screen (the card's answer comes after the first draw and asked for no full repaint; the simulator answered at once) | 12-25 | DEVICE | `sim/tests/media.rs::regress_empty_folder_stayed_blank` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

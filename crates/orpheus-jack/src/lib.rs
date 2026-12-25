@@ -5,6 +5,8 @@
 //! * [`keyed`]: a carrier keyed on and off by a list of (on, samples)
 //!   segments, repeated while a key is held: infrared codes through an IR
 //!   adapter (WP JACK-2 builds the lists), tone keying.
+//! * [`generator`]: the signal generator.
+//! * [`guard`]: no constant level leaves the engine unnoticed.
 //! * [`level`]: levels in tenths of a dB below full scale.
 //! * [`limits`]: what the output may do. Everything the player's output
 //!   has not been measured for (U-AUD-15, U-AUD-16) is refused.
@@ -20,6 +22,8 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod generator;
+pub mod guard;
 pub mod keyed;
 pub mod level;
 pub mod limits;

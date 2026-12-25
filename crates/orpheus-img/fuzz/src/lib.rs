@@ -209,10 +209,15 @@ pub fn region(data: &[u8]) {
     }
 }
 
-/// Only a frame of one baseline scan is decoded in parts; the others give
-/// less detail in the smaller arena.
+/// Only a frame of one baseline scan with all its components is decoded in
+/// parts; the others give less detail in the smaller arena.
 fn baseline(pic: &[u8]) -> bool {
-    let sos = pic.windows(2).filter(|w| w[0] == 0xFF && w[1] == 0xDA).count();
-    let prog = pic.windows(2).any(|w| w[0] == 0xFF && w[1] == 0xC2);
-    sos == 1 && !prog
+    let at = |m: u8| pic.windows(2).filter(move |w| w[0] == 0xFF && w[1] == m).count();
+    let after = |m: u8, k: usize| {
+        let i = pic.windows(2).position(|w| w[0] == 0xFF && w[1] == m)?;
+        pic.get(i + k).copied()
+    };
+    // The components: byte 9 of a frame header, 4 of a scan header.
+    let frame = after(0xC0, 9).or(after(0xC1, 9));
+    at(0xDA) == 1 && at(0xC2) == 0 && at(0xC0) + at(0xC1) == 1 && frame == after(0xDA, 4)
 }

@@ -162,6 +162,7 @@ pub fn decode(data: &[u8], w: u16, h: u16, fill: bool, quarter: u8) -> Result<(V
     let info = dec.info();
     match r {
         Ok(()) => {}
+        Err(Error::Unsupported(orpheus_img::Unsupported::Pixels)) => return Err(PicError::TooLarge),
         Err(Error::UnknownFormat | Error::Unsupported(_)) => return Err(PicError::Unsupported),
         Err(Error::Arena { .. }) => return Err(PicError::TooLarge),
         Err(Error::Corrupt | Error::Truncated) => return Err(PicError::Corrupt),

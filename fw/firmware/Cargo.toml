@@ -28,7 +28,7 @@ orpheus-index = { path = "../../crates/orpheus-index" }
 orpheus-library = { path = "../../crates/orpheus-library" }
 orpheus-bt = { path = "../../crates/orpheus-bt" }
 orpheus-fm = { path = "../../crates/orpheus-fm" }
-orpheus-img = { path = "../../crates/orpheus-img" }
+orpheus-img = { path = "../../crates/orpheus-img", default-features = false }
 orpheus-meta = { path = "../../crates/orpheus-meta" }
 orpheus-steps = { path = "../../crates/orpheus-steps" }
 orpheus-hid = { path = "../../crates/orpheus-hid" }

@@ -509,6 +509,18 @@ thumbnail file). None holds a full image.
 | BMP, QOI | Row streaming | 1 line |
 | Scaler | Box filter down-scaling with per-column accumulators; bilinear up-scaling for small images; EXIF orientation applied at the sink | 2 KiB |
 
+**Limits (as built, AU-14b, 2026-12-25).** A header may claim any size, so
+work follows the data and not the claim: where a scan's data ends (a marker
+or the end of the file) its decoding ends, and a cut picture keeps what it
+showed and reports "damaged or incomplete". Pictures of more than 2^28 pixels
+(268 MP) as JPEG or 100 MP in the other formats are refused at the header
+("too large for the player"); cameras reach 200 MP, all in JPEG, and the
+other formats cost several times the work per pixel. A stored progressive
+JPEG has at most 100 scans read. No step is longer than 1,024 JPEG blocks or
+16 rows, and the card task looks for a key between two, so Back leaves any
+picture; a cover that takes more than 10 s to make while a track opens counts
+as none.
+
 With audio playing, the picture viewer has only the codec arena's lendable
 remainder; images that need more show at reduced size or wait with a "pause
 music to view" hint (PNG wider than the remainder allows, animated GIF).

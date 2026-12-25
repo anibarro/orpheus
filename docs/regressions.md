@@ -135,6 +135,8 @@ then passed with it).
 | UI-5e: the fake tuner sent a RadioText of 4n characters without the segment holding its end mark ("The Pines - Dreamers", 20 characters, never ended: the scripted station named no song) | 11-28 | UI-5e | `orpheus-fm` `radio::tests::regress_fake_rt_of_4n_characters_sends_its_end_mark` | new, R |
 | AU-13b: FM recordings clipped (the radio tape's songs and `rec start fm`: 58–74 % of the samples at full scale, RMS −1 dBFS, at every tuner volume) — the capture used the vendor's FM preset (AUX1 6 kΩ, preamp index 10, digital 25), ≈ 17 dB too hot for this tuner at the default volume, and the tuner's volume reached the ADC | 11-29 | AU-13b | `orpheus-rec/src/fmgain.rs::regress_fm_capture_peaks_below_full_scale_at_every_tuner_volume` (the measured line levels: the old preset peaks at +16.8 dBFS); on the player the suite journey `fm_level` (the meters on the last station: peaks −1…−39 dBFS, no clip) | new |
 | BOOK-3: "CHAPTER I." was spoken "chapter I" (the letter): an initial's rule came before the Roman numerals | 12-25 | BOOK-3 | `orpheus-tts` `convert::tests::regress_chapter_one_was_a_letter` | new |
+| A 4 KiB JPEG claiming 26,982 × 29,039 pixels decoded zeros for every block of the claimed size (19 s of a workstation) | 12-25 | AU-14b | `orpheus-img` `jpeg::tests::regress_blocks_decoded_after_the_data_ended`, `regress_every_scan_went_over_all_blocks` (blocks counted); input in `tests/regress/decode/` | new, R |
+| A BMP's "move" of 255 rows was one decoder step: no key was answered in it | 12-25 | AU-14b | `orpheus-img/tests/steps.rs::regress_no_step_is_long` (every format) | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

@@ -127,7 +127,7 @@ async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &PicJob,
         return PicState::Failed(PicError::TooLarge);
     };
     let Some(dec) = decoder_in(rest) else { return PicState::Failed(PicError::TooLarge) };
-    let r = run(vol, ring, &mut file, dec, &mut sink, ui_cancelled).await;
+    let r = run(vol, ring, &mut file, dec, &mut sink, ui_cancelled, u64::MAX).await;
     let _ = vol.close(file).await;
     match r {
         Ok(()) => dec.info().map_or(PicState::Failed(PicError::Corrupt), |i| PicState::Shown(pic_info(i))),
@@ -192,6 +192,7 @@ fn pic_info(i: Info) -> PicInfo {
 fn pic_error(e: orpheus_img::Error) -> PicError {
     use orpheus_img::Error as E;
     match e {
+        E::Unsupported(orpheus_img::Unsupported::Pixels) => PicError::TooLarge,
         E::UnknownFormat | E::Unsupported(_) => PicError::Unsupported,
         E::Arena { .. } => PicError::TooLarge,
         E::Corrupt | E::Truncated => PicError::Corrupt,
@@ -217,6 +218,10 @@ fn player_waiting() -> bool {
     !media::PLAY.is_empty()
 }
 
+/// The longest a cover may take to make: the track waits for it. One that
+/// takes longer counts as none (remembered, as a damaged one is).
+const ART_US: u64 = 10_000_000;
+
 /// Run a decoder over the file `f` through the stream ring until the
 /// picture is complete. Sleeps briefly after every 8 ms of work: the card
 /// task runs on the RT executor, thread mode (UI, USB, the watchdog's
@@ -228,6 +233,7 @@ async fn run(
     dec: &mut Decoder<'_>,
     sink: &mut dyn RowSink,
     cancelled: fn() -> bool,
+    limit_us: u64,
 ) -> Result<(), Stop> {
     let start = time::now_us();
     let mut t0 = start;
@@ -263,6 +269,10 @@ async fn run(
         }
         if cancelled() {
             r = Err(Stop::Cancelled);
+            break;
+        }
+        if time::now_us() - start > limit_us {
+            r = Err(Stop::Img(orpheus_img::Error::Truncated));
             break;
         }
         if time::now_us() >= next_note {
@@ -794,11 +804,11 @@ async fn decode_art(
         let t = Target { buf: &mut *bpx, stride: usize::from(ART_BIG.w), x: 0, y: 0 };
         let mut s2 = Scaler::new(wb, art(&ART_BIG), t).map_err(|_| Stop::Io)?;
         let dec = decoder_in(rest).ok_or(Stop::Io)?;
-        let r = run(vol, ring, f, dec, &mut Tee::new(&mut s1, &mut s2), player_waiting).await;
+        let r = run(vol, ring, f, dec, &mut Tee::new(&mut s1, &mut s2), player_waiting, ART_US).await;
         (r, dec.info(), Some(bpx))
     } else {
         let dec = decoder_in(rest).ok_or(Stop::Io)?;
-        let r = run(vol, ring, f, dec, &mut s1, player_waiting).await;
+        let r = run(vol, ring, f, dec, &mut s1, player_waiting, ART_US).await;
         (r, dec.info(), None)
     };
     r?;

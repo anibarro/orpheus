@@ -20,7 +20,7 @@ orpheus-settings = { path = "../../crates/orpheus-settings" }
 orpheus-usb = { path = "../../crates/orpheus-usb" }
 orpheus-pager = { path = "../../crates/orpheus-pager" }
 orpheus-audio = { path = "../../crates/orpheus-audio" }
-orpheus-codecs = { path = "../../crates/codecs" }
+orpheus-codecs = { path = "../../crates/codecs", default-features = false, features = ["wav", "mp3", "flac", "vorbis", "opus", "speex"] }
 orpheus-dsp = { path = "../../crates/orpheus-dsp" }
 orpheus-fs = { path = "../../crates/orpheus-fs" }
 orpheus-player = { path = "../../crates/orpheus-player" }
@@ -77,6 +77,11 @@ jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
 # Read aloud (M15, 05 §7.15; BOOK-3): the open book's text through the
 # speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
 read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
+# WavPack and Monkey's Audio (AU-11, 04 §4.5). Off since the merge with read
+# aloud (2026-12-25): both together left 6,536 B of room for code against the
+# floor of 16,384 B. On again with PG-4 (code banks, 02 §3.7).
+wavpack = ["orpheus-codecs/wavpack"]
+ape = ["orpheus-codecs/ape"]
 
 [lints]
 workspace = true

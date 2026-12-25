@@ -53,6 +53,12 @@ pub enum Unit {
     /// rate (A11Y-1).
     #[cfg(feature = "screen-reader")]
     Quarters,
+    /// The signal generator's units (JACK-1).
+    #[cfg(feature = "jack")]
+    Jack(crate::jack::JackUnit),
+    /// The same, 0 shown as the screen reader's (BOOK-3).
+    #[cfg(feature = "read-aloud")]
+    QuartersOrReader,
 }
 
 /// Things a row does instead of holding a value.
@@ -70,6 +76,9 @@ pub enum Action {
     Recovery,
     /// The developer rows (hidden until unlocked in About; PWR-5).
     Developer,
+    /// The USB sound card's screen (UAC-4).
+    #[cfg(feature = "sound-card")]
+    SoundCard,
 }
 
 /// Read-only screens and values.
@@ -466,7 +475,7 @@ const PLAYBACK: &[Setting] = &[
 ];
 
 /// The Home-screen mask with every app shown (`App::ALL`'s bits).
-pub const HOME_ALL: i16 = (1 << crate::App::COUNT) - 1;
+pub const HOME_ALL: i16 = ((1i32 << crate::App::COUNT) - 1) as i16;
 
 const DISPLAY: &[Setting] = &[
     // The stock levels (U-PWM-3); 0x0301 (1–16) is retired.
@@ -583,13 +592,19 @@ const RECORDING: &[Setting] = &[
     i(0x0805, Str::Folder, Info::RecFolder),
 ];
 
+/// What a connected computer gets (Settings › USB › When connected).
+const WHEN_CONNECTED: &[Choice] = &[
+    S(Str::Ask),
+    S(Str::ChargeOnly),
+    S(Str::FileTransfer),
+    S(Str::Keyboard),
+    S(Str::LastImage),
+    #[cfg(feature = "sound-card")]
+    S(Str::UsbAudio),
+];
+
 const USB: &[Setting] = &[
-    c(
-        0x0901,
-        Str::WhenConnected,
-        ch![S(Str::Ask), S(Str::ChargeOnly), S(Str::FileTransfer), S(Str::Keyboard), S(Str::LastImage)],
-        0,
-    ),
+    c(0x0901, Str::WhenConnected, WHEN_CONNECTED, 0),
     t(0x0902, Str::ReadOnlyCard, 0),
     t(0x0903, Str::DevChannel, 1),
     // USB-5 / OTP-2: the computer's layout for typed codes, digits from
@@ -597,6 +612,8 @@ const USB: &[Setting] = &[
     c(0x0904, Str::KbdLayout, ch![S(Str::KbdUs), S(Str::KbdUk), S(Str::KbdDe), S(Str::KbdFr)], 0),
     t(0x0905, Str::KeypadDigits, 0),
     t(0x0906, Str::EnterAfterCode, 1),
+    #[cfg(feature = "sound-card")]
+    a(0x0907, Str::UsbAudio, Action::SoundCard),
 ];
 
 const LANGUAGE: &[Setting] =
@@ -813,9 +830,10 @@ pub fn all() -> impl Iterator<Item = &'static Setting> {
 /// The item lists by the high byte of their keys: groups `0x01..=0x0C`
 /// in [`GROUPS`]' order, the apps' items `0x0D`, the games' `0x0E`, the
 /// reading settings `0x0F` (Books), Accessibility `0x10`, the Sequencer's
-/// `0x11` (with the `seq` feature only: the firmware's tables stay as
-/// they were) (a test holds every key to its list's byte). Plain slices,
-/// so a lookup touches one list and no closure.
+/// `0x11`, the Jack tools' `0x12`, the infrared remote's `0x13` (not here
+/// yet), the USB sound card's `0x14` (empty without their features) (a
+/// test holds every key to its list's byte). Plain slices, so a lookup
+/// touches one list and no closure.
 static LISTS: [&[Setting]; LIST_COUNT] = {
     #[cfg(feature = "games")]
     let games: &'static [Setting] = &crate::games::SETTINGS;
@@ -825,6 +843,14 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
     let books: &'static [Setting] = &crate::books::SETTINGS;
     #[cfg(not(feature = "books"))]
     let books: &'static [Setting] = &[];
+    #[cfg(feature = "seq")]
+    let seq: &'static [Setting] = &crate::seq::SETTINGS;
+    #[cfg(all(not(feature = "seq"), any(feature = "jack", feature = "sound-card")))]
+    let seq: &'static [Setting] = &[];
+    #[cfg(feature = "jack")]
+    let jack: &'static [Setting] = &crate::jack::SETTINGS;
+    #[cfg(all(not(feature = "jack"), feature = "sound-card"))]
+    let jack: &'static [Setting] = &[];
     [
         SOUND,
         PLAYBACK,
@@ -842,13 +868,26 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
         games,
         books,
         ACCESSIBILITY,
-        #[cfg(feature = "seq")]
-        &crate::seq::SETTINGS,
+        #[cfg(any(feature = "seq", feature = "jack", feature = "sound-card"))]
+        seq,
+        #[cfg(any(feature = "jack", feature = "sound-card"))]
+        jack,
+        // 0x13: the infrared remote's.
+        #[cfg(feature = "sound-card")]
+        &[],
+        #[cfg(feature = "sound-card")]
+        &crate::soundcard::SETTINGS,
     ]
 };
 
 /// Number of lists (high bytes `0x01..=LIST_COUNT`).
-const LIST_COUNT: usize = 16 + cfg!(feature = "seq") as usize;
+const LIST_COUNT: usize = if cfg!(feature = "sound-card") {
+    20
+} else if cfg!(feature = "jack") {
+    18
+} else {
+    16 + cfg!(feature = "seq") as usize
+};
 
 /// Stored items before each list (the cache index of its first stored
 /// item), computed at build time.
@@ -915,8 +954,16 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 
 /// Number of stored items (the games' settings with the `games` feature,
 /// the reading settings' word with `books`, the Sequencer's word with
-/// `seq`, the screen reader's speech rate and word with `screen-reader`).
-pub const STORED: usize = 99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED;
+/// `seq`, the screen reader's speech rate and word with `screen-reader`,
+/// the signal generator's with `jack`, the USB sound card's word with
+/// `sound-card`).
+pub const STORED: usize =
+    99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED + JACK_STORED + CARD_STORED;
+#[cfg(feature = "jack")]
+const JACK_STORED: usize = crate::jack::STORED_SETTINGS;
+#[cfg(not(feature = "jack"))]
+const JACK_STORED: usize = 0;
+const CARD_STORED: usize = cfg!(feature = "sound-card") as usize;
 #[cfg(feature = "screen-reader")]
 const READER_STORED: usize = 2;
 #[cfg(not(feature = "screen-reader"))]
@@ -1039,6 +1086,16 @@ pub fn format_value<const N: usize>(s: &Setting, v: i16, lang: Lang, out: &mut S
             Unit::MetresPerSecond => {
                 out.push_i32(i32::from(v));
                 out.push_str(" m/s");
+            }
+            #[cfg(feature = "jack")]
+            Unit::Jack(u) => crate::jack::push_unit(out, v, u),
+            #[cfg(feature = "read-aloud")]
+            Unit::QuartersOrReader if v <= 0 => {
+                out.push_str(lang.get(Str::BooksAsReader));
+            }
+            #[cfg(feature = "read-aloud")]
+            Unit::QuartersOrReader => {
+                format_choice(Choice::Speed(v.unsigned_abs().saturating_mul(25)), lang, out);
             }
             #[cfg(feature = "screen-reader")]
             // Saturating: any i16 may be shown (VER-3, 2026-11-27).
@@ -1879,7 +1936,7 @@ mod persistence {
             let rec: Vec<_> = old.take_dirty().collect();
             let mut c = SettingsCache::new();
             // Keys of no setting (removed items, the old key ranges).
-            for k in [0x0000u16, 0x00FF, 0x0110, 0x0D2F, 0x0EFF, 0x10FF, 0x11FF, 0x1201, 0xFFFF] {
+            for k in [0x0000u16, 0x00FF, 0x0110, 0x0D2F, 0x0EFF, 0x10FF, 0x11FF, 0x12FF, 0x1F01, 0xFFFF] {
                 assert!(def(SettingId(k)).is_none());
                 c.load(k, &encode(1));
             }

@@ -306,7 +306,7 @@ async fn run(
 /// Used for the decoder and the tag reader: they live in the arena, not in
 /// the card task's future or on the stack. Only types without drop glue
 /// (they are never dropped).
-fn place<T>(buf: &mut [u8], v: impl FnOnce() -> T) -> Option<(&mut T, &mut [u8])> {
+pub(crate) fn place<T>(buf: &mut [u8], v: impl FnOnce() -> T) -> Option<(&mut T, &mut [u8])> {
     const { assert!(!core::mem::needs_drop::<T>()) };
     let off = buf.as_ptr().align_offset(core::mem::align_of::<T>());
     let end = off.checked_add(core::mem::size_of::<T>())?;
@@ -630,6 +630,8 @@ async fn embedded(
         A::Wav
     } else if is("aif") || is("aiff") {
         A::Aiff
+    } else if cfg!(feature = "mp4") && (is("m4a") || is("mp4")) {
+        A::Mp4
     } else {
         return None;
     };

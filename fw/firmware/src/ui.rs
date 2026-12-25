@@ -209,13 +209,22 @@ mod reader {
         }
         let cfg = reader_cfg(ui.fw);
         let src = orpheus_apps::services::PlaybackService::playing(&*ui.fw).map(|p| p.source);
-        let speaking = cfg.on && crate::speech::speaking();
-        if let Some(cmd) = ui.a11y.pause.step(cfg.on && cfg.music == 1, speaking, src, t.0) {
+        // (Read aloud, BOOK-3, speaks with the reader off, too.)
+        let on = cfg.on || ui.fw.read_aloud_on();
+        let speaking = on && crate::speech::speaking();
+        if let Some(cmd) = ui.a11y.pause.step(on && cfg.music == 1, speaking, src, t.0) {
             orpheus_apps::services::PlayerService::command(&mut *ui.fw, cmd);
             ui.settle();
         }
         if cfg.on || ui.a11y.on {
             observe(ui, Cause::Other);
+        }
+        #[cfg(feature = "read-aloud")]
+        {
+            let home = ui.shell.top_id() == screens::HOME;
+            let key = ui.mapper.any_down();
+            ui.fw.read_step(home, key);
+            ui.settle();
         }
     }
 
@@ -228,7 +237,12 @@ mod reader {
     /// speech render's lines).
     pub(super) fn deadline(ui: &Ui, t: u64) -> Option<u64> {
         let mut d = ui.a11y.chords.next_deadline(ui.mapper.timing.hold).map(|d| d.0.max(t + 1));
-        if ui.a11y.on && crate::speech::speaking() && ui.a11y.pause.needs_ticks(reader_cfg(ui.fw).music == 1)
+        // (Not while a book is read aloud over music it holds: that lasts,
+        // and its end runs the loop.)
+        if (ui.a11y.on || ui.a11y.pause.holding())
+            && !(ui.fw.read_aloud_speaks() && ui.a11y.pause.holding())
+            && crate::speech::speaking()
+            && ui.a11y.pause.needs_ticks(reader_cfg(ui.fw).music == 1)
         {
             d = Some(d.map_or(t + 100, |d| d.min(t + 100)));
         }
@@ -373,6 +387,8 @@ impl Ui {
                     orpheus_apps::services::UsbMode::Keyboard => crate::usbdev::Personality::Keyboard,
                     // USB Drive: the image is in `crate::drive` already.
                     orpheus_apps::services::UsbMode::DiskImage => crate::usbdev::Personality::Image,
+                    #[cfg(feature = "usb-audio")]
+                    orpheus_apps::services::UsbMode::Audio => crate::usbdev::Personality::SoundCard,
                     _ => crate::usbdev::Personality::Dev,
                 };
                 // Settings › USB › Read-only card (VER-13).
@@ -472,6 +488,9 @@ impl Ui {
     /// at start-up reopened the track at its start (2026-11-26).
     #[inline(never)]
     async fn save_for_shutdown(&mut self) {
+        // Silence at the jack first (M18).
+        #[cfg(feature = "jack")]
+        crate::jack::interrupt();
         // A recording is stopped and saved first (AU-13).
         crate::rec::stop_for_power_off().await;
         // The game in progress goes to its save file (05 §7.13).
@@ -685,6 +704,13 @@ fn apply_settings(ui: &mut Ui) {
     // A11Y-1: with the reader on and Keys with screen off, the backlight
     // timeout darkens without locking (Power still locks).
     let tm = reader::timeouts(ui.fw, tm);
+    // M16: a computer that records the microphone lights the screen, which
+    // stays on as long as it does.
+    #[cfg(feature = "usb-audio")]
+    let tm = {
+        ui.shell.mic_wakes(&*ui.fw);
+        tm.keep_on(crate::uac::mic_wanted())
+    };
     if ui.timer.step(&mut ui.shell.gate, tm, t) {
         ui.shell.invalidate();
     }
@@ -807,10 +833,10 @@ pub fn test_look(sid: orpheus_apps::settings::SettingId) -> Option<i16> {
     // them.
     let armed = look_armed_bit(sid.0)
         .is_some_and(|b| LOOK_ARMED.load(core::sync::atomic::Ordering::Relaxed) & b == 0);
-    // Books' reading settings (0x0F01–0x0F07): the reader's pages and the
-    // library's scope in the suite's shots.
+    // Books' reading settings (0x0F01–0x0F07; read aloud's 0x0F08, 0x0F09):
+    // the reader's pages and the library's scope in the suite's shots.
     let look = (0x0304..=0x030C).contains(&sid.0)
-        || (0x0F01..=0x0F07).contains(&sid.0)
+        || (0x0F01..=0x0F09).contains(&sid.0)
         || matches!(sid.0, 0x0401 | 0x0A01 | 0x0D03)
         || armed;
     (look && TEST_LOOK.load(core::sync::atomic::Ordering::Relaxed))
@@ -1353,6 +1379,10 @@ pub async fn ui() {
         ui.fw.sync_radio(now().0);
         ui.fw.sync_rec();
         ui.fw.sync_drive();
+        #[cfg(feature = "jack")]
+        ui.fw.sync_jack();
+        #[cfg(feature = "usb-audio")]
+        ui.fw.sync_sound_card();
         // SENS-1 / UI-5c: the Steps app counts while it is open.
         let steps_open = ui.shell.top_id() == screens::STEPS;
         ui.fw.sync_steps(steps_open);
@@ -1395,6 +1425,9 @@ pub async fn ui() {
                 orpheus_ui::event::Source::Idle | orpheus_ui::event::Source::Paused
             ) && !ui.fw.radio_on()
                 && !crate::rec::active()
+                && !ui.fw.jack_on()
+                && !ui.fw.read_aloud_speaks()
+                && !crate::services::sound_card_on()
                 && !ui.fw.tools.stopwatch.running()
                 && !ui.fw.tools.timer.running()
                 && ui.fw.tools.ringing().is_none();
@@ -1429,7 +1462,16 @@ pub async fn ui() {
                 low_since = 0;
             }
         }
+        #[cfg(feature = "read-aloud")]
+        if ui.screen_on && ui.fw.read_aloud_speaks() {
+            crate::speech::read::top_up().await;
+        }
         ui.draw(fb).await;
+        // Only what is on the panel counts, not a frame buffer lent out.
+        #[cfg(feature = "usb-audio")]
+        crate::uac::mic_shown(
+            ui.screen_on && ui.shell.mic_shown() && ui.fw.pic_lent.is_none() && !ui.fw.otp_lent(),
+        );
         publish_top(ui);
         // The Books model goes back to the card task until the next loop.
         crate::books::ui_release();

@@ -1,7 +1,7 @@
 //! Decoder selection (04 §2.1): an enum over the codecs this build
 //! contains, chosen from the probed [`Format`], with one `match` per call.
 //! Cargo features select the codecs (`wav`, `mp3`, `flac`, `vorbis`,
-//! `opus`, `speex`, `wavpack`, `ape`).
+//! `opus`, `speex`, `aac`, `alac`, `wavpack`, `ape`).
 
 #![warn(missing_docs)]
 #![no_std]
@@ -12,6 +12,17 @@ use orpheus_audio::{
     Step, StreamInfo, Unsupported,
 };
 
+#[cfg(feature = "mp4")]
+use orpheus_audio::mp4::Mp4Codec;
+
+#[cfg(feature = "aac")]
+pub use orpheus_codec_aac::AacDecoder;
+/// The code books, for the stream generator of the tests.
+#[cfg(feature = "aac")]
+#[doc(hidden)]
+pub use orpheus_codec_aac::tables as aac_tables;
+#[cfg(feature = "alac")]
+pub use orpheus_codec_alac::AlacDecoder;
 #[cfg(feature = "ape")]
 pub use orpheus_codec_ape::ApeDecoder;
 #[cfg(feature = "flac")]
@@ -28,6 +39,10 @@ pub use orpheus_codec_vorbis::VorbisDecoder;
 pub use orpheus_codec_wav::WavDecoder;
 #[cfg(feature = "wavpack")]
 pub use orpheus_codec_wavpack::WavPackDecoder;
+/// The MP4 container: [`mp4::Head`] finds the audio track before `inspect`
+/// ([`ContainerInfo::mp4`]).
+#[cfg(feature = "mp4")]
+pub use orpheus_mp4 as mp4;
 
 /// One open decoder of any built codec.
 ///
@@ -55,6 +70,12 @@ pub enum AnyDecoder<'a> {
     #[cfg(feature = "speex")]
     /// Ogg Speex.
     Speex(SpeexDecoder<'a>),
+    #[cfg(feature = "aac")]
+    /// AAC-LC in MP4 or ADTS.
+    Aac(AacDecoder<'a>),
+    #[cfg(feature = "alac")]
+    /// ALAC in MP4.
+    Alac(AlacDecoder<'a>),
     #[cfg(feature = "wavpack")]
     /// WavPack.
     WavPack(WavPackDecoder<'a>),
@@ -70,6 +91,8 @@ pub enum AnyDecoder<'a> {
     feature = "vorbis",
     feature = "opus",
     feature = "speex",
+    feature = "aac",
+    feature = "alac",
     feature = "wavpack",
     feature = "ape"
 )))]
@@ -90,6 +113,10 @@ macro_rules! each {
             AnyDecoder::Opus($d) => $e,
             #[cfg(feature = "speex")]
             AnyDecoder::Speex($d) => $e,
+            #[cfg(feature = "aac")]
+            AnyDecoder::Aac($d) => $e,
+            #[cfg(feature = "alac")]
+            AnyDecoder::Alac($d) => $e,
             #[cfg(feature = "wavpack")]
             AnyDecoder::WavPack($d) => $e,
             #[cfg(feature = "ape")]
@@ -117,6 +144,12 @@ pub fn inspect(format: Format, src: &dyn ByteSource, hint: &ContainerInfo) -> Re
         Format::Ogg(OggCodec::Opus) => OpusDecoder::inspect(src, hint),
         #[cfg(feature = "speex")]
         Format::Ogg(OggCodec::Speex) => SpeexDecoder::inspect(src, hint),
+        #[cfg(feature = "aac")]
+        Format::Adts => AacDecoder::inspect(src, hint),
+        #[cfg(feature = "aac")]
+        Format::Mp4 if is_mp4(hint, Mp4Codec::Aac) => AacDecoder::inspect(src, hint),
+        #[cfg(feature = "alac")]
+        Format::Mp4 if is_mp4(hint, Mp4Codec::Alac) => AlacDecoder::inspect(src, hint),
         #[cfg(feature = "wavpack")]
         Format::WavPack => WavPackDecoder::inspect(src, hint),
         #[cfg(feature = "ape")]
@@ -151,6 +184,12 @@ pub fn open<'a>(
         Format::Ogg(OggCodec::Opus) => open_opus(src, arena, hint),
         #[cfg(feature = "speex")]
         Format::Ogg(OggCodec::Speex) => open_speex(src, arena, hint),
+        #[cfg(feature = "aac")]
+        Format::Adts => open_aac(src, arena, hint),
+        #[cfg(feature = "aac")]
+        Format::Mp4 if is_mp4(hint, Mp4Codec::Aac) => open_aac(src, arena, hint),
+        #[cfg(feature = "alac")]
+        Format::Mp4 if is_mp4(hint, Mp4Codec::Alac) => open_alac(src, arena, hint),
         #[cfg(feature = "wavpack")]
         Format::WavPack => open_wavpack(src, arena, hint),
         #[cfg(feature = "ape")]
@@ -200,6 +239,24 @@ fn open_speex<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &Containe
     SpeexDecoder::open(src, arena, hint).map(|(d, i)| (AnyDecoder::Speex(d), i))
 }
 
+#[cfg(feature = "aac")]
+#[inline(never)]
+fn open_aac<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &ContainerInfo) -> Opened<'a> {
+    AacDecoder::open(src, arena, hint).map(|(d, i)| (AnyDecoder::Aac(d), i))
+}
+
+#[cfg(feature = "alac")]
+#[inline(never)]
+fn open_alac<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &ContainerInfo) -> Opened<'a> {
+    AlacDecoder::open(src, arena, hint).map(|(d, i)| (AnyDecoder::Alac(d), i))
+}
+
+/// The MP4 file's audio track is in this codec.
+#[cfg(feature = "mp4")]
+fn is_mp4(hint: &ContainerInfo, codec: Mp4Codec) -> bool {
+    hint.mp4.is_some_and(|t| t.codec == codec)
+}
+
 #[cfg(feature = "wavpack")]
 #[inline(never)]
 fn open_wavpack<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &ContainerInfo) -> Opened<'a> {
@@ -227,5 +284,21 @@ impl AnyDecoder<'_> {
     #[must_use]
     pub fn arena_used(&self) -> usize {
         each!(self, d => d.arena_used())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The firmware keeps an open decoder in its audio task: no decoder
+    /// added later may make that larger than Vorbis and MP3 already do.
+    #[test]
+    #[cfg(all(feature = "mp3", feature = "vorbis", feature = "aac", feature = "alac"))]
+    fn state_is_in_the_arena() {
+        let base = size_of::<Mp3Decoder<'_>>().max(size_of::<VorbisDecoder<'_>>());
+        for (name, n) in [("aac", size_of::<AacDecoder<'_>>()), ("alac", size_of::<AlacDecoder<'_>>())] {
+            assert!(n <= base, "{name}: {n} bytes, others {base}");
+        }
     }
 }

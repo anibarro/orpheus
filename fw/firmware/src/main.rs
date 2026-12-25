@@ -32,10 +32,14 @@ mod drive;
 mod fm;
 mod frame;
 mod games;
+#[cfg(feature = "jack")]
+mod jack;
 mod kbd;
 mod library;
 mod media;
 mod pictures;
+#[cfg(feature = "playlists")]
+mod playlists;
 mod pool;
 mod rec;
 mod sensor;
@@ -63,6 +67,8 @@ mod speech {
 }
 mod state;
 mod tape;
+#[cfg(feature = "usb-audio")]
+mod uac;
 mod ui;
 mod update;
 mod usbdev;

@@ -13,7 +13,7 @@ window = ["dep:minifb"]
 
 [dependencies]
 orpheus-ui = { path = "../crates/orpheus-ui", features = ["screen-reader"] }
-orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "books", "midi", "seq", "screen-reader"] }
+orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "books", "midi", "seq", "jack", "playlists", "sound-card", "screen-reader", "read-aloud"] }
 # The screen reader's speech (A11Y-1): text to 16 kHz audio.
 orpheus-tts = { path = "../crates/orpheus-tts" }
 orpheus-books = { path = "../crates/orpheus-books" }
@@ -28,9 +28,12 @@ orpheus-midi = { path = "../crates/orpheus-midi" }
 # The Sequencer's model, files and player, and the synth it plays on (SEQ-1).
 orpheus-seq = { path = "../crates/orpheus-seq" }
 orpheus-synth = { path = "../crates/orpheus-synth" }
+# The jack output engine (JACK-0).
+orpheus-jack = { path = "../crates/orpheus-jack" }
 orpheus-img = { path = "../crates/orpheus-img" }
 orpheus-index = { path = "../crates/orpheus-index" }
 orpheus-library = { path = "../crates/orpheus-library" }
+orpheus-playlist = { path = "../crates/orpheus-playlist" }
 orpheus-steps = { path = "../crates/orpheus-steps" }
 orpheus-otp = { path = "../crates/orpheus-otp" }
 orpheus-hid = { path = "../crates/orpheus-hid" }

@@ -110,7 +110,8 @@ option).
 ```
 
 * **Status bar** (14 px): left, clock `HH:MM` (or the screen title when the
-  clock is disabled); right to left: battery (5-segment glyph, bolt when
+  clock is disabled); right to left: battery (5-segment glyph, then a red
+  microphone while a computer records it, 06 §2.7; bolt when
   charging, red below 10 %), Bluetooth (off: hidden; on: outline; connected:
   filled; streaming: filled + waves), audio source state (▶ ❙❙ ● FM), lock,
   sleep-timer moon, alarm bell, USB/SD activity dot. Icons are 10 × 10 px
@@ -346,12 +347,27 @@ always carry the same sound; the setting 0x0604 is kept in the store,
 Shown when a host (not a charger) is detected, unless a default is set:
 
 Charge only · File transfer (card reader) · Present disk image… · Keyboard
-(types one-time codes) · USB audio (if built) · [Always do this].
+(types one-time codes) · Sound card (if built) · [Always do this].
 
 In File transfer mode the screen shows a large USB glyph, the transfer
 direction and rate, and "Eject on the computer before unplugging". Playback
 stops because the card belongs to the host. Back asks to disconnect (soft
 detach) and returns to the previous screen once the host has released the card.
+
+**Sound card (UAC-4, built in the simulator; in the firmware behind
+`usb-audio`).** Also Settings › USB › Sound card, and a value of "When
+connected". The first time, a notice says that the headphone jack must not
+drive equipment sharing ground with the computer (07 §7); nothing is offered
+to the computer before OK. The screen: state and class version, playback
+format with its level and volume, the input's source and format with its
+level and gain, the route (headphones, and the Bluetooth device) or the
+number of gaps. OK plays/pauses on the computer, Prev/Next change its track,
+the volume keys change its volume (all with the screen off too); Up/Down
+change the player's own volume. Menu: mute the computer, the player, the
+input; input gain; source (microphone, FM radio, what is played, no input);
+channels; monitor; USB Audio version. Back asks while a stream is open, then
+takes the card away. While a computer records the microphone, every screen
+shows a red microphone and stays lit (06 §2.7, with what ends the card).
 
 ### 6.6 Errors
 
@@ -512,6 +528,41 @@ point of the change. Swapping two UI elements."
   view, the mini player; the screen reader's description (title, artist,
   state, queue place, album, times).
 
+**As built (UI-4b, 2026-12-25; host, simulator; in the firmware the feature
+`playlists`, off until PG-4 makes room, not run on the player; formats, storage and card work: 04 §6.6).**
+
+* **Root list** in the order above (Folders now before Recently added).
+  Playlists and Folders need no library.
+* **Playlists**: Favourites · Queue (opens Up next; the view last used
+  stays the setting's) · the lists found, by name. An entry whose file is
+  not on the card is dimmed, "missing" beside it when focused; OK on it says
+  so, and playing the list passes it over. OK on another plays the list
+  from there (up to 256 tracks around it).
+* **Menu** on tracks: Play · Shuffle · Play next · Add to queue · Add to
+  Favourites · Add to playlist… · Remove from list (in a playlist). On
+  artists, albums, genres, playlists, Queue, and on folders and playlists in
+  Files: Play · Shuffle · Play next · Add to queue · Add to playlist… (a
+  folder gives its own files, in the order they are stored). The queue takes
+  256 tracks; what does not fit is left out.
+* **Add to playlist…** lists New playlist, Favourites and the M3U lists. A
+  new list is called "Playlist 1", … (there is no text entry on the
+  player). The Favourites take a track once. The toast comes when the card
+  has it ("Added to …", "Already in Favourites", "Could not be changed").
+* **All songs** is the last row of an artist's albums, when they are more
+  than one.
+* **CUE sheets** open from Files as a list of their tracks. Playing one
+  plays the big file from that track's start; the file is one item of the
+  queue, so Next leaves the album. Separate queue items need a start and an
+  end in every queue entry (`queue.bin`, bookmarks, resume): not built.
+* **Go to folder** finds the folder on the card from the track alone (level
+  by level); **Delete file…** asks, skips to the next track when the file is
+  the one that plays, deletes it, and records it in the library's journal
+  (04 §6.4). **Details** is in the menu too.
+* Entries added on the player carry no title of their own; lists show their
+  file names.
+* Not built: fade around a skip, lyrics on the player (the simulator has
+  them), Rename… and New folder… (text entry). Speed and Levels: AU-6.
+
 **Acceptance**: every list reachable; 3000-entry lists scroll without stalls;
 track change by end-of-track and by Next keeps the display consistent; resume
 after simulated power loss; all views render with missing tags and missing art;
@@ -528,7 +579,7 @@ A browser over the card. Directories first, then files, natural sort
 * Row: type icon (folder, audio, playlist, image, text, disk image, firmware,
   other), name, size for files when focused.
 * OK: folder → enter; audio → play, queue = this folder from that file;
-  playlist → open as list; image → viewer; `.txt/.lrc/.cue/.md/.log` → text
+  playlist or `.cue` → open as list (§7.1); image → viewer; `.txt/.lrc/.md/.log` → text
   viewer (word wrap, page by Prev/Next, remembers position); `.iso/.img/.bin`
   → USB Drive app with the file selected; `.yfw` → firmware update prompt;
   `otpauth.txt` → Authenticator import prompt.
@@ -2116,8 +2167,8 @@ firmware's default feature `books`).**
   Next/Prev the next/previous heading, Down one line, Up one line (the
   index page before laid out to the line before the top), OK the reader
   menu (page "n / total · %", Contents, Bookmarks, Add bookmark, Go to,
-  Font size, Margins, Spacing, Justify, Palette, Auto page turn, Read aloud
-  greyed for BOOK-3), Menu a quick menu (bookmark, contents, bookmarks, go
+  Font size, Margins, Spacing, Justify, Palette, Auto page turn, Read
+  aloud: BOOK-3 below), Menu a quick menu (bookmark, contents, bookmarks, go
   to), Back closes (position kept). A position bar at the right edge.
   Contents (`BookContents`: titles indented by level, per cent),
   Bookmarks (`BookBookmarks`: first words, per cent; Menu deletes; 12 per
@@ -2296,6 +2347,72 @@ checked in a linked image (see STATUS), not run on the player.
   with a 48 kHz, 256 kbit/s MP3: open steps 4–37 ms, 0 underruns over
   four opens, an open in 6–9 s (each step waits for headroom: the chore
   rule's starvation path, `orpheus_audio::chore`).
+
+**As built (BOOK-3, 2026-12-25; simulator, and in the firmware behind its
+feature `read-aloud`, on by default; not yet run on the player).**
+* **Spoken text** (`orpheus_books::say`): the book's stream itself, byte
+  for byte as long, with the paragraph and style bytes and what is not
+  spoken (rules, note marks, list bullets) turned into the engine's
+  control bytes: `SKIPPED` (0x00), `LINE` (0x0B), `PARAGRAPH` (0x0C). So a
+  spoken word's `pos` is a book position, and no table maps one to the
+  other. Headings and list items end in a pause. The whole
+  book from the position on is **one utterance**: a page's or a chapter's
+  end is no event for the engine, so there is no join to gap at.
+* **Sentences** are found in the stream, not on the page: `. ! ? …` with
+  closing quotes, not after abbreviations, initials, numbers or in the
+  middle of "…"; a paragraph's end always ends one.
+* **The controller** (`orpheus_books::aloud::Aloud`, UI task) feeds the
+  utterance queue from the reader's 2 KiB window (asked for ahead of the
+  voice), follows the last word spoken with the marked sentence and the
+  page, and restarts at a sentence after a pause, a skip or another
+  voice. It runs when woken: at a sentence's or a page's first word, when
+  half of the queue is free, when the reading was cut off or is over.
+* **Keys** while a book is read (design of BOOK-3; the spec names none):
+
+  | Key | Press | Hold |
+  |---|---|---|
+  | OK | Pause / go on (from the sentence's start) | Reader menu |
+  | Next / Prev | Next / this or the last sentence | Next / previous chapter |
+  | Down / Up | Next / this or the last paragraph | |
+  | Back | Stop; the page stays | Home (stops) |
+  | Menu | Quick menu, "Stop reading" last | Quick settings |
+
+  Prev and Up go to the start of the sentence or paragraph being read,
+  and one further back within its first moments. With the keys locked or
+  the screen off, Keys when locked = Volume and playback lets OK, Next and
+  Prev drive the reading. Started from the reader menu or the quick menu.
+* **The sentence** is marked with the accent blended into the page's
+  background (90/255), in every palette; the screen's name
+  for the screen reader is "Reading aloud" or "Paused" (the reader shows
+  no title). Auto page turn rests while a book is read.
+* **Settings**: Speech rate 0x0F08 (Default: the screen reader's, else 0.25×–10×) and Voice
+  0x0F09 (Default, Neutral, Low, Bright) in the reader menu, stored in
+  0x0F81; pitch, Speech volume and Music while speaking are the screen
+  reader's (0x1007, 0x100C, 0x100D).
+* **Other sound**: the radio stops when reading starts; music follows
+  Music while speaking (lowered, paused, unchanged). An alarm, a recording
+  or the radio hold the reading; it goes on after them. The screen reader
+  and the clock speak over it: the text is cut off and its sentence begun
+  again after them; the screen reader does not say the pages.
+* **Sleep timer** (0x0402) as for music; End of track is the end of the
+  chapter. When it fires the reading pauses, music with it.
+* **Position**: the sentence being read is the reading position (BOOK-1's
+  saving rules), so pause, stop, switching off and opening the book again
+  all resume at the sentence.
+* **Language** (D-14): a book whose `dc:language` or FB2 `<lang>` is not
+  English is not read ("Reads English only"). No language given: read if
+  the page's text is mostly Latin letters.
+* **Gaps** (host model, `sim/tests/read_aloud_gaps.rs`, with the measured
+  costs of 04 §8; the page's drawing assumed 40 ms, not measured): whole
+  books of 2, 6 and 12 chapters at 1×, 4× and 10×, alone and over music,
+  43–259 pages: no gap, the text never late, at least 736 of the ring's
+  2,048 samples left when a batch begins. The UI task's drawing holds the
+  speech task up (one executor), so the ring is filled before a page is
+  drawn (`speech::read::top_up`): a page may then take 95 ms alone and
+  50 ms over music before there is a gap (60 and 40 ms without).
+* Not done: Markdown and TXT lists whose lines have no blank line between
+  them are one paragraph in BOOK-1's conversion and are read as one;
+  tables; a voice for quotations; reading on into the next book.
 
 ### 7.16 Sequencer (drum machine and synth; M17; owner's requirement 2026-11-25)
 
@@ -2564,6 +2681,31 @@ over Bluetooth), built on `orpheus-synth`'s band-limited oscillators
   level, phase) and through the M13 capture on the player; golden images
   of the screens; VER-13 entries for every parameter.
 
+**As built (JACK-0/JACK-1, 2026-12-25; host and simulator; feature `jack`,
+off in the firmware, never run on a player).**
+
+* `orpheus-jack` (no_std, no `unsafe`, host-tested): `engine` (one source at
+  a time, 10 ms ramps, `stop` with the ramp, `kill` at once), `generator`,
+  `guard` (a contact that stands still for 50 ms, or whose average leaves a
+  quarter of full scale, ends the output), `limits`. The waveforms come
+  from `orpheus-synth`'s `Osc`.
+* One app, **Jack tools** (Home, before Settings), a list of tools
+  (`screens::jack::TOOLS`; the IR remote adds a row). Screens 73–78,
+  settings `0x1201–0x121D` in the words `0x1280–0x1286` and four keys.
+* **Limits until U-AUD-15/16 are measured** (`Limits::UNMEASURED`): no
+  constant level, no 96 kHz, nothing above the level of music at volume step
+  30 (DAC code 183, amplifier gain 7: values the drivers already use). No
+  DC offset and no dBV readout are offered.
+* **Not built**: the generator over Bluetooth (the module takes its audio
+  after the amplifier; the mode turns Bluetooth audio off).
+* Music: the simulator pauses it; the firmware stops it with its place kept,
+  because a paused track's decoder holds the arena. Play goes on there.
+* A computer or a charger plugged in ends the output; starting while one is
+  connected is allowed, after a note shown once.
+* Measured on the host at 48 kHz: 440 Hz to 20 kHz within 0.0005 Hz, level
+  within 0.01 dB, phase within 0.01°, THD −110 dB or better, noise about
+  −93 dBFS (16-bit dither).
+
 ### 7.18 IR remote (M18; owner's requirement 2026-11-25)
 
 Sends infrared remote-control codes through an **IR adapter in the
@@ -2633,6 +2775,24 @@ small adapters, using the two output channels as control signals.
   the sample, levels, servo pulse widths, serial frames decoded); on the
   player through the line-input capture; adapter schematics documented in
   `docs/hardware/` (owner-built), each checked once by the owner.
+
+**As built (JACK-0/JACK-3, 2026-12-25; host and simulator; feature `jack`,
+off in the firmware, never run on a player).**
+
+* `orpheus_jack::{control, profile, rig}`: tones, pulses, servo, PWM, UART
+  frames at 300–9600 baud, FSK at 1200 baud, timed sequences to the sample.
+  A level is a tone whose size is the level (an adapter rectifies it): a
+  steady level is refused until U-AUD-15 is measured, so CV and gate need
+  the adapter too.
+* Profile format: [the user page](../user/peripherals.md) and the crate's
+  `profile` module. At most 4,096 bytes, 16 controls, 48 steps, 512 bytes of
+  text; refused at the first wrong line, with its number. Fuzz target
+  `jack_profile`.
+* **All off**: held Back from any screen (the shell goes Home, Home closes
+  the engine), Back, Menu; and at once for music, the radio, a recording, an
+  alarm, a cable, the card going to USB, the power-off.
+* The adapters in [docs/hardware](../hardware/README.md) are designs on
+  paper: **not built, not verified by anyone.**
 
 ## 8. Non-goals for v1 (recorded so nobody builds them by accident)
 

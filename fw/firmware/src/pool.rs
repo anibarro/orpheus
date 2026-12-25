@@ -44,10 +44,14 @@ const _: () = assert!(BYTES.is_multiple_of(8));
 const ROOM: usize = BYTES - Use::max_bytes();
 /// The alignment [`placed`] gives a future.
 const FUTURE_ALIGN: usize = 8;
-/// The largest future [`placed`] takes: 7,064 bytes. It shrinks when a
+/// The largest future [`placed`] takes: 7,064 bytes, with `playlists`
+/// less their state ([`crate::library::LISTS_BYTES`]). It shrinks when a
 /// [`Use`] needs more bytes for data or the arena gets shorter.
 pub const FUTURE_MAX: usize = ROOM - FUTURE_ALIGN;
-const _: () = assert!(FUTURE_MAX == 7_064, "say so in docs/plan/02-architecture.md §1.3 too");
+const _: () = assert!(
+    FUTURE_MAX + crate::library::LISTS_BYTES == 7_064,
+    "say so in docs/plan/02-architecture.md §1.3 too"
+);
 
 /// The region: the ring's last byte is followed by the arena's first, so
 /// that a synth source (SYN-3) or the USB buffer can use both as one.

@@ -48,8 +48,12 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use orpheus_apps::services::{FileRef, RecEnd, RecPhase, RecSettings, TapeInfo, TapeNote, TapePhase};
-use orpheus_fs::{DirEntry, File, Locator, OpenMode, Volume};
+#[cfg(not(feature = "playlists"))]
+use orpheus_apps::services::FileRef;
+use orpheus_apps::services::{RecEnd, RecPhase, RecSettings, TapeInfo, TapeNote, TapePhase};
+#[cfg(not(feature = "playlists"))]
+use orpheus_fs::Locator;
+use orpheus_fs::{DirEntry, File, OpenMode, Volume};
 use orpheus_rec::chain::Chain;
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_HEADER};
 use orpheus_rec::name::{self, Path, Stamp};
@@ -526,6 +530,13 @@ pub enum Cmd {
     /// The radio's tape (UI-5e, `crate::tape`): start with these settings
     /// on this station (kHz; Pause, Resume and Stop are the recorder's).
     Tape(orpheus_tape::Config, u32),
+    /// The Jack tools have mail (`crate::jack`).
+    #[cfg(feature = "jack")]
+    Jack,
+    /// The USB sound card wants the arena and the converters (M16,
+    /// `crate::uac::run`): the recorder stops for it.
+    #[cfg(feature = "usb-audio")]
+    SoundCard,
 }
 
 pub static REQ: Channel<CriticalSectionRawMutex, Cmd, 2> = Channel::new();
@@ -599,7 +610,7 @@ pub(crate) struct Capture {
 
 /// Set the FM front end for tuner volume `vol` and the gain offset (or the
 /// developer override, `rec fm`).
-fn fm_front_end(vol: u8, offset_db: i8) -> orpheus_rec::fmgain::FrontEnd {
+pub(crate) fn fm_front_end(vol: u8, offset_db: i8) -> orpheus_rec::fmgain::FrontEnd {
     let o = FM_OVR.load(Relaxed);
     let fe = if o & OVR_ON != 0 {
         orpheus_rec::fmgain::FrontEnd {
@@ -748,6 +759,8 @@ async fn meter(s: RecSettings, ring: *mut u8) -> Cmd {
             }
             Either3::Second(Cmd::Gain(g)) => cap.set_offset(input_of(s.source), g),
             Either3::Second(c @ (Cmd::Arm(_) | Cmd::Start { .. } | Cmd::Disarm)) => break c,
+            #[cfg(feature = "usb-audio")]
+            Either3::Second(Cmd::SoundCard) => break Cmd::SoundCard,
             Either3::Second(_) => {}
             Either3::Third(()) => {}
         }
@@ -1000,6 +1013,15 @@ async fn record(
                         Cmd::Gain(g) => cap.set_offset(input_of(s.source), g),
                         Cmd::Arm(n) => ss.set_chain(n.chain),
                         Cmd::Start { .. } | Cmd::Tape(..) => {}
+                        // Its UI side asks again while it has mail.
+                        #[cfg(feature = "jack")]
+                        Cmd::Jack => {}
+                        #[cfg(feature = "usb-audio")]
+                        Cmd::SoundCard => {
+                            pending = Some(c);
+                            ss.finish(StopReason::User, now_ms(), &mut sink);
+                            break;
+                        }
                         Cmd::Stop | Cmd::Disarm => {
                             if matches!(c, Cmd::Disarm) {
                                 pending = Some(Cmd::Disarm);
@@ -1139,6 +1161,12 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
                 }
             }
             Cmd::Disarm => break,
+            #[cfg(feature = "usb-audio")]
+            Cmd::SoundCard => {
+                // Back to the idle loop, which runs it.
+                let _ = REQ.try_send(cmd);
+                break;
+            }
             // Nothing to stop, pause or mark: wait for the next request.
             _ => {
                 if !looked_at_lately() && armed.is_none() {
@@ -1156,6 +1184,7 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
 
 /// Delete a recording (Recorder › Recordings…, 05 §7.5): only a file in
 /// `/Recordings`, with the write prefix moved there for the one remove.
+#[cfg(not(feature = "playlists"))]
 pub async fn delete(vol: &mut Vol, f: FileRef) -> bool {
     // Run to completion in a frame of its own (`spin`, as the library's
     // sessions): the card task's future, which is `.bss`, does not hold
@@ -1163,6 +1192,7 @@ pub async fn delete(vol: &mut Vol, f: FileRef) -> bool {
     core::future::poll_fn(|cx| core::task::Poll::Ready(delete_now(vol, cx, f))).await
 }
 
+#[cfg(not(feature = "playlists"))]
 #[inline(never)]
 fn delete_now(vol: &mut Vol, cx: &mut core::task::Context<'_>, f: FileRef) -> bool {
     use orpheus_index::card::spin;

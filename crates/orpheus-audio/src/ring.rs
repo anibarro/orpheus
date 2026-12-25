@@ -77,6 +77,9 @@ pub struct StreamRing<'a> {
     /// grow; a byte lives at `counter & mask`).
     base: u64,
     cur: Part,
+    /// Where the current file's media data ends ([`StreamRing::limit`];
+    /// `u64::MAX`: with the file).
+    limit: u64,
     next: Option<Part>,
 }
 
@@ -92,7 +95,7 @@ impl<'a> StreamRing<'a> {
         let buf = buf.get_mut(..cap).unwrap_or_default();
         let mut cur = Part::new(Some(0));
         cur.eof = true;
-        Self { mask: (cap as u64).wrapping_sub(1), buf, base: 0, cur, next: None }
+        Self { mask: (cap as u64).wrapping_sub(1), buf, base: 0, cur, limit: u64::MAX, next: None }
     }
 
     #[must_use]
@@ -105,6 +108,7 @@ impl<'a> StreamRing<'a> {
     pub fn reset(&mut self, len: Option<u64>) {
         self.base = 0;
         self.cur = Part::new(len);
+        self.limit = u64::MAX;
         self.next = None;
     }
 
@@ -138,7 +142,22 @@ impl<'a> StreamRing<'a> {
     /// Bytes of the current stream's file the reader has not read yet.
     #[must_use]
     pub fn file_left(&self) -> Option<u64> {
-        self.cur.len.map(|l| l.saturating_sub(self.cur.wr))
+        self.stop().map(|l| l.saturating_sub(self.cur.wr))
+    }
+
+    /// The current stream's media data ends at `end`, before the end of
+    /// its file (an MP4 whose `moov` comes last): from positions before it
+    /// the reader stops there, so the next stream is read ahead right
+    /// after the media data (AU-10). Positions beyond it (the sample
+    /// tables) are read as usual.
+    pub fn limit(&mut self, end: Option<u64>) {
+        self.limit = end.unwrap_or(u64::MAX);
+    }
+
+    /// Where the reader stops: the media's end while the read position is
+    /// before it, else the file's.
+    fn stop(&self) -> Option<u64> {
+        if self.cur.rd < self.limit && self.limit != u64::MAX { Some(self.limit) } else { self.cur.len }
     }
 
     /// The current stream's read position moved and the reader has not
@@ -154,7 +173,7 @@ impl<'a> StreamRing<'a> {
     pub fn skip_to(&mut self, pos: u64) {
         self.cur.rd = pos;
         self.cur.wr = pos;
-        self.cur.eof = self.cur.len.is_some_and(|l| pos >= l);
+        self.cur.eof = self.stop().is_some_and(|l| pos >= l);
         self.cur.reseek = true;
         self.drop_next_data();
     }
@@ -207,6 +226,7 @@ impl<'a> StreamRing<'a> {
         let Some(n) = self.next.take() else { return false };
         self.base = self.base.wrapping_add(self.cur.wr).wrapping_sub(n.first);
         self.cur = Part { first: 0, ..n };
+        self.limit = u64::MAX;
         true
     }
 
@@ -240,6 +260,10 @@ impl<'a> StreamRing<'a> {
     /// [`StreamRing::space`], into the next stream only if `next` (the
     /// firmware holds its read-ahead back while the DAC is short of data).
     pub fn space_in(&mut self, min: usize, max: usize, next: bool) -> Option<Space<'_>> {
+        let left = if self.cur.rd < self.limit { self.limit.saturating_sub(self.cur.wr) } else { u64::MAX };
+        if left == 0 {
+            self.cur.eof = true;
+        }
         if self.cur.eof {
             // Nothing more is read from the current file: no reposition.
             self.cur.reseek = false;
@@ -257,6 +281,7 @@ impl<'a> StreamRing<'a> {
         }
         let start = (counter & self.mask) as usize;
         let n = (free as usize).min(self.buf.len() - start).min(max.max(1));
+        let n = if target == Target::Current { n.min(usize::try_from(left).unwrap_or(n)) } else { n };
         let part = match target {
             Target::Current => &mut self.cur,
             Target::Next => self.next.as_mut()?,
@@ -605,6 +630,44 @@ mod tests {
         let mut rest = Vec::new();
         drain(&mut r, &mut f, 123, &mut rest);
         assert_eq!(rest, b[4000..]);
+    }
+
+    /// An MP4 with its `moov` behind the media data: the tables are read,
+    /// then the media, and the next stream follows the media's end.
+    #[test]
+    fn next_stream_follows_the_media_not_the_file() {
+        let (a, b) = (data(9000, 3), data(5000, 9));
+        let mut buf = [0u8; 2048];
+        let mut r = StreamRing::new(&mut buf);
+        r.reset(Some(9000));
+        r.limit(Some(6000));
+        let mut f = Files { cur: &a, next: Some(&b), pos: [0, 0], chunk: 512 };
+        // The tables at 7000: read to the end of the file.
+        r.skip_to(7000);
+        assert_eq!(r.file_left(), Some(2000));
+        f.fill(&mut r);
+        assert_eq!(r.peek(4).unwrap().0, &a[7000..7004]);
+        // The media from 1000: up to 6000 only, then the next stream.
+        r.skip_to(1000);
+        assert_eq!(r.file_left(), Some(5000));
+        r.begin_next(Some(5000));
+        let mut out = Vec::new();
+        drain(&mut r, &mut f, 100, &mut out);
+        assert_eq!(out, a[1000..6000]);
+        assert!(r.eof() && r.next_buffered() > 0);
+        // Back to a table from there, and again to the media's last bytes.
+        r.skip_to(6500);
+        assert!(!r.eof());
+        f.fill(&mut r);
+        assert_eq!(r.peek(2).unwrap().0, &a[6500..6502]);
+        r.skip_to(5990);
+        out.clear();
+        drain(&mut r, &mut f, 100, &mut out);
+        assert_eq!(out, a[5990..6000]);
+        f.hand_over(&mut r);
+        out.clear();
+        drain(&mut r, &mut f, 100, &mut out);
+        assert_eq!(out, b);
     }
 
     #[test]

@@ -563,6 +563,13 @@ async fn capture(
                         l.stop();
                         break;
                     }
+                    // The sound card (M16) waits for the idle loop.
+                    #[cfg(feature = "usb-audio")]
+                    Cmd::SoundCard => {
+                        let _ = REQ.try_send(c);
+                        l.stop();
+                        break;
+                    }
                     _ => {}
                 }
             }

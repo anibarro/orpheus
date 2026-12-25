@@ -11,3 +11,6 @@ orpheus-audio = { path = "../orpheus-audio" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+orpheus-codec-conformance = { path = "../codecs/conformance" }

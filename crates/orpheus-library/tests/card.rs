@@ -95,6 +95,7 @@ fn small_card(tracks: usize) -> Card {
                 *carrier = match *carrier {
                     Carrier::Id3v2 { .. } => Carrier::Id3v2 { art: 0, art_first: false },
                     Carrier::Flac { .. } => Carrier::Flac { art: 0 },
+                    Carrier::Mp4 { moov_first, .. } => Carrier::Mp4 { art: 0, moov_first },
                     c => c,
                 };
             }

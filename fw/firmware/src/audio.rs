@@ -342,6 +342,13 @@ pub(crate) fn boost(on: bool) {
     dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
 }
 
+/// Clock floor Mid while the USB sound card is offered (M16).
+#[cfg(feature = "usb-audio")]
+pub(crate) fn uac_floor(on: bool) {
+    CODEC_FLOOR.store(u8::from(on), Ordering::Relaxed);
+    dsp_clock_floor(false);
+}
+
 /// Clock floor High while Books has card work and a track plays (the
 /// card task: `chore_due` while playing, `books` when the work is done).
 /// At Base an MP3 at 48 kHz left the DAC 2,283 frames ahead after every
@@ -429,7 +436,7 @@ fn jadd(i: usize, v: u32) {
     jset(i, if was == J_NONE { v } else { was.saturating_add(v).min(J_NONE - 1) });
 }
 
-fn now32() -> u32 {
+pub(crate) fn now32() -> u32 {
     time::now_us() as u32
 }
 
@@ -486,12 +493,17 @@ const SEED_US: [u32; KINDS] = [
     // conversion piece (a 512-byte read, up to two writes), a layout
     // piece (a 512-byte read, or 512 bytes of index written)
     20_000, 20_000, 15_000, 15_000, 15_000,
+    // playlists (`crate::playlists`, one step of the desk): reads (at most
+    // 4 sectors in its smallest piece), writes (at most 11 written), the
+    // lists' folder made once (a whole cluster zeroed)
+    15_000, 20_000, 40_000,
     // requests: browse, want, text, queue-win, release, image, picture,
     // lib-list, rebuild, drain, sensor, alert, otp, delete, update, games
     // (its first piece, as `job:games`), books (a wake-up while playing),
-    // care (only noted for the idle loop while playing)
+    // care (only noted for the idle loop while playing), lists (noted: the
+    // work is `job:l…`)
     10_000, 15_000, 15_000, 2_000, 1_000, 1_000, 30_000, 20_000, 1_000, 15_000, 15_000, 1_000, 25_000, 30_000,
-    30_000, 15_000, 1_000, 1_000,
+    30_000, 15_000, 1_000, 1_000, 1_000,
 ];
 
 /// The chore kinds' measured needs (zeros: the seeds stand until measured;
@@ -1017,14 +1029,14 @@ fn head_log(l: Look, r: Reading, b: &Book, by: By) {
 
 /// The PCM ring's writer; the accounting is `orpheus_audio::pcm::Book`
 /// (host-tested).
-struct PcmOut {
+pub(crate) struct PcmOut {
     book: Book,
     running: bool,
     crc: u32,
 }
 
 impl PcmOut {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { book: Book::new(HALF as u32), running: false, crc: 0xFFFF_FFFF }
     }
 
@@ -1066,7 +1078,7 @@ impl PcmOut {
     /// Write one frame. True when it finished a half while the DAC runs:
     /// the writer then waits for room ([`PcmOut::half`]) before the next.
     #[inline(always)]
-    fn put(&mut self, frame: u32) -> bool {
+    pub(crate) fn put(&mut self, frame: u32) -> bool {
         // SAFETY: inside the PCM ring in SRAM3; the DMA reads the other half.
         unsafe { core::ptr::write_volatile(self.slot(), frame) };
         if CRC_ON.load(Ordering::Relaxed) {
@@ -1091,7 +1103,7 @@ impl PcmOut {
 
     /// Wait while both halves hold unplayed data, then the half boundary's
     /// look ([`PcmOut::after_half`]).
-    async fn half(&mut self) {
+    pub(crate) async fn half(&mut self) {
         mark(3);
         Room(&self.book).await;
         self.after_half();
@@ -1163,7 +1175,7 @@ impl PcmOut {
     }
 
     /// Pad the current half with silence, let everything play out, stop.
-    async fn finish(&mut self) {
+    pub(crate) async fn finish(&mut self) {
         if !self.running && self.book.written == 0 && self.book.fill == 0 {
             return;
         }
@@ -1178,7 +1190,7 @@ impl PcmOut {
         self.stop();
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         // SAFETY: channel 5 belongs to this module.
         unsafe { DmaCh::steal(DAC_CH) }.abort();
         self.running = false;
@@ -1188,7 +1200,7 @@ impl PcmOut {
 
 // ------------------------------------------------------------------ player
 
-const ARENA: usize = pool::ARENA;
+pub(crate) const ARENA: usize = pool::ARENA;
 /// The largest decoder, the spare bytes and the music library's build
 /// state (the arena's last bytes, `crate::library::STATE`) fit.
 const _: () = assert!(60_008 + SPARE + crate::library::STATE <= ARENA);
@@ -1333,7 +1345,7 @@ fn codec_name(ext: Option<&[u8]>) -> &'static str {
 
 /// Serve at most one media request from inside playback. False: a request
 /// for the idle loop arrived (card hand-over, power-off); the file ends.
-async fn serve_one(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) -> bool {
+pub(crate) async fn serve_one(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) -> bool {
     match media::REQS.try_receive() {
         Ok(r) => {
             let (name, t0) = (r.name(), time::now_us());
@@ -1455,7 +1467,9 @@ fn inspect_head(src: &mut orpheus_audio::WindowSource<'_>, ext: Option<&[u8]>) -
     for _ in 0..16 {
         match probe(&*src, ext) {
             Probe::Found(format) => {
-                let hint = ContainerInfo { format, gapless: None, stream_len: None };
+                // An MP4's tables may be anywhere in it: found at the
+                // hand-over, through the ring.
+                let hint = ContainerInfo { format, ..ContainerInfo::default() };
                 let start = src.position();
                 return match orpheus_codecs::inspect(format, &*src, &hint) {
                     Ok(plan) => HeadStep::Ready(Prepared { format, plan, start }),
@@ -1634,6 +1648,8 @@ struct Blk {
     /// keeps its art: an album's cover).
     prev_dir: u32,
     chore_since: u64,
+    /// The last job or books chore was a job (`chore::books_first`).
+    job_ran: bool,
     /// The longest recent decoder call (`chore::margin_us`).
     dec: DecPeak,
     /// A gapless join being measured: 1 until the first block, 2 until two
@@ -1898,12 +1914,12 @@ fn chore_due(b: &mut Blk, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Option
         (Chore::Prepare, K_PREP)
     } else if let Some(r) = req {
         (Chore::Serve, K_SERVE + r)
+    } else if !tail && chore::books_first(crate::books::wants(), srv.has_job(), srv.long_job(), b.job_ran) {
+        books_boost(true);
+        (Chore::Books, K_JOB + media::JOB_BOOKS + crate::books::kind())
     } else if srv.has_job() && !tail {
         // A listing being made in pieces (Files while playing).
         (Chore::Job, K_JOB + srv.job_kind())
-    } else if crate::books::wants() && !tail {
-        books_boost(true);
-        (Chore::Books, K_JOB + media::JOB_BOOKS + crate::books::kind())
     } else if b.meta != 0 && b.join == 0 && u64::from(b.frames) * 1000 >= META_AFTER_MS * b.rate {
         // The gapless track's library place and art once its first seconds
         // have played.
@@ -2123,7 +2139,12 @@ async fn pause(
         alert_tone(out).await;
     }
     while srv.has_job() && media::REQS.is_empty() && media::PLAY.is_empty() {
-        srv.step(vol).await;
+        srv.step(vol, spare).await;
+        speech::alone();
+        if srv.long_job() && (crate::books::wants() || ALERT.load(Ordering::Relaxed)) {
+            // The rest in the loop's next passes.
+            break;
+        }
     }
     // Books card work while the DAC is stopped (no scratch: the decoder
     // is loaded; folders may be made).
@@ -2183,10 +2204,12 @@ async fn chores(
             end = Some(Ok(End::Pending));
         }
     } else if due.what == Chore::Job {
-        srv.step(vol).await;
+        b.job_ran = true;
+        srv.step(vol, spare).await;
         T_SERVE.fetch_add(now32().wrapping_sub(t0), Ordering::Relaxed);
         note_as(UB_SERVE, due.kind as u8, t0);
     } else if due.what == Chore::Books {
+        b.job_ran = false;
         Apart(crate::books::chore(vol, spare)).await;
         T_SERVE.fetch_add(now32().wrapping_sub(t0), Ordering::Relaxed);
         note_as(UB_SERVE, due.kind as u8, t0);
@@ -2352,6 +2375,17 @@ async fn play_block(
             b.serve_due = true;
             Went::On
         }
+        Ok(Step::Goto(p)) => {
+            // The next data is elsewhere (an MP4's tables, media in parts).
+            ring.s.skip_to(p);
+            let (a, head) = (now32(), out.headroom());
+            {
+                let _urgent = yoton_bsp::card::Urgent::enter();
+                ring.fill_in(vol, None, head >= ROOMY).await;
+            }
+            note(UB_FILL, a);
+            Went::On
+        }
         Ok(Step::EndOfStream) => {
             b.natural = true;
             Went::End(Ok(End::Idle))
@@ -2364,6 +2398,40 @@ async fn play_block(
             Went::On
         }
     }
+}
+
+/// The container stage of an MP4 file (AU-10): walk to its audio track,
+/// reading at the few places its boxes are. The track lies at the start of
+/// the arena while the file plays (in the playback future it would be
+/// static RAM for every format; in `play_file`'s frame, stack under all it
+/// calls); returns it and the rest of the arena.
+#[cfg(feature = "mp4")]
+async fn locate<'a>(
+    vol: &mut Volume<'static, Card>,
+    ring: &mut Ring,
+    arena: &'a mut [u8],
+) -> Result<(&'a orpheus_audio::mp4::Mp4Track, &'a mut [u8]), &'static [u8]> {
+    use crate::pictures::place;
+    use orpheus_codecs::mp4::{Head, HeadStep};
+    const FULL: &[u8] = b"arena too small";
+    const BAD: &[u8] = b"unsupported stream";
+    let (h, _) = place(&mut *arena, Head::new).ok_or(FULL)?;
+    // A few steps per box; damaged files end long before.
+    for _ in 0..4096 {
+        match h.step(ring).map_err(|_| BAD)? {
+            HeadStep::Done(t) => {
+                // The next file is read ahead after the media data.
+                ring.s.limit(t.media_end);
+                let (t, rest) = place(arena, || t).ok_or(FULL)?;
+                return Ok((t, rest));
+            }
+            HeadStep::Goto(p) => ring.s.skip_to(p),
+            HeadStep::NeedData(_) if ring.eof() => break,
+            HeadStep::NeedData(_) => {}
+        }
+        ring.fill(vol, None).await;
+    }
+    Err(BAD)
 }
 
 /// Play the ring's file (`Ring::file`).
@@ -2420,12 +2488,22 @@ async fn play_file(
             }
         }
     };
-    let hint = ContainerInfo { format, gapless: None, stream_len: None };
+    #[cfg(feature = "mp4")]
+    let (mp4, arena) = if format == orpheus_audio::Format::Mp4 {
+        let (t, rest) = Apart(locate(vol, ring, arena)).await?;
+        (Some(t), rest)
+    } else {
+        (None, arena)
+    };
+    #[cfg(not(feature = "mp4"))]
+    let mp4 = None;
+    // (Built where it is used: across an `await` it would be static RAM.)
+    let hint = || ContainerInfo { format, mp4, ..ContainerInfo::default() };
     let plan = if let Some(p) = prepared {
         p.plan
     } else {
         loop {
-            match orpheus_codecs::inspect(format, ring, &hint) {
+            match orpheus_codecs::inspect(format, ring, &hint()) {
                 Ok(p) => break p,
                 Err(OpenError::NeedData(_)) if !ring.eof() => {
                     ring.fill(vol, None).await;
@@ -2462,7 +2540,7 @@ async fn play_file(
     // used by reference: moved out of the `Result` by value it took two
     // copies (976 B each) in this poll function's frame, above the playback
     // loop's deepest chains (VER-10).
-    let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint);
+    let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint());
     let Ok((dec, info)) = &mut opened else { return Err(b"open decoder failed") };
     let info: &orpheus_audio::StreamInfo = info;
     if info.channels == 0 || info.channels > 2 {
@@ -2487,9 +2565,14 @@ async fn play_file(
     // Monkey's Audio by estimate (AU-11, 04 §4.3): up to about 1,000 and
     // 1,700 cycles per frame.
     use orpheus_power::governor::{Decoding, track_floor};
-    let d = match codec_name(ext) {
-        "Vorbis" | "Opus" | "APE" => Decoding::Paged,
-        "FLAC" | "WavPack" => Decoding::Blocky,
+    // An .m4a may hold either codec.
+    let codec = || match info.codec {
+        orpheus_audio::CodecId::Alac => "ALAC",
+        _ => codec_name(ext),
+    };
+    let d = match codec() {
+        "Vorbis" | "Opus" | "AAC" | "APE" => Decoding::Paged,
+        "FLAC" | "ALAC" | "WavPack" => Decoding::Blocky,
         _ => Decoding::Light,
     };
     CODEC_FLOOR.store(track_floor(d, info.rate), Ordering::Relaxed);
@@ -2524,7 +2607,7 @@ async fn play_file(
         paused: st.paused,
         start_ms: ms_at(rate, pos),
         duration_ms,
-        codec: codec_name(ext),
+        codec: codec(),
         rate: info.rate,
         channels: info.channels,
         bits: info.bits,
@@ -2580,6 +2663,7 @@ async fn play_file(
         lib_find: None,
         prev_dir: u32::MAX,
         chore_since: 0,
+        job_ran: false,
         dec: DecPeak(0),
         join: if st.gapless { 1 } else { 0 },
         early: st.early,
@@ -3275,6 +3359,32 @@ static SINE: [i16; 32] = [
     -3062, -4445, -5657, -6652, -7391, -7846, -8000, -7846, -7391, -6652, -5657, -4445, -3062, -1561,
 ];
 
+/// The alert's sound at `rate`: four 100 ms beeps of 2 kHz, 100 ms apart,
+/// every 1.2 s.
+pub(crate) struct Beeps {
+    step: u32,
+    beep: u32,
+    cycle: u32,
+    phase: u32,
+    n: u32,
+}
+
+impl Beeps {
+    pub(crate) fn new(rate: u32) -> Beeps {
+        let step = ((2000u64 << 32) / u64::from(rate.max(1))) as u32;
+        Beeps { step, beep: (rate / 10).max(1), cycle: (rate * 6 / 5).max(1), phase: 0, n: 0 }
+    }
+
+    pub(crate) fn next(&mut self) -> i16 {
+        let t = self.n % self.cycle;
+        let on = t < 8 * self.beep && (t / self.beep) % 2 == 0;
+        let v = if on { SINE.get((self.phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
+        self.phase = self.phase.wrapping_add(self.step);
+        self.n = self.n.wrapping_add(1);
+        v
+    }
+}
+
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
 /// for the card task (it comes back to sound on). At most a minute (the
@@ -3288,20 +3398,11 @@ async fn alert_tone(out: &mut PcmOut) {
     if !out.running {
         dac::set_rate(rate);
     }
-    let step = ((2000u64 << 32) / u64::from(rate)) as u32;
-    let beep = (rate / 10).max(1);
-    let cycle = rate * 6 / 5;
-    let mut phase = 0u32;
-    let mut n = 0u32;
+    let mut beeps = Beeps::new(rate);
     let t0 = time::now_us();
     while ALERT.load(Ordering::Relaxed) && !work_waiting() && time::now_us() - t0 < 61_000_000 {
         for _ in 0..256 {
-            let t = n % cycle;
-            let on = t < 8 * beep && (t / beep) % 2 == 0;
-            let v = if on { SINE.get((phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
-            phase = phase.wrapping_add(step);
-            n = n.wrapping_add(1);
-            let s = u32::from(v as u16);
+            let s = u32::from(beeps.next() as u16);
             out.push(s | s << 16).await;
         }
     }
@@ -3371,6 +3472,8 @@ async fn load_state(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut
 /// gone; Resume continues later) and its state is saved.
 async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) {
     srv.play_req(PlayReq::Cmd(Command::Stop));
+    #[cfg(feature = "playlists")]
+    Apart(crate::playlists::finish(vol, srv, scratch)).await;
     save_store(vol, srv, scratch).await;
     if crate::drain::due() {
         drain_flush(vol, scratch).await;
@@ -3477,11 +3580,16 @@ async fn request_flow(
     srv: &mut Server,
     r: PlayReq,
 ) -> Option<Flow> {
-    let fl = match r {
+    // The request's new queue: where it starts, shuffled or not.
+    #[cfg(feature = "playlists")]
+    let mut place = None;
+    let (start, shuffle) = match r {
         PlayReq::Shutdown => {
             // The resume record with the position, then the volume: before
             // `SHUT_DOWN` lets the power go.
             srv.feed(Event::Shutdown);
+            #[cfg(feature = "playlists")]
+            Apart(crate::playlists::finish(vol, srv, arena)).await;
             save_store(vol, srv, arena).await;
             // The battery log's last rows (the UI ended it), the steps.
             drain_flush(vol, arena).await;
@@ -3490,30 +3598,38 @@ async fn request_flow(
             media::SHUT_DOWN.store(true, Ordering::Release);
             return None;
         }
-        PlayReq::PlayDir { entry, start, shuffle } => {
-            let s = srv.build_queue(vol, entry, start).await;
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
-            srv.start_queue(s, shuffle, time::now_us() as u32)
-        }
+        PlayReq::PlayDir { entry, start, shuffle } => (srv.build_queue(vol, entry, start).await, shuffle),
         PlayReq::ShuffleAll => {
             let seed = time::now_us() as u32;
             // A sample of the library; without one, a walk of the card.
             if !crate::library::sample(vol, srv, seed).await {
                 srv.build_all_queue(vol, seed).await;
             }
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
-            srv.start_queue(None, true, seed)
+            (None, true)
+        }
+        #[cfg(feature = "playlists")]
+        PlayReq::PlayLib { list: orpheus_apps::services::LibList::Playlist(id), start, shuffle } => {
+            // Nothing in it that is on the card: the old queue stays.
+            let (at, ms) = crate::playlists::queue(vol, srv, arena, id, start).await?;
+            // A CUE sheet's track: a place in its file.
+            place = ms.filter(|_| start.is_some());
+            (start.map(|_| at), shuffle)
         }
         // Without a library (gone with the card) the old queue stays.
-        PlayReq::PlayLib { .. } if srv.lib.lib.is_none() => Flow::default(),
+        PlayReq::PlayLib { .. } if srv.lib.lib.is_none() => return Some(Flow::default()),
         PlayReq::PlayLib { list, start, shuffle } => {
-            let s = crate::library::queue(vol, srv, list, start).await;
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
-            srv.start_queue(s, shuffle, time::now_us() as u32)
+            (crate::library::queue(vol, srv, list, start).await, shuffle)
         }
-        PlayReq::Edit(e) => srv.edit(e, vol.serial()),
-        r => srv.play_req(r),
+        PlayReq::Edit(e) => return Some(srv.edit(e, vol.serial())),
+        r => return Some(srv.play_req(r)),
     };
+    srv.queue_dirty = !save_queue(vol, arena, srv).await;
+    let fl = srv.start_queue(start, shuffle, time::now_us() as u32);
+    #[cfg(feature = "playlists")]
+    if let Some(ms) = place {
+        // Known to the player before the file is opened (no actions).
+        srv.feed(Event::Command(Command::StartAt(ms)));
+    }
     Some(fl)
 }
 
@@ -3905,6 +4021,9 @@ enum Idle {
     /// the tape's wake-ups loaded again: 2026-11-28, the fault profile's
     /// first section).
     Tape(orpheus_tape::Config, u32),
+    /// The Jack tools (M18, `crate::jack`), polled as the tape is.
+    #[cfg(feature = "jack")]
+    Jack,
 }
 
 /// The card task (AU-PERF): start-up, then the idle loop and the player in
@@ -3935,6 +4054,8 @@ pub async fn audio() {
         match Apart(idle(v, &mut ring, arena, srv)).await {
             Idle::Play(p) => Apart(player_request(v, &mut ring, arena, srv, p)).await,
             Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
+            #[cfg(feature = "jack")]
+            Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
             Idle::Release { find_dirs, care, lend } => {
                 // The volume leaves its slot for `release` and comes back
                 // to it (`None` there: the remount failed).
@@ -4054,7 +4175,12 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         } else {
             // A listing left in pieces by playback: finished now.
             while srv.has_job() && !work_waiting() {
-                Apart(srv.step(vol)).await;
+                Apart(srv.step(vol, arena)).await;
+                speech::alone();
+                if srv.long_job() && (crate::books::wants_idle() || ALERT.load(Ordering::Relaxed)) {
+                    // A playlist's work goes on below, after those.
+                    break;
+                }
             }
             // Books card work (05 §7.15), before anything else uses the
             // arena in this pass: its first 35,072 bytes are an EPUB's
@@ -4074,6 +4200,9 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 speech::end_alone();
                 let mut out = PcmOut::new();
                 Apart(alert_tone(&mut out)).await;
+            }
+            if srv.long_job() && !work_waiting() {
+                continue;
             }
             // TTS-3: the screen reader alone (the DAC at 16 kHz).
             let speaking = speech::alone();
@@ -4167,6 +4296,17 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 // The radio's tape (UI-5e): the arena is the tape's until
                 // it is over (run by the task's loop: `Idle::Tape`).
                 return Idle::Tape(cfg, khz);
+            }
+            #[cfg(feature = "jack")]
+            Either3::Third(Either::Second(crate::rec::Cmd::Jack)) => {
+                speech::end_alone();
+                return Idle::Jack;
+            }
+            #[cfg(feature = "usb-audio")]
+            Either3::Third(Either::Second(crate::rec::Cmd::SoundCard)) => {
+                speech::end_alone();
+                Apart(crate::uac::run(vol, srv, arena)).await;
+                continue;
             }
             Either3::Third(Either::Second(c)) => {
                 // Recording (AU-13): the arena is the recorder's until it

@@ -149,12 +149,14 @@ impulses, multitone, silence, a 20 s music-like mix) at every supported sample
 rate, channel layout and a spread of bitrates and encoder modes (CBR/VBR/joint
 stereo; FLAC levels 0–8 and block sizes; Vorbis q0–q10; Opus 16–256 kbit/s in
 SILK, CELT and hybrid ranges; ADPCM variants; with and without tags, gapless
-info and seek tables). Reference decodes come from `ffmpeg`.
+info and seek tables). Reference decodes come from `ffmpeg`. AAC and ALAC
+streams that use the syntax ffmpeg's encoder leaves out come from generators
+in the harness (`orpheus-codec-conformance gen DIR`, AU-10).
 
 | Check | Threshold |
 |---|---|
 | Lossless formats (WAV, FLAC, ALAC, APE, WavPack lossless) | Bit-exact; FLAC also verifies the MD5 in STREAMINFO |
-| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample) |
+| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample). AAC (AU-10): ≤ −100 dBFS and 16 LSB; where bands are coded as noise, the level of each band within 1 dB |
 | Seeking | After seeking to 20 random positions, output from the seek point matches the linear decode from the same frame boundary |
 | Robustness | Truncated and bit-flipped files: decoder returns an error or resynchronises; never panics, never loops forever (iteration budget), never reads out of bounds (run under Miri for the small codecs, plain tests + fuzzing for the rest) |
 | Memory | Each decoder runs inside its fixed arena size (04-audio table); the test harness arena fails the test on exhaustion and reports the high-water mark |
@@ -1234,6 +1236,22 @@ recording's length and its battery icon). **Its firmware is never changed
 and no Orpheus tool talks to it** (CLAUDE.md rule 9): it is not connected
 to the workstation's USB while any `xtask dev` command runs, and never put
 into recovery mode.
+
+**Output measurement for the Jack tools (U-AUD-15, U-AUD-16; JACK-0).
+Written 2026-12-25, NOT RUN.** Needs an image with the feature `jack` and a
+line input. (1) With nothing in the jack, over USB: `xtask dev suite
+jack_tools`. (2) Copy `tests/jack/output.txt` to the card's `/Peripherals`
+(the owner, or with their word: outside `/.orpheus/`). (3) Unplug USB, then
+connect the jack to the line input; record in stereo at 96 kHz/24 bit; open
+the profile, OK on "Measure" (27 s); unplug the jack before USB goes back.
+(4) `cargo xtask jack-measure REC.wav [--fs-volts V]`: swing at −20 to
+0 dBFS, 20 Hz to 19 kHz, phase, crosstalk, and the droop of a 40 ms level as
+a time constant (the input's own coupling is in it: measure that first with
+`rig-check`). (5) U-AUD-16, the anti-phase method: generator, sine 19 kHz,
+Right channel › Upside down: 180° and the level of 1 kHz expected. Not
+covered: levels held longer than 50 ms, the impedance (repeat (3) with a
+known load), the IR adapter, and 96 kHz, which stay refused
+(`orpheus_jack::limits`) until (3) says what the output does.
 
 **Run engine (MEAS-2, firmware).** A plan compiled by `xtask meas` into a
 small binary file under `/.orpheus/meas/` (uploaded with `dev put`) and armed

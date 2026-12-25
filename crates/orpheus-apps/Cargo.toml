@@ -21,6 +21,7 @@ orpheus-games = { path = "../orpheus-games", optional = true }
 orpheus-fs = { path = "../orpheus-fs", optional = true }
 orpheus-books = { path = "../orpheus-books", optional = true }
 orpheus-seq = { path = "../orpheus-seq", optional = true }
+orpheus-jack = { path = "../orpheus-jack", optional = true }
 
 [dev-dependencies]
 orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
@@ -30,6 +31,10 @@ embassy-futures = "0.1"
 proptest.workspace = true
 
 [features]
+# Playlists (UI-4b, 05 §7.1): Music › Playlists, Favourites, Add to
+# playlist…, Play next and Add to queue on containers, CUE sheets as lists.
+# Without it those rows are not there (`services::playlist::ON`).
+playlists = []
 # M14 Games (GAME-0/1/3, 05 §7.13): the Games app, its screens, settings,
 # strings and `GamesService`. On in the firmware (since STACK, 2026-11-25),
 # the simulator, the browser build and the UI fuzzer.
@@ -56,12 +61,26 @@ midi = []
 # `orpheus-seq` model. On in the simulator and the browser build; not in
 # the firmware yet (no package has wired it there).
 seq = ["dep:orpheus-seq"]
+# M18 Jack tools (JACK-0/1/3, 05 §7.17, §7.19): the signal generator and the
+# peripheral control, their settings, strings and `JackService` over the
+# `orpheus-jack` engine. On in the simulator and the browser build; off in
+# the firmware (its feature `jack`: the RAM and stack budgets, 08 M18).
+jack = ["dep:orpheus-jack"]
 # A11Y-1 (05 §7.14): the screen reader's descriptions of every screen
 # (`Screen::describe`), its settings in Settings › Accessibility (strings,
 # rows, the word 0x0D61) and `services::reader_config`. On in the simulator,
 # the browser build and the firmware (its default feature `speech`, with the
 # speech voice, since PG-2, 2026-11-27).
 screen-reader = ["orpheus-ui/screen-reader"]
+# BOOK-3 (05 §7.15): the Books app reads the open book aloud with the
+# speech voice (`read_aloud`): its keys, menu rows, settings (the word
+# 0x0F81) and the marked sentence.
+read-aloud = ["books", "screen-reader"]
+# M16 USB sound card (UAC-4, 06 §2.7): its screen, settings (the word
+# 0x1480), strings and `SoundCardService`. On in the simulator and the
+# browser build; not in the firmware's defaults (its feature `usb-audio`)
+# until the controller's isochronous endpoints are measured (UAC-0).
+sound-card = []
 
 [lints]
 workspace = true

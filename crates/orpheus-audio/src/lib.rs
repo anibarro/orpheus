@@ -11,6 +11,8 @@
 //!   state and scratch; it records the high-water mark and fails cleanly when
 //!   the slice is too small.
 //! * [`stream`]: [`StreamInfo`], [`PcmBlock`], [`Step`], errors.
+//! * [`mp4`]: [`Mp4Track`](mp4::Mp4Track), where an MP4 file's audio
+//!   samples are (found by `orpheus-mp4` before the decoder opens).
 //! * [`decoder`]: the [`Decoder`] trait (inspect → open → decode/seek).
 //! * [`probe`]: format detection by content (and extension as a tie-break).
 //! * [`rate`]: what the DAC path does with a stream's rate and word length.
@@ -42,6 +44,7 @@ pub mod chore;
 pub mod crc;
 pub mod decoder;
 pub mod ledger;
+pub mod mp4;
 pub mod pcm;
 pub mod pool;
 pub mod probe;

@@ -144,13 +144,8 @@ check, not needed for the answer).
 
 **7. One DMA over many packets** (would save 1,000 interrupts a second):
 
-    dev cmd 'check off'; dev cmd 'chain on'; dev cmd zero
-    python3 tools/uac/iso_probe.py out --seconds 10 --no-feedback
-    dev cmd status; dev cmd 'chain off'
-
-`chain done` ≈ 1250, `fail=0 bad=0` (at most 1), `us_max` ≈ 8000: the
-controller packs isochronous packets behind one another. `fail` counting: one
-DMA per packet it stays. (`fill`/`xruns` mean nothing here.)
+Answered 2026-12-25: does not work (the DMA ends early with wrong data).
+The `chain` command has left the image; the image of `53637c2d` has it.
 
 **8. Two interrupt endpoints on one FIFO (U-USB-16).**
 
@@ -185,7 +180,7 @@ installed firmware; delete the WAV files.
 | Step 3 fails | capture and playback exclude each other in the settings |
 
 Commands of the image: `status`, `zero`, `rate 44100|48000`, `arate HZ|0`, `in
-mic|ramp|loop`, `check on|off`, `hbw 0…3`, `chain on|off`, `share on|off`,
-`sof run`, `sof`, `tone on|off`, `fs on|off`, `regs`. `hbw` and `chain` count from the
+mic|ramp|loop`, `check on|off`, `hbw 0…3`, `share on|off`,
+`sof run`, `sof`, `tone on|off`, `fs on|off`, `regs`. `hbw` counts from the
 next time the host opens the stream. `xtask dev log`, `dev mem` and `dev
 stats` work as with the firmware.

@@ -5,7 +5,7 @@
 //! contract (`NeedData` that cannot be satisfied, an empty PCM block), or a
 //! stream that does not end within the iteration budget.
 
-use orpheus_audio::{Format, SeekStep};
+use orpheus_audio::{ContainerInfo, Format, SeekStep};
 
 use crate::drive::{self, Cfg, Fail, Next};
 use crate::rng::Rng;
@@ -31,7 +31,8 @@ fn run(file: &[u8], cfg: &Cfg, seek_after: Option<(u32, u64)>) -> Result<(), Fai
     } else {
         orpheus_audio::SliceSource::ring(file, cfg.ring)
     };
-    let (format, hint) = drive::probe(&mut src, cfg, None)?;
+    let (format, mp4) = drive::probe(&mut src, cfg, None)?;
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let mut arena = vec![0u8; cfg.arena];
     let (mut d, _, _) = drive::open(&mut src, cfg, format, &hint, &mut arena)?;
     let (mut out, mut corrupt, mut ns) = (Vec::new(), 0u32, 0u128);
@@ -117,6 +118,21 @@ pub fn speex(data: &[u8]) {
     decode_with(data, Some(Format::Ogg(orpheus_audio::OggCodec::Speex)));
 }
 
+/// Raw AAC (ADTS).
+pub fn aac(data: &[u8]) {
+    decode_with(data, Some(Format::Adts));
+}
+
+/// MP4: the container, the codec in it (AAC or ALAC), its tags.
+pub fn mp4(data: &[u8]) {
+    decode_with(data, Some(Format::Mp4));
+    if let Some((&sel, file)) = data.split_first()
+        && file.len() > 2
+    {
+        meta_of(Format::Mp4, sel, &file[2..]);
+    }
+}
+
 pub fn wavpack(data: &[u8]) {
     decode_with(data, Some(Format::WavPack));
 }
@@ -191,11 +207,15 @@ pub type Target = (&'static str, fn(&[u8]));
 /// refill size. It must finish without breaking the `NeedData` contract
 /// and with a bounded number of `Continue`s.
 pub fn meta(data: &[u8]) {
-    use orpheus_audio::{ByteSource, SliceSource};
-    use orpheus_meta::{MetaStep, Opts, TagReader, Tags};
     let Some((&sel, file)) = data.split_first() else { return };
     let format = [Format::Mpeg, Format::Flac, Format::Wav, Format::Aiff][usize::from(sel & 3)];
-    let chunk = CHUNKS[usize::from(sel >> 2) % CHUNKS.len()];
+    meta_of(format, sel >> 2, file);
+}
+
+fn meta_of(format: Format, sel: u8, file: &[u8]) {
+    use orpheus_audio::{ByteSource, SliceSource};
+    use orpheus_meta::{MetaStep, Opts, TagReader, Tags};
+    let chunk = CHUNKS[usize::from(sel) % CHUNKS.len()];
     let mut src = SliceSource::ring(file, 32 * 1024);
     let mut r = TagReader::new(format, Opts::default());
     let mut tags = Tags::default();
@@ -249,6 +269,8 @@ pub const TARGETS: &[Target] = &[
     ("vorbis", vorbis),
     ("opus", opus),
     ("speex", speex),
+    ("aac", aac),
+    ("mp4", mp4),
     ("wavpack", wavpack),
     ("ape", ape),
     ("ogg", ogg),

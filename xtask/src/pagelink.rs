@@ -300,12 +300,17 @@ pub fn cluster_constants(g: &Graph, places: &mut [Place], hot: &[Cluster]) -> (u
     (n_secs, bytes)
 }
 
-/// Resolve the hard roots to nodes: `(pattern, nodes)`.
+/// Resolve the hard roots to nodes: `(pattern, nodes)`. A root of a
+/// firmware feature is written with a leading `?`
+/// ([`rules::optional_pattern`]) and left out when the build has no such
+/// function; its address must be taken (a handler), so that it cannot
+/// have been inlined away.
 pub fn resolve_roots(g: &Graph, rules: &Rules) -> Vec<(String, Vec<usize>)> {
     rules
         .roots
         .iter()
-        .map(|r| {
+        .filter_map(|r| {
+            let (may_be_absent, r) = rules::optional_pattern(r);
             let nodes: Vec<usize> = if r == "@vectors" {
                 let mut v: Vec<usize> =
                     g.vector_targets(&rules.vector_skip).into_iter().map(|(_, n)| n).collect();
@@ -316,12 +321,12 @@ pub fn resolve_roots(g: &Graph, rules: &Rules) -> Vec<(String, Vec<usize>)> {
                 (0..g.nodes.len())
                     .filter(|&n| {
                         g.nodes[n].symbols.iter().any(|s| {
-                            s.name == *r || rules::symbol_matches(r, &crate::linkgraph::demangle(&s.name))
+                            s.name == r || rules::symbol_matches(r, &crate::linkgraph::demangle(&s.name))
                         })
                     })
                     .collect()
             };
-            (r.clone(), nodes)
+            (!may_be_absent || !nodes.is_empty()).then(|| (r.to_string(), nodes))
         })
         .collect()
 }
@@ -1994,6 +1999,12 @@ sections = [".rodata.cst4"]
         let r = rules();
         let roots = resolve_roots(&g, &r);
         assert_eq!(roots, vec![("root_fn".to_string(), vec![0])]);
+        // An optional root counts when it is there and is left out when not.
+        let some = Rules::parse("roots = [\"?root_fn\", \"?gone\", \"lost\"]\n", "t").unwrap();
+        assert_eq!(
+            resolve_roots(&g, &some),
+            vec![("root_fn".to_string(), vec![0]), ("lost".to_string(), vec![])]
+        );
         let (p, w) = classify(&g, &r, &roots);
         let reason = |i: usize| match &p[i] {
             Place::Resident(s) | Place::Paged(s) => s.clone(),

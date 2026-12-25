@@ -28,9 +28,10 @@ code-banks = ["paging"]
 # last jump into a bank is kept: the bring-up image `bankjump` only, which
 # runs the real handler without anything on the NOR.
 bank-probe = ["code-banks"]
-# UAC-0 (M16): isochronous endpoints (`usb::iso`). Not measured on the
-# player: only the bring-up image `uac` and the firmware's `usb-audio`
-# feature (off) enable it; without it `usb` compiles as before.
+# UAC-0 (M16): isochronous endpoints (`usb::iso`). Measured on the
+# player by the bring-up image (01 §9 U-USB-12). Only that image and the
+# firmware's `usb-audio` feature (off) enable it; without it `usb`
+# compiles as before.
 usb-iso = []
 
 [dependencies]

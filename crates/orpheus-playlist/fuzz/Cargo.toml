@@ -1,0 +1,29 @@
+# cargo-fuzz target of orpheus-playlist (nightly only; 07 §3.4, VER-4):
+#   cd crates/orpheus-playlist/fuzz && cargo +nightly fuzz run playlist_scan ../../../tests/fuzz-corpus/playlist_scan
+# The body lives in `src/lib.rs`; the crate's `tests/fuzz_corpus.rs`
+# replays the committed corpus and regression inputs through it on stable.
+[package]
+name = "orpheus-playlist-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+orpheus-playlist = { path = ".." }
+orpheus-meta = { path = "../../orpheus-meta" }
+
+# Its own workspace: not part of the host workspace (nightly only).
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "playlist_scan"
+path = "fuzz_targets/playlist_scan.rs"
+test = false
+doc = false
+bench = false

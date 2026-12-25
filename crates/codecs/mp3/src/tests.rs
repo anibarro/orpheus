@@ -17,6 +17,7 @@ fn decode_all(file: &[u8], ring: usize) -> (StreamInfo, Vec<i16>, u32) {
         match d.decode(&mut src) {
             Ok(Step::Pcm(PcmBlock::I16(s))) => out.extend_from_slice(s),
             Ok(Step::Pcm(_)) => panic!("i32 output"),
+            Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
             Ok(Step::NeedData(n)) => {
                 assert!(n > src.available() && !src.at_end());
                 src.refill();
@@ -80,6 +81,7 @@ fn seek_is_sample_exact() {
         while got.len() < 64 {
             match d.decode(&mut src).unwrap() {
                 Step::Pcm(PcmBlock::I16(s)) => got.extend_from_slice(s),
+                Step::Goto(_) => unreachable!("not an MP4 file"),
                 Step::NeedData(_) => src.refill(),
                 _ => break,
             }
@@ -111,6 +113,7 @@ fn garbage_terminates() {
     for _ in 0..1_000_000 {
         match d.decode(&mut src) {
             Ok(Step::EndOfStream) => return,
+            Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
             Ok(Step::NeedData(_)) => src.refill(),
             _ => {}
         }

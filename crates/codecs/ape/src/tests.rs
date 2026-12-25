@@ -14,7 +14,7 @@ const HIGH: &[u8] = include_bytes!("../tests/data/high_48000_1_24.ape");
 /// Sample frames in an APE frame of [`FAST`].
 const FRAME: usize = 73_728;
 
-const HINT: ContainerInfo = ContainerInfo { format: Format::Ape, gapless: None, stream_len: None };
+const HINT: ContainerInfo = ContainerInfo { format: Format::Ape, gapless: None, stream_len: None, mp4: None };
 
 fn decode(file: &[u8], ring: usize, chunk: usize) -> (StreamInfo, Vec<i32>, u32) {
     let mut src = if ring == 0 { SliceSource::new(file) } else { SliceSource::ring(file, ring) };
@@ -32,6 +32,7 @@ fn decode(file: &[u8], ring: usize, chunk: usize) -> (StreamInfo, Vec<i32>, u32)
                 src.trickle(chunk);
             }
             Ok(Step::EndOfStream) => return (info, out, corrupt),
+            Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
             Err(_) => corrupt += 1,
         }
     }
@@ -109,6 +110,7 @@ fn seeks_are_exact() {
                     Step::Pcm(PcmBlock::I32(s)) => got.extend_from_slice(s),
                     Step::NeedData(_) => src.refill(),
                     Step::EndOfStream => break,
+                    Step::Goto(_) => unreachable!("not an MP4 file"),
                 }
             }
             let want = &whole[landed as usize * ch..];
@@ -436,6 +438,7 @@ fn seeks_in_a_file_with_more_frames_than_entries() {
                     src.trickle(4096);
                 }
                 Ok(Step::EndOfStream) => break,
+                Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
                 Ok(Step::Pcm(PcmBlock::I16(_))) => panic!(),
                 Err(_) => out.clear(),
             }

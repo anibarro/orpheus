@@ -37,6 +37,14 @@
 //!   [`WRITES_MAX`] table writes per step, nothing over 1 KiB of text per
 //!   step; a well-formed stream; contents entries inside the text, each on
 //!   a paragraph byte (or at the end).
+//! * [`books_say`] (BOOK-3) — a normalised stream of any bytes as read
+//!   aloud: byte 0 the piece size (1–64), byte 1 the window size (128–1,148
+//!   bytes). Oracles: no panic; the engine's text is byte for byte as long
+//!   as the stream (but for a character cut at its end), only its control
+//!   bytes below a space, no byte of one twice; sentences, paragraphs and
+//!   headings found through windows are those of the whole text, and
+//!   going back from any of them finds the one before; every paragraph
+//!   starts a sentence.
 
 #![forbid(unsafe_code)]
 
@@ -478,5 +486,72 @@ pub fn books_zip(data: &[u8]) {
     match inflate_pieces(rest, 64, 333, 1024) {
         Err(inflate::Error::Window) => {}
         small => assert_eq!(small, whole, "a 1 KiB window"),
+    }
+}
+
+/// See the module documentation.
+pub fn books_say(data: &[u8]) {
+    use orpheus_books::say::{
+        BEHIND, BEYOND, LINE, PARAGRAPH, SKIPPED, Speech, Unit, mostly_latin, next_start, prev_start,
+    };
+    let [p, w, text @ ..] = data else { return };
+    let piece = usize::from(p % 64) + 1;
+    let window = 128 + 4 * usize::from(*w);
+    let mut buf = [0u8; 64];
+    // The text in pieces, over windows that move as the reader's does.
+    let mut speech = Speech::new();
+    let mut at = 0;
+    loop {
+        let base = at - at.min(BEHIND);
+        let end = text.len().min(base + window);
+        let n = speech.write(&text[base..end], at - base, &mut buf[..piece.max(4)]);
+        assert!(n <= piece.max(4) && at + n <= end);
+        for b in &buf[..n] {
+            assert!(*b >= b' ' || [LINE, PARAGRAPH, SKIPPED].contains(b), "control byte {b:#x}");
+        }
+        at += n;
+        if n == 0 {
+            // A character cut at the window's end comes with the next one.
+            let left = text.len() - at;
+            assert!(left < 4 && end == text.len(), "stuck at {at} of {}", text.len());
+            break;
+        }
+    }
+    let _ = mostly_latin(text);
+    let every = |unit: Unit| {
+        let (mut v, mut from) = (Vec::new(), 0);
+        while let Ok(i) = next_start(text, from, true, unit) {
+            assert!(i >= from && i < text.len());
+            v.push(i);
+            from = i + 1;
+        }
+        v
+    };
+    let sentences = every(Unit::Sentence);
+    let paragraphs = every(Unit::Paragraph);
+    assert!(paragraphs.iter().all(|i| sentences.binary_search(i).is_ok()), "a paragraph starts a sentence");
+    for (unit, all) in [(Unit::Sentence, &sentences), (Unit::Paragraph, &paragraphs)] {
+        // Forwards through windows.
+        let (mut from, mut found) = (0, Vec::new());
+        for _ in 0..text.len() + 2 {
+            let base = from - usize::min(from, BEHIND);
+            let end = text.len().min(base + window);
+            match next_start(&text[base..end], from - base, end == text.len(), unit) {
+                Ok(i) => {
+                    found.push(base + i);
+                    from = base + i + 1;
+                }
+                Err(_) if end == text.len() => break,
+                Err(i) => {
+                    assert!(base + i > from || window <= BEHIND + BEYOND, "no way on from {from}");
+                    from = base + i;
+                }
+            }
+        }
+        assert_eq!(&found, all, "through windows of {window}");
+        for (k, &i) in all.iter().enumerate() {
+            let before = k.checked_sub(1).map(|k| all[k]);
+            assert_eq!(prev_start(text, 0, i, unit), before);
+        }
     }
 }

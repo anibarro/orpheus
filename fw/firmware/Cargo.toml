@@ -66,7 +66,7 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 books = ["orpheus-apps/books"]
 # Playlists (UI-4b, 05 §7.1): their card work in the card task
 # (`src/playlists.rs`). On by default since 2026-12-25: +25.6 KB of room
-# for code (16,577 B left of at least 16,384), stack margin unchanged. If
+# for code (16,560 B left of at least 16,384), stack margin unchanged. If
 # another package needs that room first, take it out of `default`: the rows
 # go too (docs/status-inbox/AU-12b.md).
 playlists = ["orpheus-apps/playlists", "dep:orpheus-playlist"]

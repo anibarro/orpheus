@@ -2,7 +2,7 @@
 
 **State.** Done in the host crates and the simulator. In the firmware it
 is the cargo feature `playlists`, on by default: it fits the budgets, by
-193 B of code room. Nothing here has run on the player.
+176 B of code room. Nothing here has run on the player.
 
 ## What was done
 
@@ -43,10 +43,10 @@ is the cargo feature `playlists`, on by default: it fits the budgets, by
 |---|---|---|---|---|
 | Resident | ≤ 61,440 B | 61,340 | 61,364 | 61,396 |
 | `.bss` | ≤ 147,456 B | 146,944 | 146,952 | 146,952 |
-| Room for code | ≥ 16,384 B | 43,571 | 42,199 | **16,577** |
+| Room for code | ≥ 16,384 B | 43,571 | 42,199 | **16,560** |
 | Stack margin | ≥ 4,096 B | 4,112 | 4,112 | 4,112 |
 
-**The room for code is nearly gone with it (193 B left).** The next package
+**The room for code is nearly gone with it (176 B left).** The next package
 that adds paged code needs room made first, or takes `playlists` out of
 `default` in `fw/firmware/Cargo.toml`: its rows then go from the menus. The
 feature costs 25.6 KB: 22.5 KB in `orpheus-playlist` and its glue, the rest
@@ -58,8 +58,9 @@ futures; as plain calls (`orpheus_playlist::card`) it left 7.5 KB more room
 
 * **Delete file… could delete another song than its question named**: the
   screens looked at the current track (Files: the focused row) again at the
-  answer. In the base too, where the player deleted only recordings; UI-4b
-  lets it delete any file. The screens now keep the file they asked about.
+  answer. In the base (671c142a) too, where the player deleted only
+  recordings, so there it could take another recording; UI-4b lets it delete
+  any file. The screens now keep the file they asked about.
 * On the player Now Playing's delete skipped two songs (the screen and the
   firmware each sent Next). Only the service sends it now. The firmware's
   side has no host test.
@@ -76,6 +77,16 @@ futures; as plain calls (`orpheus_playlist::card`) it left 7.5 KB more room
 Rename… and New folder… (no text entry), lyrics on the player, the fade
 around a skip, CUE tracks as separate queue items (every queue entry would
 need a start and an end). Speed and Levels are AU-6's.
+
+## Gate
+
+Host gate with `--no-dev`: every step passed except `test all`, which
+stopped at the fuzz target `mount_walk`: its seed images in
+`target/tmp/orpheus-fs/fuzz-seeds` had been deleted by this worker's own
+clean-up while the gate ran. By themselves afterwards, on e3956fc6: all
+2,484 workspace tests with the goldens, the settings matrix, `mount_walk`
+(13,263 runs) and `playlist_scan` (81,467 runs). Not run: the fuzz targets
+after `mount_walk` in the gate's order that are not this package's.
 
 ## Not run
 

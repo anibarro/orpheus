@@ -41,9 +41,6 @@ struct Part {
     /// stream (`base` places it).
     first: u64,
     len: Option<u64>,
-    /// Where the media data ends, before the end of the file
-    /// ([`StreamRing::limit`]).
-    limit: Option<u64>,
     /// The reader reached the end of the file.
     eof: bool,
     /// The read position moved: the reader repositions the file to `wr`.
@@ -52,13 +49,7 @@ struct Part {
 
 impl Part {
     const fn new(len: Option<u64>) -> Self {
-        Self { rd: 0, wr: 0, first: 0, len, limit: None, eof: false, reseek: false }
-    }
-
-    /// Where the reader stops: the media's end while the read position is
-    /// before it, else the file's.
-    fn end(&self) -> Option<u64> {
-        self.limit.filter(|&l| self.rd < l).or(self.len)
+        Self { rd: 0, wr: 0, first: 0, len, eof: false, reseek: false }
     }
 }
 
@@ -86,6 +77,9 @@ pub struct StreamRing<'a> {
     /// grow; a byte lives at `counter & mask`).
     base: u64,
     cur: Part,
+    /// Where the current file's media data ends ([`StreamRing::limit`];
+    /// `u64::MAX`: with the file).
+    limit: u64,
     next: Option<Part>,
 }
 
@@ -101,7 +95,7 @@ impl<'a> StreamRing<'a> {
         let buf = buf.get_mut(..cap).unwrap_or_default();
         let mut cur = Part::new(Some(0));
         cur.eof = true;
-        Self { mask: (cap as u64).wrapping_sub(1), buf, base: 0, cur, next: None }
+        Self { mask: (cap as u64).wrapping_sub(1), buf, base: 0, cur, limit: u64::MAX, next: None }
     }
 
     #[must_use]
@@ -114,6 +108,7 @@ impl<'a> StreamRing<'a> {
     pub fn reset(&mut self, len: Option<u64>) {
         self.base = 0;
         self.cur = Part::new(len);
+        self.limit = u64::MAX;
         self.next = None;
     }
 
@@ -137,7 +132,7 @@ impl<'a> StreamRing<'a> {
     /// Bytes of the current stream's file the reader has not read yet.
     #[must_use]
     pub fn file_left(&self) -> Option<u64> {
-        self.cur.end().map(|l| l.saturating_sub(self.cur.wr))
+        self.stop().map(|l| l.saturating_sub(self.cur.wr))
     }
 
     /// The current stream's media data ends at `end`, before the end of
@@ -146,7 +141,13 @@ impl<'a> StreamRing<'a> {
     /// after the media data (AU-10). Positions beyond it (the sample
     /// tables) are read as usual.
     pub fn limit(&mut self, end: Option<u64>) {
-        self.cur.limit = end;
+        self.limit = end.unwrap_or(u64::MAX);
+    }
+
+    /// Where the reader stops: the media's end while the read position is
+    /// before it, else the file's.
+    fn stop(&self) -> Option<u64> {
+        if self.cur.rd < self.limit && self.limit != u64::MAX { Some(self.limit) } else { self.cur.len }
     }
 
     /// The current stream's read position moved and the reader has not
@@ -162,7 +163,7 @@ impl<'a> StreamRing<'a> {
     pub fn skip_to(&mut self, pos: u64) {
         self.cur.rd = pos;
         self.cur.wr = pos;
-        self.cur.eof = self.cur.end().is_some_and(|l| pos >= l);
+        self.cur.eof = self.stop().is_some_and(|l| pos >= l);
         self.cur.reseek = true;
         self.drop_next_data();
     }
@@ -215,6 +216,7 @@ impl<'a> StreamRing<'a> {
         let Some(n) = self.next.take() else { return false };
         self.base = self.base.wrapping_add(self.cur.wr).wrapping_sub(n.first);
         self.cur = Part { first: 0, ..n };
+        self.limit = u64::MAX;
         true
     }
 
@@ -248,8 +250,7 @@ impl<'a> StreamRing<'a> {
     /// [`StreamRing::space`], into the next stream only if `next` (the
     /// firmware holds its read-ahead back while the DAC is short of data).
     pub fn space_in(&mut self, min: usize, max: usize, next: bool) -> Option<Space<'_>> {
-        let left =
-            self.cur.limit.filter(|&l| self.cur.rd < l).map_or(u64::MAX, |l| l.saturating_sub(self.cur.wr));
+        let left = if self.cur.rd < self.limit { self.limit.saturating_sub(self.cur.wr) } else { u64::MAX };
         if left == 0 {
             self.cur.eof = true;
         }

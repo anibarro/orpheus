@@ -51,6 +51,15 @@ fn block() -> &'static mut p::Block {
 }
 
 /// Whose the block is: a capture's, or a parcel's between two tasks.
+///
+/// Why the two never meet. `parcel_put` and `parcel_take` touch the block
+/// only inside a critical section in which [`p::Share`] said it is not a
+/// capture's. A capture's writers are the T2 handler and the MemManage
+/// handler, which critical sections do not mask; they write only while the
+/// timer runs or `FAULTS_ON` is set, and both of these lie between
+/// `claim` (before the first) and `Share::end` (after the last, in `stop`).
+/// `claim` cannot fall into a parcel's critical section, nor a parcel
+/// between `claim` and `end`.
 static SHARE: p::Share = p::Share::new();
 
 /// Leave `bytes` (at most [`p::PARCEL_MAX`]) and the words of `head` in the
@@ -218,10 +227,14 @@ pub fn stop() {
     // Nothing writes the block from here on (single core: a compiler fence
     // keeps the stores below after the ones above).
     compiler_fence(Ordering::SeqCst);
-    if magic_ok() {
-        p::stop(block(), crate::time::now_us_raw());
-    }
-    critical_section::with(|_| SHARE.end());
+    // The header's last word only if the block is still that capture's, in
+    // one critical section with giving it up: a parcel may be in it (a stop
+    // without a capture), or come as soon as it is free.
+    critical_section::with(|_| {
+        if SHARE.end() && magic_ok() {
+            p::stop(block(), crate::time::now_us_raw());
+        }
+    });
 }
 
 /// The header words (for `prof status`); zeros when the block was never
@@ -229,11 +242,14 @@ pub fn stop() {
 #[must_use]
 pub fn header() -> [u32; p::HEADER] {
     let mut h = [0u32; p::HEADER];
-    if magic_ok() {
-        for (i, w) in h.iter_mut().enumerate() {
-            // SAFETY: aligned words of the block.
-            *w = unsafe { core::ptr::read_volatile((p::BASE as usize + 4 * i) as *const u32) };
+    // Not half of it a parcel's.
+    critical_section::with(|_| {
+        if magic_ok() {
+            for (i, w) in h.iter_mut().enumerate() {
+                // SAFETY: aligned words of the block.
+                *w = unsafe { core::ptr::read_volatile((p::BASE as usize + 4 * i) as *const u32) };
+            }
         }
-    }
+    });
     h
 }

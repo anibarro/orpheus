@@ -39,8 +39,8 @@ card is changed.
 ## Playing
 
 * **Formats**: MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI
-  files (below). New and not yet checked on the player: AAC and ALAC
-  (`.m4a`, `.mp4`, `.aac`), WavPack and Monkey's Audio (APE).
+  files (below). New, not yet checked on the player: AAC and ALAC
+  (`.m4a`, `.mp4`, `.aac`), WavPack, Monkey's Audio.
 * **WavPack** (`.wv`): lossless and hybrid files, mono and
   stereo. A `.wvc` correction file next to a hybrid file is not used. DSD
   and surround files do not play.
@@ -75,7 +75,7 @@ simulator; on the player that view is **in progress**.
 
 ## Playlists
 
-Music › Playlists: [Playlists](playlists.md). New, not yet checked on the player.
+Music › Playlists: [Playlists](playlists.md). New.
 
 ## Not yet
 

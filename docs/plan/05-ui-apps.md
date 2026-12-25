@@ -1058,6 +1058,50 @@ has over Files today: the folder start above, only folders and pictures
 listed, and Menu › Slideshow from the list (from the focused picture);
 the viewer, its menu and its keys are the same from both apps.
 
+**As built (AU-14b, 2026-12-25; cargo feature `photos`: on in the simulator,
+off in the firmware, which has no room for it; never run on a player).**
+`orpheus_apps::photos`, `screens/{pictures,files,home,system}.rs`,
+`orpheus-img`, `fw/firmware/src/photos.rs`, `sim/src/photos.rs`.
+
+* **Grid**: 3 × 3 cells of 40 × 30 with the name and place in the strip;
+  Prev/Next move by one, Up/Down by a row; roll-around as in lists, never
+  with a held key. Folders have a folder sign, a picture without a usable
+  thumbnail a broken-picture sign, one still to be made a placeholder. The
+  focus works at once whatever has arrived. The rows are the listing's
+  window, so a folder of any size costs no more memory. Menu › Thumbnails
+  (setting 0x0D04, default On) goes to the list and back; the focus stays.
+* **Thumbnails**: from the camera's own (EXIF) if its shape is the picture's
+  and it is large enough, else decoded; turned as EXIF and the remembered
+  rotation say. A page takes those in the cache; the card task makes the
+  others one at a time in its idle loop and drops the work when a key or a
+  request comes. **While a track is loaded none are made** (the decoder
+  arena is the audio decoder's): cached ones still appear. 04 §7 has the
+  cache.
+* **Zoom**: OK goes Fit → Fill → full size (one picture pixel is one screen
+  pixel), from the middle. A key moves by half a screen (64 px), held by
+  32 px a repeat; the small map in the corner moves at once and the picture
+  follows when the key is let go. Prev/Next at the edge go to the
+  neighbour. A progressive JPEG is shown at full size from its DC scan (one
+  value per 8 × 8 pixels; the screen reader says "reduced detail").
+* **Rotation** is remembered for each picture (1,024 at most). At full size
+  the direction keys pan, so there the menu rotates.
+* **Slideshow** has Shuffle (every picture once, then another order) and
+  Repeat (off: it ends at the last picture).
+* **Set as wallpaper** stores what the viewer shows as
+  `/.orpheus/wallpaper.ywp`. Settings › Display › Wallpaper (0x0306) is None
+  or Picture. It is drawn behind Home's list and the lock screen, mixed
+  into the theme's background so that text keeps 4.5:1 on the worst pixel
+  any picture can have; high-contrast themes show none. Without the card,
+  or with a damaged file, the background is plain. Under a menu or a toast
+  the player draws no picture: the background is plain until it closes.
+* **Delete…** in both views and the viewer asks with the name, and deletes
+  the file it asked about whatever is current by then. The card task checks
+  that the entry still has that place and is a picture. The viewer goes to
+  the next picture, or back to the folder after the last. A failure is
+  told ("Could not delete the file").
+* **Not built**: animated GIF; a slideshow while music plays (the arena is
+  the audio decoder's); art in the mini-player.
+
 ### 7.7 Steps (pedometer)
 
 ```

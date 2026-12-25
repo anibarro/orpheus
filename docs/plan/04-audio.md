@@ -526,6 +526,24 @@ remainder; images that need more show at reduced size or wait with a "pause
 music to view" hint (PNG wider than the remainder allows, animated GIF).
 Thumbnails use the JPEG DC path and are cached as RGB565 files.
 
+**Parts and caches (as built, AU-14b, 2026-12-25).**
+
+* *Full size* (`Fit::Actual`): only the rows and columns of the 128 × 128
+  part are kept, so memory does not grow with the picture. A baseline
+  JPEG's row marks (file position and decoder state every few rows, at the
+  end of the arena, for one file) let the next part start near its first
+  row; without them, and in every other format, decoding starts at the top.
+  A PNG is inflated from its start every time. A progressive JPEG has only
+  its DC scan.
+* *Thumbnails*: `/.orpheus/cache/thumbs`, 64 bucket files of 64 slots, at
+  most 10,354,688 B with the rotations; a full bucket drops its oldest. The
+  key is the volume's serial number and the file's place, size and time, so
+  a changed file is another key. Every slot has a CRC-32: a damaged or cut
+  one counts as missing. The directory may be deleted at any time.
+* *Wallpaper*: `/.orpheus/wallpaper.ywp`, two halves, each with a CRC; the
+  new picture goes into the half not in use and its head is written last,
+  so a power cut leaves the old one or the new one.
+
 ## 8. Speech synthesis (M15; owner's requirement 2026-11-25)
 
 A tiny text-to-speech engine, crate `orpheus-tts` (no_std, no alloc,

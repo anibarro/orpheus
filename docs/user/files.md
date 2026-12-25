@@ -48,7 +48,8 @@ and it remembers where you were.
 | Card info | Capacity, free space, file system |
 
 **In progress**: Rename, Delete, New folder and Add to playlist. Until
-they exist Orpheus does not change your files: it writes only inside
+they exist Orpheus does not change your files (deleting a picture in
+[Pictures](pictures.md) is the exception, not on the player yet): it writes only inside
 `/.orpheus/` on the card, and the [Recorder](recorder.md) in
 `/Recordings`.
 

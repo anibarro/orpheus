@@ -60,8 +60,7 @@ impl Guard {
         }
         let mut ok = true;
         for f in out {
-            for c in 0..2 {
-                let v = f[c];
+            for (c, &v) in f.iter().enumerate() {
                 self.sum[c] += i32::from(v);
                 if v == self.last[c] && v != 0 {
                     self.run[c] += 1;

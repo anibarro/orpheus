@@ -5,6 +5,11 @@
 //! * [`keyed`]: a carrier keyed on and off by a list of (on, samples)
 //!   segments, repeated while a key is held: infrared codes through an IR
 //!   adapter (WP JACK-2 builds the lists), tone keying.
+//! * [`engine`]: one source at a time, ramps at start and stop, silence at
+//!   every end; [`guard`] on whatever it makes.
+//! * [`control`]: tones, pulses, servo, serial and FSK for adapters;
+//!   [`profile`] reads `/Peripherals/*.txt`, [`rig`] runs one, with its
+//!   timed sequences.
 //! * [`generator`]: the signal generator.
 //! * [`guard`]: no constant level leaves the engine unnoticed.
 //! * [`level`]: levels in tenths of a dB below full scale.
@@ -22,11 +27,17 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod control;
+pub mod engine;
 pub mod generator;
 pub mod guard;
 pub mod keyed;
 pub mod level;
 pub mod limits;
+pub mod profile;
+pub mod rig;
+
+pub use engine::{End, Engine, Mode};
 
 /// One sample for each contact: left (tip), right (ring).
 pub type Frame = [i16; 2];

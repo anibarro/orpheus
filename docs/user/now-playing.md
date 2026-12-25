@@ -47,14 +47,13 @@ dropout at the start of a track (known issue).
 ![Now Playing menu](../shots/media_np_menu_dark_latin.png)
 
 * **Shuffle**, **Repeat** (off, one, all)
-* **Add to Favourites**, **Add to playlist…** (in progress on the player,
-  see [Playlists](playlists.md))
+* **Add to Favourites**, **Add to playlist…** (see
+  [Playlists](playlists.md))
 * **Bookmark here**: saves the position; Music › Bookmarks lists them
 * **A–B repeat**: set A, set B, clear
 * **Equaliser…**, **Sleep timer…**
 * **Go to album / artist** (songs from the library), **Go to folder**
-* **Delete file…**: asks first, then deletes the song from the card (in
-  progress on the player, except recordings)
+* **Delete file…**: asks first, then deletes the song from the card
 * **Details**: the file's format, size and place
 * On a track in Up next: **Remove from queue**, **Move up**, **Move down**
 

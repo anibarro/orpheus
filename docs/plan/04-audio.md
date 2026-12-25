@@ -460,8 +460,8 @@ via the stored seed. "Play next" and "Add to queue" edit the file.
 
 ### 6.6 Playlists
 
-**As built (AU-12/UI-4b, 2026-12-25; host, simulator, firmware behind its
-feature `playlists`).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
+**As built (AU-12/UI-4b, 2026-12-25; host, simulator, firmware: feature
+`playlists`, on by default; not yet run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
 
 * **Formats** (`scan`): `.m3u`/`.m3u8` (extended or not), `.pls` (its
   entries in the order they stand), `.cue` (a row per `TRACK` with its

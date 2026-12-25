@@ -1,0 +1,89 @@
+# AU-12 (rest) and UI-4b: playlists, queue on containers, Go to folder, Delete (2026-12-25, host only)
+
+**State.** Done in the host crates and the simulator. In the firmware it
+is the cargo feature `playlists`, on by default: it fits the budgets, by
+193 B of code room. Nothing here has run on the player.
+
+## What was done
+
+* **`crates/orpheus-playlist`** (new, `no_std`, no `unsafe`): M3U, M3U8, PLS
+  and CUE read through a 1 KiB window, paths, the search for lists on the
+  card, power-cut-safe edits, and the *desk*, which does all of it in bounded
+  pieces. Spec as built: 04 §6.6.
+* **Music › Playlists**: Favourites, Queue, and the lists on the card. Add to
+  Favourites, Add to playlist… (new or existing), Remove from list, Play next
+  and Add to queue on artists, albums, genres, playlists and folders, All
+  songs, Details, Go to folder, Delete file… with its question. Spec as
+  built: 05 §7.1.
+* **Where the lists are**: `/Playlists/` in the card's root, `.m3u8` with
+  relative paths. Not `/.orpheus/`, which 04 §6 calls a cache that may be
+  deleted. This is the first folder outside `/.orpheus/` and `/Recordings`
+  the player makes on its own. Tests on the player switch to
+  `/.orpheus/test/Playlists` with `lists test on` (developer command, RAM).
+* **CUE sheets** open from Files as a list of tracks. Playing one plays the
+  big file from that track's start; the file is one queue item, so Next
+  leaves the album.
+* **Player queue**: `Edit::Insert` (Play next on containers keeps their
+  order).
+* **UI stack**: `UiRequests::toast` is no longer inlined; each copy had 52 B
+  of the caller's frame.
+* Manual: new page Playlists; Music, Now Playing, Files and FAQ changed.
+
+## Measured (host)
+
+* A step reads at most 4 sectors, or reads 4 and writes 11; making
+  `/Playlists` zeroes one cluster and is a chore kind of its own (once per
+  card). The steps are chores of three kinds (`job:lread`, `lwrite`,
+  `lfolder`) and ask `piece_left` before each card operation. Their times on
+  the player are **not measured**; the seeds (15, 20 and 40 ms) are guesses.
+* Card and USB throughput: no code on those paths changed; not measured.
+* Firmware against its budgets:
+
+| | Limit | Before (671c142a) | Feature off | Feature on |
+|---|---|---|---|---|
+| Resident | ≤ 61,440 B | 61,340 | 61,364 | 61,396 |
+| `.bss` | ≤ 147,456 B | 146,944 | 146,952 | 146,952 |
+| Room for code | ≥ 16,384 B | 43,571 | 42,199 | **16,577** |
+| Stack margin | ≥ 4,096 B | 4,112 | 4,112 | 4,112 |
+
+**The room for code is nearly gone with it (193 B left).** The next package
+that adds paged code needs room made first, or takes `playlists` out of
+`default` in `fw/firmware/Cargo.toml`: its rows then go from the menus. The
+feature costs 25.6 KB: 22.5 KB in `orpheus-playlist` and its glue, the rest
+in the screens and in instances of the file system. The card work first was
+futures; as plain calls (`orpheus_playlist::card`) it left 7.5 KB more room
+(4,354 → 11,908 B) and 1.3 KB more stack margin (2,196 → 3,468 B).
+
+## Not built
+
+Rename… and New folder… (no text entry), lyrics on the player, the fade
+around a skip, CUE tracks as separate queue items (every queue entry would
+need a start and an end). Speed and Levels are AU-6's.
+
+## Not run
+
+`xtask dev hil smoke`, and anything else on the player.
+
+## Open questions
+
+* Is `/Playlists` in the card's root right for the owner?
+* The first 64 lists by name are shown. Is that enough?
+
+## User checks wanted (after it is on the player)
+
+* Music › Playlists: a list made on a computer (with folders, umlauts,
+  a missing file) shows its songs; the missing one is dimmed and passed over.
+* Add to playlist… › New playlist, twice; read `/Playlists` on a computer.
+* Remove from list; Delete file… on the song that plays: the next one starts.
+* Go to folder from Now Playing for a song started from Albums.
+* A `.cue` with one big FLAC: OK on track 5 starts there.
+
+## Device checks for the lead
+
+* First `lists test on`; `lists test off` or a reboot at the end.
+* During a 320 kbit/s MP3 and a 16/44.1 FLAC: open Playlists, scroll a long
+  list, add an album to the queue and to a list. Underruns stay 0; note the
+  measured `job:lread`, `job:lwrite` and `job:lfolder`.
+* `lfolder` on a card with 128 KiB clusters (256 sectors zeroed in one go):
+  the one step that cannot be cut shorter.
+* The stack's high-water mark after playing a playlist and after Delete.

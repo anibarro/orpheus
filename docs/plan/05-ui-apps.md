@@ -512,8 +512,8 @@ point of the change. Swapping two UI elements."
   view, the mini player; the screen reader's description (title, artist,
   state, queue place, album, times).
 
-**As built (UI-4b, 2026-12-25; host, simulator, firmware behind its feature
-`playlists`; formats, storage and card work: 04 §6.6).**
+**As built (UI-4b, 2026-12-25; host, simulator, firmware: feature `playlists`,
+on by default, not yet run on the player; formats, storage and card work: 04 §6.6).**
 
 * **Root list** in the order above (Folders now before Recently added).
   Playlists and Folders need no library.

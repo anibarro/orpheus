@@ -13,9 +13,8 @@ No. Music, Files, Now Playing, MIDI files, Pictures, Radio, Bluetooth
 audio, the games, Books and Settings run on the player every day; the
 Recorder, Steps, Stopwatch, the Authenticator, USB Drive and the screen
 reader run there but wait for a person's check of some functions. The
-[manual's app table](README.md#apps) says which is which. Playlists work in
-the simulator and are being fitted into the player's memory. The
-Bluetooth presenter remote, a USB sound card and reading books aloud are
+[manual's app table](README.md#apps) says which is which. Playlists are
+new and have run only in the simulator so far. The Bluetooth presenter remote, a USB sound card and reading books aloud are
 planned. Nothing has been released yet. [STATUS.md](../STATUS.md) is the
 detailed log, and the [changelog](../../CHANGELOG.md) summarises it.
 

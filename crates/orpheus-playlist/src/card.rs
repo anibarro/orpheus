@@ -3,8 +3,8 @@
 //!
 //! The work goes on in bounded pieces (`crate::desk`), so nothing is gained
 //! by a future that could pause inside one; and as futures the pieces took
-//! 26 KB of code and 3 KB of the card task's stack in the firmware, against
-//! half of that as plain calls (2026-12-25). Each operation's own future is
+//! 7.5 KB of code and 1.3 KB of the card task's stack more in the firmware
+//! (2026-12-25). Each operation's own future is
 //! in the frame of its method here, which is left before the next begins.
 
 use core::future::Future;

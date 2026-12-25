@@ -2,8 +2,7 @@
 
 ![Playlists](../shots/playlist_root_dark_latin.png)
 
-**In progress on the player** (the screens and the card work are built and
-run in the simulator; the player's firmware does not include them yet).
+New, and so far tried only in the simulator, not on a player.
 
 Music › Playlists shows your **Favourites**, the play **Queue**, and the
 `.m3u`, `.m3u8` and `.pls` files in the card's folders (up to 64). OK opens

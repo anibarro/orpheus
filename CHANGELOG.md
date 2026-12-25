@@ -40,6 +40,12 @@ the player, but not yet tried by a person; the open checks are in
   bookmarks; shuffle, repeat, A–B repeat, sleep timer; music library
   (artists, albums, songs, genres, recently added) built in the
   background; album art from tags or folder covers.
+- **Playlists** (not yet run on the player): Music › Playlists with
+  Favourites, the queue and the `.m3u`, `.m3u8` and `.pls` files on the
+  card; Add to Favourites, Add to playlist…, Remove from list; Play next and
+  Add to queue on albums, artists, genres, folders and playlists; `.cue`
+  sheets as a list of tracks; Go to folder and Delete file… in Now Playing.
+  The player's lists are ordinary files in `/Playlists` on the card.
 - **MIDI and the synthesiser**: `.mid`, `.midi`, `.kar` and `.rmi` files
   play from Music and Files through Orpheus's own synthesiser (band-limited
   oscillators, FM, drum models, filters, chorus, delay, reverb) and its own

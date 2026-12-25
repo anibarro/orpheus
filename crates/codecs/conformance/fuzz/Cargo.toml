@@ -82,6 +82,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "wavpack"
+path = "fuzz_targets/wavpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ape"
+path = "fuzz_targets/ape.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "meta"
 path = "fuzz_targets/meta.rs"
 test = false

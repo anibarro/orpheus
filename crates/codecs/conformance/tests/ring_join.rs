@@ -11,6 +11,9 @@ const FLAC: &[u8] = include_bytes!("../../flac/tests/data/sine_44100_2.flac");
 const FLAC24: &[u8] = include_bytes!("../../flac/tests/data/sine_48000_1_24.flac");
 const MP3: &[u8] = include_bytes!("../../mp3/tests/data/sine1k_44100_1.mp3");
 
+const WAVPACK: &[u8] = include_bytes!("../../wavpack/tests/data/sine_44100_2.wv");
+const APE: &[u8] = include_bytes!("../../ape/tests/data/normal_44100_2.ape");
+
 /// A 16-bit stereo WAV of `frames`, optionally behind an ID3v2 tag of
 /// `id3` bytes and followed by a `LIST` chunk (a tag the decoder never
 /// reads).
@@ -78,12 +81,14 @@ fn split_wav_joins_sample_exact() {
 
 #[test]
 fn codec_parts_join_as_decoded_alone() {
-    let sets: [&[(&[u8], &str)]; 4] = [
+    let sets: [&[(&[u8], &str)]; 6] = [
         &[(FLAC, "flac"), (FLAC, "flac"), (FLAC, "flac")],
         &[(MP3, "mp3"), (MP3, "mp3"), (MP3, "mp3"), (MP3, "mp3")],
         &[(FLAC24, "flac"), (FLAC24, "flac")],
         // Different codecs one after the other in the same arena.
         &[(MP3, "mp3"), (FLAC, "flac"), (MP3, "mp3"), (FLAC24, "flac")],
+        &[(WAVPACK, "wv"), (WAVPACK, "wv"), (WAVPACK, "wv")],
+        &[(APE, "ape"), (APE, "ape"), (WAVPACK, "wv"), (FLAC, "flac"), (APE, "ape")],
     ];
     for set in sets {
         let files: Vec<&[u8]> = set.iter().map(|p| p.0).collect();

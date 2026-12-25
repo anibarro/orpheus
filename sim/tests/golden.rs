@@ -1018,6 +1018,7 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         // playlist (Files › Music › Mix.m3u8) is what is not built yet.
         ("not_yet", "next ok wait:100 down*2 ok wait:100 down*5 ok expect-screen:Notice"),
         ("battery_low", "set:battery=5 expect-screen:Notice"),
+        ("ape_level", "set:skipped=ape-level wait:200 expect-screen:Home"),
         ("charging", "set:charge=charging set:battery=64 goto:Charging expect-screen:Charging"),
         ("usb", "set:usb=host expect-screen:UsbConnect"),
         ("boot", "goto:Boot expect-screen:Boot"),

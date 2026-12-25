@@ -64,6 +64,7 @@ pub struct Fw {
     /// Last bookmark generation copied, sleep-timer expiries seen.
     bm_seen: u32,
     sleep_seen: u16,
+    ape_level_seen: u8,
     /// Folders entered from the root: id, own entry, name.
     path: [(DirId, FileRef, media::Name); 8],
     depth: usize,
@@ -258,6 +259,7 @@ impl Fw {
             qreq: (u32::MAX, u32::MAX),
             bm_seen: 0,
             sleep_seen: 0,
+            ape_level_seen: 0,
             path: [(DirId::ROOT, FileRef { dir: 0, index: 0 }, media::Name::EMPTY); 8],
             depth: 0,
             text_pos: [(FileRef { dir: u32::MAX, index: 0 }, 0); 8],
@@ -476,6 +478,13 @@ impl Fw {
             if self.settings.set(id::SLEEP_TIMER, 0) {
                 self.pending.push(Event::Service(ServiceEvent::SettingChanged(id::SLEEP_TIMER.0)));
             }
+        }
+        if p.ape_level != self.ape_level_seen {
+            self.ape_level_seen = p.ape_level;
+            self.pending.push(Event::Service(ServiceEvent::Other {
+                kind: services::other::PLAYER,
+                value: services::player_event::APE_LEVEL,
+            }));
         }
         if let Some(off) = self.qwant {
             self.want_rows(p.queue_pos.saturating_add(off), 7);

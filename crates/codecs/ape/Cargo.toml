@@ -1,0 +1,17 @@
+[package]
+name = "orpheus-codec-ape"
+description = "Monkey's Audio decoder (Fast, Normal, High; mono, stereo; 8-24 bit) in the codec arena: the Monkey's Audio SDK's decoder written anew in Rust, frame parts without buffering a frame"
+version.workspace = true
+edition.workspace = true
+license = "BSD-3-Clause"
+rust-version.workspace = true
+
+[dependencies]
+orpheus-audio = { path = "../../orpheus-audio" }
+bytemuck = { version = "1.25", default-features = false, features = ["derive", "min_const_generics"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+md-5 = "0.10"

@@ -326,6 +326,16 @@ fn starts_function(g: &Graph, addr: u32) -> bool {
     })
 }
 
+/// Whether `t` is a link address of bank `b` itself: from its own code a
+/// call must stay in the window (through the link address it would work,
+/// at the price of a fault). Another bank's is a change of bank.
+fn own_link(b: u8, t: u32) -> bool {
+    match orpheus_pager::Page::of(t) {
+        Some(orpheus_pager::Page::Bank(o, _)) => o == b,
+        _ => orpheus_pager::PagerCore::is_far(t),
+    }
+}
+
 /// Decode every long branch of the banks as it runs, from the bytes of the
 /// page store and without the relocations [`patch`] used: each must lead
 /// into its own function or to the start of one. Also: nothing else may
@@ -363,7 +373,7 @@ pub fn verify(g: &Graph, map: &Banks, code: &BTreeMap<usize, Vec<u8>>) -> Result
             seen += 1;
             let link = if window.contains(&t) { t - run + base } else { t };
             let ok = (s.addr..s.addr + s.size).contains(&link) || starts_function(g, link);
-            if !ok || (!window.contains(&t) && orpheus_pager::PagerCore::is_far(t)) {
+            if !ok || (!window.contains(&t) && own_link(b, t)) {
                 bail!("{}: the branch at {pc:#x} leads to {t:#x} when it runs", g.label(n));
             }
         }
@@ -558,6 +568,17 @@ symbols = ["games::*"]
 
     /// The branches of a bank, by encoding: out of the bank they are
     /// encoded for the window, inside it they stay.
+    /// PG-4, 2026-12-25: the first call from one bank into another
+    /// (`test_command` typing on the USB keyboard) failed the link.
+    #[test]
+    fn a_bank_may_call_another_but_not_itself_by_link_address() {
+        assert!(own_link(4, bank_va(4) + 0x3016));
+        assert!(!own_link(4, bank_va(3) + 0x8BC0));
+        assert!(!own_link(4, code_page_va(3)));
+        // The gates belong to nobody's code.
+        assert!(own_link(4, orpheus_pager::GATE));
+    }
+
     #[test]
     fn branches_are_encoded_for_where_they_run() {
         let (base, run) = (bank_va(3), code_page_va(112));

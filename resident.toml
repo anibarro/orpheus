@@ -420,6 +420,16 @@ symbols = [
     "*poly1305::*",
 ]
 
+# Test commands of the developer channel, one call per command. Its status
+# replies and polling are not here.
+[[bin.firmware.banks.bank]]
+name = "dev"
+symbols = [
+    "*firmware::usbdev::Fw as orpheus_usb::devchan::Target>::test_command*",
+    "firmware::bench::*",
+    "*firmware::audio::Apart<firmware::audio::ram_tone*",
+]
+
 [bin.bringup-pagetoy]
 # Stand-in for the MemManage handler (fw/bringup/pagetoy).
 roots = ["toy_memmanage"]

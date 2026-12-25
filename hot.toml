@@ -997,14 +997,14 @@ symbols = [
     "orpheus_codec_wavpack::head::Meta>::parse",
 ]
 
-# The filling of the hole before `ape-frame` (23 lines at most): one large
-# function with no place of its own (it is over 16 lines, so it meets every
-# player cluster wherever it is), and the card's formatting.
+# The filling of the hole before `ape-frame` (23 lines at most): a large
+# function of rare use (a seek; until PG-4 `Desk::step_with`, now in the bank
+# `books`), and the card's formatting.
 [[cluster]]
 name = "window-fill"
 bins = ["firmware"]
 symbols = [
-    "<orpheus_books::shelf::Desk>::step_with::*",
+    "firmware::audio::seek_to::*",
     "firmware::frame::Own<firmware::care::format_card::*>*::poll",
 ]
 

@@ -257,8 +257,14 @@ fn compare_reference(e: &Entry, a: &Decoded, full: f64, row: &mut Row) {
         if d.len_ours != d.len_ref {
             row.failures.push(format!("length {} vs reference {} (gapless)", d.len_ours, d.len_ref));
         }
-        if d.rms_db > -80.0 {
-            row.failures.push(format!("rms difference {:.1} dBFS > -80", d.rms_db));
+        // AAC: the bound of 04 §4.5. The generated streams drive filters
+        // to nine times full scale, where single precision costs 9 LSB.
+        let (rms, max) = if a.info.codec == CodecId::Aac { (-100.0, 16) } else { (-80.0, i64::MAX) };
+        if d.rms_db > rms {
+            row.failures.push(format!("rms difference {:.1} dBFS > {rms}", d.rms_db));
+        }
+        if d.max_abs > max {
+            row.failures.push(format!("difference {} LSB > {max}", d.max_abs));
         }
     } else {
         row.failures.push(format!("not bit-exact: first mismatch at {:?}", d.first_mismatch));

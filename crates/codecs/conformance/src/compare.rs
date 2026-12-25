@@ -87,8 +87,11 @@ pub fn flac_max_block(file: &[u8]) -> Option<u16> {
 }
 
 /// The largest difference in dB between the long-term levels of two
-/// signals in any of 32 equal bands of any channel. Bands 80 dB below the
-/// channel's loudest are left out.
+/// signals in any of 32 equal bands of any channel. Bands 50 dB below the
+/// channel's loudest are left out: there a few random lines of a few
+/// frames make the level (`mix_noise_96k.m4a`, 2026-12-25: 0.8 dB of
+/// standard deviation over 24 seeds of our own noise in a band at −65 dB,
+/// at most 0.13 dB in every band above −42 dB).
 #[must_use]
 pub fn spectra(a: &[i32], b: &[i32], channels: usize) -> f64 {
     const N: usize = 512;
@@ -116,7 +119,7 @@ pub fn spectra(a: &[i32], b: &[i32], channels: usize) -> f64 {
     for c in 0..channels {
         let (a, b) = (levels(a, c), levels(b, c));
         let top = b.iter().copied().fold(0.0, f64::max);
-        for (a, b) in a.iter().zip(&b).filter(|(_, b)| **b > top * 1e-8) {
+        for (a, b) in a.iter().zip(&b).filter(|(_, b)| **b > top * 1e-5) {
             worst = worst.max((10.0 * (a / b).log10()).abs());
         }
     }

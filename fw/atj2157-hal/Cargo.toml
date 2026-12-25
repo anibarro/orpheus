@@ -16,6 +16,10 @@ prof = []
 # `orpheus_pager::bounce`). Only the firmware enables it: without it such a
 # fault is fatal, as before PG-2, and the payloads keep their room.
 cold-code = []
+# UAC-0 (M16): isochronous endpoints (`usb::iso`). Not measured on the
+# player: only the bring-up image `uac` and the firmware's `usb-audio`
+# feature (off) enable it; without it `usb` compiles as before.
+usb-iso = []
 
 [dependencies]
 atj2157-pac = { path = "../../crates/atj2157-pac" }

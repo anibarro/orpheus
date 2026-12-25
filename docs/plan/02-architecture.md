@@ -54,7 +54,8 @@ SRAM0 224 KiB  0x100000 ┌─────────────────�
                         ├──────────────────────────────┤
                         │ caches                       │     8 KiB  FS sector cache, dir window, glyph cache
                         ├──────────────────────────────┤
-                        │ mode pool                    │   104 KiB  re-partitioned per mode (§1.3)
+                        │ mode pool                    │   104 KiB  re-partitioned per mode (§1.3;
+                        │                              │            as built 80 KiB, in .bss)
                         ├──────────────────────────────┤
                         │ stack (MSP), guard below     │    12 KiB  one stack for thread mode, both
                         │                              │            executors and all interrupts
@@ -119,11 +120,84 @@ Notes:
 
 ### 1.3 The mode pool
 
-The largest RAM consumers never run at the same time, so one 104 KiB region is
-handed out by a small **lease allocator** (`orpheus-audio::pool`): a lease is a
-`&'static mut [u8]` slice with an owner tag; the pool has a fixed partition
-table per mode, and a mode switch waits until every lease of the old mode has
-been returned.
+**As built (RAM-1, 2026-12-25).** The pool is one 80 KiB region of SRAM0,
+`fw/firmware/src/pool.rs`: the stream ring's 16 KiB followed by the decoder
+arena's 64 KiB. The arena's last `library::STATE` bytes (3,480) hold the
+music library's build state and are never handed out; the rest
+(`pool::BYTES`, 78,440) is. There are two ways to it and no third: the
+static is private to that file, and every way in is a value the type system
+moves or borrows.
+
+| Who | How it holds the memory | Uses today |
+|---|---|---|
+| Code the **card task** runs | an ordinary `&mut` borrow of the ring and the arena, for as long as the call or its future lives | every decoder, the MIDI synth (ring and arena as one, `pool::join`), pictures and thumbnails, the library and listing builds, the recorder, the tape (its futures too) |
+| **Another task** | a `pool::Lease`: the card task gives its slices away (`pool::lend`), the other task gets them (`pool::borrow`), dropping the lease gives them back (`pool::reclaim` waits for it) | the USB card reader and USB Drive: transfer halves 64 KiB, extent table 8 KiB, and their own futures (`pool::placed`) |
+
+What cannot happen, by construction:
+
+* Two users in the card task: both would need the one `&mut`.
+* The card task using the pool while it is lent: `lend` moved its only
+  reference away; the ring and the arena are rebuilt from what `reclaim`
+  returns.
+* A borrower meant for something else getting it: an offer names its
+  borrower (`orpheus_audio::pool::Use`).
+* A mode switch halfway: the states (`orpheus_audio::pool::Loan`: at home,
+  offered, out, back) are a host-tested machine; its tests walk every
+  sequence of eight calls and count the memory: never lost, never doubled.
+  An offer nobody took is taken back at once; a borrower whose future is
+  dropped gives back in `Lease::drop`.
+
+What the types do not see is a **DMA**: hardware writes on after a borrow has
+ended. So a DMA into the pool must be owned by a guard that aborts it when it
+is dropped, or be waited for before the borrow ends. The HAL's bulk endpoints
+have such guards (`EndpointOut::read_exact` got its own with RAM-1); the
+developer channel's bulk upload, which writes into the arena on behalf of the
+card task, passes `orpheus_proto::devchan::upload::Gate`.
+
+#### Claiming memory
+
+For a new feature, in this order:
+
+1. **It makes the sound, or runs only while nothing sounds** (a codec, a
+   synthesiser, a sequencer, a signal generator, an IR carrier): it runs in
+   the card task and takes `&mut` ring and arena. No static. It states its
+   need at open and refuses if the slice is shorter. A codec's need includes
+   the 2 KiB `SPARE` kept free while playing.
+2. **It runs in the card task beside a decoder** (a time stretch, a
+   playlist job): only `SPARE` is free then, and only between card
+   operations. State that must live as long as the track is a static, and
+   is counted.
+3. **It runs in another task and nothing sounds meanwhile** (a USB
+   personality): add a variant to `Use` with its need in `Use::bytes` (the
+   build fails if it does not fit), and a request that makes the card task's
+   idle loop return `Idle::Release` with `lend` set to it. In the task:
+   `let mut lease = pool::borrow(Use::X)`, `let (data, room) =
+   lease.parts()`, and the mode's future in `room` with `pool::placed`, so
+   that it does not enlarge the task's storage for good. The lease ends
+   before the card goes back.
+   A **USB sound card** is this case if the card is unmounted for it, as
+   the card reader does. If the card stays mounted, only the pool is lent:
+   `lend`, wait for the end, `reclaim`; the card task then serves requests
+   that need no arena and refuses the others while it waits. Its isochronous
+   DMA must have stopped before the lease drops.
+4. **Only one screen needs it, whatever sounds**: a static, counted.
+   A second lease ("one foreground app") was looked at in RAM-1 and not
+   built; see below.
+
+Futures: a task's storage is the largest set of locals alive across an
+`.await` on its deepest path, for good. A `DirEntry` is 888 bytes: one per
+path, passed down as `&mut`, and out of scope before the next file is opened.
+A block passed by value through channels costs its size at every stop (the
+card's 512-byte bounce block did, five times).
+
+**Looked at and not built (RAM-1).** An *app slot* shared by foreground apps:
+the Books desk (7,696 B) is free while no book is open, and the text viewer
+(two windows of 1,556 B) and the games (1,736 B) could lie in it. Reading
+aloud goes on in the background, so the desk would be busy exactly while
+another app wants the slot; and none of the features now being built needs it.
+
+**The plan** was a lease allocator over 104 KiB with a partition table per
+mode:
 
 | Mode | Partition of the 104 KiB |
 |---|---|

@@ -60,6 +60,11 @@ card's screen change `vol=` only.
 **7. Microphone.** `dev cmd 'usb audio'`, `alsa_test.py mic` in a quiet room:
 the noise floor in dBFS (04 §5.2 has the Recorder's to compare). `usb audio
 monitor`: the microphone in the headphones, no echo of itself, no clicks.
+The red microphone stands beside the battery on every screen while `arecord`
+runs, in the corner of the Charging screen; a dark screen comes on when it
+starts and stays on past the backlight timeout. `ui` the screen off: the
+recording is digital silence from then on, without a gap in time, and sound
+again with the screen on. `usb audio nomic`: no capture device at all.
 
 **8. Drift.** `alsa_test.py drift --minutes 5`, later 60: no gaps beyond
 the workstation's own pauses, `fill` steady, `ppm` near +33 (UAC-0).
@@ -85,5 +90,13 @@ of the two is heard.
 
 **13. While streaming**: Settings and Files open quickly, screen off, charging
 goes on, `pcm`/watchdog lines in `dev log`: none.
+
+**14. One output** (06 §2.7's table). While `aplay` plays: start a track from
+Files, the radio, a recording, a book read aloud, each: the computer sees the
+card unplugged, `dev log` has `uac: off`, the thing started sounds at the
+player's volume within about a second. The other way round, `usb audio` during
+each: it ends (a recording is saved and plays), the book waits. A timer's
+alert while `aplay` plays: the beeps alone, at the player's volume, then the
+tone again, no gap counted.
 
 Open for the owner: analogue sound (by ear), Windows and macOS, a call.

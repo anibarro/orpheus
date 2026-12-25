@@ -54,19 +54,23 @@ aloud)
   screen while it is recorded, silence while the screen is dark, and Source ›
   No input.
 
-**What `usb-audio` needs** (`xtask build --features usb-audio`)
+**What `usb-audio` needs** (`xtask build --features usb-audio`; merged tree
+4457190c, WavPack and APE off)
 
-| | off | on | budget | short |
-|---|---|---|---|---|
-| resident | 61,340 B | 65,396 B | 61,440 B | **3,956 B** |
-| .bss + .uninit | 146,944 B | 147,004 B | 147,456 B | fits (452 B left) |
-| stack margin | 4,112 B | −284 B | 4,096 B | **4,380 B** |
-| code / rodata pages | 127 / 62 | 128 / 63 | 128 / 64 | fits |
-| room for code | 42,653 B | 21,228 B | 16,384 B | fits |
+| | off | on | on, packet code not resident | budget | short (on) |
+|---|---|---|---|---|---|
+| resident | 61,396 B | 65,508 B | 61,748 B | 61,440 B | **4,068 B** |
+| .bss + .uninit | 146,576 B | 146,652 B | 146,652 B | 147,456 B | fits (804 B left) |
+| stack margin | 4,368 B | −28 B | 3,556 B | 4,096 B | **4,124 B** |
+| code / rodata pages | 127 / 63 | 128 / 64 | 128 / 64 | 128 / 64 | fits |
+| room for code | 30,249 B | 4,594 B | 966 B | 16,384 B | **11,790 B** |
 
-So about 4.4 KB of SRAM0 are missing, all of it the packet handler: the
-interrupt's code has to be resident (4,056 B) and stacks 300 B more. It is
-free of panics on purpose: with one, 12 KB of panic text become resident
+The third column is a link for the study of an overlay only (`on_packet` out
+of `resident.toml`'s roots): such an image faults in the interrupt. In the
+first two rows about 4 KB of SRAM0 are missing, nearly all of it the packet
+handler: 3,752 B that only it reaches, and it stacks 300 B more. The room
+for code is new since the merge: read aloud took what was left, PG-4 (code
+banks) is the answer to that. The packet code is free of panics on purpose: with one, 12 KB of panic text become resident
 and the image does not link. Such an image must not be installed: the
 stack bound is negative.
 
@@ -75,7 +79,24 @@ features, `set:uacbuilt=0` out of `tests/suite/journeys.toml` (the player's
 suite expects no sound card row until then) with its frames renewed, and the
 "not in the released firmware" line out of the manual page.
 
-**Host gate**
+**Checks on the merged tree**
+
+* At 43383c0a: `cargo test --workspace` 264 test binaries, 2,722 passed, 0
+  failed (golden and settings matrix among them); `settings-matrix --check`
+  237 settings, 0 errors; `site --check`; fmt and clippy of both workspaces,
+  the firmware also with `usb-audio,jack`.
+* At 4457190c, which differs only in the firmware's default features and a
+  status file: clippy of the firmware workspace, plain and with
+  `usb-audio,jack`; build, `size --check`, `stack --check`, `check-resident`
+  with the feature off: passed. With it on: build and `check-resident` pass,
+  `size --check` and `stack --check` fail by the table.
+* `usb_uac` fuzzed for 61 s: 1,524,573 runs, no crash.
+* **Not run**: the complete gate (the lead runs it), the other fuzz targets,
+  asan, miri, anything on a player.
+* Before 659b652b the merged firmware failed `size --check` without the sound
+  card's changes too: room for code 6,757 B at 3e188b5c.
+
+**Host gate of the first hand-over** (before the merge)
 
 `xtask gate --no-dev` at e49d3e30: every step passed, `dev hil smoke` not
 run. 249 test binaries, 2,505 tests, 0 failed; 49 fuzz targets for 60 s each
@@ -95,8 +116,12 @@ the audio level and below wait for it), the card reader's throughput.
 
 * With the radio as the source, is the computer's playback still heard? The
   amplifier's input is the tuner's then (step 12 of the list).
-* A call with the screen off is not possible with the player's microphone
-  (silence is sent, below). Wanted like this?
+* With the screen dark the computer gets silence from the player's
+  microphone. The screen stays lit while it is recorded; turned off by hand
+  in a call, the caller is not heard. Wanted like this?
+* The screen reader is silent while the card is on: a user who cannot see
+  the screen has no spoken way out of it but the cable. Speak over the
+  computer's sound instead, as an alarm does?
 
 **User checks**
 

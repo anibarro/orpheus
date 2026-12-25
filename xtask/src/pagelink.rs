@@ -1711,6 +1711,9 @@ pub fn print_summary(l: &Layout) {
             l.pages.code_room
         ));
     }
+    if l.bin == "firmware" {
+        log(&crate::size::slot_line(l));
+    }
     for b in &l.pages.banks {
         let from: Vec<String> = b.calls_from.iter().map(|(w, n)| format!("{n} from {w}")).collect();
         log(&format!(

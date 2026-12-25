@@ -515,6 +515,11 @@ pub struct Totals {
     pub ro_faults: u64,
     pub evictions: u64,
     pub ms: u64,
+    /// Code banks (PG-4): calls and returns by fault, changes of bank.
+    #[serde(default)]
+    pub bank_calls: u64,
+    #[serde(default)]
+    pub bank_changes: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -661,6 +666,13 @@ impl FaultProfile {
                 tt.ro_faults,
                 tt.evictions,
                 secs
+            );
+            let _ = writeln!(
+                o,
+                "  code banks: {} calls and returns by fault, {} changes of bank ({:.1}/s)",
+                tt.bank_calls,
+                tt.bank_changes,
+                if secs > 0.0 { tt.bank_changes as f64 / secs } else { 0.0 }
             );
         }
         let kinds: Vec<String> =
@@ -1205,7 +1217,15 @@ mod tests {
             &c,
             t,
             1000,
-            Some(Totals { loads: 900, code_faults: 950, ro_faults: 50, evictions: 800, ms: 2500 }),
+            Some(Totals {
+                loads: 900,
+                code_faults: 950,
+                ro_faults: 50,
+                evictions: 800,
+                ms: 2500,
+                bank_calls: 50,
+                bank_changes: 5,
+            }),
         )
     }
 

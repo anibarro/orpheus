@@ -84,7 +84,7 @@ impl Target for Fw {
         out[2] = usb::DMA_ERRORS.load(Ordering::Relaxed);
         out[3] = executor::idle_us();
         let p = atj2157_hal::pager::stats();
-        let n = out.len().min(dc::usb::WORDS);
+        let n = out.len().min(dc::banks::WORDS);
         let v = [
             p.loads,
             p.code_faults,
@@ -118,6 +118,9 @@ impl Target for Fw {
             usb::INITS.load(Ordering::Relaxed),
             usb::COMABTS.load(Ordering::Relaxed),
             LIVE_STATE.load(Ordering::Relaxed),
+            // PG-4 (`orpheus_proto::devchan::banks`).
+            p.bank_calls,
+            p.bank_switches,
         ];
         out[4..n].copy_from_slice(&v[..n - 4]);
         n

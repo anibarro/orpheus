@@ -457,7 +457,8 @@ fn open2(nor: &mut Nor2, secret: &[u8]) -> Option<Vec<Entry>> {
 /// operation bytes][image…]`. The image is the journal sector as found, or
 /// with flag 1 both sectors; otherwise the vault sector holds a vault made
 /// here. Oracles: no panic; `load` a second time says the same; a journal
-/// that is none leaves the vault as it was and is erased; changes cut
+/// that is none leaves the vault as it was and is retired; a sector that
+/// does not begin with our magic is never written; changes cut
 /// anywhere, and their recovery cut anywhere, leave the vault before or the
 /// vault after, never both secrets and never none.
 pub fn otp_journal(data: &[u8]) {
@@ -485,13 +486,19 @@ pub fn otp_journal(data: &[u8]) {
     nor.mem[at..at + k].copy_from_slice(&img[..k]);
     let j = &nor.mem[SECTOR..];
     let journal = &j[..4] == b"YVLT" && j[76..80] == [0; 4];
+    let found = nor.mem[SECTOR..].to_vec();
+    let ours = &found[..4] == b"YVLT";
     let (first, again) = {
         let mut v = Vault::new(&mut nor);
         (block_on(v.load(0)), block_on(v.load(0)))
     };
     assert_eq!(first, again, "loading again says something else");
     if first.is_ok() {
-        assert!(nor.mem[SECTOR..].iter().all(|&b| b == 0xFF), "the journal stays after a load");
+        if ours {
+            assert!(nor.mem[SECTOR..].iter().all(|&b| b == 0xFF), "the journal stays after a load");
+        } else {
+            assert_eq!(nor.mem[SECTOR..], found, "a load wrote somebody else's sector");
+        }
     }
     if !made || journal {
         // Hostile sectors: opened if they open, nothing else is known.
@@ -505,6 +512,11 @@ pub fn otp_journal(data: &[u8]) {
         let cut = (u32::from(ops.byte().unwrap_or(0) % 16), ops.byte().unwrap_or(0));
         let cut2 = (u32::from(cut.1 >> 4), cut.1 >> 2);
         let (mut after, mut new) = (model.clone(), secret.clone());
+        // A cut in the journal's own erase leaves such a sector too: the
+        // writes that follow are without it, and are not cut here.
+        let theirs = nor.mem[SECTOR..].to_vec();
+        let foreign = &theirs[..4] != b"YVLT" && theirs.iter().any(|&b| b != 0xFF);
+        let cut = if foreign { (u32::MAX, 0) } else { cut };
         let mut v = Vault::new(&mut nor);
         block_on(v.load(0)).expect("loads");
         let mut u = block_on(v.unlock(&secret, DEVICE, 0)).expect("the vault opens before the change");
@@ -532,6 +544,9 @@ pub fn otp_journal(data: &[u8]) {
                 let it = orpheus_otp::kdf::MIN_ITERATIONS;
                 let _ = block_on(v.change_secret(&mut u, &new, kind, DEVICE, it, &mut rng));
             }
+        }
+        if foreign {
+            assert_eq!(nor.mem[SECTOR..], theirs, "a change wrote somebody else's sector");
         }
         nor.restart(Some(cut2));
         let _ = block_on(Vault::new(&mut nor).load(0));

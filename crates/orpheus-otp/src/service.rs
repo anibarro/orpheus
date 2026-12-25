@@ -223,14 +223,14 @@ pub struct Authenticator<S: Storage> {
     hotp: Option<(u8, Code)>,
 }
 
-/// A write's result: `?`, and with the journal first
-/// [`Authenticator::settle`]. A macro, not a function, because without the
-/// journal it must cost the firmware nothing.
+/// A write's result: `?`, after [`Authenticator::settle`]. A macro: the
+/// write borrows the key, `settle` the whole service.
 macro_rules! saved {
     ($s:ident, $now:expr, $f:expr) => {{
         let r = $f.await;
-        #[cfg(feature = "otp-entry")]
-        let r = $s.saved(r, $now).await;
+        if r.is_err() {
+            $s.settle($now).await;
+        }
         r?
     }};
 }
@@ -507,7 +507,6 @@ impl<S: Storage> Authenticator<S> {
                 // The old key still opens the vault unless the
                 // write was torn.
                 self.key = Some(old);
-                #[cfg(feature = "otp-entry")]
                 self.settle(now_ms).await;
                 Event::Failed
             }
@@ -517,7 +516,6 @@ impl<S: Storage> Authenticator<S> {
     /// After a write that failed: if it was past its point of no return
     /// (the journal holds the new vault), lock and read the vault again,
     /// which finishes it. The key held may not be the vault's any more.
-    #[cfg(feature = "otp-entry")]
     async fn settle(&mut self, now_ms: u64) {
         if self.vault.has_journal() && !self.vault.is_valid() {
             self.lock();
@@ -680,15 +678,6 @@ impl<S: Storage> Authenticator<S> {
         }
         saved!(self, now_ms, self.vault.save_payload(k, &mut p, &mut self.pool));
         Ok(true)
-    }
-
-    /// The result of a write, after [`settle`](Self::settle).
-    #[cfg(feature = "otp-entry")]
-    async fn saved<T>(&mut self, r: R<T, S>, now_ms: u64) -> R<T, S> {
-        if r.is_err() {
-            self.settle(now_ms).await;
-        }
-        r
     }
 
     /// Erase the vault sector: every entry is gone, set-up starts again.

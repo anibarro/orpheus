@@ -3,7 +3,6 @@
 //! the seed inputs (`ORPHEUS_WRITE_SEEDS=1 cargo test -p orpheus-otp --test
 //! fuzz_corpus` rewrites `tests/fuzz-corpus/<target>/seed-*`).
 
-#[cfg_attr(not(feature = "otp-entry"), allow(dead_code))]
 #[path = "../fuzz/src/lib.rs"]
 mod bodies;
 #[path = "../../../tests/replay.rs"]
@@ -24,13 +23,11 @@ fn otp_vault_corpus() {
     replay::replay("otp_vault", bodies::otp_vault);
 }
 
-#[cfg(feature = "otp-entry")]
 #[test]
 fn otp_journal_corpus() {
     replay::replay("otp_journal", bodies::otp_journal);
 }
 
-#[cfg(feature = "otp-entry")]
 fn journal_seeds() -> Vec<(String, Vec<u8>)> {
     let with = |flags: u8, ops: &[u8], img: &[u8]| {
         let mut d = vec![flags, ops.len() as u8];
@@ -182,7 +179,6 @@ fn seeds() {
     for (_, d) in &vs {
         bodies::otp_vault(d);
     }
-    #[cfg(feature = "otp-entry")]
     {
         let js = journal_seeds();
         for (_, d) in &js {

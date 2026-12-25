@@ -51,14 +51,14 @@ pub const DEVICE_ID: &[u8] = b"orpheus-ym03";
 /// the resident NOR driver.
 pub struct NorVault;
 
-/// Where `[off, off + len)` of the vault lies: the sector itself, then (with
-/// `otp-entry`, in the full layout) its journal.
+/// Where `[off, off + len)` of the vault lies: the sector itself, then (in
+/// the full layout) its journal, which makes every change survive a power
+/// cut (`orpheus_otp::vault`, "Power cuts").
 fn place(off: u32, len: usize) -> Result<u32, nor::Error> {
     let end = off as usize + len;
     if end <= dual::VAULT_SIZE as usize {
         return Ok(dual::VAULT + off);
     }
-    #[cfg(feature = "otp-entry")]
     if nor::full_layout() && off >= dual::VAULT_SIZE && end <= 2 * dual::VAULT_SIZE as usize {
         return Ok(orpheus_proto::layout::full::VAULT_JOURNAL + off - dual::VAULT_SIZE);
     }
@@ -89,14 +89,16 @@ impl Storage for NorVault {
         nor::erase_sector(dual::VAULT)
     }
 
-    #[cfg(feature = "otp-entry")]
     fn has_journal(&self) -> bool {
         nor::full_layout()
     }
 
-    #[cfg(feature = "otp-entry")]
     async fn erase_journal(&mut self) -> Result<(), nor::Error> {
         nor::erase_sector(place(dual::VAULT_SIZE, 1)?)
+    }
+
+    fn journal_refused(&mut self) {
+        atj2157_hal::log::line(b"vault: 0x7D9000 is not ours: left alone, writes without the journal");
     }
 }
 

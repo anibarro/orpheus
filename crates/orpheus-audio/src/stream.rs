@@ -113,7 +113,7 @@ pub enum Step<'a> {
 
 /// What the container layer knows when the decoder is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ContainerInfo {
+pub struct ContainerInfo<'t> {
     /// Format found by [`crate::probe()`].
     pub format: Format,
     /// Gapless information found in tags outside the codec stream (iTunSMPB
@@ -123,8 +123,9 @@ pub struct ContainerInfo {
     /// tags), counted from the decoder's start position.
     pub stream_len: Option<u64>,
     /// The audio track of an MP4 file ([`Format::Mp4`]), found before the
-    /// decoder opens.
-    pub mp4: Option<crate::mp4::Mp4Track>,
+    /// decoder opens. (Borrowed: the firmware keeps this struct in static
+    /// RAM, and the track in the arena.)
+    pub mp4: Option<&'t crate::mp4::Mp4Track>,
 }
 
 /// Why a stream cannot be played. Reported to the user (04 §1 item 4).

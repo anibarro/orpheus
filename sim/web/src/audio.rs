@@ -336,10 +336,13 @@ async fn decode(
         }
     }
     let format = format.ok_or("not a sound file")?;
-    let mut hint = ContainerInfo { format, ..ContainerInfo::default() };
-    if format == orpheus_audio::Format::Mp4 {
-        hint.mp4 = Some(orpheus_codecs::mp4::read_all(&mut src).map_err(|_| "format not supported")?);
-    }
+    let mp4 = match format {
+        orpheus_audio::Format::Mp4 => {
+            Some(orpheus_codecs::mp4::read_all(&mut src).map_err(|_| "format not supported")?)
+        }
+        _ => None,
+    };
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let plan = loop {
         match orpheus_codecs::inspect(format, &src, &hint) {
             Ok(p) => break p,

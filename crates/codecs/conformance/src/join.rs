@@ -63,7 +63,8 @@ fn decode_joined(parts: &[PathBuf], arena: &mut [u8]) -> Result<(Vec<i32>, u32),
         let cfg = Cfg::device(ARENA);
         let mut src = SliceSource::ring(&file, cfg.ring);
         let ext = part.extension().and_then(|e| e.to_str());
-        let (format, hint) = drive::probe(&mut src, &cfg, ext).map_err(|e| format!("{e:?}"))?;
+        let (format, mp4) = drive::probe(&mut src, &cfg, ext).map_err(|e| format!("{e:?}"))?;
+        let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
         let (mut d, _, _) =
             drive::open(&mut src, &cfg, format, &hint, arena).map_err(|e| format!("{e:?}"))?;
         let mut ns = 0u128;
@@ -194,7 +195,7 @@ pub fn decode_gapless(
         };
         // The media's end is the stream's: the next file follows it.
         ring.limit(mp4.and_then(|t| t.media_end));
-        let hint = ContainerInfo { format, mp4, ..ContainerInfo::default() };
+        let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
         let plan = loop {
             match orpheus_codecs::inspect(format, &ring, &hint) {
                 Ok(p) => break p,

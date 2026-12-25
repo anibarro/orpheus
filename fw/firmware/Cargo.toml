@@ -20,7 +20,7 @@ orpheus-settings = { path = "../../crates/orpheus-settings" }
 orpheus-usb = { path = "../../crates/orpheus-usb" }
 orpheus-pager = { path = "../../crates/orpheus-pager" }
 orpheus-audio = { path = "../../crates/orpheus-audio" }
-orpheus-codecs = { path = "../../crates/codecs" }
+orpheus-codecs = { path = "../../crates/codecs", default-features = false, features = ["wav", "mp3", "flac", "vorbis", "opus", "speex"] }
 orpheus-dsp = { path = "../../crates/orpheus-dsp" }
 orpheus-fs = { path = "../../crates/orpheus-fs" }
 orpheus-player = { path = "../../crates/orpheus-player" }
@@ -63,6 +63,10 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
+# MP4/M4A and raw AAC files (AU-10). Off: the image does not fit with them.
+mp4 = ["orpheus-codecs/mp4"]
+aac = ["mp4", "orpheus-codecs/aac"]
+alac = ["mp4", "orpheus-codecs/alac"]
 
 [lints]
 workspace = true

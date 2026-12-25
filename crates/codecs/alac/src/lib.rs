@@ -403,7 +403,7 @@ impl<'a> Decoder<'a> for AlacDecoder<'a> {
 
     fn inspect(_src: &dyn ByteSource, hint: &ContainerInfo) -> Result<Plan, OpenError> {
         let t = hint.mp4.filter(|t| t.codec == Mp4Codec::Alac).ok_or(Unsupported::NotThisFormat)?;
-        let (c, info) = config(&t)?;
+        let (c, info) = config(t)?;
         Ok(Plan { info, arena: arena_for(c.channels, c.frame as usize) })
     }
 
@@ -413,11 +413,11 @@ impl<'a> Decoder<'a> for AlacDecoder<'a> {
         hint: &ContainerInfo,
     ) -> Result<(Self, StreamInfo), OpenError> {
         let t = hint.mp4.filter(|t| t.codec == Mp4Codec::Alac).ok_or(Unsupported::NotThisFormat)?;
-        let (cfg, info) = config(&t)?;
+        let (cfg, info) = config(t)?;
         let mut ar = Arena::new(arena);
         let planar = ar.slice::<i32>(cfg.channels * cfg.frame as usize)?;
         let out = ar.slice::<i32>(OUT_WORDS)?;
-        let track = Track::new(&t, &mut ar)?;
+        let track = Track::new(t, &mut ar)?;
         let from = u64::from(info.delay);
         let d = AlacDecoder {
             cfg,

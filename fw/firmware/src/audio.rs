@@ -2405,9 +2405,13 @@ async fn play_block(
 
 /// The container stage of an MP4 file (AU-10): walk to its audio track,
 /// reading at the few places its boxes are.
-async fn locate(vol: &mut Volume<'static, Card>, ring: &mut Ring) -> Option<orpheus_audio::mp4::Mp4Track> {
-    use orpheus_codecs::mp4::{Head, HeadStep};
-    let mut h = Head::new();
+#[cfg(feature = "mp4")]
+async fn locate(
+    vol: &mut Volume<'static, Card>,
+    ring: &mut Ring,
+    h: &mut orpheus_codecs::mp4::Head,
+) -> Option<orpheus_audio::mp4::Mp4Track> {
+    use orpheus_codecs::mp4::HeadStep;
     // A few steps per box; damaged files end long before.
     for _ in 0..4096 {
         match h.step(ring).ok()? {
@@ -2479,13 +2483,23 @@ async fn play_file(
             }
         }
     };
-    let mut hint = ContainerInfo { format, ..ContainerInfo::default() };
-    if format == orpheus_audio::Format::Mp4 {
-        hint.mp4 = Apart(locate(vol, ring)).await;
-        if hint.mp4.is_none() {
-            return Err(b"unsupported stream");
-        }
-    }
+    // The track of an MP4 file lies at the start of the arena while it
+    // plays (its size in this future would be static RAM for every format).
+    #[cfg(feature = "mp4")]
+    let (mp4, arena) = if format == orpheus_audio::Format::Mp4 {
+        const FULL: &[u8] = b"arena too small";
+        let found = {
+            let (h, _) = crate::pictures::place(arena, orpheus_codecs::mp4::Head::new).ok_or(FULL)?;
+            Apart(locate(vol, ring, h)).await.ok_or(&b"unsupported stream"[..])?
+        };
+        let (t, rest) = crate::pictures::place(arena, || found).ok_or(FULL)?;
+        (Some(&*t), rest)
+    } else {
+        (None, arena)
+    };
+    #[cfg(not(feature = "mp4"))]
+    let mp4 = None;
+    let hint = ContainerInfo { format, mp4, ..ContainerInfo::default() };
     let plan = if let Some(p) = prepared {
         p.plan
     } else {

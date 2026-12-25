@@ -5,7 +5,7 @@
 //! contract (`NeedData` that cannot be satisfied, an empty PCM block), or a
 //! stream that does not end within the iteration budget.
 
-use orpheus_audio::{Format, SeekStep};
+use orpheus_audio::{ContainerInfo, Format, SeekStep};
 
 use crate::drive::{self, Cfg, Fail, Next};
 use crate::rng::Rng;
@@ -31,7 +31,8 @@ fn run(file: &[u8], cfg: &Cfg, seek_after: Option<(u32, u64)>) -> Result<(), Fai
     } else {
         orpheus_audio::SliceSource::ring(file, cfg.ring)
     };
-    let (format, hint) = drive::probe(&mut src, cfg, None)?;
+    let (format, mp4) = drive::probe(&mut src, cfg, None)?;
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let mut arena = vec![0u8; cfg.arena];
     let (mut d, _, _) = drive::open(&mut src, cfg, format, &hint, &mut arena)?;
     let (mut out, mut corrupt, mut ns) = (Vec::new(), 0u32, 0u128);

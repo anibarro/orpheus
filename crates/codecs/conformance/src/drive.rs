@@ -3,6 +3,7 @@
 //! through a simulated stream ring, checking the decoder contract on every
 //! call.
 
+use orpheus_audio::mp4::Mp4Track;
 use orpheus_audio::probe::Probe;
 use orpheus_audio::{
     ByteSource, ContainerInfo, DecodeError, Format, MAX_PEEK, OpenError, PcmBlock, SeekSource, SeekStep,
@@ -76,12 +77,13 @@ fn source<'d>(file: &'d [u8], cfg: &Cfg) -> SliceSource<'d> {
     if cfg.ring == 0 { SliceSource::new(file) } else { SliceSource::ring(file, cfg.ring) }
 }
 
-/// Probe, skipping leading ID3v2 tags. Returns the format and the hint.
+/// Probe, skipping leading ID3v2 tags. Returns the format and an MP4
+/// file's track.
 pub fn probe(
     src: &mut SliceSource<'_>,
     cfg: &Cfg,
     ext: Option<&str>,
-) -> Result<(Format, ContainerInfo), Fail> {
+) -> Result<(Format, Option<Mp4Track>), Fail> {
     if let Some(f) = cfg.force {
         return container(src, cfg, f);
     }
@@ -103,18 +105,18 @@ pub fn probe(
 }
 
 /// The container stage: an MP4 file's audio track.
-fn container(src: &mut SliceSource<'_>, cfg: &Cfg, format: Format) -> Result<(Format, ContainerInfo), Fail> {
-    let mut hint = ContainerInfo { format, ..ContainerInfo::default() };
+fn container(
+    src: &mut SliceSource<'_>,
+    cfg: &Cfg,
+    format: Format,
+) -> Result<(Format, Option<Mp4Track>), Fail> {
     if format != Format::Mp4 {
-        return Ok((format, hint));
+        return Ok((format, None));
     }
     let mut h = Head::new();
     for _ in 0..budget(src.data().len()) {
         match h.step(src).map_err(Fail::Open)? {
-            HeadStep::Done(t) => {
-                hint.mp4 = Some(t);
-                return Ok((format, hint));
-            }
+            HeadStep::Done(t) => return Ok((format, Some(t))),
             HeadStep::NeedData(n) => {
                 if n <= src.available() || n > MAX_PEEK || src.at_end() {
                     return Err(Fail::Contract("container NeedData out of range"));
@@ -242,7 +244,8 @@ pub fn budget(len: usize) -> u64 {
 /// Decode a whole file.
 pub fn decode_file(file: &[u8], cfg: &Cfg, ext: Option<&str>) -> Result<Decoded, Fail> {
     let mut src = source(file, cfg);
-    let (format, hint) = probe(&mut src, cfg, ext)?;
+    let (format, mp4) = probe(&mut src, cfg, ext)?;
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let mut arena = vec![0u8; cfg.arena];
     let (mut d, info, plan) = open(&mut src, cfg, format, &hint, &mut arena)?;
     let mut out = Decoded {
@@ -277,7 +280,8 @@ pub fn seek_and_decode(
     frames: usize,
 ) -> Result<Vec<(u64, Vec<i32>)>, Fail> {
     let mut src = source(file, cfg);
-    let (format, hint) = probe(&mut src, cfg, ext)?;
+    let (format, mp4) = probe(&mut src, cfg, ext)?;
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let mut arena = vec![0u8; cfg.arena];
     let (mut d, info, _) = open(&mut src, cfg, format, &hint, &mut arena)?;
     let ch = usize::from(info.channels);

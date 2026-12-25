@@ -21,7 +21,7 @@
 mod adversarial;
 
 use adversarial::{damaged, edges, prefixes, put_be, put_le};
-use orpheus_audio::{DecodeError, Format, OggCodec, SliceSource, Step, Unsupported};
+use orpheus_audio::{ContainerInfo, DecodeError, Format, OggCodec, SliceSource, Step, Unsupported};
 use orpheus_codec_conformance::drive::{self, Cfg, Fail};
 use orpheus_codec_conformance::fuzz;
 
@@ -110,7 +110,8 @@ fn decode_with_arena(
 ) -> Option<(Vec<i32>, Option<DecodeError>)> {
     let cfg = Cfg { ring: 32 * 1024, chunk: 4096, arena: usize::MAX, force: Some(format) };
     let mut src = SliceSource::ring(file, cfg.ring);
-    let (format, hint) = drive::probe(&mut src, &cfg, None).ok()?;
+    let (format, mp4) = drive::probe(&mut src, &cfg, None).ok()?;
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     // The plan first (inspect), then the open with the arena given.
     let mut big = vec![0u8; 1 << 20];
     let Ok((_, _, plan)) = drive::open(&mut src, &cfg, format, &hint, &mut big) else { return None };

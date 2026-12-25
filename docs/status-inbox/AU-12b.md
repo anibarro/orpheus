@@ -105,11 +105,30 @@ What merged without a conflict and was wrong, or was found by looking:
   handle: an error on FAT, the old bytes on exFAT until they are reused).
 * While the jack tools have the output, playlist work asked for before
   waits until they are closed; their screens cannot ask for any.
-* **Not mine, not changed:** while a *MIDI* file plays, books get no card
-  work at all (`audio/synth.rs::chore_step` has no books chore), so a book
-  cannot open or be read on until it ends or is paused. Found by reading.
+* **While a MIDI file played, books got no card work at all**: no book
+  opened, and one read aloud fell silent at the end of the text in memory.
+  Found by reading, fixed on wp/au12b-device (below).
 * The player gives up after ten files in a row it cannot play (as in a
   folder), also when later ones of the list would play.
+
+## wp/au12b-device: rehearsal of the merge with wp/device (75796ef0)
+
+Kept for the lead, not for the player. Git named five conflicts. Three more
+places merged and were wrong: read aloud's sentence search used the Books
+desk's old buffer (lent per step since RAM-1); `jack.rs::quiet` polled
+thread mode every 1 ms from the RT executor (a signal now); the pool's room
+for a USB personality's future is 4,752 bytes with `playlists`, 7,064
+without (its assertion knew one; both futures fit in either).
+
+Then, in a commit of its own, **books beside MIDI**: the MIDI loop gives
+books and playlist work turns, and only from what the load governor does not
+need (04 §9). Read aloud and MIDI sound together, the MIDI lowered or paused
+as other music (Settings › Accessibility). What the user can see: in a song's
+densest passages, with the clock at its top, a card step that needs more than
+the ring can spare waits; then a book opens late, or the reading pauses until
+the passage is over.
+
+NUMBERS
 
 ## Not built
 
@@ -163,3 +182,6 @@ firmware build, size, stack and check-resident as shipped: passed. With
 * A book read aloud, over music, paused and alone, while a folder of
   hundreds of songs is added to a list: the reading has no gap.
 * A list with 1,000 missing entries at its start: how long until it plays.
+* While a dense MIDI file plays (Etude 2, Hill Song): open a book, turn
+  pages, read it aloud for some minutes; the same in Battery saver. `syn:`
+  must show no more shedding and no more underruns than without the book.

@@ -8,23 +8,27 @@
 //! duration and title from `orpheus-midi`'s scan, and a karaoke file's
 //! lyrics become timed lines for Now Playing.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use orpheus_apps::browse::{DirId, EntryKind, FileRef, is_hidden_name, kind_of, letter_of, natural_cmp};
 use orpheus_apps::services::{
-    ArtSize, Bookmark, BrowseFilter, DateTime, Entry, Levels, LibList, LibListing, LibNow, LibRow,
-    LibraryState, Listing, LyricLine, PicError, PicInfo, PicReq, PicSource, PicState, PlayerCmd, PlayerState,
-    QueueEntry, SortBy, TrackInfo, data,
+    ArtSize, Bookmark, BrowseFilter, DateTime, Entry, KEPT_TURNS, Levels, LibList, LibListing, LibNow,
+    LibRow, LibraryState, Listing, LyricLine, PicError, PicInfo, PicReq, PicSource, PicState, PlayerCmd,
+    PlayerState, QueueEntry, SortBy, TrackInfo, data,
 };
 use orpheus_audio::{Format, SliceSource};
 use orpheus_fs::host::{Base, OverlayDisk, block_on};
 use orpheus_fs::{CacheSlot, DirEntry, MountOptions, OpenMode, Volume};
+use orpheus_img::thumb::ThumbKey;
 use orpheus_ui::event::{DataReady, Event, Source};
 use orpheus_ui::geom::Rect;
 use orpheus_ui::gfx::Gfx;
 
 use crate::library::SimLib;
+use crate::photos::{Photos, Todo};
+use crate::pictures::{Fit, Show};
 use crate::{card, pictures};
 
 /// A file of the card image as it was built (pictures for the viewer).
@@ -210,6 +214,24 @@ pub struct Media {
     marks: Vec<(String, u32)>,
     /// Playing time, for the automatic bookmarks' 30 s.
     played_ms: u64,
+    /// The card task's side of Pictures (AU-14b).
+    pub photos: RefCell<Photos>,
+    /// `set:picio=on`: pictures are written after the frame that asked for
+    /// them, as on the player (else at once, but for one that is to become
+    /// the wallpaper).
+    pub picio: bool,
+    /// `set:picdrop=n`: the next n pictures end in the middle, as when a key
+    /// comes (`picio`).
+    pub picdrop: u32,
+    /// What the frame being drawn asked for: the box on the panel.
+    waiting: Cell<Option<(Rect, PicReq)>>,
+    /// Asked for under an overlay: again when that is gone.
+    held: bool,
+    /// A menu, dialog or toast is up: the screen under it stays as it is,
+    /// so no thumbnail is made (the player goes on making them).
+    overlay: bool,
+    /// `picio`: the folder is being listed again (ms left).
+    relist: Option<u64>,
 }
 
 impl Drop for Media {
@@ -250,7 +272,9 @@ impl Media {
     }
 
     /// A fresh player state over a mounted card.
-    fn from_volume(vol: Volume<'static, OverlayDisk<'static>>, base: Base<'static>) -> Media {
+    fn from_volume(mut vol: Volume<'static, OverlayDisk<'static>>, base: Base<'static>) -> Media {
+        let mut photos = Photos::default();
+        photos.load(&mut vol);
         let mut dir_paths = HashMap::new();
         dir_paths.insert(0, String::new());
         Media {
@@ -297,6 +321,13 @@ impl Media {
             last_change: None,
             marks: Vec::new(),
             played_ms: 0,
+            photos: RefCell::new(photos),
+            picio: false,
+            picdrop: 0,
+            waiting: Cell::new(None),
+            held: false,
+            overlay: false,
+            relist: None,
         }
     }
 
@@ -321,6 +352,7 @@ impl Media {
     /// Settings › Storage › Clear caches: [`orpheus_apps::services::CACHE_DIRS`]
     /// removed under the firmware's write prefix; `false` on a card error.
     pub fn clear_caches(&mut self) -> bool {
+        self.photos.get_mut().clear();
         let Some(v) = self.vol.as_mut() else { return false };
         v.set_write_prefix(Some("/.orpheus"));
         let mut buf = [0u8; 256];
@@ -634,6 +666,15 @@ impl Media {
     pub fn delete(&mut self, f: FileRef) -> bool {
         let Some(path) = self.file_paths.get(&f).cloned() else { return false };
         let ok = block_on(self.vol.as_mut().expect("mounted").remove(&path)).is_ok();
+        if ok {
+            self.file_paths.remove(&f);
+        } else {
+            // The firmware's card task finds out later.
+            self.events.push(Event::Service(orpheus_ui::event::ServiceEvent::Other {
+                kind: orpheus_apps::services::other::NOT_DELETED,
+                value: 0,
+            }));
+        }
         if ok && path.starts_with("/Recordings") {
             // The library's journal (04 §6.4, UI-5e): gone before any
             // rescan, as the firmware's delete records it.
@@ -657,7 +698,21 @@ impl Media {
             self.rows.clear();
             self.browse(dir, filter);
         }
-        ok
+        true
+    }
+
+    /// `BrowseService::refresh`: the current folder is read again.
+    pub fn relist(&mut self) {
+        let (dir, filter) = (self.listing.dir, self.filter);
+        self.rows.clear();
+        if self.picio {
+            // As the player: nothing until the card task has listed it.
+            self.listing = Listing { count: 0, complete: false, sorted: false, dir };
+            self.relist = Some(LOAD_MS);
+            return;
+        }
+        self.browse(dir, filter);
+        self.data(data::BROWSE);
     }
 
     /// A whole file of the card (empty if it cannot be read).
@@ -1137,6 +1192,26 @@ impl Media {
                 self.next(repeat, false);
             }
         }
+        if let Some(left) = self.relist.take() {
+            if left <= ms {
+                let (dir, filter) = (self.listing.dir, self.filter);
+                self.browse(dir, filter);
+                self.data(data::BROWSE);
+            } else {
+                self.relist = Some(left - ms);
+            }
+        }
+        // Thumbnails: while no track has the decoder's memory.
+        let base = &self.base;
+        let made = !self.overlay
+            && self.current().is_none()
+            && self.photos.borrow_mut().advance(ms, |p| read_card_file(base, p));
+        if made {
+            self.data(data::THUMBS);
+        }
+        if let Some(v) = self.vol.as_mut() {
+            self.photos.get_mut().save(v);
+        }
         let tick = |p: &mut Option<(u32, u64)>| -> Option<u32> {
             let (v, left) = (*p)?;
             if left <= ms {
@@ -1240,30 +1315,151 @@ impl Media {
         })
     }
 
-    /// `PictureService::show_picture`: decoded at once into the screen.
-    /// Picture files are read from a second, read-only mount of the card
-    /// (the service call cannot borrow the browsing volume mutably).
+    /// `PictureService::show_picture`: decoded at once into the screen, or
+    /// (`picio`) after the frame. Picture files are read from a second,
+    /// read-only mount of the card (the service call cannot borrow the
+    /// browsing volume mutably).
     pub fn show_picture(&self, g: &mut Gfx<'_>, r: Rect, req: PicReq) -> PicState {
+        let s = g.to_screen(r);
+        if s.w <= 0 || s.h <= 0 {
+            return PicState::Nothing;
+        }
+        match req.src {
+            // The decoder memory is the audio decoder's while a track is
+            // loaded (as on the player).
+            PicSource::File(_) if self.current().is_some() => return PicState::Busy,
+            PicSource::Art(size) if self.art(size).is_none() => return PicState::Nothing,
+            _ if self.picio || req.keep => {
+                self.waiting.set(Some((s, req)));
+                return PicState::Pending;
+            }
+            _ => {}
+        }
+        self.paint(s, req, &mut |b, px| {
+            g.image(r.x + b.x - s.x, r.y + b.y - s.y, b.w, px);
+        })
+    }
+
+    /// `set:wallpaper=/Pictures/Lake.bmp`.
+    pub fn store_wallpaper(&mut self, path: &str) -> anyhow::Result<()> {
+        let data = read_card_file(&self.base, path).ok_or_else(|| anyhow::anyhow!("no file {path}"))?;
+        let show = Show { fit: Fit::Cover, turns: 0 };
+        let (px, _) =
+            pictures::decode(&data, (128, 128), show, None).map_err(|e| anyhow::anyhow!("{path}: {e:?}"))?;
+        anyhow::ensure!(self.photos.get_mut().set_wallpaper(&px), "not stored");
+        Ok(())
+    }
+
+    /// After a frame: the picture it asked for into the frame buffer.
+    /// `None`: none was; `held` under an overlay (the firmware's UI task).
+    pub fn after_draw(&mut self, fb: &mut [u16], overlay: bool) -> Option<PicState> {
+        if overlay {
+            self.held |= self.waiting.take().is_some();
+            return None;
+        }
+        let (r, req) = self.waiting.take()?;
+        let cut = self.picdrop > 0;
+        self.picdrop = self.picdrop.saturating_sub(1);
+        let end = if cut { r.y + r.h / 2 } else { 128 };
+        let st = self.paint(r, req, &mut |b, px| {
+            for (y, row) in (b.y..end).zip(px.chunks(b.w.unsigned_abs().into())) {
+                let at = usize::from(y.unsigned_abs()) * 128 + usize::from(b.x.unsigned_abs());
+                fb[at..at + row.len()].copy_from_slice(row);
+            }
+        });
+        Some(if cut { PicState::Pending } else { st })
+    }
+
+    /// The overlay a picture was held for is gone: the screen is to be
+    /// drawn again.
+    pub fn unhold(&mut self, overlay: bool) -> bool {
+        self.overlay = overlay;
+        !overlay && std::mem::take(&mut self.held)
+    }
+
+    /// What identifies a file's thumbnail and rotation: its place, name,
+    /// size and date.
+    fn photo_key(&self, f: FileRef) -> Option<ThumbKey> {
+        let e = self.rows.iter().find(|e| e.file == f)?;
+        let mut locator = [0u8; 16];
+        for (i, v) in
+            [0, f.dir, f.index, orpheus_library::journal::name_hash(&e.name)].into_iter().enumerate()
+        {
+            locator[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let m = &e.modified;
+        let mtime = fnv(&format!("{m:?}"));
+        Some(ThumbKey { locator, file_size: e.size, mtime, rotation: 1, ..ThumbKey::default() })
+    }
+
+    /// The card task's work for a request: pixels for boxes of the panel.
+    fn paint(&self, r: Rect, req: PicReq, out: &mut dyn FnMut(Rect, &[u16])) -> PicState {
         let (w, h) = (u16::try_from(r.w).unwrap_or(0), u16::try_from(r.h).unwrap_or(0));
+        let mut photos = self.photos.borrow_mut();
         match req.src {
             PicSource::Art(size) => match self.art(size) {
                 Some(px) if px.len() == usize::from(w) * usize::from(h) => {
-                    g.image(r.x, r.y, r.w, px);
+                    out(r, px);
                     let n = u32::from(size.px().unsigned_abs());
-                    PicState::Shown(PicInfo { width: n, height: n, format: None, reduced: false })
+                    PicState::Shown(PicInfo { width: n, height: n, ..PicInfo::default() })
                 }
                 _ => PicState::Nothing,
             },
-            // The decoder memory is the audio decoder's while a track is
-            // loaded (as on the player).
-            PicSource::File(_) if self.current().is_some() => PicState::Busy,
+            PicSource::Thumbs { first, need } => {
+                let (mut shown, mut none) = (0, 0);
+                photos.todo.clear();
+                for i in (0..orpheus_apps::photos::CELLS).filter(|i| need & 1 << i != 0) {
+                    let Some(e) = self.rows.get((first + i) as usize) else { continue };
+                    let (Some(key), Some(path)) = (self.photo_key(e.file), self.file_paths.get(&e.file))
+                    else {
+                        continue;
+                    };
+                    match photos.thumb(key) {
+                        Some((_, m)) if m.orig_w == 0 => none |= 1 << i,
+                        Some((px, _)) => {
+                            out(orpheus_apps::photos::cell(i).translate(r.x, r.y), &px);
+                            shown |= 1 << i;
+                        }
+                        None => photos.todo.push(Todo { key, path: path.clone() }),
+                    }
+                }
+                PicState::Thumbs { shown, none }
+            }
+            PicSource::Wallpaper { bg, alpha } => match photos.wallpaper() {
+                Some(px) => {
+                    let part: Vec<u16> = (r.y..r.y + r.h)
+                        .flat_map(|y| {
+                            (r.x..r.x + r.w).map(move |x| usize::from((y * 128 + x).unsigned_abs()))
+                        })
+                        .map(|i| orpheus_apps::photos::tint(px[i], bg, alpha))
+                        .collect();
+                    out(r, &part);
+                    PicState::Shown(PicInfo { width: 128, height: 128, ..PicInfo::default() })
+                }
+                None => PicState::Nothing,
+            },
             PicSource::File(f) => {
                 let Some(data) = self.file_paths.get(&f).and_then(|p| read_card_file(&self.base, p)) else {
                     return PicState::Failed(PicError::Io);
                 };
-                match pictures::decode(&data, w, h, req.fill, req.turns) {
-                    Ok((px, info)) => {
-                        g.image(r.x, r.y, r.w, &px);
+                let key = self.photo_key(f);
+                let turns = match key {
+                    Some(k) if req.turns >= KEPT_TURNS => photos.turns(k),
+                    _ => req.turns % KEPT_TURNS,
+                };
+                let fit = match req.at {
+                    Some((x, y)) => Fit::Actual { x, y },
+                    None if req.fill => Fit::Cover,
+                    None => Fit::Contain,
+                };
+                let id = f.dir.rotate_left(16) ^ f.index;
+                match pictures::decode(&data, (w, h), Show { fit, turns }, Some((&mut photos.marks, id))) {
+                    Ok((px, mut info)) => {
+                        out(r, &px);
+                        if let Some(k) = key {
+                            photos.set_turns(k, turns);
+                        }
+                        info.stored = req.keep && photos.set_wallpaper(&px);
                         PicState::Shown(info)
                     }
                     Err(e) => PicState::Failed(e),

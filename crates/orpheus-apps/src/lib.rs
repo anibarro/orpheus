@@ -19,6 +19,8 @@ pub mod icons;
 mod id_tests;
 #[cfg(feature = "jack")]
 pub mod jack;
+#[cfg(feature = "photos")]
+pub mod photos;
 #[cfg(feature = "read-aloud")]
 pub mod read_aloud;
 pub mod screens;

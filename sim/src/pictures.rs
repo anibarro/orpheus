@@ -3,7 +3,11 @@
 //! run at once into the screen (the firmware runs them in its card task).
 
 use orpheus_apps::services::{PicError, PicFormat, PicInfo};
-use orpheus_img::{Decoder, Error, Fit, Format, Options, Orient, Placement, Scaler, SliceSource, Target};
+pub use orpheus_img::Fit;
+use orpheus_img::marks::RowMarks;
+use orpheus_img::{
+    ByteSource, Decoder, Error, Format, Options, Orient, Placement, Scaler, SliceSource, Step, Target,
+};
 
 type Rgb = [u8; 3];
 
@@ -144,22 +148,58 @@ fn format(f: Format) -> PicFormat {
     }
 }
 
-/// Decode `data` into a `w` × `h` box (RGB565 rows), fitted or filled,
-/// rotated; 64 KiB of decoder memory as on the player with no music.
-pub fn decode(data: &[u8], w: u16, h: u16, fill: bool, quarter: u8) -> Result<(Vec<u16>, PicInfo), PicError> {
+/// How to show a picture ([`decode`]).
+#[derive(Clone, Copy)]
+pub struct Show {
+    pub fit: Fit,
+    /// Quarter turns clockwise after the EXIF orientation.
+    pub turns: u8,
+}
+
+/// Decode `data` into a `w` × `h` box (RGB565 rows); 64 KiB of decoder
+/// memory as on the player with no music. `marks` (and the file's key): the
+/// row marks of a large JPEG, kept from one part of it to the next.
+pub fn decode(
+    data: &[u8],
+    (w, h): (u16, u16),
+    show: Show,
+    marks: Option<(&mut RowMarks, u32)>,
+) -> Result<(Vec<u16>, PicInfo), PicError> {
+    let p = Placement { fit: show.fit, rotate: Orient::quarter_turns(show.turns), ..Placement::fit(w, h) };
+    place(data, p, marks).map(|(px, i)| (px, PicInfo { turns: show.turns, ..i }))
+}
+
+/// [`decode`] placed as `p` says.
+pub fn place(
+    data: &[u8],
+    p: Placement,
+    marks: Option<(&mut RowMarks, u32)>,
+) -> Result<(Vec<u16>, PicInfo), PicError> {
+    let (w, h) = (p.w, p.h);
     let mut out = vec![0u16; usize::from(w) * usize::from(h)];
     let mut arena = vec![0u8; 64 * 1024];
     let mut work = vec![0u32; Scaler::need_words(usize::from(w.max(h)))];
-    let p = Placement {
-        fit: if fill { Fit::Cover } else { Fit::Contain },
-        rotate: Orient::quarter_turns(quarter),
-        ..Placement::fit(w, h)
-    };
     let mut sink = Scaler::new(&mut work, p, Target { buf: &mut out, stride: usize::from(w), x: 0, y: 0 })
         .map_err(|_| PicError::TooLarge)?;
+    let mut none: RowMarks = bytemuck::Zeroable::zeroed();
+    let (m, key) = marks.unwrap_or((&mut none, 0));
+    m.open(key);
     let mut dec = Decoder::new(&mut arena, Options::default());
-    let r = dec.run(&mut SliceSource::new(data), &mut sink);
+    dec.set_marks(m);
+    let mut src = SliceSource::new(data);
+    let r = loop {
+        if let Some(to) = dec.seek_to() {
+            src.consume(usize::try_from(to.saturating_sub(src.position())).unwrap_or(0));
+        }
+        match dec.step(&mut src, &mut sink) {
+            Ok(Step::Done) => break Ok(()),
+            Ok(Step::Progress) => {}
+            Ok(Step::NeedData(_)) => break Err(Error::Truncated),
+            Err(e) => break Err(e),
+        }
+    };
     let info = dec.info();
+    m.close();
     match r {
         Ok(()) => {}
         Err(Error::Unsupported(orpheus_img::Unsupported::Pixels)) => return Err(PicError::TooLarge),
@@ -173,6 +213,9 @@ pub fn decode(data: &[u8], w: u16, h: u16, fill: bool, quarter: u8) -> Result<(V
         height: info.height,
         format: Some(format(info.format)),
         reduced: info.interlaced,
+        sideways: info.orient.swap,
+        turns: 0,
+        stored: false,
     };
     Ok((out, pi))
 }

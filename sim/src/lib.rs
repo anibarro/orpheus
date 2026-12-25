@@ -44,6 +44,9 @@ pub mod jack;
 pub mod library;
 pub mod media;
 pub mod packs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod photo_card;
+pub mod photos;
 pub mod pictures;
 pub mod radio;
 pub mod recorder;
@@ -115,6 +118,17 @@ pub trait Host: System + Default + Sized {
     /// Events the host produced on its own (settings changed …).
     fn take_events(&mut self) -> Vec<Event> {
         Vec::new()
+    }
+    /// After a frame: what the services write into the frame buffer
+    /// themselves (pictures, as the player's card task does). True: there is
+    /// an answer for the screen. `overlay`: a menu, dialog or toast is up.
+    fn after_draw(&mut self, _fb: &mut [u16], _overlay: bool) -> bool {
+        false
+    }
+    /// A picture was not asked for under an overlay that is gone now: the
+    /// screen is drawn again.
+    fn unhold(&mut self, _overlay: bool) -> bool {
+        false
     }
     /// Simulated time passes (playback position, pending loads).
     fn advance(&mut self, _ms: u64) {}
@@ -385,8 +399,24 @@ impl<H: Host> Sim<H> {
         self.sys.backlight(g.screen_on || g.saver, self.now.0).unwrap_or(0)
     }
 
-    /// Run the shell's draw pass.
+    /// Run the shell's draw pass, and what the services draw after it.
     pub fn draw(&mut self) {
+        if self.sys.unhold(self.shell.overlay_shown()) {
+            self.shell.invalidate();
+        }
+        self.draw_pass();
+        // (A screen may ask for the next thing when it hears the answer.)
+        for _ in 0..8 {
+            let overlay = self.shell.overlay_shown();
+            if !self.sys.after_draw(&mut self.fb, overlay) {
+                break;
+            }
+            self.settle();
+            self.draw_pass();
+        }
+    }
+
+    fn draw_pass(&mut self) {
         let pal = self.sys.palette(self.theme, self.accent);
         let mut dirty = DirtySet::new();
         {

@@ -375,12 +375,14 @@ fn shown_elsewhere(id: u16) -> BTreeSet<String> {
 // ------------------------------------------------------------ the matrix
 
 /// What the context shows after `prefix` and its journey (the clock at
-/// 21:05 so that the 12/24-hour clock shows). A journey that no longer
+/// 21:05 so that the 12/24-hour clock shows; a picture was made the
+/// wallpaper once, for its setting). A journey that no longer
 /// ends where it should (another app on Home, another file in a sorted
 /// folder, no alarm ringing) is an effect too: it observes as such.
 fn observe(prefix: &str, c: &Ctx) -> String {
     let mut s = AppSim::new();
-    if let Err(e) = s.run_script(&format!("set:clock=21:05:00 {prefix} {}", c.script)) {
+    let script = format!("set:clock=21:05:00 set:wallpaper=/Pictures/Lake.bmp {prefix} {}", c.script);
+    if let Err(e) = s.run_script(&script) {
         return format!("journey ended elsewhere: {e:#}");
     }
     match c.probe {
@@ -701,6 +703,56 @@ mod effects {
         assert_eq!(s("set:0x0108=2 set:0x1002=4 hold:back:2100"), (2, 1), "held past 2 s");
         let rec = s("set:0x0108=2 next*4 ok wait:200 expect-screen:Recorder hold:up");
         assert_eq!(rec, (5, 0), "no click once the recorder listens");
+    }
+
+    /// Settings › Display › Wallpaper (0x0306): the stored picture behind
+    /// Home's cells and the lock screen, and nowhere else on them (status
+    /// bar, strip); the plain background without the file, without the card
+    /// and in the high-contrast themes.
+    #[test]
+    fn wallpaper_behind_home_and_the_lock_screen() {
+        const LAKE: &str = "set:wallpaper=/Pictures/Lake.bmp";
+        let fb = |script: &str| sim(script).fb;
+        for at in ["wait:50", "set:playing=1 power down expect-screen:Lock"] {
+            let none = fb(&format!("{LAKE} set:0x0306=0 {at}"));
+            let on = fb(&format!("{LAKE} set:0x0306=1 {at}"));
+            let n = (0..none.len()).filter(|&i| none[i] != on[i]).count();
+            assert!(n > 128 * 128 / 2, "{at}: {n} pixels of the picture");
+            if at.starts_with("wait") {
+                assert_eq!(none[..14 * 128], on[..14 * 128], "the status bar");
+                assert_eq!(none[110 * 128..], on[110 * 128..], "the strip");
+            }
+            assert_eq!(fb(&format!("set:0x0306=1 {at}")), none, "{at}: no file");
+            for t in [3, 4] {
+                let c = |v: i16| fb(&format!("{LAKE} set:0x0304={t} set:0x0306={v} {at}"));
+                assert_eq!(c(0), c(1), "{at}: high contrast {t}");
+            }
+            // (The card's state is in the status bar and Home's strip.)
+            let gone = |v: i16| fb(&format!("{LAKE} set:0x0306={v} set:card=absent {at}"));
+            assert_eq!(gone(0), gone(1), "{at}: no card");
+        }
+        // The card goes while Home shows it, and comes back.
+        let mut s = sim(&format!("{LAKE} set:0x0306=1 wait:50"));
+        let on = s.fb.clone();
+        run(&mut s, "set:card=absent wait:3000");
+        assert_eq!(s.fb[14 * 128..110 * 128], fb("set:card=absent wait:3000")[14 * 128..110 * 128]);
+        run(&mut s, "set:card=ready wait:3000");
+        assert_eq!(s.fb[14 * 128..110 * 128], on[14 * 128..110 * 128]);
+    }
+
+    /// Pictures › Menu › Thumbnails (0x0D04).
+    #[test]
+    fn pictures_as_a_grid_or_a_list() {
+        let open = "next*5 ok wait:600 expect-screen:Pictures";
+        let mut s = sim(&format!("{open} next*2"));
+        let grid = s.fb.clone();
+        assert_eq!(grid, sim(&format!("set:0x0D04=1 {open} next*2")).fb, "the default");
+        run(&mut s, "menu down ok wait:600");
+        if s.shell.menu_open() {
+            run(&mut s, "back wait:600");
+        }
+        assert_ne!(s.fb, grid);
+        assert_eq!(s.fb, sim(&format!("set:0x0D04=0 {open} down*2 wait:600")).fb, "the menu's switch");
     }
 
     /// Settings › Accessibility › Hold delay (0x1002): a key held shorter
@@ -1448,6 +1500,10 @@ mod matrix {
     #[test]
     fn s0d03() {
         row(0x0D03);
+    }
+    #[test]
+    fn s0d04() {
+        row(0x0D04);
     }
     #[test]
     fn s0d10() {

@@ -6,8 +6,12 @@
 //! interval, rotation, fill and the picture's details.
 //!
 //! The browser is the Files screen in its Pictures mode (folders and
-//! pictures only). Not here yet: the thumbnail grid, 100 % with panning,
-//! rotation remembered per file, wallpaper, delete.
+//! pictures only).
+//!
+//! With the feature `photos` (AU-14b) OK goes on from fill to full size,
+//! where the direction keys move the shown part ([`Pan`]) and Prev/Next at
+//! an edge go to the neighbour; a rotation is remembered for the file; the
+//! menu has Set as wallpaper, Delete and the slideshow's Shuffle and Repeat.
 
 use orpheus_ui::color::Color;
 use orpheus_ui::event::{Event, Instant, Key, KeyPhase, ServiceEvent, Source, UiEvent};
@@ -16,10 +20,18 @@ use orpheus_ui::gfx::{Align, Gfx};
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, Wants};
 use orpheus_ui::text::StrBuf;
+#[cfg(feature = "photos")]
+use orpheus_ui::widgets::dialog::DialogSpec;
 
 use crate::browse::{EntryKind, FileRef};
 use crate::icons;
+#[cfg(feature = "photos")]
+use crate::photos::{Pan, shuffled};
+#[cfg(feature = "photos")]
+use crate::services::{FileOp, KEPT_TURNS, other};
 use crate::services::{PicError, PicInfo, PicReq, PicSource, PicState, Services, data};
+#[cfg(feature = "photos")]
+use crate::settings::id;
 use crate::strings::{Lang, Str};
 
 /// Slideshow intervals offered (seconds); the default is the second.
@@ -37,6 +49,21 @@ const M_ROT_LEFT: u16 = 3;
 const M_ROT_RIGHT: u16 = 4;
 const M_FILL: u16 = 5;
 const M_DETAILS: u16 = 6;
+#[cfg(feature = "photos")]
+const M_WALLPAPER: u16 = 7;
+#[cfg(feature = "photos")]
+const M_DELETE: u16 = 8;
+#[cfg(feature = "photos")]
+const M_SHUFFLE: u16 = 9;
+#[cfg(feature = "photos")]
+const M_REPEAT: u16 = 10;
+#[cfg(feature = "photos")]
+const DLG_DELETE: u16 = 1;
+
+/// Pixels a key press moves the full-size view, and each repeat of a held
+/// one.
+#[cfg(feature = "photos")]
+const PAN: (u32, u32) = (64, 32);
 
 /// Where a search for a picture ended.
 enum Found {
@@ -75,6 +102,34 @@ pub struct PictureScreen {
     /// Index into [`INTERVALS`] + 1 (0: the default).
     interval: u8,
     shown_at: Instant,
+    #[cfg(feature = "photos")]
+    more: More,
+}
+
+/// The state of what AU-14b added.
+#[cfg(feature = "photos")]
+#[derive(Default)]
+struct More {
+    /// Full size: the part shown.
+    pan: Option<Pan>,
+    /// The part moved: only the hint is drawn until the key is up; then the
+    /// part is asked for, over the old one.
+    moved: bool,
+    ask: bool,
+    /// What is shown becomes the wallpaper.
+    wallpaper: bool,
+    /// The file Delete's question is about: the slideshow goes on under it.
+    asked: FileRef,
+    asked_row: u32,
+    /// The shown file was deleted: without one after it, go back.
+    back: bool,
+    /// Nothing is left to show.
+    leave: bool,
+    /// The slideshow: place in the shuffled order and the order's seed; the
+    /// place waits for its row; ends at the end.
+    shuffle: Option<(u32, u32)>,
+    waits: bool,
+    once: bool,
 }
 
 impl PictureScreen {
@@ -91,7 +146,34 @@ impl PictureScreen {
     }
 
     fn req(&self, f: FileRef) -> PicReq {
-        PicReq { src: PicSource::File(f), fill: self.fill, turns: self.turns }
+        #[cfg(not(feature = "photos"))]
+        {
+            PicReq::of(PicSource::File(f), self.fill, self.turns)
+        }
+        #[cfg(feature = "photos")]
+        PicReq {
+            at: self.more.pan.map(|p| (p.x, p.y)),
+            keep: self.more.wallpaper,
+            ..PicReq::of(PicSource::File(f), self.fill, self.turns)
+        }
+    }
+
+    /// OK: whole, filling the screen, full size (from its middle).
+    fn zoom(&mut self) {
+        #[cfg(feature = "photos")]
+        {
+            if self.more.pan.take().is_some() {
+                self.fill = false;
+                return;
+            }
+            if self.fill
+                && let Some((w, h)) = self.shown_size()
+            {
+                self.more.pan = Some(Pan::middle(w, h));
+                return;
+            }
+        }
+        self.fill = !self.fill;
     }
 
     /// The nearest picture from `s.from` in its direction (within the
@@ -138,6 +220,19 @@ impl PictureScreen {
             }
             Found::None => {
                 let count = cx.svc.listing().count;
+                #[cfg(feature = "photos")]
+                if self.more.back {
+                    if count == 0 && !cx.svc.listing().complete {
+                        // The folder is being listed again.
+                        return false;
+                    }
+                    if s.forward && count > 0 {
+                        self.seek =
+                            Some(Seek { from: count.min(self.row.max(1)) - 1, forward: false, wrap: false });
+                        return self.resolve(cx);
+                    }
+                    self.more.leave = true;
+                }
                 if s.wrap && count > 0 {
                     // Once around: the next search does not wrap again.
                     let from = if s.forward { 0 } else { count - 1 };
@@ -145,6 +240,10 @@ impl PictureScreen {
                     return self.resolve(cx);
                 }
                 self.seek = None;
+                #[cfg(feature = "photos")]
+                if self.more.once {
+                    self.slideshow = false;
+                }
                 if self.file.is_none() {
                     cx.ui.redraw();
                 }
@@ -156,7 +255,21 @@ impl PictureScreen {
     fn show<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, row: u32, f: FileRef) {
         self.row = row;
         self.file = Some(f);
-        self.turns = 0;
+        #[cfg(not(feature = "photos"))]
+        {
+            self.turns = 0;
+        }
+        #[cfg(feature = "photos")]
+        {
+            self.turns = KEPT_TURNS;
+            self.more = More {
+                shuffle: self.more.shuffle,
+                once: self.more.once,
+                asked: self.more.asked,
+                asked_row: self.more.asked_row,
+                ..More::default()
+            };
+        }
         self.result = None;
         self.info = None;
         self.pending = false;
@@ -167,6 +280,11 @@ impl PictureScreen {
     }
 
     fn step<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, forward: bool) {
+        #[cfg(feature = "photos")]
+        if self.slideshow && self.more.shuffle.is_some() {
+            self.shuffle_step(cx, Some(forward));
+            return;
+        }
         let from = if forward {
             self.row.saturating_add(1)
         } else {
@@ -176,7 +294,11 @@ impl PictureScreen {
                 None => return,
             }
         };
-        self.seek = Some(Seek { from, forward, wrap: self.slideshow });
+        #[cfg(not(feature = "photos"))]
+        let wrap = self.slideshow;
+        #[cfg(feature = "photos")]
+        let wrap = self.slideshow && !self.more.once;
+        self.seek = Some(Seek { from, forward, wrap });
         self.resolve(cx);
     }
 
@@ -233,7 +355,7 @@ impl PictureScreen {
                 let dim = DIM;
                 g.text_in(0, h / 2 + 4, w, self.lang.get(Str::PicLoading), FontId::Ui, dim, Align::Center);
             }
-            PicState::Shown(_) => {}
+            _ => {}
         }
     }
 
@@ -247,10 +369,221 @@ impl PictureScreen {
                 b.push_str(" · ");
                 b.push_str(f.name());
             }
-        } else {
-            b.push('—');
         }
         b
+    }
+}
+
+#[cfg(feature = "photos")]
+impl PictureScreen {
+    /// The picture's size as it is shown (EXIF orientation and rotation).
+    fn shown_size(&self) -> Option<(u32, u32)> {
+        let i = self.info?;
+        let turned = i.sideways != (i.turns % 2 == 1);
+        Some(if turned { (i.height, i.width) } else { (i.width, i.height) })
+    }
+
+    /// Rotate from what is shown now (the remembered rotation, once known).
+    fn rotate(&mut self, by: u8) {
+        let now = if self.turns == KEPT_TURNS { self.info.map_or(0, |i| i.turns) } else { self.turns };
+        self.turns = (now + by) % 4;
+        self.more.pan = None;
+    }
+
+    /// The slideshow's next picture in the shuffled order; `None`: go on
+    /// with the place that waited for its row.
+    fn shuffle_step<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, mut go: Option<bool>) {
+        let count = cx.svc.listing().count;
+        self.more.waits = false;
+        for _ in 0..=count {
+            let Some((mut pos, mut seed)) = self.more.shuffle else { return };
+            match go {
+                Some(true) => pos = pos.wrapping_add(1),
+                Some(false) => pos = pos.min(count).checked_sub(1).unwrap_or(count.saturating_sub(1)),
+                None => {}
+            }
+            if pos >= count {
+                if self.more.once {
+                    self.slideshow = false;
+                    return;
+                }
+                (pos, seed) = (0, seed.wrapping_add(1));
+            }
+            self.more.shuffle = Some((pos, seed));
+            let row = shuffled(pos, count, seed);
+            match cx.svc.entry(row).map(|e| (e.kind, e.file)) {
+                None => {
+                    if count > 0 {
+                        cx.svc.want(row, 1);
+                        self.more.waits = true;
+                    }
+                    return;
+                }
+                Some((EntryKind::Image, f)) if Some(f) != self.file => {
+                    self.show(cx, row, f);
+                    return;
+                }
+                Some(_) => go = go.or(Some(true)),
+            }
+        }
+    }
+
+    /// The answer to Delete's question was yes.
+    fn delete<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
+        if !cx.svc.file_op(FileOp::Delete(self.more.asked)) {
+            cx.ui.toast(self.lang.get(Str::NotDeleted));
+            return;
+        }
+        cx.ui.toast(self.lang.get(Str::Deleted));
+        cx.svc.refresh();
+        // The one shown, or (a slideshow went on under the question)
+        // another: the shown picture stays then, at its new place.
+        let forward = Seek { from: self.row, forward: true, wrap: false };
+        match self.file {
+            Some(f) if f != self.more.asked => {
+                // (Where the listing is still being made: a row up if the
+                // deleted one was above; `BROWSE` says for sure.)
+                let up = u32::from(self.more.asked_row < self.row);
+                self.row = cx.svc.position(f).unwrap_or(self.row - up);
+                cx.svc.focus_hint(f);
+            }
+            _ => {
+                self.file = None;
+                self.pending = false;
+                self.more.pan = None;
+                self.more.back = true;
+                self.seek = Some(forward);
+                self.resolve(cx);
+                cx.ui.redraw();
+            }
+        }
+    }
+
+    /// The full-size view moved: the hint while the key is held, then the
+    /// new part over the old one.
+    fn draw_pan<S: Services + ?Sized>(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>) {
+        let (Some(p), Some(f)) = (self.more.pan, self.file) else { return };
+        if self.result.is_some() || !(self.more.moved || self.more.ask) {
+            return;
+        }
+        if core::mem::take(&mut self.more.ask) {
+            let r = g.bounds();
+            match cx.svc.show_picture(g, r, self.req(f)) {
+                PicState::Pending => self.pending = true,
+                PicState::Shown(i) => self.info = Some(i),
+                st => {
+                    self.result = Some(st);
+                    g.fill(r, 0);
+                    self.draw_state(g, st);
+                    return;
+                }
+            }
+        }
+        p.draw_hint(g);
+    }
+
+    /// Events of what AU-14b added; `None`: not one of them.
+    fn more_event<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Option<Nav> {
+        match *ev {
+            Event::Key(k @ (Key::Up | Key::Down | Key::Prev | Key::Next), p) if self.more.pan.is_some() => {
+                let pan = self.more.pan.as_mut()?;
+                match p {
+                    KeyPhase::Down | KeyPhase::Repeat => {
+                        let down = p == KeyPhase::Down;
+                        if pan.step(k, if down { PAN.0 } else { PAN.1 }) {
+                            self.more.moved = true;
+                        } else if down && !self.more.moved && matches!(k, Key::Prev | Key::Next) {
+                            // At the edge: the neighbour.
+                            self.step(cx, k == Key::Next);
+                        }
+                    }
+                    KeyPhase::Up { .. } if self.more.moved => {
+                        self.more.moved = false;
+                        self.more.ask = true;
+                    }
+                    _ => {}
+                }
+            }
+            Event::Key(k @ (Key::Up | Key::Down), KeyPhase::Down) => {
+                self.rotate(if k == Key::Down { 1 } else { 3 });
+                self.again(cx);
+            }
+            Event::Data(d) if d.tag == data::BROWSE => {
+                if let Some(row) = self.file.and_then(|f| cx.svc.position(f)) {
+                    self.row = row;
+                }
+                if !self.more.waits {
+                    return None;
+                }
+                self.shuffle_step(cx, None);
+            }
+            Event::Data(d)
+                if d.tag == data::PICTURE
+                    && self.pending
+                    && self.more.pan.is_some()
+                    && !self.more.wallpaper
+                    && cx.svc.picture_state() == PicState::Pending =>
+            {
+                // Dropped by a key: again when that key is up, over what is
+                // there.
+                self.pending = false;
+                self.more.ask = !self.more.moved;
+            }
+            Event::Data(d) if d.tag == data::PICTURE && self.pending && self.more.wallpaper => {
+                // The outcome of Set as wallpaper; dropped: once more.
+                let ok = match cx.svc.picture_state() {
+                    PicState::Pending => return None,
+                    PicState::Shown(i) => i.stored,
+                    _ => false,
+                };
+                self.more.wallpaper = false;
+                if ok {
+                    cx.svc.set_setting(id::WALLPAPER, 1);
+                }
+                let s = if ok { Str::PicWallpaperSet } else { Str::PicWallpaperFailed };
+                cx.ui.toast(self.lang.get(s));
+                return None;
+            }
+            Event::Service(ServiceEvent::Other { kind: other::NOT_DELETED, .. }) => {
+                cx.ui.toast(self.lang.get(Str::NotDeleted));
+            }
+            Event::Ui(UiEvent::Dialog { id: DLG_DELETE, button: 1 }) => self.delete(cx),
+            Event::Ui(UiEvent::Menu { id: mid, value }) => match mid {
+                M_ROT_LEFT | M_ROT_RIGHT => {
+                    self.rotate(if mid == M_ROT_RIGHT { 1 } else { 3 });
+                    self.again(cx);
+                }
+                M_FILL => {
+                    self.more.pan = None;
+                    return None;
+                }
+                M_WALLPAPER => {
+                    // What the wallpaper will be is what is shown: a whole
+                    // picture does not cover the screen.
+                    self.fill = true;
+                    self.more.wallpaper = true;
+                    self.again(cx);
+                }
+                M_SHUFFLE => {
+                    self.more.shuffle = (value != 0).then_some((u32::MAX, cx.now.0 as u32));
+                }
+                M_REPEAT => self.more.once = value == 0,
+                M_DELETE => {
+                    let e = cx.svc.entry(self.row).filter(|e| Some(e.file) == self.file)?;
+                    (self.more.asked, self.more.asked_row) = (e.file, self.row);
+                    cx.ui.dialog(DialogSpec::destructive(
+                        DLG_DELETE,
+                        self.lang.get(Str::DeleteQ),
+                        e.name,
+                        self.lang.get(Str::Cancel),
+                        self.lang.get(Str::DeleteBtn),
+                    ));
+                }
+                _ => return None,
+            },
+            _ => return None,
+        }
+        Some(if self.more.leave { Nav::Pop } else { Nav::Stay })
     }
 }
 
@@ -264,12 +597,16 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
     }
 
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
+        #[cfg(feature = "photos")]
+        if let Some(nav) = self.more_event(cx, ev) {
+            return nav;
+        }
         match *ev {
             Event::Key(Key::Back, KeyPhase::Up { held: false }) => return Nav::Pop,
             Event::Key(Key::Next, KeyPhase::Up { held: false }) => self.step(cx, true),
             Event::Key(Key::Prev, KeyPhase::Up { held: false }) => self.step(cx, false),
             Event::Key(Key::Ok, KeyPhase::Up { held: false }) => {
-                self.fill = !self.fill;
+                self.zoom();
                 self.again(cx);
             }
             Event::Key(k @ (Key::Up | Key::Down), KeyPhase::Down) => {
@@ -278,6 +615,10 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
             }
             Event::Data(d) if d.tag == data::BROWSE => {
                 self.resolve(cx);
+                #[cfg(feature = "photos")]
+                if self.more.leave {
+                    return Nav::Pop;
+                }
             }
             Event::Data(d) if d.tag == data::PICTURE && self.pending => {
                 self.pending = false;
@@ -303,6 +644,8 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
                     return Nav::Stay;
                 }
                 let due = now.since(self.shown_at) >= u64::from(self.interval_s()) * 1000;
+                #[cfg(feature = "photos")]
+                let due = due && !self.more.waits && !self.more.moved && !self.more.wallpaper;
                 if self.slideshow && self.file.is_some() && !self.pending && self.seek.is_none() && due {
                     self.step(cx, true);
                     // Nothing else to show: try again after another interval.
@@ -343,8 +686,18 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
             if self.arrived {
                 self.arrived = false;
                 g.mark(r);
+                #[cfg(feature = "photos")]
+                if let Some(p) = self.more.pan {
+                    p.draw_hint(g);
+                }
             }
+            #[cfg(feature = "photos")]
+            self.draw_pan(cx, g);
             return;
+        }
+        #[cfg(feature = "photos")]
+        {
+            self.more.ask = false;
         }
         self.arrived = false;
         g.fill(r, 0);
@@ -368,6 +721,10 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
             PicState::Shown(i) => {
                 self.pending = false;
                 self.info = Some(i);
+                #[cfg(feature = "photos")]
+                if let Some(p) = self.more.pan {
+                    p.draw_hint(g);
+                }
             }
             st => {
                 self.pending = false;
@@ -383,10 +740,23 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
             None => {
                 out.toggle(M_SLIDESHOW, l.get(Str::Slideshow), self.slideshow);
                 out.sub(M_INTERVAL, l.get(Str::SlideInterval));
+                #[cfg(feature = "photos")]
+                {
+                    out.toggle(M_SHUFFLE, l.get(Str::Shuffle), self.more.shuffle.is_some());
+                    out.toggle(M_REPEAT, l.get(Str::Repeat), !self.more.once);
+                }
                 out.action(M_ROT_LEFT, l.get(Str::RotateLeft));
                 out.action(M_ROT_RIGHT, l.get(Str::RotateRight));
                 out.toggle(M_FILL, l.get(Str::FillScreen), self.fill);
+                #[cfg(feature = "photos")]
+                if self.info.is_some() {
+                    out.action(M_WALLPAPER, l.get(Str::PicSetWallpaper));
+                }
                 out.action(M_DETAILS, l.get(Str::ViewDetails));
+                #[cfg(feature = "photos")]
+                if self.file.is_some() {
+                    out.action(M_DELETE, l.get(Str::DeleteMenu));
+                }
             }
             Some(M_INTERVAL) => {
                 out.title(l.get(Str::SlideInterval));
@@ -421,6 +791,10 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
         }
         r.data[9] = u8::from(self.fill) | (self.turns << 1) | (u8::from(self.slideshow) << 3);
         r.data[10] = self.interval;
+        #[cfg(feature = "photos")]
+        {
+            r.data[11] = u8::from(self.more.once) | u8::from(self.more.shuffle.is_some()) << 1;
+        }
         r
     }
 
@@ -430,12 +804,20 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
         self.turns = (r.data[9] >> 1) & 3;
         self.slideshow = r.data[9] & 8 != 0;
         self.interval = r.data[10];
+        #[cfg(feature = "photos")]
+        {
+            self.more.once = r.data[11] & 1 != 0;
+            self.more.shuffle = (r.data[11] & 2 != 0).then_some((u32::MAX, cx.now.0 as u32));
+        }
         let row = f.and_then(|f| cx.svc.position(f)).unwrap_or(r.focus);
         self.file = None;
         self.seek = Some(Seek { from: row, forward: true, wrap: false });
         self.resolve(cx);
         // `show` reset the rotation chosen before.
-        self.turns = (r.data[9] >> 1) & 3;
+        #[cfg(not(feature = "photos"))]
+        {
+            self.turns = (r.data[9] >> 1) & 3;
+        }
     }
 
     /// The picture's name, size and format, or why it does not show.
@@ -460,7 +842,16 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
             return;
         }
         let count = cx.svc.listing().count;
-        d.focus(orpheus_ui::a11y::Role::Text, name).value(self.details().as_str()).at(self.row, count);
+        let details = self.details();
+        let value = details.as_str();
+        // At full size the keys move the picture: said when it changes.
+        #[cfg(feature = "photos")]
+        let value = if self.more.pan.is_some() { l.get(Str::PicFullSize) } else { value };
+        d.focus(orpheus_ui::a11y::Role::Text, name).value(value).at(self.row, count);
+        #[cfg(feature = "photos")]
+        if self.more.pan.is_some() && self.info.is_some_and(|i| i.reduced) {
+            d.say(l.get(Str::PicReduced));
+        }
         if self.slideshow {
             d.say(l.get(Str::Slideshow));
         }

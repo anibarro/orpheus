@@ -99,6 +99,8 @@ pub fn thumb(data: &[u8]) {
     if TURNS.store(&mut f, &key, &ThumbMeta::default(), &[3]).is_ok() {
         assert!(matches!(TURNS.lookup(&mut f, &key, &mut turns), Ok(Some(_))));
         assert_eq!(turns, [3]);
+        assert_eq!(TURNS.forget(&mut f, &key), Ok(true));
+        assert_eq!(TURNS.lookup(&mut f, &key, &mut turns), Ok(None));
     }
 }
 

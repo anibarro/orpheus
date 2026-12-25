@@ -13,7 +13,7 @@ window = ["dep:minifb"]
 
 [dependencies]
 orpheus-ui = { path = "../crates/orpheus-ui", features = ["screen-reader"] }
-orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "books", "midi", "seq", "jack", "screen-reader", "read-aloud"] }
+orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "books", "midi", "seq", "jack", "photos", "screen-reader", "read-aloud"] }
 # The screen reader's speech (A11Y-1): text to 16 kHz audio.
 orpheus-tts = { path = "../crates/orpheus-tts" }
 orpheus-books = { path = "../crates/orpheus-books" }
@@ -31,6 +31,7 @@ orpheus-synth = { path = "../crates/orpheus-synth" }
 # The jack output engine (JACK-0).
 orpheus-jack = { path = "../crates/orpheus-jack" }
 orpheus-img = { path = "../crates/orpheus-img" }
+bytemuck = "1"
 orpheus-index = { path = "../crates/orpheus-index" }
 orpheus-library = { path = "../crates/orpheus-library" }
 orpheus-steps = { path = "../crates/orpheus-steps" }

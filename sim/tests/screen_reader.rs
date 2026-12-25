@@ -78,6 +78,8 @@ impl SpeechService for Capture {
 // ------------------------------------------------------------ the lint
 
 const PLAY: &str = "set:queue=takk set:track=1 set:pos=47000";
+/// A photograph in the viewer (AU-14b).
+const PHOTO: &str = "set:photocard=1 next*5 ok wait:600 prev*2 ok wait:100 expect-screen:PictureViewer";
 const BOOKS: &str = "set:books=on goto:Books wait:50 expect-screen:Books";
 const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen:Sequencer";
 const JACK: &str = "set:jack=on set:0x121D=1";
@@ -115,6 +117,13 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("text", "next ok ok wait:100 ok wait:200 expect-screen:TextViewer".into()),
         ("pictures", "next*5 ok wait:100 expect-screen:Pictures".into()),
         ("picture", "next*5 ok wait:100 ok wait:100 expect-screen:PictureViewer".into()),
+        ("picture list", "set:0x0D04=0 next*5 ok wait:100 expect-screen:Pictures".into()),
+        ("photo folder", "set:photocard=1 next*5 ok wait:600 ok wait:300 expect-screen:Pictures".into()),
+        ("photo menu", "set:photocard=1 next*5 ok wait:600 next*2 menu".into()),
+        ("photo full size", format!("{PHOTO} ok*2 wait:100")),
+        ("photo viewer menu", format!("{PHOTO} menu")),
+        ("photo delete", format!("{PHOTO} menu up ok wait:50")),
+        ("wallpaper setting", "prev ok down*2 ok down*5 ok wait:100".into()),
         ("radio", "next*2 ok wait:1100 expect-screen:Radio".into()),
         (
             "presets",
@@ -455,6 +464,11 @@ fn spoken_journeys() -> Vec<(&'static str, &'static str)> {
         (
             "screen_off",
             "set:0x1004=1 set:timers=run set:0x0302=0 wait:2500 wait:4000 next wait:2500 ok wait:2500 back wait:2000",
+        ),
+        (
+            "photos",
+            "set:photocard=1 set:0x1004=1 wait:2500 next*5 ok wait:2500 next*10 wait:2500 prev ok wait:2500 ok*2 \
+             wait:2500 next wait:1500 menu up wait:1500 ok wait:3000",
         ),
         ("interrupt", "set:0x1004=1 wait:300 ok wait:200 down down down wait:2500"),
     ]

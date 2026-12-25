@@ -329,6 +329,19 @@ impl CacheKind {
         Ok(hit.map(|(_, e)| meta_of(&e)))
     }
 
+    /// Forget `key`'s thumbnail (its picture is to be made anew). True if
+    /// there was one.
+    pub fn forget<F: CacheFile>(&self, f: &mut F, key: &ThumbKey) -> Result<bool, CacheError<F::Error>> {
+        if self.read_header(f)?.is_none() {
+            return Ok(false);
+        }
+        let (hit, _) = self.find(f, &key.to_bytes())?;
+        if let Some((slot, _)) = hit {
+            f.write_at(HEADER + ENTRY * u32::from(slot) + 40, &[0]).map_err(CacheError::Io)?;
+        }
+        Ok(hit.is_some())
+    }
+
     /// Store a thumbnail (`w × h` pixels) in a bucket file, replacing an
     /// entry with the same key, else using a free slot, else the oldest.
     pub fn store<F: CacheFile>(

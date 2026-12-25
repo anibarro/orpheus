@@ -532,13 +532,14 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0305"], "@servic
 id = "0x0306"
 name = "Settings › Display › Wallpaper"
 scope = "global"
-values = ["None"]
+values = ["None", "Picture"]
 default = 0
-contexts = []
-na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)" }
-oracle = "None yet."
-tests = ["sim/tests/settings_matrix.rs::matrix::s0306", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
-gap = "the spec defines a wallpaper only as a picture chosen with Pictures › Set as wallpaper (05 §7.6: Home and lock screen, a 128 × 128 RGB565 file); that action is not built (AU-14), so the setting has one value (None) and nothing to change; no pattern values are specified"
+contexts = ["Home", "Home.Menu", "Home.Playing", "Volume", "Lock"]
+unaffected = ["@screens", "@services", "audio"]
+na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight follows the screen state (fw ui.rs: 12 on, 0 off), which only Backlight timeout 0x0302 and Screen saver 0x0307 drive", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date, Correction 0x0506 and Set from RDS 0x0507", "keys" = "review: which keys work while locked follows Keys when locked 0x0404 (KeyGate), and Lock delay 0x0303 locks them" }
+oracle = "Picture: the picture last set with Pictures › Set as wallpaper (`/.orpheus/wallpaper.ywp`, 128 × 128) lies behind Home's cells and the lock screen, mixed into the theme's background so that text keeps 4.5:1 (AU-14b, 05 §7.6); None, no such file, no card and the high-contrast themes: the plain background. In a firmware without the feature `photos` the setting has the one value None."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0306", "sim/tests/settings_matrix.rs::effects::wallpaper_behind_home_and_the_lock_screen", "crates/orpheus-apps/src/photos.rs::tests::text_over_any_wallpaper", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0306"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0306"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 
 [[setting]]
 id = "0x0307"
@@ -1160,6 +1161,18 @@ unaffected = ["@screens", "@services", "audio"]
 oracle = "Now Playing: the view drawn; its menu shows it."
 tests = ["sim/tests/settings_matrix.rs::matrix::s0d03", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d03"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d03"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x0D04"
+name = "Pictures › menu › Thumbnails"
+scope = "local"
+values = ["Off", "On"]
+default = 1
+contexts = ["Pictures"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "Pictures shows a folder as a grid of thumbnails (On) or as a list like Files (Off); the focused entry stays (AU-14b, 05 §7.6; only with the feature `photos`)."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0d04", "sim/tests/settings_matrix.rs::effects::pictures_as_a_grid_or_a_list", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d04"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d04"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 
 [[setting]]
 id = "0x0D10"

@@ -1430,6 +1430,23 @@ strings! {
     JackLevelOn = "level",
     #[cfg(feature = "jack")]
     JackOpening = "Reading…",
+    // AU-14b, the rest of Pictures (05 §7.6).
+    #[cfg(feature = "photos")]
+    PicGrid = "Thumbnails",
+    #[cfg(feature = "photos")]
+    PicSetWallpaper = "Set as wallpaper",
+    #[cfg(feature = "photos")]
+    PicWallpaperSet = "Wallpaper set",
+    #[cfg(feature = "photos")]
+    PicWallpaperFailed = "The wallpaper could not be stored",
+    #[cfg(feature = "photos")]
+    PicOfCard = "Picture",
+    #[cfg(feature = "photos")]
+    PicFullSize = "Full size",
+    #[cfg(feature = "photos")]
+    PicReduced = "reduced detail",
+    #[cfg(feature = "photos")]
+    NotDeleted = "Could not delete the file",
 }
 
 /// Number of strings.

@@ -79,6 +79,13 @@ pub fn rest_until(at_us: u64, waker: &Waker) -> bool {
     false
 }
 
+/// Whether thread mode was asleep when the caller's interrupt came: right
+/// after a wait, that it had nothing left to do in it.
+#[inline]
+pub fn thread_asleep() -> bool {
+    ASLEEP.load(Relaxed)
+}
+
 /// The main executor is about to sleep: mark it asleep and, during a rest,
 /// have the resting task look again [`pace::IDLE_PROBE_US`] from now.
 /// Inlined into the main executor's loop: on the code-cache line every

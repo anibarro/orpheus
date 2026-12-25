@@ -1058,6 +1058,13 @@ impl StorageService for Fw {
 impl Fw {
     /// Settings › Storage's card work ended (every UI loop).
     pub fn care_poll(&mut self) {
+        #[cfg(feature = "photos")]
+        if crate::photos::NOT_DELETED.swap(false, Ordering::Relaxed) {
+            self.pending.push(Event::Service(ServiceEvent::Other {
+                kind: orpheus_apps::services::other::NOT_DELETED,
+                value: 0,
+            }));
+        }
         if crate::care::take_changed() {
             self.pending.push(Event::Service(ServiceEvent::Other {
                 kind: orpheus_apps::services::other::STORAGE,
@@ -1222,7 +1229,17 @@ impl BrowseService for Fw {
                 // In `/Recordings`, or below it (a radio tape's folder,
                 // UI-5e): the card task checks the folder again.
                 let inside = f.dir == dir || self.path[..self.depth].iter().any(|p| p.0.0 == dir);
-                let ok = dir != 0 && inside && media::try_request(media::Req::Delete(f));
+                let inside = dir != 0 && inside;
+                // A picture in the folder listed (AU-14b; the card task
+                // checks that it is one).
+                #[cfg(feature = "photos")]
+                let inside = inside
+                    || self.browse.listing.complete && {
+                        let w = &self.browse;
+                        let row = w.rows[..w.n as usize].iter().find(|r| r.file == f);
+                        row.is_none_or(|r| r.kind == orpheus_apps::browse::EntryKind::Image)
+                    };
+                let ok = inside && media::try_request(media::Req::Delete(f));
                 if ok {
                     // The screen browses again at once: the card task serves
                     // that after the delete (one queue), so the cached listing
@@ -1233,6 +1250,12 @@ impl BrowseService for Fw {
                 ok
             }
         }
+    }
+    #[cfg(feature = "photos")]
+    fn refresh(&mut self) {
+        self.browse.listing.complete = false;
+        let (dir, filter) = (self.browse.listing.dir, self.filter);
+        self.browse(dir, filter);
     }
 }
 
@@ -1451,6 +1474,8 @@ impl PictureService for Fw {
             // loaded.
             PicSource::File(_) if self.player.source != Source::Idle => PicState::Busy,
             PicSource::Art(_) if self.player.art == 0 || !card => PicState::Nothing,
+            #[cfg(feature = "photos")]
+            PicSource::Thumbs { .. } | PicSource::Wallpaper { .. } if !card => PicState::Nothing,
             _ => {
                 self.pic_want.set(Some((s, req)));
                 PicState::Pending

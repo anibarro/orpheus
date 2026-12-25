@@ -4037,6 +4037,14 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             if srv.wants_build() && !work_waiting() && !speaking {
                 Apart(build_slot(vol, srv, arena)).await;
             }
+            // The thumbnails a page of Pictures waits for, one a pass.
+            #[cfg(feature = "photos")]
+            if crate::photos::due() && !work_waiting() && !speaking {
+                Apart(crate::photos::build(vol, ring, arena)).await;
+                if !work_waiting() {
+                    continue;
+                }
+            }
             // Card info's free space (counted once, then the volume's own).
             if !work_waiting() && !speaking {
                 Apart(count_free(vol)).await;

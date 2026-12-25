@@ -72,5 +72,11 @@ jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
 # speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
 read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
 
+# The rest of Pictures (AU-14b: thumbnail grid, full size, rotation
+# remembered, wallpaper, delete; `src/photos.rs`). Off: it does not fit
+# beside the rest (docs/status-inbox/AU-14b.md: what it needs of each
+# budget), and it has not run on a player.
+photos = ["orpheus-apps/photos", "orpheus-img/region"]
+
 [lints]
 workspace = true

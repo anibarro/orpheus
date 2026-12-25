@@ -1280,6 +1280,7 @@ name = "orpheus-sim"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "embassy-futures",
  "minifb",
  "miniz_oxide 0.9.1",

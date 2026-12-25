@@ -276,7 +276,7 @@ pub fn request(r: JackRequest, limits: Limits) {
 /// Send `code`. False: the output is not the jack's yet (it is asked for;
 /// an event comes when it is), nothing was sent.
 pub fn code(code: &Code<CODE_SEGMENTS>, held: bool, limits: Limits) -> bool {
-    let sent = with(|s| s.code = Some((code.clone(), held))).is_some();
+    let sent = with(|s| s.code = Some((*code, held))).is_some();
     if !sent {
         mail(|m| m.keyed = Some(limits));
         wake();

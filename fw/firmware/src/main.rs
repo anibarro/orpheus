@@ -62,6 +62,8 @@ mod speech {
 }
 mod state;
 mod tape;
+#[cfg(feature = "usb-audio")]
+mod uac;
 mod ui;
 mod update;
 mod usbdev;

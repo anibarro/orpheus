@@ -526,6 +526,10 @@ pub enum Cmd {
     /// The radio's tape (UI-5e, `crate::tape`): start with these settings
     /// on this station (kHz; Pause, Resume and Stop are the recorder's).
     Tape(orpheus_tape::Config, u32),
+    /// The USB sound card wants the arena and the converters (M16,
+    /// `crate::uac::run`): the recorder stops for it.
+    #[cfg(feature = "usb-audio")]
+    SoundCard,
 }
 
 pub static REQ: Channel<CriticalSectionRawMutex, Cmd, 2> = Channel::new();
@@ -599,7 +603,7 @@ pub(crate) struct Capture {
 
 /// Set the FM front end for tuner volume `vol` and the gain offset (or the
 /// developer override, `rec fm`).
-fn fm_front_end(vol: u8, offset_db: i8) -> orpheus_rec::fmgain::FrontEnd {
+pub(crate) fn fm_front_end(vol: u8, offset_db: i8) -> orpheus_rec::fmgain::FrontEnd {
     let o = FM_OVR.load(Relaxed);
     let fe = if o & OVR_ON != 0 {
         orpheus_rec::fmgain::FrontEnd {
@@ -748,6 +752,8 @@ async fn meter(s: RecSettings, ring: *mut u8) -> Cmd {
             }
             Either3::Second(Cmd::Gain(g)) => cap.set_offset(input_of(s.source), g),
             Either3::Second(c @ (Cmd::Arm(_) | Cmd::Start { .. } | Cmd::Disarm)) => break c,
+            #[cfg(feature = "usb-audio")]
+            Either3::Second(Cmd::SoundCard) => break Cmd::SoundCard,
             Either3::Second(_) => {}
             Either3::Third(()) => {}
         }
@@ -1000,6 +1006,12 @@ async fn record(
                         Cmd::Gain(g) => cap.set_offset(input_of(s.source), g),
                         Cmd::Arm(n) => ss.set_chain(n.chain),
                         Cmd::Start { .. } | Cmd::Tape(..) => {}
+                        #[cfg(feature = "usb-audio")]
+                        Cmd::SoundCard => {
+                            pending = Some(c);
+                            ss.finish(StopReason::User, now_ms(), &mut sink);
+                            break;
+                        }
                         Cmd::Stop | Cmd::Disarm => {
                             if matches!(c, Cmd::Disarm) {
                                 pending = Some(Cmd::Disarm);
@@ -1139,6 +1151,12 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
                 }
             }
             Cmd::Disarm => break,
+            #[cfg(feature = "usb-audio")]
+            Cmd::SoundCard => {
+                // Back to the idle loop, which runs it.
+                let _ = REQ.try_send(cmd);
+                break;
+            }
             // Nothing to stop, pause or mark: wait for the next request.
             _ => {
                 if !looked_at_lately() && armed.is_none() {

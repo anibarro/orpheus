@@ -407,6 +407,7 @@ pub fn try_request(r: Req) -> bool {
 }
 
 /// Send a player request.
+#[inline(never)] // named in stack.toml
 pub fn play(r: PlayReq) {
     let _ = PLAY.try_send(r);
 }

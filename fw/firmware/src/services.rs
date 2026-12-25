@@ -142,6 +142,9 @@ pub struct Fw {
     rec_seq: u32,
     /// USB Drive: the export's change counter last seen, its file name.
     drive_gen: u32,
+    /// The sound card's volume as last shown; `None`: it is off (M16).
+    #[cfg(feature = "usb-audio")]
+    card_volume: Option<(u8, u8)>,
     drive_name: StrBuf<{ crate::drive::NAME_LEN }>,
     rec_name: StrBuf<40>,
     /// The Games app (`crate::games`): the hub and its card queue, in
@@ -313,6 +316,8 @@ impl Fw {
             rec_seq: 0,
             rec_name: StrBuf::new(),
             drive_gen: 0,
+            #[cfg(feature = "usb-audio")]
+            card_volume: None,
             drive_name: StrBuf::new(),
         }
     }
@@ -1085,6 +1090,10 @@ impl PlaybackService for Fw {
         Some(Playing { source: p.source, title: p.title.as_str(), artist: "", progress })
     }
     fn volume_step(&mut self, delta: i8) -> (u8, u8) {
+        #[cfg(feature = "usb-audio")]
+        if crate::uac::is_on() {
+            return crate::uac::volume_key(delta);
+        }
         let max = u8::try_from(self.settings.get(id::VOLUME_LIMIT)).unwrap_or(30);
         let v = i16::from(self.volume) + i16::from(delta);
         self.set_volume(u8::try_from(v.clamp(0, i16::from(max))).unwrap_or(0));
@@ -1441,6 +1450,43 @@ impl UsbService for Fw {
     }
     fn select_usb(&mut self, mode: UsbMode) {
         self.actions.push(Action::Usb(mode));
+    }
+}
+
+#[cfg(feature = "usb-audio")]
+impl orpheus_apps::soundcard::SoundCardService for Fw {
+    fn sound_card(&self) -> orpheus_apps::soundcard::Info {
+        crate::uac::info(state::snapshot().cable)
+    }
+    fn sound_card_request(&mut self, r: orpheus_apps::soundcard::Request) {
+        use orpheus_apps::soundcard::{Request, Source as Input, options};
+        let o = options(self);
+        if r == Request::Start {
+            // The output is the computer's: whatever plays stops (the
+            // radio goes on when it is what the computer records).
+            PlayerService::command(self, PlayerCmd::Stop);
+            if o.source != Input::Radio {
+                self.radio_request(RadioRequest::Stop);
+            }
+        }
+        crate::uac::request(r, o);
+    }
+}
+
+#[cfg(feature = "usb-audio")]
+impl Fw {
+    /// The volume bar follows the computer's changes; the music's volume
+    /// comes back when the sound card ends (every UI loop).
+    pub fn sync_sound_card(&mut self) {
+        let now = crate::uac::is_on().then(crate::uac::volume);
+        if now == self.card_volume {
+            return;
+        }
+        self.card_volume = now;
+        match now {
+            Some((level, _)) => self.pending.push(Event::Service(ServiceEvent::Volume(level))),
+            None => apply_volume(self.volume),
+        }
     }
 }
 
@@ -1972,7 +2018,7 @@ impl SystemService for Fw {
         !atj2157_hal::nor::full_layout()
     }
     fn usb_audio_built(&self) -> bool {
-        false
+        cfg!(feature = "usb-audio")
     }
     fn keys_locked(&self) -> bool {
         self.locked

@@ -373,6 +373,8 @@ impl Ui {
                     orpheus_apps::services::UsbMode::Keyboard => crate::usbdev::Personality::Keyboard,
                     // USB Drive: the image is in `crate::drive` already.
                     orpheus_apps::services::UsbMode::DiskImage => crate::usbdev::Personality::Image,
+                    #[cfg(feature = "usb-audio")]
+                    orpheus_apps::services::UsbMode::Audio => crate::usbdev::Personality::SoundCard,
                     _ => crate::usbdev::Personality::Dev,
                 };
                 // Settings › USB › Read-only card (VER-13).
@@ -1195,6 +1197,14 @@ fn enter_root(ui: &mut Ui) {
     ui.shell.enter_root(ui.fw);
 }
 
+/// The USB sound card is offered to a computer (M16): not idle.
+fn sound_card_on() -> bool {
+    #[cfg(feature = "usb-audio")]
+    return crate::uac::is_on();
+    #[cfg(not(feature = "usb-audio"))]
+    false
+}
+
 #[embassy_executor::task]
 pub async fn ui() {
     let Some(fb) = display::take_framebuffer() else { return };
@@ -1352,6 +1362,8 @@ pub async fn ui() {
         ui.fw.sync_radio(now().0);
         ui.fw.sync_rec();
         ui.fw.sync_drive();
+        #[cfg(feature = "usb-audio")]
+        ui.fw.sync_sound_card();
         // SENS-1 / UI-5c: the Steps app counts while it is open.
         let steps_open = ui.shell.top_id() == screens::STEPS;
         ui.fw.sync_steps(steps_open);
@@ -1394,6 +1406,7 @@ pub async fn ui() {
                 orpheus_ui::event::Source::Idle | orpheus_ui::event::Source::Paused
             ) && !ui.fw.radio_on()
                 && !crate::rec::active()
+                && !sound_card_on()
                 && !ui.fw.tools.stopwatch.running()
                 && !ui.fw.tools.timer.running()
                 && ui.fw.tools.ringing().is_none();

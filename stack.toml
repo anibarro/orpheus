@@ -79,6 +79,8 @@ priority = 3
 entry = "atj2157_hal::rt::irq_dispatch"
 indirect = [
     { callers = ["atj2157_hal::rt::irq_dispatch"], targets = ["atj2157_hal::usb::on_irq"] },
+    # The sound card's packets (feature `usb-audio`), from `iso::service`.
+    { callers = ["atj2157_hal::usb::on_irq"], targets = ["?firmware::uac::on_packet"] },
 ]
 
 # Level 2: the RT executor (software-pended line 9) and its tasks.

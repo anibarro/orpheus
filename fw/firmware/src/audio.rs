@@ -339,6 +339,13 @@ pub(crate) fn boost(on: bool) {
     dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
 }
 
+/// Clock floor Mid while the USB sound card is offered (M16).
+#[cfg(feature = "usb-audio")]
+pub(crate) fn uac_floor(on: bool) {
+    CODEC_FLOOR.store(u8::from(on), Ordering::Relaxed);
+    dsp_clock_floor(false);
+}
+
 /// Clock floor High while Books has card work and a track plays (the
 /// card task: `chore_due` while playing, `books` when the work is done).
 /// At Base an MP3 at 48 kHz left the DAC 2,283 frames ahead after every
@@ -4098,6 +4105,12 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 // The radio's tape (UI-5e): the arena is the tape's until
                 // it is over (run by the task's loop: `Idle::Tape`).
                 return Idle::Tape(cfg, khz);
+            }
+            #[cfg(feature = "usb-audio")]
+            Either3::Third(Either::Second(crate::rec::Cmd::SoundCard)) => {
+                speech::end_alone();
+                Apart(crate::uac::run(vol, srv, arena)).await;
+                continue;
             }
             Either3::Third(Either::Second(c)) => {
                 // Recording (AU-13): the arena is the recorder's until it

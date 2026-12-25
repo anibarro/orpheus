@@ -63,6 +63,11 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
+# The USB sound card (M16, `src/uac.rs`, 06 §2.7). Off: the resident image
+# has no room for its packet handlers (docs/status-inbox/UAC-1.md has the
+# bytes each budget is short of). Build it with
+# `cargo xtask build --features usb-audio`.
+usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso"]
 
 [lints]
 workspace = true

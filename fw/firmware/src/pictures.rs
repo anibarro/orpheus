@@ -571,11 +571,11 @@ pub async fn track_art_cached(vol: &mut Vol, srv: &mut Server, l: Locator) {
         let mut e = DirEntry::new();
         vol.open_locator(l, &mut e).await.is_ok().then(|| file_key(serial, &e))
     };
-    if let Some(key) = key {
-        if cached_meta(vol, &ART, &sized(key, &ART)).await.is_some_and(|m| m.orig_w > 0) {
-            srv.set_art(Some(ArtRef { key }));
-            return;
-        }
+    if let Some(key) = key
+        && cached_meta(vol, &ART, &sized(key, &ART)).await.is_some_and(|m| m.orig_w > 0)
+    {
+        srv.set_art(Some(ArtRef { key }));
+        return;
     }
     let art = srv.folder_art.filter(|&(dir, _)| dir == l.dir).and_then(|(_, a)| a);
     srv.set_art(art);

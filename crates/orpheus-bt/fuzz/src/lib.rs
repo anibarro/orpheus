@@ -273,6 +273,8 @@ pub fn bt_tx(data: &[u8]) {
         }
         let mut n = 0;
         let mut last_state = None;
+        let mut no_absolute = false;
+        let mut vol_reported = vol_before;
         while let Some(o) = t.next_output() {
             n += 1;
             assert!(n <= 64, "outputs do not drain");
@@ -282,18 +284,23 @@ pub fn bt_tx(data: &[u8]) {
                 }
                 Output::SinkVolume { raw, local } => {
                     assert!(local <= 31);
-                    if raw > 127 && matches!(op % 10, 1 | 2) {
-                        assert_eq!(
-                            t.volume(),
-                            vol_before,
-                            "a \"no absolute volume\" report changed the volume"
-                        );
+                    if raw > 127 {
+                        no_absolute = true;
+                    } else {
+                        vol_reported = Some(local);
                     }
                     assert_eq!(local, proto::volume_from_sink(raw));
                 }
                 Output::State(s) => last_state = Some(s),
                 _ => {}
             }
+        }
+        // One operation can complete several frames (bytes of an earlier one
+        // shift the frame limits), so a real report may come beside a "no
+        // absolute volume" one: the volume is the last real report's, or what
+        // it was.
+        if no_absolute && matches!(op % 10, 1 | 2) && t.outputs_dropped == dropped {
+            assert_eq!(t.volume(), vol_reported, "a \"no absolute volume\" report changed the volume");
         }
         if let Some(s) = last_state
             && t.outputs_dropped == dropped

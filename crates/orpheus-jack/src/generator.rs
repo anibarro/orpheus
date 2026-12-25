@@ -548,3 +548,74 @@ impl Gen {
         }
     }
 }
+
+/// The waveform as a drawing: contact `c`'s value (−1..=1) at `x` (0..1
+/// across the picture). Not the signal: two periods of it, a sweep that
+/// closes up, a few lines of noise.
+#[must_use]
+pub fn picture(cfg: &Config, c: usize, x: f32) -> f32 {
+    let t = cfg.tone(c);
+    let turn = if c == 1 { f32::from(cfg.phase % 360) / 360.0 } else { 0.0 };
+    let frac = |v: f32| v - (v as i32) as f32;
+    let sine = |p: f32| sin_phase(inc_for(frac(p).min(0.999_999)));
+    let p = frac(2.0 * x + turn);
+    let tri = if p < 0.25 {
+        4.0 * p
+    } else if p < 0.75 {
+        2.0 - 4.0 * p
+    } else {
+        4.0 * p - 4.0
+    };
+    let noise =
+        |n: u32| (n.wrapping_mul(2_654_435_761).rotate_left(13).wrapping_mul(0x9E37_79B1) >> 16) as f32;
+    let y = match t.wave {
+        Wave::Sine => sine(2.0 * x + turn),
+        Wave::Square => {
+            if p < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        Wave::Pulse => {
+            if p < f32::from(cfg.duty) / 100.0 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        Wave::Triangle => tri,
+        Wave::Saw => 2.0 * p - 1.0,
+        Wave::White => noise((x * 128.0) as u32) / 32768.0 - 1.0,
+        Wave::Pink => {
+            let k = (x * 128.0) as u32;
+            (noise(k) + noise(1000 + k / 4) + noise(2000 + k / 16)) / 98304.0 - 1.0 + 0.5
+        }
+        Wave::Sweep => {
+            let u = if cfg.sweep.from <= cfg.sweep.to { x } else { 1.0 - x };
+            sine(1.0 * u + 7.0 * u * u + turn)
+        }
+        Wave::Steps => {
+            let u = if cfg.sweep.from <= cfg.sweep.to { x } else { 1.0 - x };
+            let k = (u * 4.0) as u32;
+            sine(4.0 * u * (1 << k) as f32 / 2.0 + turn)
+        }
+        Wave::Multi => {
+            let n = u32::from(cfg.sweep.lines.clamp(2, MAX_LINES));
+            (0..n)
+                .map(|k| sine((k + 1) as f32 * 2.0 * x + (k * k) as f32 / (2 * n) as f32 + turn))
+                .sum::<f32>()
+                / (n as f32 * 0.7)
+        }
+        Wave::Impulse => {
+            if p < 0.02 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Wave::Silence => 0.0,
+    };
+    let y = if c == 1 && cfg.invert { -y } else { y };
+    y.clamp(-1.0, 1.0)
+}

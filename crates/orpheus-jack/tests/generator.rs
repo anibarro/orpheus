@@ -388,3 +388,27 @@ proptest! {
         }
     }
 }
+
+/// The drawing stays in its box for every wave, side and position, and
+/// differs between waves.
+#[test]
+fn pictures_fit_their_box() {
+    use orpheus_jack::generator::picture;
+    let mut seen = Vec::new();
+    for w in Wave::ALL {
+        let cfg = Config {
+            left: Tone { wave: w, ..Config::DEFAULT.left },
+            phase: 359,
+            invert: true,
+            ..Config::DEFAULT
+        };
+        let line: Vec<i32> = (0..120).map(|x| (picture(&cfg, 0, x as f32 / 120.0) * 100.0) as i32).collect();
+        assert!(line.iter().all(|y| (-100..=100).contains(y)), "{w:?}");
+        for x in 0..=120 {
+            let y = picture(&cfg, 1, x as f32 / 120.0);
+            assert!((-1.0..=1.0).contains(&y), "{w:?}");
+        }
+        assert!(!seen.contains(&line), "{w:?} looks like another");
+        seen.push(line);
+    }
+}

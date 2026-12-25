@@ -13,6 +13,7 @@
 //! * [`generator`]: the signal generator.
 //! * [`guard`]: no constant level leaves the engine unnoticed.
 //! * [`level`]: levels in tenths of a dB below full scale.
+//! * [`note`]: frequencies as notes; [`preset`]: the generator's presets.
 //! * [`limits`]: what the output may do. Everything the player's output
 //!   has not been measured for (U-AUD-15, U-AUD-16) is refused.
 //!
@@ -34,6 +35,7 @@ pub mod guard;
 pub mod keyed;
 pub mod level;
 pub mod limits;
+pub mod note;
 pub mod preset;
 pub mod profile;
 pub mod rig;

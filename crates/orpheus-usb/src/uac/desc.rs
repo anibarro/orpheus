@@ -42,17 +42,14 @@ pub struct Map {
     pub play_fifo: Option<u8>,
     pub feedback_fifo: Option<u8>,
     pub capture_fifo: Option<u8>,
-    pub notify_fifo: Option<u8>,
     pub keys_fifo: Option<u8>,
 }
 
-/// What [`build`] gives back: the driver's endpoints and [`Map`]. The
-/// interrupt endpoint that shares its FIFO has no handle of its own.
+/// What [`build`] gives back: the driver's endpoints and [`Map`].
 pub struct Built<'d, D: Driver<'d>> {
     pub play: Option<D::EndpointOut>,
     pub feedback: Option<D::EndpointIn>,
     pub capture: Option<D::EndpointIn>,
-    pub notify: Option<D::EndpointIn>,
     pub keys: Option<D::EndpointIn>,
     pub map: Map,
 }
@@ -188,13 +185,11 @@ fn info(addr: u8, ep_type: EndpointType, mps: u16, interval_ms: u8) -> EndpointI
 /// builder's first function (audio control = interface 0).
 ///
 /// Endpoint FIFOs: the driver hands them out in the order playback,
-/// feedback, capture, then the interrupts ([`Map`]); [`Card::plan`] keeps
-/// the number within the controller's.
+/// feedback, capture, media keys ([`Map`]).
 pub fn build<'d, D: Driver<'d>>(b: &mut Builder<'d, D>, card: &Card) -> Built<'d, D> {
     let v = card.version;
     let protocol = if v == Version::Uac2 { IP_2 } else { 0 };
-    let mut out =
-        Built { play: None, feedback: None, capture: None, notify: None, keys: None, map: Map::default() };
+    let mut out = Built { play: None, feedback: None, capture: None, keys: None, map: Map::default() };
     let mut fifo = 0u8;
     let mut take = || {
         fifo += 1;
@@ -202,9 +197,7 @@ pub fn build<'d, D: Driver<'d>>(b: &mut Builder<'d, D>, card: &Card) -> Built<'d
     };
     let streams = u8::from(card.playback) + u8::from(card.capture > 0);
     let mut f = b.function(AUDIO, 0, protocol);
-    // --- audio control. The interrupt endpoint's FIFO comes after the
-    // audio ones, but its descriptor belongs here: written now, allocated
-    // below.
+    // --- audio control.
     {
         let mut i = f.interface();
         let mut a = i.alt_setting(AUDIO, AUDIO_CONTROL, protocol, None);
@@ -226,18 +219,6 @@ pub fn build<'d, D: Driver<'d>>(b: &mut Builder<'d, D>, card: &Card) -> Built<'d
             }
         }
         units(card, |d| a.descriptor(CS_INTERFACE, d));
-        if card.notify {
-            let (len, extra): (u16, &[u8]) = match v {
-                Version::Uac2 => (6, &[]),
-                Version::Uac1 => (2, &[0, 0]),
-            };
-            a.endpoint_descriptor(
-                &info(ep::NOTIFY, EndpointType::Interrupt, len, interval(v, true)),
-                SynchronizationType::NoSynchronization,
-                UsageType::DataEndpoint,
-                extra,
-            );
-        }
     }
     // --- the streams.
     for dir in [Dir::Playback, Dir::Capture] {
@@ -351,26 +332,14 @@ pub fn build<'d, D: Driver<'d>>(b: &mut Builder<'d, D>, card: &Card) -> Built<'d
     let mut a = i.alt_setting(keys::CLASS, 0, 0, None);
     a.descriptor(keys::DESC_HID, &keys::HID_DESCRIPTOR);
     let mps = keys::REPORT_LEN as u16;
+    let int = interval(v, true);
+    out.keys = Some(a.alloc_endpoint_in(EndpointType::Interrupt, Some(ep::KEYS.into()), mps, int));
+    out.map.keys_fifo = take();
     a.endpoint_descriptor(
-        &info(ep::KEYS, EndpointType::Interrupt, mps, interval(v, true)),
+        &info(ep::KEYS, EndpointType::Interrupt, mps, int),
         SynchronizationType::NoSynchronization,
         UsageType::DataEndpoint,
         &[],
     );
-    // The interrupt FIFOs, last: keys first, then the notifications, or
-    // one for both.
-    let e = a.alloc_endpoint_in(EndpointType::Interrupt, Some(ep::KEYS.into()), 8, interval(v, true));
-    out.keys = Some(e);
-    out.map.keys_fifo = take();
-    if card.notify {
-        if card.shares_interrupt() {
-            out.map.notify_fifo = out.map.keys_fifo;
-        } else {
-            let e =
-                a.alloc_endpoint_in(EndpointType::Interrupt, Some(ep::NOTIFY.into()), 8, interval(v, true));
-            out.notify = Some(e);
-            out.map.notify_fifo = take();
-        }
-    }
     out
 }

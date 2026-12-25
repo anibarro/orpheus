@@ -1,15 +1,15 @@
 //! The sound card's clock arithmetic against simulated clocks (UAC-1,
 //! UAC-2, UAC-3): a computer whose bus clock and a player whose crystal
 //! differ by up to ±2,000 ppm, late interrupts, lost packets and lost
-//! start-of-frame interrupts. Simulation only: it shows that the
-//! arithmetic closes the loop, not that the controller delivers it
-//! (U-USB-12, U-USB-15 are open).
+//! start-of-frame interrupts. The loop was also measured on the player at one
+//! offset, 33 ppm (UAC-0); the others are simulation only.
 
 use orpheus_usb::uac::adaptive::Adaptive;
 use orpheus_usb::uac::feedback::Feedback;
 use orpheus_usb::uac::packet::Packetiser;
-use orpheus_usb::uac::ring::Ring;
-use orpheus_usb::uac::{MAX_FRAMES, PLAY_RATES, Version};
+use orpheus_usb::uac::ring::Player;
+use orpheus_usb::uac::{MAX_FRAMES, PLAY_RATES, Version, Width};
+use std::cell::Cell;
 
 struct Rng(u32);
 impl Rng {
@@ -40,6 +40,15 @@ struct Bus {
 
 const RING: u32 = 1024;
 const TARGET: u32 = 384;
+/// Bytes of a packet of `n` 16-bit stereo frames.
+const PCM: [u8; MAX_FRAMES * 4] = [0x11; MAX_FRAMES * 4];
+
+fn memory() -> Vec<Cell<u32>> {
+    vec![Cell::new(0); RING as usize]
+}
+fn write(p: &mut Player, n: u32) {
+    assert_eq!(p.packet(Version::Uac2, Width::S16, &PCM[..n as usize * 4]), n);
+}
 
 /// Frames of the packet a host sends for the feedback value it last read:
 /// a fraction accumulator, as the specification's implicit rule.
@@ -67,18 +76,19 @@ struct Outcome {
     hi: i32,
     ppm_lo: i32,
     ppm_hi: i32,
-    ring: Ring,
+    /// Gaps: dry, overfull.
+    gaps: (u32, u32),
 }
 
 /// `seconds` of playback; the extremes are taken after `settle` seconds.
 fn play(b: Bus, seconds: u32, settle: u32) -> Outcome {
     let mut rng = Rng(0x1234_5677);
-    let mut ring = Ring::new(RING, TARGET);
+    let mem = memory();
+    let mut p = Player::new(&mem, TARGET);
     let mut fb = Feedback::new(b.rate, TARGET as i32);
     let mut host = HostRate { acc: 0.0 };
     let per_us = f64::from(b.rate) * (1.0 + b.ppm / 1e6) / 1e6;
-    let mut o =
-        Outcome { lo: i32::MAX, hi: i32::MIN, ppm_lo: i32::MAX, ppm_hi: i32::MIN, ring: ring.clone() };
+    let mut o = Outcome { lo: i32::MAX, hi: i32::MIN, ppm_lo: i32::MAX, ppm_hi: i32::MIN, gaps: (0, 0) };
     let mut now = 0.0f64;
     for ms in 1..=seconds * 1000 {
         let n = host.packet(&fb, b.version);
@@ -91,21 +101,21 @@ fn play(b: Bus, seconds: u32, settle: u32) -> Outcome {
         // Later than the interrupt before it, however late that was.
         let t = now.max(f64::from(ms) * 1000.0 + f64::from(late));
         now = t;
-        ring.played_to(((t * per_us) as u64 % u64::from(RING)) as u32);
+        p.poll(((t * per_us) as u64 % u64::from(RING)) as u32);
         // The frame number read late may be the next one already.
         let frame = (t / 1000.0) as u32;
         if b.miss == 0 || rng.below(b.miss) != 0 {
-            fb.update((frame & 0x7FF) as u16, ring.played(), ring.fill());
+            fb.update((frame & 0x7FF) as u16, p.ring.played(), p.ring.fill());
         }
-        ring.write(n);
+        write(&mut p, n);
         if ms > settle * 1000 {
-            o.lo = o.lo.min(ring.fill());
-            o.hi = o.hi.max(ring.fill());
+            o.lo = o.lo.min(p.ring.fill());
+            o.hi = o.hi.max(p.ring.fill());
             o.ppm_lo = o.ppm_lo.min(fb.ppm());
             o.ppm_hi = o.ppm_hi.max(fb.ppm());
         }
     }
-    o.ring = ring;
+    o.gaps = (p.dry, p.overfull);
     o
 }
 
@@ -116,7 +126,7 @@ fn feedback_holds_the_ring_over_the_whole_clock_range() {
             for ppm in [-2000.0, -500.0, -30.0, 0.0, 30.0, 500.0, 2000.0] {
                 let b = Bus { rate, ppm, jitter: 0, lose: 0, miss: 0, version };
                 let o = play(b, 30, 5);
-                assert_eq!((o.ring.underruns, o.ring.overruns), (0, 0), "{b:?}");
+                assert_eq!(o.gaps, (0, 0), "{b:?}");
                 // One packet, and a few frames around the target.
                 assert!(
                     o.lo > TARGET as i32 - 60 && o.hi < TARGET as i32 + 110,
@@ -142,11 +152,11 @@ fn feedback_survives_jitter_and_lost_frames() {
         for rate in PLAY_RATES {
             for ppm in [-2000.0, 0.0, 2000.0] {
                 for (jitter, lose, miss) in
-                    [(300, 0, 0), (1500, 0, 0), (0, 0, 2), (0, 500, 0), (700, 1000, 3)]
+                    [(300, 0, 0), (1500, 0, 0), (0, 0, 2), (0, 2000, 0), (700, 2000, 3)]
                 {
                     let b = Bus { rate, ppm, jitter, lose, miss, version };
                     let o = play(b, 30, 5);
-                    assert_eq!((o.ring.underruns, o.ring.overruns), (0, 0), "{b:?}");
+                    assert_eq!(o.gaps, (0, 0), "{b:?}");
                     assert!(o.lo > 64 && o.hi < 800, "{b:?}: fill {}..{}", o.lo, o.hi);
                 }
             }
@@ -158,21 +168,22 @@ fn feedback_survives_jitter_and_lost_frames() {
 /// underrun; afterwards the stream is back at its target.
 #[test]
 fn a_gap_is_one_underrun_and_the_loop_recovers() {
-    let mut ring = Ring::new(RING, TARGET);
+    let mem = memory();
+    let mut p = Player::new(&mem, TARGET);
     let mut fb = Feedback::new(48_000, TARGET as i32);
     let mut host = HostRate { acc: 0.0 };
     for ms in 1..=20_000u32 {
-        ring.played_to(ms * 48 % RING);
+        p.poll(ms * 48 % RING);
         if (8000..8100).contains(&ms) {
             // The ring's reader is still polled (a timer), nothing arrives.
             continue;
         }
-        fb.update((ms & 0x7FF) as u16, ring.played(), ring.fill());
+        fb.update((ms & 0x7FF) as u16, p.ring.played(), p.ring.fill());
         let n = host.packet(&fb, Version::Uac2);
-        ring.write(n);
+        write(&mut p, n);
     }
-    assert_eq!((ring.underruns, ring.overruns), (1, 0));
-    assert!((ring.fill() - TARGET as i32).abs() < 60, "{}", ring.fill());
+    assert_eq!((p.dry, p.overfull), (1, 0));
+    assert!((p.ring.fill() - TARGET as i32).abs() < 60, "{}", p.ring.fill());
     assert!(fb.ppm().abs() < 100, "{}", fb.ppm());
 }
 
@@ -260,7 +271,8 @@ fn capture_packets_follow_the_adc_to_the_frame() {
 fn the_adaptive_fallback_holds_the_ring() {
     for rate in PLAY_RATES {
         for ppm in [-2000.0, -100.0, 0.0, 100.0, 2000.0] {
-            let mut ring = Ring::new(RING, TARGET);
+            let mem = memory();
+            let mut p = Player::new(&mem, TARGET);
             let mut a = Adaptive::new(TARGET as i32);
             let mut acc = 0;
             let per_ms = f64::from(rate) * (1.0 + ppm / 1e6) / 1000.0;
@@ -269,19 +281,19 @@ fn the_adaptive_fallback_holds_the_ring() {
                 acc += rate;
                 let n = (acc / 1000) as usize;
                 acc %= 1000;
-                ring.played_to(((f64::from(ms) * per_ms) as u64 % u64::from(RING)) as u32);
-                a.update(ring.fill());
+                p.poll(((f64::from(ms) * per_ms) as u64 % u64::from(RING)) as u32);
+                a.update(p.ring.fill());
                 let input = [[0i16; 2]; MAX_FRAMES];
                 let mut out = [[0i16; 2]; MAX_FRAMES + 2];
                 let k = a.process(&input[..n], &mut out);
                 assert!(k.abs_diff(n) <= 1);
-                ring.write(k as u32);
+                write(&mut p, k as u32);
                 if ms > 20_000 {
-                    lo = lo.min(ring.fill());
-                    hi = hi.max(ring.fill());
+                    lo = lo.min(p.ring.fill());
+                    hi = hi.max(p.ring.fill());
                 }
             }
-            assert_eq!((ring.underruns, ring.overruns), (0, 0), "{rate} {ppm}");
+            assert_eq!((p.dry, p.overfull), (0, 0), "{rate} {ppm}");
             assert!((lo - 384).abs() < 70 && (hi - 384).abs() < 70, "{rate} {ppm}: {lo}..{hi}");
             assert!((f64::from(a.ppm()) + ppm).abs() < 600.0, "{rate} {ppm}: {}", a.ppm());
         }

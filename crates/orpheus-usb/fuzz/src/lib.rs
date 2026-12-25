@@ -17,12 +17,10 @@
 //!   claimed; replies never exceed `wLength` or the buffer; PEEK reaches
 //!   memory only in development builds; reboots happen only for REBOOT;
 //!   key events are the data's pairs (at most 16); INFO round-trips.
-//! * [`usb_uac`] — control requests to the sound card (every variant), with
-//!   changes made on the player in between. Oracles: no panic; a request
+//! * [`usb_uac`] — control requests to the sound card (every variant). Oracles: no panic; a request
 //!   that is refused or only reads changes nothing; one that is accepted
 //!   changes one control, to a value the card offers; every readable
-//!   control reads back what is set; replies respect `wLength`; a
-//!   notification names a unit the host can ask and is not repeated.
+//!   control reads back what is set; replies respect `wLength`.
 
 #![forbid(unsafe_code)]
 
@@ -495,8 +493,13 @@ pub fn usb_devchan(data: &[u8]) {
 /// The sound card of a fuzz input's first byte.
 pub fn card_of(sel: u8) -> uac::Card {
     let version = if sel & 1 == 0 { uac::Version::Uac2 } else { uac::Version::Uac1 };
-    let can = uac::Abilities { feedback: sel & 2 == 0, shared_interrupt: sel & 4 == 0 };
-    uac::Card::plan(version, sel & 8 == 0, (sel >> 4) & 3, can)
+    uac::Card {
+        playback: sel & 8 == 0,
+        capture: ((sel >> 4) & 3).min(2),
+        feedback: sel & 2 == 0,
+        keys: true,
+        version,
+    }
 }
 
 struct CardHost {
@@ -541,8 +544,7 @@ fn only(old: &uac::Controls, new: &uac::Controls, what: uac::Change) {
 
 /// Control requests to the sound card (see the crate docs). Input: byte 0
 /// = variant, then per request an 8-byte setup packet, a length byte and
-/// the data (OUT) or the IN buffer size (byte × 4). A setup packet that
-/// starts with 0xFF is a change on the player (its second byte: which).
+/// the data (OUT) or the IN buffer size (byte × 4).
 pub fn usb_uac(data: &[u8]) {
     let mut ops = Ops(data);
     let card = card_of(ops.b());
@@ -554,27 +556,11 @@ pub fn usb_uac(data: &[u8]) {
     };
     let host = CardHost { c: uac::Controls::DEFAULT, changes: Vec::new() };
     let mut card = uac::class::SoundCard::new(card, map, host);
-    let mut notices = uac::request::Notices::new();
     let mut n = 0;
     while ops.0.len() >= 9 && n < 400 {
         n += 1;
         let setup: [u8; 8] = ops.take(8).try_into().expect("8 bytes");
         let len = ops.b();
-        if setup[0] == 0xFF {
-            use uac::Change::{CaptureMute, CaptureVolume, PlayMute, PlayRate, PlayVolume};
-            notices.note(
-                [PlayVolume, PlayMute, CaptureVolume, CaptureMute, PlayRate][usize::from(setup[1] % 5)],
-            );
-            if setup[1] & 0x80 != 0 {
-                let mut seen = Vec::new();
-                while let Some((m, k)) = notices.next(card.card.version) {
-                    assert!(k <= 6 && !seen.contains(&m) && seen.len() < 4);
-                    seen.push(m);
-                }
-                assert!(!notices.pending());
-            }
-            continue;
-        }
         let req = Request::parse(&setup);
         let before = (card.host.c, card.host.changes.len());
         if setup[0] & 0x80 == 0 {

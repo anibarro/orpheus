@@ -1,19 +1,28 @@
 //! USB sound card (milestone M16, 06-connectivity §2.7): the USB Audio
 //! Class 2.0 (high speed) and 1.0 (full speed, older hosts) device.
 //!
-//! **State (2026-12-25): host side only.** Whether the player's controller
-//! can serve isochronous endpoints at all is not measured yet (U-USB-12,
-//! `docs/status-inbox/UAC-0-device.md`). Nothing in here depends on the
-//! answer: this is the class and its arithmetic, tested on the host.
+//! The controller serves it (measured 2026-12-25, UAC-0: isochronous OUT,
+//! feedback and IN at once at high speed; `docs/status-inbox/
+//! UAC-0-results.md`). Streaming at full speed (USB Audio 1.0) is not
+//! measured yet.
+//!
+//! **Volume.** The controller has four data FIFOs and two interrupt
+//! endpoints cannot share one (U-USB-16), so beside playback, feedback
+//! and capture there is one interrupt endpoint. It carries the media keys,
+//! not the audio class's change notifications: the player's volume keys
+//! are sent as HID Volume Up/Down, the computer changes its volume and
+//! sets the feature unit, and both sides agree without being told.
 //!
 //! * [`Card`]: what the device offers (class version, directions,
-//!   feedback, notifications, media keys) and the four-FIFO budget;
+//!   feedback, media keys) and the four-FIFO budget;
 //! * [`desc`]: descriptors through `embassy-usb`'s builder;
 //! * [`request`]: every class request, against [`Controls`];
 //! * [`class`]: the `embassy-usb` handler joining the two;
 //! * [`feedback`]: the asynchronous feedback value;
 //! * [`packet`]: the size of each capture packet;
-//! * [`ring`]: the playback ring between packets and the DAC's DMA;
+//! * [`ring`]: the playback ring between packets and the DAC's DMA, and
+//!   its recovery from a host that pauses;
+//! * [`recorder`]: from the ADC's ring to packets;
 //! * [`convert`]: 16/24-bit samples between USB and the converters;
 //! * [`adaptive`]: the resampler for a controller without feedback;
 //! * [`keys`]: the HID consumer-control interface.
@@ -29,6 +38,7 @@ pub mod desc;
 pub mod feedback;
 pub mod keys;
 pub mod packet;
+pub mod recorder;
 pub mod request;
 pub mod ring;
 
@@ -114,59 +124,25 @@ pub struct Card {
     /// it the endpoint is adaptive and the player resamples
     /// ([`adaptive`]).
     pub feedback: bool,
-    /// Volume and mute changes made on the player are told through the
-    /// audio control interface's interrupt endpoint.
-    pub notify: bool,
     /// The HID consumer-control interface.
     pub keys: bool,
 }
 
-/// What the controller can do, from UAC-0's measurements.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Abilities {
-    /// Frame counter and feedback endpoint work (U-USB-12, U-USB-15).
-    pub feedback: bool,
-    /// Two interrupt endpoints can share a FIFO (U-USB-16).
-    pub shared_interrupt: bool,
-}
-
 impl Card {
-    /// The richest card the FIFOs carry for the wanted directions. The
-    /// audio endpoints come first. Of the FIFOs left, the media keys get
-    /// one before the notifications: the volume keys change the computer's
-    /// volume through them, which comes back as a class request, so both
-    /// sides agree without a notification; the reverse has no substitute
-    /// for play/pause and next.
+    /// The card of both directions, `capture` channels (1 or 2) in: what
+    /// the player offers.
     #[must_use]
-    pub const fn plan(version: Version, playback: bool, capture: u8, can: Abilities) -> Card {
-        let feedback = playback && can.feedback;
-        let capture = if capture > 2 { 2 } else { capture };
-        let left = FIFOS - playback as usize - feedback as usize - (capture > 0) as usize;
-        Card {
-            version,
-            playback,
-            capture,
-            feedback,
-            keys: left >= 1,
-            notify: left >= 2 || (left == 1 && can.shared_interrupt),
-        }
+    pub const fn duplex(version: Version, capture: u8) -> Card {
+        Card { version, playback: true, capture, feedback: true, keys: true }
     }
 
-    /// Interrupt endpoints beyond the FIFO budget: the keys and the
-    /// notifications take turns on one.
-    #[must_use]
-    pub const fn shares_interrupt(&self) -> bool {
-        self.keys && self.notify && self.audio_endpoints() + 2 > FIFOS
-    }
-
-    const fn audio_endpoints(&self) -> usize {
-        self.playback as usize + (self.playback && self.feedback) as usize + (self.capture > 0) as usize
-    }
-
-    /// FIFOs the card takes.
+    /// FIFOs the card takes; at most [`FIFOS`].
     #[must_use]
     pub const fn fifos(&self) -> usize {
-        self.audio_endpoints() + self.keys as usize + self.notify as usize - self.shares_interrupt() as usize
+        self.playback as usize
+            + (self.playback && self.feedback) as usize
+            + (self.capture > 0) as usize
+            + self.keys as usize
     }
 
     /// Bytes of one frame in `dir` at `w`.
@@ -198,8 +174,7 @@ pub mod ep {
     pub const PLAY: u8 = 0x01;
     pub const FEEDBACK: u8 = 0x81;
     pub const CAPTURE: u8 = 0x82;
-    pub const NOTIFY: u8 = 0x83;
-    pub const KEYS: u8 = 0x84;
+    pub const KEYS: u8 = 0x83;
 }
 
 /// Entity ids of the audio function (terminals, units, clocks).
@@ -337,36 +312,17 @@ pub enum Change {
 mod tests {
     use super::*;
 
-    const ALL: Abilities = Abilities { feedback: true, shared_interrupt: true };
-    const FEW: Abilities = Abilities { feedback: true, shared_interrupt: false };
-
     #[test]
-    fn four_fifos_are_never_exceeded_and_the_keys_come_first() {
-        for can in [ALL, FEW, Abilities { feedback: false, shared_interrupt: false }] {
-            for playback in [false, true] {
-                for capture in 0..=3 {
-                    let c = Card::plan(Version::Uac2, playback, capture, can);
-                    assert!(c.fifos() <= FIFOS, "{c:?}");
-                    assert!(c.keys, "{c:?}");
-                    assert!(c.capture <= 2);
-                }
-            }
-        }
-        let c = Card::plan(Version::Uac2, true, 1, FEW);
-        assert!(c.keys && !c.notify && c.feedback && !c.shares_interrupt());
-        let c = Card::plan(Version::Uac2, true, 1, ALL);
-        assert!(c.keys && c.notify && c.shares_interrupt() && c.fifos() == 4);
-        // One direction only, or no feedback: room for both.
-        let c = Card::plan(Version::Uac2, true, 0, FEW);
-        assert!(c.keys && c.notify && !c.shares_interrupt());
-        let c = Card::plan(Version::Uac2, true, 1, Abilities { feedback: false, ..FEW });
-        assert!(c.keys && c.notify && !c.feedback);
+    fn the_widest_card_takes_the_four_fifos() {
+        assert_eq!(Card::duplex(Version::Uac2, 2).fifos(), FIFOS);
+        assert_eq!(Card { feedback: false, ..Card::duplex(Version::Uac1, 1) }.fifos(), 3);
+        assert_eq!(Card { playback: false, ..Card::duplex(Version::Uac1, 1) }.fifos(), 2);
     }
 
     #[test]
     fn packets_fit_the_endpoint_limits() {
         for version in [Version::Uac2, Version::Uac1] {
-            let c = Card::plan(version, true, 2, ALL);
+            let c = Card::duplex(version, 2);
             for dir in [Dir::Playback, Dir::Capture] {
                 for w in [Width::S16, Width::S24] {
                     let n = c.max_packet(dir, w);
@@ -376,7 +332,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(Card::plan(Version::Uac2, true, 1, ALL).max_packet(Dir::Playback, Width::S24), 392);
+        assert_eq!(Card::duplex(Version::Uac2, 1).max_packet(Dir::Playback, Width::S24), 392);
     }
 
     #[test]

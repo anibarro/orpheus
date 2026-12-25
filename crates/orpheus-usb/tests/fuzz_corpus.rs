@@ -162,7 +162,7 @@ fn devchan_seeds() -> Vec<(String, Vec<u8>)> {
 }
 
 /// What a computer asks a sound card: rates, volumes, mute, both ways,
-/// and the player's own changes, for the variants that differ.
+/// for the variants that differ.
 fn uac_seeds() -> Vec<(String, Vec<u8>)> {
     let mut v = Vec::new();
     for (name, sel) in [("uac2", 0x10u8), ("uac1", 0x11), ("uac2-play", 0x00), ("uac1-capture", 0x19)] {
@@ -192,9 +192,6 @@ fn uac_seeds() -> Vec<(String, Vec<u8>)> {
         }
         op(0x81, 6, 0x2200, 3, &[], 64);
         op(0x21, 0x0A, 0x0400, 3, &[], 0);
-        for k in [0u8, 1, 2, 0x83] {
-            d.extend([0xFF, k, 0, 0, 0, 0, 0, 0, 0]);
-        }
         v.push((name.to_string(), d));
     }
     v

@@ -19,7 +19,7 @@ use embassy_usb_driver::{
 };
 use orpheus_usb::uac::class::{Host, SoundCard};
 use orpheus_usb::uac::desc::{self, Map};
-use orpheus_usb::uac::{Abilities, Card, Change, Controls, Dir, FIFOS, Version, Width};
+use orpheus_usb::uac::{Card, Change, Controls, Dir, FIFOS, Version, Width};
 
 // ---- a driver that does nothing but answer EP0 ---------------------------
 
@@ -255,21 +255,18 @@ fn with(card: Card, f: impl FnOnce(&mut Pc)) -> Vec<u8> {
     d
 }
 
-const GOOD: Abilities = Abilities { feedback: true, shared_interrupt: true };
-const PLAIN: Abilities = Abilities { feedback: true, shared_interrupt: false };
-const POOR: Abilities = Abilities { feedback: false, shared_interrupt: false };
-
 fn variants() -> Vec<(String, Card)> {
     let mut v = Vec::new();
     for (n, version) in [("uac2", Version::Uac2), ("uac1", Version::Uac1)] {
-        for (m, playback, capture, can) in [
-            ("duplex", true, 1, PLAIN),
-            ("duplex-shared", true, 2, GOOD),
-            ("play", true, 0, PLAIN),
-            ("capture", false, 1, PLAIN),
-            ("no-feedback", true, 1, POOR),
+        let mono = Card::duplex(version, 1);
+        for (m, card) in [
+            ("duplex", mono),
+            ("duplex-stereo", Card::duplex(version, 2)),
+            ("play", Card { capture: 0, ..mono }),
+            ("capture", Card { playback: false, ..mono }),
+            ("no-feedback", Card { feedback: false, ..mono }),
         ] {
-            v.push((format!("{n}-{m}"), Card::plan(version, playback, capture, can)));
+            v.push((format!("{n}-{m}"), card));
         }
     }
     v
@@ -382,11 +379,7 @@ fn descriptors_hold_together() {
             }
         }
         assert_eq!(eps_left, 0);
-        assert_eq!(
-            addresses.len(),
-            card.fifos() + usize::from(card.shares_interrupt()),
-            "{name}: {addresses:x?}"
-        );
+        assert_eq!(addresses.len(), card.fifos(), "{name}: {addresses:x?}");
         // The class-specific control descriptors: their total, and every
         // reference to a source or a clock.
         let total: usize = ac.iter().map(|x| x.len()).sum();
@@ -419,7 +412,7 @@ fn descriptors_hold_together() {
 
 #[test]
 fn a_computer_sets_the_uac2_card_up() {
-    let card = Card::plan(Version::Uac2, true, 1, GOOD);
+    let card = Card::duplex(Version::Uac2, 1);
     with(card, |pc| {
         // Clock: what rates, which now, set, read back.
         let Reply::Data(r) = pc.get(0xA1, 2, 0x0100, 0x0100, 64) else { panic!() };
@@ -469,7 +462,7 @@ fn a_computer_sets_the_uac2_card_up() {
 #[test]
 fn streams_open_and_close_with_their_width() {
     for version in [Version::Uac2, Version::Uac1] {
-        with(Card::plan(version, true, 1, PLAIN), |pc| {
+        with(Card::duplex(version, 1), |pc| {
             let (p, c) = (pc.map.play_if.unwrap().into(), pc.map.capture_if.unwrap().into());
             pc.player.borrow_mut().streams.clear();
             for (i, alt) in [(p, 1), (c, 2), (p, 0), (p, 2), (c, 0), (p, 0)] {
@@ -497,7 +490,7 @@ fn streams_open_and_close_with_their_width() {
 
 #[test]
 fn a_computer_sets_the_uac1_card_up() {
-    with(Card::plan(Version::Uac1, true, 1, PLAIN), |pc| {
+    with(Card::duplex(Version::Uac1, 1), |pc| {
         // Sampling frequency lives at the endpoint.
         let f = 44_100u32.to_le_bytes();
         assert_eq!(pc.set(0x22, 1, 0x0100, 0x01, &f[..3]), Reply::Done);
@@ -518,7 +511,7 @@ fn a_computer_sets_the_uac1_card_up() {
 
 #[test]
 fn the_media_keys_enumerate() {
-    with(Card::plan(Version::Uac2, true, 1, PLAIN), |pc| {
+    with(Card::duplex(Version::Uac2, 1), |pc| {
         let i = pc.map.keys_if.unwrap().into();
         let Reply::Data(r) = pc.get(0x81, 6, 0x2200, i, 255) else { panic!() };
         assert_eq!(r, orpheus_usb::uac::keys::REPORT_DESCRIPTOR);

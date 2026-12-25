@@ -1,8 +1,11 @@
 # AU-12 (rest) and UI-4b: playlists, queue on containers, Go to folder, Delete (2026-12-25, host only)
 
 **State.** Done in the host crates and the simulator. In the firmware it
-is the cargo feature `playlists`, on by default: it fits the budgets, by
-176 B of code room. Nothing here has run on the player.
+is the cargo feature `playlists`, **off by default** until package PG-4
+(code room) is in: beside WavPack, APE and read aloud its code does not fit
+any more. Without it the rows are not in the menus; the Delete file… fix
+below is in the screens and works without it. Nothing here has run on the
+player.
 
 ## What was done
 
@@ -72,6 +75,34 @@ futures; as plain calls (`orpheus_playlist::card`) it left 7.5 KB more room
   (`up*3`), and the expected `files_menu` and `np_menu` frames redrawn. No
   journey picks a row of a menu that has Delete file….
 
+## Merged with WavPack/APE, the jack tools and read aloud
+
+`services::other::PLAYLIST` is 16 (13 player, 14 jack, 15 read aloud).
+What merged without a conflict and was wrong, or was found by looking:
+
+* **A CUE track's start** was a seek sent after the queue. When the file is
+  skipped ("APE level too high") the next track started there. And track 1
+  of a disc image over 20 min began where the image had been left. The
+  player is now told before the file opens (`Command::StartAt`).
+* **Missing entries counted as places in the queue**: 200 at a list's start
+  left 56 tracks, 256 or more left none. They are passed over now, 1,024
+  tried at most. How long that takes on a card is not measured.
+* **Read aloud starved**: books' card work came after every job, and adding
+  a big folder to a list is one job for minutes. They take turns now; an
+  alert is let through too when nothing plays. The rule is host-tested, the
+  idle and the paused loop are not (no host test reaches them).
+* Looked at and right: `.wv` and `.ape` in lists, CUE sheets, Add to queue
+  and Delete (test added); the skip's toast beside a list's; a file deleted
+  while a book or the read-ahead has it open (only read through that
+  handle: an error on FAT, the old bytes on exFAT until they are reused).
+* While the jack tools have the output, playlist work asked for before
+  waits until they are closed; their screens cannot ask for any.
+* **Not mine, not changed:** while a *MIDI* file plays, books get no card
+  work at all (`audio/synth.rs::chore_step` has no books chore), so a book
+  cannot open or be read on until it ends or is paused. Found by reading.
+* The player gives up after ten files in a row it cannot play (as in a
+  folder), also when later ones of the list would play.
+
 ## Not built
 
 Rename… and New folder… (no text entry), lyrics on the player, the fade
@@ -115,3 +146,6 @@ after `mount_walk` in the gate's order that are not this package's.
 * `lfolder` on a card with 128 KiB clusters (256 sectors zeroed in one go):
   the one step that cannot be cut shorter.
 * The stack's high-water mark after playing a playlist and after Delete.
+* A book read aloud, over music, paused and alone, while a folder of
+  hundreds of songs is added to a list: the reading has no gap.
+* A list with 1,000 missing entries at its start: how long until it plays.

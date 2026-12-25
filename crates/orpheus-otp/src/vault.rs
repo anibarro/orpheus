@@ -41,9 +41,12 @@
 //! # Nonces
 //!
 //! `nonce = HMAC-SHA-256(key, "orpheus-otp/nonce" || generation || 32 bytes
-//! from the entropy source)[..24]`. The generation strictly increases for a
-//! given key, so a nonce never repeats even with a poor entropy source; a
-//! new PIN means a new salt and a new key.
+//! from the entropy source || plaintext)[..24]`. The generation strictly
+//! increases for a given key, so a nonce never repeats even with a poor
+//! entropy source; a new PIN means a new salt and a new key. The plaintext
+//! is in it since OTP-2b: a write cut before its commit word (see "Power
+//! cuts") is followed by another with the same generation, and with a poor
+//! entropy source only different contents then make a different nonce.
 //!
 //! # Two ways in
 //!
@@ -57,10 +60,29 @@
 //!
 //! # Power cuts
 //!
-//! A write is erase, header, payload, commit word. A cut before the commit
-//! word leaves a damaged vault ([`Status::Damaged`]); the entries must then
-//! be provisioned again. Writes happen only when entries change, an HOTP
-//! counter advances, the PIN changes, or (rarely) for bitmap compaction.
+//! A write is erase, header, payload, commit word. With the vault sector
+//! alone a cut before the commit word leaves a damaged vault
+//! ([`Status::Damaged`]); the entries must then be provisioned again. Writes
+//! happen only when entries change, an HOTP counter advances, the PIN or
+//! passphrase changes, or (rarely) for bitmap compaction.
+//!
+//! With a **journal sector** ([`Storage::has_journal`], OTP-2b) no cut loses
+//! anything. The journal holds the same format; every write is
+//!
+//! 1. the new sector into the journal, read back, then its commit word;
+//! 2. the same bytes into the vault sector, read back;
+//! 3. the journal retired: its magic programmed to 0, then erased.
+//!
+//! [`Vault::load`] finishes what a cut left: a committed journal is copied
+//! over the vault sector unless that already holds the same bytes (no key
+//! needed), anything else in the journal is erased. So a cut before the
+//! journal's commit word leaves the old vault (and the old PIN or
+//! passphrase), a cut after it the new one, never both and never neither.
+//! Afterwards no copy under the old key is left: after a change from a PIN
+//! to a passphrase, a copy the PIN opens would undo the protection, and so
+//! would the reverse, a cut change *to* a PIN whose journal stayed behind.
+//! The vault sector's format is unchanged: old vaults open as they are, and
+//! older firmware opens what this writes.
 
 use chacha20::XChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
@@ -73,7 +95,7 @@ use sha2::Sha256;
 use zeroize::Zeroize;
 
 use crate::backoff;
-use crate::entry::{Entry, EntryError, Kind, MAX_ACCOUNT, MAX_ISSUER, MAX_SECRET};
+use crate::entry::{Entry, EntryError, Kind, MAX_ACCOUNT, MAX_ISSUER, MAX_SECRET, Text};
 use crate::kdf::{self, Pbkdf2, SALT_LEN};
 use crate::otp::{Algorithm, Code};
 
@@ -104,6 +126,10 @@ const O_PAYLOAD: usize = 256;
 /// Largest plaintext payload.
 pub const PAYLOAD_MAX: usize = SECTOR - O_PAYLOAD;
 const REC_FIXED: usize = 16;
+/// Where the journal sector starts ([`Storage::has_journal`]).
+const JOURNAL: u32 = SECTOR as u32;
+/// Bytes compared or copied at a time between the sectors (on the stack).
+const STEP: usize = 64;
 
 /// The vault sector. Offsets are relative to the sector start.
 #[allow(async_fn_in_trait)]
@@ -115,6 +141,17 @@ pub trait Storage {
     async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), Self::Error>;
     /// Erase the whole sector to `0xFF`.
     async fn erase(&mut self) -> Result<(), Self::Error>;
+    /// A second sector is there for the journal (module docs, "Power
+    /// cuts"): offsets `SECTOR..2 * SECTOR` of [`read`](Self::read) and
+    /// [`program`](Self::program), erased by
+    /// [`erase_journal`](Self::erase_journal).
+    fn has_journal(&self) -> bool {
+        false
+    }
+    /// Erase the journal sector.
+    async fn erase_journal(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// Unpredictable bytes for salts and nonces (the firmware's TRNG or jitter
@@ -229,6 +266,21 @@ fn count(attempts: &[u8], success: &[u8]) -> (u32, u32) {
     (a, failures)
 }
 
+/// A header's parameters, if they are ones [`Vault::load`] accepts.
+fn header_kind(h: &[u8; HDR]) -> Option<SecretKind> {
+    let kind = match h[O_KIND] {
+        0 => SecretKind::Pin,
+        1 => SecretKind::Passphrase,
+        _ => return None,
+    };
+    let ok = (kdf::MIN_ITERATIONS..=kdf::MAX_ITERATIONS).contains(&le32(h, O_ITER)) && raw_len(h) <= PAYLOAD_MAX;
+    ok.then_some(kind)
+}
+
+fn raw_len(h: &[u8; HDR]) -> usize {
+    usize::from(u16::from_le_bytes([h[O_LEN], h[O_LEN + 1]]))
+}
+
 fn cipher(key: &[u8; 32]) -> XChaCha20Poly1305 {
     XChaCha20Poly1305::new(&(*key).into())
 }
@@ -248,6 +300,9 @@ impl<S: Storage> Vault<S> {
     /// a reboot does not shorten it.
     pub async fn load(&mut self, now_ms: u64) -> Result<Status, VaultError<S::Error>> {
         self.valid = false;
+        if self.storage.has_journal() {
+            self.recover().await?;
+        }
         let mut h = [0u8; HDR];
         self.storage.read(0, &mut h).await.map_err(VaultError::Storage)?;
         self.hdr = h;
@@ -260,16 +315,7 @@ impl<S: Storage> Vault<S> {
         if h[O_VERSION] != VERSION || h[O_KDF] != KDF_PBKDF2_SHA256 {
             return Err(VaultError::UnsupportedVersion);
         }
-        let iters = le32(&h, O_ITER);
-        let len = usize::from(u16::from_le_bytes([h[O_LEN], h[O_LEN + 1]]));
-        let kind = match h[O_KIND] {
-            0 => SecretKind::Pin,
-            1 => SecretKind::Passphrase,
-            _ => return Ok(Status::Damaged),
-        };
-        if !(kdf::MIN_ITERATIONS..=kdf::MAX_ITERATIONS).contains(&iters) || len > PAYLOAD_MAX {
-            return Ok(Status::Damaged);
-        }
+        let Some(kind) = header_kind(&h) else { return Ok(Status::Damaged) };
         let mut maps = [0u8; 2 * BITMAP];
         self.storage.read(O_ATTEMPTS as u32, &mut maps).await.map_err(VaultError::Storage)?;
         let (a, f) = count(&maps[..BITMAP], &maps[BITMAP..]);
@@ -296,6 +342,20 @@ impl<S: Storage> Vault<S> {
     #[must_use]
     pub fn iterations(&self) -> u32 {
         le32(&self.hdr, O_ITER)
+    }
+
+    /// The vault can be read and unlocked. `false` before
+    /// [`load`](Self::load), without a vault, and after a write that failed
+    /// past its point of no return: [`load`](Self::load) again.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.valid
+    }
+
+    /// Every write survives a power cut (a journal sector is there).
+    #[must_use]
+    pub fn has_journal(&self) -> bool {
+        self.storage.has_journal()
     }
 
     /// Record an attempt (persisted before anything else) and start the key
@@ -459,6 +519,7 @@ impl<S: Storage> Vault<S> {
         m.update(b"orpheus-otp/nonce");
         m.update(&generation.to_le_bytes());
         m.update(&random);
+        m.update(plain);
         let n = m.finalize().into_bytes();
         let mut h = self.hdr;
         h[O_GEN..O_GEN + 4].copy_from_slice(&generation.to_le_bytes());
@@ -491,6 +552,11 @@ impl<S: Storage> Vault<S> {
     pub async fn wipe(&mut self) -> Result<(), VaultError<S::Error>> {
         self.valid = false;
         self.hdr = [0xFF; HDR];
+        // The journal first: a cut between the two leaves the vault, which
+        // can be wiped again; the other way round it would come back.
+        if self.storage.has_journal() {
+            self.retire().await?;
+        }
         self.storage.erase().await.map_err(VaultError::Storage)
     }
 
@@ -509,20 +575,165 @@ impl<S: Storage> Vault<S> {
         Ok(e.code(0))
     }
 
+    /// Write a sealed sector (module docs, "Power cuts"). `h`'s commit
+    /// word is not looked at: it is programmed last.
     async fn write_sector(&mut self, h: &[u8; HDR], payload: &[u8]) -> Result<(), VaultError<S::Error>> {
+        if !self.storage.has_journal() {
+            self.storage.erase().await.map_err(VaultError::Storage)?;
+            self.program_body(0, h, payload).await?;
+            return self.commit(0).await;
+        }
+        self.retire().await?;
+        self.program_body(JOURNAL, h, payload).await?;
+        if !self.holds(JOURNAL, h, payload).await? {
+            return Err(VaultError::Corrupt);
+        }
+        // From here on the new vault is the vault, whatever happens: a
+        // failure below leaves this object unusable until the next `load`,
+        // which copies the journal.
+        let was = core::mem::replace(&mut self.valid, false);
+        self.commit(JOURNAL).await?;
+        self.storage.erase().await.map_err(VaultError::Storage)?;
+        self.program_body(0, h, payload).await?;
+        if !self.holds(0, h, payload).await? {
+            return Err(VaultError::Corrupt);
+        }
+        self.commit(0).await?;
+        self.valid = was;
+        // A journal that stays holds what the vault sector holds; the next
+        // write or `load` retires it.
+        let _ = self.retire().await;
+        Ok(())
+    }
+
+    /// Header (without the commit word) and payload into an erased sector.
+    async fn program_body(
+        &mut self,
+        base: u32,
+        h: &[u8; HDR],
+        payload: &[u8],
+    ) -> Result<(), VaultError<S::Error>> {
         let st = &mut self.storage;
-        st.erase().await.map_err(VaultError::Storage)?;
-        st.program(0, &h[..O_COMMIT]).await.map_err(VaultError::Storage)?;
+        st.program(base, &h[..O_COMMIT]).await.map_err(VaultError::Storage)?;
         let whole = payload.len() / 4 * 4;
         if whole > 0 {
-            st.program(O_PAYLOAD as u32, &payload[..whole]).await.map_err(VaultError::Storage)?;
+            st.program(base + O_PAYLOAD as u32, &payload[..whole]).await.map_err(VaultError::Storage)?;
         }
         if whole < payload.len() {
             let mut tail = [0xFFu8; 4];
             tail[..payload.len() - whole].copy_from_slice(&payload[whole..]);
-            st.program((O_PAYLOAD + whole) as u32, &tail).await.map_err(VaultError::Storage)?;
+            st.program(base + (O_PAYLOAD + whole) as u32, &tail).await.map_err(VaultError::Storage)?;
         }
-        st.program(O_COMMIT as u32, &[0; 4]).await.map_err(VaultError::Storage)
+        Ok(())
+    }
+
+    async fn commit(&mut self, base: u32) -> Result<(), VaultError<S::Error>> {
+        self.storage.program(base + O_COMMIT as u32, &[0; 4]).await.map_err(VaultError::Storage)
+    }
+
+    // ------------------------------------------------------- the journal
+
+    /// The sector at `base` holds this header (without its commit word) and
+    /// this payload.
+    async fn holds(
+        &mut self,
+        base: u32,
+        h: &[u8; HDR],
+        payload: &[u8],
+    ) -> Result<bool, VaultError<S::Error>> {
+        let mut b = [0u8; STEP];
+        for (at, want) in [(0, &h[..O_COMMIT]), (O_PAYLOAD as u32, payload)] {
+            let mut off = base + at;
+            for w in want.chunks(STEP) {
+                let b = &mut b[..w.len()];
+                self.storage.read(off, b).await.map_err(VaultError::Storage)?;
+                if b != w {
+                    return Ok(false);
+                }
+                off += w.len() as u32;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Make the journal sector blank. The magic goes first: a cut while it
+    /// is being erased must not leave something that reads as a journal.
+    async fn retire(&mut self) -> Result<(), VaultError<S::Error>> {
+        self.storage.program(JOURNAL, &[0; 4]).await.map_err(VaultError::Storage)?;
+        self.storage.erase_journal().await.map_err(VaultError::Storage)
+    }
+
+    /// Finish the write a power cut interrupted.
+    async fn recover(&mut self) -> Result<(), VaultError<S::Error>> {
+        let mut h = [0u8; HDR];
+        self.storage.read(JOURNAL, &mut h).await.map_err(VaultError::Storage)?;
+        if h[..4] == MAGIC && le32(&h, O_COMMIT) == 0 {
+            if h[O_VERSION] != VERSION || h[O_KDF] != KDF_PBKDF2_SHA256 {
+                // A newer firmware's: only it can finish.
+                return Err(VaultError::UnsupportedVersion);
+            }
+            if header_kind(&h).is_some() {
+                let len = raw_len(&h);
+                if !self.sectors_agree(len).await? {
+                    self.copy_journal(len).await?;
+                    if !self.sectors_agree(len).await? {
+                        return Err(VaultError::Corrupt);
+                    }
+                }
+                // Not blank after a failed erase: reading goes on (it equals
+                // the vault sector), the next write tries again first.
+                let _ = self.retire().await;
+                return Ok(());
+            }
+        }
+        // Not a journal. What a cut write left may be a complete copy under
+        // a PIN of a vault that a passphrase protects: it does not stay.
+        let mut b = [0u8; STEP];
+        let mut off = JOURNAL;
+        while off < 2 * JOURNAL {
+            self.storage.read(off, &mut b).await.map_err(VaultError::Storage)?;
+            if b.iter().any(|&x| x != 0xFF) {
+                let _ = self.retire().await;
+                return Ok(());
+            }
+            off += STEP as u32;
+        }
+        Ok(())
+    }
+
+    /// The vault sector is committed and equals the journal: header,
+    /// commit word and `len` payload bytes.
+    async fn sectors_agree(&mut self, len: usize) -> Result<bool, VaultError<S::Error>> {
+        let (mut a, mut b) = ([0u8; STEP], [0u8; STEP]);
+        for (from, to) in [(0, HDR), (O_PAYLOAD, O_PAYLOAD + len)] {
+            let mut off = from;
+            while off < to {
+                let n = STEP.min(to - off);
+                self.storage.read(off as u32, &mut a[..n]).await.map_err(VaultError::Storage)?;
+                self.storage.read(JOURNAL + off as u32, &mut b[..n]).await.map_err(VaultError::Storage)?;
+                if a[..n] != b[..n] {
+                    return Ok(false);
+                }
+                off += n;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Copy the journal over the vault sector, the commit word last.
+    async fn copy_journal(&mut self, len: usize) -> Result<(), VaultError<S::Error>> {
+        self.storage.erase().await.map_err(VaultError::Storage)?;
+        for (from, to) in [(0, O_COMMIT), (O_PAYLOAD, O_PAYLOAD + len.next_multiple_of(4))] {
+            let mut off = from;
+            while off < to {
+                let mut b = [0u8; STEP];
+                let n = STEP.min(to - off);
+                self.storage.read(JOURNAL + off as u32, &mut b[..n]).await.map_err(VaultError::Storage)?;
+                self.storage.program(off as u32, &b[..n]).await.map_err(VaultError::Storage)?;
+                off += n;
+            }
+        }
+        self.commit(0).await
     }
 
     /// Rewrite header and ciphertext unchanged with fresh bitmaps.
@@ -681,6 +892,26 @@ fn rec_set_counter<E>(buf: &mut [u8], len: usize, i: usize, counter: u64) -> Res
     Ok(())
 }
 
+/// Give record `i` other labels, its place kept. On an error the list may
+/// have lost the record: the caller drops it unsaved.
+fn rec_relabel<E>(
+    buf: &mut [u8],
+    len: &mut usize,
+    i: usize,
+    issuer: &str,
+    account: &str,
+) -> Result<(), VaultError<E>> {
+    let mut e = rec_entry(buf, *len, i).ok_or(VaultError::BadIndex)?;
+    e.issuer = Text::new(issuer);
+    e.account = Text::new(account);
+    let (at, _) = rec_range(buf, *len, i).ok_or(VaultError::BadIndex)?;
+    rec_remove(buf, len, i)?;
+    let end = *len;
+    rec_push(buf, len, &e)?;
+    buf[at..*len].rotate_right(*len - end);
+    Ok(())
+}
+
 /// Exchange records `i` and `i + 1` (Move up/down in the app).
 fn rec_swap_next<E>(buf: &mut [u8], len: usize, i: usize) -> Result<(), VaultError<E>> {
     let (a, m) = rec_range(buf, len, i).ok_or(VaultError::BadIndex)?;
@@ -729,6 +960,13 @@ pub struct RekeyJob {
     salt: [u8; SALT_LEN],
     kind: SecretKind,
     iterations: u32,
+}
+
+impl Rekeyed {
+    #[must_use]
+    pub fn kind(&self) -> SecretKind {
+        self.kind
+    }
 }
 
 impl RekeyJob {
@@ -821,11 +1059,29 @@ impl<'b> Payload<'b> {
         rec_swap_next(self.buf, self.len, i)
     }
 
+    /// Rename entry `i` (issuer and account; cut to their longest length at
+    /// a character boundary). After an error the payload is not to be
+    /// saved: the entry may be missing from it.
+    pub fn relabel<E>(&mut self, i: usize, issuer: &str, account: &str) -> Result<(), VaultError<E>> {
+        rec_relabel(self.buf, &mut self.len, i, issuer, account)
+    }
+
     /// An entry with the same secret, issuer and account is already there
     /// (imports skip it).
     #[must_use]
     pub fn contains(&self, e: &Entry) -> bool {
+        self.find(e, None)
+    }
+
+    /// Another entry has entry `i`'s secret, issuer and account.
+    #[must_use]
+    pub fn twin(&self, i: usize) -> bool {
+        self.entry(i).is_some_and(|e| self.find(&e, Some(i)))
+    }
+
+    fn find(&self, e: &Entry, not: Option<usize>) -> bool {
         (0..self.len())
+            .filter(|&i| Some(i) != not)
             .filter_map(|i| self.entry(i))
             .any(|x| x.secret() == e.secret() && x.issuer == e.issuer && x.account == e.account)
     }

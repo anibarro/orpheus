@@ -814,7 +814,8 @@ pub fn all() -> impl Iterator<Item = &'static Setting> {
 /// in [`GROUPS`]' order, the apps' items `0x0D`, the games' `0x0E`, the
 /// reading settings `0x0F` (Books), Accessibility `0x10`, the Sequencer's
 /// `0x11` (with the `seq` feature only: the firmware's tables stay as
-/// they were) (a test holds every key to its list's byte). Plain slices,
+/// they were), the jack tools' `0x12`, the IR remote's `0x13` (with `ir`)
+/// (a test holds every key to its list's byte). Plain slices,
 /// so a lookup touches one list and no closure.
 static LISTS: [&[Setting]; LIST_COUNT] = {
     #[cfg(feature = "games")]
@@ -844,11 +845,20 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
         ACCESSIBILITY,
         #[cfg(feature = "seq")]
         &crate::seq::SETTINGS,
+        // The place of the byte is the key's: `ir` alone fills the ones
+        // before its own.
+        #[cfg(all(feature = "ir", not(feature = "seq")))]
+        &[],
+        // 0x12: the jack tools (JACK-1).
+        #[cfg(feature = "ir")]
+        &[],
+        #[cfg(feature = "ir")]
+        &crate::ir::SETTINGS,
     ]
 };
 
 /// Number of lists (high bytes `0x01..=LIST_COUNT`).
-const LIST_COUNT: usize = 16 + cfg!(feature = "seq") as usize;
+const LIST_COUNT: usize = if cfg!(feature = "ir") { 19 } else { 16 + cfg!(feature = "seq") as usize };
 
 /// Stored items before each list (the cache index of its first stored
 /// item), computed at build time.
@@ -916,7 +926,11 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 /// Number of stored items (the games' settings with the `games` feature,
 /// the reading settings' word with `books`, the Sequencer's word with
 /// `seq`, the screen reader's speech rate and word with `screen-reader`).
-pub const STORED: usize = 99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED;
+pub const STORED: usize = 99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED + IR_STORED;
+#[cfg(feature = "ir")]
+const IR_STORED: usize = crate::ir::STORED_SETTINGS;
+#[cfg(not(feature = "ir"))]
+const IR_STORED: usize = 0;
 #[cfg(feature = "screen-reader")]
 const READER_STORED: usize = 2;
 #[cfg(not(feature = "screen-reader"))]

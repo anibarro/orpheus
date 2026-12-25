@@ -314,6 +314,16 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     }
 
     fn key_pass(&mut self, svc: &mut S, k: Key, p: KeyPhase, now: Instant, req: &mut Requests) {
+        // A screen may take the volume keys (05 §7.18).
+        #[cfg(feature = "volume-keys")]
+        if matches!(k, Key::VolUp | Key::VolDown)
+            && self.sheet.is_none()
+            && self.dialog.is_none()
+            && self.top.wants().volume_keys
+        {
+            self.deliver(svc, Event::Key(k, p), now);
+            return;
+        }
         // Volume works everywhere (05 §3).
         if matches!(k, Key::VolUp | Key::VolDown) {
             if matches!(p, KeyPhase::Down | KeyPhase::Repeat) {

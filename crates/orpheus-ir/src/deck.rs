@@ -27,8 +27,9 @@ pub enum SendError {
     Output,
 }
 
-/// A key held longer than this is taken for stuck, ms.
-pub const MAX_HOLD: u32 = 60_000;
+/// A key held longer than this is taken for stuck (its release went to a
+/// menu or another screen), ms.
+pub const MAX_HOLD: u32 = 20_000;
 
 /// Pause between two buttons of a macro, ms (besides the codes' own gaps).
 pub const STEP_PAUSE: u32 = 100;

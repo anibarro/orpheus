@@ -16,6 +16,10 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Added
 
+- **IR remote** (JACK-2, simulator only): infrared codes for an LED adapter
+  in the headphone jack in twelve protocols, built-in remotes, remotes from
+  the card (own text format, Pronto hex, LIRC, CSV), favourites, macros and a
+  search for an unknown device's power code.
 - **Boot and memory**: Rust boot stage 2 that starts the first valid
   slot and, when a slot fails three starts in a row, the next one — after
   an update also the old, superseded image (installed and tested on the

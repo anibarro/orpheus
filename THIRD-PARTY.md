@@ -22,6 +22,17 @@ domain; no implementation of them was copied. The word counts that rank the
 lexicon come from public-domain Project Gutenberg books (only counts are
 used; nothing of the texts is kept).
 
+The infrared codes (`crates/orpheus-ir`) are written from published
+descriptions; no code and no code database was copied. Timings: San
+Bergmans' *IR Remote Control Theory* (sbprojects.net) and the IRP notations
+of the JP1 Remotes wiki (hifi-remote.com), which also describes Pronto hex.
+Function numbers of the built-in remotes: Philips' RC-5 tables (Wikipedia),
+San Bergmans' Sony list, the key-code table in LG's television owner's
+manuals, InFocus' remote information for the IN5312a, and captures in the
+Tasmota documentation (single codes, decoded to their numbers). LIRC files
+are read by their documented format (`lircd.conf(5)`); nothing was taken
+from LIRC's source, which is GPL.
+
 The browser build (`sim/web`, the website's Try it page) contains the
 codecs, fonts and glyphs above in compiled form; the page links this file.
 

@@ -21,6 +21,7 @@ orpheus-games = { path = "../orpheus-games", optional = true }
 orpheus-fs = { path = "../orpheus-fs", optional = true }
 orpheus-books = { path = "../orpheus-books", optional = true }
 orpheus-seq = { path = "../orpheus-seq", optional = true }
+orpheus-ir = { path = "../orpheus-ir", optional = true }
 
 [dev-dependencies]
 orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
@@ -56,6 +57,11 @@ midi = []
 # `orpheus-seq` model. On in the simulator and the browser build; not in
 # the firmware yet (no package has wired it there).
 seq = ["dep:orpheus-seq"]
+# M18 IR remote (JACK-2, 05 §7.18): the remote's screens, settings, strings
+# and `IrService` over `orpheus-ir`, whose codes go to the jack output
+# engine. On in the simulator; not in the firmware yet (no room, and the
+# jack's output is JACK-1's).
+ir = ["dep:orpheus-ir", "dep:orpheus-fs", "orpheus-ui/volume-keys"]
 # A11Y-1 (05 §7.14): the screen reader's descriptions of every screen
 # (`Screen::describe`), its settings in Settings › Accessibility (strings,
 # rows, the word 0x0D61) and `services::reader_config`. On in the simulator,

@@ -335,7 +335,7 @@ fn press_hold_release() {
     assert_eq!(toggles, [toggles[0], !toggles[0], toggles[0]]);
     // A key held for ever is let go of.
     b.deck.press(0, b.now()).unwrap();
-    b.run(61_000);
+    b.run(20_200);
     assert!(!b.deck.active());
 }
 

@@ -2597,6 +2597,43 @@ signals on the two channels light one LED or the other).
   disconnected) and decoded by a host IR decoder; the owner checks a real
   TV with the adapter.
 
+**As built (JACK-2, 2026-12-25; simulator only, nothing tried on the
+player, with an adapter or on a device).**
+
+* `crates/orpheus-ir` (`no_std`, no allocation, no `unsafe`): the encoders
+  (`proto`), files (`own`, `pronto`, `lirc`, `csv` → `remote`), built-in
+  remotes (`layouts`), the search (`search`) and `Deck`, which holds the
+  open remote, what is being sent, a macro and the search. The carrier is
+  `orpheus_jack::keyed`; `carrier` only turns microseconds into its
+  segments. `crates/orpheus-apps`: `ir` (service, card work, settings) and
+  `screens::ir`, feature `ir`. Not an app on Home: the jack tools open
+  `screens::IR` (ids 80–82).
+* **Carrier**: at 48 kHz up to 43.2 kHz, at 44.1 kHz up to 39.69 kHz (so
+  always 48 kHz: Sony needs 40). Its step is a 32-bit fraction: the
+  frequency error is under 0.0001 Hz at either rate and the DAC's clock
+  decides. 56 and 455 kHz remotes are refused with a message until 96 kHz
+  is measured (U-AUD-16). Edges are at the nearest sample (10.4 µs).
+* **Protocol sources**: sbprojects.net for the encoders, the JP1 wiki's IRP
+  notations for the decoder that checks them; Samsung and Kaseikyo, only in
+  the second, are checked against captures published by others.
+* **LIRC**: space-encoded and raw remotes. RC5, RC6, RC-MM and the other
+  encodings are left out and counted; `toggle_bit` (not `_mask`) and
+  two-code keys likewise.
+* **Files**: at most 16 KiB and 96 buttons each, 24 files listed from
+  `/IR/` (`.txt .ir .conf .csv .hex`; the format is found from the text).
+  The own format is described in `orpheus_ir::own` and the manual.
+  Favourites are such a file, `/.orpheus/ir/Favourites.txt`; a favourite
+  keeps the code, not a link to its remote.
+* **Built in**: TV (Samsung, LG, Sony, Panasonic, RC5), amplifier and CD
+  player (RC5), projector (InFocus). No air conditioner: no code we may
+  bundle; the manual shows how to write one.
+* **Screens**: OK sends while held. Volume keys (player / this remote), View
+  (as in the file / list / grid) and Time per code (1, 0.5, 2, 4 s) are in
+  the menus, packed in the word `0x1380`.
+* **For the player**: `IrState` is needed only while the app is open
+  (`IrService::ir_focus`); its size and what else is missing are in the
+  package's STATUS entry.
+
 ### 7.19 Peripheral control (M18; owner's requirement 2026-11-25)
 
 Simple control of external devices plugged into the TRS jack through

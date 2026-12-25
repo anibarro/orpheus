@@ -17,6 +17,8 @@ pub mod games;
 pub mod icons;
 #[cfg(test)]
 mod id_tests;
+#[cfg(feature = "ir")]
+pub mod ir;
 pub mod screens;
 #[cfg(feature = "seq")]
 pub mod seq;

@@ -16,6 +16,8 @@ mod game;
 #[cfg(feature = "games")]
 mod games;
 mod home;
+#[cfg(feature = "ir")]
+mod ir;
 mod library;
 mod lists;
 mod pictures;
@@ -50,6 +52,8 @@ pub use game::GameScreen;
 #[cfg(feature = "games")]
 pub use games::{GameHelpScreen, GameList, GameListScreen, game_screen, push_time};
 pub use home::HomeScreen;
+#[cfg(feature = "ir")]
+pub use ir::{IrListScreen, IrRemoteScreen, IrSearchScreen};
 pub use library::LibraryScreen;
 pub use lists::{ListKind, ListScreen};
 pub use pictures::PictureScreen;
@@ -229,6 +233,16 @@ pub const SEQ_SONG: ScreenId = ScreenId(71);
 /// The Sequencer's settings.
 #[cfg(feature = "seq")]
 pub const SEQ_SETTINGS: ScreenId = ScreenId(72);
+/// The IR remote (05 §7.18, JACK-2; feature `ir`): its remotes. A row of
+/// the jack tools opens it.
+#[cfg(feature = "ir")]
+pub const IR: ScreenId = ScreenId(80);
+/// A remote's buttons. Arg: `ir::Source::arg`.
+#[cfg(feature = "ir")]
+pub const IR_REMOTE: ScreenId = ScreenId(81);
+/// The search for a device's power code.
+#[cfg(feature = "ir")]
+pub const IR_SEARCH: ScreenId = ScreenId(82);
 
 /// One variant per screen. Only the top screen exists, so the enum's size
 /// (its largest variant, the list screen) is the UI's screen RAM.
@@ -285,6 +299,12 @@ pub enum AppScreen {
     SeqKeys(KeysScreen),
     #[cfg(feature = "seq")]
     SeqLive(LiveScreen),
+    #[cfg(feature = "ir")]
+    IrList(IrListScreen),
+    #[cfg(feature = "ir")]
+    IrRemote(IrRemoteScreen),
+    #[cfg(feature = "ir")]
+    IrSearch(IrSearchScreen),
 }
 
 macro_rules! each {
@@ -341,6 +361,12 @@ macro_rules! each {
             AppScreen::SeqKeys($s) => $e,
             #[cfg(feature = "seq")]
             AppScreen::SeqLive($s) => $e,
+            #[cfg(feature = "ir")]
+            AppScreen::IrList($s) => $e,
+            #[cfg(feature = "ir")]
+            AppScreen::IrRemote($s) => $e,
+            #[cfg(feature = "ir")]
+            AppScreen::IrSearch($s) => $e,
         }
     };
 }
@@ -362,6 +388,8 @@ fn enter_of<S: Services + ?Sized, T: Screen<S>>(s: &mut T, cx: &mut Cx<'_, S>, a
 
 impl<S: Services + ?Sized> Screen<S> for AppScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, arg: Arg) {
+        #[cfg(feature = "ir")]
+        crate::ir::on_enter(cx.svc, ScreenSet::<S>::id(self));
         each!(self, s => enter_of(s, cx, arg));
     }
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
@@ -504,6 +532,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             SEQ_KEYS => AppScreen::SeqKeys(KeysScreen::default()),
             #[cfg(feature = "seq")]
             SEQ_LIVE => AppScreen::SeqLive(LiveScreen::default()),
+            #[cfg(feature = "ir")]
+            IR => AppScreen::IrList(IrListScreen::default()),
+            #[cfg(feature = "ir")]
+            IR_REMOTE => AppScreen::IrRemote(IrRemoteScreen::default()),
+            #[cfg(feature = "ir")]
+            IR_SEARCH => AppScreen::IrSearch(IrSearchScreen::default()),
             _ => AppScreen::Home(HomeScreen::default()),
         }
     }
@@ -567,6 +601,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::SeqKeys(_) => SEQ_KEYS,
             #[cfg(feature = "seq")]
             AppScreen::SeqLive(_) => SEQ_LIVE,
+            #[cfg(feature = "ir")]
+            AppScreen::IrList(_) => IR,
+            #[cfg(feature = "ir")]
+            AppScreen::IrRemote(_) => IR_REMOTE,
+            #[cfg(feature = "ir")]
+            AppScreen::IrSearch(_) => IR_SEARCH,
         }
     }
 
@@ -629,6 +669,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::SeqKeys(_) => "SeqKeys",
             #[cfg(feature = "seq")]
             AppScreen::SeqLive(_) => "SeqLive",
+            #[cfg(feature = "ir")]
+            AppScreen::IrList(_) => "IrList",
+            #[cfg(feature = "ir")]
+            AppScreen::IrRemote(_) => "IrRemote",
+            #[cfg(feature = "ir")]
+            AppScreen::IrSearch(_) => "IrSearch",
         }
     }
 

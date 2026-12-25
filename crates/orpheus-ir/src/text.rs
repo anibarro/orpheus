@@ -142,26 +142,17 @@ impl<'a> Out<'a> {
     }
 }
 
-/// `f` on the characters of a button's `name` as shown: `KEY_VOLUMEUP` and
-/// `BTN_1` lose their prefix, names in capitals get small letters after
-/// the first, `_` becomes a space.
-pub fn pretty(name: &str, mut f: impl FnMut(char)) {
+/// A button's `name` as shown: without the `KEY_` or `BTN_` LIRC's usual
+/// names start with.
+#[must_use]
+pub fn shown(name: &str) -> &str {
     let s = name.strip_prefix("KEY_").or_else(|| name.strip_prefix("BTN_")).unwrap_or(name);
-    // Short capitals are abbreviations (TV, HDMI).
-    let shout = s.len() > 4 && !s.bytes().any(|c| c.is_ascii_lowercase());
-    let stripped = s.len() != name.len();
-    let mut first = true;
-    for c in s.chars() {
-        let c = if c == '_' { ' ' } else { c };
-        f(if (shout || stripped) && !first { c.to_ascii_lowercase() } else { c });
-        first = c == ' ';
-    }
+    if s.is_empty() { name } else { s }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::string::String;
     use std::vec::Vec;
 
     #[test]
@@ -197,17 +188,9 @@ mod tests {
 
     #[test]
     fn shown_names() {
-        let p = |s: &str| {
-            let mut o = String::new();
-            pretty(s, |c| o.push(c));
-            o
-        };
-        assert_eq!(p("KEY_VOLUMEUP"), "Volumeup");
-        assert_eq!(p("KEY_0"), "0");
-        assert_eq!(p("KEY_CHANNEL_UP"), "Channel Up");
-        assert_eq!(p("HDMI"), "HDMI");
-        assert_eq!(p("POWER OFF"), "Power Off");
-        assert_eq!(p("Vol+"), "Vol+");
+        for (n, want) in [("KEY_VOLUMEUP", "VOLUMEUP"), ("BTN_1", "1"), ("KEY_", "KEY_"), ("Vol+", "Vol+")] {
+            assert_eq!(shown(n), want);
+        }
     }
 
     #[test]

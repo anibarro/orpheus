@@ -96,6 +96,10 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("BookMenu", format!("{BOOKS} down ok wait:50 expect-screen:Reader ok wait:50 expect-screen:BookMenu down*8")),
         ("Sequencer", SEQ.into()),
         ("SeqGrid", format!("{SEQ} down ok wait:50 expect-screen:SeqGrid")),
+        ("IrList", format!("{IR} expect-screen:IrList")),
+        ("IrRemote", format!("{IR} down*8 ok wait:50 expect-screen:IrRemote")),
+        ("IrRemote.List", format!("{IR} down*3 ok wait:50 expect-screen:IrRemote")),
+        ("IrSearch", format!("{IR} down ok wait:50 expect-screen:IrSearch")),
     ];
     for (g, name) in [
         "Settings.Sound",
@@ -228,8 +232,21 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
                 s.sys.clicks
             )
         }),
+        // JACK-2: what a receiver in front of the IR adapter got.
+        ("ir-remote", IR_SEND, |s| {
+            let v: Vec<String> = s.sys.ir.frames().iter().map(|f| format!("{f:?}")).collect();
+            v.join(" ")
+        }),
     ]
 }
+
+/// The IR remote with the example files on the card.
+const IR: &str = "set:irdemo=1 goto:Ir wait:50";
+
+/// The `ir-remote` journey (see `service_scripts`): the built-in LG
+/// remote (its power button, Vol+), then five seconds of the search.
+const IR_SEND: &str = "goto:Ir wait:50 down*3 ok wait:50 expect-screen:IrRemote ok wait:200 volup wait:200 back wait:50 \
+     up*2 ok wait:50 expect-screen:IrSearch ok wait:5000 ok wait:200";
 
 /// The `speech` journey (see `service_scripts`).
 const SPEECH: &str = "set:0x1004=1 wait:1500 next wait:1500 down wait:1500 chord:back+ok:700 wait:3000";
@@ -1870,5 +1887,17 @@ mod matrix {
     #[test]
     fn s1107() {
         row(0x1107);
+    }
+    #[test]
+    fn s1301() {
+        row(0x1301);
+    }
+    #[test]
+    fn s1302() {
+        row(0x1302);
+    }
+    #[test]
+    fn s1303() {
+        row(0x1303);
     }
 }

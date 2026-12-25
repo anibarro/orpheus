@@ -136,6 +136,8 @@ pub struct HostServices {
     pub seq: SimSeq,
     /// The Sequencer on Home: off (not on the player yet); `set:seq=on`.
     pub seq_on_home: bool,
+    /// The IR remote (M18, JACK-2): its state, files and a fake receiver.
+    pub ir: crate::ir::SimIr,
     /// Key clicks the sound output got (Settings › Sound › Key click, 05
     /// §3; the firmware mixes each into its output).
     pub clicks: u32,
@@ -228,6 +230,7 @@ impl HostServices {
             books_on_home: true,
             seq: SimSeq::default(),
             seq_on_home: false,
+            ir: crate::ir::SimIr::default(),
             clicks: 0,
             hold_clicks: 0,
             timer_hold: Some(services::TimerHold::default()),
@@ -269,6 +272,25 @@ impl orpheus_apps::books::BooksService for HostServices {
     fn books_request(&mut self, r: orpheus_books::shelf::Req) {
         let r = self.books.test_scope(r);
         self.books.shelf.request(r);
+    }
+}
+
+impl orpheus_apps::ir::IrService for HostServices {
+    fn ir(&self) -> &orpheus_apps::ir::IrState {
+        &self.ir.state
+    }
+
+    fn ir_mut(&mut self) -> &mut orpheus_apps::ir::IrState {
+        &mut self.ir.state
+    }
+
+    fn ir_request(&mut self, r: orpheus_apps::ir::IrRequest) {
+        self.ir.request(&mut self.media, r);
+        self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::IR, value: 0 }));
+    }
+
+    fn ir_focus(&mut self, f: orpheus_apps::ir::Focus) {
+        self.ir.focus(f);
     }
 }
 
@@ -1212,6 +1234,12 @@ impl Host for HostServices {
                 self.set_setting(id::HOME_HIDDEN, if on { hidden & !bit } else { hidden | bit });
                 self.events.push(Event::Service(ServiceEvent::SettingChanged(id::HOME_HIDDEN.0)));
             }
+            "irdemo" => {
+                if !self.ir.add_demo(&mut self.media) {
+                    bail!("irdemo: the card cannot be written");
+                }
+            }
+            "irclear" => self.ir.clear(),
             "seqdemo" => {
                 if self.seq.add_demo(&mut self.media).is_none() {
                     bail!("seqdemo: the card is full of projects");
@@ -1294,6 +1322,7 @@ impl Host for HostServices {
             "UsbConnect" => screens::USB_CONNECT,
             "Goodbye" => screens::GOODBYE,
             "HomeApps" => screens::HOME_APPS,
+            "Ir" => screens::IR,
             "Bluetooth" => screens::BLUETOOTH,
             "BtScan" => screens::BT_SCAN,
             "BtPaired" => screens::BT_PAIRED,
@@ -1458,6 +1487,13 @@ impl Host for HostServices {
         // The Sequencer plays on whatever the screen shows (or whether it
         // is on): the firmware's synth task.
         self.seq.advance(ms);
+        // The IR remote has the jack while it sends: the music waits.
+        if self.ir.busy() && self.media.state().source == Source::Playing {
+            PlayerService::command(self, PlayerCmd::PlayPause);
+        }
+        if self.ir.advance(ms) {
+            self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::IR, value: 0 }));
+        }
         self.update.advance(ms);
         self.now_ms += ms;
         if self.clock_run {

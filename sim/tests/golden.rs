@@ -180,6 +180,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
     games_cases(add);
     books_cases(add);
     seq_cases(add);
+    ir_cases(add);
 }
 
 /// M17 Sequencer (SEQ-1): the project list, the grid (empty, the demo
@@ -222,6 +223,54 @@ fn seq_cases(add: &mut dyn FnMut(String, String)) {
         add(format!("seq_{name}_amber"), format!("@apps theme:amber {script}"));
     }
     seq2_cases(add);
+}
+
+/// M18 IR remote (JACK-2, 05 §7.18): the remotes (with and without files on
+/// the card), a remote as a grid of two and three columns and as a list,
+/// scrolled, sending, its menu, a macro, a carrier too high, a file with
+/// lines left out, empty and filled favourites, the search stopped, running
+/// and saved, a setting's choice. Large text for the grid. Strings are
+/// English until the packs have them.
+fn ir_cases(add: &mut dyn FnMut(String, String)) {
+    let list = "set:irdemo=1 goto:Ir wait:50 expect-screen:IrList";
+    let room = format!("{list} down*4 ok wait:50 expect-screen:IrRemote");
+    let samsung = "goto:Ir wait:50 down*2 ok wait:50 expect-screen:IrRemote".to_string();
+    let search = "goto:Ir wait:50 down ok wait:50 expect-screen:IrSearch";
+    let journeys: &[(&str, String)] = &[
+        ("list", list.into()),
+        ("list_built_in", format!("{list} down*7")),
+        ("list_no_files", "goto:Ir wait:50".into()),
+        ("grid", samsung.clone()),
+        ("grid_sending", format!("{samsung} next press:ok wait:60")),
+        ("grid_scrolled", format!("{samsung} down*8 ok wait:300")),
+        ("room", room.clone()),
+        ("room_macro", format!("{room} down*2 next ok wait:700")),
+        ("room_too_high", format!("{room} down*3 next ok wait:50")),
+        ("menu", format!("{samsung} menu")),
+        ("as_list", format!("set:0x1302=1 {room} down*3")),
+        ("lirc", format!("{list} down*2 ok wait:50 down ok wait:300")),
+        ("favourites_empty", "goto:Ir wait:50 ok wait:50 expect-screen:IrRemote".into()),
+        ("added", format!("{samsung} menu ok wait:50")),
+        (
+            "favourites",
+            format!("{samsung} menu ok wait:50 down menu ok wait:2500 back wait:50 up*2 ok wait:50"),
+        ),
+        ("search", search.into()),
+        ("search_running", format!("{search} next ok wait:3000")),
+        ("search_menu", format!("{search} menu")),
+        ("view", format!("{samsung} menu down ok wait:50 expect-screen:Choice")),
+        ("large_grid", format!("set:0x1001=1 {samsung}")),
+        ("large_search", format!("set:0x1001=1 {search}")),
+    ];
+    for t in ["dark", "light"] {
+        for (name, script) in journeys {
+            add(format!("ir_{name}_{t}"), format!("@apps theme:{t} {script}"));
+        }
+    }
+    for name in ["grid", "search"] {
+        let script = &journeys.iter().find(|(n, _)| *n == name).expect("journey").1;
+        add(format!("ir_{name}_amber"), format!("@apps theme:amber {script}"));
+    }
 }
 
 /// M17 Sequencer, SEQ-2: the demo song "Tram Lights" (`set:seqsong=1`:

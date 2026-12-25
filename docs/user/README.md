@@ -43,6 +43,9 @@ in the simulator and on the website's
 [Try it](https://timschmidt.github.io/orpheus/try.html) page, hidden from
 Home until a script command shows it (see its page).
 
+The **IR remote** ([ir-remote.md](ir-remote.md)) sends infrared codes
+through an adapter in the headphone jack. It runs in the simulator only.
+
 ## Also on the player
 
 * [Power mode](power.md): how fast the processor runs, and what that

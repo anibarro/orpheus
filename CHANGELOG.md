@@ -40,7 +40,8 @@ the player, but not yet tried by a person; the open checks are in
   bookmarks; shuffle, repeat, A–B repeat, sleep timer; music library
   (artists, albums, songs, genres, recently added) built in the
   background; album art from tags or folder covers.
-- **Playlists** (not yet run on the player): Music › Playlists with
+- **Playlists** (simulator and browser only: the firmware has no room for
+  them yet, and nothing of them has run on a player): Music › Playlists with
   Favourites, the queue and the `.m3u`, `.m3u8` and `.pls` files on the
   card; Add to Favourites, Add to playlist…, Remove from list; Play next and
   Add to queue on albums, artists, genres, folders and playlists; `.cue`

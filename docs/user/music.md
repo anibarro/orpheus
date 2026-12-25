@@ -75,7 +75,7 @@ simulator; on the player that view is **in progress**.
 
 ## Playlists
 
-Music › Playlists: [Playlists](playlists.md).
+Music › Playlists: [Playlists](playlists.md). Not on the player yet.
 
 ## Not yet
 

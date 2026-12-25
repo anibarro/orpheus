@@ -496,8 +496,9 @@ via the stored seed. "Play next" and "Add to queue" edit the file.
 
 ### 6.6 Playlists
 
-**As built (AU-12/UI-4b, 2026-12-25; host, simulator, firmware: feature
-`playlists`, on by default; not yet run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
+**As built (AU-12/UI-4b, 2026-12-25; host, simulator; in the firmware the
+feature `playlists`, off until package PG-4 makes room for its code; not
+run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
 
 * **Formats** (`scan`): `.m3u`/`.m3u8` (extended or not), `.pls` (its
   entries in the order they stand), `.cue` (a row per `TRACK` with its
@@ -531,9 +532,17 @@ via the stored seed. "Play next" and "Add to queue" edit the file.
   the firmware's card task (`src/playlists.rs`), in pieces of at most 4
   sectors read, or 4 read and 11 written, as chores of their own kinds
   (`job:lread`, `lwrite`, `lfolder`) that ask `piece_left` before each card
-  operation. Making `/Playlists` zeroes one cluster (256 sectors on a card
+  operation. A long action takes turns with a book's card work and lets an
+  alert through (`chore::books_first`, `Server::long_job`): a book read
+  aloud goes on. While the jack tools have the output it waits. Making
+  `/Playlists` zeroes one cluster (256 sectors on a card
   with 128 KiB clusters) and is a kind of its own; it happens once per
   card.
+* **A list as the queue**: the entries from 128 before the row asked for on,
+  until 256 tracks are there; missing ones take no place, and 1,024 entries
+  are tried at most. A track of a CUE sheet starts at its place
+  (`Command::StartAt`, before its file is opened): not where the file was
+  left, and not in the next track if the file is skipped.
 * **RAM**: 2.3 KB of state in the corner of the decoder arena no decoder
   uses, after the library's build state; 2 KiB of the memory lent to a
   chore during a step.

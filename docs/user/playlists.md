@@ -2,7 +2,9 @@
 
 ![Playlists](../shots/playlist_root_dark_latin.png)
 
-New, and so far tried only in the simulator, not on a player.
+**Not on the player yet**: playlists are built, but the firmware has no room
+for them at the moment. They work in the simulator and on the website's
+[Try it](https://timschmidt.github.io/orpheus/try.html) page.
 
 Music › Playlists shows your **Favourites**, the play **Queue**, and the
 `.m3u`, `.m3u8` and `.pls` files in the card's folders (up to 64). OK opens

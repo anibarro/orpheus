@@ -23,7 +23,7 @@ what it does (the open checks are in [USER-CHECKS.md](../USER-CHECKS.md)).
 | App | Page | What it does | State |
 |---|---|---|---|
 | Music | [music.md](music.md) | Folders, library by artist/album/genre, queue, shuffle, resume, bookmarks, MIDI files | Works |
-| Playlists | [playlists.md](playlists.md) | Favourites, playlists on the card, Add to playlist… | New; not yet tried on the player |
+| Playlists | [playlists.md](playlists.md) | Favourites, playlists on the card, Add to playlist… | Not on the player yet (it works in the simulator) |
 | Now Playing | [now-playing.md](now-playing.md) | The playing track, its cover, views and options | Works |
 | Files | [files.md](files.md) | Browse, sort, play, read text files | Works |
 | Radio | [radio.md](radio.md), [tapes](tapes.md) | FM radio with presets and scanning; taping the radio song by song | Works; stereo and RDS being checked; tapes not yet on the player |

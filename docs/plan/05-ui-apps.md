@@ -512,8 +512,8 @@ point of the change. Swapping two UI elements."
   view, the mini player; the screen reader's description (title, artist,
   state, queue place, album, times).
 
-**As built (UI-4b, 2026-12-25; host, simulator, firmware: feature `playlists`,
-on by default, not yet run on the player; formats, storage and card work: 04 §6.6).**
+**As built (UI-4b, 2026-12-25; host, simulator; in the firmware the feature
+`playlists`, off until PG-4 makes room, not run on the player; formats, storage and card work: 04 §6.6).**
 
 * **Root list** in the order above (Folders now before Recently added).
   Playlists and Folders need no library.
@@ -521,7 +521,7 @@ on by default, not yet run on the player; formats, storage and card work: 04 §6
   stays the setting's) · the lists found, by name. An entry whose file is
   not on the card is dimmed, "missing" beside it when focused; OK on it says
   so, and playing the list passes it over. OK on another plays the list
-  from there (up to 256 entries around it).
+  from there (up to 256 tracks around it).
 * **Menu** on tracks: Play · Shuffle · Play next · Add to queue · Add to
   Favourites · Add to playlist… · Remove from list (in a playlist). On
   artists, albums, genres, playlists, Queue, and on folders and playlists in

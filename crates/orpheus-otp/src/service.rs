@@ -958,4 +958,113 @@ mod tests {
         assert_eq!(a.state(0), State::Absent);
         assert!(a.create(b"1111", 0).is_ok());
     }
+
+    /// OTP-2b: a passphrase vault made, locked, opened, renamed in, and
+    /// given a PIN; the kind follows, also after a restart. (Power cuts:
+    /// `tests/powercut.rs`.)
+    #[cfg(feature = "otp-entry")]
+    #[test]
+    fn passphrase_vault_and_rename() {
+        let phrase = b"correct horse battery";
+        let mut ram = Ram::default();
+        let mut s = std::vec![0u8; SCRATCH];
+        let mut a = Authenticator::new(&mut ram, b"dev", IT);
+        block_on(a.load(0)).unwrap();
+        assert_eq!(a.kind(), SecretKind::Pin);
+        let job = a.begin_create(SecretKind::Passphrase, phrase, 0).unwrap();
+        assert_eq!(run(&mut a, job, 0, &mut s), Event::Created);
+        assert_eq!(a.kind(), SecretKind::Passphrase);
+        assert!(block_on(a.import(GH, &mut s, 1)).unwrap().consumed());
+        assert!(block_on(a.import(BANK, &mut s, 1)).unwrap().consumed());
+        // Rename: place, secret and counter stay; the code shown too.
+        let c = block_on(a.next_code(1, &mut s, 2)).unwrap();
+        assert!(block_on(a.rename(1, "Sparkasse Köln", "me", &mut s, 3)).unwrap());
+        assert!(s.iter().all(|&b| b == 0), "scratch wiped");
+        let e = block_on(a.entry(1)).unwrap();
+        assert_eq!((e.issuer.as_str(), e.account.as_str()), ("Sparkasse Köln", "me"));
+        assert_eq!((e.kind, e.digits), (Kind::Hotp { counter: 1 }, 8));
+        assert_eq!(a.hotp_shown(1), Some(c));
+        assert!(block_on(a.rename(0, "", "only a name", &mut s, 3)).unwrap());
+        assert_eq!(block_on(a.entry(0)).unwrap().code(59).as_str(), "287082");
+        assert_eq!(block_on(a.rename(2, "x", "y", &mut s, 3)).err(), Some(VaultError::BadIndex));
+        // To the same labels as an entry with the same secret: refused.
+        assert!(block_on(a.import(GH, &mut s, 1)).unwrap().consumed());
+        assert!(!block_on(a.rename(2, "", "only a name", &mut s, 3)).unwrap());
+        assert_eq!(block_on(a.entry(2)).unwrap().issuer.as_str(), "GitHub");
+        // The same labels again are no clash with itself.
+        assert!(block_on(a.rename(2, "GitHub", "me@example.org", &mut s, 3)).unwrap());
+        // This storage has no journal: the kind cannot change, the
+        // passphrase can.
+        assert_eq!(a.begin_change(SecretKind::Pin, b"1234", 4).err(), Some(VaultError::BadIndex));
+        let job = a.begin_change(SecretKind::Passphrase, b"some other words", 4).unwrap();
+        assert_eq!(run(&mut a, job, 4, &mut s), Event::PinChanged);
+        a.lock();
+        assert_eq!(block_on(a.rename(0, "a", "b", &mut s, 5)).err(), Some(VaultError::NoVault));
+        let mut b = Authenticator::new(a.into_storage(), b"dev", IT);
+        block_on(b.load(0)).unwrap();
+        assert_eq!(b.kind(), SecretKind::Passphrase);
+        let job = block_on(b.unlock(phrase, 5)).unwrap();
+        assert_eq!(run(&mut b, job, 5, &mut s), Event::WrongPin);
+        assert_eq!(b.state(5), State::Locked { failures: 1, wait_ms: 1000 }, "the PIN's back-off");
+        let job = block_on(b.unlock(b"some other words", 1005)).unwrap();
+        assert_eq!(run(&mut b, job, 1005, &mut s), Event::Unlocked);
+        assert_eq!(b.count(), 3);
+    }
+
+    /// Renaming to labels that do not fit in a full vault fails and changes
+    /// nothing.
+    #[cfg(feature = "otp-entry")]
+    #[test]
+    fn rename_in_a_full_vault() {
+        let mut ram = Ram::default();
+        let mut a = unlocked(&mut ram);
+        let mut s = std::vec![0u8; SCRATCH];
+        let mut n = 0;
+        loop {
+            let e = Entry::new(
+                Kind::Totp { period: 30 },
+                crate::Algorithm::Sha1,
+                6,
+                &[n + 1; 64],
+                "",
+                &"a".repeat(if n < 31 { 41 } else { 64 }),
+            );
+            if block_on(a.add(&e.unwrap(), &mut s, 1)).is_err() {
+                break;
+            }
+            n += 1;
+        }
+        let before: Vec<Entry> = (0..a.count()).map(|i| block_on(a.entry(i)).unwrap()).collect();
+        let long = "i".repeat(32);
+        let mut full = 0;
+        for i in 0..a.count() {
+            match block_on(a.rename(i, &long, &"b".repeat(64), &mut s, 2)) {
+                Ok(_) => {}
+                Err(VaultError::Full) => {
+                    full += 1;
+                    assert_eq!(a.count(), before.len());
+                    assert_eq!(block_on(a.entry(i)).unwrap(), before[i]);
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+        assert!(full > 0, "{n} entries");
+    }
+
+    #[cfg(feature = "otp-entry")]
+    #[test]
+    fn passphrase_rules() {
+        use PhraseError::{Bad, Short, Simple};
+        assert_eq!(check_phrase(b""), Err(Short));
+        assert_eq!(check_phrase(b"short words"), Err(Short));
+        assert_eq!(check_phrase(b"short words!"), Ok(()));
+        assert_eq!(check_phrase(b"123456789012345678901234567890"), Err(Simple));
+        assert_eq!(check_phrase(b"abababababababab"), Err(Simple));
+        assert_eq!(check_phrase(b"            "), Err(Simple));
+        assert_eq!(check_phrase(&[b'a'; 65]), Err(Bad));
+        assert_eq!(check_phrase("schöne Grüße 1".as_bytes()), Err(Bad));
+        assert_eq!(check_phrase(b"tab\tin the words"), Err(Bad));
+        let max: Vec<u8> = (0..MAX_PHRASE as u8).map(|i| b'0' + i).collect();
+        assert_eq!(check_phrase(&max), Ok(()));
+    }
 }

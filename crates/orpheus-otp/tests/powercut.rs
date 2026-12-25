@@ -186,7 +186,8 @@ fn sweep(name: &str, start: &Nor, old: &[u8], new: &[u8], op: &dyn Fn(&mut Auth<
     let total = count_ops(&mut done, old, op);
     done.restart(None);
     let before = entries(&mut unlock(&mut start.clone(), old).unwrap());
-    let after = entries(&mut unlock(&mut done.clone(), new).unwrap_or_else(|| panic!("{name}: the new secret")));
+    let after =
+        entries(&mut unlock(&mut done.clone(), new).unwrap_or_else(|| panic!("{name}: the new secret")));
     assert!(total >= 8, "{name}: {total} operations with a journal");
     let mut news = 0;
     for k in 0..total {

@@ -273,7 +273,8 @@ fn header_kind(h: &[u8; HDR]) -> Option<SecretKind> {
         1 => SecretKind::Passphrase,
         _ => return None,
     };
-    let ok = (kdf::MIN_ITERATIONS..=kdf::MAX_ITERATIONS).contains(&le32(h, O_ITER)) && raw_len(h) <= PAYLOAD_MAX;
+    let ok =
+        (kdf::MIN_ITERATIONS..=kdf::MAX_ITERATIONS).contains(&le32(h, O_ITER)) && raw_len(h) <= PAYLOAD_MAX;
     ok.then_some(kind)
 }
 

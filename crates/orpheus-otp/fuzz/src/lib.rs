@@ -11,6 +11,8 @@
 //!   locked consistently with the header bytes; the NOR model's program
 //!   alignment; after any save, a fresh mount and unlock returns exactly the
 //!   entries that were saved; wrong keys always fail and arm the back-off.
+//! * [`otp_journal`] — the journal sector as found, and changes under power
+//!   cuts (OTP-2b).
 
 #![forbid(unsafe_code)]
 
@@ -90,6 +92,16 @@ pub fn otp_uri(data: &[u8]) {
     let mut back = [0u8; MAX_SECRET];
     let m = base32::decode(&text[..n], &mut back).expect("own encoding decodes");
     assert_eq!(&back[..m], raw);
+    // What a typed secret is told while it is typed agrees with decoding.
+    let mut out = [0u8; MAX_SECRET];
+    match (base32::check(data, MAX_SECRET), base32::decode(data, &mut out)) {
+        (base32::Typed::Empty, Ok(0)) => {}
+        (base32::Typed::Complete(n), Ok(m)) if n == m => {}
+        (base32::Typed::Partial, Err(base32::Error::BadLength)) => {}
+        (base32::Typed::TooLong, Err(base32::Error::TooLong)) => {}
+        (base32::Typed::Bad, Err(_)) => {}
+        (c, d) => panic!("check says {c:?}, decode {d:?}"),
+    }
     // base32: whatever text decodes, re-encoding gives the same bytes.
     let mut out = [0u8; MAX_SECRET];
     if let Ok(k) = base32::decode(data, &mut out) {
@@ -365,5 +377,175 @@ pub fn otp_vault(data: &[u8]) {
             assert_eq!(u.entry(i).as_ref(), Some(e), "entry {i}");
         }
         assert!(u.entry(model.len()).is_none());
+    }
+}
+
+/// Two NOR sectors, the vault's and its journal's, with a power cut at the
+/// `cut.0`-th operation from now, which ends as `cut.1` says.
+pub struct Nor2 {
+    pub mem: Vec<u8>,
+    cut: Option<(u32, u8)>,
+    dead: bool,
+}
+
+impl Nor2 {
+    fn change(&mut self, at: usize, n: usize, new: impl Fn(usize, u8) -> u8) -> Result<(), ()> {
+        if self.dead {
+            return Err(());
+        }
+        let mut keep: fn(usize) -> bool = |_| false;
+        if let Some((k, torn)) = &mut self.cut {
+            if *k == 0 {
+                self.dead = true;
+                keep = match *torn % 5 {
+                    0 => |_| true,
+                    1 => |i| i >= 32,
+                    2 => |i| i < 32,
+                    3 => |i| i % 3 == 1,
+                    _ => |_| false,
+                };
+            }
+            *k = k.saturating_sub(1);
+        }
+        for i in (0..n).filter(|&i| !keep(i)) {
+            self.mem[at + i] = new(i, self.mem[at + i]);
+        }
+        if self.dead { Err(()) } else { Ok(()) }
+    }
+
+    fn restart(&mut self, cut: Option<(u32, u8)>) {
+        self.dead = false;
+        self.cut = cut;
+    }
+}
+
+impl vault::Storage for &mut Nor2 {
+    type Error = ();
+    async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
+        let o = off as usize;
+        buf.copy_from_slice(self.mem.get(o..o + buf.len()).expect("reads stay inside the two sectors"));
+        if self.dead { Err(()) } else { Ok(()) }
+    }
+    async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
+        assert!(off % 4 == 0 && data.len() % 4 == 0, "unaligned program {off} +{}", data.len());
+        assert!(off as usize + data.len() <= 2 * SECTOR, "writes stay inside the two sectors");
+        self.change(off as usize, data.len(), |i, old| old & data[i])
+    }
+    async fn erase(&mut self) -> Result<(), ()> {
+        self.change(0, SECTOR, |_, _| 0xFF)
+    }
+    fn has_journal(&self) -> bool {
+        true
+    }
+    async fn erase_journal(&mut self) -> Result<(), ()> {
+        self.change(SECTOR, SECTOR, |_, _| 0xFF)
+    }
+}
+
+/// The entries `secret` opens, if it opens the vault.
+fn open2(nor: &mut Nor2, secret: &[u8]) -> Option<Vec<Entry>> {
+    let mut v = Vault::new(nor);
+    let Ok(Status::Locked { .. }) = block_on(v.load(0)) else { return None };
+    if v.iterations() > MAX_FUZZ_ITERATIONS {
+        return None;
+    }
+    let now = v.wait_ms(0);
+    block_on(v.unlock(secret, DEVICE, now)).ok().map(|u| entries(&u))
+}
+
+/// The journal sector (OTP-2b, vault.rs "Power cuts"). Input: `[flags][n][n
+/// operation bytes][image…]`. The image is the journal sector as found, or
+/// with flag 1 both sectors; otherwise the vault sector holds a vault made
+/// here. Oracles: no panic; `load` a second time says the same; a journal
+/// that is none leaves the vault as it was and is erased; changes cut
+/// anywhere, and their recovery cut anywhere, leave the vault before or the
+/// vault after, never both secrets and never none.
+pub fn otp_journal(data: &[u8]) {
+    let [flags, n, rest @ ..] = data else { return };
+    let (ops, img) = rest.split_at(usize::from(*n).min(rest.len()));
+    let mut ops = Ops(ops);
+    let mut rng = Rng(0x5EED);
+    let mut nor = Nor2 { mem: vec![0xFF; 2 * SECTOR], cut: None, dead: false };
+    let mut model = Vec::new();
+    let mut secret = PIN.to_vec();
+    let made = flags & 1 == 0;
+    if made {
+        let mut v = Vault::new(&mut nor);
+        let it = orpheus_otp::kdf::MIN_ITERATIONS;
+        let mut u = block_on(v.create(PIN, SecretKind::Pin, DEVICE, it, &mut rng)).expect("create");
+        for i in 0..3u8 {
+            let e = Entry::new(Kind::Totp { period: 30 }, Algorithm::Sha1, 6, &[i + 1; 20], "I", "a");
+            u.push::<()>(&e.expect("valid")).expect("fits");
+        }
+        block_on(v.save(&mut u, &mut rng)).expect("save");
+        model = entries(&u);
+    }
+    let at = if made { SECTOR } else { 0 };
+    let k = img.len().min(2 * SECTOR - at);
+    nor.mem[at..at + k].copy_from_slice(&img[..k]);
+    let j = &nor.mem[SECTOR..];
+    let journal = &j[..4] == b"YVLT" && j[76..80] == [0; 4];
+    let (first, again) = {
+        let mut v = Vault::new(&mut nor);
+        (block_on(v.load(0)), block_on(v.load(0)))
+    };
+    assert_eq!(first, again, "loading again says something else");
+    if first.is_ok() {
+        assert!(nor.mem[SECTOR..].iter().all(|&b| b == 0xFF), "the journal stays after a load");
+    }
+    if !made || journal {
+        // Hostile sectors: opened if they open, nothing else is known.
+        let _ = open2(&mut nor, PIN);
+        return;
+    }
+    assert_eq!(open2(&mut nor, PIN).as_ref(), Some(&model), "a journal that is none changed the vault");
+
+    for _ in 0..6 {
+        let Some(op) = ops.byte() else { break };
+        let cut = (u32::from(ops.byte().unwrap_or(0) % 16), ops.byte().unwrap_or(0));
+        let cut2 = (u32::from(cut.1 >> 4), cut.1 >> 2);
+        let (mut after, mut new) = (model.clone(), secret.clone());
+        let mut v = Vault::new(&mut nor);
+        block_on(v.load(0)).expect("loads");
+        let mut u = block_on(v.unlock(&secret, DEVICE, 0)).expect("the vault opens before the change");
+        let n = v.into_storage();
+        n.restart(Some(cut));
+        let mut v = Vault::new(n);
+        let _ = block_on(v.load(0));
+        match op % 4 {
+            0 => {
+                let Some(e) = entry_from(&mut ops) else { break };
+                if u.push::<()>(&e).is_ok() {
+                    after.push(e);
+                }
+                let _ = block_on(v.save(&mut u, &mut rng));
+            }
+            1 if !after.is_empty() => {
+                u.remove::<()>(0).expect("there");
+                after.remove(0);
+                let _ = block_on(v.save(&mut u, &mut rng));
+            }
+            _ => {
+                new = ops.take(9).to_vec();
+                new.push(op);
+                let kind = if op & 4 == 0 { SecretKind::Pin } else { SecretKind::Passphrase };
+                let it = orpheus_otp::kdf::MIN_ITERATIONS;
+                let _ = block_on(v.change_secret(&mut u, &new, kind, DEVICE, it, &mut rng));
+            }
+        }
+        nor.restart(Some(cut2));
+        let _ = block_on(Vault::new(&mut nor).load(0));
+        nor.restart(None);
+        let got = open2(&mut nor, &new);
+        if got.as_ref() == Some(&after) {
+            if new != secret {
+                assert!(open2(&mut nor, &secret).is_none(), "both secrets open the vault");
+            }
+            (model, secret) = (after, new);
+        } else {
+            assert_eq!(open2(&mut nor, &secret).as_ref(), Some(&model), "the vault is lost: cut {cut:?}");
+        }
+        // Clear the wrong attempts' back-off for the next round.
+        assert!(open2(&mut nor, &secret).is_some());
     }
 }

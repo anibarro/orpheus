@@ -34,3 +34,10 @@ path = "fuzz_targets/otp_vault.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "otp_journal"
+path = "fuzz_targets/otp_journal.rs"
+test = false
+doc = false
+bench = false

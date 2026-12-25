@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use orpheus_audio::{CodecId, OpenError};
+use orpheus_audio::{CodecId, Format, OggCodec, OpenError};
 
 use crate::compare::{self, Diff};
 use crate::drive::{self, Cfg, Decoded, Fail};
@@ -64,6 +64,8 @@ pub fn budget_for(file: &[u8], name: &str) -> usize {
         "opus" => 64 * 1024,
         "spx" => 12 * 1024,
         "m4a" | "mp4" | "aac" => 40 * 1024,
+        "wv" => 24 * 1024,
+        "ape" => 40 * 1024,
         _ => 4 * 1024,
     }
 }
@@ -108,6 +110,63 @@ fn ext(name: &str) -> Option<&str> {
     name.rsplit_once('.').map(|(_, e)| e)
 }
 
+/// The format a corpus file (or a seed cut from one) was made in, by its
+/// name.
+#[must_use]
+pub fn own_format(name: &str) -> Option<Format> {
+    Some(match ext(name)? {
+        "wav" => Format::Wav,
+        "aif" | "aiff" | "aifc" => Format::Aiff,
+        "au" | "snd" => Format::Au,
+        "mp1" | "mp2" | "mp3" => Format::Mpeg,
+        "flac" => Format::Flac,
+        "oga" => Format::Ogg(OggCodec::Flac),
+        "ogg" => Format::Ogg(OggCodec::Vorbis),
+        "opus" => Format::Ogg(OggCodec::Opus),
+        "spx" => Format::Ogg(OggCodec::Speex),
+        "m4a" | "mp4" => Format::Mp4,
+        "aac" => Format::Adts,
+        "wv" => Format::WavPack,
+        "ape" => Format::Ape,
+        _ => return None,
+    })
+}
+
+/// Extensions a file may wrongly have; those the probe looks at come first.
+pub const EXTENSIONS: [Option<&str>; 11] = [
+    None,
+    Some("mp3"),
+    Some("aac"),
+    Some("m4a"),
+    Some("wv"),
+    Some("ape"),
+    Some("flac"),
+    Some("ogg"),
+    Some("opus"),
+    Some("wav"),
+    Some("txt"),
+];
+
+/// Whether the probe finds `want` in this file whatever it is called and
+/// however little of it is there at first.
+pub fn probes_as(file: &[u8], want: Format) -> Result<(), String> {
+    let device = Cfg::device(0);
+    for (label, cfg) in [
+        ("whole file", Cfg::whole(0)),
+        ("device ring", device),
+        ("firmware ring", Cfg { ring: 16 * 1024, ..device }),
+        ("trickle ring", Cfg { chunk: 61, ..device }),
+    ] {
+        for ext in EXTENSIONS {
+            match drive::format_of(file, &cfg, ext) {
+                Ok(f) if f == want => {}
+                r => return Err(format!("probed as {r:?}, is {want:?} ({label}, extension {ext:?})")),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn fail_text(f: &Fail) -> String {
     format!("{f:?}")
 }
@@ -123,6 +182,15 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
     };
     let ext = ext(&e.name);
     row.budget = budget_for(&file, &e.name);
+    crate::set_context(&format!("{} probe", e.name));
+    match own_format(&e.name) {
+        Some(want) => {
+            if let Err(why) = probes_as(&file, want) {
+                row.failures.push(why);
+            }
+        }
+        None => row.failures.push("no format known for this name (checks::own_format)".into()),
+    }
     crate::set_context(&format!("{} linear decode", e.name));
     let linear = drive::decode_file(&file, &Cfg::whole(row.budget), ext);
     if e.expect_unsupported {
@@ -166,12 +234,19 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
         row.realtime = (frames as f64 / f64::from(a.info.rate.max(1))) / (a.decode_ns as f64 * 1e-9);
     }
     // Restartability: the device ring and a trickling ring give the same
-    // samples as the whole file at once. The Ogg codecs also through the
-    // firmware's 16 KiB ring (one-second pages of 10–28 KB do not fit in
-    // it: they are read packet by packet).
-    let ogg = matches!(
+    // samples as the whole file at once. The Ogg codecs, AAC, ALAC, WavPack
+    // and Monkey's Audio also through the firmware's 16 KiB ring (pages,
+    // blocks and frames of 10 KB to 1 MB do not fit in it: they are read
+    // piece by piece).
+    let small = matches!(
         a.info.codec,
-        CodecId::Opus | CodecId::Speex | CodecId::Vorbis | CodecId::Aac | CodecId::Alac
+        CodecId::Opus
+            | CodecId::Speex
+            | CodecId::Vorbis
+            | CodecId::Aac
+            | CodecId::Alac
+            | CodecId::WavPack
+            | CodecId::Ape
     );
     let firmware = Cfg { ring: 16 * 1024, ..Cfg::device(row.budget) };
     for (label, cfg) in [
@@ -179,7 +254,7 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
         ("trickle ring", Cfg { chunk: 1531, ..Cfg::device(row.budget) }),
         ("firmware ring", firmware),
     ] {
-        if label == "firmware ring" && !ogg {
+        if label == "firmware ring" && !small {
             continue;
         }
         crate::set_context(&format!("{} {label}", e.name));
@@ -195,14 +270,18 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
     }
     let full = if a.wide { 2_147_483_648.0 } else { 32768.0 };
     compare_reference(e, &a, full, &mut row);
-    if a.info.codec == CodecId::Flac
-        && let Some(want) = compare::flac_streaminfo_md5(&file)
-    {
-        let ok = compare::flac_md5(&a.pcm, a.wide, a.info.bits) == want;
-        row.md5 = Some(ok);
-        if !ok {
-            row.failures.push("FLAC MD5 mismatch".into());
+    row.md5 = match a.info.codec {
+        CodecId::Flac => compare::flac_streaminfo_md5(&file)
+            .map(|want| compare::flac_md5(&a.pcm, a.wide, a.info.bits) == want),
+        CodecId::WavPack => {
+            compare::wavpack_md5(&file).map(|want| compare::flac_md5(&a.pcm, a.wide, a.info.bits) == want)
         }
+        // Of the file's bytes: the samples are under the frames' checksums.
+        CodecId::Ape => compare::ape_file_md5_ok(&file),
+        _ => None,
+    };
+    if row.md5 == Some(false) {
+        row.failures.push("MD5 mismatch".into());
     }
     if let Some(n) = e.src_frames
         && n != frames as u64
@@ -253,7 +332,12 @@ fn compare_reference(e: &Entry, a: &Decoded, full: f64, row: &mut Row) {
     }
     row.reference =
         format!("rms {:.1} dBFS, max {} LSB, len {}/{}", d.rms_db, d.max_abs, d.len_ours, d.len_ref);
-    if lossy(a.info.codec) {
+    if a.info.codec == CodecId::WavPack && a.info.bits == 32 {
+        // The decoder leaves out the bits below 24 (its crate header).
+        if d.len_ours != d.len_ref || d.max_abs > 0x100 {
+            row.failures.push("more than one 24-bit step off".into());
+        }
+    } else if lossy(a.info.codec) {
         if d.len_ours != d.len_ref {
             row.failures.push(format!("length {} vs reference {} (gapless)", d.len_ours, d.len_ref));
         }

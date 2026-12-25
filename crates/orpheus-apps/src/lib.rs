@@ -17,6 +17,8 @@ pub mod games;
 pub mod icons;
 #[cfg(test)]
 mod id_tests;
+#[cfg(feature = "jack")]
+pub mod jack;
 pub mod screens;
 #[cfg(feature = "seq")]
 pub mod seq;
@@ -65,6 +67,10 @@ pub enum App {
     /// synth is not, SYN-3).
     #[cfg(feature = "seq")]
     Sequencer,
+    /// Jack tools (05 §7.17, §7.19, M18): the signal generator and the
+    /// peripheral control.
+    #[cfg(feature = "jack")]
+    JackTools,
 }
 
 impl App {
@@ -72,7 +78,8 @@ impl App {
     pub const COUNT: usize = 11
         + cfg!(feature = "games") as usize
         + cfg!(feature = "books") as usize
-        + cfg!(feature = "seq") as usize;
+        + cfg!(feature = "seq") as usize
+        + cfg!(feature = "jack") as usize;
 
     pub const ALL: [App; App::COUNT] = [
         App::Music,
@@ -92,6 +99,8 @@ impl App {
         App::Books,
         #[cfg(feature = "seq")]
         App::Sequencer,
+        #[cfg(feature = "jack")]
+        App::JackTools,
     ];
 
     /// Home's grid order: [`App::ALL`] with Settings last (Prev on Home's
@@ -113,6 +122,8 @@ impl App {
         App::Books,
         #[cfg(feature = "seq")]
         App::Sequencer,
+        #[cfg(feature = "jack")]
+        App::JackTools,
         App::Settings,
     ];
 
@@ -136,6 +147,8 @@ impl App {
             App::Books => Str::AppBooks,
             #[cfg(feature = "seq")]
             App::Sequencer => Str::AppSequencer,
+            #[cfg(feature = "jack")]
+            App::JackTools => Str::AppJackTools,
         }
     }
 
@@ -159,6 +172,8 @@ impl App {
             App::Books => &icons::BOOKS,
             #[cfg(feature = "seq")]
             App::Sequencer => &icons::SEQUENCER,
+            #[cfg(feature = "jack")]
+            App::JackTools => &icons::JACK_TOOLS,
         }
     }
 
@@ -195,6 +210,11 @@ impl App {
             // Not in the firmware yet (SEQ-1: no synth on the player).
             #[cfg(feature = "seq")]
             App::Sequencer => false,
+            // Not in the firmware yet (its feature `jack` is off: no room; an
+            // image built with it shows the app all the same,
+            // `app_available`).
+            #[cfg(feature = "jack")]
+            App::JackTools => false,
         }
     }
 
@@ -222,6 +242,11 @@ mod tests {
         for a in App::ALL {
             #[cfg(feature = "seq")]
             if a == App::Sequencer {
+                continue;
+            }
+            // Not in the shipped firmware (its feature `jack` is off).
+            #[cfg(feature = "jack")]
+            if a == App::JackTools {
                 continue;
             }
             assert!(a.on_player(), "{a:?} missing from the player's Home");

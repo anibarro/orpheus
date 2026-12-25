@@ -1,0 +1,18 @@
+[package]
+name = "orpheus-jack"
+description = "The jack output engine: independent sample-accurate signals on the left and right contacts of the headphone jack at a fixed gain (signal generator, keyed carriers, pulses, servo, serial over audio), limits, ramps, device profiles and timed sequences (05-ui-apps §7.17-7.19, WPs JACK-0, JACK-1, JACK-3)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+orpheus-synth = { path = "../orpheus-synth", default-features = false }
+orpheus-dsp = { path = "../orpheus-dsp" }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

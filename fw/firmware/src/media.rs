@@ -553,6 +553,8 @@ pub struct PlayerSnap {
     pub sleep_min: Option<u16>,
     /// Counts sleep timers that ran out (the UI then resets the setting).
     pub sleep_fired: u16,
+    /// Counts Monkey's Audio files skipped for their level.
+    pub ape_level: u8,
     /// `title` can be resumed (offered while idle).
     pub resume: bool,
     /// Changes when the queue or its order changes (Up-next window).
@@ -592,6 +594,7 @@ impl PlayerSnap {
         b_ms: None,
         sleep_min: None,
         sleep_fired: 0,
+        ape_level: 0,
         resume: false,
         qgen: 0,
         bm_gen: 0,

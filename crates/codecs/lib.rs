@@ -1,7 +1,7 @@
 //! Decoder selection (04 §2.1): an enum over the codecs this build
 //! contains, chosen from the probed [`Format`], with one `match` per call.
 //! Cargo features select the codecs (`wav`, `mp3`, `flac`, `vorbis`,
-//! `opus`, `speex`, `aac`, `alac`).
+//! `opus`, `speex`, `aac`, `alac`, `wavpack`, `ape`).
 
 #![warn(missing_docs)]
 #![no_std]
@@ -23,6 +23,8 @@ pub use orpheus_codec_aac::AacDecoder;
 pub use orpheus_codec_aac::tables as aac_tables;
 #[cfg(feature = "alac")]
 pub use orpheus_codec_alac::AlacDecoder;
+#[cfg(feature = "ape")]
+pub use orpheus_codec_ape::ApeDecoder;
 #[cfg(feature = "flac")]
 pub use orpheus_codec_flac::FlacDecoder;
 #[cfg(feature = "mp3")]
@@ -35,6 +37,8 @@ pub use orpheus_codec_speex::SpeexDecoder;
 pub use orpheus_codec_vorbis::VorbisDecoder;
 #[cfg(feature = "wav")]
 pub use orpheus_codec_wav::WavDecoder;
+#[cfg(feature = "wavpack")]
+pub use orpheus_codec_wavpack::WavPackDecoder;
 /// The MP4 container: [`mp4::Head`] finds the audio track before `inspect`
 /// ([`ContainerInfo::mp4`]).
 #[cfg(feature = "mp4")]
@@ -72,6 +76,12 @@ pub enum AnyDecoder<'a> {
     #[cfg(feature = "alac")]
     /// ALAC in MP4.
     Alac(AlacDecoder<'a>),
+    #[cfg(feature = "wavpack")]
+    /// WavPack.
+    WavPack(WavPackDecoder<'a>),
+    #[cfg(feature = "ape")]
+    /// Monkey's Audio.
+    Ape(ApeDecoder<'a>),
 }
 
 #[cfg(not(any(
@@ -82,7 +92,9 @@ pub enum AnyDecoder<'a> {
     feature = "opus",
     feature = "speex",
     feature = "aac",
-    feature = "alac"
+    feature = "alac",
+    feature = "wavpack",
+    feature = "ape"
 )))]
 compile_error!("enable at least one codec feature");
 
@@ -105,6 +117,10 @@ macro_rules! each {
             AnyDecoder::Aac($d) => $e,
             #[cfg(feature = "alac")]
             AnyDecoder::Alac($d) => $e,
+            #[cfg(feature = "wavpack")]
+            AnyDecoder::WavPack($d) => $e,
+            #[cfg(feature = "ape")]
+            AnyDecoder::Ape($d) => $e,
         }
     };
 }
@@ -134,6 +150,10 @@ pub fn inspect(format: Format, src: &dyn ByteSource, hint: &ContainerInfo) -> Re
         Format::Mp4 if is_mp4(hint, Mp4Codec::Aac) => AacDecoder::inspect(src, hint),
         #[cfg(feature = "alac")]
         Format::Mp4 if is_mp4(hint, Mp4Codec::Alac) => AlacDecoder::inspect(src, hint),
+        #[cfg(feature = "wavpack")]
+        Format::WavPack => WavPackDecoder::inspect(src, hint),
+        #[cfg(feature = "ape")]
+        Format::Ape => ApeDecoder::inspect(src, hint),
         _ => {
             let _ = (src, hint);
             Err(unsupported())
@@ -170,6 +190,10 @@ pub fn open<'a>(
         Format::Mp4 if is_mp4(hint, Mp4Codec::Aac) => open_aac(src, arena, hint),
         #[cfg(feature = "alac")]
         Format::Mp4 if is_mp4(hint, Mp4Codec::Alac) => open_alac(src, arena, hint),
+        #[cfg(feature = "wavpack")]
+        Format::WavPack => open_wavpack(src, arena, hint),
+        #[cfg(feature = "ape")]
+        Format::Ape => open_ape(src, arena, hint),
         _ => {
             let _ = (src, arena, hint);
             Err(unsupported())
@@ -231,6 +255,18 @@ fn open_alac<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &Container
 #[cfg(feature = "mp4")]
 fn is_mp4(hint: &ContainerInfo, codec: Mp4Codec) -> bool {
     hint.mp4.is_some_and(|t| t.codec == codec)
+}
+
+#[cfg(feature = "wavpack")]
+#[inline(never)]
+fn open_wavpack<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &ContainerInfo) -> Opened<'a> {
+    WavPackDecoder::open(src, arena, hint).map(|(d, i)| (AnyDecoder::WavPack(d), i))
+}
+
+#[cfg(feature = "ape")]
+#[inline(never)]
+fn open_ape<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &ContainerInfo) -> Opened<'a> {
+    ApeDecoder::open(src, arena, hint).map(|(d, i)| (AnyDecoder::Ape(d), i))
 }
 
 impl AnyDecoder<'_> {

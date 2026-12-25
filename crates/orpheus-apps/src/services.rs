@@ -1372,6 +1372,15 @@ pub trait SeqPart {}
 #[cfg(not(feature = "seq"))]
 impl<T: ?Sized> SeqPart for T {}
 
+/// The Jack tools' service (M18) with the `jack` feature; without it, a
+/// part every type has.
+#[cfg(feature = "jack")]
+pub use crate::jack::JackService as JackPart;
+#[cfg(not(feature = "jack"))]
+pub trait JackPart {}
+#[cfg(not(feature = "jack"))]
+impl<T: ?Sized> JackPart for T {}
+
 /// Everything the apps need. Implemented automatically for any type with
 /// all the parts; the toolkit's `System` (status bar, volume, mini-player)
 /// can be implemented with [`status`], [`mini_player`] and
@@ -1401,6 +1410,7 @@ pub trait Services:
     + GamesPart
     + BooksPart
     + SeqPart
+    + JackPart
 {
 }
 
@@ -1429,6 +1439,7 @@ impl<T> Services for T where
         + GamesPart
         + BooksPart
         + SeqPart
+        + JackPart
 {
 }
 
@@ -1474,7 +1485,7 @@ where
 pub fn mini_player<S: PlaybackService + ?Sized>(s: &S) -> Option<MiniPlayer<'_>> {
     s.playing().filter(|p| p.source != Source::Idle).map(|p| MiniPlayer {
         title: p.title,
-        playing: matches!(p.source, Source::Playing | Source::Radio | Source::Recording),
+        playing: matches!(p.source, Source::Playing | Source::Radio | Source::Recording | Source::Jack),
         progress: p.progress,
     })
 }
@@ -1948,6 +1959,17 @@ pub mod other {
     pub const SEQ: u16 = 11;
     /// Settings › Storage: card work ended (`StorageService::storage_outcome`).
     pub const STORAGE: u16 = 12;
+    /// Playback: `value` is one of [`super::player_event`].
+    pub const PLAYER: u16 = 13;
+    /// Jack tools: the engine changed (started, ended, a profile opened).
+    pub const JACK: u16 = 14;
+}
+
+/// Values of [`other::PLAYER`].
+pub mod player_event {
+    /// A Monkey's Audio file of a level the player has neither the memory
+    /// nor the time for was skipped.
+    pub const APE_LEVEL: u32 = 1;
 }
 
 /// Browser order (Files menu › Sort).

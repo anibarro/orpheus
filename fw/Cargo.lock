@@ -658,6 +658,7 @@ dependencies = [
  "orpheus-img",
  "orpheus-index",
  "orpheus-input",
+ "orpheus-jack",
  "orpheus-library",
  "orpheus-meta",
  "orpheus-midi",
@@ -853,6 +854,7 @@ dependencies = [
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-jack",
  "orpheus-otp",
  "orpheus-power",
  "orpheus-rec",
@@ -895,6 +897,14 @@ version = "0.1.0"
 dependencies = [
  "orpheus-audio",
  "orpheus-mp4",
+]
+
+[[package]]
+name = "orpheus-codec-ape"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "orpheus-audio",
 ]
 
 [[package]]
@@ -947,18 +957,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-codec-wavpack"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "orpheus-audio",
+]
+
+[[package]]
 name = "orpheus-codecs"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
  "orpheus-codec-aac",
  "orpheus-codec-alac",
+ "orpheus-codec-ape",
  "orpheus-codec-flac",
  "orpheus-codec-mp3",
  "orpheus-codec-opus",
  "orpheus-codec-speex",
  "orpheus-codec-vorbis",
  "orpheus-codec-wav",
+ "orpheus-codec-wavpack",
  "orpheus-mp4",
 ]
 
@@ -1004,6 +1024,14 @@ dependencies = [
 [[package]]
 name = "orpheus-input"
 version = "0.1.0"
+
+[[package]]
+name = "orpheus-jack"
+version = "0.1.0"
+dependencies = [
+ "orpheus-dsp",
+ "orpheus-synth",
+]
 
 [[package]]
 name = "orpheus-library"

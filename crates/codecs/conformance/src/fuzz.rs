@@ -133,6 +133,14 @@ pub fn mp4(data: &[u8]) {
     }
 }
 
+pub fn wavpack(data: &[u8]) {
+    decode_with(data, Some(Format::WavPack));
+}
+
+pub fn ape(data: &[u8]) {
+    decode_with(data, Some(Format::Ape));
+}
+
 /// The Ogg packet readers alone (zero-copy and reassembling), over a
 /// simulated ring.
 pub fn ogg(data: &[u8]) {
@@ -263,6 +271,8 @@ pub const TARGETS: &[Target] = &[
     ("speex", speex),
     ("aac", aac),
     ("mp4", mp4),
+    ("wavpack", wavpack),
+    ("ape", ape),
     ("ogg", ogg),
     ("probe", probe),
     ("meta", meta),

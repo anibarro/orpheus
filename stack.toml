@@ -199,6 +199,28 @@ callers = [
 ]
 targets = ["embassy_executor::raw::waker::*"]
 
+# The Jack tools (JACK-0; the firmware's feature `jack`, off): `OPS` drained
+# at a stop (`try_receive` wakes a waiting sender) ...
+[[indirect]]
+callers = ["firmware::jack::stop_with"]
+targets = ["embassy_executor::raw::waker::*"]
+optional = true
+
+# ... and the screens' callbacks with the open profile (`jack_profile`'s
+# `dyn FnMut`), and with its rows (`with_rows`).
+[[indirect]]
+callers = ["<firmware::services::Fw as orpheus_apps::jack::JackService>::jack_profile"]
+targets = ["<orpheus_apps::screens::jack::PeripheralScreen>::*"]
+optional = true
+
+[[indirect]]
+callers = ["<orpheus_apps::screens::jack::PeripheralScreen>::with_rows::*"]
+targets = [
+    "<orpheus_apps::screens::jack::PeripheralScreen as orpheus_ui::nav::Screen<*",
+    "<<orpheus_apps::screens::jack::PeripheralScreen as orpheus_ui::nav::Screen<*",
+]
+optional = true
+
 # `dyn ByteSource` / `dyn SeekSource` (orpheus-audio): the codecs' and the
 # tag reader's input. Implementations: the audio ring, the stream ring and
 # its look-ahead, slices and windows, the tag reader's window, the picture

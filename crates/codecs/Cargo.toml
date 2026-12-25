@@ -13,7 +13,7 @@ rust-version.workspace = true
 path = "lib.rs"
 
 [features]
-default = ["wav", "mp3", "flac", "vorbis", "opus", "speex", "aac", "alac"]
+default = ["wav", "mp3", "flac", "vorbis", "opus", "speex", "aac", "alac", "wavpack", "ape"]
 wav = ["dep:orpheus-codec-wav"]
 mp3 = ["dep:orpheus-codec-mp3"]
 flac = ["dep:orpheus-codec-flac"]
@@ -24,6 +24,8 @@ speex = ["dep:orpheus-codec-speex"]
 mp4 = ["dep:orpheus-mp4"]
 aac = ["mp4", "dep:orpheus-codec-aac"]
 alac = ["mp4", "dep:orpheus-codec-alac"]
+wavpack = ["dep:orpheus-codec-wavpack"]
+ape = ["dep:orpheus-codec-ape"]
 
 [dependencies]
 orpheus-audio = { path = "../orpheus-audio" }
@@ -36,6 +38,8 @@ orpheus-codec-opus = { path = "opus", optional = true }
 orpheus-codec-aac = { path = "aac", optional = true }
 orpheus-codec-alac = { path = "alac", optional = true }
 orpheus-codec-speex = { path = "speex", optional = true }
+orpheus-codec-wavpack = { path = "wavpack", optional = true }
+orpheus-codec-ape = { path = "ape", optional = true }
 
 [lints]
 workspace = true

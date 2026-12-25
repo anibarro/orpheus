@@ -64,7 +64,7 @@ use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
 use orpheus_audio::{
     ByteSource, ContainerInfo, OpenError, PcmBlock, Probe, SeekSource, SeekStep, SourceError, Step,
-    StreamRing, probe,
+    StreamRing, Unsupported, probe,
 };
 use orpheus_fs::{CacheSlot, DirEntry, File, MountOptions, OpenMode, Volume};
 use orpheus_index::Progress;
@@ -1011,14 +1011,14 @@ fn head_log(l: Look, r: Reading, b: &Book, by: By) {
 
 /// The PCM ring's writer; the accounting is `orpheus_audio::pcm::Book`
 /// (host-tested).
-struct PcmOut {
+pub(crate) struct PcmOut {
     book: Book,
     running: bool,
     crc: u32,
 }
 
 impl PcmOut {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { book: Book::new(HALF as u32), running: false, crc: 0xFFFF_FFFF }
     }
 
@@ -1060,7 +1060,7 @@ impl PcmOut {
     /// Write one frame. True when it finished a half while the DAC runs:
     /// the writer then waits for room ([`PcmOut::half`]) before the next.
     #[inline(always)]
-    fn put(&mut self, frame: u32) -> bool {
+    pub(crate) fn put(&mut self, frame: u32) -> bool {
         // SAFETY: inside the PCM ring in SRAM3; the DMA reads the other half.
         unsafe { core::ptr::write_volatile(self.slot(), frame) };
         if CRC_ON.load(Ordering::Relaxed) {
@@ -1085,7 +1085,7 @@ impl PcmOut {
 
     /// Wait while both halves hold unplayed data, then the half boundary's
     /// look ([`PcmOut::after_half`]).
-    async fn half(&mut self) {
+    pub(crate) async fn half(&mut self) {
         mark(3);
         Room(&self.book).await;
         self.after_half();
@@ -1157,7 +1157,7 @@ impl PcmOut {
     }
 
     /// Pad the current half with silence, let everything play out, stop.
-    async fn finish(&mut self) {
+    pub(crate) async fn finish(&mut self) {
         if !self.running && self.book.written == 0 && self.book.fill == 0 {
             return;
         }
@@ -1172,7 +1172,7 @@ impl PcmOut {
         self.stop();
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         // SAFETY: channel 5 belongs to this module.
         unsafe { DmaCh::steal(DAC_CH) }.abort();
         self.running = false;
@@ -1373,7 +1373,7 @@ fn codec_name(ext: Option<&[u8]>) -> &'static str {
 
 /// Serve at most one media request from inside playback. False: a request
 /// for the idle loop arrived (card hand-over, power-off); the file ends.
-async fn serve_one(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) -> bool {
+pub(crate) async fn serve_one(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) -> bool {
     match media::REQS.try_receive() {
         Ok(r) => {
             let (name, t0) = (r.name(), time::now_us());
@@ -2511,6 +2511,13 @@ async fn play_file(
                 Err(OpenError::NeedData(_)) if !ring.eof() => {
                     ring.fill(vol, None).await;
                 }
+                Err(OpenError::Unsupported(u)) => {
+                    // The user hears why. (Read ahead: when its turn comes.)
+                    if matches!(u, Unsupported::Compression(_)) && !st.gapless {
+                        media::player_update(|p| p.ape_level = p.ape_level.wrapping_add(1));
+                    }
+                    return Err(u.reason().as_bytes());
+                }
                 Err(_) => return Err(b"unsupported stream"),
             }
         }
@@ -2554,7 +2561,9 @@ async fn play_file(
     let sound_gen = media::SOUND_GEN.load(Ordering::Acquire);
     // Vorbis and Opus need High at the moment (paged decoders), and so do
     // the sources the chain decimates (TTS-3b: a 96 kHz FLAC was given up
-    // at Base); FLAC needs Mid (AQ-0: it underran at Base).
+    // at Base); FLAC needs Mid (AQ-0: it underran at Base). WavPack and
+    // Monkey's Audio by estimate (AU-11, 04 §4.3): up to about 1,000 and
+    // 1,700 cycles per frame.
     use orpheus_power::governor::{Decoding, track_floor};
     // An .m4a may hold either codec.
     let codec = || match info.codec {
@@ -2562,8 +2571,8 @@ async fn play_file(
         _ => codec_name(ext),
     };
     let d = match codec() {
-        "Vorbis" | "Opus" | "AAC" => Decoding::Paged,
-        "FLAC" | "ALAC" => Decoding::Blocky,
+        "Vorbis" | "Opus" | "AAC" | "APE" => Decoding::Paged,
+        "FLAC" | "ALAC" | "WavPack" => Decoding::Blocky,
         _ => Decoding::Light,
     };
     CODEC_FLOOR.store(track_floor(d, info.rate), Ordering::Relaxed);
@@ -3896,6 +3905,9 @@ enum Idle {
     /// the tape's wake-ups loaded again: 2026-11-28, the fault profile's
     /// first section).
     Tape(orpheus_tape::Config, u32),
+    /// The Jack tools (M18, `crate::jack`), polled as the tape is.
+    #[cfg(feature = "jack")]
+    Jack,
 }
 
 /// The card task (AU-PERF): start-up, then the idle loop and the player in
@@ -3928,6 +3940,8 @@ pub async fn audio() {
         match Apart(idle(v, &mut ring, arena, srv)).await {
             Idle::Play(p) => Apart(player_request(v, &mut ring, arena, srv, p)).await,
             Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
+            #[cfg(feature = "jack")]
+            Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
             Idle::Release { find_dirs, care } => {
                 // The volume leaves its slot for `release` and comes back
                 // to it (`None` there: the remount failed).
@@ -4160,6 +4174,11 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 // The radio's tape (UI-5e): the arena is the tape's until
                 // it is over (run by the task's loop: `Idle::Tape`).
                 return Idle::Tape(cfg, khz);
+            }
+            #[cfg(feature = "jack")]
+            Either3::Third(Either::Second(crate::rec::Cmd::Jack)) => {
+                speech::end_alone();
+                return Idle::Jack;
             }
             Either3::Third(Either::Second(c)) => {
                 // Recording (AU-13): the arena is the recorder's until it

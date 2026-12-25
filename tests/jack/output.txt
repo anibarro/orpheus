@@ -1,0 +1,47 @@
+# U-AUD-15: what the player's output does. NOT RUN ON A PLAYER YET.
+# Copy to /Peripherals, unplug USB, plug the jack into a line input, record,
+# press OK on "Measure", then: cargo xtask jack-measure RECORDING.wav
+# (docs/plan/07-tooling-testing.md, section 5.11). No headphones: loud.
+name Output measurement
+adapter none: line input, USB unplugged
+
+level -20
+button "Mark" both pulse 1s tone 1kHz
+button "Left" left pulse 1s tone 1kHz
+button "Right" right pulse 1s tone 1kHz
+button "20 Hz" both pulse 2s tone 20Hz
+button "50 Hz" both pulse 2s tone 50Hz
+button "10 kHz" both pulse 1s tone 10kHz
+button "19 kHz" both pulse 1s tone 19kHz
+button "Hold" both pulse 40ms every 250ms times 12
+level -12
+button "Mark -12" both pulse 1s tone 1kHz
+level -6
+button "Mark -6" both pulse 1s tone 1kHz
+level 0
+button "Mark 0" both pulse 1s tone 1kHz
+
+sequence "Measure"
+  press "Mark"
+  wait 2s
+  press "Left"
+  wait 2s
+  press "Right"
+  wait 2s
+  press "20 Hz"
+  wait 3s
+  press "50 Hz"
+  wait 3s
+  press "10 kHz"
+  wait 2s
+  press "19 kHz"
+  wait 2s
+  press "Hold"
+  wait 5s
+  press "Mark -12"
+  wait 2s
+  press "Mark -6"
+  wait 2s
+  press "Mark 0"
+  wait 2s
+end

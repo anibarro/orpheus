@@ -84,12 +84,24 @@ pub fn probe(
     cfg: &Cfg,
     ext: Option<&str>,
 ) -> Result<(Format, Option<Mp4Track>), Fail> {
-    if let Some(f) = cfg.force {
-        return container(src, cfg, f);
-    }
+    let format = match cfg.force {
+        Some(f) => f,
+        None => identify(src, cfg, ext)?,
+    };
+    container(src, cfg, format)
+}
+
+/// The probe alone, over a source of its own.
+pub fn format_of(file: &[u8], cfg: &Cfg, ext: Option<&str>) -> Result<Format, Fail> {
+    let mut src = source(file, cfg);
+    refill(&mut src, cfg);
+    identify(&mut src, cfg, ext)
+}
+
+fn identify(src: &mut SliceSource<'_>, cfg: &Cfg, ext: Option<&str>) -> Result<Format, Fail> {
     for _ in 0..10_000 {
         match orpheus_audio::probe(src, ext.map(str::as_bytes)) {
-            Probe::Found(f) => return container(src, cfg, f),
+            Probe::Found(f) => return Ok(f),
             Probe::Skip(n) => {
                 let to = src.position().saturating_add(n);
                 if src.seek(to).is_err() {

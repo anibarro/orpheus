@@ -126,6 +126,8 @@ pub enum Source {
     Paused,
     Recording,
     Radio,
+    /// The headphone jack gives a signal (Jack tools, 05 §7.17–7.19).
+    Jack,
 }
 
 /// Bluetooth state for the status bar.

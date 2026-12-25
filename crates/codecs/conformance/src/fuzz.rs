@@ -117,6 +117,14 @@ pub fn speex(data: &[u8]) {
     decode_with(data, Some(Format::Ogg(orpheus_audio::OggCodec::Speex)));
 }
 
+pub fn wavpack(data: &[u8]) {
+    decode_with(data, Some(Format::WavPack));
+}
+
+pub fn ape(data: &[u8]) {
+    decode_with(data, Some(Format::Ape));
+}
+
 /// The Ogg packet readers alone (zero-copy and reassembling), over a
 /// simulated ring.
 pub fn ogg(data: &[u8]) {
@@ -241,6 +249,8 @@ pub const TARGETS: &[Target] = &[
     ("vorbis", vorbis),
     ("opus", opus),
     ("speex", speex),
+    ("wavpack", wavpack),
+    ("ape", ape),
     ("ogg", ogg),
     ("probe", probe),
     ("meta", meta),

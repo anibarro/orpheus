@@ -181,8 +181,8 @@ are budgets to design against and are replaced by measured numbers in
 | A | Speex (Ogg) | 12 KiB | Narrow/wide/ultra-wide band |
 | B | AAC-LC (MP4/M4A, ADTS) | 40 KiB | No SBR/PS in v1 (HE-AAC plays its LC core at half rate) |
 | B | ALAC (MP4) | 40 KiB | Block ≤ 4096 |
-| B | WavPack (lossless and hybrid lossy) | 24 KiB | |
-| B | Monkey's Audio (APE) | 40 KiB | Fast, Normal, High levels; Extra High/Insane refused (CPU) |
+| B | WavPack (lossless and hybrid lossy) | 5.5 KiB (budget 24) | Built (AU-11, §4.5); no `.wvc`, DSD or more than 2 channels |
+| B | Monkey's Audio (APE) | 9 KiB + 4 B per APE frame, at most 25 KiB (budget 40) | Built (AU-11, §4.5): Fast, Normal, High levels, version 3.99 on; Extra High/Insane refused (CPU) |
 | C | WMA Standard | — | Only if a permissively licensed reference can be ported; the stock firmware has it, so parity is desirable but not required |
 | C | Tracker modules (MOD, S3M, XM) | file size | Files that fit the arena only |
 | C | CUE sheets, `.m3u/.m3u8`, `.pls` | — | Index and playlist formats, not codecs |
@@ -212,8 +212,8 @@ starting points:
 | Speex | libspeex fixed-point decoder | BSD-3 |
 | AAC-LC | ISO reference behaviour; Symphonia's decoder as Rust prior art | MPL-2.0 (file-level copyleft; decide per D-1) |
 | ALAC | Apple ALAC | Apache-2.0 |
-| WavPack | WavPack "tiny decoder" | BSD-3 |
-| APE | Monkey's Audio SDK (check current licence terms before use) | to verify |
+| WavPack | WavPack 5.8.1 (the library the "tiny decoder" is cut from) | BSD-3 |
+| APE | Monkey's Audio SDK 13.73 | BSD-3 (checked 2026-12-25 in its `License.txt` and on its site; another version's own text would have to be checked) |
 
 Crates the research found that may save the porting work (all young; adopt
 only after they pass our tests inside the fixed arena): `nanomp3-core` or
@@ -270,6 +270,42 @@ Lyrics: `.lrc` next to the file (time-tagged, UTF-8 or the tag code page) or
 embedded USLT/`LYRICS`. Album art: embedded picture, else `cover.jpg`,
 `folder.jpg`, `front.jpg`, `AlbumArt*.jpg` in the file's directory; decoded
 once to a 56 × 56 RGB565 thumbnail cached under `.orpheus/cache/art/`.
+
+### 4.5 As built: WavPack and Monkey's Audio (AU-11, 2026-12-25)
+
+`crates/codecs/wavpack` and `crates/codecs/ape`, rewritten in Rust from the
+two BSD-3 references (§4.2), without `unsafe` and allocation. Host only so
+far: nothing here was measured on the player.
+
+* **No block or frame is buffered.** A WavPack block and an APE frame can be
+  larger than the 16 KiB stream ring (an APE frame of High at 44.1 kHz is
+  6.7 s of audio, about 700 KB). Both decoders decode parts of at most 512
+  sample frames and keep the entropy coder's state between parts. They wait
+  for 1 KiB (or the end) before a part and ask for 4 KiB.
+* **WavPack**: every lossless mode, hybrid without `.wvc`, mono, stereo,
+  joint, false stereo; 8–24 bits bit-exact. **Floats and 32-bit integers are
+  converted** to 24 significant bits (the output path has no more), so the
+  extension stream is not read. DSD, more than two channels and streams
+  before 4.02 are refused. The blocks' CRC is checked over the decoded
+  samples; a damaged block is reported after it has played. Seeks go by
+  interpolation over the block headers (no index is needed), then by
+  decoding from the block's start.
+* **Monkey's Audio**: Fast, Normal and High of version 3.99 on. The seek
+  table is kept in the arena, 4,096 entries at most (every second, third…
+  frame of longer files). A seek decodes from its frame's start. Each
+  frame's CRC is checked. Extra High and Insane are refused as
+  `Unsupported::Compression(level)`: the player shows "APE level too high"
+  and goes on with the next track.
+* **24-bit APE files of versions 5.01 to 8.51** added the predictions up in
+  64 bits, all others in 32 bits that wrap; the header does not tell them
+  apart. The SDK decodes a frame again when its checksum fails; a stream
+  cannot. 32 bits are assumed until a value out of range or a checksum says
+  otherwise, so of such a file the first frame whose sums overflow (loud
+  treble only) is noise and the rest is right. No such file was at hand:
+  the test encoder writes both kinds, and `mac` 12.63 decodes both exactly.
+* **Clock floor**: WavPack as FLAC (Mid), APE High. This is an estimate from
+  the operation counts (about 1,000 cycles per stereo frame for
+  `wavpack -hh`, 1,700 for `mac -c3000`), to be replaced by a measurement.
 
 ## 5. DSP, recording and radio audio
 
@@ -980,6 +1016,18 @@ ring, neither visible to its counters:
   tap differs then by design. Journey `speech_tap`. Over music the speech
   goes through the resampler and mixer into the music's blocks; that path
   had no clearing and is not tapped (its joins are TTS-3b's open item).
+
+**As built (BOOK-3, 2026-12-25, not yet on the player): a book as one
+utterance.** Read aloud (05 §7.15) feeds the text in pieces through the
+same `UtteranceQueue<1024>` (`Utterance::Read(place)`, then text pieces and
+an end), the speech task 64 bytes at a time into the converter as it has
+room, so a batch converts two words ahead as before and nothing starts new
+at a page's or a chapter's end. The first batch of a text (205 ms over
+music) comes only at a start, a skip and after another voice. The
+converter takes three control bytes in its text: 0x00 skipped (keeps the
+positions), 0x0B a line's end, 0x0C a paragraph's. `speech-render` reaches
+21 lines of its 22 with it (19 without; `Dsp::new` and `Resampler::new`,
+once at an utterance's end, are no longer followed).
 
 ## 9. Synthesis and MIDI (M17; owner's requirement 2026-11-25)
 

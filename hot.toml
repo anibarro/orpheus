@@ -867,6 +867,19 @@ stop = [
     "?*orpheus_tts::speak::Synth>::set_voice",
     "?firmware::speech::next_utterance",
     "?firmware::speech::silence",
+    # Read aloud (BOOK-3): the book's text into the converter (once a
+    # batch, most often nothing: its 256 bytes last seconds), a change of
+    # its settings, the UI's wake-up (a sentence, a page, text wanted).
+    "?firmware::speech::read::feed",
+    "?firmware::speech::read::wake",
+    "?firmware::speech::change_voice",
+    # The end of a text (`Synth::end`: the synthesiser and the resampler
+    # as new, with the filters' design): once an utterance, after its last
+    # sample, like the stop above. Before BOOK-3 they were followed and
+    # counted (3 lines: 22 of 22 without read aloud; with it 24); the
+    # render itself is 19 lines without read aloud.
+    "?*orpheus_tts::klatt::Dsp>::new",
+    "?*orpheus_tts::resample::Resampler>::new",
 ]
 budget_lines = 22
 resident_constants = 256
@@ -959,4 +972,60 @@ symbols = [
     "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::write::{closure#0}",
     "orpheus_tape::io::Card<&mut [i16]>>::work::<*",
     "embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::NoopRawMutex, ()>>::wait::*",
+]
+
+# WavPack and Monkey's Audio (AU-11): what runs once a track, in the code
+# window's hole before `wavpack-frame` (physical lines 1–6: no page), and a
+# bench tool that fills it up (it must stay within 6 lines: `starts_over`
+# would leave 31 empty after it).
+[[cluster]]
+name = "lossless-cold"
+bins = ["firmware"]
+symbols = [
+    "orpheus_codecs::open_wavpack",
+    "orpheus_codec_wavpack::head::parse",
+    "orpheus_codecs::open_ape",
+    "orpheus_codec_ape::head::parse",
+    "orpheus_codec_ape::ApeDecoder>::load",
+    "firmware::audio::Apart<firmware::bench::hs_scan::*>*::poll",
+]
+
+# The WavPack decoder per block, on `mp3-frame`'s physical lines, clear of
+# the PCM path's.
+[[cluster]]
+name = "wavpack-frame"
+bins = ["firmware"]
+fits_with = ["play-pcm", "play-block", "play-fill"]
+starts_over = "mp3-frame"
+symbols = [
+    "<orpheus_codec_wavpack::WavPackDecoder as orpheus_audio::decoder::Decoder>::decode",
+    "orpheus_codec_wavpack::words::*",
+    # Once a block (a tenth of a second or more).
+    "orpheus_codec_wavpack::WavPackDecoder>::*",
+    "orpheus_codec_wavpack::head::Block>::parse",
+    "orpheus_codec_wavpack::head::Meta>::parse",
+]
+
+# The filling of the hole before `ape-frame` (23 lines at most): one large
+# function with no place of its own (it is over 16 lines, so it meets every
+# player cluster wherever it is), and the card's formatting.
+[[cluster]]
+name = "window-fill"
+bins = ["firmware"]
+symbols = [
+    "<orpheus_books::shelf::Desk>::step_with::*",
+    "firmware::frame::Own<firmware::care::format_card::*>*::poll",
+]
+
+# The Monkey's Audio decoder per part, on the same physical lines.
+[[cluster]]
+name = "ape-frame"
+bins = ["firmware"]
+fits_with = ["play-pcm", "play-block", "play-fill"]
+starts_over = "mp3-frame"
+symbols = [
+    "<orpheus_codec_ape::ApeDecoder as orpheus_audio::decoder::Decoder>::decode",
+    "orpheus_codec_ape::predict::*",
+    "orpheus_codec_ape::range::*",
+    "orpheus_codec_ape::ApeDecoder>::*",
 ]

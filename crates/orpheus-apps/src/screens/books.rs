@@ -9,7 +9,9 @@
 //! Reader keys (05 §7.15): Next/Prev turn pages, hold them for the next or
 //! previous chapter, Up/Down move by a line, OK opens the reader menu,
 //! Menu the quick menu (bookmark, contents, bookmarks, go to), Back closes
-//! the book (its position is kept).
+//! the book (its position is kept). While the book is read aloud (feature
+//! `read-aloud`, BOOK-3) the keys are the reader's
+//! (`crate::read_aloud::key`), hold OK opens the reader menu.
 
 use orpheus_books::files::{Bookmark, PROGRESS_NEW};
 use orpheus_books::layout::{self, Align, Line, Mark, PageInfo, Skip};
@@ -26,6 +28,8 @@ use orpheus_ui::text::StrBuf;
 use orpheus_ui::theme::Role;
 use orpheus_ui::widgets::list::{Accessory, Item as ListItem, ListAction, ListSource, ListView, Row};
 
+#[cfg(feature = "read-aloud")]
+use super::SLIDER;
 use super::rows::Rows;
 use super::{BOOK_GOTO, BOOK_MARKS, BOOK_MENU, BOOK_READ, BOOK_TOC, BOOKS, CHOICE};
 use crate::books::{self, Face, TURN_SECS};
@@ -174,6 +178,8 @@ const M_ADD: u16 = 0x22;
 const M_CONTENTS: u16 = 0x23;
 const M_MARKS: u16 = 0x24;
 const M_GOTO: u16 = 0x25;
+#[cfg(feature = "read-aloud")]
+const M_READ: u16 = 0x29;
 /// Library menu › Find books in, and its two choices.
 const M_FIND: u16 = 0x26;
 const M_FIND_0: u16 = 0x27;
@@ -277,8 +283,19 @@ impl BookListScreen {
                 }
             }
         }
+        #[cfg(not(feature = "read-aloud"))]
         if let Some(r) = rows.push(l.get(Str::BooksReadAloud), T_READ_ALOUD) {
             r.dim = true;
+        }
+        #[cfg(feature = "read-aloud")]
+        {
+            rows.push(l.get(read_label(svc)), T_READ_ALOUD);
+            for s in crate::read_aloud::menu_settings() {
+                if let Some(r) = rows.push(l.get(s.label), s.id.0) {
+                    format_value(s, svc.setting(s.id), l, &mut r.value);
+                    r.acc = Accessory::Chevron;
+                }
+            }
         }
         self.rows = rows;
     }
@@ -362,6 +379,17 @@ impl BookListScreen {
                         Nav::Pop
                     }
                     T_GOTO => Nav::Push(BOOK_GOTO, Arg(0)),
+                    #[cfg(feature = "read-aloud")]
+                    T_READ_ALOUD => {
+                        read_or_stop(cx.svc);
+                        Nav::Pop
+                    }
+                    #[cfg(feature = "read-aloud")]
+                    k if crate::read_aloud::is_setting(k) => {
+                        let slide = k == crate::read_aloud::id::SPEED.0;
+                        Nav::Push(if slide { SLIDER } else { CHOICE }, Arg(u32::from(k)))
+                    }
+                    #[cfg(not(feature = "read-aloud"))]
                     T_READ_ALOUD => {
                         cx.ui.toast(self.lang.get(Str::NotYet));
                         Nav::Stay
@@ -387,6 +415,44 @@ impl BookListScreen {
             }
         }
     }
+}
+
+/// The menus' read-aloud row: start, or stop.
+#[cfg(feature = "read-aloud")]
+fn read_label<S: Services + ?Sized>(svc: &S) -> Str {
+    if svc.reading().is_on() { Str::BooksStopReading } else { Str::BooksReadAloud }
+}
+
+#[cfg(feature = "read-aloud")]
+fn read_or_stop<S: Services + ?Sized>(svc: &mut S) {
+    use crate::read_aloud::Cmd;
+    let on = svc.reading().is_on();
+    svc.read_aloud(if on { Cmd::Stop } else { Cmd::Toggle });
+}
+
+/// The book is being read aloud (or paused): the reader has the page and
+/// the position.
+fn read_aloud_on<S: Services + ?Sized>(svc: &S) -> bool {
+    #[cfg(feature = "read-aloud")]
+    let on = svc.reading().is_on();
+    #[cfg(not(feature = "read-aloud"))]
+    let on = {
+        let _ = svc;
+        false
+    };
+    on
+}
+
+/// The sentence being read aloud.
+fn read_aloud_sentence<S: Services + ?Sized>(svc: &S) -> Option<(u32, u32)> {
+    #[cfg(feature = "read-aloud")]
+    let s = svc.reading().sentence();
+    #[cfg(not(feature = "read-aloud"))]
+    let s = {
+        let _ = svc;
+        None
+    };
+    s
 }
 
 /// Bookmark the reader's first shown line.
@@ -618,6 +684,9 @@ pub struct ReaderScreen {
     /// on (the screen asks for ticks only then).
     turned: Instant,
     ticking: bool,
+    /// What read aloud does (the title).
+    #[cfg(feature = "read-aloud")]
+    reading: orpheus_books::aloud::State,
 }
 
 /// One page of the view: its info and the second shown line's mark (a
@@ -625,7 +694,7 @@ pub struct ReaderScreen {
 /// not there.
 fn view<S: Services + ?Sized>(
     svc: &S,
-    draw: Option<(&mut Gfx<'_>, Color, Color)>,
+    draw: Option<(&mut Gfx<'_>, Ink)>,
 ) -> Option<(PageInfo, Option<Mark>)> {
     let shelf = svc.books();
     let b = &shelf.book;
@@ -644,11 +713,20 @@ fn view<S: Services + ?Sized>(
             second = Some(l.mark);
         }
         n += 1;
-        if let Some((g, _, fg)) = g.as_mut() {
-            draw_line(g, win, base, l, top, &p, &face, margin, *fg);
+        if let Some((g, ink)) = g.as_mut() {
+            draw_line(g, win, base, l, top, &p, &face, margin, ink);
         }
     });
     Some((info, second))
+}
+
+/// What a page is drawn with: the text's colour, and the sentence being
+/// read aloud with the colour behind it.
+#[derive(Clone, Copy)]
+struct Ink {
+    fg: Color,
+    mark: Color,
+    sentence: Option<(u32, u32)>,
 }
 
 /// Draw one line at `top` (pixels from the text area's top).
@@ -662,7 +740,7 @@ fn draw_line(
     p: &layout::Params,
     face: &Face,
     margin: i16,
-    color: Color,
+    ink: &Ink,
 ) {
     let kind = l.mark.kind;
     if kind == Kind::Break {
@@ -698,28 +776,49 @@ fn draw_line(
     let pitch = i16::try_from(p.line).unwrap_or(16);
     let y =
         books::TOP + i16::try_from(top).unwrap_or(0) + (pitch - face.ascent - face.descent) / 2 + face.ascent;
-    let mut style = l.mark.style;
-    let mut sp = 0i16;
-    let mut i = from;
-    while i < to {
-        let Some((it, k)) = item_at(win, i) else { break };
-        match it {
-            Item::Style(f) => style = f,
-            Item::Char(c) => {
-                let st = layout::draw_style(kind, style);
-                if c != ' ' {
-                    face.draw(g, x, y, c, st, color);
-                }
-                x += i16::try_from(face.advance(c, st)).unwrap_or(0);
-                if c == ' ' && spaces > 0 {
-                    // Justified: the extra width spread over the spaces.
-                    x += extra / spaces + i16::from(sp < extra % spaces);
-                    sp += 1;
-                }
-            }
-            Item::Para(_) => {}
+    // The sentence being read aloud first gets its ground: the pixels from
+    // its first to its last letter on this line.
+    let marked = ink.sentence.filter(|&(a, b)| a < l.end && b > l.mark.offset);
+    let left = x;
+    let mut span: Option<(i16, i16)> = None;
+    for ground in [true, false] {
+        if ground && marked.is_none() {
+            continue;
         }
-        i += k;
+        if let Some((a, b)) = span {
+            let r = Rect::new(a - 1, y - face.ascent - 1, b - a + 2, face.ascent + face.descent + 2);
+            g.fill_round(r, 2, ink.mark);
+        }
+        x = left;
+        let mut style = l.mark.style;
+        let mut sp = 0i16;
+        let mut i = from;
+        while i < to {
+            let Some((it, k)) = item_at(win, i) else { break };
+            match it {
+                Item::Style(f) => style = f,
+                Item::Char(c) => {
+                    let st = layout::draw_style(kind, style);
+                    if ground {
+                        let at = base + i as u32;
+                        if c != ' ' && marked.is_some_and(|(a, b)| (a..b).contains(&at)) {
+                            let end = x + i16::try_from(face.advance(c, st)).unwrap_or(0);
+                            span = Some((span.map_or(x, |s| s.0), end));
+                        }
+                    } else if c != ' ' {
+                        face.draw(g, x, y, c, st, ink.fg);
+                    }
+                    x += i16::try_from(face.advance(c, st)).unwrap_or(0);
+                    if c == ' ' && spaces > 0 {
+                        // Justified: the extra width spread over the spaces.
+                        x += extra / spaces + i16::from(sp < extra % spaces);
+                        sp += 1;
+                    }
+                }
+                Item::Para(_) => {}
+            }
+            i += k;
+        }
     }
 }
 
@@ -730,6 +829,9 @@ impl ReaderScreen {
         cx: &mut Cx<'_, S>,
     ) -> Option<(PageInfo, Option<Mark>)> {
         let v = view(cx.svc, None)?;
+        if read_aloud_on(cx.svc) {
+            return Some(v);
+        }
         if let Some(first) = v.0.first
             && self.seen != Some(first)
         {
@@ -757,6 +859,15 @@ impl ReaderScreen {
         }
     }
 
+    /// Whether pages turn by themselves, and what read aloud does.
+    fn follow<S: Services + ?Sized>(&mut self, svc: &S) {
+        #[cfg(feature = "read-aloud")]
+        {
+            self.reading = svc.reading().state();
+        }
+        self.ticking = auto_turn(svc) > 0 && !read_aloud_on(svc);
+    }
+
     fn changed<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
         self.stale = true;
         cx.ui.redraw();
@@ -770,10 +881,22 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
         self.stale = true;
         self.seen = None;
         self.turned = cx.now;
-        self.ticking = auto_turn(cx.svc) > 0;
+        self.follow(cx.svc);
     }
 
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
+        #[cfg(feature = "read-aloud")]
+        if let Event::Key(k, p) = *ev
+            && cx.svc.reading().is_on()
+        {
+            if let Some(c) = crate::read_aloud::key(k, p) {
+                cx.svc.read_aloud(c);
+                return Nav::Stay;
+            }
+            if (k, p) == (Key::Ok, KeyPhase::Hold) {
+                return Nav::Push(BOOK_MENU, Arg(0));
+            }
+        }
         match *ev {
             Event::Key(Key::Back, KeyPhase::Up { held: false }) => {
                 self.note_position(cx);
@@ -806,6 +929,8 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
             Event::Ui(UiEvent::Menu { id, .. }) => {
                 self.note_position(cx);
                 match id {
+                    #[cfg(feature = "read-aloud")]
+                    M_READ => read_or_stop(cx.svc),
                     M_ADD => add_bookmark(cx, self.lang),
                     M_CONTENTS if cx.svc.books().book.toc_count > 0 => return Nav::Push(BOOK_TOC, Arg(0)),
                     M_CONTENTS => cx.ui.toast(self.lang.get(Str::BooksNoContents)),
@@ -814,6 +939,14 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
                     M_GOTO => return Nav::Push(BOOK_GOTO, Arg(0)),
                     _ => {}
                 }
+            }
+            #[cfg(feature = "read-aloud")]
+            Event::Service(ServiceEvent::Other { kind: other::ALOUD, value }) => {
+                if let Some(s) = crate::read_aloud::note_text(value) {
+                    cx.ui.toast(self.lang.get(s));
+                }
+                self.turned = cx.now;
+                self.follow(cx.svc);
             }
             Event::Tick(now) => {
                 let secs = auto_turn(cx.svc);
@@ -830,7 +963,7 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
             }
             Event::Service(ServiceEvent::SettingChanged(k)) if books::is_reading_setting(k) => {
                 books::send_params(cx.svc);
-                self.ticking = auto_turn(cx.svc) > 0;
+                self.follow(cx.svc);
             }
             _ => return Nav::Stay,
         }
@@ -882,7 +1015,9 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
                 return;
             }
         }
-        if view(cx.svc, Some((g, bg, fg))).is_none() {
+        let mark = orpheus_ui::color::blend(bg, g.c(Role::Accent), 90);
+        let ink = Ink { fg, mark, sentence: read_aloud_sentence(cx.svc) };
+        if view(cx.svc, Some((g, ink))).is_none() {
             // The window is on its way: placeholder lines.
             let c = orpheus_ui::color::blend(bg, fg, 40);
             for i in 0..6 {
@@ -901,7 +1036,7 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
         }
     }
 
-    fn menu(&self, _cx: &Cx<'_, S>, out: &mut MenuBuilder) {
+    fn menu(&self, cx: &Cx<'_, S>, out: &mut MenuBuilder) {
         if out.parent().is_some() {
             return;
         }
@@ -910,12 +1045,26 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
         out.action(M_CONTENTS, l.get(Str::BooksContents));
         out.action(M_MARKS, l.get(Str::BooksBookmarks));
         out.action(M_GOTO, l.get(Str::BooksGoTo));
+        #[cfg(feature = "read-aloud")]
+        if cx.svc.books().book.phase == Phase::Ready {
+            out.action(M_READ, l.get(read_label(cx.svc)));
+        }
+        #[cfg(not(feature = "read-aloud"))]
+        let _ = cx;
     }
 
     fn wants(&self) -> Wants {
+        #[cfg(feature = "read-aloud")]
+        let title = match self.reading {
+            orpheus_books::aloud::State::Off => Str::AppBooks,
+            orpheus_books::aloud::State::Reading => Str::BooksReadingAloud,
+            orpheus_books::aloud::State::Paused => Str::RecPaused,
+        };
+        #[cfg(not(feature = "read-aloud"))]
+        let title = Str::AppBooks;
         Wants {
             strip: StripUse::Content,
-            title: Some(self.lang.get(Str::AppBooks)),
+            title: Some(self.lang.get(title)),
             ticks: self.ticking,
             ..Wants::default()
         }
@@ -928,7 +1077,7 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
     fn restore(&mut self, cx: &mut Cx<'_, S>, _r: &Resume) {
         self.stale = true;
         self.turned = cx.now;
-        self.ticking = auto_turn(cx.svc) > 0;
+        self.follow(cx.svc);
     }
 
     /// The page's first words (the reading itself is read-aloud's,
@@ -946,6 +1095,16 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
             }
             _ => {
                 d.say(l.get(if b.waiting { Str::BooksStopMusic } else { Str::BooksPreparing }));
+                return;
+            }
+        }
+        // Read aloud: the pages turn by themselves and are being heard.
+        #[cfg(feature = "read-aloud")]
+        match cx.svc.reading().state() {
+            orpheus_books::aloud::State::Off => {}
+            st => {
+                let on = st == orpheus_books::aloud::State::Reading;
+                d.say(l.get(if on { Str::BooksReadingAloud } else { Str::RecPaused }));
                 return;
             }
         }

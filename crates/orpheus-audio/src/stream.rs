@@ -130,6 +130,9 @@ pub enum Unsupported {
     Channels(u8),
     Rate(u32),
     BitDepth(u8),
+    /// A compression level that takes more memory or time than the player
+    /// has (Monkey's Audio: 4000 Extra High, 5000 Insane).
+    Compression(u16),
     /// A frame or block larger than the decoder's limits.
     FrameTooLarge,
     /// The arena lease is too small for this stream.
@@ -139,6 +142,24 @@ pub enum Unsupported {
     },
     /// Header fields are inconsistent.
     BadHeader,
+}
+
+impl Unsupported {
+    /// Why, in a few words (logs, the test console).
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NotThisFormat => "unknown format",
+            Self::Encoding => "unsupported variant of the format",
+            Self::Channels(_) => "channels not supported",
+            Self::Rate(_) => "rate not supported",
+            Self::BitDepth(_) => "bit depth not supported",
+            Self::Compression(_) => "compression level too high for this player (Extra High, Insane)",
+            Self::FrameTooLarge => "blocks too large",
+            Self::ArenaTooSmall { .. } => "arena too small",
+            Self::BadHeader => "damaged header",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

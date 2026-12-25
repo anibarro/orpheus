@@ -394,6 +394,11 @@ impl Target for Fw {
             crate::tape::test_command(rest);
             return true;
         }
+        #[cfg(feature = "jack")]
+        if data == b"jack status" {
+            crate::jack::status_reply();
+            return true;
+        }
         if data == b"alarm status" {
             crate::services::alarm_status();
             return true;

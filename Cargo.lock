@@ -927,6 +927,7 @@ dependencies = [
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-jack",
  "orpheus-otp",
  "orpheus-power",
  "orpheus-rec",
@@ -953,6 +954,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "orpheus-fs",
+ "orpheus-tts",
  "proptest",
 ]
 
@@ -961,6 +963,15 @@ name = "orpheus-bt"
 version = "0.1.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "orpheus-codec-ape"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "md-5",
+ "orpheus-audio",
 ]
 
 [[package]]
@@ -1026,16 +1037,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-codec-wavpack"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "md-5",
+ "orpheus-audio",
+]
+
+[[package]]
 name = "orpheus-codecs"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-ape",
  "orpheus-codec-flac",
  "orpheus-codec-mp3",
  "orpheus-codec-opus",
  "orpheus-codec-speex",
  "orpheus-codec-vorbis",
  "orpheus-codec-wav",
+ "orpheus-codec-wavpack",
 ]
 
 [[package]]
@@ -1125,6 +1147,15 @@ dependencies = [
  "orpheus-update",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "orpheus-jack"
+version = "0.1.0"
+dependencies = [
+ "orpheus-dsp",
+ "orpheus-synth",
+ "proptest",
 ]
 
 [[package]]
@@ -1264,6 +1295,7 @@ dependencies = [
  "orpheus-host",
  "orpheus-img",
  "orpheus-index",
+ "orpheus-jack",
  "orpheus-library",
  "orpheus-meta",
  "orpheus-midi",
@@ -2100,6 +2132,7 @@ dependencies = [
  "orpheus-apps",
  "orpheus-host",
  "orpheus-input",
+ "orpheus-jack",
  "orpheus-midi",
  "orpheus-pager",
  "orpheus-power",

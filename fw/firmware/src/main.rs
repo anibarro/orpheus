@@ -32,6 +32,8 @@ mod drive;
 mod fm;
 mod frame;
 mod games;
+#[cfg(feature = "jack")]
+mod jack;
 mod kbd;
 mod library;
 mod media;

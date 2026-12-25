@@ -165,8 +165,8 @@ pub struct NormHeader {
     pub src_stamp: u32,
     pub text_len: u32,
     pub toc_count: u32,
-    /// The book's language tag, its first 4 bytes (EPUB's `dc:language`;
-    /// zeros: not known).
+    /// The book's language tag, its first 4 bytes (EPUB's `dc:language`,
+    /// FB2's `<lang>`; zeros: not known).
     pub lang: [u8; 4],
 }
 
@@ -307,6 +307,9 @@ pub struct Bookmark {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct BookState {
     pub pos: Mark,
+    /// The sentence read aloud last (BOOK-3); kept in the file while it is
+    /// within 32 KiB of `pos`.
+    pub said: Option<u32>,
     pub marks: [Bookmark; MAX_BOOKMARKS],
     pub n: u8,
 }
@@ -318,6 +321,7 @@ impl BookState {
     /// As `BookState::default()`, in place (no 444-byte temporary).
     pub fn clear(&mut self) {
         self.pos = Mark::default();
+        self.said = None;
         self.marks.fill(Bookmark::default());
         self.n = 0;
     }
@@ -360,6 +364,12 @@ impl BookState {
         b[4] = self.n.min(MAX_BOOKMARKS as u8);
         wr32(&mut b, 8, self.pos.offset);
         b[12] = self.pos.state();
+        // Zero in files from before BOOK-3: none.
+        if let Some(d) = self.said.and_then(|s| i16::try_from(i64::from(s) - i64::from(self.pos.offset)).ok())
+        {
+            b[13..15].copy_from_slice(&d.to_le_bytes());
+            b[15] = 1;
+        }
         for (i, m) in self.bookmarks().iter().enumerate() {
             let o = 16 + i * (6 + SNIPPET);
             wr32(&mut b, o, m.mark.offset);
@@ -385,6 +395,9 @@ impl BookState {
         }
         let mut s = BookState { n: b[4].min(MAX_BOOKMARKS as u8), ..BookState::default() };
         s.pos = Mark::from_state(rd32(b, 8), b[12]);
+        if b[15] == 1 {
+            s.said = s.pos.offset.checked_add_signed(i32::from(rd16(b, 13).cast_signed()));
+        }
         for i in 0..usize::from(s.n) {
             let o = 16 + i * (6 + SNIPPET);
             let mut snippet = MetaText::<SNIPPET>::default();

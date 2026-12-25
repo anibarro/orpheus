@@ -11,7 +11,8 @@
 //! * the arena one byte smaller than `inspect` planned: `open` refuses or
 //!   decodes the same; and a reused arena (filled with another track's
 //!   bytes, as on the player) decodes exactly what a zeroed one does;
-//! * length fields of WAV, FLAC, ID3v2 and Ogg at their edge values;
+//! * length fields of WAV, FLAC, ID3v2, Ogg, WavPack and Monkey's Audio at
+//!   their edge values;
 //! * the tag readers on every cut and every damaged byte of tagged seeds.
 //!
 //! The every-byte run over whole files is `#[ignore]`d
@@ -25,13 +26,15 @@ use orpheus_audio::{DecodeError, Format, OggCodec, SliceSource, Step, Unsupporte
 use orpheus_codec_conformance::drive::{self, Cfg, Fail};
 use orpheus_codec_conformance::fuzz;
 
-const CODECS: [(&str, Format); 6] = [
+const CODECS: [(&str, Format); 8] = [
     ("wav", Format::Wav),
     ("mp3", Format::Mpeg),
     ("flac", Format::Flac),
     ("vorbis", Format::Ogg(OggCodec::Vorbis)),
     ("opus", Format::Ogg(OggCodec::Opus)),
     ("speex", Format::Ogg(OggCodec::Speex)),
+    ("wavpack", Format::WavPack),
+    ("ape", Format::Ape),
 ];
 
 /// The seed files of a target, without the fuzz bodies' 3-byte prefix.
@@ -276,7 +279,7 @@ fn flac_metadata_lengths_at_their_edges() {
 
 #[test]
 fn ogg_page_fields_at_their_edges() {
-    for (target, format) in &CODECS[3..] {
+    for (target, format) in &CODECS[3..6] {
         for (_, seed) in seeds(target) {
             let file = &seed[3..seed.len().min(3 + 4096)];
             // The first three pages: segment counts, lacing values, the
@@ -314,6 +317,77 @@ fn ogg_page_fields_at_their_edges() {
                 }
                 let body: usize = file[o + 27..o + 27 + segs].iter().map(|&x| usize::from(x)).sum();
                 o += 27 + segs + body;
+            }
+        }
+    }
+}
+
+#[test]
+fn wavpack_header_fields_at_their_edges() {
+    for (_, seed) in seeds("wavpack") {
+        let file = &seed[3..seed.len().min(3 + 8192)];
+        // The first two blocks: size, version, index, frames, flags, CRC.
+        let mut o = 0;
+        for _ in 0..2 {
+            if o + 32 > file.len() || &file[o..o + 4] != b"wvpk" {
+                break;
+            }
+            for (f, n) in [(4, 4), (8, 2), (10, 1), (11, 1), (12, 4), (16, 4), (20, 4), (24, 4), (28, 4)] {
+                let real = (0..n).fold(0, |v, i| v | u64::from(file[o + f + i]) << (8 * i));
+                with_field(file, o + f, n, false, real, &mut |b, _| decode_forced(b, Format::WavPack));
+            }
+            // Every flag bit alone.
+            for bit in 0..32 {
+                let mut b = file.to_vec();
+                b[o + 24 + bit / 8] ^= 1 << (bit % 8);
+                decode_forced(&b, Format::WavPack);
+            }
+            // The metadata pieces: every id and size.
+            let end = (o + 8 + le32(file, o + 4) as usize).min(file.len());
+            let mut p = o + 32;
+            while p + 4 <= end {
+                for v in 0..=255u8 {
+                    for at in [p, p + 1] {
+                        let mut b = file.to_vec();
+                        b[at] = v;
+                        decode_forced(&b, Format::WavPack);
+                    }
+                }
+                let large = file[p] & 0x80 != 0;
+                let size = usize::from(file[p + 1]) * 2
+                    + if large { usize::from(file[p + 2]) << 9 | usize::from(file[p + 3]) << 17 } else { 0 };
+                p += if large { 4 } else { 2 } + size;
+            }
+            o += 8 + le32(file, o + 4) as usize;
+        }
+    }
+}
+
+#[test]
+fn ape_header_fields_at_their_edges() {
+    for (_, seed) in seeds("ape") {
+        let file = &seed[3..seed.len().min(3 + 8192)];
+        if &file[..4] != b"MAC " {
+            continue;
+        }
+        // Descriptor, header, the first seek table entries.
+        let fields = [(4, 2), (6, 2), (52, 2), (54, 2), (68, 2), (70, 2), (72, 4)];
+        let words = (8..36).step_by(4).chain([56, 60, 64]).chain((76..92).step_by(4));
+        for (f, n) in fields.into_iter().chain(words.map(|f| (f, 4))) {
+            let real = (0..n).fold(0, |v, i| v | u64::from(file[f + i]) << (8 * i));
+            with_field(file, f, n, false, real, &mut |b, _| decode_forced(b, Format::Ape));
+            // With a seek too (the table's entries lead it).
+            with_field(file, f, n, false, real, &mut |b, _| {
+                let mut d = vec![3, 0xFA, 0xFF];
+                d.extend_from_slice(b);
+                fuzz::ape(&d);
+            });
+        }
+        // The first frame's checksum word and special codes.
+        let o = le32(file, 76) as usize;
+        if o + 12 <= file.len() {
+            for f in [o, o + 4] {
+                with_field(file, f, 4, false, le32(file, f), &mut |b, _| decode_forced(b, Format::Ape));
             }
         }
     }

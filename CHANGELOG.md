@@ -70,7 +70,9 @@ the player, but not yet tried by a person; the open checks are in
   games. Played by hand on the player: "all worked well".
 - **Books**: a library of TXT, Markdown, FB2 and EPUB books with contents,
   bookmarks, Go to and reading settings (fonts, sizes, spacing, themes);
-  on the player and on by default since 2026-11-27.
+  on the player and on by default since 2026-11-27. Read aloud: the
+  player reads an English book, the sentence marked and the pages
+  following (not yet checked on the player).
 - **Accessibility and speech**: a screen reader for every screen with
   Orpheus's own English formant speech voice (speech rate 0.25×–10×,
   voice, pitch, verbosity, sound cues, music lowered or paused while
@@ -114,6 +116,12 @@ the player, but not yet tried by a person; the open checks are in
   on the player yet): a
   drum machine with 8 drum and 2 synth tracks, patterns, per-step
   parameter locks, songs, live recording and export to WAV and MIDI.
+- **Jack tools** (simulator only: the firmware has no room for them yet, and
+  nothing of them has run on a player): a signal generator (twelve
+  waveforms, sweeps, multi-tones, bursts, two independent channels, presets)
+  and Peripherals, which controls devices through adapters in the headphone
+  jack from profiles on the card (pulses, tones, servo, serial, timed
+  sequences); adapter designs that nobody has built or checked yet
 - **Tools**: `cargo xtask` for building, size, stack and residency
   budgets, tests, 1,826 golden images, codec conformance, fuzz targets
   with committed corpora, adversarial-input suites, coverage, sanitizers,

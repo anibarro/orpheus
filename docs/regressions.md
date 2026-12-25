@@ -172,7 +172,9 @@ Playing with the look off. The test fails with either part reverted.
 ## Still open (not fixed)
 
 F-SET-2 (`remove` on a full store), F-UI-1 (overlay corners), F-UI-4 (Now
-Playing redraw), RTC stopped after some resets, AU-0b ticking, the first
+Playing redraw), F-UI-5 (Files: a menu item chosen under the volume overlay,
+then Volume and Up: the first row differs from a full redraw;
+`tests/regress-open/ui_keys/files-first-row-stale-after-menu`), RTC stopped after some resets, AU-0b ticking, the first
 FLAC gapless join (3–4 underruns), album-art dropouts, "Start original
 firmware" offered in the full layout (`dual_boot()`), no language packs on
 the player.

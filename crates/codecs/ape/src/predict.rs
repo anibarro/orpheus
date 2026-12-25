@@ -108,7 +108,7 @@ impl Short {
         let a = dot(&self.own, &self.own_weights);
         let b = dot(&self.other, &self.other_weights);
         let mut p = a.wrapping_add(b >> 1) >> 10;
-        if *sums != Sums::Narrow {
+        if !(sums.sure && sums.mode == Mode::Narrow) {
             p = self.wide(r, p, sums);
         }
         let way = r.signum();
@@ -125,21 +125,37 @@ impl Short {
 
     /// The prediction from 64-bit sums, if the stream uses them; `narrow` is
     /// the one from 32-bit sums.
-    #[cold]
     #[inline(never)]
-    fn wide(&self, r: i32, narrow: i32, sums: &mut Sums) -> i32 {
+    fn wide(&mut self, r: i32, narrow: i32, sums: &mut Sums) -> i32 {
         let dot = |v: &[i32], w: &[i32]| {
             v.iter().zip(w).fold(0i64, |s, (&v, &w)| s.wrapping_add(i64::from(v) * i64::from(w)))
         };
         let a = dot(&self.own, &self.own_weights);
         let b = dot(&self.other, &self.other_weights);
         let wide = ((a + (b >> 1)) >> 10) as i32;
-        if *sums == Sums::Unknown && wide != narrow {
-            // A wrapped sum is off by a multiple of 2^22, which the encoder
-            // then had to put into the residual.
-            *sums = if r.unsigned_abs() > 1 << 21 { Sums::Narrow } else { Sums::Wide };
+        if wide != narrow {
+            sums.seen = true;
+            if !sums.sure {
+                sums.mode = self.which(r, wide, narrow, sums.mode);
+            }
         }
-        if *sums == Sums::Narrow { narrow } else { wide }
+        if sums.mode == Mode::Wide { wide } else { narrow }
+    }
+
+    /// How the encoder added up, from a residual where it matters.
+    fn which(&self, r: i32, wide: i32, narrow: i32, now: Mode) -> Mode {
+        // Only one of the two gives a sample (a difference of two at most).
+        let fits = |p: i32| {
+            let out = i64::from(r) + i64::from(p) + ((i64::from(self.out) * 31) >> 5);
+            out.unsigned_abs() <= 1 << 24
+        };
+        match (fits(wide), fits(narrow)) {
+            (true, false) => Mode::Wide,
+            (false, true) => Mode::Narrow,
+            // The residual's size tells nothing: the encoder's weights adapt
+            // to the wrapped sums too (AU-11).
+            _ => now,
+        }
     }
 }
 
@@ -151,12 +167,46 @@ fn shift_in<const N: usize>(h: &mut [i32; N], v: i32) {
     (h[0], h[1]) = (v, d);
 }
 
-/// How the encoder computed its predictions. Versions 5.01 to 8.51 used
-/// 64-bit sums for 24-bit files, all others 32-bit ones that wrap; the files
-/// do not say. It matters for loud samples only, and the first one tells.
+/// How the encoder added its predictions up. Versions 5.01 to 8.51 used
+/// 64-bit sums for 24-bit files, all others 32-bit ones that wrap; those
+/// files do not say which. It matters where the treble is loud only. The
+/// SDK decodes a frame again when its checksum fails. That is not possible
+/// here (the frame has been played): 32 bits are taken until a value or a
+/// checksum says otherwise, so the first frame where it matters of a file
+/// with 64-bit sums is lost, and nothing of any other file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Sums {
-    Unknown,
+pub(crate) struct Sums {
+    pub mode: Mode,
+    /// The two ways differed in this frame.
+    seen: bool,
+    /// A checksum confirmed the mode.
+    sure: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Not known: taken as `Narrow`.
+    Open,
     Narrow,
     Wide,
+}
+
+impl Sums {
+    pub fn new(open: bool) -> Self {
+        Self { mode: if open { Mode::Open } else { Mode::Narrow }, seen: false, sure: !open }
+    }
+
+    /// A frame ended, with the right checksum or not.
+    pub fn frame(&mut self, good: bool) {
+        if self.seen && !self.sure {
+            self.mode = match (self.mode, good) {
+                (Mode::Wide, true) | (Mode::Open | Mode::Narrow, false) => Mode::Wide,
+                // Open: a damaged frame proves nothing against `Narrow`.
+                (Mode::Wide, false) => Mode::Open,
+                (Mode::Open | Mode::Narrow, true) => Mode::Narrow,
+            };
+            self.sure = good;
+        }
+        self.seen = false;
+    }
 }

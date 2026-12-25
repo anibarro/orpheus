@@ -17,6 +17,9 @@ pub(crate) struct Head {
     pub table_len: u32,
     pub audio: u64,
     pub end: u64,
+    /// The file may have been written by a version that adds predictions up
+    /// differently (`predict::Sums`).
+    pub sums_open: bool,
 }
 
 impl Head {
@@ -114,6 +117,8 @@ pub(crate) fn parse(src: &dyn ByteSource) -> Result<Head, OpenError> {
         table_len,
         audio,
         end: audio + (u64::from(high) << 32 | u64::from(low)),
+        // Versions from 13.17 on leave their number here.
+        sums_open: bits == 24 && v.u16_le(6) == Some(0),
     };
     head.info.frames = Some(if frames == 0 { 0 } else { head.start_of(frames - 1) + u64::from(last_len) });
     Ok(head)

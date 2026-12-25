@@ -53,7 +53,7 @@ use orpheus_audio::{
     ByteSource, ContainerInfo, DecodeError, Decoder, OpenError, PcmBlock, Plan, SampleKind, SeekSource,
     SeekStep, Step, StreamInfo, View,
 };
-use predict::{Long, Short, Sums};
+use predict::{Long, Mode, Short, Sums};
 use range::{Bytes, Coder, Word};
 
 /// Sample frames decoded per call at most.
@@ -209,24 +209,28 @@ impl ApeDecoder<'_> {
                 }
                 if let Some(e) = self.entry(self.frame) {
                     let (at, odd) = self.word_at(e);
-                    if at >= src.position() {
+                    if at >= src.position() || at + 4 == src.position() {
                         break (at, odd);
                     }
                 }
                 self.frame += 1;
             };
-            let ahead = at - src.position();
-            let k = orpheus_audio::source::skip(src, ahead);
-            if k < ahead || src.available() < 4 {
-                if src.at_end() {
-                    self.ended = true;
-                    return Ok(());
+            // It may start in the word read last.
+            let mut word = self.word.all;
+            if at >= src.position() {
+                let ahead = at - src.position();
+                let k = orpheus_audio::source::skip(src, ahead);
+                if k < ahead || src.available() < 4 {
+                    if src.at_end() {
+                        self.ended = true;
+                        return Ok(());
+                    }
+                    return Err(Need(((ahead - k) as usize).clamp(4, BURST)));
                 }
-                return Err(Need(((ahead - k) as usize).clamp(4, BURST)));
+                word = View::of(src).u32_le(0).unwrap_or(0);
+                src.consume(4);
             }
-            let w = View::of(src).u32_le(0).unwrap_or(0);
-            src.consume(4);
-            self.word = Word { cur: w << (8 * odd), left: 4 - odd };
+            self.word = Word::from(word, odd);
             self.jump = false;
         }
         if src.available() < 16 && !src.at_end() {
@@ -257,6 +261,7 @@ impl ApeDecoder<'_> {
 
     /// The frame is damaged: on to the next known one.
     fn spoil(&mut self) {
+        self.sums.frame(false);
         self.fail = true;
         self.jump = true;
         self.frame += 1;
@@ -319,6 +324,7 @@ impl ApeDecoder<'_> {
                 self.spoil();
                 return Ok(0);
             }
+            self.sums.frame(true);
             self.phase = Phase::Next;
         }
         Ok(n)
@@ -333,7 +339,7 @@ impl ApeDecoder<'_> {
             for (c, l) in long.iter_mut().enumerate().take(coded) {
                 // The mid channel uses the first filter.
                 let at = coded - 1 - c;
-                l.run(&mut buf[at..], coded, self.head.taps, self.sums == Sums::Wide);
+                l.run(&mut buf[at..], coded, self.head.taps, self.sums.mode == Mode::Wide);
             }
         }
         let [x, y] = short;
@@ -504,7 +510,7 @@ impl<'a> Decoder<'a> for ApeDecoder<'a> {
             stored: 0,
             crc: 0,
             word: Word::default(),
-            sums: if head.info.bits > 16 { Sums::Unknown } else { Sums::Narrow },
+            sums: Sums::new(head.sums_open),
             from: 0,
             jump: false,
             fail: false,

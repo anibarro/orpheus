@@ -177,3 +177,211 @@ fn refusals() {
     assert_eq!(ApeDecoder::inspect(&short, &HINT), Err(OpenError::NeedData(76)));
     assert!(arena_for(u32::MAX) <= 40 * 1024);
 }
+
+/// A test-only encoder, for files of the versions that added predictions up
+/// in 64 bits (5.01 to 8.51; none of them is at hand). The predictions are
+/// the decoder's own; what it writes was decoded by `mac` 12.63 as well
+/// (AU-11), in both modes.
+mod encoder {
+    use std::vec::Vec;
+
+    use super::super::*;
+
+    /// The range encoder (`BitArray.cpp`).
+    struct Range {
+        low: u32,
+        range: u32,
+        pending: u32,
+        help: u32,
+        level: [u32; 2],
+        out: Vec<u8>,
+    }
+
+    impl Range {
+        fn carry(&mut self, up: bool) {
+            self.out.push(self.pending as u8 + u8::from(up));
+            for _ in 0..self.help {
+                self.out.push(if up { 0 } else { 0xFF });
+            }
+            self.help = 0;
+        }
+
+        fn normalise(&mut self) {
+            while self.range <= 1 << 23 {
+                if self.low < 0xFF << 23 || self.low >> 31 != 0 {
+                    self.carry(self.low >> 31 != 0);
+                    self.pending = self.low >> 23 & 0xFF;
+                } else {
+                    self.help += 1;
+                }
+                self.low = self.low << 8 & 0x7FFF_FFFF;
+                self.range <<= 8;
+            }
+        }
+
+        fn symbol(&mut self, start: u32, width: u32, total: u32) {
+            self.normalise();
+            self.range /= total;
+            self.low += self.range * start;
+            self.range *= width;
+        }
+
+        fn residual(&mut self, r: i32, ch: usize) {
+            let v = if r > 0 { 2 * r as u32 - 1 } else { 2 * r.unsigned_abs() };
+            let level = self.level[ch];
+            let pivot = (level / 32).max(1);
+            let (q, rest) = (v / pivot, v % pivot);
+            let s = q.min(63) as usize;
+            let start = u32::from(range::STARTS[s]);
+            let end = range::STARTS.get(s + 1).map_or(1 << 16, |&e| u32::from(e));
+            self.symbol(start, end - start, 1 << 16);
+            if s == 63 {
+                self.symbol(q >> 16, 1, 1 << 16);
+                self.symbol(q & 0xFFFF, 1, 1 << 16);
+            }
+            if pivot < 1 << 16 {
+                self.symbol(rest, 1, pivot);
+            } else {
+                let shift = 16 - pivot.leading_zeros();
+                self.symbol(rest >> shift, 1, (pivot >> shift) + 1);
+                self.symbol(rest & ((1 << shift) - 1), 1, 1 << shift);
+            }
+            self.level[ch] = level + v.div_ceil(2) - ((level + 16) >> 5);
+        }
+    }
+
+    /// `pcm`: interleaved stereo, 24 bits. `wide`: 64-bit sums.
+    pub fn encode(pcm: &[i32], level: u16, frame_len: usize, wide: bool) -> Vec<u8> {
+        let taps = [0, 16, 64][usize::from(level / 1000 - 1)];
+        let mut sums = Sums::new(false);
+        if wide {
+            sums.mode = Mode::Wide;
+        }
+        let (mut data, mut table) = (Vec::new(), Vec::new());
+        for frame in pcm.chunks(2 * frame_len) {
+            table.push(data.len());
+            let mut crc = u32::MAX;
+            for &s in frame {
+                for b in 0..3 {
+                    crc = crc_byte(crc, (s >> (8 * b)) as u32);
+                }
+            }
+            data.extend_from_slice(&(!crc >> 1).to_be_bytes());
+            let (mut long, mut short) = ([Long::zeroed(); 2], [Short::zeroed(); 2]);
+            short.iter_mut().for_each(Short::start);
+            let mut e = Range { low: 0, range: 1 << 31, pending: 0, help: 0, level: [1 << 14; 2], out: data };
+            // One value through both filters backwards.
+            let mut value = |c: usize, v: i32, other: i32| {
+                let mut r = v.wrapping_sub({ short[c] }.next(0, other, &mut sums));
+                assert_eq!(short[c].next(r, other, &mut sums), v);
+                if taps > 0 {
+                    let mut p = [0];
+                    { long[c] }.run(&mut p, 1, taps, wide);
+                    let mut x = [r.wrapping_sub(p[0])];
+                    r = x[0];
+                    long[c].run(&mut x, 1, taps, wide);
+                }
+                r
+            };
+            let mut mid = 0;
+            for f in frame.as_chunks::<2>().0 {
+                let y = f[1] - f[0];
+                let r = value(1, y, mid);
+                e.residual(r, 1);
+                mid = f[0] + y / 2;
+                let r = value(0, mid, y);
+                e.residual(r, 0);
+            }
+            e.normalise();
+            let last = (e.low >> 23) + 1;
+            e.carry(last > 0xFF);
+            e.out.extend_from_slice(&[last as u8, 0, 0, 0]);
+            data = e.out;
+        }
+        data.resize(data.len().next_multiple_of(4), 0);
+        for w in data.as_chunks_mut::<4>().0 {
+            w.reverse();
+        }
+        let mut f = Vec::from(*b"MAC ");
+        let first = 76 + 4 * table.len();
+        let last = pcm.len() / 2 - (table.len() - 1) * frame_len;
+        f.extend_from_slice(&[(3990u16).to_le_bytes(), [0; 2]].concat());
+        for v in [52, 24, 4 * table.len(), 0, data.len(), 0, 0, 0, 0, 0, 0] {
+            f.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        f.extend_from_slice(&[level.to_le_bytes(), (1u16 << 5).to_le_bytes()].concat());
+        for v in [frame_len, last, table.len(), 24 | 2 << 16, 48000] {
+            f.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        for t in table {
+            f.extend_from_slice(&((first + t) as u32).to_le_bytes());
+        }
+        f.extend_from_slice(&data);
+        f
+    }
+}
+
+/// `n` stereo frames of 24 bits with loud treble: a sweep up to 20 kHz and
+/// noise, `quiet` bits below full scale.
+fn treble(n: usize, quiet: u32) -> Vec<i32> {
+    let (mut phase, mut seed) = (0f64, 1u32);
+    let mut out = Vec::new();
+    for i in 0..n {
+        phase += core::f64::consts::TAU * (0.1 + 0.32 * i as f64 / n as f64);
+        for side in [0.0, 1.0] {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = f64::from(seed as i32) / 2_147_483_648.0;
+            let v = 0.7 * (phase + side).sin() + 0.25 * noise;
+            out.push((v * 8_388_607.0) as i32 >> quiet);
+        }
+    }
+    out
+}
+
+/// Files of 5.01 to 8.51 and others do not say how predictions were added
+/// up. The usual way is never doubted wrongly; of the other files, the
+/// first frame where it matters is lost, not the ones after it.
+#[test]
+fn both_ways_to_add_up_play() {
+    const LEN: usize = 6000;
+    for quiet in [0, 1, 2, 4] {
+        let pcm = treble(15_000, quiet);
+        let want: Vec<i32> = pcm.iter().map(|&s| s << 8).collect();
+        for level in [1000, 2000, 3000] {
+            let files = [false, true].map(|wide| encoder::encode(&pcm, level, LEN, wide));
+            // Not a test of nothing: the loud ones do differ.
+            assert!(quiet > 1 || files[0] != files[1]);
+            for (wide, f) in files.iter().enumerate() {
+                let (_, out, bad) = decode(f, 0, 0);
+                let first = out.iter().zip(&want).position(|(a, b)| a != b);
+                if wide == 0 || quiet == 4 {
+                    assert_eq!((bad, first, out.len()), (0, None, want.len()), "-{quiet} -c{level} {wide}");
+                } else {
+                    // The first frame is lost, then the rest is right.
+                    assert_eq!(bad, 1, "-{quiet} -c{level}");
+                    let tail = 2 * (15_000 - LEN);
+                    assert!(out[out.len() - tail..] == want[want.len() - tail..], "-{quiet} -c{level}");
+                }
+            }
+        }
+    }
+}
+
+/// 2026-12-25, found by `both_ways_to_add_up_play`: a frame with a wrong
+/// checksum took the next one with it, if that one started inside the
+/// 32-bit word read last (three of four do).
+#[test]
+fn regress_ape_frame_after_a_bad_checksum() {
+    const LEN: usize = 1200;
+    for n in 0..8 {
+        let pcm = treble(3 * LEN + 40 * n, 4);
+        let want: Vec<i32> = pcm.iter().map(|&s| s << 8).collect();
+        let mut f = encoder::encode(&pcm, 1000, LEN, false);
+        // The stored checksum's lowest byte: byte 3 of the first word.
+        f[76 + 4 * if n == 0 { 3 } else { 4 }] ^= 1;
+        let (_, out, bad) = decode(&f, 16 * 1024, 4096);
+        assert_eq!(bad, 1);
+        let tail = pcm.len() - 2 * LEN;
+        assert!(out.len() > tail && out[out.len() - tail..] == want[2 * LEN..], "{n}");
+    }
+}

@@ -14,6 +14,15 @@ pub(crate) struct Word {
     pub cur: u32,
     /// How many.
     pub left: u32,
+    /// The word as it was read.
+    pub all: u32,
+}
+
+impl Word {
+    /// `all` without its first `odd` bytes.
+    pub fn from(all: u32, odd: u32) -> Self {
+        Self { cur: all << (8 * odd), left: 4 - odd, all }
+    }
 }
 
 /// Bytes of a peeked range, in coding order.
@@ -38,7 +47,7 @@ impl<'a> Bytes<'a> {
     #[inline]
     pub fn next(&mut self) -> u32 {
         if self.w.left == 0 {
-            self.w = Word { cur: self.word(), left: 4 };
+            self.w = Word::from(self.word(), 0);
         }
         let v = self.w.cur >> 24;
         self.w.cur <<= 8;
@@ -83,7 +92,7 @@ impl<'a> Bytes<'a> {
 /// Where each quotient's share of the range starts, of 65536 (the last
 /// one's end is implied).
 #[rustfmt::skip]
-static STARTS: [u16; 64] = [
+pub(crate) static STARTS: [u16; 64] = [
     0, 19578, 36160, 48417, 56323, 60899, 63265, 64435, 64971, 65232, 65351, 65416, 65447, 65466, 65476,
     65482, 65485, 65488, 65490, 65491, 65492, 65493, 65494, 65495, 65496, 65497, 65498, 65499, 65500, 65501,
     65502, 65503, 65504, 65505, 65506, 65507, 65508, 65509, 65510, 65511, 65512, 65513, 65514, 65515, 65516,

@@ -33,6 +33,12 @@ pub fn section_name(b: usize) -> String {
 pub struct BankRules {
     /// Pages at the end of the code window that the banks share.
     pub window_pages: u32,
+    /// Never in a bank, whatever names or reaches it: small functions that
+    /// common code calls often (per row, per character, per key) or that
+    /// bank code calls through a pointer in a loop (`dyn`): a call through
+    /// a link address costs a fault even with its bank in the window.
+    #[serde(default)]
+    pub common: Vec<String>,
     #[serde(default)]
     pub bank: Vec<BankRule>,
 }
@@ -121,9 +127,10 @@ pub fn assign(
         .iter()
         .map(|b| Patterns { symbols: b.symbols.clone(), exclude: b.exclude.clone(), ..Patterns::default() })
         .collect();
+    let common = Patterns { symbols: conf.common.clone(), ..Patterns::default() };
     let mut owner: Vec<Option<usize>> = vec![None; g.nodes.len()];
     let mut able = vec![false; g.nodes.len()];
-    for n in (0..g.nodes.len()).filter(|&n| paged(n)) {
+    for n in (0..g.nodes.len()).filter(|&n| paged(n) && common.select(&g.nodes[n]).is_none()) {
         let named = pats.iter().position(|p| p.select(&g.nodes[n]).is_some());
         match refused(g, n, hot, window) {
             None => {
@@ -381,6 +388,29 @@ pub fn verify(g: &Graph, map: &Banks, code: &BTreeMap<usize, Vec<u8>>) -> Result
     Ok(seen)
 }
 
+/// Direct calls from one bank into another: each is a change of bank there
+/// and back, which nobody may notice in a loop. A warning each.
+pub fn cross_calls(g: &Graph) -> Vec<String> {
+    let bank = |n: usize| match orpheus_pager::Page::of(g.nodes[n].addr) {
+        Some(orpheus_pager::Page::Bank(b, _)) if g.kinds[n] == Kind::Code => Some(b),
+        _ => None,
+    };
+    let mut out = BTreeSet::new();
+    for from in 0..g.nodes.len() {
+        let Some(a) = bank(from) else { continue };
+        for &(to, _) in &g.calls[from] {
+            if bank(to).is_some_and(|b| b != a) {
+                out.insert(format!(
+                    "{} calls {} in another bank: a change of bank each time (if often: [banks] common)",
+                    g.label(from),
+                    g.label(to)
+                ));
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// A bank in `layout.json`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BankInfo {
@@ -398,6 +428,11 @@ pub struct BankInfo {
     /// Functions of this bank that code or data outside it refers to: the
     /// places where the bank changes. With who refers to them.
     pub entries: BTreeMap<String, Vec<String>>,
+    /// Functions of this bank whose address a table holds (`dyn`): every
+    /// call through one costs a fault, from this bank's code too. None of
+    /// them may run per row or per character ([`BankRules::common`]).
+    #[serde(default)]
+    pub pointers: BTreeSet<String>,
 }
 
 /// The build report's part: `g` is the final link.
@@ -434,6 +469,11 @@ pub fn report(g: &Graph, banks: &[Bank], rules: &BankRules) -> Vec<BankInfo> {
             }
         }
         for &to in &g.edges[from] {
+            if let Some(b) = bank_of(to)
+                && g.kinds[from] != Kind::Code
+            {
+                out[b].pointers.insert(g.label(to));
+            }
             if let Some(b) = bank_of(to)
                 && bank_of(from) != Some(b)
             {
@@ -551,6 +591,20 @@ symbols = ["games::*"]
         let (mut p, _) = classify(&g, &r, &resolve_roots(&g, &r));
         let e = assign(&g, &mut p, &r, &[]).unwrap_err().to_string();
         assert!(e.contains("bank books needs 16900 B"), "{e}");
+    }
+
+    #[test]
+    fn common_code_joins_no_bank() {
+        let g = sample();
+        let mut r = rules("");
+        let (_, with, _) = placed(&g, &r, &[]);
+        let name = g.nodes[with[0].code[0].0].symbols[0].name.clone();
+        r.banks.common = vec![name.clone()];
+        let (p, b, w) = placed(&g, &r, &[]);
+        assert!(w.is_empty(), "{w:?}");
+        let n = g.nodes.iter().position(|s| s.symbols[0].name == name).unwrap();
+        assert!(matches!(p[n], Place::Paged(_)));
+        assert!(b.iter().all(|b| b.code.iter().all(|c| c.0 != n)));
     }
 
     #[test]

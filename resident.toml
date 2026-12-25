@@ -314,6 +314,8 @@ symbols = [
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::pictures::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::text::*",
     "<orpheus_apps::screens::AppScreen as orpheus_ui::nav::Screen<*>>::describe",
+    "orpheus_apps::screens::describe_of::*",
+    "orpheus_apps::screens::menu_of::*",
     "<orpheus_ui::shell::Shell<*>>::build_menu",
     # The developer channel's commands and replies (the lead's tools; the
     # warmest: polled during tests).
@@ -389,6 +391,28 @@ exclude = [
 # address computed from PC stays common, with a warning.
 [bin.firmware.banks]
 window_pages = 16
+# Never in a bank (PG-4): what runs per row, per character or per key, or
+# from a loop that common code polls. A call through a link address faults
+# even with its bank in the window.
+common = [
+    # `dyn` calls of Books: a character's width (layout, per character), the
+    # converter's output (per piece of text), a list's rows (per row).
+    "*orpheus_apps::books::Face*>::advance",
+    "*orpheus_books::shelf::* as orpheus_books::norm::Sink>::*",
+    "*orpheus_apps::screens::books::* as orpheus_ui::widgets::list::ListSource>::*",
+    "<orpheus_books::fb2::MetaText<*>>::as_str",
+    # The entropy pool is stirred at every key, in any app.
+    "<orpheus_otp::vault::Pool>::mix",
+    # The developer channel's status, read all the time by xtask.
+    "firmware::update::running_build",
+    # Text helpers that other screens draw with (a game's score, the
+    # recorder's time).
+    "orpheus_apps::screens::steps::push_grouped::*",
+    "orpheus_apps::screens::clocks::draw_big_time",
+    "orpheus_apps::screens::clocks::push_hms::*",
+    # Every change of screen asks.
+    "<orpheus_games::Session>::in_progress",
+]
 
 [[bin.firmware.banks.bank]]
 name = "books"
@@ -402,7 +426,8 @@ symbols = ["*orpheus_games::*", "*firmware::games::*", "*orpheus_apps::screens::
 name = "pictures"
 symbols = ["*orpheus_img::*", "*firmware::pictures::*", "*orpheus_apps::screens::pictures::*"]
 
-# The authenticator and the firmware's updates.
+# The authenticator, the firmware's updates, the screens entered rarely and
+# the storage care: one of them is open at a time.
 [[bin.firmware.banks.bank]]
 name = "system"
 symbols = [
@@ -415,9 +440,14 @@ symbols = [
     "*firmware::usbdev::run_kbd*",
     "*firmware::audio::otp_file*",
     "*sha1::*",
-    "*sha2::*",
     "*chacha20*",
     "*poly1305::*",
+    "*orpheus_apps::screens::bluetooth::*",
+    "*orpheus_apps::screens::clocks::*",
+    "*orpheus_apps::screens::drive::*",
+    "*orpheus_apps::screens::steps::*",
+    "*orpheus_apps::screens::edit::*",
+    "*firmware::care::*",
 ]
 
 # Test commands of the developer channel, one call per command. Its status

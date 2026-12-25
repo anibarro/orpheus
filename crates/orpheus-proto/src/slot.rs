@@ -189,6 +189,21 @@ impl SlotHeader {
 mod tests {
     use super::*;
 
+    /// Firmware and installers from before the code banks (PG-4) must accept
+    /// a header that has them: they check the CRC and the fields they know,
+    /// and ignore the rest. So the banks may use only bytes that were
+    /// reserved (`0x54..0x7C`).
+    #[test]
+    fn banks_use_reserved_bytes_only() {
+        let h = SlotHeader { code_pages: 111, rodata_pages: 42, entry: 1, ..Default::default() };
+        let with = SlotHeader { bank_first: 112, bank_window: 16, bank_pages: [7; BANKS], ..h };
+        let (a, b) = (h.to_bytes(), with.to_bytes());
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert!(x == y || (0x54..0x7C).contains(&i) || i >= HEADER_CRC_SPAN, "byte {i:#x}");
+        }
+        assert!(a[0x54..0x7C].iter().all(|&x| x == 0));
+    }
+
     #[test]
     fn roundtrip_and_verified_flag_outside_crc() {
         let h = SlotHeader {

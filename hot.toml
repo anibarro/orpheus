@@ -1005,7 +1005,6 @@ name = "window-fill"
 bins = ["firmware"]
 symbols = [
     "firmware::audio::seek_to::*",
-    "firmware::frame::Own<firmware::care::format_card::*>*::poll",
 ]
 
 # The Monkey's Audio decoder per part, on the same physical lines.

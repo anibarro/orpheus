@@ -1503,6 +1503,7 @@ pub fn run(o: &Options) -> Result<Layout> {
     let mut x = extract(&a.elf)?;
     let bank_branches = banks::patch(&a.elf, &plan.banks, &mut x.banks)?;
     let bank_checked = banks::verify(&g2, &plan.banks, &x.banks)?;
+    warnings.extend(banks::cross_calls(&g2));
     let store = page_store(&x, plan.ncode, plan.nro, &plan.banks)?;
     let (slot, header) = slot_image(
         &x.resident,
@@ -1713,7 +1714,7 @@ pub fn print_summary(l: &Layout) {
     for b in &l.pages.banks {
         let from: Vec<String> = b.calls_from.iter().map(|(w, n)| format!("{n} from {w}")).collect();
         log(&format!(
-            "  bank {}: {} B of {} ({} named, {} only they reach), {} B free; {} entries, direct calls {}",
+            "  bank {}: {} B of {} ({} named, {} only they reach), {} B free; {} entries ({} through tables), direct calls {}",
             b.name,
             b.bytes,
             l.pages.bank_window * PAGE_SIZE,
@@ -1721,6 +1722,7 @@ pub fn print_summary(l: &Layout) {
             b.absorbed,
             b.free,
             b.entries.len(),
+            b.pointers.len(),
             if from.is_empty() { "none".into() } else { from.join(", ") }
         ));
     }

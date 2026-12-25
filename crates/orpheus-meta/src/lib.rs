@@ -9,9 +9,9 @@
 //! UTF-16, UTF-8; tag- and frame-level unsynchronisation; extended
 //! headers; compressed and encrypted frames skipped), ID3v1/1.1, APEv2,
 //! FLAC metadata (Vorbis comments, PICTURE), RIFF `LIST/INFO` and `id3 `
-//! chunks, AIFF `ID3 ` chunks; LRC lyric files, ID3 `SYLT`/`USLT` lyric
-//! frames. MP4 `ilst` and Ogg comment headers come with their containers
-//! (AU-10, AU-7).
+//! chunks, AIFF `ID3 ` chunks, MP4 `ilst` items; LRC lyric files, ID3
+//! `SYLT`/`USLT` lyric frames. Ogg comment headers come with their
+//! container (AU-7).
 //!
 //! Bounded memory: every text field is at most 127 bytes of UTF-8;
 //! pictures and lyrics are recorded as locations (offset, length), never
@@ -31,6 +31,7 @@ mod id3;
 mod io;
 pub mod length;
 pub mod lrc;
+mod mp4;
 mod riff;
 pub mod sylt;
 pub mod text;
@@ -292,6 +293,7 @@ enum Phase {
     Leading(Option<id3::Id3>),
     Flac(flac::Flac),
     Riff(riff::Riff),
+    Mp4(mp4::Mp4),
     /// ID3v1 and APEv2 at the end of the file.
     Trailing(ape::Tail),
     Done,
@@ -304,13 +306,21 @@ pub struct TagReader {
     format: Format,
     opts: Opts,
     phase: Phase,
+    /// Playing time, if the tags' container has it (MP4).
+    ms: Option<u32>,
     scratch: [u8; BUF],
 }
 
 impl TagReader {
     #[must_use]
     pub fn new(format: Format, opts: Opts) -> Self {
-        Self { format, opts, phase: Phase::Leading(None), scratch: [0; BUF] }
+        Self { format, opts, phase: Phase::Leading(None), ms: None, scratch: [0; BUF] }
+    }
+
+    /// The playing time found on the way (MP4 only), after `Done`.
+    #[must_use]
+    pub fn duration_ms(&self) -> Option<u32> {
+        self.ms
     }
 
     pub fn step(&mut self, src: &mut dyn SeekSource, tags: &mut Tags) -> Result<MetaStep, MetaError> {
@@ -344,6 +354,11 @@ impl TagReader {
                 }
                 Phase::Flac(f) => f.step(src, tags, &self.opts, &mut self.scratch)?,
                 Phase::Riff(r) => r.step(src, tags, &self.opts, &mut self.scratch)?,
+                Phase::Mp4(m) => {
+                    let p = m.step(src, tags, &mut self.scratch)?;
+                    self.ms = m.ms;
+                    p
+                }
                 Phase::Trailing(t) => t.step(src, tags, &self.opts, &mut self.scratch)?,
                 Phase::Done => return Ok(MetaStep::Done),
             };
@@ -352,6 +367,8 @@ impl TagReader {
                 Progress::Done => {
                     self.phase = match self.phase {
                         Phase::Flac(_) | Phase::Riff(_) => Phase::Trailing(ape::Tail::new(self.format)),
+                        // Raw AAC under the same extension: ID3v1, APE.
+                        Phase::Mp4(m) if m.other() => Phase::Trailing(ape::Tail::new(self.format)),
                         _ => Phase::Done,
                     };
                 }
@@ -364,6 +381,7 @@ impl TagReader {
         match self.format {
             Format::Flac => Phase::Flac(flac::Flac::new()),
             Format::Wav | Format::Aiff => Phase::Riff(riff::Riff::new(self.format == Format::Aiff)),
+            Format::Mp4 => Phase::Mp4(mp4::Mp4::new()),
             _ => Phase::Trailing(ape::Tail::new(self.format)),
         }
     }

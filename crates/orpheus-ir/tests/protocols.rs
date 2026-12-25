@@ -202,3 +202,19 @@ fn out_of_range_is_refused() {
         assert!(c.encode(false, &mut s).is_err(), "{c:?}");
     }
 }
+
+/// Every protocol's first frame and repeat fit the 256 segments the jack
+/// tools' service takes (`CODE_SEGMENTS`); only long raw codes need more.
+#[test]
+fn protocols_fit_the_jack_service() {
+    let mut longest = 0;
+    for p in Protocol::ALL {
+        for (d, f) in [(0, 0), (1, 1), (5, 0x2A), (0xF, 0x3F)] {
+            let mut s = Signal::new();
+            code(p, d, None, f).encode(false, &mut s).unwrap();
+            longest = longest.max(s.once().len() + s.repeat().len());
+        }
+    }
+    assert!((100..=256).contains(&longest), "{longest} segments");
+    println!("longest: {longest} segments");
+}

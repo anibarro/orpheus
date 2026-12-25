@@ -54,7 +54,8 @@ together)
   owner of the jack takes frames from it while `Deck::sending()`, or the
   deck passes its `Code` to `JackService::jack_code` / `jack_release`. For
   the second, `CODE_SEGMENTS` is 256 there and `MAX_DURS` 640 here: every
-  built-in protocol fits 256, long raw codes (air conditioners) do not.
+  built-in protocol fits (at most 102 segments, tested); long raw codes (air
+  conditioners) may not.
 * `IrService` in the firmware: `ir_request` runs `ir::card::run` in the card
   task and sends the service event `other::IR` (20) when done;
   `IrState::poll` every ~20 ms while the state exists (event when it returns

@@ -67,8 +67,8 @@ themselves; the screen may be off.
 * Music goes on, lowered. The radio stops. An alarm or a recording holds
   the reading until it is over.
 * It goes on at the same sentence after a pause, a stop or a restart.
-* Books marked as another language than English are not read ("Reads
-  English only").
+* Books marked as another language than English, or in another script, are
+  not read ("Reads English only").
 
 ## Reading settings
 

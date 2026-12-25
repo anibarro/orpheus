@@ -2349,8 +2349,8 @@ feature `read-aloud`, on by default; not yet run on the player).**
   saving rules), so pause, stop, switching off and opening the book again
   all resume at the sentence.
 * **Language** (D-14): a book whose `dc:language` or FB2 `<lang>` is not
-  English is not read. No language
-  given: read. ("Reads English only.")
+  English is not read ("Reads English only"). No language given: read if
+  the page's text is mostly Latin letters.
 * **Gaps** (host model, `sim/tests/read_aloud_gaps.rs`, with the measured
   costs of 04 §8; the page's drawing assumed 40 ms, not measured): whole
   books of 2, 6 and 12 chapters at 1×, 4× and 10×, alone and over music,

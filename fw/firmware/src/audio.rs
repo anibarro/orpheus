@@ -2119,12 +2119,12 @@ async fn pause(
 /// The paused loops' wait (codecs, synth): 200 ms, or speech to take (the
 /// screen reader alone while paused, TTS-3), or an `ls` to answer
 /// ([`PAUSED_CMDS`]).
-pub(super) async fn paused_wait(vol: &mut Volume<'static, Card>) {
+pub(super) async fn paused_wait(vol: &mut Volume<'static, Card>, spare: &mut [u8]) {
     if let Either3::Third(c) = select3(Timer::after_millis(200), speech::wait(), PAUSED_CMDS.receive()).await
     {
         let text = core::str::from_utf8(&c.text[..c.len]).unwrap_or("");
         if let Some(p) = text.strip_prefix("ls ") {
-            Apart(ls(vol, p.trim())).await;
+            Apart(ls(vol, p.trim(), spare)).await;
         }
     }
 }
@@ -2559,11 +2559,12 @@ async fn play_file(
     let end = 'play: loop {
         // While paused, wait for a request (one per pass).
         let polled = if b.paused && !b.fading {
-            let got = match select3(media::PLAY.receive(), media::REQS.receive(), paused_wait(vol)).await {
-                Either3::First(r) => Some(Ok(r)),
-                Either3::Second(r) => Some(Err(r)),
-                Either3::Third(()) => None,
-            };
+            let got =
+                match select3(media::PLAY.receive(), media::REQS.receive(), paused_wait(vol, spare)).await {
+                    Either3::First(r) => Some(Ok(r)),
+                    Either3::Second(r) => Some(Err(r)),
+                    Either3::Third(()) => None,
+                };
             if let Some(e) = Apart(head(&mut b, got, dec, ring, vol, srv, out, spare)).await {
                 break 'play e;
             }
@@ -2721,7 +2722,9 @@ async fn resolve_dir(
     Some((entry, start))
 }
 
-async fn ls(vol: &mut Volume<'static, Card>, path: &str) {
+/// `buf`: a reply's worth of the arena (RAM-1: not in the future, which
+/// lies in the player's while a track is paused).
+async fn ls(vol: &mut Volume<'static, Card>, path: &str, buf: &mut [u8]) {
     let Ok(mut cur) = vol.open_dir(path).await else {
         reply(|w| {
             w.s(b"no such directory");
@@ -2730,7 +2733,7 @@ async fn ls(vol: &mut Volume<'static, Card>, path: &str) {
     };
     let mut e = DirEntry::new();
     use orpheus_proto::devchan::{LS_FOOTER, REPLY_LEN, ls_fits};
-    let mut out = [0u8; REPLY_LEN - LS_FOOTER];
+    let Some(out) = buf.get_mut(..REPLY_LEN - LS_FOOTER) else { return };
     let mut n = 0;
     let mut count = 0;
     while let Ok(true) = vol.read_dir(&mut cur, &mut e).await {
@@ -4155,7 +4158,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 }),
             }
         } else if let Some(p) = text.strip_prefix("ls ") {
-            Apart(ls(vol, p.trim())).await;
+            Apart(ls(vol, p.trim(), arena)).await;
         } else if let Some(a) = text.strip_prefix("synth") {
             Apart(synth::command(a.trim(), ring, arena)).await;
         } else if let Some(p) = text.strip_prefix("play ") {

@@ -350,25 +350,29 @@ async fn scan(vol: &mut Vol, buf: &mut [u8]) {
     let running = running_build();
     let mut n = 0usize;
     for (dir, top) in [("/", true), ("/.orpheus/update", false)] {
-        let Ok(mut cur) = vol.open_dir(dir).await else { continue };
-        let mut e = DirEntry::new();
         // Names first (the directory cursor is in use while reading).
         let mut names = [[0u8; PATH_MAX]; UPDATE_FILES];
         let mut lens = [0usize; UPDATE_FILES];
         let mut k = 0;
-        while let Ok(true) = vol.read_dir(&mut cur, &mut e).await {
-            if k + n >= UPDATE_FILES {
-                break;
+        {
+            // Gone before the files are opened: the entry (888 B) and an
+            // open are not in the future at once (RAM-1).
+            let Ok(mut cur) = vol.open_dir(dir).await else { continue };
+            let mut e = DirEntry::new();
+            while let Ok(true) = vol.read_dir(&mut cur, &mut e).await {
+                if k + n >= UPDATE_FILES {
+                    break;
+                }
+                let name = e.name();
+                let prefix = if top { "/" } else { "/.orpheus/update/" };
+                if e.is_dir() || !is_update_name(name, top) || prefix.len() + name.len() > PATH_MAX {
+                    continue;
+                }
+                names[k][..prefix.len()].copy_from_slice(prefix.as_bytes());
+                names[k][prefix.len()..prefix.len() + name.len()].copy_from_slice(name.as_bytes());
+                lens[k] = prefix.len() + name.len();
+                k += 1;
             }
-            let name = e.name();
-            let prefix = if top { "/" } else { "/.orpheus/update/" };
-            if e.is_dir() || !is_update_name(name, top) || prefix.len() + name.len() > PATH_MAX {
-                continue;
-            }
-            names[k][..prefix.len()].copy_from_slice(prefix.as_bytes());
-            names[k][prefix.len()..prefix.len() + name.len()].copy_from_slice(name.as_bytes());
-            lens[k] = prefix.len() + name.len();
-            k += 1;
         }
         for j in 0..k {
             let Ok(path) = core::str::from_utf8(&names[j][..lens[j]]) else { continue };

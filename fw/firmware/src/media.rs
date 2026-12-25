@@ -1083,13 +1083,14 @@ impl Server {
         }
     }
 
-    async fn cursor(vol: &mut Vol, entry: Option<FileRef>) -> Option<DirCursor> {
+    /// `e` is only scratch: the caller has a [`DirEntry`] for the listing
+    /// anyway (888 B of the card task's future each, RAM-1).
+    async fn cursor(vol: &mut Vol, entry: Option<FileRef>, e: &mut DirEntry) -> Option<DirCursor> {
         match entry {
             None => Some(vol.root()),
             Some(f) => {
-                let mut e = DirEntry::new();
-                vol.open_locator(loc(f), &mut e).await.ok()?;
-                vol.dir_cursor(&e).ok()
+                vol.open_locator(loc(f), e).await.ok()?;
+                vol.dir_cursor(e).ok()
             }
         }
     }
@@ -1293,7 +1294,8 @@ impl Server {
         self.lgen = self.lgen.wrapping_add(1);
         let lgen = self.lgen;
         let listing_of = |count, sorted| Listing { dir, count, sorted, complete: true };
-        let Some(start) = Self::cursor(vol, entry).await else {
+        let mut e = DirEntry::new();
+        let Some(start) = Self::cursor(vol, entry, &mut e).await else {
             self.dircl = u32::MAX;
             critical_section::with(|cs| {
                 let mut w = BROWSE.borrow(cs).borrow_mut();
@@ -1313,7 +1315,6 @@ impl Server {
             return;
         }
         let mut cur = start;
-        let mut e = DirEntry::new();
         // The index's signature covers every entry, shown or not.
         let mut sig = Signature::default();
         let mut n = 0u32;
@@ -1575,7 +1576,7 @@ impl Server {
     /// The listing (published unsorted) has no current index: its folder's
     /// cursor read again for the background build (`Job::Unsorted`).
     async fn unsorted(&mut self, vol: &mut Vol) {
-        if let Some(start) = Self::cursor(vol, self.entry).await {
+        if let Some(start) = Self::cursor(vol, self.entry, &mut DirEntry::new()).await {
             self.want_build(start, Spec::from(self.filter));
         }
     }
@@ -1591,6 +1592,7 @@ impl Server {
         mut skip: u32,
         mut n: u32,
     ) {
+        let mut e = DirEntry::new();
         let mut cur = match cur {
             Some(c) => c,
             None => {
@@ -1598,14 +1600,13 @@ impl Server {
                 // asked for one by one after it.
                 crate::audio::piece_left();
                 let k = ((start / WINDOW) as usize).min(CHECKPOINTS - 1);
-                let Some(mut c) = Self::cursor(vol, self.entry).await else { return };
+                let Some(mut c) = Self::cursor(vol, self.entry, &mut e).await else { return };
                 if vol.seek_dir(&mut c, self.checkpoints[k]).await.is_err() {
                     return;
                 }
                 c
             }
         };
-        let mut e = DirEntry::new();
         while n < WINDOW {
             if !crate::audio::piece_left() {
                 self.job = Some(Job::Win { cur: Some(cur), start, skip, n });
@@ -1921,7 +1922,7 @@ impl Server {
         }
         let start = first.saturating_sub(WINDOW / 4).min(self.count.saturating_sub(1));
         let k = ((start / WINDOW) as usize).min(CHECKPOINTS - 1);
-        let Some(mut cur) = Self::cursor(vol, self.entry).await else { return };
+        let Some(mut cur) = Self::cursor(vol, self.entry, &mut e).await else { return };
         if vol.seek_dir(&mut cur, self.checkpoints[k]).await.is_err() {
             return;
         }
@@ -2217,8 +2218,8 @@ impl Server {
         self.qlen = 0;
         self.queue_id = 0;
         let mut found = None;
-        let mut cur = Self::cursor(vol, entry).await?;
         let mut e = DirEntry::new();
+        let mut cur = Self::cursor(vol, entry, &mut e).await?;
         while (self.qlen as usize) < QUEUE {
             match vol.read_dir(&mut cur, &mut e).await {
                 Ok(true) => {}

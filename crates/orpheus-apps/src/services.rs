@@ -1948,6 +1948,15 @@ pub mod other {
     pub const SEQ: u16 = 11;
     /// Settings › Storage: card work ended (`StorageService::storage_outcome`).
     pub const STORAGE: u16 = 12;
+    /// Playback: `value` is one of [`super::player_event`].
+    pub const PLAYER: u16 = 13;
+}
+
+/// Values of [`other::PLAYER`].
+pub mod player_event {
+    /// A Monkey's Audio file of a level the player has neither the memory
+    /// nor the time for was skipped.
+    pub const APE_LEVEL: u32 = 1;
 }
 
 /// Browser order (Files menu › Sort).

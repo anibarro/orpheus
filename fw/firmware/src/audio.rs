@@ -63,7 +63,7 @@ use orpheus_audio::pcm::{self, Book, Fed, Feeder, Look, Reading, Sink};
 use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
 use orpheus_audio::{
-    ByteSource, ContainerInfo, OpenError, PcmBlock, Probe, SeekSource, SeekStep, SourceError, Step,
+    ByteSource, ContainerInfo, OpenError, PcmBlock, Probe, SeekSource, SeekStep, SourceError, Step, Unsupported,
     StreamRing, probe,
 };
 use orpheus_fs::{CacheSlot, DirEntry, File, MountOptions, OpenMode, Volume};
@@ -2454,7 +2454,13 @@ async fn play_file(
                 Err(OpenError::NeedData(_)) if !ring.eof() => {
                     ring.fill(vol, None).await;
                 }
-                Err(OpenError::Unsupported(u)) => return Err(u.reason().as_bytes()),
+                Err(OpenError::Unsupported(u)) => {
+                    // The user hears why. (Read ahead: when its turn comes.)
+                    if matches!(u, Unsupported::Compression(_)) && !st.gapless {
+                        media::player_update(|p| p.ape_level = p.ape_level.wrapping_add(1));
+                    }
+                    return Err(u.reason().as_bytes());
+                }
                 Err(_) => return Err(b"unsupported stream"),
             }
         }

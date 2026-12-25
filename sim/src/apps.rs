@@ -1139,6 +1139,14 @@ impl Host for HostServices {
                 });
                 evs.push(Event::Service(ServiceEvent::Other { kind: services::other::LIBRARY, value: 0 }));
             }
+            // A file the player had to skip.
+            "skipped" => {
+                anyhow::ensure!(v == "ape-level", "skipped: ape-level");
+                evs.push(Event::Service(ServiceEvent::Other {
+                    kind: services::other::PLAYER,
+                    value: services::player_event::APE_LEVEL,
+                }));
+            }
             "queue" => {
                 // Start an album: takk, kino, yoasobi, podcast; midi writes
                 // the MIDI demo songs to /Music/MIDI first (MIDI-1).

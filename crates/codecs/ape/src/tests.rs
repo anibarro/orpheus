@@ -416,7 +416,7 @@ fn seeks_in_a_file_with_more_frames_than_entries() {
     let want: Vec<i32> = pcm.iter().map(|&s| s << 8).collect();
     let mut f = encoder::encode(&pcm, 1000, LEN, false);
     let total = (pcm.len() / 2) as u64;
-    let mut at = |f: &[u8], to: u64| {
+    let at = |f: &[u8], to: u64| {
         let mut src = SliceSource::ring(f, 16 * 1024);
         let mut arena = std::vec![0u8; arena_for(u32::MAX)];
         let (mut d, info) = ApeDecoder::open(&mut src, &mut arena, &HINT).unwrap();

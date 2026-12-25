@@ -1244,6 +1244,7 @@ strings! {
     TapeTurnedShort = "Side B",
     TapeCardFullShort = "Card full",
     TapeCardErrorShort = "Card error",
+    ApeLevelTooHigh = "APE level too high",
 }
 
 /// Number of strings.

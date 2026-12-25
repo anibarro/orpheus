@@ -69,7 +69,7 @@ use orpheus_ui::gfx::Gfx;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, ScreenId, ScreenSet, Wants};
 
-use crate::services::{Services, UsbMode, bt_event, other, radio_event, tools_event};
+use crate::services::{Services, UsbMode, bt_event, other, player_event, radio_event, tools_event};
 use crate::settings::id;
 use crate::strings::Str;
 
@@ -701,8 +701,11 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             // The timer or an alarm rings: the alert goes over whatever
             // is shown (an older alert under it closes itself).
             ServiceEvent::Other { kind: other::TOOLS, value: tools_event::ALERT } => Nav::Push(ALERT, Arg(0)),
-            ServiceEvent::CardRemoved => {
-                cx.ui.toast(lang.get(Str::CardRemoved));
+            // One call for both: this frame is on the deepest stack chain.
+            ServiceEvent::CardRemoved
+            | ServiceEvent::Other { kind: other::PLAYER, value: player_event::APE_LEVEL } => {
+                let removed = matches!(se, ServiceEvent::CardRemoved);
+                cx.ui.toast(lang.get(if removed { Str::CardRemoved } else { Str::ApeLevelTooHigh }));
                 Nav::Stay
             }
             ServiceEvent::SettingChanged(k) if [id::THEME.0, id::ACCENT.0, id::LANGUAGE.0].contains(&k) => {

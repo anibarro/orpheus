@@ -147,12 +147,28 @@ pub fn request(r: Req) {
         Req::Rescan(_) if test => Req::Rescan(Scope::Test),
         r => r,
     };
-    ui_shelf().request(r);
+    let sh = ui_shelf();
+    sh.request(r);
+    sh.asked = false;
+    work();
+}
+
+/// The model has work for the card task: it is woken.
+pub fn work() {
     if !WORK.swap(true, Ordering::AcqRel) {
         // The idle loop waits for a request; while a track plays the
         // chores see `WORK`. A full queue: the idle loop looks at `WORK`
         // before it waits again.
         let _ = media::try_request(media::Req::Books);
+    }
+}
+
+/// Read aloud (BOOK-3): the voice has news for the UI (text wanted, a
+/// word reached), its loop is to run.
+#[cfg(feature = "read-aloud")]
+pub fn wake() {
+    if !WOKEN.swap(true, Ordering::AcqRel) {
+        media::ready(TAG);
     }
 }
 

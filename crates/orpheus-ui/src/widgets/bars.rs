@@ -73,6 +73,7 @@ pub fn draw_status_bar(g: &mut Gfx<'_>, s: &Status, title: Option<&str>) {
         Source::Paused => Some((&icons::PAUSE, text)),
         Source::Recording => Some((&icons::RECORD, warn)),
         Source::Radio => Some((&icons::FM, text)),
+        Source::Jack => Some((&icons::JACK, warn)),
     };
     if s.locked {
         wanted[3] = Some((&icons::LOCK, text));

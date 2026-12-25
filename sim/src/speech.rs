@@ -10,10 +10,17 @@
 //! for is logged with its time ([`SimSpeech::log`]); the audio timeline
 //! (silence included) is kept for hashing ([`SimSpeech::audio_hash`]) and
 //! WAV export ([`SimSpeech::wav`]).
+//!
+//! It is also the voice of read aloud ([`Aloud`](orpheus_books::aloud),
+//! BOOK-3): the book's text passes the same queue in pieces, the screen
+//! reader's speech cuts it off, as in the firmware (`fw/firmware/src/
+//! speech.rs`). Every word read is logged with its time
+//! ([`SimSpeech::read_words`]).
 
+use orpheus_books::aloud::{self, Run};
 use orpheus_tts::mix::{self, MusicMode};
-use orpheus_tts::{Config as TtsConfig, Options, Speaker, Speed, Stop, Voice};
-use orpheus_ui::a11y::{Config, Earcon, SpeechService, Tone, Utterance, UtteranceQueue};
+use orpheus_tts::{Config as TtsConfig, Event as Spoken, Options, Speaker, Speed, Stop, Voice};
+use orpheus_ui::a11y::{Config, Earcon, Piece, SpeechService, Tone, Utterance, UtteranceQueue};
 use orpheus_ui::text::StrBuf;
 
 /// The speech output rate.
@@ -27,6 +34,8 @@ pub enum Said {
     /// Speech was silenced (only logged when something was sounding or
     /// queued).
     Stop(u64),
+    /// Read aloud began at this place of the book.
+    Read(u64, u32),
 }
 
 impl Said {
@@ -38,6 +47,7 @@ impl Said {
             Said::Text(t, s) => format!("{t:7} say {s}"),
             Said::Earcon(t, e) => format!("{t:7} earcon {}", e.name()),
             Said::Stop(t) => format!("{t:7} stop"),
+            Said::Read(t, at) => format!("{t:7} read {at}"),
         }
     }
 }
@@ -45,7 +55,30 @@ impl Said {
 enum Playing {
     Idle,
     Speech,
-    Tone { tone: Tone, at: u32 },
+    Tone {
+        tone: Tone,
+        at: u32,
+    },
+    /// The book; `end`: all of its text was fed.
+    Read {
+        base: u32,
+        end: bool,
+    },
+}
+
+/// Read aloud's text, as [`aloud::Voice::heard`] tells.
+#[derive(Default)]
+struct Reading {
+    on: bool,
+    run: Run,
+    heard: Option<u32>,
+    watch: u32,
+    /// The reader is to look (the firmware wakes the UI task).
+    poke: bool,
+    /// Other speech sounds or waits; a start was refused for it.
+    other: bool,
+    refused: bool,
+    cfg: Option<Config>,
 }
 
 /// See the module documentation.
@@ -78,6 +111,11 @@ pub struct SimSpeech {
     /// lowest music gain (Q16) they had (Music while speaking › Lowered).
     pub ducked: u64,
     pub duck_min: u32,
+    reading: Reading,
+    /// The words of the book as they were spoken: time (ms), place.
+    pub read_words: Vec<(u64, u32)>,
+    /// Samples of silence because the book's text came too late.
+    pub read_late: u64,
 }
 
 impl Default for SimSpeech {
@@ -120,7 +158,61 @@ impl SimSpeech {
             music: false,
             ducked: 0,
             duck_min: mix::Q16_ONE,
+            reading: Reading::default(),
+            read_words: Vec::new(),
+            read_late: 0,
         }
+    }
+
+    /// The voice, speed and gains of read aloud, from the next word on.
+    pub fn configure_read(&mut self, cfg: &Config) {
+        self.reading.cfg = Some(*cfg);
+    }
+
+    /// The reader is to look (since the last call).
+    pub fn take_poke(&mut self) -> bool {
+        core::mem::take(&mut self.reading.poke)
+    }
+
+    /// The last word of the book spoken.
+    #[must_use]
+    pub fn read_at(&self) -> Option<u32> {
+        self.reading.heard
+    }
+
+    /// `read=` and `heard=` of the firmware's `ui speech` (0 none, 1 under
+    /// way, 2 cut off, 3 spoken to the end; the last word's place).
+    #[must_use]
+    pub fn read_status(&self) -> (u32, u32) {
+        let run = match self.reading.run {
+            Run::Going => u32::from(self.reading.on),
+            Run::Cut => 2,
+            Run::Done => 3,
+        };
+        (run, self.reading.heard.unwrap_or(u32::MAX))
+    }
+
+    /// The screen reader speaks: what is being read is dropped.
+    fn cut(&mut self) {
+        if self.reading.on {
+            self.silence();
+            self.reading.on = false;
+            self.reading.run = Run::Cut;
+            self.reading.poke = true;
+        }
+    }
+
+    fn silence(&mut self) {
+        self.queue.clear();
+        self.reading.other = false;
+        if !matches!(self.playing, Playing::Idle | Playing::Tone { .. }) {
+            self.speaker.stop(Stop::Now);
+        }
+        self.playing = match self.playing {
+            // The speaker's fade is rendered.
+            Playing::Speech | Playing::Read { .. } => Playing::Speech,
+            _ => Playing::Idle,
+        };
     }
 
     /// Something sounds or waits.
@@ -178,14 +270,36 @@ impl SimSpeech {
         }
     }
 
-    fn apply(&mut self) {
-        self.gain = mix::speech_q15(self.cfg.volume);
-        self.mode = MusicMode::from_index(self.cfg.music);
-        let want = (self.cfg.rate, self.cfg.voice, self.cfg.pitch);
+    fn apply(&mut self, cfg: Config) {
+        self.gain = mix::speech_q15(cfg.volume);
+        self.mode = MusicMode::from_index(cfg.music);
+        let want = (cfg.rate, cfg.voice, cfg.pitch);
         if self.applied != Some(want) {
-            self.speaker.set_speed(Speed::from_quarters(self.cfg.rate.clamp(1, 40)));
-            self.speaker.set_voice(voice(&self.cfg));
+            self.speaker.set_speed(Speed::from_quarters(cfg.rate.clamp(1, 40)));
+            self.speaker.set_voice(voice(&cfg));
             self.applied = Some(want);
+        }
+    }
+
+    /// The book's text from the queue into the speaker, as much as it
+    /// takes. True once all of it went in.
+    fn feed_read(&mut self) -> bool {
+        let mut buf = [0u8; 64];
+        loop {
+            match self.queue.read(&mut buf) {
+                Piece::Bytes(n) => {
+                    let took = self.speaker.feed(&buf[..n]);
+                    self.queue.read_taken(took);
+                    if took < n {
+                        return false;
+                    }
+                }
+                Piece::Later => return false,
+                Piece::End => {
+                    self.speaker.finish();
+                    return true;
+                }
+            }
         }
     }
 
@@ -194,7 +308,7 @@ impl SimSpeech {
         let mut text = StrBuf::<255>::new();
         match self.queue.pop(&mut text) {
             Some(Utterance::Text) => {
-                self.apply();
+                self.apply(self.cfg);
                 let mut rest = text.as_str().as_bytes();
                 while !rest.is_empty() {
                     let n = self.speaker.feed(rest);
@@ -211,7 +325,12 @@ impl SimSpeech {
                 self.mode = MusicMode::from_index(self.cfg.music);
                 self.playing = Playing::Tone { tone: e.tone(), at: 0 };
             }
-            None => self.playing = Playing::Idle,
+            Some(Utterance::Read(base)) => self.playing = Playing::Read { base, end: false },
+            None => {
+                self.playing = Playing::Idle;
+                self.reading.other = false;
+                self.reading.poke |= core::mem::take(&mut self.reading.refused);
+            }
         }
     }
 
@@ -238,6 +357,43 @@ impl SimSpeech {
                     frames -= got;
                     if got < n || self.speaker.is_idle() {
                         self.playing = Playing::Idle;
+                    }
+                }
+                Playing::Read { base, end } => {
+                    self.apply(self.reading.cfg.unwrap_or(self.cfg));
+                    let end = end || self.feed_read();
+                    self.playing = Playing::Read { base, end };
+                    let n = frames.min(block.len());
+                    let (mut words, mut k) = ([0u32; 64], 0);
+                    let got = self.speaker.render(&mut block[..n], |_, e| {
+                        if let Spoken::Word { pos, .. } = e {
+                            words[k.min(63)] = base + pos;
+                            k += 1;
+                        }
+                    });
+                    for &w in &words[..k.min(64)] {
+                        self.read_words.push((self.now_ms, w));
+                        self.reading.poke |= w >= self.reading.watch
+                            && self.reading.heard.is_none_or(|h| h < self.reading.watch);
+                        self.reading.heard = Some(w);
+                    }
+                    self.reading.poke |= !end && self.queue.free() >= 512;
+                    for &s in &block[..got] {
+                        self.put(s);
+                    }
+                    frames -= got;
+                    if end && self.speaker.is_idle() {
+                        self.playing = Playing::Idle;
+                        self.reading.on = false;
+                        self.reading.run = Run::Done;
+                        self.reading.poke = true;
+                    } else if got < n {
+                        // The text is late: silence until it comes.
+                        self.read_late += frames as u64;
+                        for _ in 0..frames {
+                            self.put(0);
+                        }
+                        return;
                     }
                 }
                 Playing::Tone { tone, at } => {
@@ -331,26 +487,67 @@ impl SpeechService for SimSpeech {
         if self.busy() {
             self.log.push(Said::Stop(self.now_ms));
         }
-        self.queue.clear();
-        match self.playing {
-            Playing::Speech => self.speaker.stop(Stop::Now),
-            Playing::Tone { .. } => self.playing = Playing::Idle,
-            Playing::Idle => {}
-        }
+        self.cut();
+        self.silence();
     }
 
     fn say(&mut self, text: &str) {
+        self.cut();
         self.log.push(Said::Text(self.now_ms, text.to_string()));
-        self.queue.push_text(text);
+        self.reading.other |= self.queue.push_text(text);
     }
 
     fn earcon(&mut self, e: Earcon) {
+        self.cut();
         self.log.push(Said::Earcon(self.now_ms, e));
-        self.queue.push_earcon(e);
+        self.reading.other |= self.queue.push_earcon(e);
     }
 
     fn configure(&mut self, cfg: &Config) {
         self.cfg = *cfg;
+    }
+}
+
+impl aloud::Voice for SimSpeech {
+    fn start(&mut self, base: u32) -> bool {
+        // The screen reader first.
+        if self.reading.other {
+            self.reading.refused = true;
+            return false;
+        }
+        self.queue.push_read(base);
+        self.reading = Reading { on: true, watch: u32::MAX, cfg: self.reading.cfg, ..Reading::default() };
+        self.log.push(Said::Read(self.now_ms, base));
+        true
+    }
+
+    fn room(&self) -> usize {
+        // A piece's tag and length, and the end's tag.
+        self.queue.free().saturating_sub(4)
+    }
+
+    fn feed(&mut self, text: &[u8]) {
+        self.queue.push_read_text(text);
+    }
+
+    fn finish(&mut self) {
+        self.queue.push_read_end();
+    }
+
+    fn stop(&mut self) {
+        if self.reading.on {
+            self.log.push(Said::Stop(self.now_ms));
+            self.silence();
+            self.reading.on = false;
+        }
+    }
+
+    fn heard(&self) -> (Option<u32>, Run) {
+        (self.reading.heard, self.reading.run)
+    }
+
+    fn watch(&mut self, at: u32) {
+        self.reading.watch = at;
     }
 }
 

@@ -224,6 +224,18 @@ def sequencer():
     return im
 
 
+def jack_tools():
+    """A 3.5 mm plug (tip, ring, sleeve, body) and a sine wave from it."""
+    im, d = canvas()
+    d.polygon([p(2, 5), p(4, 3), p(6, 5), p(5.5, 7), p(2.5, 7)], fill=255)
+    d.rectangle([p(2, 8), p(6, 10)], fill=255)
+    d.rectangle([p(2, 11), p(6, 14)], fill=255)
+    d.rounded_rectangle([p(1, 15), p(7, 21)], radius=S, fill=255)
+    pts = [p(9 + t * 13 / 60, 12 - 7 * math.sin(2 * math.pi * t / 60)) for t in range(61)]
+    d.line(pts, fill=255, width=2 * S, joint="curve")
+    return im
+
+
 def warning():
     im, d = canvas()
     d.polygon([p(12, 2), p(22.5, 21), p(1.5, 21)], fill=255)
@@ -287,6 +299,7 @@ ICONS = [
     ("LYRE", lyre),
     ("BOOKS", books),
     ("SEQUENCER", sequencer),
+    ("JACK_TOOLS", jack_tools),
 ]
 
 

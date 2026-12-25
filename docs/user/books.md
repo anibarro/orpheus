@@ -59,5 +59,4 @@ saved before Books existed, Books is missing: switch it on in
 
 ## Not yet
 
-**In progress**: Read aloud (the player reading a book to you), pictures
-in EPUBs, hyphenation, and Markdown tables.
+**In progress**: pictures in EPUBs, hyphenation, and Markdown tables.

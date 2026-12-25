@@ -9,6 +9,8 @@ their notices travel with the code.
 |---|---|---|---|
 | `crates/codecs/opus/` | Rust port of the Opus reference decoder (libopus) | BSD-3-Clause (Xiph.Org and contributors) | `crates/codecs/opus/LICENSE-XIPH` |
 | `crates/codecs/speex/` | Rust port of the Speex decoder (libspeex 1.2.1) | BSD-3-Clause (Xiph.Org, Jean-Marc Valin and contributors) | `crates/codecs/speex/LICENSE-XIPH-SPEEX` |
+| `crates/codecs/wavpack/` | WavPack decoder, rewritten in Rust from the WavPack library 5.8.1 | BSD-3-Clause (David Bryant) | `crates/codecs/wavpack/LICENSE-WAVPACK` |
+| `crates/codecs/ape/` | Monkey's Audio decoder, rewritten in Rust from the Monkey's Audio SDK 13.73 | BSD-3-Clause (Matthew T. Ashland) | `crates/codecs/ape/LICENSE-MONKEYS-AUDIO` |
 | `crates/codecs/mp3/` | MP3 decoder crate (vendored, adapted) | MIT OR Apache-2.0 | `crates/codecs/mp3/LICENSE-MIT`, `LICENSE-APACHE` |
 | `crates/codecs/vorbis/` | Written from the Vorbis I specification; the floor1 inverse-dB table as copied by `lewton` | MIT OR Apache-2.0 (`lewton`) | see the crate's README |
 | `crates/orpheus-ui/fonts/` | DejaVu and Fira glyph data | DejaVu (Bitstream Vera) licence; SIL OFL 1.1 | `LICENSE-DejaVu.txt`, `LICENSE-Fira.txt` |

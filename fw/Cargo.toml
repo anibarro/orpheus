@@ -71,6 +71,12 @@ opt-level = "s"
 [profile.release.package.orpheus-codec-wav]
 opt-level = "s"
 
+[profile.release.package.orpheus-codec-wavpack]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-ape]
+opt-level = "s"
+
 [profile.release.package.orpheus-ogg]
 opt-level = "s"
 

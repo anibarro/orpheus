@@ -151,6 +151,10 @@ pub enum BrowseMode {
     /// USB Drive (05 §7.10): a folder of disk images; OK on one opens its
     /// options, other files are dimmed.
     DiskImages,
+    /// Jack tools › Peripherals (05 §7.19): `/Peripherals`; OK on a text
+    /// file opens it as a device profile.
+    #[cfg(feature = "jack")]
+    Profiles,
 }
 
 /// One folder.
@@ -199,6 +203,8 @@ impl FilesScreen {
             BrowseMode::Pictures => PICTURES,
             BrowseMode::Recordings => RECORDINGS,
             BrowseMode::DiskImages => DRIVE_FILES,
+            #[cfg(feature = "jack")]
+            BrowseMode::Profiles => super::PERIPHERALS,
         }
     }
 
@@ -258,6 +264,10 @@ impl FilesScreen {
             EntryKind::Dir => Nav::Push(self.same_screen(), Arg(e.child.0)),
             EntryKind::DiskImage => Nav::Push(DRIVE_OPTIONS, Arg(i)),
             _ if self.mode == BrowseMode::DiskImages => notice(Notice::Unsupported),
+            #[cfg(feature = "jack")]
+            EntryKind::Text if self.mode == BrowseMode::Profiles => Nav::Push(super::PERIPHERAL, Arg(i)),
+            #[cfg(feature = "jack")]
+            _ if self.mode == BrowseMode::Profiles => notice(Notice::Unsupported),
             EntryKind::Audio => {
                 let file = e.file;
                 cx.svc.command(PlayerCmd::PlayDir { dir: self.dir, start: Some(file), shuffle: false });
@@ -432,6 +442,13 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                     out.action(M_DELETE, l.get(Str::DeleteMenu));
                 }
             }
+            #[cfg(feature = "jack")]
+            None if self.mode == BrowseMode::Profiles => {
+                if focused.is_some() {
+                    out.action(M_PROPS, l.get(Str::Properties));
+                }
+                out.sub(M_SORT, l.get(Str::SortBy));
+            }
             None if self.mode == BrowseMode::DiskImages => {
                 if focused.is_some() {
                     out.action(M_PROPS, l.get(Str::Properties));
@@ -482,6 +499,8 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 BrowseMode::Pictures => Str::AppPictures,
                 BrowseMode::Recordings => Str::Recordings,
                 BrowseMode::DiskImages => Str::AppUsbDrive,
+                #[cfg(feature = "jack")]
+                BrowseMode::Profiles => Str::JackPeripherals,
             })),
             strip: StripUse::Auto,
             ..Wants::default()

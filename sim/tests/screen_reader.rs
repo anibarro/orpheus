@@ -80,6 +80,7 @@ impl SpeechService for Capture {
 const PLAY: &str = "set:queue=takk set:track=1 set:pos=47000";
 const BOOKS: &str = "set:books=on goto:Books wait:50 expect-screen:Books";
 const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen:Sequencer";
+const JACK: &str = "set:jack=on set:0x121D=1";
 const GRID: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 down ok wait:50 expect-screen:SeqGrid";
 const DRIVE: &str = "down*2 next ok wait:100 expect-screen:UsbDrive";
 const GAMES: &str = "set:games=on set:gameseed=7 prev*3 ok wait:100 expect-screen:Games";
@@ -199,6 +200,23 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
                 .into(),
         ),
         ("seq keys", format!("{GRID} down*8 menu down*10 ok wait:50 expect-screen:SeqKeys")),
+        ("jack tools", format!("{JACK} goto:JackTools")),
+        (
+            "jack profiles",
+            format!("{JACK} set:profiles=demo goto:JackTools down ok wait:50 expect-screen:Peripherals"),
+        ),
+        ("jack generator", format!("{JACK} goto:JackTools ok wait:50 expect-screen:Generator")),
+        ("jack sweep", format!("{JACK} set:0x1201=7 goto:JackTools ok wait:50 expect-screen:Generator")),
+        ("jack presets", format!("{JACK} goto:JackTools ok wait:50 menu ok wait:50 expect-screen:JackPresets")),
+        ("jack settings", format!("{JACK} goto:JackTools ok wait:50 menu down ok wait:50 expect-screen:JackSettings")),
+        (
+            "jack profile",
+            format!("{JACK} set:profiles=demo goto:JackTools down ok wait:50 down*3 ok wait:50 expect-screen:Peripheral"),
+        ),
+        (
+            "jack profile error",
+            format!("{JACK} set:profile=nope goto:JackTools down ok wait:50 ok wait:50 expect-screen:Peripheral"),
+        ),
     ];
     for g in 0..13 {
         v.push(("settings group", format!("prev ok down*{g} ok expect-screen:SettingsGroup")));
@@ -280,6 +298,12 @@ const ALL_SCREENS: &[&str] = &[
     "SeqSong",
     "SeqKeys",
     "SeqLive",
+    "JackTools",
+    "Generator",
+    "JackPresets",
+    "JackSettings",
+    "Peripherals",
+    "Peripheral",
 ];
 
 /// What the reader would say on entering what `s` shows, at `v`.

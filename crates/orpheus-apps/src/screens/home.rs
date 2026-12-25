@@ -130,6 +130,9 @@ impl HomeScreen {
 
 impl<S: Services + ?Sized> Screen<S> for HomeScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, _arg: Arg) {
+        // A held Back leaves the Jack tools from anywhere: all off.
+        #[cfg(feature = "jack")]
+        super::jack::close(cx.svc);
         self.load(cx.svc);
     }
 
@@ -189,6 +192,10 @@ impl<S: Services + ?Sized> Screen<S> for HomeScreen {
                         CardState::Unreadable => Nav::Push(NOTICE, Arg(Notice::CardUnreadable.arg())),
                         _ => Nav::Push(NOTICE, Arg(Notice::NoCard.arg())),
                     };
+                }
+                #[cfg(feature = "jack")]
+                if app == App::JackTools {
+                    return Nav::Push(super::JACK, Arg(0));
                 }
                 if app == App::Recorder && cx.svc.card() == CardState::Ready {
                     return Nav::Push(super::RECORDER, Arg(0));

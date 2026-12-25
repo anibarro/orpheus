@@ -224,6 +224,53 @@ fn seq_cases(add: &mut dyn FnMut(String, String)) {
         add(format!("seq_{name}_amber"), format!("@apps theme:amber {script}"));
     }
     seq2_cases(add);
+    jack_cases(add);
+}
+
+/// M18 Jack tools (JACK-1, JACK-3; 05 §7.17, §7.19): the list of tools,
+/// the signal generator's readouts (one frequency, a range, noise, two
+/// channels), its settings pages, presets and dialogs, the peripheral
+/// profiles of `docs/hardware/profiles/` (`set:profiles=demo`) and a
+/// profile with a mistake. `set:0x121D=1`: the note about USB was seen.
+fn jack_cases(add: &mut dyn FnMut(String, String)) {
+    let gen_ = "set:jack=on set:0x121D=1 goto:JackTools ok wait:50 expect-screen:Generator";
+    let list =
+        "set:jack=on set:0x121D=1 set:profiles=demo goto:JackTools down ok wait:50 expect-screen:Peripherals";
+    let open = |n: usize| format!("{list} down*{n} ok wait:50 expect-screen:Peripheral");
+    for t in THEMES {
+        for (name, script) in [
+            ("home", "set:jack=on prev*2".to_string()),
+            ("tools", "set:jack=on goto:JackTools wait:50 expect-screen:JackTools".into()),
+            ("ground", "set:jack=on goto:JackTools ok wait:50".into()),
+            ("gen", gen_.into()),
+            ("gen_playing", format!("{gen_} next ok wait:3100")),
+            ("gen_sweep", format!("{gen_} set:0x1201=7 next*2 up")),
+            ("gen_two", format!("{gen_} set:0x1205=3 set:0x1206=2 set:0x1207=440 set:0x1208=51 next*3")),
+            ("gen_loud", format!("{gen_} set:0x1204=0 ok wait:50")),
+            ("gen_menu", format!("{gen_} menu")),
+            ("page_signal", format!("{gen_} menu down ok expect-screen:JackSettings down*2 next*5")),
+            ("page_sweep", format!("{gen_} menu down*3 ok expect-screen:JackSettings down*5")),
+            ("page_output", format!("{gen_} menu down*4 ok expect-screen:JackSettings")),
+            ("presets", format!("{gen_} menu ok wait:50 expect-screen:JackPresets up*2")),
+            ("profiles", list.into()),
+            ("camera", open(0)),
+            ("camera_running", format!("{} down*3 ok wait:50 next ok wait:12500", open(0))),
+            ("servo", format!("{} next*3 ok wait:50 next ok wait:500", open(4))),
+            (
+                "profile_wrong",
+                String::from(
+                    "set:jack=on set:0x121D=1 set:profile=name_Test|level_-6|buton_~A~ goto:JackTools down ok wait:50 ok wait:50 expect-screen:Peripheral",
+                ),
+            ),
+        ] {
+            add(format!("jack_{name}_{t}"), format!("@apps theme:{t} {script}"));
+        }
+    }
+    add("jack_gen_amber".into(), format!("@apps theme:amber {gen_}"));
+    add(
+        "jack_status_music".into(),
+        format!("@apps set:queue=takk set:track=1 {gen_} ok wait:200 menu down ok"),
+    );
 }
 
 /// M17 Sequencer, SEQ-2: the demo song "Tram Lights" (`set:seqsong=1`:
@@ -349,6 +396,24 @@ fn books_cases(add: &mut dyn FnMut(String, String)) {
         ("goto_set", format!("{} ok wait:50 down*3 ok up*7 next*2", open(4))),
         ("goto_done", format!("{} ok wait:50 down*3 ok next*5 ok wait:50 expect-screen:Reader", open(4))),
         ("quick_menu", format!("{} menu", open(4))),
+        // BOOK-3: read aloud, the sentence marked.
+        ("read_aloud", format!("{} menu up ok wait:1500", open(0))),
+        ("read_aloud_across", format!("{} menu up ok wait:500 next*3 wait:1500", open(1))),
+        ("read_aloud_paused", format!("{} menu up ok wait:500 next ok wait:200", open(3))),
+        (
+            "read_aloud_sepia",
+            format!("set:0x0f05=3 set:0x0f04=1 {} menu up ok wait:300 next wait:300", open(1)),
+        ),
+        (
+            "read_aloud_large",
+            format!("set:0x0f01=2 set:0x0f05=2 {} menu up ok wait:300 next wait:300", open(0)),
+        ),
+        ("read_aloud_menu", format!("{} menu up ok wait:300 hold:ok wait:50 up*2 wait:50", open(1))),
+        ("read_aloud_quick", format!("{} menu up ok wait:300 menu up", open(1))),
+        ("read_aloud_rate", format!("{} ok wait:50 up*3 ok expect-screen:Slider", open(1))),
+        ("read_aloud_rate_set", format!("{} ok wait:50 up*3 ok next*6 expect-screen:Slider", open(1))),
+        ("read_aloud_voice", format!("{} ok wait:50 up*2 ok expect-screen:Choice", open(1))),
+        ("read_aloud_russian", format!("{} menu up ok wait:200", open(4))),
         ("find_in_card", format!("set:0x0f07=1 {lib} wait:50 down*5")),
         ("find_in_menu", format!("{lib} menu down ok")),
         ("find_in_chosen", format!("{lib} menu down ok down ok back back wait:50 down*4")),
@@ -1020,6 +1085,7 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         // playlist (Files › Music › Mix.m3u8) is what is not built yet.
         ("not_yet", "next ok wait:100 down*2 ok wait:100 down*5 ok expect-screen:Notice"),
         ("battery_low", "set:battery=5 expect-screen:Notice"),
+        ("ape_level", "set:skipped=ape-level wait:200 expect-screen:Home"),
         ("charging", "set:charge=charging set:battery=64 goto:Charging expect-screen:Charging"),
         ("usb", "set:usb=host expect-screen:UsbConnect"),
         ("boot", "goto:Boot expect-screen:Boot"),
@@ -1182,7 +1248,13 @@ fn golden_images() {
 
     let mut rows = Vec::new();
     let mut names = BTreeSet::new();
+    // `ORPHEUS_GOLDEN=jack_`: only the cases of that prefix (while drawing a
+    // screen; nothing is reported stale then).
+    let only = std::env::var("ORPHEUS_GOLDEN").ok();
     for (name, script) in cases() {
+        if only.as_ref().is_some_and(|p| !name.starts_with(p.as_str())) {
+            continue;
+        }
         let shots = run_case(&script);
         assert_eq!(shots.len(), 1, "case {name} must take exactly one shot");
         let shot = &shots[0];
@@ -1215,7 +1287,8 @@ fn golden_images() {
         let p = e.unwrap().path();
         if p.extension().is_some_and(|x| x == "png") {
             let stem = p.file_stem().unwrap().to_string_lossy().to_string();
-            if !names.contains(&stem) {
+            // A run of some cases says nothing about the others' files.
+            if only.is_none() && !names.contains(&stem) {
                 if blessing {
                     std::fs::remove_file(&p).unwrap();
                 } else {

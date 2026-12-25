@@ -44,6 +44,7 @@ use crate::jack::SimJack;
 use crate::media::Media;
 use crate::radio::SimRadio;
 use crate::recorder::SimRecorder;
+use crate::remote::SimRemote;
 use crate::seq::SimSeq;
 use crate::soundcard::SimSoundCard;
 use crate::steps::FakeSteps;
@@ -145,6 +146,7 @@ pub struct HostServices {
     pub seq: SimSeq,
     /// The USB sound card and the fake computer using it (M16, UAC-4).
     pub sound_card: SimSoundCard,
+    pub remote: SimRemote,
     /// The Sequencer on Home: off (not on the player yet); `set:seq=on`.
     pub seq_on_home: bool,
     /// The Jack tools (M18): the engine, the open profile, the presets.
@@ -249,6 +251,7 @@ impl HostServices {
             books_on_home: true,
             seq: SimSeq::default(),
             sound_card: SimSoundCard::default(),
+            remote: SimRemote::default(),
             seq_on_home: false,
             jack: SimJack::default(),
             jack_on_home: false,
@@ -315,6 +318,7 @@ impl orpheus_apps::soundcard::SoundCardService for HostServices {
         use orpheus_apps::soundcard::{Request, Source as Input, options};
         let o = options(self);
         if r == Request::Start {
+            self.remote_taken();
             // The output is the computer's, and the microphone may be:
             // whatever has them ends (06 §2.7).
             self.media.command(PlayerCmd::Stop, 0);
@@ -349,6 +353,51 @@ impl HostServices {
             self.sound_card.request(orpheus_apps::soundcard::Request::Stop, self.sound_card.options);
             self.select_usb(UsbMode::ChargeOnly);
         }
+    }
+}
+
+impl orpheus_apps::remote::RemoteService for HostServices {
+    fn remote(&self) -> &orpheus_apps::remote::Remote {
+        &self.remote.state
+    }
+
+    fn remote_mut(&mut self) -> &mut orpheus_apps::remote::Remote {
+        &mut self.remote.state
+    }
+
+    fn remote_link(&self) -> orpheus_apps::remote::Link {
+        self.remote.link()
+    }
+
+    fn remote_request(&mut self, r: orpheus_apps::remote::Request) -> bool {
+        if r == orpheus_apps::remote::Request::Connect {
+            if self.card == CardState::UsbOwned {
+                // The computer would lose a drive it uses.
+                return false;
+            }
+            self.sound_card_end();
+        }
+        self.remote.request(r)
+    }
+}
+
+impl HostServices {
+    /// Something else has the cable now (06 §2.3): the remote's keys are
+    /// released, then it is gone.
+    fn remote_taken(&mut self) {
+        if self.remote.taken() {
+            self.remote_event();
+        }
+    }
+
+    fn remote_event(&mut self) {
+        self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::REMOTE, value: 0 }));
+    }
+
+    /// The computer's keyboard layout (Settings › USB).
+    #[must_use]
+    pub fn kbd_layout(&self) -> orpheus_hid::Layout {
+        orpheus_hid::Layout::from_index(u8::try_from(self.settings.get(id::KBD_LAYOUT)).unwrap_or(0))
     }
 }
 
@@ -604,6 +653,7 @@ impl PowerService for HostServices {
                 | PowerRequest::Recovery
         ) {
             self.jack.interrupt();
+            self.remote_taken();
         }
         self.log.push(Logged::Power(req));
     }
@@ -755,6 +805,7 @@ impl UsbService for HostServices {
     }
 
     fn select_usb(&mut self, mode: UsbMode) {
+        self.remote_taken();
         self.log.push(Logged::Usb(mode));
     }
 }
@@ -776,6 +827,7 @@ impl UsbDriveService for HostServices {
         let test = self.drive_test_mode();
         self.drive.start(req, name, test, &mut self.media);
         if self.drive.info.phase.is_active() {
+            self.remote_taken();
             self.media.command(PlayerCmd::Stop, 0);
             self.card = CardState::UsbOwned;
         }
@@ -1166,6 +1218,10 @@ impl System for HostServices {
         services::saver_clock(self)
     }
 
+    fn key_rules(&mut self, screen_on: bool, locked: bool) -> orpheus_ui::input::KeyRules {
+        orpheus_apps::remote::key_rules(self, screen_on, locked)
+    }
+
     fn mic_wanted(&self) -> bool {
         self.sound_card.mic_wanted(self.usb == UsbState::Host)
     }
@@ -1257,6 +1313,11 @@ impl Host for HostServices {
                 Some(r) => r?,
                 None => bail!("unknown key {k}"),
             },
+            "remotepc" => {
+                if !self.remote.set(v) {
+                    bail!("remotepc: asleep, awake");
+                }
+            }
             "usb" => {
                 self.usb = match v {
                     "off" => UsbState::Detached,
@@ -1643,6 +1704,10 @@ impl Host for HostServices {
             "BookGoTo" => screens::BOOK_GOTO,
             "Sequencer" => screens::SEQ,
             "SoundCard" => screens::SOUND_CARD,
+            "Remote" => screens::REMOTE,
+            "Present" => screens::REMOTE_PRESENT,
+            "RemoteKeys" => screens::REMOTE_KEYS,
+            "RemoteKey" => screens::REMOTE_KEY,
             "SeqGrid" => screens::SEQ_GRID,
             "JackTools" => screens::JACK,
             "Generator" => screens::JACK_GEN,
@@ -1717,15 +1782,21 @@ impl Host for HostServices {
         self.auth.typed()
     }
 
+    fn pressed(&mut self) -> Vec<&'static str> {
+        let layout = self.kbd_layout();
+        self.remote.news(layout)
+    }
+
     fn mic_shown(&mut self, shown: bool) {
         self.sound_card.mic_shown = shown;
     }
 
     fn timeouts(&self) -> orpheus_ui::input::Timeouts {
-        match self.timer_hold {
+        let t = match self.timer_hold {
             Some(h) => h.timeouts(self),
             None => services::screen_timeouts(self),
-        }
+        };
+        orpheus_apps::remote::timeouts(self, t)
     }
 
     fn rotated(&self) -> Option<bool> {
@@ -1814,8 +1885,9 @@ impl Host for HostServices {
     }
 
     fn backlight(&self, lit: bool, now_ms: u64) -> Option<u8> {
-        services::backlight(self, lit, self.tools.ringing().is_some(), now_ms)
-            .map(orpheus_power::backlight::Duty::get)
+        let flash =
+            self.tools.ringing().is_some() || orpheus_apps::remote::flash(self, orpheus_ui::Instant(now_ms));
+        services::backlight(self, lit, flash, now_ms).map(orpheus_power::backlight::Duty::get)
     }
 
     fn advance(&mut self, ms: u64) {
@@ -1868,6 +1940,9 @@ impl Host for HostServices {
             self.ir.hear(step, &mut self.jack);
         }
         self.jack_events();
+        if self.remote.advance(ms, self.usb == UsbState::Host) {
+            self.remote_event();
+        }
         self.update.advance(ms);
         self.now_ms += ms;
         if self.clock_run {
@@ -1909,13 +1984,15 @@ impl AuthService for HostServices {
     fn auth_request(&mut self, r: AuthRequest) {
         let t = self.unix_time();
         let cfg = orpheus_hid::TypistConfig {
-            layout: orpheus_hid::Layout::from_index(
-                u8::try_from(self.settings.get(id::KBD_LAYOUT)).unwrap_or(0),
-            ),
+            layout: self.kbd_layout(),
             keypad_digits: self.settings.get(id::KEYPAD_DIGITS) != 0,
             ..orpheus_hid::TypistConfig::default()
         };
         let enter = self.settings.get(id::ENTER_AFTER_CODE) != 0;
+        if matches!(r, AuthRequest::Type(_)) && self.usb == UsbState::Host {
+            // The typist's keyboard is another device to the computer.
+            self.remote_taken();
+        }
         self.auth.request(r, t, self.usb, cfg, enter);
     }
     fn auth_outcome(&self) -> AuthOutcome {

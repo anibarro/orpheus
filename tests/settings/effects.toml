@@ -120,6 +120,12 @@
 "IrRemote.List" = "a remote from a CSV file (no layout of its own: a list)"
 "IrSearch" = "the IR remote's search for a code, stopped"
 "SoundCard" = "the USB sound card's screen with a computer that plays and records"
+"Remote" = "the presenter remote's Connect screen (UI-6b)"
+"Remote.Countdown" = "the same with Timer = Countdown, scrolled to its end"
+"RemoteKeys" = "the keys of the remote's Custom app, from the top"
+"RemoteKeys.End" = "the same, scrolled to the end"
+"Present" = "the remote's Present screen, a show running at a computer for 2.5 s"
+"Present.Countdown" = "the same with Timer = Countdown"
 # Service contexts (the simulator's services after a fixed journey).
 "playback" = "the player: queue order, track, position, state after a journey through an album"
 "radio-tuner" = "the FM tuner: band, frequency, stereo, seek after tuning and a seek"
@@ -140,6 +146,8 @@
 "jack-out" = "the headphone jack as the Jack tools use it (M18, orpheus-jack): what the signal generator puts out in 300 ms after OK and one step up of its frequency, and the engine's rate (JACK-1)"
 "ir-remote" = "what a receiver in front of the IR adapter gets, and the level at the jack: the LG remote's power button, Vol+ pressed on it, then five seconds of the search (JACK-2: the samples for the jack through orpheus_ir::receiver)"
 "sound-card" = "the USB sound card as a computer has it (UAC-4): the card it is shown, the streams, the media keys it got, the input's level"
+"remote-keys" = "the presenter remote (UI-6b): the reports the computer at the cable gets for every key of the player during a show, App at its default"
+"remote-custom" = "the same with App = Custom"
 # Host-crate contexts (a host test of the crate that does it).
 "radio-tape" = "the radio's tape (UI-5e, 05 §7.3.1): what a tape of a scripted programme leaves on a card image — its files (names, format, rate, loudness), the playlist, the pieces the splitter cuts and the deck's sides (orpheus-tape host tests over Config::from_settings)"
 "audio" = "the rendered sound of music (EQ, bass, balance, crossfeed, channels, ReplayGain): the settings → chain mapping of the browser build (sim/web Sound::from_settings) over the real orpheus-dsp chain; the pause fade and the key click of orpheus-dsp (VER-13)"
@@ -166,12 +174,13 @@ screens = [
     "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language",
     "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Blocks",
     "Game4096", "Solitaire", "Salvo", "Bricks", "GamePause", "Books", "Reader", "BookMenu", "Sequencer",
-    "SeqGrid", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard",
+    "SeqGrid", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown",
+    "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown",
 ]
 services = [
     "playback", "radio-tuner", "recording", "usb-keyboard", "usb-host", "bt-module", "steps-counter",
     "alarms", "sleep", "volume", "key-click", "seq-play", "ir-remote", "speech", "speech-music",
-    "speech-sound-card", "jack-out", "read-aloud", "sound-card",
+    "jack-out", "read-aloud", "sound-card", "remote-keys", "remote-custom", "speech-sound-card",
 ]
 host = ["audio", "governor", "radio-tape"]
 device = [
@@ -474,7 +483,7 @@ name = "Settings › Display › Brightness"
 scope = "global"
 values = [1, 3, 6, 9, 11]
 default = 6
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "Lock", "Charging", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "PictureViewer", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Blocks", "Game4096", "Solitaire", "Salvo", "Bricks", "GamePause", "Books", "Reader", "BookMenu", "Sequencer", "SeqGrid", "backlight", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "Lock", "Charging", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "PictureViewer", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Blocks", "Game4096", "Solitaire", "Salvo", "Bricks", "GamePause", "Books", "Reader", "BookMenu", "Sequencer", "SeqGrid", "backlight", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date, Correction 0x0506 and Set from RDS 0x0507", "keys" = "review: Brightness changes only the backlight duty (fw ui.rs apply_backlight); which keys work follows Keys when locked 0x0404 and Lock delay 0x0303" }
 oracle = "Backlight (U-PWM-3): the lit panel's PWM4 duty is the stock duty of the level, 1–11 → 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15 of 16 (default 6 → 8), on every screen (simulator: `Sim::backlight` beside each screen context's frame; player: `ui top` bl=); dark (0) when the panel is off whatever the level; an alarm or timer alert flashes 15 / 3 whatever the level (the Alert context is the same at every level). Settings › Display and the quick panel show the value. The key was 0x0301 (1–16, no effect) until 2026-11-26: retired, an old record reads the default."
@@ -519,7 +528,7 @@ name = "Settings › Display › Theme"
 scope = "global"
 values = ["Dark", "Light", "Amber", "White on black", "Black on white"]
 default = 0
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "Lock", "Charging", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Blocks", "Game4096", "Solitaire", "Salvo", "Bricks", "GamePause", "Books", "Sequencer", "SeqGrid", "Reader", "BookMenu", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "Lock", "Charging", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Blocks", "Game4096", "Solitaire", "Salvo", "Bricks", "GamePause", "Books", "Sequencer", "SeqGrid", "Reader", "BookMenu", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
 oracle = "Every screen's palette (background, text, accents); not a picture shown full screen. White on black and Black on white are the high-contrast themes of A11Y-2 (05 §7.14): every text pairing the toolkit draws at 7:1 or better (orpheus-ui theme tests; the other themes' base pairs at 4.5:1)."
@@ -532,7 +541,7 @@ name = "Settings › Display › Accent"
 scope = "global"
 values = ["Blue", "Green", "Pink", "Red", "Grey"]
 default = 0
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Blocks", "Solitaire", "Salvo", "Bricks", "GamePause", "Books", "Sequencer", "SeqGrid", "BookMenu", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Blocks", "Solitaire", "Salvo", "Bricks", "GamePause", "Books", "Sequencer", "SeqGrid", "BookMenu", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
 oracle = "The accent colour (focus bar, switches, progress) on every screen that has one."
@@ -585,10 +594,10 @@ name = "Settings › Display › Rotate"
 scope = "global"
 values = ["off", "on"]
 default = 0
-contexts = ["@screens", "radio-tuner", "read-aloud", "recording", "seq-play", "speech", "speech-music", "speech-sound-card", "jack-out", "ir-remote"]
+contexts = ["@screens", "radio-tuner", "read-aloud", "recording", "seq-play", "speech", "speech-music", "jack-out", "ir-remote", "remote-keys", "remote-custom", "speech-sound-card"]
 unaffected = ["@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight follows the screen state (fw ui.rs: 12 on, 0 off), which only Backlight timeout 0x0302 and Screen saver 0x0307 drive", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date, Correction 0x0506 and Set from RDS 0x0507", "keys" = "review: which keys work while locked follows Keys when locked 0x0404 (KeyGate), and Lock delay 0x0303 locks them" }
-oracle = "Every screen: the panel shows the frame turned by 180° (simulator: Sim::panel; firmware: each flushed band turned and sent to the mirrored rows, the frame buffer stays upright) and Up/Down, Prev/Next swap (05 §4 \"Rotation\"): journeys by keys land elsewhere (the radio and recorder journeys open other apps, the Sequencer's opens another project, the generator's frequency steps the other way, the IR remote's sends another button, the read-aloud one opens another book). Held off under a host test's look. The screen reader's journey (speech) moves the other way and says other apps."
+oracle = "Every screen: the panel shows the frame turned by 180° (simulator: Sim::panel; firmware: each flushed band turned and sent to the mirrored rows, the frame buffer stays upright) and Up/Down, Prev/Next swap (05 §4 \"Rotation\"): journeys by keys land elsewhere (the radio and recorder journeys open other apps, the Sequencer's opens another project, the generator's frequency steps the other way, the IR remote's sends another button, the read-aloud one opens another book, the presenter remote's sends the other slide key). Held off under a host test's look. The screen reader's journey (speech) moves the other way and says other apps."
 tests = ["sim/tests/settings_matrix.rs::matrix::s0309", "crates/orpheus-ui/src/gfx.rs::tests::rotated_bands_make_the_frame_turned", "sim/tests/shell.rs::rotation_swaps_keys", "crates/orpheus-apps/src/services.rs::setting_effects::keys_rotation_animations_power_mode", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0309"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0309"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"], "speech-music" = ["sim/tests/settings_matrix.rs::matrix::s0309"], "speech-sound-card" = ["sim/tests/settings_matrix.rs::matrix::s0309"] }
 
@@ -598,7 +607,7 @@ name = "Settings › Display › Clock in status bar"
 scope = "global"
 values = ["off", "on"]
 default = 1
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
 oracle = "The status bar's clock on every screen with a status bar."
@@ -653,7 +662,7 @@ name = "Settings › Power › Sleep timer"
 scope = "global"
 values = ["Off", "15 min", "30 min", "45 min", "60 min", "90 min", "End of track"]
 default = 0
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "sleep", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "sleep", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
 oracle = "Sleep (service): minutes left; the status bar's moon on every screen with a status bar (not with End of track: the power menu and quick panel say it); the player stops at the time (firmware: Command::SleepAfterMs / SleepAfterTrack)."
@@ -696,7 +705,7 @@ name = "Settings › Date & time › 24-hour clock"
 scope = "global"
 values = ["off", "on"]
 default = 1
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "Lock", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "Lock", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
 oracle = "Every clock shown (status bar, lock notice, the time picker) in 24 or 12 hours (seen at 21:05)."
@@ -762,7 +771,7 @@ name = "Settings › Bluetooth › Bluetooth"
 scope = "global"
 values = ["off", "on"]
 default = 0
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "bt-module", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "bt-module", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
 oracle = "Bluetooth module (service): powered and ready; the status bar's Bluetooth sign on every screen with a status bar; the Bluetooth app's state. On the player the firmware sends the module power request (never switched by a test: CLAUDE.md rule 6)."
@@ -1088,10 +1097,10 @@ name = "Settings › USB › Keyboard layout"
 scope = "local"
 values = ["US", "UK", "German", "French"]
 default = 0
-contexts = ["Settings.Usb", "usb-keyboard"]
+contexts = ["Settings.Usb", "usb-keyboard", "remote-keys", "remote-custom"]
 unaffected = ["@screens", "@services", "audio"]
-oracle = "USB keyboard (service): the key reports sent for a typed code (the computer's layout)."
-tests = ["sim/tests/settings_matrix.rs::matrix::s0904", "sim/tests/auth.rs::ok_types_the_code_and_enter", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+oracle = "USB keyboard (service): the key reports sent for a typed code (the computer's layout), and for the presenter remote's letters (B, W …)."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0904", "sim/tests/auth.rs::ok_types_the_code_and_enter", "sim/tests/remote.rs::the_keyboard_layout", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0904"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0904"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 
 [[setting]]
@@ -1126,7 +1135,7 @@ name = "Settings › Language"
 scope = "global"
 values = ["English (0)", "Русский (\"ru\")", "日本語 (\"ja\")"]
 default = 0
-contexts = ["Home", "Home.Menu", "QuickPanel", "Volume", "PowerMenu", "Lock", "Charging", "UsbConnect", "Music", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files.Menu", "Radio", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "About", "HomeApps", "Blocks", "Bricks", "GamePause", "BookMenu", "speech", "speech-music", "speech-sound-card", "IrList", "SoundCard"]
+contexts = ["Home", "Home.Menu", "QuickPanel", "Volume", "PowerMenu", "Lock", "Charging", "UsbConnect", "Music", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files.Menu", "Radio", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "About", "HomeApps", "Blocks", "Bricks", "GamePause", "BookMenu", "speech", "speech-music", "IrList", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown", "speech-sound-card"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
 oracle = "Every translated text on every screen (not file names, tags, book text or the screens without words)."
@@ -1416,7 +1425,7 @@ name = "Stopwatch › Alarm › alarm 1 › on"
 scope = "local"
 values = ["off", "on"]
 default = 0
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "alarms", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "alarms", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 oracle = "Alarm 1 rings at its time (the alert); the status bar's alarm sign on every screen with a status bar; the alarm tab's switch."
 tests = ["sim/tests/settings_matrix.rs::matrix::s0d32", "sim/tests/settings_matrix.rs::effects::alarms_ring_at_their_time_on_their_days", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
@@ -1452,7 +1461,7 @@ name = "Stopwatch › Alarm › alarm 2 › on"
 scope = "local"
 values = ["off", "on"]
 default = 0
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "alarms", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "alarms", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 oracle = "Alarm 2 rings at its time (the alert); the status bar's alarm sign on every screen with a status bar; the alarm tab's switch."
 tests = ["sim/tests/settings_matrix.rs::matrix::s0d35", "sim/tests/settings_matrix.rs::effects::alarms_ring_at_their_time_on_their_days", "sim/tests/tools.rs::alarm_rings_on_its_days_only", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
@@ -1488,7 +1497,7 @@ name = "Stopwatch › Alarm › alarm 3 › on"
 scope = "local"
 values = ["off", "on"]
 default = 0
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "alarms", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "alarms", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 oracle = "Alarm 3 rings at its time (the alert); the status bar's alarm sign on every screen with a status bar; the alarm tab's switch."
 tests = ["sim/tests/settings_matrix.rs::matrix::s0d38", "sim/tests/settings_matrix.rs::effects::alarms_ring_at_their_time_on_their_days", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
@@ -1524,7 +1533,7 @@ name = "Stopwatch › Alarm › alarm 4 › on"
 scope = "local"
 values = ["off", "on"]
 default = 0
-contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "alarms", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard"]
+contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Game4096", "GamePause", "Books", "Sequencer", "Reader", "BookMenu", "alarms", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 oracle = "Alarm 4 rings at its time (the alert); the status bar's alarm sign on every screen with a status bar; the alarm tab's switch."
 tests = ["sim/tests/settings_matrix.rs::matrix::s0d3b", "sim/tests/settings_matrix.rs::effects::alarms_ring_at_their_time_on_their_days", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
@@ -2435,7 +2444,7 @@ name = "Settings › Accessibility › Text size"
 scope = "global"
 values = ["Normal", "Large", "Extra large"]
 default = 0
-contexts = ["About", "Alarms", "Alert", "Bluetooth", "BookMenu", "Books", "Files", "Files.Big", "Files.Menu", "Folders", "GamePause", "Games", "Home", "Home.Menu", "Home.Playing", "HomeApps", "Music", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Pictures", "PowerMenu", "QuickPanel", "Radio", "RadioPresets", "Recorder", "Recorder.Recording", "Settings", "Settings.Accessibility", "Settings.Bluetooth", "Settings.DateTime", "Settings.Display", "Settings.Language", "Settings.Playback", "Settings.Power", "Settings.Radio", "Settings.Recording", "Settings.Sound", "Settings.Storage", "Settings.System", "Settings.Usb", "Stopwatch", "Timer", "UsbConnect", "UsbDrive", "Volume", "Sequencer", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "SoundCard"]
+contexts = ["About", "Alarms", "Alert", "Bluetooth", "BookMenu", "Books", "Files", "Files.Big", "Files.Menu", "Folders", "GamePause", "Games", "Home", "Home.Menu", "Home.Playing", "HomeApps", "Music", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Pictures", "PowerMenu", "QuickPanel", "Radio", "RadioPresets", "Recorder", "Recorder.Recording", "Settings", "Settings.Accessibility", "Settings.Bluetooth", "Settings.DateTime", "Settings.Display", "Settings.Language", "Settings.Playback", "Settings.Power", "Settings.Radio", "Settings.Recording", "Settings.Sound", "Settings.Storage", "Settings.System", "Settings.Usb", "Stopwatch", "Timer", "UsbConnect", "UsbDrive", "Volume", "Sequencer", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight follows the screen state (fw ui.rs: 12 on, 0 off), which only Backlight timeout 0x0302 and Screen saver 0x0307 drive", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date, Correction 0x0506 and Set from RDS 0x0507", "keys" = "review: which keys work while locked follows Keys when locked 0x0404 (KeyGate), and Lock delay 0x0303 locks them" }
 oracle = "Large text (A11Y-2, 05 §7.14): the toolkit's lists (rows 24 px with the 16 px face, four in the content area; 32 px with the UI font at twice the size, three), their section headers, menu sheets, dialogs (16 px face at both sizes, the card over the status bar when needed, a title of two lines), the strip (hints and the mini player, 16 px face at both sizes) and Now Playing's Standard view (no art: the title over the width, artist, album, the times in the 16 px face) and its idle view. Keys page by the rows shown. Screens that draw their own layout (the status bar, big numerals, games, pictures, the reader, Steps, the Authenticator, the Equaliser, the lock and charging screens) are unchanged."
@@ -2450,10 +2459,10 @@ name = "Settings › Accessibility › Hold delay"
 scope = "global"
 values = ["0.5 s", "0.75 s", "1 s", "1.5 s", "2 s"]
 default = 0
-contexts = ["QuickPanel", "PowerMenu", "Settings.Accessibility", "radio-tuner", "recording", "keys", "speech"]
+contexts = ["QuickPanel", "PowerMenu", "Settings.Accessibility", "radio-tuner", "recording", "keys", "speech", "remote-keys", "remote-custom"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080A)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight follows the screen state (fw ui.rs: 12 on, 0 off), which only Backlight timeout 0x0302 and Screen saver 0x0307 drive", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date, Correction 0x0506 and Set from RDS 0x0507" }
-oracle = "Hold delay (A11Y-2, 05 §7.14 \"longer hold thresholds\"): every key's hold threshold (orpheus-ui Timing::accessible; firmware: the UI task's key mapper from apply_settings); Power's menu at 1.5 s or the delay when longer. A shorter press is a tap: the journeys that hold Menu (QuickPanel), Power (PowerMenu, at 2 s), Next (radio-tuner's seek) and OK (recording's stop) land elsewhere. keys: the mapper's phases (host tests) and on the player the suite journey settings_accessibility (a 0.7 s Menu press is a tap at 2 s, a 2.3 s one opens the quick panel). speech: the screen reader's where-am-I pair fires at the hold delay (the journey holds it 0.7 s: nothing at 0.75 s and more, A11Y-1)."
+oracle = "Hold delay (A11Y-2, 05 §7.14 \"longer hold thresholds\"): every key's hold threshold (orpheus-ui Timing::accessible; firmware: the UI task's key mapper from apply_settings); Power's menu at 1.5 s or the delay when longer. A shorter press is a tap: the journeys that hold Menu (QuickPanel), Power (PowerMenu, at 2 s), Next (radio-tuner's seek) and OK (recording's stop, the presenter remote's end of the show) land elsewhere. keys: the mapper's phases (host tests) and on the player the suite journey settings_accessibility (a 0.7 s Menu press is a tap at 2 s, a 2.3 s one opens the quick panel). speech: the screen reader's where-am-I pair fires at the hold delay (the journey holds it 0.7 s: nothing at 0.75 s and more, A11Y-1)."
 tests = ["sim/tests/settings_matrix.rs::matrix::s1002", "sim/tests/settings_matrix.rs::effects::hold_delay_moves_every_hold", "crates/orpheus-ui/src/input.rs::tests::accessible_hold_and_repeat", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1002"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1002"], "keys" = ["crates/orpheus-ui/src/input.rs::tests::accessible_hold_and_repeat", "sim/tests/settings_matrix.rs::effects::hold_delay_moves_every_hold", "suite:settings_accessibility"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 device = true
@@ -3293,3 +3302,207 @@ contexts = ["sound-card"]
 oracle = "Not shown: holds the bits of the sound card's settings packed into it; each of those has its own entry and tests."
 tests = ["crates/orpheus-apps/src/soundcard.rs::tests::settings_table"]
 cover = { "sound-card" = ["crates/orpheus-apps/src/soundcard.rs::tests::settings_table"] }
+# ------------------------------------------------------------- presenter remote
+# UI-6b (05 §7.12): five fields packed into the word 0x1580 and the keys of
+# the Custom program in 0x1581-0x1583 (with the `remote` feature: not in the
+# firmware's defaults yet).
+
+[[setting]]
+id = "0x1501"
+name = "Remote › App"
+scope = "local"
+values = ["PowerPoint", "Mac PowerPoint", "Keynote", "Google Slides", "Mac Slides", "Impress", "PDF, browser", "Generic", "Media", "Custom"]
+default = 0
+contexts = ["Remote", "Remote.Countdown", "Present", "Present.Countdown", "remote-keys"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "remote-keys: each program gets the keys its maker documents. Present names it, and has no slide counter for Media; Connect offers Keys for Custom alone."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1501", "sim/tests/remote.rs::each_program", "sim/tests/remote.rs::settings_effects::program_and_keys", "crates/orpheus-hid/tests/remote.rs::profiles", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1501"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1501"], "remote-keys" = ["sim/tests/settings_matrix.rs::matrix::s1501", "sim/tests/remote.rs::each_program"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1502"
+name = "Remote › Timer"
+scope = "local"
+values = ["Counts up", "Countdown"]
+default = 0
+contexts = ["Remote", "Present"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "Present shows the time run, or what is left of Length with its bar; Connect offers the countdown's two rows. The keys sent do not change."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1502", "sim/tests/remote.rs::settings_effects::countdown", "sim/tests/remote.rs::settings_effects::the_backlight_flashes", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1502"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1502"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1503"
+name = "Remote › Length"
+scope = "local"
+values = ["5 min", "10 min", "15 min", "20 min", "30 min", "45 min", "60 min", "90 min"]
+default = 3
+contexts = ["Remote.Countdown", "Present.Countdown"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "The countdown starts from it and is red at its end; nothing while the timer counts up."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1503", "sim/tests/remote.rs::settings_effects::countdown", "sim/tests/remote.rs::settings_effects::the_backlight_flashes", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1503"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1503"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1504"
+name = "Remote › Warn at"
+scope = "local"
+values = ["1 min", "2 min", "5 min", "10 min"]
+default = 2
+contexts = ["Remote.Countdown"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "The countdown is amber, says so and flashes the backlight from this long before its end; nothing while the timer counts up."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1504", "sim/tests/remote.rs::settings_effects::countdown", "sim/tests/remote.rs::settings_effects::the_backlight_flashes", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1504"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1504"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1505"
+name = "Remote › Screen"
+scope = "local"
+values = ["Stays on", "Goes dark"]
+default = 0
+contexts = ["Remote", "Remote.Countdown"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "While a show runs on Present the backlight timeout does nothing, or darkens without a lock and the keys still reach the computer. Without a show, and on any other screen, the screen goes off and locks as set in Display."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1505", "sim/tests/remote.rs::a_dark_screen_in_a_show", "sim/tests/remote.rs::settings_effects::screen", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1505"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1505"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1510"
+name = "Remote › Keys › Next"
+scope = "local"
+values = ["—", "Right", "Left", "Down", "Up", "Page Down", "Page Up", "Space", "Enter", "Backspace", "Home", "End", "Esc", "Tab", "F5", "Shift+F5", "Ctrl+F5", "F11", "B", "W", "F", "Ctrl+L", "Cmd+Enter", "Cmd+Shift+Enter", "Cmd+Option+P", "Cmd+Ctrl+F", "Play/Pause", "Next track", "Previous track", "Volume +", "Volume −", "Mute"]
+default = 1
+contexts = ["RemoteKeys", "remote-custom"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "remote-custom: this key of the player presses it, the other seven keep theirs; no other program is changed."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1510", "sim/tests/remote.rs::settings_effects::program_and_keys", "sim/tests/remote.rs::the_custom_keys", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1510"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1510"], "remote-custom" = ["sim/tests/settings_matrix.rs::matrix::s1510", "sim/tests/remote.rs::settings_effects::program_and_keys"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1511"
+name = "Remote › Keys › Previous"
+scope = "local"
+values = ["—", "Right", "Left", "Down", "Up", "Page Down", "Page Up", "Space", "Enter", "Backspace", "Home", "End", "Esc", "Tab", "F5", "Shift+F5", "Ctrl+F5", "F11", "B", "W", "F", "Ctrl+L", "Cmd+Enter", "Cmd+Shift+Enter", "Cmd+Option+P", "Cmd+Ctrl+F", "Play/Pause", "Next track", "Previous track", "Volume +", "Volume −", "Mute"]
+default = 2
+contexts = ["RemoteKeys", "remote-custom"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "remote-custom: this key of the player presses it, the other seven keep theirs; no other program is changed."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1511", "sim/tests/remote.rs::settings_effects::program_and_keys", "sim/tests/remote.rs::the_custom_keys", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1511"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1511"], "remote-custom" = ["sim/tests/settings_matrix.rs::matrix::s1511", "sim/tests/remote.rs::settings_effects::program_and_keys"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1512"
+name = "Remote › Keys › OK"
+scope = "local"
+values = ["—", "Right", "Left", "Down", "Up", "Page Down", "Page Up", "Space", "Enter", "Backspace", "Home", "End", "Esc", "Tab", "F5", "Shift+F5", "Ctrl+F5", "F11", "B", "W", "F", "Ctrl+L", "Cmd+Enter", "Cmd+Shift+Enter", "Cmd+Option+P", "Cmd+Ctrl+F", "Play/Pause", "Next track", "Previous track", "Volume +", "Volume −", "Mute"]
+default = 14
+contexts = ["RemoteKeys", "remote-custom"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "remote-custom: this key of the player presses it, the other seven keep theirs; no other program is changed."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1512", "sim/tests/remote.rs::settings_effects::program_and_keys", "sim/tests/remote.rs::the_custom_keys", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1512"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1512"], "remote-custom" = ["sim/tests/settings_matrix.rs::matrix::s1512", "sim/tests/remote.rs::settings_effects::program_and_keys"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1513"
+name = "Remote › Keys › OK held"
+scope = "local"
+values = ["—", "Right", "Left", "Down", "Up", "Page Down", "Page Up", "Space", "Enter", "Backspace", "Home", "End", "Esc", "Tab", "F5", "Shift+F5", "Ctrl+F5", "F11", "B", "W", "F", "Ctrl+L", "Cmd+Enter", "Cmd+Shift+Enter", "Cmd+Option+P", "Cmd+Ctrl+F", "Play/Pause", "Next track", "Previous track", "Volume +", "Volume −", "Mute"]
+default = 12
+contexts = ["RemoteKeys", "RemoteKeys.End", "remote-custom"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "remote-custom: this key of the player presses it, the other seven keep theirs; no other program is changed."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1513", "sim/tests/remote.rs::settings_effects::program_and_keys", "sim/tests/remote.rs::the_custom_keys", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1513"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1513"], "remote-custom" = ["sim/tests/settings_matrix.rs::matrix::s1513", "sim/tests/remote.rs::settings_effects::program_and_keys"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1514"
+name = "Remote › Keys › Up"
+scope = "local"
+values = ["—", "Right", "Left", "Down", "Up", "Page Down", "Page Up", "Space", "Enter", "Backspace", "Home", "End", "Esc", "Tab", "F5", "Shift+F5", "Ctrl+F5", "F11", "B", "W", "F", "Ctrl+L", "Cmd+Enter", "Cmd+Shift+Enter", "Cmd+Option+P", "Cmd+Ctrl+F", "Play/Pause", "Next track", "Previous track", "Volume +", "Volume −", "Mute"]
+default = 19
+contexts = ["RemoteKeys", "RemoteKeys.End", "remote-custom"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "remote-custom: this key of the player presses it, the other seven keep theirs; no other program is changed."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1514", "sim/tests/remote.rs::settings_effects::program_and_keys", "sim/tests/remote.rs::the_custom_keys", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1514"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1514"], "remote-custom" = ["sim/tests/settings_matrix.rs::matrix::s1514", "sim/tests/remote.rs::settings_effects::program_and_keys"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1515"
+name = "Remote › Keys › Down"
+scope = "local"
+values = ["—", "Right", "Left", "Down", "Up", "Page Down", "Page Up", "Space", "Enter", "Backspace", "Home", "End", "Esc", "Tab", "F5", "Shift+F5", "Ctrl+F5", "F11", "B", "W", "F", "Ctrl+L", "Cmd+Enter", "Cmd+Shift+Enter", "Cmd+Option+P", "Cmd+Ctrl+F", "Play/Pause", "Next track", "Previous track", "Volume +", "Volume −", "Mute"]
+default = 18
+contexts = ["RemoteKeys.End", "remote-custom"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "remote-custom: this key of the player presses it, the other seven keep theirs; no other program is changed."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1515", "sim/tests/remote.rs::settings_effects::program_and_keys", "sim/tests/remote.rs::the_custom_keys", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1515"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1515"], "remote-custom" = ["sim/tests/settings_matrix.rs::matrix::s1515", "sim/tests/remote.rs::settings_effects::program_and_keys"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1516"
+name = "Remote › Keys › Volume +"
+scope = "local"
+values = ["—", "Right", "Left", "Down", "Up", "Page Down", "Page Up", "Space", "Enter", "Backspace", "Home", "End", "Esc", "Tab", "F5", "Shift+F5", "Ctrl+F5", "F11", "B", "W", "F", "Ctrl+L", "Cmd+Enter", "Cmd+Shift+Enter", "Cmd+Option+P", "Cmd+Ctrl+F", "Play/Pause", "Next track", "Previous track", "Volume +", "Volume −", "Mute"]
+default = 29
+contexts = ["RemoteKeys.End", "remote-custom"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "remote-custom: this key of the player presses it, the other seven keep theirs; no other program is changed."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1516", "sim/tests/remote.rs::settings_effects::program_and_keys", "sim/tests/remote.rs::the_custom_keys", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1516"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1516"], "remote-custom" = ["sim/tests/settings_matrix.rs::matrix::s1516", "sim/tests/remote.rs::settings_effects::program_and_keys"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1517"
+name = "Remote › Keys › Volume −"
+scope = "local"
+values = ["—", "Right", "Left", "Down", "Up", "Page Down", "Page Up", "Space", "Enter", "Backspace", "Home", "End", "Esc", "Tab", "F5", "Shift+F5", "Ctrl+F5", "F11", "B", "W", "F", "Ctrl+L", "Cmd+Enter", "Cmd+Shift+Enter", "Cmd+Option+P", "Cmd+Ctrl+F", "Play/Pause", "Next track", "Previous track", "Volume +", "Volume −", "Mute"]
+default = 30
+contexts = ["RemoteKeys.End", "remote-custom"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "remote-custom: this key of the player presses it, the other seven keep theirs; no other program is changed."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1517", "sim/tests/remote.rs::settings_effects::program_and_keys", "sim/tests/remote.rs::the_custom_keys", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1517"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1517"], "remote-custom" = ["sim/tests/settings_matrix.rs::matrix::s1517", "sim/tests/remote.rs::settings_effects::program_and_keys"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1580"
+name = "(storage) the presenter remote's settings, packed"
+scope = "local"
+values = ["bit fields of the remote's settings above"]
+default = 608
+contexts = ["remote-custom"]
+oracle = "Not shown: holds the bits of the remote's settings packed into it; each of those has its own entry and tests."
+tests = ["crates/orpheus-apps/src/remote.rs::tests::settings_table"]
+cover = { "remote-custom" = ["crates/orpheus-apps/src/remote.rs::tests::settings_table"] }
+
+[[setting]]
+id = "0x1581"
+name = "(storage) the presenter remote's settings, packed"
+scope = "local"
+values = ["bit fields of the remote's settings above"]
+default = 14401
+contexts = ["remote-custom"]
+oracle = "Not shown: holds the bits of the remote's settings packed into it; each of those has its own entry and tests."
+tests = ["crates/orpheus-apps/src/remote.rs::tests::settings_table"]
+cover = { "remote-custom" = ["crates/orpheus-apps/src/remote.rs::tests::settings_table"] }
+
+[[setting]]
+id = "0x1582"
+name = "(storage) the presenter remote's settings, packed"
+scope = "local"
+values = ["bit fields of the remote's settings above"]
+default = 19052
+contexts = ["remote-custom"]
+oracle = "Not shown: holds the bits of the remote's settings packed into it; each of those has its own entry and tests."
+tests = ["crates/orpheus-apps/src/remote.rs::tests::settings_table"]
+cover = { "remote-custom" = ["crates/orpheus-apps/src/remote.rs::tests::settings_table"] }
+
+[[setting]]
+id = "0x1583"
+name = "(storage) the presenter remote's settings, packed"
+scope = "local"
+values = ["bit fields of the remote's settings above"]
+default = 989
+contexts = ["remote-custom"]
+oracle = "Not shown: holds the bits of the remote's settings packed into it; each of those has its own entry and tests."
+tests = ["crates/orpheus-apps/src/remote.rs::tests::settings_table"]
+cover = { "remote-custom" = ["crates/orpheus-apps/src/remote.rs::tests::settings_table"] }

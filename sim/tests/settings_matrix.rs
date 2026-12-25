@@ -46,6 +46,10 @@ const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen
 const CARD: &str =
     "set:uachost=both goto:SoundCard wait:50 ok wait:50 set:usb=host wait:200 expect-screen:SoundCard";
 
+/// The presenter remote on a computer, its show running (UI-6b).
+const PRESENT: &str =
+    "set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 expect-screen:Present ok wait:2500";
+
 /// Screen context → journey from a fresh simulator at Home.
 fn context_scripts() -> Vec<(&'static str, String)> {
     let mut v: Vec<(&'static str, String)> = vec![
@@ -110,6 +114,12 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("IrRemote.List", format!("{IR} down*3 ok wait:50 expect-screen:IrRemote")),
         ("IrSearch", format!("{IR} down ok wait:50 expect-screen:IrSearch")),
         ("SoundCard", CARD.into()),
+        ("Remote", "goto:Remote wait:50".into()),
+        ("Remote.Countdown", "set:0x1502=1 goto:Remote wait:50 down*6".into()),
+        ("RemoteKeys", "goto:RemoteKeys wait:50".into()),
+        ("RemoteKeys.End", "goto:RemoteKeys wait:50 down*7".into()),
+        ("Present", PRESENT.into()),
+        ("Present.Countdown", format!("set:0x1502=1 {PRESENT}")),
     ];
     for (g, name) in [
         "Settings.Sound",
@@ -277,7 +287,21 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
             let c = &s.sys.sound_card;
             format!("{:?} {:?} {} {:?} {:?}", c.card(), c.options, c.enumerations, c.keys, c.info(true))
         }),
+        // UI-6b: what the computer at the presenter remote gets from every
+        // key of the player, and from those of the Custom program.
+        ("remote-keys", REMOTE_KEYS, remote_reports),
+        ("remote-custom", REMOTE_CUSTOM, remote_reports),
     ]
+}
+
+const REMOTE_KEYS: &str = "set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 expect-screen:Present \
+     ok wait:100 next prev up down volup voldown hold:ok:700 wait:200";
+const REMOTE_CUSTOM: &str = "set:0x1501=9 set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 \
+     expect-screen:Present ok wait:100 next prev up down volup voldown hold:ok:700 wait:200";
+
+/// The reports, not the keys' names: a letter's place follows the layout.
+fn remote_reports(s: &mut AppSim) -> String {
+    format!("{:?}", s.sys.remote.host.presses().collect::<Vec<_>>())
 }
 
 /// The `jack-out` journey (see `service_scripts`).
@@ -2161,5 +2185,57 @@ mod matrix {
     #[test]
     fn s1405() {
         row(0x1405);
+    }
+    #[test]
+    fn s1501() {
+        row(0x1501);
+    }
+    #[test]
+    fn s1502() {
+        row(0x1502);
+    }
+    #[test]
+    fn s1503() {
+        row(0x1503);
+    }
+    #[test]
+    fn s1504() {
+        row(0x1504);
+    }
+    #[test]
+    fn s1505() {
+        row(0x1505);
+    }
+    #[test]
+    fn s1510() {
+        row(0x1510);
+    }
+    #[test]
+    fn s1511() {
+        row(0x1511);
+    }
+    #[test]
+    fn s1512() {
+        row(0x1512);
+    }
+    #[test]
+    fn s1513() {
+        row(0x1513);
+    }
+    #[test]
+    fn s1514() {
+        row(0x1514);
+    }
+    #[test]
+    fn s1515() {
+        row(0x1515);
+    }
+    #[test]
+    fn s1516() {
+        row(0x1516);
+    }
+    #[test]
+    fn s1517() {
+        row(0x1517);
     }
 }

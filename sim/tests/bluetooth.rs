@@ -150,15 +150,15 @@ fn reconnects_at_power_on_when_enabled() {
     // Connect once, so there is a last device.
     let mut s = sim(&format!("set:bt=on {APP} down*3 ok ok wait:{} back", CONNECT_MS + 200));
     assert_eq!(phase(&s), BtPhase::Connected);
-    // Off and on from the app (Prev pages to the top): reconnects by
+    // Off and on from the app (opened again: its first row): reconnects by
     // itself.
-    run(&mut s, "prev*3 ok ok");
+    run(&mut s, "back ok ok ok");
     run(&mut s, &format!("wait:{}", START_MS + CONNECT_MS + 300));
     assert_eq!(phase(&s), BtPhase::Connected);
-    // Reconnect switched off (last row): stays unconnected.
+    // Reconnect switched off: stays unconnected.
     run(&mut s, "down*5 ok");
     assert_eq!(s.sys.settings.get(id::BT_RECONNECT), 0);
-    run(&mut s, "prev*3 ok ok");
+    run(&mut s, "back ok ok ok");
     run(&mut s, &format!("wait:{}", START_MS + CONNECT_MS + 300));
     assert_eq!(phase(&s), BtPhase::Ready);
 }

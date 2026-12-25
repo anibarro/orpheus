@@ -23,6 +23,8 @@
 //! | `set:timers=run` | the backlight timeout and lock delay run with their settings (held by default, as under the firmware's test look) |
 //! | `goto:Library` | push a screen directly |
 //! | `set:drivehost=1`, `set:drivewrite=8` | a computer uses the USB Drive (reads it all; writes 8 blocks) |
+//! | `set:remotepc=asleep` | the computer at the presenter remote sleeps (`awake`) |
+//! | `expect-keys:F5\|Page_Down` | fail unless the presenter remote's computer got these keys since the last `expect-keys` (`_` = space; `none`) |
 //! | `expect-typed:287082↵` | fail unless the fake computer on the USB keyboard received this (`↵` = Enter) |
 //! | `set:seq=on`, `set:seqdemo=1`, `set:seqcapture=on` | the Sequencer on Home, the demo project on the card, keep its audio (`seq.rs`) |
 //! | `set:jack=on`, `set:profiles=demo`, `set:profile=TEXT`, `set:jackcapture=on`, `set:jackfail=on` | the Jack tools on Home, device profiles on the card, keep what goes out, card writes fail (`jack.rs`) |
@@ -50,6 +52,7 @@ pub mod pictures;
 pub mod playlists;
 pub mod radio;
 pub mod recorder;
+pub mod remote;
 pub mod seq;
 pub mod soundcard;
 pub mod speech;
@@ -123,6 +126,11 @@ pub trait Host: System + Default + Sized {
     /// Simulated time passes (playback position, pending loads).
     fn advance(&mut self, _ms: u64) {}
     /// What the fake computer on the USB keyboard has received.
+    /// The keys the presenter remote's computer got since the last call.
+    fn pressed(&mut self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     fn typed(&self) -> &str {
         ""
     }
@@ -688,6 +696,13 @@ impl<H: Host> Sim<H> {
                     let last = self.a11y.as_ref().and_then(|a| a.speech.last()).unwrap_or("");
                     if !last.contains(arg) {
                         bail!("expected the reader to say {arg:?}, it last said {last:?}");
+                    }
+                }
+                "expect-keys" => {
+                    let got = self.sys.pressed().join("|").replace(' ', "_");
+                    let want = if arg == "none" { "" } else { arg };
+                    if got != want {
+                        bail!("expected keys {want:?}, the computer got {got:?}");
                     }
                 }
                 "expect-typed" => {

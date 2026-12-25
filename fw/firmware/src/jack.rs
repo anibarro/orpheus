@@ -66,8 +66,10 @@ const BLOCK: usize = 128;
 /// What lives in the arena while the mode runs.
 struct Shared {
     engine: Jack,
-    /// A keyed code to start, and whether its key is held.
-    code: Option<(Code<CODE_SEGMENTS>, bool)>,
+    /// The keyed code last asked for.
+    code: Code<CODE_SEGMENTS>,
+    /// It is to start; whether its key is held.
+    send: Option<bool>,
     last: JackState,
     buf: [Frame; BLOCK],
 }
@@ -276,7 +278,11 @@ pub fn request(r: JackRequest, limits: Limits) {
 /// Send `code`. False: the output is not the jack's yet (it is asked for;
 /// an event comes when it is), nothing was sent.
 pub fn code(code: &Code<CODE_SEGMENTS>, held: bool, limits: Limits) -> bool {
-    let sent = with(|s| s.code = Some((*code, held))).is_some();
+    let sent = with(|s| {
+        s.code.copy_from(code);
+        s.send = Some(held);
+    })
+    .is_some();
     if !sent {
         mail(|m| m.keyed = Some(limits));
         wake();
@@ -406,7 +412,8 @@ fn place(p: *mut Shared) {
     // SAFETY: `run`'s: aligned, room for a `Shared`, nothing refers to it;
     // every field is written (the engine above).
     unsafe {
-        (&raw mut (*p).code).write(None);
+        (&raw mut (*p).code).write(Code::empty());
+        (&raw mut (*p).send).write(None);
         (&raw mut (*p).last).write(JackState::OFF);
         (&raw mut (*p).buf).write([SILENCE; BLOCK]);
     }
@@ -576,8 +583,8 @@ async fn mode(
             if stops & RELEASE != 0 {
                 e.release_key();
             }
-            if let Some((c, held)) = s.code.take() {
-                e.key(c, held && stops & RELEASE == 0);
+            if let Some(held) = s.send.take() {
+                e.key(&s.code, held && stops & RELEASE == 0);
             }
             while let Ok((i, v)) = OPS.try_receive() {
                 // A refusal shows as the control staying as it was.

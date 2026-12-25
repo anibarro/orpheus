@@ -389,7 +389,7 @@ impl orpheus_apps::jack::JackService for HostServices {
         held: bool,
     ) -> bool {
         self.jack_begin();
-        self.jack.engine.key(*code, held);
+        self.jack.engine.key(code, held);
         self.jack_events();
         true
     }

@@ -98,7 +98,7 @@ fn repeats_while_held_and_finishes_the_list() {
     // At least two repeats however short the press.
     c.min_repeats = 2;
     assert_eq!(run(c, false, 128, 0).len(), 2000);
-    c.repeat_first();
+    c.repeat_first().unwrap();
     assert_eq!(run(c, false, 128, 0).len(), 3000);
 }
 
@@ -195,4 +195,64 @@ proptest! {
             prop_assert!((at as f64 - t as f64 * 0.0441).abs() <= 0.5 + 1e-6);
         }
     }
+}
+
+/// Built and started in place, over what an earlier, longer code left, a
+/// code gives the same samples as made new; only what it has is copied.
+#[test]
+fn in_place_is_the_same_as_new() {
+    let mut long = Code::<128>::new(Carrier::antiphase(40_000, 48_000, -60, &L).unwrap());
+    long.extend_first((1..60).map(|i| (i % 2 == 1, i * 7))).unwrap();
+    long.extend_repeat((1..50).map(|i| (i % 2 == 1, i * 3))).unwrap();
+    long.min_repeats = 3;
+    let mut fresh = Code::<128>::new(ir());
+    fresh.extend_first([(true, 432), (false, 216), (true, 27)]).unwrap();
+    fresh.extend_repeat([(true, 40), (false, 90)]).unwrap();
+    fresh.min_repeats = 1;
+
+    let mut placed = long;
+    placed.reset(ir());
+    assert_eq!(placed.samples(), (0, 0));
+    placed.extend_first([(true, 432), (false, 216), (true, 27)]).unwrap();
+    placed.extend_repeat([(true, 40), (false, 90)]).unwrap();
+    placed.min_repeats = 1;
+    assert_eq!(placed, fresh);
+
+    let mut k = Keyed::<128>::idle();
+    assert!(k.finished());
+    let mut buf = [[7i16; 2]; 64];
+    assert_eq!(k.render(&mut buf), 0);
+    k.start(&long, true);
+    k.render(&mut buf);
+    k.start(&placed, false);
+    let mut out = Vec::new();
+    while !k.finished() {
+        let n = k.render(&mut buf);
+        out.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(out, run(fresh, false, 256, 0));
+    assert_eq!(k.repeats(), 1);
+}
+
+/// Both lists share the room, whichever is filled first; the repeat list
+/// makes way for more of the first.
+#[test]
+fn the_lists_share_the_room() {
+    let mut a = Code::<6>::new(ir());
+    a.extend_repeat([(true, 5), (false, 6)]).unwrap();
+    a.extend_first([(true, 1), (false, 2), (true, 3)]).unwrap();
+    let mut b = Code::<6>::new(ir());
+    b.extend_first([(true, 1), (false, 2), (true, 3)]).unwrap();
+    b.extend_repeat([(true, 5), (false, 6)]).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.samples(), (6, 11));
+    assert_eq!(a.repeat_first(), Ok(()));
+    assert_eq!(a.samples(), (6, 6));
+    assert_eq!(a.extend_first([(false, 1)]), Err(Refused::TooLong));
+    assert_eq!(a.samples(), (6, 6), "what fitted stays");
+    assert_eq!(b.extend_repeat([(true, 1), (false, 1)]), Err(Refused::TooLong));
+    let mut c = Code::<6>::new(ir());
+    c.extend_first([(true, 1), (false, 2), (true, 3), (false, 4)]).unwrap();
+    assert_eq!(c.repeat_first(), Err(Refused::TooLong));
+    assert_eq!(c.samples(), (10, 0));
 }

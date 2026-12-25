@@ -35,7 +35,7 @@ use crate::settings::{Choice, Setting, SettingId, Unit, c, r, t};
 use crate::strings::Str;
 
 /// Segments of the longest keyed code the service takes.
-pub const CODE_SEGMENTS: usize = 256;
+pub const CODE_SEGMENTS: usize = 640;
 /// The rate profiles and codes run at.
 pub const RATE: u32 = 48_000;
 /// The folder of the profiles.

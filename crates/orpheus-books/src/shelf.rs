@@ -241,7 +241,12 @@ enum Pending {
     Chapter(bool, u32),
     Toc(u32),
     /// [`Req::Seek`], and how many more pieces it reads.
-    Seek { from: u32, unit: Unit, back: bool, left: u8 },
+    Seek {
+        from: u32,
+        unit: Unit,
+        back: bool,
+        left: u8,
+    },
 }
 
 /// Pieces of the text (1 KiB each) a [`Req::Seek`] reads at most.
@@ -511,6 +516,12 @@ impl Book {
         self.pending.is_some() || !self.win_ok
     }
 
+    /// A jump or a search is waiting for the card or the layout.
+    #[must_use]
+    pub fn jumping(&self) -> bool {
+        self.pending.is_some()
+    }
+
     fn view(&mut self, top: Mark, skip: Skip) {
         self.top = top;
         self.skip = skip;
@@ -581,13 +592,7 @@ struct SaveRec {
 
 impl SaveRec {
     fn of(b: &Book) -> SaveRec {
-        SaveRec {
-            id: b.id,
-            rec: b.rec,
-            row: b.row,
-            text_len: b.text_len,
-            ram_only: b.ram_only,
-        }
+        SaveRec { id: b.id, rec: b.rec, row: b.row, text_len: b.text_len, ram_only: b.ram_only }
     }
 }
 
@@ -1069,6 +1074,9 @@ impl Shelf {
             Req::Seen(m) => {
                 if b.state.pos != m {
                     b.state.pos = m;
+                    // Another page: read aloud starts there ([`crate::
+                    // aloud`] sends its own sentence after this).
+                    b.state.said = None;
                     b.dirty = true;
                     b.moves = b.moves.saturating_add(1);
                 }

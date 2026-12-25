@@ -12,6 +12,9 @@
 //! * [`layout`]: line breaking and pages over the normalised stream with
 //!   the reader's font metrics; [`files`]: the page index, contents,
 //!   position and bookmark, and library files under `/.orpheus/`.
+//! * [`say`]: read aloud's text (the stream for the speech engine, byte
+//!   for byte) and its sentences; [`aloud`]: the reader that feeds the
+//!   voice and follows it with the sentence and the page (BOOK-3).
 //! * [`shelf`]: the Books app's model and its card work in bounded steps
 //!   over `orpheus-fs` (scan, convert, lay out, read windows), for the
 //!   firmware's card task and the simulator alike.
@@ -19,6 +22,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod aloud;
 pub mod convert;
 pub mod enc;
 pub mod epub;

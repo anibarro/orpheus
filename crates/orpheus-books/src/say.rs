@@ -186,6 +186,12 @@ pub fn starts_para(b: &[u8], i: usize) -> bool {
     b.get(i).and_then(|&c| para(c)).is_some_and(|k| k != Kind::Break)
 }
 
+/// Whether a heading starts at `i` (a chapter of the contents).
+#[must_use]
+pub fn heading(b: &[u8], i: usize) -> bool {
+    b.get(i).and_then(|&c| para(c)).is_some_and(|k| k.level().is_some())
+}
+
 /// Whether a sentence starts at `i` (the byte after a space, or a
 /// paragraph's byte), from the [`BEHIND`] bytes before it and the
 /// [`BEYOND`] after.
@@ -288,7 +294,8 @@ fn full_stop_ends(before: &[u8], next: char) -> bool {
     }
     // Letters with stops between them: "e.g.", "i.e.", "J.R.R.", "U.S."
     // go on; "a.m.", "p.m." may end (a capital follows).
-    if word.contains(&b'.') && word.split(|&c| c == b'.').all(|p| p.len() == 1 && p[0].is_ascii_alphabetic()) {
+    if word.contains(&b'.') && word.split(|&c| c == b'.').all(|p| p.len() == 1 && p[0].is_ascii_alphabetic())
+    {
         let e = word[0].to_ascii_lowercase();
         return !(word[0].is_ascii_uppercase() || e == b'e' || e == b'i');
     }

@@ -365,9 +365,7 @@ impl BookState {
         wr32(&mut b, 8, self.pos.offset);
         b[12] = self.pos.state();
         // Zero in files from before BOOK-3: none.
-        if let Some(d) = self
-            .said
-            .and_then(|s| i16::try_from(i64::from(s) - i64::from(self.pos.offset)).ok())
+        if let Some(d) = self.said.and_then(|s| i16::try_from(i64::from(s) - i64::from(self.pos.offset)).ok())
         {
             b[13..15].copy_from_slice(&d.to_le_bytes());
             b[15] = 1;

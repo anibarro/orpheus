@@ -1277,6 +1277,10 @@ impl<S: Sink> Cx<'_, S> {
     fn initialism(&mut self, core: &[u8], trail: &[u8], la: [Option<&[u8]>; 2]) -> Option<Res> {
         let period = trail.first() == Some(&b'.');
         let single = core.len() == 1 && is_upper(core[0]) && period;
+        if single && self.st.prev == Prev::Title && matches!(core[0], b'I' | b'V' | b'X') {
+            // "CHAPTER I.": a number (BOOK-3).
+            return None;
+        }
         let dotted = core.len() >= 3
             && core.contains(&b'.')
             && core
@@ -2011,10 +2015,16 @@ impl Normaliser {
         }
     }
 
-    /// A single line end: a pause in line mode (or when `said`) when the
-    /// line did not end in punctuation.
+    /// A single line end: a pause in line mode when the line did not end in
+    /// punctuation; when `said` (a list's items) unless a sentence ended.
     pub fn line<S: Sink>(&mut self, sink: &mut S, said: bool) {
-        if (self.opts.lines || said) && self.st.any && self.st.last.is_none() {
+        let last = self.st.last;
+        let due = if said {
+            !last.is_some_and(BreakKind::ends_sentence)
+        } else {
+            self.opts.lines && last.is_none()
+        };
+        if due && self.st.any {
             let mut cx = Cx { sink, st: &mut self.st, opts: self.opts };
             cx.brk1(BreakKind::Line);
         }

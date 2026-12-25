@@ -548,6 +548,19 @@ mod tests {
         assert_eq!(add_lines(100, 100 | LINE_SEEN), 0xFF);
     }
 
+    /// BOOK-3, 2026-12-25: "CHAPTER I." was read "chapter I" (the letter):
+    /// a capital with a full stop was taken for an initial before the
+    /// Roman numerals were looked at, so the first, fifth and tenth
+    /// chapters of a book alone had letters for numbers.
+    #[test]
+    fn regress_chapter_one_was_a_letter() {
+        assert_eq!(said(b"CHAPTER I. The Period").0, ["chapter", "one", ".", "the", "period"]);
+        assert_eq!(said(b"Part V. X").0[..2], ["part", "five"]);
+        assert_eq!(said(b"Chapter X.").0, ["chapter", "ten", "."]);
+        // Initials stay letters.
+        assert_eq!(said(b"I. V. Hale").0, ["i", "v", "hale"]);
+    }
+
     #[test]
     fn ram() {
         // The converter's whole state (stated in the module docs and 04 §8).

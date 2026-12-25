@@ -134,6 +134,9 @@ pub struct NowPlayingScreen {
     names_track: u32,
     names_since: Instant,
     names_over: i16,
+    /// The file Delete file…'s question is about: the player may move on
+    /// before the answer.
+    asked: crate::browse::FileRef,
 }
 
 // Menu ids.
@@ -770,13 +773,10 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             }
             Event::Ui(UiEvent::Menu { id, value }) => return self.menu_pick(cx, id, value),
             Event::Ui(UiEvent::Dialog { id: DLG_DELETE, button: 1 }) => {
-                if let Some(t) = cx.svc.track() {
-                    let f = t.file;
-                    cx.svc.command(PlayerCmd::Next);
-                    // `other::PLAYLIST` says when it is gone.
-                    if !cx.svc.file_op(FileOp::Delete(f)) {
-                        cx.ui.toast(self.lang.get(Str::CouldNotChange));
-                    }
+                // The service goes to the next track if it plays;
+                // `other::PLAYLIST` says when it is gone.
+                if !cx.svc.file_op(FileOp::Delete(self.asked)) {
+                    cx.ui.toast(self.lang.get(Str::CouldNotChange));
                 }
                 return Nav::Stay;
             }
@@ -1100,10 +1100,12 @@ impl NowPlayingScreen {
                 }
             }
             M_DELETE => {
-                let name = cx.svc.track().map_or("", |t| {
+                let Some(t) = cx.svc.track() else { return Nav::Stay };
+                self.asked = t.file;
+                let name = {
                     let n = t.path.rsplit('/').next().unwrap_or(t.path);
                     if n.is_empty() { t.title } else { n }
-                });
+                };
                 cx.ui.dialog(DialogSpec::destructive(
                     DLG_DELETE,
                     lang.get(Str::DeleteQ),

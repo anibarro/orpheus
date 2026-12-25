@@ -166,6 +166,9 @@ pub struct FilesScreen {
     sorted: bool,
     complete: bool,
     focus_file: Option<FileRef>,
+    /// The file Delete…'s question is about: the listing may change before
+    /// the answer.
+    asked: FileRef,
 }
 
 // Menu ids.
@@ -322,10 +325,12 @@ impl FilesScreen {
             M_SLIDESHOW => Nav::Push(PICTURE_VIEW, Arg(PictureScreen::arg(self.list.focus, true))),
             M_PROPS => Nav::Push(PROPERTIES, Arg(self.list.focus)),
             M_DELETE => {
+                let Some(e) = cx.svc.entry(self.list.focus) else { return Nav::Stay };
+                self.asked = e.file;
                 cx.ui.dialog(DialogSpec::destructive(
                     DLG_DELETE,
                     lang.get(Str::DeleteQ),
-                    cx.svc.entry(self.list.focus).map_or("", |e| e.name),
+                    e.name,
                     lang.get(Str::Cancel),
                     lang.get(Str::DeleteBtn),
                 ));
@@ -397,12 +402,9 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             }
             Event::Ui(UiEvent::Menu { id, .. }) => return self.menu_pick(cx, id),
             Event::Ui(UiEvent::Dialog { id: DLG_DELETE, button: 1 }) => {
-                if let Some(e) = cx.svc.entry(self.list.focus) {
-                    let f = e.file;
-                    // `other::PLAYLIST` says when it is gone.
-                    if !cx.svc.file_op(crate::services::FileOp::Delete(f)) {
-                        cx.ui.toast(self.lang.get(Str::CouldNotChange));
-                    }
+                // `other::PLAYLIST` says when it is gone.
+                if !cx.svc.file_op(crate::services::FileOp::Delete(self.asked)) {
+                    cx.ui.toast(self.lang.get(Str::CouldNotChange));
                 }
                 self.rebrowse(cx);
                 return Nav::Stay;

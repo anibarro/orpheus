@@ -1190,28 +1190,24 @@ impl BrowseService for Fw {
         self.path[..self.depth].iter().find(|p| p.0 == dir).map_or("", |p| p.2.as_str())
     }
     fn file_op(&mut self, op: FileOp) -> bool {
-        // Writes only inside /.orpheus/ (CLAUDE.md rule 5) until FS-3;
-        // the one exception is deleting a recording in /Recordings (UI-5b,
-        // checked again by the card task).
+        // Without the playlists' desk only a recording in /Recordings is
+        // deleted (UI-5b, checked again by the card task).
         match op {
             FileOp::Delete(f) => {
-                if cfg!(feature = "playlists") {
-                    // The track that plays gives way first (its file is
-                    // read until then).
-                    if self.player.source != Source::Idle && self.player.file == f {
-                        media::play(media::PlayReq::Cmd(orpheus_player::Command::Next));
-                    }
-                    let ok = media::try_request(media::Req::Delete(f));
-                    if ok {
-                        self.browse.listing.complete = false;
-                    }
-                    return ok;
-                }
                 let dir = crate::rec::rec_dir();
                 // In `/Recordings`, or below it (a radio tape's folder,
                 // UI-5e): the card task checks the folder again.
                 let inside = f.dir == dir || self.path[..self.depth].iter().any(|p| p.0.0 == dir);
-                let ok = dir != 0 && inside && media::try_request(media::Req::Delete(f));
+                // Any file with the playlists' desk (UI-4b).
+                if !cfg!(feature = "playlists") && (dir == 0 || !inside) {
+                    return false;
+                }
+                // The track that plays gives way first (its file is read
+                // until then), and only that one is skipped.
+                if self.player.source != Source::Idle && self.player.file == f {
+                    media::play(media::PlayReq::Cmd(orpheus_player::Command::Next));
+                }
+                let ok = media::try_request(media::Req::Delete(f));
                 if ok {
                     // The screen browses again at once: the card task serves
                     // that after the delete (one queue), so the cached listing

@@ -1542,7 +1542,13 @@ impl BrowseService for HostServices {
     }
     fn file_op(&mut self, op: FileOp) -> bool {
         match op {
-            FileOp::Delete(f) => self.media.delete(f),
+            FileOp::Delete(f) => {
+                // As the firmware: the track that plays gives way first.
+                if self.track().is_some_and(|t| t.file == f) {
+                    PlayerService::command(self, PlayerCmd::Next);
+                }
+                self.media.delete(f)
+            }
         }
     }
 }

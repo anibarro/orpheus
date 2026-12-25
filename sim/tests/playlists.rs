@@ -3,7 +3,9 @@
 //! containers, a CUE sheet as separate tracks. The card work itself is
 //! tested in `crates/orpheus-playlist` (every write cut by a power loss).
 
-use orpheus_apps::services::{BrowseService, LibraryService, PlayerService, playlist_event};
+use orpheus_apps::services::{
+    BrowseService, FileOp, LibraryService, PlayerCmd, PlayerService, playlist_event,
+};
 use orpheus_sim::AppSim;
 
 fn sim(script: &str) -> AppSim {
@@ -168,4 +170,56 @@ fn a_cue_sheet_is_separate_tracks() {
     assert_eq!(s.sys.player().queue_len, 1, "one file");
     let at = s.sys.player().position_ms;
     assert!((60_000..61_000).contains(&at), "{at}");
+}
+
+/// What the log says was deleted.
+fn deleted(s: &AppSim) -> Vec<String> {
+    s.sys.media.log.iter().filter_map(|l| l.strip_prefix("deleted ")).map(str::to_string).collect()
+}
+
+/// Now Playing's Delete file… question, on the album's first song.
+fn ask_in_now_playing() -> AppSim {
+    let s = sim("set:queue=album goto:NowPlaying wait:100 menu down*9 ok wait:50");
+    assert!(deleted(&s).is_empty());
+    s
+}
+
+#[test]
+fn delete_in_now_playing_skips_one_song() {
+    let mut s = ask_in_now_playing();
+    let file = s.sys.track().expect("a song").path.to_string();
+    run(&mut s, "next ok wait:100");
+    assert_eq!(deleted(&s), [file]);
+    assert_eq!(s.sys.player().queue_pos, 1);
+}
+
+/// Regression (2026-12-25, found by reading, UI-4b): Now Playing's Delete
+/// file… asked about the song that played and then deleted the one that
+/// played at the answer. When a song ended while the question was open, the
+/// next one was deleted, which nobody had chosen.
+#[test]
+fn regress_delete_takes_the_song_the_question_named() {
+    let mut s = ask_in_now_playing();
+    let file = s.sys.track().expect("a song").path.to_string();
+    s.sys.command(PlayerCmd::Next);
+    run(&mut s, "wait:50");
+    assert_ne!(s.sys.track().expect("a song").path, file);
+    run(&mut s, "next ok wait:100");
+    assert_eq!(deleted(&s), [file]);
+    // The song that plays now is left alone.
+    assert_eq!(s.sys.player().queue_pos, 1);
+}
+
+/// Regression (2026-12-25, found by reading, UI-4b): the same in Files,
+/// where the listing can change (sorted, a file gone) under the question.
+#[test]
+fn regress_delete_in_files_takes_the_file_the_question_named() {
+    let mut s = sim("next ok down*2 ok down*2 ok ok wait:100 down*2 menu down*6 ok wait:50");
+    let (first, asked) = (s.sys.entry(0).expect("a file"), s.sys.entry(2).expect("a file"));
+    let (above, name) = (first.file, asked.name.to_string());
+    assert!(s.sys.file_op(FileOp::Delete(above)));
+    run(&mut s, "wait:50 next ok wait:100");
+    let gone = deleted(&s);
+    assert_eq!(gone.len(), 2);
+    assert!(gone[1].ends_with(&format!("/{name}")), "{gone:?}, asked about {name}");
 }

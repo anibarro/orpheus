@@ -54,6 +54,23 @@ in the screens and in instances of the file system. The card work first was
 futures; as plain calls (`orpheus_playlist::card`) it left 7.5 KB more room
 (4,354 → 11,908 B) and 1.3 KB more stack margin (2,196 → 3,468 B).
 
+## Found by reading
+
+* **Delete file… could delete another song than its question named**: the
+  screens looked at the current track (Files: the focused row) again at the
+  answer. In the base too, where the player deleted only recordings; UI-4b
+  lets it delete any file. The screens now keep the file they asked about.
+* On the player Now Playing's delete skipped two songs (the screen and the
+  firmware each sent Next). Only the service sends it now. The firmware's
+  side has no host test.
+
+## Found by the gate
+
+* The device suite's `music` journey counted rows from the end of the Music
+  root, where Folders moved up by one: it opened Recently added. Fixed
+  (`up*3`), and the expected `files_menu` and `np_menu` frames redrawn. No
+  journey picks a row of a menu that has Delete file….
+
 ## Not built
 
 Rename… and New folder… (no text entry), lyrics on the player, the fade

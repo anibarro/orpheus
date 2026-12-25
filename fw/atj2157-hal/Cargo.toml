@@ -16,6 +16,10 @@ prof = []
 # `orpheus_pager::bounce`). Only the firmware enables it: without it such a
 # fault is fatal, as before PG-2, and the payloads keep their room.
 cold-code = []
+# PG-4: the page store is in RAM (`pager::init` takes its address) and the
+# last jump into a bank is kept: the bring-up image `bankjump` only, which
+# runs the real handler without anything on the NOR.
+bank-probe = []
 # UAC-0 (M16): isochronous endpoints (`usb::iso`). Not measured on the
 # player: only the bring-up image `uac` and the firmware's `usb-audio`
 # feature (off) enable it; without it `usb` compiles as before.

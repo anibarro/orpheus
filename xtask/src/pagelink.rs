@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use object::{Object, ObjectSection, SectionKind};
 use orpheus_pager::{
-    ALIAS_BLOCK, CODE_WIN, LINE_SIZE, MAX_CODE_PAGES, MAX_RO_PAGES, PAGE_SIZE, RO_GROUP_SIZE, code_page_va,
+    ALIAS_BLOCK, Banks, CODE_WIN, LINE_SIZE, MAX_CODE_PAGES, MAX_RO_PAGES, PAGE_SIZE, RO_GROUP_SIZE, code_page_va,
     ro_page_va,
 };
 use orpheus_proto::hash::{crc32, sum32};
@@ -501,6 +501,8 @@ pub struct Plan {
     /// Bytes of constants at the start of each of the first cold groups
     /// (shared constants' groups, [`pack_cold_sharing`]); empty for none.
     pub shared: Vec<u32>,
+    /// The code banks' map (02 §3.7).
+    pub banks: Banks,
 }
 
 impl Plan {
@@ -1295,6 +1297,7 @@ pub fn slot_image(
     entry: u32,
     store: &[u8],
     (ncode, nro, nro_code): (u32, u32, u32),
+    banks: &Banks,
     layout: u32,
 ) -> (Vec<u8>, SlotHeader) {
     let resident_off = SECTOR;
@@ -1321,6 +1324,9 @@ pub fn slot_image(
         verified: 0xFFFF_FFFF,
         build_id,
         rodata_code_pages: nro_code,
+        bank_first: banks.first,
+        bank_window: banks.pages,
+        bank_pages: banks.size,
     };
     let mut img = vec![0xFFu8; pages_off as usize + store.len()];
     img[..orpheus_proto::slot::HEADER_SIZE].copy_from_slice(&h.to_bytes());
@@ -1434,7 +1440,7 @@ pub fn run(o: &Options) -> Result<Layout> {
     let x = extract(&a.elf)?;
     let store = page_store(&x, plan.ncode, plan.nro)?;
     let (slot, header) =
-        slot_image(&x.resident, x.entry, &store, (plan.ncode, plan.nro, plan.nro_code), o.layout);
+        slot_image(&x.resident, x.entry, &store, (plan.ncode, plan.nro, plan.nro_code), &plan.banks, o.layout);
     std::fs::write(&a.resident, &x.resident)?;
     std::fs::write(&a.pages, &store)?;
     std::fs::write(&a.yfw, &slot)?;
@@ -1466,15 +1472,16 @@ pub fn run(o: &Options) -> Result<Layout> {
                 Some(Place::Ram) | None if kind == Kind::Ram => ("ram", String::new()),
                 _ => ("resident", "fixed:not in pass 1".into()),
             };
-            let (page, store_offset) = match orpheus_pager::Page::of(s.addr) {
-                Some(p @ orpheus_pager::Page::Code(n)) => {
-                    (Some(u32::from(n)), Some(p.store_index(plan.ncode) * PAGE_SIZE + (s.addr - p.va())))
-                }
-                Some(p @ orpheus_pager::Page::Rodata(n)) => {
-                    (Some(u32::from(n)), Some(p.store_index(plan.ncode) * PAGE_SIZE + (s.addr - p.va())))
-                }
-                None => (None, None),
+            let at = orpheus_pager::Page::of(s.addr);
+            // A bank's page: counted over all banks, as in the store.
+            let number = |p: orpheus_pager::Page| match p {
+                orpheus_pager::Page::Code(n) | orpheus_pager::Page::Rodata(n) => u32::from(n),
+                b @ orpheus_pager::Page::Bank(..) => b.store_index(0, 0, &plan.banks),
             };
+            let page = at.map(number);
+            let store_offset = at.map(|p| {
+                p.store_index(plan.ncode, plan.nro, &plan.banks) * PAGE_SIZE + (s.addr - p.va())
+            });
             SectionInfo {
                 section: s.name.clone(),
                 symbol: g2.label(m),

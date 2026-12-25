@@ -94,6 +94,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bringup-bankjump"
+version = "0.1.0"
+dependencies = [
+ "atj2157-hal",
+ "embassy-executor",
+ "embassy-sync",
+ "embassy-time",
+ "orpheus-pager",
+ "orpheus-proto",
+ "static_cell",
+]
+
+[[package]]
 name = "bringup-charge"
 version = "0.1.0"
 dependencies = [

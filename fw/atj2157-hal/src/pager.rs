@@ -62,6 +62,31 @@ unsafe impl Sync for Fetch {}
 #[unsafe(link_section = ".uninit.pager_fetch")]
 static FETCH: Fetch = Fetch(UnsafeCell::new([0; FETCH_HALFWORDS]));
 
+/// What the last fault at a bank's link address or a gate found (the image
+/// `bankjump`): stacked PC, LR, xPSR, `CFSR`, `MMFAR`, EXC_RETURN.
+#[cfg(feature = "bank-probe")]
+pub static PROBE: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+
+/// One line of the page store into `phys`.
+///
+/// # Safety
+/// As [`crate::nor::read_dma`]: `phys` is a line nobody uses, the MPU off.
+#[inline(always)]
+unsafe fn read_line(from: u32, phys: u32) -> bool {
+    #[cfg(not(feature = "bank-probe"))]
+    // SAFETY: the caller's; DMA channel 0 is the pager's.
+    let ok = unsafe { crate::nor::read_dma(from, phys, orpheus_pager::LINE_SIZE, None) }.is_ok();
+    #[cfg(feature = "bank-probe")]
+    let ok = {
+        // SAFETY: the caller's; `from` is the image's own store in SRAM0.
+        unsafe {
+            core::ptr::copy_nonoverlapping(from as *const u32, phys as *mut u32, orpheus_pager::LINE_SIZE as usize / 4);
+        }
+        true
+    };
+    ok
+}
+
 const MPU_CTRL: usize = 0xE000_ED94;
 const MPU_RNR: usize = 0xE000_ED98;
 const MPU_RBAR: usize = 0xE000_ED9C;
@@ -175,6 +200,13 @@ pub fn link_addr(addr: u32) -> u32 {
     LinkMap(LINK.load(Ordering::Relaxed)).link(addr)
 }
 
+/// The bank in the window (statistics; `bankjump`).
+#[must_use]
+pub fn bank() -> Option<u8> {
+    // SAFETY: a plain read of one byte.
+    unsafe { (*CORE.0.get()).bank() }
+}
+
 /// Exceptions active below this MemManage: the nesting depth of the
 /// context that faulted (0 = thread mode).
 #[cfg(feature = "cold-code")]
@@ -238,6 +270,14 @@ pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, i
         // data moves, the window's own fault follows if its line is not in.
         // SAFETY: word 5 of the stacked frame is LR.
         let lr = unsafe { core::ptr::read_volatile(frame.add(5)) };
+        #[cfg(feature = "bank-probe")]
+        {
+            // SAFETY: word 7 of the stacked frame is the xPSR.
+            let xpsr = unsafe { core::ptr::read_volatile(frame.add(7)) };
+            for (p, v) in PROBE.iter().zip([pc, lr, xpsr, cfsr, mmfar, exc_return]) {
+                p.store(v, Ordering::Relaxed);
+            }
+        }
         match core.jump(pc, lr) {
             Ok(j) => {
                 // SAFETY: words 5 and 6 of the stacked frame: LR and PC.
@@ -304,8 +344,8 @@ pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, i
             let t0 = crate::time::now_us_raw();
             let store = STORE.load(Ordering::Relaxed);
             // SAFETY: `phys` is a line of SRAM2/3 that no mapped region
-            // covers (the core unmapped it); DMA channel 0 is the pager's.
-            let ok = unsafe { crate::nor::read_dma(store + nor_offset, phys, 1024, None) }.is_ok();
+            // covers (the core unmapped it).
+            let ok = unsafe { read_line(store + nor_offset, phys) };
             let dt = crate::time::now_us_raw().wrapping_sub(t0);
             LOAD_US.fetch_add(dt, Ordering::Relaxed);
             LOAD_MAX_US.fetch_max(dt, Ordering::Relaxed);

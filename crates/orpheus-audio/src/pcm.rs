@@ -224,6 +224,32 @@ pub fn scaled(frame: u32, num: u32, den: u32) -> u32 {
     (l as u32 & 0xFFFF) | (r as u32) << 16
 }
 
+/// What to do about a decoder that does not keep up ([`too_slow`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooSlow {
+    /// Not (yet) so many halves lost.
+    No,
+    /// Play the rest of the track at 1×: it asks less of the decoder.
+    PlainSpeed,
+    /// Give the track up rather than starve the rest of the system.
+    GiveUp,
+}
+
+/// `lost` halves the DAC finished before the writer, of `most` allowed;
+/// `speed` in percent if the track is being stretched, else 100. Only above
+/// 1× does dropping the stretch help: below it the decoder has more time
+/// for each second heard than at 1×.
+#[must_use]
+pub const fn too_slow(lost: u32, most: u32, speed: u16) -> TooSlow {
+    if lost < most {
+        TooSlow::No
+    } else if speed > 100 {
+        TooSlow::PlainSpeed
+    } else {
+        TooSlow::GiveUp
+    }
+}
+
 /// The fades at the ring (04 §5.1, AU-6): out where the output stops for a
 /// seek or a skip ([`Edge::hush`]), over the end of what is written in case
 /// the writer comes late ([`Edge::tail`]), and in after either
@@ -857,6 +883,22 @@ mod tests {
         // Stale is only what the DMA already played of its half (200
         // frames, ring 0..200): the writer's next frames.
         assert_eq!(s, (4 * HALF, 4 * HALF + 200));
+    }
+
+    /// Regression (2026-12-25, merge of AU-6 and AU-11): a decoder that
+    /// keeps up at 1× but not at 2× (Monkey's Audio, a 96 kHz file) had its
+    /// track given up as "decoder too slow for this player". The track goes
+    /// on at 1×, and is given up only if that is too much as well.
+    #[test]
+    fn regress_fast_speed_gave_the_track_up() {
+        for speed in [50, 80, 100, 110, 200] {
+            assert_eq!(too_slow(0, 8, speed), TooSlow::No);
+            assert_eq!(too_slow(7, 8, speed), TooSlow::No);
+        }
+        assert_eq!(too_slow(8, 8, 200), TooSlow::PlainSpeed);
+        assert_eq!(too_slow(20, 8, 110), TooSlow::PlainSpeed);
+        assert_eq!(too_slow(8, 8, 100), TooSlow::GiveUp);
+        assert_eq!(too_slow(8, 8, 50), TooSlow::GiveUp, "1x would ask more of it");
     }
 
     #[test]

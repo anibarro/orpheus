@@ -546,6 +546,7 @@ pub struct PlayerSnap {
     pub channels: u8,
     pub bits: u8,
     /// The time stretch has no room beside this decoder (`audio::tempo`).
+    #[cfg(feature = "speed")]
     pub fixed_speed: bool,
     /// Average bit rate, kbit/s (`orpheus_apps::services::average_kbps`).
     pub kbps: u16,
@@ -575,6 +576,24 @@ pub struct PlayerSnap {
 }
 
 impl PlayerSnap {
+    /// This track plays at 1× whatever the setting (without the feature
+    /// `speed`, every one: nobody asks, no room is kept for the answer).
+    #[must_use]
+    pub const fn is_fixed_speed(&self) -> bool {
+        #[cfg(feature = "speed")]
+        return self.fixed_speed;
+        #[cfg(not(feature = "speed"))]
+        true
+    }
+
+    #[cfg_attr(not(feature = "speed"), allow(clippy::unused_self, clippy::needless_pass_by_ref_mut))]
+    pub fn fix_speed(&mut self, _fixed: bool) {
+        #[cfg(feature = "speed")]
+        {
+            self.fixed_speed = _fixed;
+        }
+    }
+
     pub const IDLE: PlayerSnap = PlayerSnap {
         source: Source::Idle,
         position_ms: 0,
@@ -591,6 +610,7 @@ impl PlayerSnap {
         rate: 0,
         channels: 0,
         bits: 0,
+        #[cfg(feature = "speed")]
         fixed_speed: false,
         kbps: 0,
         a_ms: None,

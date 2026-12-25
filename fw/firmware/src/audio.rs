@@ -136,9 +136,25 @@ mod tempo;
 #[cfg(not(feature = "speed"))]
 mod tempo {
     //! Without feature `speed`: every track at 1×.
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
     use super::{PcmBlock, PcmOut};
 
     pub(super) type Held<'m> = core::marker::PhantomData<&'m ()>;
+
+    /// Ready at once. Not `core::future::Ready`: its "polled after
+    /// completion" was a second message for `expect_failed`, for which every
+    /// caller of that then passed its own (56 B resident, 2026-12-25).
+    pub(super) struct Now<T>(Option<T>);
+
+    impl<T: Unpin> Future for Now<T> {
+        type Output = T;
+        #[inline(always)]
+        fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<T> {
+            self.0.take().map_or(Poll::Pending, Poll::Ready)
+        }
+    }
 
     #[inline(always)]
     pub(super) fn state(free: &mut [u8]) -> (&mut [u8], Held<'_>) {
@@ -153,6 +169,8 @@ mod tempo {
         true
     }
     #[inline(always)]
+    pub(super) fn give_up(_out: &mut PcmOut, _s: &mut Held<'_>) {}
+    #[inline(always)]
     pub(super) fn wanted(_out: &PcmOut, _s: &Held<'_>) -> bool {
         false
     }
@@ -162,11 +180,11 @@ mod tempo {
         _s: &mut Held<'_>,
         block: PcmBlock<'b>,
         _frames: &mut u32,
-    ) -> core::future::Ready<Result<usize, PcmBlock<'b>>> {
-        core::future::ready(Err(block))
+    ) -> Now<Result<usize, PcmBlock<'b>>> {
+        Now(Some(Err(block)))
     }
-    pub(super) fn run_out(_out: &mut PcmOut, _s: &mut Held<'_>) -> core::future::Ready<()> {
-        core::future::ready(())
+    pub(super) fn run_out(_out: &mut PcmOut, _s: &mut Held<'_>) -> Now<()> {
+        Now(Some(()))
     }
     pub(super) async fn finish(out: &mut PcmOut, _s: &mut Held<'_>) {
         out.finish().await;
@@ -979,18 +997,16 @@ static PCM_WAKER: AtomicWaker = AtomicWaker::new();
 
 fn on_dac_dma() {
     let what = dma::clear(DAC_CH);
-    let mut n = 0;
-    if what & 2 != 0 {
-        n += 1;
-    }
-    if what & 1 != 0 {
-        n += 1;
-    }
+    // Bit 1: the first half was played; bit 0: the second.
+    let n = (what & 1) + (what >> 1 & 1);
+    // `Release` without its `dmb`: the count is read on this core only, by
+    // what this interrupt interrupts.
+    core::sync::atomic::compiler_fence(Ordering::Release);
     // The half just played is silent until the writer is there again: a
     // writer that comes late leaves silence, not the last lap
     // (`pcm::Edge`). The writer runs only after this interrupt. Speech alone
     // clears for itself (and its tap reads the half back).
-    let half = PLAYED.fetch_add(n, Ordering::Release) as usize % 2 * HALF;
+    let half = PLAYED.fetch_add(n, Ordering::Relaxed) as usize % 2 * HALF;
     if !speech::alone_running() {
         // SAFETY: a half of the PCM ring in SRAM3; the DMA is in the other.
         unsafe { (PCM_ADDR as *mut u32).add(half).write_bytes(0, HALF) };
@@ -1781,7 +1797,7 @@ impl Shown {
         p.rate = self.rate;
         p.channels = self.channels;
         p.bits = self.bits;
-        p.fixed_speed = self.fixed_speed;
+        p.fix_speed(self.fixed_speed);
         p.size = self.size;
         p.kbps = self.kbps;
         p.track_ready = has_track;
@@ -2422,6 +2438,24 @@ async fn chores(
     end
 }
 
+/// The decoder does not keep up: whether the track goes on, at 1× from here
+/// (it was faster, which asks more of the decoder than playing does). Now
+/// Playing then says that this track's speed is fixed.
+#[cold]
+#[inline(never)]
+fn slower(b: &mut Blk<'_>, out: &mut PcmOut) -> bool {
+    let speed = if tempo::is_some(&b.stretch) { media::speed() } else { 100 };
+    let lost = SLOW_UNDERRUNS.load(Ordering::Relaxed);
+    if orpheus_audio::pcm::too_slow(lost, MAX_UNDERRUNS, speed) != orpheus_audio::pcm::TooSlow::PlainSpeed {
+        return false;
+    }
+    tempo::give_up(out, &mut b.stretch);
+    SLOW_UNDERRUNS.store(0, Ordering::Relaxed);
+    b.show.fixed_speed = true;
+    media::player_update(|p| p.fix_speed(true));
+    true
+}
+
 /// One pass of the playback loop while playing: a request (unless `polled`
 /// is false: the paused loop took it), then one block of the decoder to
 /// the PCM ring, the refill, the chores, the logs.
@@ -2452,7 +2486,7 @@ async fn play_block(
     if b.held || b.fading && !b.paused {
         resumed(b, chain);
     }
-    if SLOW_UNDERRUNS.load(Ordering::Relaxed) >= MAX_UNDERRUNS {
+    if SLOW_UNDERRUNS.load(Ordering::Relaxed) >= MAX_UNDERRUNS && !slower(b, out) {
         // The decoder cannot keep up (Opus on paged code): stop the track
         // rather than starve the rest of the system.
         return Went::End(failed(srv, b.driven, b"decoder too slow for this player"));

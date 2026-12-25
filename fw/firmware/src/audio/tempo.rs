@@ -48,6 +48,14 @@ pub(super) fn keeps(s: &mut Held<'_>) -> bool {
     Stretch::find(s).is_some()
 }
 
+/// No stretch for the rest of this track (`slower`: the decoder does not
+/// keep up). What it holds (under 0.1 s) is dropped: the output has just
+/// run dry.
+pub(super) fn give_up(out: &mut PcmOut, s: &mut Held<'_>) {
+    off(out);
+    *s = &mut [];
+}
+
 /// The next block goes through the stretch.
 #[inline(always)]
 pub(super) fn wanted(out: &PcmOut, s: &Held<'_>) -> bool {

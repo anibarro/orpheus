@@ -1288,7 +1288,7 @@ impl PlayerService for Fw {
             b_ms: p.b_ms,
             buffer_pct: 0,
             cpu_pct: 0,
-            fixed_speed: p.fixed_speed,
+            fixed_speed: p.is_fixed_speed(),
             art: p.art,
         }
     }

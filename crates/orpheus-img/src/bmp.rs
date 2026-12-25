@@ -213,6 +213,7 @@ impl<'a> Bmp<'a> {
         };
         self.info = Some(info);
         sink.begin(&Frame {
+            first_col: 0,
             width: w,
             height: h,
             full_width: w,

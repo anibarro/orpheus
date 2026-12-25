@@ -70,8 +70,8 @@ impl Huff {
 /// were consumed from the source).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct BitState {
-    acc: u32,
-    n: u32,
+    pub(crate) acc: u32,
+    pub(crate) n: u32,
     /// A marker was reached; zeros are fed from here on.
     pub(crate) marker: Option<u8>,
 }

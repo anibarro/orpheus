@@ -56,9 +56,11 @@ pub const ART: CacheKind =
 /// at most 256 KiB per bucket file.
 pub const ART_BIG: CacheKind =
     CacheKind { dir: "/.orpheus/cache/art", prefix: b'B', w: 128, h: 128, buckets: 32, slots: 8 };
-/// The wallpaper (05 §7.6: one 128 × 128 picture).
-pub const WALLPAPER: CacheKind =
-    CacheKind { dir: "/.orpheus/cache", prefix: b'W', w: 128, h: 128, buckets: 1, slots: 1 };
+/// The rotation chosen for a picture in the viewer (05 §7.6): one "pixel",
+/// the quarter turns, under the picture's key with `rotation` 1. At most
+/// 16 files of 3,232 bytes; the oldest of a full file is forgotten.
+pub const TURNS: CacheKind =
+    CacheKind { dir: "/.orpheus/cache/thumbs", prefix: b'R', w: 1, h: 1, buckets: 16, slots: 64 };
 
 const MAGIC: &[u8; 4] = b"YTC1";
 const HEADER: u32 = 32;

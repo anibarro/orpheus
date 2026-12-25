@@ -293,6 +293,7 @@ impl<'a> Gif<'a> {
             alpha: self.trans.is_some(),
         });
         sink.begin(&Frame {
+            first_col: 0,
             width: w,
             height: h,
             full_width: fw,

@@ -27,6 +27,12 @@
 //!   rest of the file is not read. If the first scan is the luma DC alone,
 //!   a grey picture is streamed instead.
 //!
+//! **A window** (feature `region`): when the sink shows a part of the picture
+//! at full size ([`RowSink::window`], the 100 % view), Stream mode keeps only
+//! the MCU columns of that part and runs the inverse DCT for them alone; the
+//! rest is only parsed. With [`RowMarks`] the parsing starts at the last mark
+//! above the part instead of at the first row.
+//!
 //! Arena: 7.7 KiB tables + MCU-row planes (`Σ 8·h/s × 8·v/s` per MCU and
 //! component) + 3 × output width (+ coefficient storage in Store mode).
 
@@ -36,9 +42,10 @@ mod idct;
 use bytemuck::{Pod, Zeroable};
 use huff::{BitState, Bits, Huff};
 
+use crate::marks::{Mark, RowMarks};
 use crate::{
     Arena, ByteSource, Error, Flow, Format, Frame, Info, MAX_PEEK, Options, Orient, Rgb, RowSink, Step,
-    Unsupported, View, check_dims, peek, tryp,
+    Unsupported, View, Window, check_dims, peek, tryp,
 };
 
 #[repr(C)]
@@ -134,6 +141,8 @@ enum Phase {
     Skip(u32),
     /// Skipping an entropy-coded segment we do not need.
     SkipEcs,
+    /// Going to a marked MCU row (its number).
+    Seek(u32, Mark),
     Scan,
     /// Store mode: produce MCU row `my`.
     Output(u32),
@@ -185,6 +194,12 @@ pub struct Jpeg<'a> {
     my: u32,
     mx: u32,
     truncated: bool,
+    /// The MCU columns kept in the planes (all of them without a window),
+    /// and the first MCU row delivered.
+    mx0: u32,
+    mx1: u32,
+    my0: u32,
+    marks: Option<&'a mut RowMarks>,
 }
 
 /// MCUs decoded per `step` at most (Store mode).
@@ -193,7 +208,7 @@ const MCUS_PER_STEP: u32 = 256;
 impl<'a> Jpeg<'a> {
     #[must_use]
     /// JPEG has no transparency, so the options are not used.
-    pub fn new(arena: Arena<'a>, _opts: Options) -> Self {
+    pub fn new(arena: Arena<'a>, _opts: Options, marks: Option<&'a mut RowMarks>) -> Self {
         Self {
             arena: Some(arena),
             used: 0,
@@ -228,6 +243,10 @@ impl<'a> Jpeg<'a> {
             my: 0,
             mx: 0,
             truncated: false,
+            mx0: 0,
+            mx1: 0,
+            my0: 0,
+            marks: if cfg!(feature = "region") { marks } else { None },
         }
     }
 
@@ -239,6 +258,15 @@ impl<'a> Jpeg<'a> {
     #[must_use]
     pub fn arena_used(&self) -> usize {
         self.used
+    }
+
+    /// See [`crate::Decoder::seek_to`].
+    #[must_use]
+    pub fn seek_to(&self) -> Option<u64> {
+        match self.phase {
+            Phase::Seek(_, m) => Some(u64::from(m.pos)),
+            _ => None,
+        }
     }
 
     /// The output scale denominator (1, 2, 4, 8) once decoding started.
@@ -461,6 +489,7 @@ impl<'a> Jpeg<'a> {
         self.vmax = u32::from(vmax);
         self.mcux = w.div_ceil(8 * self.hmax);
         self.mcuy = h.div_ceil(8 * self.vmax);
+        self.mx1 = self.mcux;
         for c in &mut self.comps[..nf] {
             c.bx = self.mcux * u32::from(c.h);
             c.by = self.mcuy * u32::from(c.v);
@@ -496,6 +525,21 @@ impl<'a> Jpeg<'a> {
         }
     }
 
+    /// Output columns of the MCU columns kept, at scale `s`.
+    fn columns(&self, s: u32) -> u32 {
+        let per = 8 * self.hmax / s;
+        (self.mx1 * per).min(self.w.div_ceil(s)) - self.mx0 * per
+    }
+
+    /// Keep to the MCUs that show `v` (one more on each side for the chroma
+    /// up-sampling, which looks one sample over the edge).
+    fn keep_to(&mut self, v: Window) {
+        let (mw, mh) = (8 * self.hmax, 8 * self.vmax);
+        self.mx0 = (v.x0.min(self.w - 1) / mw).saturating_sub(1);
+        self.mx1 = (v.x1.div_ceil(mw) + 1).clamp(self.mx0 + 1, self.mcux);
+        self.my0 = v.y0.min(self.h - 1) / mh;
+    }
+
     fn need(&mut self, mode: Mode, s: u32) -> usize {
         self.geometry(s, matches!(mode, Mode::Store { capped: true, .. }));
         let comps = if mode == Mode::GrayDc { 1 } else { self.nf };
@@ -504,13 +548,13 @@ impl<'a> Jpeg<'a> {
         let mut blocks = 0usize;
         let mut partial = false;
         for c in &self.comps[..comps] {
-            planes += c.bx as usize * usize::from(c.bw) * usize::from(c.v) * usize::from(c.bh);
+            let across = (self.mx1 - self.mx0) as usize * usize::from(c.h);
+            planes += across * usize::from(c.bw) * usize::from(c.v) * usize::from(c.bh);
             coefs += c.bx as usize * c.by as usize * usize::from(c.zk);
             blocks += c.bx as usize * c.by as usize;
             partial |= c.zk != 1 && c.zk != 64;
         }
-        let out_w = self.w.div_ceil(s) as usize;
-        let mut n = planes + 3 * out_w + 16;
+        let mut n = planes + 3 * self.columns(s) as usize + 16;
         if let Mode::Store { exact, .. } = mode {
             n += 2 * coefs + 2;
             if exact && partial {
@@ -593,6 +637,15 @@ impl<'a> Jpeg<'a> {
         };
         self.scan = sc;
         self.phase = if skip { Phase::SkipEcs } else { Phase::Scan };
+        if cfg!(feature = "region")
+            && self.mode == Mode::Stream
+            && let Some(m) = self.marks.as_deref_mut()
+        {
+            m.size(self.mcuy);
+            if let Some((row, mark)) = m.before(self.my0) {
+                self.phase = Phase::Seek(row, mark);
+            }
+        }
         Ok(Step::Progress)
     }
 
@@ -612,7 +665,16 @@ impl<'a> Jpeg<'a> {
         let scales = |p: u32| [p, p * 2, p * 4, p * 8].into_iter().filter(|&s| s <= 8);
         let mut choice = None;
         if !self.progressive && usize::from(sc.n) == self.nf {
+            if cfg!(feature = "region")
+                && pref == 1
+                && let Some(v) = sink.window(self.w, self.h, self.orient)
+            {
+                self.keep_to(v);
+            }
             for s in scales(pref) {
+                if s > 1 {
+                    (self.mx0, self.mx1, self.my0) = (0, self.mcux, 0);
+                }
                 if self.need(Mode::Stream, s) <= cap {
                     choice = Some((Mode::Stream, s));
                     break;
@@ -675,7 +737,7 @@ impl<'a> Jpeg<'a> {
         let mut blocks = 0usize;
         let mut partial = false;
         for c in &mut self.comps[..ncomp] {
-            c.stride = c.bx as usize * usize::from(c.bw);
+            c.stride = (self.mx1 - self.mx0) as usize * usize::from(c.h) * usize::from(c.bw);
             c.plane = planes;
             planes += c.stride * usize::from(c.v) * usize::from(c.bh);
             c.coef = coefs;
@@ -685,7 +747,7 @@ impl<'a> Jpeg<'a> {
             partial |= c.zk != 1 && c.zk != 64;
         }
         self.planes = arena.slice::<u8>(planes)?;
-        self.rgb = arena.slice::<Rgb>(self.out_w as usize)?;
+        self.rgb = arena.slice::<Rgb>(self.columns(s) as usize)?;
         let mut approximate = matches!(mode, Mode::DcStream | Mode::GrayDc);
         if let Mode::Store { exact, .. } = mode {
             self.coefs = arena.slice::<i16>(coefs)?;
@@ -697,6 +759,7 @@ impl<'a> Jpeg<'a> {
         self.used = arena.used();
         self.started = true;
         sink.begin(&Frame {
+            first_col: self.mx0 * 8 * self.hmax / s,
             width: self.out_w,
             height: self.out_h,
             full_width: self.w,
@@ -730,7 +793,11 @@ impl<'a> Jpeg<'a> {
     fn decode_some(&mut self, src: &mut dyn ByteSource) -> Event {
         let src_end = src.at_end();
         let need = self.mcu_need();
-        let Self { t, comps, scan, bits, mode, planes, coefs, nz, ri, mx, progressive, truncated, .. } = self;
+        let at = src.position();
+        let (mx0, mx1, my0) = (self.mx0, self.mx1, self.my0);
+        let Self {
+            t, comps, scan, bits, mode, planes, coefs, nz, ri, mx, progressive, truncated, marks, ..
+        } = self;
         let Some(t) = t.as_deref() else { return Event::Truncated };
         let stream = !matches!(mode, Mode::Store { .. });
         let mut b = Bits::new(View::of(src), *bits);
@@ -745,6 +812,15 @@ impl<'a> Jpeg<'a> {
             if !stream && count >= MCUS_PER_STEP {
                 break Event::Budget;
             }
+            if cfg!(feature = "region")
+                && *mx == 0
+                && *mode == Mode::Stream
+                && let Some(m) = marks.as_deref_mut()
+                && m.wants(scan.mcu / scan.per_row)
+                && let Some(k) = mark(at + b.pos as u64, b.state(), comps)
+            {
+                m.put(scan.mcu / scan.per_row, k);
+            }
             // Restart interval.
             if *ri > 0 && scan.mcu > 0 && scan.mcu % *ri == 0 {
                 b.reset();
@@ -756,6 +832,7 @@ impl<'a> Jpeg<'a> {
             }
             let n = usize::from(scan.n);
             let (mxx, myy) = (scan.mcu % scan.per_row, scan.mcu / scan.per_row);
+            let shown = !cfg!(feature = "region") || !stream || (mxx >= mx0 && mxx < mx1 && myy >= my0);
             for si in 0..n {
                 let k = usize::from(scan.c[si]);
                 let c = &mut comps[k];
@@ -763,7 +840,9 @@ impl<'a> Jpeg<'a> {
                 for j in 0..bv_n {
                     for i in 0..bh_n {
                         let (bxi, byi) = if n == 1 { (mxx, myy) } else { (mxx * bh_n + i, myy * bv_n + j) };
-                        if stream {
+                        if !shown {
+                            block_skip(&mut b, &t.dc[usize::from(c.td)], &t.ac[usize::from(c.ta)], c);
+                        } else if stream {
                             let mut blk = [0i32; 64];
                             let q = &t.q[usize::from(c.tq)];
                             if *mode == Mode::Stream {
@@ -781,7 +860,8 @@ impl<'a> Jpeg<'a> {
                                 blk[0] = dq((c.pred << scan.al).clamp(-32768, 32767), q[0]);
                             }
                             // Position inside the MCU-row planes.
-                            let (px, py) = if n == 1 { (bxi, 0) } else { (bxi, j) };
+                            let first = if n == 1 { mx0 } else { mx0 * bh_n };
+                            let (px, py) = if n == 1 { (bxi - first, 0) } else { (bxi - first, j) };
                             let o = c.plane
                                 + py as usize * usize::from(c.bh) * c.stride
                                 + px as usize * usize::from(c.bw);
@@ -830,14 +910,19 @@ impl<'a> Jpeg<'a> {
         ev
     }
 
-    /// Convert and deliver the rows of the MCU row in the planes.
-    fn emit_rows(&mut self, sink: &mut dyn RowSink) -> Flow {
-        let rows_per = if self.scan.n == 1 && !matches!(self.mode, Mode::Store { .. }) {
+    /// Output rows of one MCU row.
+    fn rows_per(&self) -> u32 {
+        if self.scan.n == 1 && !matches!(self.mode, Mode::Store { .. }) {
             let c = &self.comps[usize::from(self.scan.c[0])];
             u32::from(c.bh) * u32::from(c.uv)
         } else {
             8 * self.vmax / self.s
-        };
+        }
+    }
+
+    /// Convert and deliver the rows of the MCU row in the planes.
+    fn emit_rows(&mut self, sink: &mut dyn RowSink) -> Flow {
+        let rows_per = self.rows_per();
         let gray = self.nf == 1 || self.mode == Mode::GrayDc;
         let ncomp = if gray { 1 } else { self.nf };
         let rgb_ids =
@@ -871,7 +956,7 @@ impl<'a> Jpeg<'a> {
                 let o = c.plane + fr as usize * c.stride;
                 far[k] = &self.planes[o..o + c.stride];
             }
-            for x in 0..self.out_w as usize {
+            for x in 0..self.rgb.len() {
                 let s = |k: usize| -> i32 {
                     let c = &self.comps[k];
                     let (n, f) = (near[k], far[k]);
@@ -999,12 +1084,45 @@ impl<'a> Jpeg<'a> {
                     Ok(Step::NeedData(2))
                 }
             }
-            Phase::Scan => match self.decode_some(src) {
+            Phase::Seek(row, m) if cfg!(feature = "region") => {
+                let (at, to) = (src.position(), u64::from(m.pos));
+                if at < to {
+                    let k = usize::try_from(to - at).unwrap_or(usize::MAX).min(src.available());
+                    src.consume(k);
+                    if at + k as u64 == to {
+                        return Ok(Step::Progress);
+                    }
+                    return if src.at_end() { Err(Error::Truncated) } else { Ok(Step::NeedData(1)) };
+                }
+                if at == to {
+                    self.bits = BitState {
+                        acc: m.acc,
+                        n: u32::from(m.n).min(32),
+                        marker: (m.marker != 0).then_some(m.marker),
+                    };
+                    for (c, p) in self.comps.iter_mut().zip(m.pred) {
+                        c.pred = i32::from(p);
+                    }
+                    self.scan.mcu = row * self.scan.per_row;
+                    self.my = row;
+                    self.out_y = row * self.rows_per();
+                }
+                // (Past it: marks of something else; from the first row.)
+                self.phase = Phase::Scan;
+                Ok(Step::Progress)
+            }
+            Phase::Seek(..) | Phase::Scan => match self.decode_some(src) {
                 Event::Need(n) => Ok(Step::NeedData(n)),
                 Event::Budget => Ok(Step::Progress),
                 Event::RowReady => {
                     self.my += 1;
-                    let stop = self.emit_rows(sink) == Flow::Stop;
+                    let stop = if cfg!(feature = "region") && self.my <= self.my0 {
+                        // Above the window.
+                        self.out_y += self.rows_per();
+                        self.out_y >= self.out_h
+                    } else {
+                        self.emit_rows(sink) == Flow::Stop
+                    };
                     if self.truncated && !stop {
                         self.phase = Phase::Done;
                         return Err(Error::Truncated);
@@ -1085,6 +1203,39 @@ fn block_seq(b: &mut Bits<'_>, dc: &Huff, ac: &Huff, q: &[u16; 64], c: &mut Comp
         if k < zk {
             blk[usize::from(ZIGZAG[k])] = dq(v, q[k]);
         }
+        k += 1;
+    }
+}
+
+/// The decoder's state as a mark, if it fits one.
+fn mark(pos: u64, b: BitState, comps: &[Comp; 4]) -> Option<Mark> {
+    let mut pred = [0i16; 4];
+    for (p, c) in pred.iter_mut().zip(comps) {
+        *p = i16::try_from(c.pred).ok()?;
+    }
+    Some(Mark::new(u32::try_from(pos).ok()?, b.acc, b.n as u8, b.marker.unwrap_or(0), pred))
+}
+
+/// A baseline block outside the window: parsed, only the DC prediction kept.
+fn block_skip(b: &mut Bits<'_>, dc: &Huff, ac: &Huff, c: &mut Comp) {
+    let s = u32::from(b.decode(dc));
+    c.pred = (c.pred + b.extend(s)).clamp(-65536, 65536);
+    let mut k = 1usize;
+    while k < 64 {
+        let rs = b.decode(ac);
+        let (r, s) = (usize::from(rs >> 4), u32::from(rs & 15));
+        if s == 0 {
+            if r != 15 {
+                break;
+            }
+            k += 16;
+            continue;
+        }
+        k += r;
+        if k > 63 {
+            break;
+        }
+        let _ = b.get(s);
         k += 1;
     }
 }

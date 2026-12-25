@@ -16,7 +16,7 @@
 //! Memory: [`Scaler::need_words`] `u32` words, 6 per pixel of the longest box
 //! side (3 KiB for a 128 × 128 box).
 
-use crate::{Flow, Frame, Rgb, RowSink};
+use crate::{Flow, Frame, Rgb, RowSink, Window};
 
 /// An element of the dihedral group of the square: how stored pixels map to
 /// displayed ones. Applied as: transpose (if `swap`), then mirror the
@@ -377,6 +377,16 @@ impl<'b, 'f> Scaler<'b, 'f> {
         base.then(self.p.rotate)
     }
 
+    /// The part of a stored `fw` × `fh` picture that `lay` shows, `orient`
+    /// (arrival to box) undone.
+    fn visible(lay: &Layout, orient: Orient, fw: u32, fh: u32) -> Window {
+        let (ofw, ofh) = orient.size(fw, fh);
+        let inv = orient.inverse();
+        let (ax0, ay0) = inv.apply(lay.rx, lay.ry, ofw, ofh);
+        let (ax1, ay1) = inv.apply(lay.rx + lay.rw - 1, lay.ry + lay.rh - 1, ofw, ofh);
+        Window { x0: ax0.min(ax1), y0: ay0.min(ay1), x1: ax0.max(ax1) + 1, y1: ay0.max(ay1) + 1 }
+    }
+
     /// Horizontally resample delivered row `px` to `ow` values (8.8 fixed
     /// point per channel), handing each to `put(index, value)`.
     ///
@@ -487,25 +497,31 @@ impl RowSink for Scaler<'_, '_> {
         if o.swap { (nh, nw) } else { (nw, nh) }
     }
 
+    fn window(&self, full_w: u32, full_h: u32, orient: Orient) -> Option<Window> {
+        if !matches!(self.p.fit, Fit::Actual { .. }) {
+            return None;
+        }
+        let o = self.total_orient(orient, false);
+        let (fw, fh) = o.size(full_w, full_h);
+        Some(Self::visible(&layout(&self.p, fw, fh), o, full_w, full_h))
+    }
+
     fn begin(&mut self, f: &Frame) {
         let orient = self.total_orient(f.orient, f.bottom_up);
         let (fw, fh) = (f.full_width.max(1), f.full_height.max(1));
         let (ofw, ofh) = orient.size(fw, fh);
         let lay = layout(&self.p, ofw, ofh);
         // Visible rectangle back in arrival orientation (full pixels).
-        let inv = orient.inverse();
-        let (ax0, ay0) = inv.apply(lay.rx, lay.ry, ofw, ofh);
-        let (ax1, ay1) = inv.apply(lay.rx + lay.rw - 1, lay.ry + lay.rh - 1, ofw, ofh);
-        let (ax0, ax1) = (ax0.min(ax1), ax0.max(ax1) + 1);
-        let (ay0, ay1) = (ay0.min(ay1), ay0.max(ay1) + 1);
+        let v = Self::visible(&lay, orient, fw, fh);
         // Full to delivered pixels.
         let (dw, dh) = (u64::from(f.width.max(1)), u64::from(f.height.max(1)));
         let lo = |a: u32, d: u64, full: u32| (u64::from(a) * d / u64::from(full)) as u32;
         let hi = |a: u32, d: u64, full: u32| (u64::from(a) * d).div_ceil(u64::from(full)) as u32;
-        self.cx0 = lo(ax0, dw, fw);
-        self.cw = hi(ax1, dw, fw).saturating_sub(self.cx0).max(1);
-        self.cy0 = lo(ay0, dh, fh);
-        self.ch = hi(ay1, dh, fh).saturating_sub(self.cy0).max(1);
+        self.cx0 = lo(v.x0, dw, fw);
+        self.cw = hi(v.x1, dw, fw).saturating_sub(self.cx0).max(1);
+        self.cx0 = self.cx0.saturating_sub(f.first_col);
+        self.cy0 = lo(v.y0, dh, fh);
+        self.ch = hi(v.y1, dh, fh).saturating_sub(self.cy0).max(1);
         let (ow, oh) = orient.inverse().size(lay.ow, lay.oh);
         self.ow = ow.max(1);
         self.oh = oh.max(1);
@@ -670,6 +686,7 @@ mod tests {
 
     fn run(s: &mut Scaler<'_, '_>, img: &Img<'_>, bottom_up: bool, orient: Orient) {
         s.begin(&Frame {
+            first_col: 0,
             width: img.w,
             height: img.h,
             full_width: img.w,

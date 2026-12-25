@@ -305,3 +305,61 @@ pub fn out_dir() -> PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     d
 }
+
+/// What the EXIF block of a test photo says.
+#[derive(Clone, Copy)]
+pub struct Exif {
+    pub le: bool,
+    pub orient: u16,
+    /// PixelXDimension, PixelYDimension.
+    pub dims: Option<(u32, u32)>,
+    /// Bytes between the directories and the thumbnail (a maker note).
+    pub gap: usize,
+}
+
+pub const PLAIN: Exif = Exif { le: true, orient: 1, dims: None, gap: 0 };
+
+/// `photo` (a JPEG without EXIF) with an EXIF block holding `small`.
+pub fn with_thumb(photo: &[u8], small: &[u8], e: Exif) -> Vec<u8> {
+    let s = |v: u16| if e.le { v.to_le_bytes() } else { v.to_be_bytes() };
+    let l = |v: u32| if e.le { v.to_le_bytes() } else { v.to_be_bytes() };
+    let entry = |tag: u16, v: u32, long: bool| {
+        let mut b = Vec::new();
+        b.extend(s(tag));
+        b.extend(s(if long { 4 } else { 3 }));
+        b.extend(l(1));
+        if long {
+            b.extend(l(v));
+        } else {
+            b.extend(s(v as u16));
+            b.extend([0, 0]);
+        }
+        b
+    };
+    let dir = |entries: &[Vec<u8>], next: u32| {
+        let mut b = s(entries.len() as u16).to_vec();
+        entries.iter().for_each(|e| b.extend(e));
+        b.extend(l(next));
+        b
+    };
+    let sizes = [8, 2 + 24 + 4, 2 + 24 + 4, 2 + 36 + 4];
+    let at = |i: usize| sizes[..i].iter().sum::<usize>() as u32;
+    let place = at(4) + e.gap as u32;
+    let mut t = if e.le { b"II*\0".to_vec() } else { b"MM\0*".to_vec() };
+    t.extend(l(8));
+    t.extend(dir(&[entry(0x0112, u32::from(e.orient), false), entry(0x8769, at(2), true)], at(3)));
+    let (w, h) = e.dims.unwrap_or((0, 0));
+    t.extend(dir(&[entry(0xA002, w, true), entry(0xA003, h, true)], 0));
+    t.extend(dir(
+        &[entry(0x0103, 6, false), entry(0x0201, place, true), entry(0x0202, small.len() as u32, true)],
+        0,
+    ));
+    t.resize(place as usize, 0xEE);
+    t.extend(small);
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    out.extend(((t.len() + 8) as u16).to_be_bytes());
+    out.extend(b"Exif\0\0");
+    out.extend(t);
+    out.extend(&photo[2..]);
+    out
+}

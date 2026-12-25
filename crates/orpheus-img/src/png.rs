@@ -241,6 +241,7 @@ impl<'a> Png<'a> {
         let (dw, dh) =
             if level == 0 { (hdr.w, hdr.h) } else { (hdr.w.div_ceil(level), hdr.h.div_ceil(level)) };
         sink.begin(&Frame {
+            first_col: 0,
             width: dw,
             height: dh,
             full_width: hdr.w,

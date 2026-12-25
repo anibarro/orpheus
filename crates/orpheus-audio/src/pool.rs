@@ -184,6 +184,52 @@ impl<M> Loan<M> {
     }
 }
 
+/// Words of the DSP's piece buffer: 256 stereo frames of `i32`.
+pub const PIECE_WORDS: usize = 512;
+
+/// The arena's bytes after the decoder's while a file plays. They have two
+/// uses that take turns within one pass of the playback loop: the block
+/// just decoded goes through the DSP in pieces that lie here
+/// ([`piece16`](Self::piece16), [`piece32`](Self::piece32)), then a chore
+/// reads or writes the card through the same bytes ([`bytes`](Self::bytes):
+/// a text window, the player's state, the next file's head). Each view
+/// borrows the whole, so the two cannot overlap; neither finds anything of
+/// its own again next time.
+///
+/// The piece buffer was a static of 2 KiB before (RAM-1).
+pub struct Spare<'a>(&'a mut [u32]);
+
+impl<'a> Spare<'a> {
+    /// `mem` less at most three bytes at each end (alignment); `None` if a
+    /// piece does not fit.
+    #[must_use]
+    pub fn new(mem: &'a mut [u8]) -> Option<Spare<'a>> {
+        let (_, words, _) = bytemuck::pod_align_to_mut::<u8, u32>(mem);
+        (words.len() >= PIECE_WORDS).then_some(Spare(words))
+    }
+
+    /// All of it, for a chore.
+    pub fn bytes(&mut self) -> &mut [u8] {
+        bytemuck::cast_slice_mut(self.0)
+    }
+
+    /// A piece of `n` samples (at most `2 * PIECE_WORDS`).
+    #[inline]
+    pub fn piece16(&mut self, n: usize) -> &mut [i16] {
+        let s: &mut [i16] = bytemuck::cast_slice_mut(self.0);
+        let n = n.min(2 * PIECE_WORDS).min(s.len());
+        &mut s[..n]
+    }
+
+    /// A piece of `n` samples (at most `PIECE_WORDS`).
+    #[inline]
+    pub fn piece32(&mut self, n: usize) -> &mut [i32] {
+        let s: &mut [i32] = bytemuck::cast_slice_mut(self.0);
+        let n = n.min(PIECE_WORDS).min(s.len());
+        &mut s[..n]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::vec::Vec;
@@ -331,5 +377,24 @@ mod tests {
         let sizes: Vec<usize> = Use::ALL.iter().map(|u| u.bytes()).collect();
         assert_eq!(sizes, [65_536, 73_728]);
         assert_eq!(Use::max_bytes(), 73_728);
+    }
+
+    /// The firmware keeps 2,048 bytes free of the decoder, up to the
+    /// arena's end (a multiple of 8): a whole piece fits wherever the
+    /// decoder's part ends.
+    #[test]
+    fn a_piece_fits_the_spare_bytes_at_any_split() {
+        let mut arena = std::vec![0u64; 1024];
+        let all: &mut [u8] = bytemuck::cast_slice_mut(&mut arena);
+        let end = all.len();
+        for split in end - 2048 - 64..=end - 2048 {
+            let mut sp = Spare::new(&mut all[split..]).unwrap();
+            assert_eq!(sp.piece32(512).len(), 512);
+            assert_eq!(sp.piece16(1024).len(), 1024);
+            assert_eq!((sp.piece16(256).len(), sp.piece32(9999).len()), (256, 512));
+            assert!(sp.bytes().len() >= 2048 && sp.bytes().len() + 3 >= end - split);
+        }
+        assert!(Spare::new(&mut all[end - 2047..]).is_none());
+        assert!(Spare::new(&mut []).is_none());
     }
 }

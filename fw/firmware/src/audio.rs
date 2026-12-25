@@ -60,7 +60,7 @@ use embassy_time::Timer;
 use orpheus_apps::services::StorageRequest;
 use orpheus_audio::chore::{self, Ask, Costs, DecPeak, Piece, Spent, Verdict};
 use orpheus_audio::pcm::{self, Book, Fed, Feeder, Look, Reading, Sink};
-use orpheus_audio::pool::{USB_BUFFER, USB_EXTENTS, Use};
+use orpheus_audio::pool::{PIECE_WORDS, Spare, USB_BUFFER, USB_EXTENTS, Use};
 use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
 use orpheus_audio::{
@@ -2218,13 +2218,13 @@ async fn play_block(
     srv: &mut Server,
     out: &mut PcmOut,
     chain: &mut orpheus_dsp::Chain,
-    spare: &mut [u8],
+    spare: &mut Spare<'_>,
 ) -> Went {
     if polled {
         // Player requests: one per block.
         let got = media::PLAY.try_receive().ok().map(Ok);
         if (got.is_some() || STOP.load(Ordering::Relaxed) || !b.flow.is_empty())
-            && let Some(e) = Apart(head(b, got, dec, ring, vol, srv, out, spare)).await
+            && let Some(e) = Apart(head(b, got, dec, ring, vol, srv, out, spare.bytes())).await
         {
             return Went::End(e);
         }
@@ -2249,7 +2249,7 @@ async fn play_block(
             let mut feed = Feeder::new();
             let samples = match block {
                 PcmBlock::I16(s) => {
-                    let sc = scratch16(SCRATCH_FRAMES * ch);
+                    let sc = spare.piece16(SCRATCH_FRAMES * ch);
                     while feed.run(s, sc, ch, &mut Out { out, chain, dsp, stereo, frames: &mut b.frames })
                         == Fed::Wait
                     {
@@ -2258,7 +2258,7 @@ async fn play_block(
                     s.len()
                 }
                 PcmBlock::I32(s) => {
-                    let sc = scratch32(SCRATCH_FRAMES * ch);
+                    let sc = spare.piece32(SCRATCH_FRAMES * ch);
                     while feed.run(s, sc, ch, &mut Out { out, chain, dsp, stereo, frames: &mut b.frames })
                         == Fed::Wait
                     {
@@ -2284,7 +2284,7 @@ async fn play_block(
                 b.serve_due = true;
             }
             if let Some(due) = chore_due(b, ring, srv, out)
-                && let Some(e) = Apart(chores(b, due, vol, ring, srv, spare)).await
+                && let Some(e) = Apart(chores(b, due, vol, ring, srv, spare.bytes())).await
             {
                 return Went::End(e);
             }
@@ -2295,7 +2295,7 @@ async fn play_block(
             {
                 let t0 = now32();
                 piece_begin(K_DRAIN, budget);
-                Apart(drain_flush_rows(vol, spare)).await;
+                Apart(drain_flush_rows(vol, spare.bytes())).await;
                 piece_end(K_DRAIN, false);
                 note_as(UB_SERVE, K_DRAIN as u8, t0);
             }
@@ -2305,7 +2305,7 @@ async fn play_block(
             {
                 let t0 = now32();
                 piece_begin(K_SENSOR, budget);
-                Apart(sensor_flush_rows(vol, spare)).await;
+                Apart(sensor_flush_rows(vol, spare.bytes())).await;
                 piece_end(K_SENSOR, false);
                 note_as(UB_SERVE, K_SENSOR as u8, t0);
             }
@@ -2432,6 +2432,8 @@ async fn play_file(
     // The decoder's part of the arena, and the rest for file reads and
     // writes while it plays (text window, player state).
     let (dec_mem, spare) = arena.split_at_mut(plan.arena);
+    let Some(mut spare) = Spare::new(spare) else { return Err(b"arena too small") };
+    let spare = &mut spare;
     // The decoder stays where `open` returned it, in this future, and is
     // used by reference: moved out of the `Result` by value it took two
     // copies (976 B each) in this poll function's frame, above the playback
@@ -2519,7 +2521,7 @@ async fn play_file(
         // A track change: save while the DAC is not running yet (at a
         // gapless one it runs: the next safe moment saves).
         if !out.running {
-            save_store(vol, srv, spare).await;
+            save_store(vol, srv, spare.bytes()).await;
         }
     }
     PLAYING.store(true, Ordering::Relaxed);
@@ -2560,16 +2562,18 @@ async fn play_file(
         // While paused, wait for a request (one per pass).
         let polled = if b.paused && !b.fading {
             let got =
-                match select3(media::PLAY.receive(), media::REQS.receive(), paused_wait(vol, spare)).await {
+                match select3(media::PLAY.receive(), media::REQS.receive(), paused_wait(vol, spare.bytes()))
+                    .await
+                {
                     Either3::First(r) => Some(Ok(r)),
                     Either3::Second(r) => Some(Err(r)),
                     Either3::Third(()) => None,
                 };
-            if let Some(e) = Apart(head(&mut b, got, dec, ring, vol, srv, out, spare)).await {
+            if let Some(e) = Apart(head(&mut b, got, dec, ring, vol, srv, out, spare.bytes())).await {
                 break 'play e;
             }
             if b.paused {
-                Apart(pause(&mut b, vol, srv, out, spare)).await;
+                Apart(pause(&mut b, vol, srv, out, spare.bytes())).await;
                 continue;
             }
             false
@@ -2578,7 +2582,7 @@ async fn play_file(
         };
         match Apart(play_block(&mut b, polled, dec, ring, vol, srv, out, chain, spare)).await {
             Went::On => {}
-            Went::Pause => Apart(pause(&mut b, vol, srv, out, spare)).await,
+            Went::Pause => Apart(pause(&mut b, vol, srv, out, spare.bytes())).await,
             Went::End(e) => break 'play e,
         }
     };
@@ -2829,26 +2833,10 @@ async fn to_usb(
     }
 }
 
-/// Frames the DSP processes per piece, and the piece buffer: one buffer
-/// seen as `i16` or `i32` samples (a block is one or the other).
+/// Frames the DSP processes per piece. The piece lies in the arena's spare
+/// bytes (`orpheus_audio::pool::Spare`), as `i16` or `i32` samples.
 const SCRATCH_FRAMES: usize = 256;
-#[repr(C, align(4))]
-struct Scratch([i32; SCRATCH_FRAMES * 2]);
-static mut SCRATCH: Scratch = Scratch([0; SCRATCH_FRAMES * 2]);
-
-/// The first `n` (≤ 512) `i16` samples of the scratch buffer.
-fn scratch16(n: usize) -> &'static mut [i16] {
-    // SAFETY: the audio task is the buffer's only user and holds at most
-    // one view at a time (each is dropped before the next piece); 1024
-    // `i16` fit in 512 aligned `i32`.
-    unsafe { core::slice::from_raw_parts_mut((&raw mut SCRATCH.0).cast::<i16>(), n.min(SCRATCH_FRAMES * 4)) }
-}
-
-/// The first `n` (≤ 512) `i32` samples of the scratch buffer.
-fn scratch32(n: usize) -> &'static mut [i32] {
-    // SAFETY: as in `scratch16`.
-    unsafe { &mut (&mut (*(&raw mut SCRATCH)).0)[..n.min(SCRATCH_FRAMES * 2)] }
-}
+const _: () = assert!(4 * PIECE_WORDS == 8 * SCRATCH_FRAMES && 4 * PIECE_WORDS <= SPARE);
 
 /// DSP chain between decoder and DAC (AU-6), ~4 KiB; written once at the
 /// start of the audio task, used only by it.

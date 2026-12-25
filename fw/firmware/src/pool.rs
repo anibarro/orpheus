@@ -1,5 +1,5 @@
 //! The mode pool on the player (02 §1.3, RAM-1): the stream ring and the
-//! decoder arena, one region of nearly 80 KiB of SRAM0, and its loan to another task.
+//! decoder arena, one 80 KiB region of SRAM0, and its loan to another task.
 //!
 //! * The card task takes the region once ([`take`]) and owns it from then
 //!   on: `&'static mut` slices, lent on by ordinary borrows to whatever it
@@ -36,6 +36,9 @@ pub const KEPT: usize = crate::library::STATE;
 /// What the card task owns and lends: the ring, then the arena less
 /// [`KEPT`].
 pub const BYTES: usize = RING + ARENA - KEPT;
+/// The arena's end is aligned, so that the DSP's piece fits the last
+/// `audio::SPARE` bytes (`orpheus_audio::pool::Spare`).
+const _: () = assert!(BYTES.is_multiple_of(8));
 
 /// What is left after the borrower's bytes, for its future ([`placed`]).
 const ROOM: usize = BYTES - Use::max_bytes();

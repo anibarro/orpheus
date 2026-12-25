@@ -54,6 +54,7 @@ use embassy_futures::select::{Either3, select3};
 use embassy_time::Timer;
 use orpheus_audio::chore::{self, Ask, DecPeak, Verdict};
 use orpheus_audio::pcm::{Fed, Feeder};
+use orpheus_audio::pool::Spare;
 use orpheus_audio::synth::{SynthOp, carve};
 use orpheus_fs::{File, Volume};
 use orpheus_midi::cache::{self, BlockCache, Miss};
@@ -70,7 +71,7 @@ use super::{
     K_DRAIN, K_JOB, K_SENSOR, K_SERVE, LAST_DEC_US, LAST_SERVE_MS, Out, PLAY_US, PLAYING, PcmOut, RATE,
     ROOMY, Ring, SCRATCH_FRAMES, SPARE, STOP, Shown, Start, T_DECODE, UB_DECODER, begin_block,
     dsp_clock_floor, failed, full_level, log_due, mark, ms_at, need_of, note_as, pager_loads, pause,
-    pause_fades, piece_begin, piece_end, reply, resumed, save_store, scratch16, serve_one, sound_active,
+    pause_fades, piece_begin, piece_end, reply, resumed, save_store, serve_one, sound_active,
 };
 use super::{drain_flush_rows, sensor_flush_rows};
 use crate::media::{self, PlayReq, Req, Server};
@@ -557,6 +558,7 @@ async fn pieces(
     empty: &mut u32,
     gov_on: bool,
     max: u8,
+    spare: &mut Spare<'_>,
 ) -> Run {
     let (mut done, mut deferred) = (0u32, 0u32);
     loop {
@@ -585,7 +587,7 @@ async fn pieces(
         begin_block(b, chain);
         let (dsp, frames) = (b.dsp, &mut b.frames);
         let Some(s) = st.pcm.get_mut(..2 * n) else { continue };
-        let sc = scratch16(SCRATCH_FRAMES * 2);
+        let sc = spare.piece16(SCRATCH_FRAMES * 2);
         let mut feed = Feeder::new();
         while feed.run(s, sc, 2, &mut Out { out, chain, dsp, stereo: true, frames }) == Fed::Wait {
             let w0 = time::now_us();
@@ -744,6 +746,8 @@ pub(super) async fn play_midi(
     let mem = pool::join(s.lend(), arena).ok_or(t!(b"pool not contiguous"))?;
     let (state, blocks, spare, n_blocks) =
         split::<MidiState>(mem, MIN_BLOCKS, cache::SLOTS, SPARE).ok_or(t!(b"pool too small for MIDI"))?;
+    let mut spare = Spare::new(spare).ok_or(t!(b"pool too small for MIDI"))?;
+    let spare = &mut spare;
     state.player.init(Options { kar, ..Options::new(RATE_HZ) });
     state.cache.reset(n_blocks);
     let max = match syn_get(F_VMAX) as u8 {
@@ -832,7 +836,7 @@ pub(super) async fn play_midi(
     if let Some(track) = st.track {
         flow = srv.feed(Event::Opened { track, rate: RATE_HZ, frames: Some(duration) });
         if !out.running {
-            save_store(vol, srv, spare).await;
+            save_store(vol, srv, spare.bytes()).await;
         }
     }
     PLAYING.store(true, Ordering::Relaxed);
@@ -875,7 +879,12 @@ pub(super) async fn play_midi(
     let end = 'play: loop {
         // A request: waited for while paused, else one per block.
         let got = if b.paused && !b.fading {
-            match select3(media::PLAY.receive(), media::REQS.receive(), super::paused_wait(vol, spare)).await
+            match select3(
+                media::PLAY.receive(),
+                media::REQS.receive(),
+                super::paused_wait(vol, spare.bytes()),
+            )
+            .await
             {
                 Either3::First(r) => Some(Ok(r)),
                 Either3::Second(r) => Some(Err(r)),
@@ -886,7 +895,7 @@ pub(super) async fn play_midi(
         };
         let waiting = got.is_some() || STOP.load(Ordering::Relaxed) || !b.flow.is_empty();
         if waiting || b.paused && !b.fading {
-            match super::Apart(head(&mut b, got, vol, srv, spare)).await {
+            match super::Apart(head(&mut b, got, vol, srv, spare.bytes())).await {
                 Head::Go => {}
                 Head::End(e) => break 'play e,
                 Head::Seek(t) => {
@@ -904,7 +913,7 @@ pub(super) async fn play_midi(
             }
         }
         if b.paused && !pause_fades(&mut b, out, chain) {
-            super::Apart(pause(&mut b, vol, srv, out, spare)).await;
+            super::Apart(pause(&mut b, vol, srv, out, spare.bytes())).await;
             continue;
         }
         if b.held || b.fading && !b.paused {
@@ -914,7 +923,9 @@ pub(super) async fn play_midi(
         // for this outer part or `OUTER_FRAMES` are written (`pieces`, a
         // poll of its own: per piece only it and what it calls run, the
         // code `hot.toml` packs to fit the cache, `synth-inner`).
-        match super::Apart(pieces(state, &mut b, out, chain, &mut rested, &mut empty, gov_on, max)).await {
+        match super::Apart(pieces(state, &mut b, out, chain, &mut rested, &mut empty, gov_on, max, spare))
+            .await
+        {
             Run::Frames => {}
             Run::Need(need) => {
                 syn_set(F_READS, syn_get(F_READS) + 1);
@@ -952,7 +963,7 @@ pub(super) async fn play_midi(
                 b.flow.merge(srv.feed(Event::Tick { ms }));
             }
         }
-        if let Some(e) = super::Apart(chore_step(&mut b, vol, srv, out, spare)).await {
+        if let Some(e) = super::Apart(chore_step(&mut b, vol, srv, out, spare.bytes())).await {
             break 'play e;
         }
         if crate::drain::due()
@@ -960,7 +971,7 @@ pub(super) async fn play_midi(
         {
             let t0 = super::now32();
             piece_begin(K_DRAIN, budget);
-            super::Apart(drain_flush_rows(vol, spare)).await;
+            super::Apart(drain_flush_rows(vol, spare.bytes())).await;
             piece_end(K_DRAIN, false);
             note_as(super::UB_SERVE, K_DRAIN as u8, t0);
         }
@@ -969,12 +980,12 @@ pub(super) async fn play_midi(
         {
             let t0 = super::now32();
             piece_begin(K_SENSOR, budget);
-            super::Apart(sensor_flush_rows(vol, spare)).await;
+            super::Apart(sensor_flush_rows(vol, spare.bytes())).await;
             piece_end(K_SENSOR, false);
             note_as(super::UB_SERVE, K_SENSOR as u8, t0);
         }
         if b.fading && b.paused && chain.fade_done() {
-            super::Apart(pause(&mut b, vol, srv, out, spare)).await;
+            super::Apart(pause(&mut b, vol, srv, out, spare.bytes())).await;
         }
     };
     // The end: the player says what comes next (never gapless: the next
@@ -1138,14 +1149,17 @@ pub(super) async fn command(arg: &str, ring: &mut Ring, arena: &mut [u8]) {
 /// blocks and events, so the hash is the host's), with breaks for thread
 /// mode outside the measurement.
 async fn bench_load(mem: &mut [u8], i: usize, n: u8, blocks: u32, cyc_ok: bool) {
-    let Some(e) = place::<Engine>(mem) else { return };
+    // The rendered block at the end, the engine before it.
+    let Some(at) = mem.len().checked_sub(SPARE) else { return };
+    let (mem, tail) = mem.split_at_mut(at);
+    let (Some(e), Some(mut tail)) = (place::<Engine>(mem), Spare::new(tail)) else { return };
     let Some(&load) = bench::LOADS.get(i).filter(|_| bench::setup(i, n, e)) else {
         reply(|w| {
             w.s(t!(b"synth bench: no load ")).u(i as u64);
         });
         return;
     };
-    let buf = scratch16(2 * bench::BLOCK);
+    let buf = tail.piece16(2 * bench::BLOCK);
     let mut ev: [orpheus_synth::Event; MAX_VOICES] = bytemuck::Zeroable::zeroed();
     let (mut h, mut m, mut sounding, mut peak) = (Fnv::new(), Meter::default(), 0u64, 0usize);
     let mut since = time::now_us();

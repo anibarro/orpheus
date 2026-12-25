@@ -164,9 +164,10 @@ For a new feature, in this order:
    need at open and refuses if the slice is shorter. A codec's need includes
    the 2 KiB `SPARE` kept free while playing.
 2. **It runs in the card task beside a decoder** (a time stretch, a
-   playlist job): only `SPARE` is free then, and only between card
-   operations. State that must live as long as the track is a static, and
-   is counted.
+   playlist job): only the 2 KiB `SPARE` is free then
+   (`orpheus_audio::pool::Spare`), and nothing in it lasts: the DSP's pieces
+   and the chores take turns in it within one pass of the playback loop.
+   State that must live as long as the track is a static, and is counted.
 3. **It runs in another task and nothing sounds meanwhile** (a USB
    personality): add a variant to `Use` with its need in `Use::bytes` (the
    build fails if it does not fit), and a request that makes the card task's

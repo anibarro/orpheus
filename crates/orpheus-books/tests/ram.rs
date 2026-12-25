@@ -60,8 +60,10 @@ fn ram_figures() {
     // buffer and a directory entry, which were the step future's: 5,464
     // -> 2,600 B, `tests/shelf.rs`); the search's directory entry is the
     // desk's (-840 B in all).
-    assert!(size_of::<Books>() <= 13_248, "{} B", size_of::<Books>());
-    assert!(size_of::<Shelf>() <= 5_504, "{} B", size_of::<Shelf>());
+    // BOOK-3 (2026-12-25): the reading state is no longer held twice (a
+    // state to write stays in the book): the model 5,476 -> 5,056 B.
+    assert!(size_of::<Books>() <= 12_800, "{} B", size_of::<Books>());
+    assert!(size_of::<Shelf>() <= 5_072, "{} B", size_of::<Shelf>());
     assert!(size_of::<Desk>() <= 7_744, "{} B", size_of::<Desk>());
     assert!(size_of::<Epub>() <= 2_944, "{} B", size_of::<Epub>());
     assert!(size_of::<Liner>() + size_of::<Pager>() <= 160, "{} B", size_of::<Liner>() + size_of::<Pager>());

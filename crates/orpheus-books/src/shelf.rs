@@ -14,7 +14,7 @@
 //! the page index).
 //!
 //! RAM, all fixed (sizes in `tests/ram.rs` and docs/STATUS.md): the
-//! [`Shelf`] (5.5 KB: the 2 KiB text window, the library's row window and
+//! [`Shelf`] (5.1 KB: the 2 KiB text window, the library's row window and
 //! sort order, the contents window, the page-index cache, the book's state
 //! with its bookmarks) and the [`Desk`] (7.7 KB: the card work of the
 //! moment — the search, the conversion or the layout, never two at once —
@@ -34,6 +34,7 @@ use crate::files::{
 };
 use crate::layout::{MAX_PAGE_BYTES, Mark, Metrics, Paginator, Params, Skip};
 use crate::norm::{Item, Sink, TocEntry, item_at};
+use crate::say::{self, BEHIND, BEYOND, Unit};
 
 /// The reader's text window (a page and the next page's start).
 pub const WINDOW: usize = 2048;
@@ -128,6 +129,19 @@ pub enum Req {
     Bookmark(u8),
     /// The first line shown (the reading position).
     Seen(Mark),
+    /// The page holding this offset (read aloud).
+    At(u32),
+    /// Look for a sentence or paragraph from this offset: the first at or
+    /// after it, or (`back`) the last before it. The answer is
+    /// [`Book::found`] once [`Book::busy`] is over.
+    Seek { from: u32, unit: Unit, back: bool },
+    /// The next (`true`) or previous heading from this offset, shown and
+    /// told in [`Book::found`].
+    ChapterFrom(bool, u32),
+    /// The sentence being read aloud (`None`: not kept any more).
+    Said(Option<u32>),
+    /// Write the position now (reading aloud paused or ended).
+    Save,
 }
 
 /// The library's state.
@@ -223,9 +237,18 @@ enum Pending {
     Up,
     /// To the page holding this offset.
     At(u32),
-    Chapter(bool),
+    /// The next or previous heading from this offset.
+    Chapter(bool, u32),
     Toc(u32),
+    /// [`Req::Seek`], and how many more pieces it reads.
+    Seek { from: u32, unit: Unit, back: bool, left: u8 },
 }
+
+/// Pieces of the text (1 KiB each) a [`Req::Seek`] reads at most.
+const SEEK_PIECES: u8 = 255;
+/// A window that is being replaced is still shown while it has this much
+/// from the view's top on (three pages of the smallest face).
+const KEEP: u32 = 640;
 
 /// The steps of an open after the library record, one file operation
 /// each ([`Desk::open_more`]): the book's directory entry, its saved
@@ -296,6 +319,8 @@ pub struct Book {
     /// The state changed since it was written; position changes since.
     dirty: bool,
     moves: u8,
+    /// What [`Req::Seek`] or [`Req::ChapterFrom`] found last.
+    pub found: Option<u32>,
     /// A book of the on-device suite's library ([`Scope::Test`]): its
     /// position and bookmarks are kept in RAM only, never read from or
     /// written to the card, so a test leaves nothing behind and starts the
@@ -343,6 +368,7 @@ impl Default for Book {
             search: None,
             dirty: false,
             moves: 0,
+            found: None,
             ram_only: false,
             idx_cache: [Mark::START; IDX_CACHE],
             idx_first: 0,
@@ -355,8 +381,9 @@ impl Book {
     /// A fresh book in `phase` for library row `row`, in place (built and
     /// moved, a `Book` was 3.8 KB of the UI task's frame twice over on the
     /// player). The windows' bytes are left: their lengths say none is
-    /// held.
-    pub fn reset(&mut self, phase: Phase, row: u16) {
+    /// held. `keep_state`: the state is still to be written
+    /// ([`Shelf::save`]).
+    fn reset(&mut self, phase: Phase, row: u16, keep_state: bool) {
         let Book {
             phase: ph,
             row: r,
@@ -392,6 +419,7 @@ impl Book {
             search,
             dirty,
             moves,
+            found,
             ram_only,
             idx_cache: _,
             idx_first,
@@ -411,7 +439,9 @@ impl Book {
         *lang = [0; 4];
         *text_len = 0;
         *toc_count = 0;
-        state.clear();
+        if !keep_state {
+            state.clear();
+        }
         *top = Mark::START;
         *skip = Skip::None;
         *pages = 0;
@@ -429,30 +459,37 @@ impl Book {
         *search = None;
         *dirty = false;
         *moves = 0;
+        *found = None;
         *ram_only = false;
         *idx_first = 0;
         *idx_n = 0;
     }
 
     /// The text window if it holds the view's top: its first offset, its
-    /// bytes, and whether it reaches the end of the book.
+    /// bytes, and whether it reaches the end of the book. While the next
+    /// one is on its way this is the last one, as long as it has a page
+    /// ([`KEEP`]): a page turn shows no placeholder (BOOK-3).
     #[must_use]
     pub fn window(&self) -> Option<(u32, &[u8], bool)> {
-        if !self.win_ok || self.top.offset < self.win_base {
-            return None;
-        }
         let len = u32::from(self.win_len);
-        if self.top.offset > self.win_base + len {
+        let ahead = (self.win_base + len).checked_sub(self.top.offset)?;
+        if self.top.offset < self.win_base {
             return None;
         }
         let at_end = self.win_base + len >= self.text_len;
-        Some((self.win_base, self.win.get(..usize::from(self.win_len)).unwrap_or(&[]), at_end))
+        (self.win_ok || (len > 0 && at_end) || ahead >= KEEP).then_some((
+            self.win_base,
+            self.win.get(..usize::from(self.win_len)).unwrap_or(&[]),
+            at_end,
+        ))
     }
 
-    /// Whether the window holds a page from the top on.
+    /// Whether the window holds a page from the top on (and what
+    /// [`say::starts`] looks at before it).
     fn window_covers(&self) -> bool {
         let Some((base, w, at_end)) = self.window() else { return false };
-        at_end || self.top.offset + MAX_PAGE_BYTES + 256 <= base + w.len() as u32
+        (base == 0 || self.top.offset >= base + BEHIND as u32)
+            && (at_end || self.top.offset + MAX_PAGE_BYTES + 256 <= base + w.len() as u32)
     }
 
     /// Contents row `i`, if loaded.
@@ -478,9 +515,7 @@ impl Book {
         self.top = top;
         self.skip = skip;
         self.page_no = None;
-        if !self.window_covers() {
-            self.win_ok = false;
-        }
+        self.win_ok = self.window_covers();
     }
 
     /// The page holding `offset` is known (the layout got past it).
@@ -531,14 +566,15 @@ fn permille(a: u32, b: u32) -> u16 {
     if b == 0 { 0 } else { u16::try_from(u64::from(a) * 1000 / u64::from(b)).unwrap_or(1000).min(1000) }
 }
 
-/// A reading state to write.
+/// Whose reading state to write. The state itself stays in the book (it
+/// was kept here a second time, 460 B, until BOOK-3): a book opened next
+/// clears it only when its own record is read, after the write.
 #[derive(Clone, Copy, Debug)]
 struct SaveRec {
     id: u32,
     rec: u16,
     row: u16,
     text_len: u32,
-    state: BookState,
     /// Not written ([`Book::ram_only`]).
     ram_only: bool,
 }
@@ -550,7 +586,6 @@ impl SaveRec {
             rec: b.rec,
             row: b.row,
             text_len: b.text_len,
-            state: b.state,
             ram_only: b.ram_only,
         }
     }
@@ -733,7 +768,8 @@ pub struct Shelf {
     pub params: Option<Params>,
     /// Open asked for this library row.
     open: Option<u16>,
-    /// A reading state to write (the open book's, or the one before).
+    /// A reading state to write (the open book's, or the one before: it is
+    /// still in [`Book::state`] until the write).
     save: Option<SaveRec>,
     close: bool,
     /// The open book's files and its conversion or layout are given up
@@ -925,7 +961,7 @@ impl Shelf {
                 self.drop_book = true;
                 self.close = false;
                 self.open = Some(row);
-                self.book.reset(Phase::Opening, row);
+                self.book.reset(Phase::Opening, row, self.save.is_some());
             }
             Req::Close => {
                 if b.dirty && b.phase == Phase::Ready {
@@ -966,7 +1002,31 @@ impl Shelf {
             }
             Req::Toc(i) => b.pending = (i < b.toc_count).then_some(Pending::Toc(i)),
             Req::TocRows(first) => b.toc_want = Some(first),
-            Req::Chapter(next) => b.pending = (b.toc_count > 0).then_some(Pending::Chapter(next)),
+            Req::Chapter(next) => {
+                b.pending = (b.toc_count > 0).then_some(Pending::Chapter(next, b.top.offset));
+            }
+            Req::ChapterFrom(next, at) => {
+                b.found = None;
+                b.pending = (b.toc_count > 0).then_some(Pending::Chapter(next, at));
+            }
+            Req::At(at) => b.pending = (at < b.text_len).then_some(Pending::At(at)),
+            Req::Seek { from, unit, back } => {
+                b.found = None;
+                b.pending = Some(Pending::Seek { from, unit, back, left: SEEK_PIECES });
+            }
+            Req::Said(at) => {
+                if b.state.said != at {
+                    b.state.said = at;
+                    b.dirty = true;
+                }
+            }
+            Req::Save => {
+                if b.dirty && b.phase == Phase::Ready {
+                    self.save = Some(SaveRec::of(b));
+                    b.dirty = false;
+                    b.moves = 0;
+                }
+            }
             Req::AddBookmark(m) => {
                 let mut snippet = MetaText::<SNIPPET>::default();
                 if let Some((base, w, _)) = b.window()
@@ -1034,7 +1094,7 @@ impl Shelf {
             _ => {
                 let row = self.book.row;
                 self.open = Some(row);
-                self.book.reset(Phase::Opening, row);
+                self.book.reset(Phase::Opening, row, false);
             }
         }
     }
@@ -1783,6 +1843,7 @@ impl Desk {
         }
         let text_len = c.offset();
         let enc = c.encoding() as u8;
+        b.lang = c.lang();
         let (Some(mut nf), Some(mut tf)) = (job.norm.take(), job.toc.take()) else {
             b.phase = Phase::Failed;
             drop_work(&mut self.work, &mut self.orphans);
@@ -1797,7 +1858,7 @@ impl Desk {
             src_stamp: b.src_stamp,
             text_len,
             toc_count: job.toc_n,
-            lang: [0; 4],
+            lang: b.lang,
         };
         nf.set_position(0);
         let _ = vol.write(&mut nf, &h.encode()).await;
@@ -1923,7 +1984,8 @@ impl Desk {
             b.phase = Phase::Failed;
             return;
         };
-        let at = b.top.offset.min(b.text_len);
+        // With what a sentence at the top is judged by.
+        let at = b.top.offset.min(b.text_len).saturating_sub(BEHIND as u32);
         let len = (b.text_len - at).min(WINDOW as u32) as usize;
         f.set_position(u64::from(at) + NORM_HEADER as u64);
         let n = vol.read_exact_or_eof(f, &mut b.win[..len]).await.unwrap_or(0);
@@ -2130,14 +2192,58 @@ impl Desk {
                 }
                 true
             }
-            Pending::Chapter(next) => {
+            Pending::Seek { from, unit, back, left } => {
+                sh.book.pending = None;
+                let (at, len) = if back {
+                    // The bytes before `from`, and those it is judged by.
+                    let end = (from + BEYOND as u32).min(sh.book.text_len);
+                    let at = end.saturating_sub(IO as u32);
+                    (at, (end - at) as usize)
+                } else {
+                    let at = from.saturating_sub(BEHIND as u32);
+                    (at, sh.book.text_len.saturating_sub(at).min(IO as u32) as usize)
+                };
+                let Some(f) = self.norm.as_mut() else { return true };
+                f.set_position(u64::from(at) + NORM_HEADER as u64);
+                let n = vol.read_exact_or_eof(f, &mut self.io[..len]).await.unwrap_or(0);
+                let b = &self.io[..n];
+                if n < len {
+                    return true;
+                }
+                let rest = if back {
+                    let low = if at == 0 { 0 } else { BEHIND };
+                    match say::prev_start(b, low, (from - at) as usize, unit) {
+                        Some(i) => {
+                            sh.book.found = Some(at + i as u32);
+                            None
+                        }
+                        None => (at > 0).then_some(at + BEHIND as u32),
+                    }
+                } else {
+                    let at_end = at + n as u32 >= sh.book.text_len;
+                    match say::next_start(b, (from - at) as usize, at_end, unit) {
+                        Ok(i) => {
+                            sh.book.found = Some(at + i as u32);
+                            None
+                        }
+                        Err(i) => (!at_end).then_some(at + i as u32),
+                    }
+                };
+                if let Some(from) = rest
+                    && left > 0
+                {
+                    sh.book.pending = Some(Pending::Seek { from, unit, back, left: left - 1 });
+                }
+                true
+            }
+            Pending::Chapter(next, from) => {
                 // Binary search of the contents by offset (each probe one
                 // read; the contents are in reading order).
                 let (mut lo, mut hi) = (0u32, sh.book.toc_count);
                 while lo < hi {
                     let mid = (lo + hi) / 2;
                     let Some(e) = self.toc_entry(sh, vol, mid).await else { break };
-                    if e.offset <= top.offset {
+                    if e.offset <= from {
                         lo = mid + 1;
                     } else {
                         hi = mid;
@@ -2152,7 +2258,7 @@ impl Desk {
                     let mut k = lo.checked_sub(1);
                     if let Some(i) = k
                         && let Some(e) = self.toc_entry(sh, vol, i).await
-                        && e.offset == top.offset
+                        && e.offset == from
                     {
                         k = i.checked_sub(1);
                     }
@@ -2161,6 +2267,7 @@ impl Desk {
                 sh.book.pending = None;
                 if let Some(e) = self.toc_entry(sh, vol, target).await {
                     sh.book.view(e.mark(), Skip::None);
+                    sh.book.found = Some(e.offset);
                 }
                 true
             }
@@ -2437,6 +2544,8 @@ fn take_record(b: &mut Book, raw: &[u8], rec_i: u16) {
     b.id = files::book_id(r.path());
     b.title = r.title;
     b.format = r.format;
+    // The state of the book before was kept until it was written.
+    b.state.clear();
 }
 
 /// The position and bookmarks from their file's bytes, if they decode.
@@ -2455,16 +2564,14 @@ fn take_state(b: &mut Book, raw: &[u8]) -> bool {
 /// id, record, row and progress.
 #[inline(never)]
 fn stage_save(sh: &mut Shelf, io: &mut [u8; IO]) -> Option<(u32, u16, u16, u16)> {
-    let r = sh.save.as_ref()?;
+    let r = sh.save.take()?;
     if r.ram_only {
         // The suite's book: its state stays in RAM (`Book::ram_only`).
-        sh.save = None;
         return None;
     }
-    io[..STATE_BYTES].copy_from_slice(&r.state.encode());
-    let out = (r.id, r.rec, r.row, permille(r.state.pos.offset, r.text_len));
-    sh.save = None;
-    Some(out)
+    let state = &sh.book.state;
+    io[..STATE_BYTES].copy_from_slice(&state.encode());
+    Some((r.id, r.rec, r.row, permille(state.pos.offset, r.text_len)))
 }
 
 /// A library title to rewrite: its bytes in `io`, the record.
@@ -2499,6 +2606,32 @@ mod tests {
         assert_eq!(sh.book.phase, Phase::Opening);
     }
 
+    /// The state kept with the book instead of twice (BOOK-3): the one of
+    /// a book left for another is written whole, and the next book starts
+    /// with none of it.
+    #[test]
+    fn a_state_to_write_outlives_the_next_open() {
+        let mut sh = Shelf::new();
+        sh.book.phase = Phase::Ready;
+        sh.book.id = 7;
+        sh.book.text_len = 1000;
+        sh.request(Req::Seen(Mark { offset: 500, ..Mark::START }));
+        sh.request(Req::Said(Some(520)));
+        sh.request(Req::Open(1));
+        sh.request(Req::Open(2));
+        let mut io = [0u8; IO];
+        assert_eq!(stage_save(&mut sh, &mut io), Some((7, 0, 0, 500)));
+        let st = BookState::decode(&io).unwrap();
+        assert_eq!((st.pos.offset, st.said), (500, Some(520)));
+        take_record(&mut sh.book, &LibRecord::default().encode(), 2);
+        assert_eq!(sh.book.state, BookState::default());
+        // Nothing to write: nothing kept.
+        sh.book.phase = Phase::Ready;
+        sh.book.state.said = Some(3);
+        sh.request(Req::Open(1));
+        assert_eq!(sh.book.state, BookState::default());
+    }
+
     /// `Book::reset` (in place, for the player's stack: 2026-11-26) leaves
     /// the book as `Book { phase, row, ..Book::default() }` did, but for
     /// the windows' bytes, which their lengths say are not held.
@@ -2516,7 +2649,7 @@ mod tests {
         b.pending = Some(Pending::Prev);
         b.state.add(Bookmark::default());
         b.dirty = true;
-        b.reset(Phase::Opening, 5);
+        b.reset(Phase::Opening, 5, false);
         let fresh = Book { phase: Phase::Opening, row: 5, ..Book::default() };
         // The windows' and the path's bytes past their lengths are not
         // part of the comparison.

@@ -517,7 +517,8 @@ impl Governor {
     }
 
     /// No faster clock to ask for: at the top step, or pinned.
-    fn at_top(&self) -> bool {
+    #[must_use]
+    pub fn at_top(&self) -> bool {
         self.pinned || self.clk >= self.top
     }
 

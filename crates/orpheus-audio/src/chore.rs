@@ -180,6 +180,31 @@ pub fn decide(a: &Ask) -> Verdict {
     }
 }
 
+/// [`decide`] for work that can wait (books, a playlist's) beside the
+/// synthesiser. Its load governor takes a ring shorter than
+/// `orpheus_synth::load::HEAD_FULL_US` for a render that falls behind: it
+/// raises the clock and, with none left (`at_top`), sheds effects and
+/// voices. So `keep_us` stay queued after the piece (that and a render
+/// piece), and a step that never fits runs starved only while there is a
+/// faster clock; at the top it waits for a calmer passage.
+#[must_use]
+pub fn decide_beside_synth(a: &Ask, keep_us: u32, at_top: bool) -> Verdict {
+    let room = frames_us(a.head, a.rate) - i64::from(keep_us);
+    let room = if a.head == i32::MAX { u32::MAX } else { room.clamp(0, i64::from(u32::MAX - 1)) as u32 };
+    match decide(a) {
+        Verdict::Run { budget_us } if room >= a.need_us && room > 0 => {
+            Verdict::Run { budget_us: budget_us.min(room) }
+        }
+        // It fits the ring, not what has to stay in it: starved, later.
+        Verdict::Run { budget_us } | Verdict::Starved { budget_us }
+            if !at_top && a.head >= a.roomy && a.waited_us >= STARVE_US =>
+        {
+            Verdict::Starved { budget_us: budget_us.min(room) }
+        }
+        _ => Verdict::Wait,
+    }
+}
+
 /// One chore piece's time: its budget, and the gaps between the asks of a
 /// splittable chore ([`Piece::left`] before each card operation). Times are
 /// µs of a free-running 32-bit clock (wrapping).
@@ -1046,5 +1071,66 @@ mod tests {
         assert!(books_first(true, false, false, true));
         assert!(!books_first(false, true, true, true));
         assert!(!books_first(false, false, false, false));
+    }
+
+    /// 2026-12-25, found by reading: the MIDI loop had no books chore, so
+    /// while a MIDI file played a book did not open, turn past its window or
+    /// read on aloud. Now it has one, and here it runs beside a dense song:
+    /// the book gets on, and the ring never gets as short as makes the
+    /// synth's load governor shed (`HEAD_FULL_US`, 30 ms) unless a faster
+    /// clock is left.
+    #[test]
+    fn regress_a_book_gets_on_beside_a_midi_file() {
+        const RATE: u32 = 44_100;
+        const RING: i64 = 3072;
+        const FULL_US: i64 = 30_000;
+        const PIECE_US: i64 = 4_000;
+        // (a step's need, its true time, at the top clock) -> steps in 20 s
+        // at least, and whether the ring may get under the mark.
+        for (need, took, at_top, least, under) in [
+            (15_000u32, 12_000i64, true, 100, false),
+            (15_000, 12_000, false, 100, false),
+            (30_000, 30_000, true, 50, false),
+            // Never fits: not at the top clock, else every 2 s.
+            (37_000, 37_000, true, 0, false),
+            (37_000, 37_000, false, 8, true),
+        ] {
+            let (mut head, mut t, mut since, mut ran) = (RING, 0i64, 0i64, 0);
+            let mut lowest = i64::MAX;
+            while t < 20_000_000 {
+                // 256 frames rendered in 55 % of their time (the governor's
+                // whole budget), then the wait for room in the ring.
+                let real = 256 * 1_000_000 / i64::from(RATE);
+                let us = real * 55 / 100;
+                head = (head - us * i64::from(RATE) / 1_000_000).max(0) + 256;
+                t += us;
+                if head > RING {
+                    t += (head - RING) * 1_000_000 / i64::from(RATE);
+                    head = RING;
+                }
+                let a = Ask {
+                    head: head as i32,
+                    rate: RATE,
+                    roomy: 2304,
+                    need_us: need,
+                    waited_us: (t - since) as u32,
+                    dec_us: us as u32,
+                };
+                if let Some(budget) = decide_beside_synth(&a, (FULL_US + PIECE_US) as u32, at_top).budget() {
+                    ran += 1;
+                    since = t + took;
+                    t += took;
+                    head -= took * i64::from(RATE) / 1_000_000;
+                    lowest = lowest.min(head * 1_000_000 / i64::from(RATE));
+                    assert!(under || i64::from(budget) >= took, "{need}: budget {budget}");
+                }
+            }
+            let what = std::format!("need {need}, at the top: {at_top}: {ran} steps, lowest {lowest} us");
+            assert!(ran >= least && (least > 0 || ran == 0), "{what}");
+            assert!(lowest > if under { 22_000 } else { FULL_US }, "{what}");
+        }
+        // The DAC not running: no deadline.
+        let idle = Ask { head: i32::MAX, rate: RATE, roomy: 2304, need_us: 40_000, waited_us: 0, dec_us: 0 };
+        assert_eq!(decide_beside_synth(&idle, 34_000, true), Verdict::Run { budget_us: u32::MAX });
     }
 }

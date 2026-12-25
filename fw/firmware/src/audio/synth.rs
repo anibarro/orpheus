@@ -683,10 +683,15 @@ async fn chore_step(
     srv: &mut Server,
     out: &mut PcmOut,
     spare: &mut [u8],
+    at_top: bool,
 ) -> Option<Result<End, &'static [u8]>> {
     let req = media::REQS.try_peek().ok().map(|r| r.kind());
+    // Books take turns with a playlist's work, as beside a decoder.
+    let long = srv.long_job();
+    let books = req.is_none() && chore::books_first(crate::books::wants(), srv.has_job(), long, b.job_ran);
     let (serve, kind) = match req {
         Some(r) => (true, K_SERVE + r),
+        None if books => (false, K_JOB + media::JOB_BOOKS + crate::books::kind()),
         None if srv.has_job() => (false, K_JOB + srv.job_kind()),
         None => {
             b.chore_since = 0;
@@ -705,7 +710,12 @@ async fn chore_step(
         waited_us: (now - b.chore_since).min(u64::from(u32::MAX)) as u32,
         dec_us: b.dec.0,
     };
-    let v = chore::decide(&a);
+    // What can wait leaves the ring as full as the load governor wants it.
+    let v = if books || !serve && long {
+        chore::decide_beside_synth(&a, load::HEAD_FULL_US + load::PIECE_US, at_top)
+    } else {
+        chore::decide(&a)
+    };
     let budget = v.budget()?;
     b.chore_since = 0;
     let t0 = super::now32();
@@ -715,7 +725,11 @@ async fn chore_step(
         if !serve_one(vol, srv, spare).await {
             end = Some(Ok(End::Pending));
         }
+    } else if books {
+        b.job_ran = false;
+        super::Apart(crate::books::chore(vol, spare)).await;
     } else {
+        b.job_ran = true;
         srv.step(vol, spare).await;
     }
     note_as(super::UB_SERVE, kind as u8, t0);
@@ -966,7 +980,9 @@ pub(super) async fn play_midi(
                 b.flow.merge(srv.feed(Event::Tick { ms }));
             }
         }
-        if let Some(e) = super::Apart(chore_step(&mut b, vol, srv, out, spare.bytes())).await {
+        if let Some(e) =
+            super::Apart(chore_step(&mut b, vol, srv, out, spare.bytes(), state.gov.at_top())).await
+        {
             break 'play e;
         }
         if crate::drain::due()

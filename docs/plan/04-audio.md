@@ -1591,6 +1591,14 @@ play from Files and Music.** Firmware module `audio::synth` (a child of
   duration from the scan (Now Playing shows codec `MIDI`, 44.1 kHz). Clock
   floor **High** while it plays (scan included). Lyrics and the
   mute/solo/tempo view are not on the player yet.
+* **Card work beside the synth** (AU-12b, 2026-12-25; the rule host-tested,
+  not run on the player): `chore_step` serves requests and listing pieces
+  under the ordinary chore rule. Books and a playlist's work take turns, and
+  a piece of theirs leaves at least `HEAD_FULL_US` and one render piece
+  (34 ms) queued (`chore::decide_beside_synth`): below that the governor
+  would raise the clock or shed. A step that never fits runs starved after
+  2 s while a faster clock is left, not at the top clock. Speech is mixed in
+  behind the synth as behind a decoder.
 * **Load governor** (first cut, replaced the same day by the
   budget-aware `orpheus_synth::load::Governor`: below; `VoiceGov`, host-tested): the
   render of each block is timed (paging included); above 60 % of the

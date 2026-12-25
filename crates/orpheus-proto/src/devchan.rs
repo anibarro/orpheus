@@ -176,14 +176,21 @@ pub mod upload {
     /// one step: an entry either comes before the close, which then sees
     /// it, or finds the gate closed.
     ///
-    /// Waiting for [`Gate::busy`] to end is a wait for `left`, which the
+    /// Waiting for [`Gate::busy`] to end is a wait for [`Left`], which the
     /// gate calls each time somebody has left: the firmware's sets a latched
     /// signal, and the waiter looks again after each one. Never a timer: the
     /// card task preempts the USB task it waits for (02 §3.2).
     #[derive(Debug)]
-    pub struct Gate {
+    pub struct Gate<L: Left> {
         state: core::sync::atomic::AtomicU8,
-        left: fn(),
+        left: core::marker::PhantomData<fn() -> L>,
+    }
+
+    /// What a [`Gate`] does each time somebody has left it, when it no
+    /// longer counts the one who left. (A type, not a function pointer: the
+    /// stack check follows it.)
+    pub trait Left {
+        fn left();
     }
 
     const OPEN: u8 = 1;
@@ -191,14 +198,18 @@ pub mod upload {
 
     /// Inside the gate; leaves when dropped.
     #[derive(Debug)]
-    pub struct Inside<'a>(&'a Gate);
+    pub struct Inside<'a, L: Left>(&'a Gate<L>);
 
-    impl Gate {
-        /// `left` runs after each leave, when the gate no longer counts the
-        /// one who left.
+    impl<L: Left> Default for Gate<L> {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl<L: Left> Gate<L> {
         #[must_use]
-        pub const fn new(left: fn()) -> Self {
-            Self { state: core::sync::atomic::AtomicU8::new(0), left }
+        pub const fn new() -> Self {
+            Self { state: core::sync::atomic::AtomicU8::new(0), left: core::marker::PhantomData }
         }
 
         /// The card task: an upload starts. Not while somebody is inside.
@@ -223,16 +234,16 @@ pub mod upload {
         }
 
         /// The USB side: enter, if the gate is open and nobody is inside.
-        pub fn enter(&self) -> Option<Inside<'_>> {
+        pub fn enter(&self) -> Option<Inside<'_, L>> {
             use core::sync::atomic::Ordering::{AcqRel, Acquire};
             self.state.compare_exchange(OPEN, OPEN | INSIDE, AcqRel, Acquire).ok().map(|_| Inside(self))
         }
     }
 
-    impl Drop for Inside<'_> {
+    impl<L: Left> Drop for Inside<'_, L> {
         fn drop(&mut self) {
             self.0.state.fetch_and(!INSIDE, core::sync::atomic::Ordering::AcqRel);
-            (self.0.left)();
+            L::left();
         }
     }
 
@@ -644,7 +655,11 @@ mod tests {
     #[test]
     fn regress_upload_ended_under_a_transfer() {
         use super::upload::Gate;
-        let g = Gate::new(|| {});
+        struct Nobody;
+        impl super::upload::Left for Nobody {
+            fn left() {}
+        }
+        let g = Gate::<Nobody>::new();
         assert!(!g.is_open() && g.enter().is_none(), "closed until an upload opens it");
         g.open();
         let dma = g.enter().expect("open");
@@ -675,20 +690,25 @@ mod tests {
     /// the call, right after the signal, and later.
     #[test]
     fn regress_upload_end_polled_for_the_usb_task() {
-        use super::upload::Gate;
+        use super::upload::{Gate, Left};
         use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
         /// The latched signal, and the waiter: 0 not begun, 1 asleep, 2 done.
         static LEFT: AtomicBool = AtomicBool::new(false);
         static WAITER: AtomicU8 = AtomicU8::new(0);
         static EARLY: AtomicBool = AtomicBool::new(false);
-        static GATE: Gate = Gate::new(|| {
-            if EARLY.load(SeqCst) {
-                run();
+        struct Signal;
+        impl Left for Signal {
+            fn left() {
+                if EARLY.load(SeqCst) {
+                    run();
+                }
+                LEFT.store(true, SeqCst);
+                // The wake-up preempts the USB task at once, still in its
+                // leave.
+                wake();
             }
-            LEFT.store(true, SeqCst);
-            // The wake-up preempts the USB task at once, still in its leave.
-            wake();
-        });
+        }
+        static GATE: Gate<Signal> = Gate::new();
         /// `end_staging`: close, then `while busy { left.wait() }`, up to
         /// where it sleeps.
         fn run() {

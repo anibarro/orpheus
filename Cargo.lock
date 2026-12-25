@@ -1128,6 +1128,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-jack"
+version = "0.1.0"
+dependencies = [
+ "orpheus-dsp",
+ "orpheus-synth",
+ "proptest",
+]
+
+[[package]]
 name = "orpheus-library"
 version = "0.1.0"
 dependencies = [

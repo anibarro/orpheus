@@ -376,6 +376,11 @@ pub(crate) fn mark(v: u32) {
     // SAFETY: persistent-area word, written only here.
     unsafe { core::ptr::write_volatile(0x0013_7FEC as *mut u32, 0xB00D_0000 | v) };
 }
+/// The start before's last breadcrumb (before this start's first).
+pub(crate) fn last_mark() -> u32 {
+    // SAFETY: the word [`mark`] writes.
+    unsafe { core::ptr::read_volatile(0x0013_7FEC as *const u32) }
+}
 static WRITTEN: AtomicU32 = AtomicU32::new(0);
 /// Live RT-side timing (µs, cumulative since start): decode, card reads,
 /// media requests served from inside playback, PCM ring waits.
@@ -1215,6 +1220,7 @@ impl PcmOut {
         })
         .await;
         TURNS.fetch_add(1, Ordering::Relaxed);
+        atj2157_hal::wdt::note_turn();
         let now = now32();
         if now.wrapping_sub(t0) < pace::TURN_US {
             self.rested();

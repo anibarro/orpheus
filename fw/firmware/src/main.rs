@@ -76,6 +76,7 @@ use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Ticker, Timer};
 use orpheus_power::{gauge, governor};
 use orpheus_proto::layout;
+use orpheus_proto::mailbox::{LastReset, Missing};
 use orpheus_proto::slot::{LAYOUT_FULL, SlotHeader};
 use static_cell::StaticCell;
 use yoton_bsp::charger::{self, Charger};
@@ -384,6 +385,43 @@ fn start_pager() -> bool {
     }
 }
 
+/// The boot log's line on how the start before ended
+/// (`mailbox::LastReset`): for a watchdog reset the last interrupted place
+/// (`exc=0`: thread mode), what the watchdog's task waited for, the
+/// playback loop's breadcrumb and the turns it gave thread mode.
+#[inline(never)]
+fn last_reset(note: LastReset, (pc, exc): (u32, u32), turns: u32) {
+    let mut l = log::LineBuf::new();
+    l.push_str("last reset: ");
+    match note {
+        LastReset::Unknown => l.push_str("not recorded"),
+        LastReset::Reboot => l.push_str("asked for"),
+        LastReset::Fault => l.push_str("fault"),
+        LastReset::Watchdog(m) => {
+            l.push_str("watchdog, pc=")
+                .push_hex(pc)
+                .push_str(" exc=")
+                .push_u32(exc)
+                .push_str(", waiting for");
+            for (missing, who) in [(m.rt, " rt"), (m.ui, " ui"), (m.usb, " usb")] {
+                if missing {
+                    l.push_str(who);
+                }
+            }
+            if m == Missing::default() {
+                l.push_str(" thread mode");
+            }
+            l.emit();
+            l = log::LineBuf::new();
+            l.push_str("last reset: mark=")
+                .push_u32(audio::last_mark() & 0xFFFF)
+                .push_str(" turns=")
+                .push_u32(turns)
+        }
+    };
+    l.emit();
+}
+
 static MAIN: StaticCell<executor::MainExecutor> = StaticCell::new();
 
 /// Resident (`[bin.firmware]` in resident.toml): runs before the pager.
@@ -395,18 +433,23 @@ extern "C" fn main() -> ! {
     // Keep the previous boot's last interrupt sample (rt::SAMPLE_*) for
     // post-mortems of watchdog resets: 0x137FDC = exception, 0x137FE0 = PC.
     // SAFETY: persistent-area words, before any interrupt runs.
-    unsafe {
+    let at = unsafe {
         let e = core::ptr::read_volatile(hal::rt::SAMPLE_EXC as *const u32);
         let p = core::ptr::read_volatile(hal::rt::SAMPLE_PC as *const u32);
         core::ptr::write_volatile(0x0013_7FDC as *mut u32, e);
         core::ptr::write_volatile(0x0013_7FE0 as *mut u32, p);
-    }
+        (p, e)
+    };
+    let (note, turns) = (wdt::take_note(), wdt::take_turns());
     pager::arm_deny();
     log::init();
     let paged = start_pager();
     hal::init();
     clock::set_level(Level::Base);
     log::line(if paged { b"fw: start (paged)" } else { b"fw: start (no pages)" });
+    if paged {
+        last_reset(note, at, turns);
+    }
     // PG-2: how the stack guard is kept (01 §9 U-DWT-2).
     log::line(match hal::rt::guard() {
         hal::rt::Guard::Watchpoint => b"fw: stack guard: DWT watchpoint and canary",

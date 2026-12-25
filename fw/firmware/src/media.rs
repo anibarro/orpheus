@@ -2607,8 +2607,6 @@ pub fn apply_sound(chain: &mut orpheus_dsp::Chain) {
     let s = critical_section::with(|cs| *SOUND.borrow(cs).borrow());
     let bands: [Band; 5] =
         core::array::from_fn(|i| Band::peaking(EQ5_FREQS[i], EQ5_Q100, i16::from(s.eq[i]) * 100));
-    chain.set_eq(&bands);
-    chain.set_bass(i16::from(s.bass) * 100);
     chain.set_balance(s.balance.saturating_mul(10));
     chain.set_crossfeed(match s.crossfeed {
         1 => Some(CrossfeedParams::DEFAULT),
@@ -2626,5 +2624,5 @@ pub fn apply_sound(chain: &mut orpheus_dsp::Chain) {
         2 | 3 => RgMode::Album,
         _ => RgMode::Off,
     };
-    chain.set_replaygain(RgSettings { mode, ..RgSettings::default() });
+    chain.set_sound(&bands, i16::from(s.bass) * 100, RgSettings { mode, ..RgSettings::default() });
 }

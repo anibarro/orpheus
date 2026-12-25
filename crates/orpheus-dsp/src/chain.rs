@@ -342,6 +342,16 @@ impl<E: BiquadCascade> Chain<E> {
         self.update_gain(false);
     }
 
+    /// The equaliser, the bass shelf and ReplayGain together (a change of
+    /// the sound settings): the pre-amp is worked out once, not per part.
+    pub fn set_sound(&mut self, bands: &[Band], bass_mb: i16, rg: RgSettings) {
+        self.settled = None;
+        self.eq.set_bands(bands);
+        self.tone.set_bass(bass_mb);
+        self.rg = rg;
+        self.update_gain(false);
+    }
+
     /// Crossfeed on (with these parameters) or off.
     pub fn set_crossfeed(&mut self, p: Option<CrossfeedParams>) {
         self.settled = None;
@@ -451,31 +461,16 @@ impl<E: BiquadCascade> Chain<E> {
 
     /// Largest boost of EQ and tone together, mB.
     fn filter_boost_mb(&self) -> i32 {
+        let mut s = crate::eq::Sections::new();
         let te = self.tone.equalizer();
-        let eq_up = self.eq.bands().any(|b| b.gain_mb > 0);
-        let tone_up = te.bands().any(|b| b.gain_mb > 0);
-        if !eq_up && !tone_up {
-            return 0;
+        // A part that only cuts is left out: the pre-amp never counts on it.
+        if self.eq.bands().any(|b| b.gain_mb > 0) {
+            self.eq.targets(&mut s);
         }
-        if !tone_up {
-            return self.eq.peak_boost_mb();
+        if te.bands().any(|b| b.gain_mb > 0) {
+            te.targets(&mut s);
         }
-        if !eq_up {
-            return te.peak_boost_mb();
-        }
-        // Both: evaluate the product on the same grid.
-        let top = (0.45 * self.out_rate as f32).min(20000.0);
-        let (l0, l1) = (crate::math::log2(20.0), crate::math::log2(top));
-        let mut worst: f32 = 0.0;
-        for k in 0..64 {
-            let f = crate::math::exp2(l0 + (l1 - l0) * k as f32 / 63.0);
-            worst = worst.max(self.eq.response_db(f) + te.response_db(f));
-        }
-        for b in self.eq.bands() {
-            let f = (b.freq_hz as f32).min(top);
-            worst = worst.max(self.eq.response_db(f) + te.response_db(f));
-        }
-        (worst * 100.0 + 0.5) as i32
+        crate::eq::peak_boost_mb(&s, self.out_rate)
     }
 
     fn update_gain(&mut self, immediate: bool) {

@@ -662,12 +662,15 @@ const _: () = assert!(KINDS <= D_REQ as usize);
 /// (`orpheus_audio::synth::SynthOp`: `ub=synth:render`, `synth:rest`,
 /// `synth:read`), noted under the decoder's cause.
 const D_SYN: u8 = 0x60;
-const _: () = assert!(D_REQ as usize + 9 <= D_SYN as usize);
+const _: () = assert!(D_REQ as usize + 10 <= D_SYN as usize);
 /// The player requests `head` takes while a track plays, as the `pcm:`
 /// line names them (`req:<label>`), NUL-separated in a paged static (plain
 /// literals would land in the resident mergeable-string section and cost
 /// stack: `__stack_bottom`).
-static REQ_LABELS: [u8; 47] = *b"pause\0skip\0seek\0stop\0shuffle\0ab\0mark\0edit\0other";
+static REQ_LABELS: [u8; 53] = *b"pause\0skip\0seek\0stop\0shuffle\0ab\0mark\0edit\0other\0sound";
+/// A change of the sound settings (`begin_block`): no request of `head`,
+/// but noted like one.
+const D_SOUND: u8 = D_REQ + 9;
 static REQ_PREFIX: [u8; 4] = *b"req:";
 
 /// Label `i` of [`REQ_LABELS`].
@@ -1811,9 +1814,11 @@ fn begin_block(b: &mut Blk, chain: &mut orpheus_dsp::Chain) {
     let g = media::SOUND_GEN.load(Ordering::Acquire);
     if g != b.sound_gen {
         b.sound_gen = g;
+        let t0 = now32();
         dsp_clock_floor(sound_active());
         mark(7);
         media::apply_sound(chain);
+        note_as(UB_SERVE, D_SOUND, t0);
     }
 }
 

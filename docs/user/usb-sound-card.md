@@ -44,5 +44,20 @@ sound in time.
 it on first), or **Playback**, what is being played. **Monitor** lets you hear
 the microphone in the headphones.
 
-Music on the player stops while it is a sound card, and alarms and the screen
-reader make no sound. The memory card stays with the player.
+## The microphone
+
+While the computer records the microphone, a **red microphone** stands next to
+the battery on every screen, and the screen stays on. Turn the screen off with
+Power, and the computer gets silence until it is on again.
+
+If you do not want a microphone at all, set Menu › Source › **No input**: the
+computer then sees only an output. **Mute input** is for a moment; the computer
+can undo it.
+
+## With the rest of the player
+
+Music, the radio and recordings stop when the player becomes a sound card, and
+a book being read aloud waits. Start one of them (or the signal generator), and
+the player stops being a sound card; press OK on its screen to go on. Only the
+radio goes on beside it, as the **Source**. An alarm sounds instead of the
+computer. The screen reader is silent. The memory card stays with the player.

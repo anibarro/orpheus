@@ -23,6 +23,7 @@
 //! computer's input is, its channels, the USB Audio version, the monitor,
 //! and whether the notice about the headphone jack was read.
 
+use orpheus_ui::event::{Key, KeyPhase};
 use orpheus_ui::text::StrBuf;
 use orpheus_usb::uac::{CAPTURE_RANGE, Card, Controls, PLAY_RANGE, Version};
 
@@ -36,7 +37,8 @@ use crate::strings::Str;
 pub mod id {
     use super::SettingId;
     /// The computer's input: 0 the microphone, 1 the FM radio, 2 what is
-    /// played (the computer's own sound, for tests and recording it).
+    /// played (the computer's own sound, for tests and recording it), 3
+    /// none (the computer sees an output only).
     pub const SOURCE: SettingId = SettingId(0x1401);
     /// The input's channels: 0 mono, 1 stereo (the microphone on both).
     pub const CHANNELS: SettingId = SettingId(0x1402);
@@ -50,8 +52,12 @@ pub mod id {
     pub const WORD: SettingId = SettingId(0x1480);
 }
 
-pub const SOURCES: &[Choice] =
-    &[Choice::S(Str::Microphone), Choice::S(Str::FmRadio), Choice::S(Str::CardLoopback)];
+pub const SOURCES: &[Choice] = &[
+    Choice::S(Str::Microphone),
+    Choice::S(Str::FmRadio),
+    Choice::S(Str::CardLoopback),
+    Choice::S(Str::CardNoInput),
+];
 pub const CHANNELS: &[Choice] = &[Choice::S(Str::Mono), Choice::S(Str::Stereo)];
 pub const VERSIONS: &[Choice] = &[Choice::Lit("2.0"), Choice::Lit("1.0")];
 
@@ -72,6 +78,8 @@ pub enum Source {
     Microphone,
     Radio,
     Loopback,
+    /// No input: the microphone is refused, whatever the computer does.
+    Off,
 }
 
 /// The card's options from the settings.
@@ -88,6 +96,7 @@ pub fn options<S: SettingsService + ?Sized>(s: &S) -> Options {
         source: match s.setting(id::SOURCE) {
             1 => Source::Radio,
             2 => Source::Loopback,
+            3 => Source::Off,
             _ => Source::Microphone,
         },
         stereo: s.setting(id::CHANNELS) != 0,
@@ -99,18 +108,33 @@ pub fn options<S: SettingsService + ?Sized>(s: &S) -> Options {
 }
 
 impl Options {
-    /// The card a computer is shown: always both directions (hosts pick;
-    /// a direction nobody opens costs no bandwidth).
+    /// The card a computer is shown: both directions (hosts pick; a
+    /// direction nobody opens costs no bandwidth), or an output alone.
     #[must_use]
     pub const fn card(&self) -> Card {
-        Card::duplex(self.version, if self.stereo { 2 } else { 1 })
+        Card::duplex(
+            self.version,
+            match self.source {
+                Source::Off => 0,
+                _ if self.stereo => 2,
+                _ => 1,
+            },
+        )
+    }
+
+    /// The computer would hear the microphone with its recording `open`
+    /// and the input not muted: the player has to show it
+    /// (`System::mic_wanted`).
+    #[must_use]
+    pub const fn mic(&self, open: bool, mute: bool) -> bool {
+        open && !mute && matches!(self.source, Source::Microphone)
     }
 
     /// Changing from `old` to these needs the computer to enumerate the
     /// card again (other descriptors).
     #[must_use]
     pub fn reconnects(&self, old: &Options) -> bool {
-        self.version != old.version || self.stereo != old.stereo
+        self.card() != old.card()
     }
 }
 
@@ -188,7 +212,9 @@ impl Default for Info {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Request {
-    /// Offer the card (music, the radio and the Recorder stop).
+    /// Offer the card. What has the output or the microphone ends (music,
+    /// the radio unless it is the source, the Recorder, the Jack tools) or
+    /// waits (a book being read); 06 §2.7 has the whole table.
     Start,
     /// Take it away; the computer sees it unplugged.
     Stop,
@@ -210,6 +236,25 @@ pub enum Request {
 pub trait SoundCardService {
     fn sound_card(&self) -> Info;
     fn sound_card_request(&mut self, r: Request);
+}
+
+/// OK, Next and Prev while the keys are locked or the screen is off, as
+/// `services::locked_transport`: the computer's while the card is offered.
+/// True if it was.
+pub fn locked_key<S: SoundCardService + ?Sized>(s: &mut S, k: Key, p: KeyPhase) -> bool {
+    if !s.sound_card().phase.is_on() {
+        return false;
+    }
+    let k = match k {
+        Key::Ok => MediaKey::PlayPause,
+        Key::Next => MediaKey::Next,
+        Key::Prev => MediaKey::Previous,
+        _ => return false,
+    };
+    if p == (KeyPhase::Up { held: false }) {
+        s.sound_card_request(Request::Key(k));
+    }
+    true
 }
 
 /// Playback volume steps shown by the volume bar: 2 dB each from −60 dB.

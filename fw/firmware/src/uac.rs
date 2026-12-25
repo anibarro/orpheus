@@ -29,7 +29,7 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering::Relaxed};
 use atj2157_hal::usb::{self, iso};
 use atj2157_hal::{adc, dac, dma, log};
 use critical_section::Mutex;
-use embassy_futures::select::select;
+use embassy_futures::select::{Either3, select, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
@@ -47,6 +47,9 @@ use orpheus_usb::uac::{
     Card, Change, Controls, Dir, MAX_FRAMES, Version, Width, adc_step, convert, dac_code, ep,
 };
 use yoton_bsp::card::Card as SdCard;
+
+use crate::audio::Beeps;
+use crate::rec::Cmd;
 
 /// DAC ring: 1,024 frames (21 ms at 48 kHz), kept at 8 ms.
 const RING: usize = 1024;
@@ -94,6 +97,9 @@ struct Engine {
     adc: Option<(adc::Input, u32)>,
     /// Its next sample for the monitor.
     monitor_at: u32,
+    /// The microphone is the source and the panel does not show that it
+    /// is recorded ([`mic_shown`]): the computer gets silence.
+    hidden: bool,
     /// Largest captured sample since it was last taken.
     peak: i16,
     levels: [Peaks; 2],
@@ -124,6 +130,10 @@ static ON: AtomicBool = AtomicBool::new(false);
 static OPTIONS: AtomicU8 = AtomicU8::new(0);
 /// The controls outlive a reconnection.
 static CONTROLS: Mutex<Cell<Controls>> = Mutex::new(Cell::new(Controls::DEFAULT));
+/// The player's own volume as a DAC code: an alarm sounds at it.
+static USER_VOLUME: AtomicU8 = AtomicU8::new(0);
+/// An alarm sounds instead of the computer.
+static ALARM: AtomicBool = AtomicBool::new(false);
 static KEYS: Channel<CriticalSectionRawMutex, MediaKey, 4> = Channel::new();
 
 fn pack(o: Options) -> u8 {
@@ -138,6 +148,7 @@ fn unpack(b: u8) -> Options {
         source: match b & 3 {
             1 => Source::Radio,
             2 => Source::Loopback,
+            3 => Source::Off,
             _ => Source::Microphone,
         },
         stereo: b & 4 != 0,
@@ -277,7 +288,7 @@ impl Engine {
                 n
             }
         };
-        let mute = self.controls.capture.mute;
+        let mute = self.controls.capture.mute || self.hidden;
         let samples = samples.get(..n).unwrap_or(&[]);
         if !mute {
             self.peak = samples.iter().fold(self.peak, |m, x| m.max(((x >> 16) as i16).saturating_abs()));
@@ -406,7 +417,7 @@ impl Engine {
         match self.options.source {
             Source::Microphone => Some((adc::Input::Mic { differential: true }, rate)),
             Source::Radio => Some((adc::Input::Fm, rate)),
-            Source::Loopback => None,
+            Source::Loopback | Source::Off => None,
         }
     }
 }
@@ -442,6 +453,9 @@ fn apply(what: Change) {
 }
 
 fn dac_code_now() -> u8 {
+    if ALARM.load(Relaxed) {
+        return USER_VOLUME.load(Relaxed);
+    }
     controls(|c| dac_code(c.play.volume, c.play.mute))
 }
 
@@ -524,7 +538,8 @@ pub async fn keys_pump(ep: &mut usb::EndpointIn) -> ! {
 
 /// The sound card, from the USB task's [`borrow`] to its [`give_back`].
 /// Requests of the screens for the card are served meanwhile, without the
-/// arena, as during music.
+/// arena, as during music. The music player, a recording, the tape or the
+/// Jack tools started meanwhile end the sound card and come after it.
 pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Server, arena: &mut [u8]) {
     let pad = arena.as_ptr().align_offset(core::mem::align_of::<Block>());
     if arena.len() < pad + core::mem::size_of::<Block>() {
@@ -550,18 +565,10 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
     crate::audio::uac_floor(true);
     log::line(b"uac: on");
     LENT.signal(());
+    let mut after = None;
     select(converters(block), async {
-        loop {
-            // A request the idle loop must see (the card to a computer, a
-            // format) stays in `srv.pending` until the card ends.
-            let r = crate::media::REQS.receive().await;
-            if !srv.serve(vol, r, &mut [], false).await {
-                core::future::pending::<()>().await;
-            }
-            while srv.has_job() {
-                srv.step(vol).await;
-            }
-        }
+        after = requests(vol, srv).await;
+        core::future::pending::<()>().await;
     })
     .await;
     critical_section::with(|cs| {
@@ -574,6 +581,61 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
     stop_adc();
     crate::audio::uac_floor(false);
     log::line(b"uac: off");
+    if let Some(c) = after {
+        crate::rec::request(c);
+    }
+}
+
+/// Serve requests until one needs what the sound card has. It is left in
+/// `srv` for the idle loop, or returned (the recorder's).
+async fn requests(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Server) -> Option<Cmd> {
+    use crate::media::{PLAY, PlayReq, REQS};
+    use orpheus_player::Command;
+    loop {
+        match select3(REQS.receive(), PLAY.receive(), crate::rec::REQ.receive()).await {
+            Either3::First(r) => {
+                // (The card to a computer, a format: the personality that
+                // follows ends this one.)
+                if !srv.serve(vol, r, &mut [], false).await {
+                    return None;
+                }
+                while srv.has_job() {
+                    srv.step(vol).await;
+                }
+            }
+            // The player is stopped already.
+            Either3::Second(
+                r @ (PlayReq::Stop
+                | PlayReq::Cmd(Command::Stop | Command::Pause | Command::Shuffle(_) | Command::Repeat(_))),
+            ) => {
+                srv.play_req(r);
+            }
+            Either3::Second(r) => {
+                srv.pending_play = Some(r);
+                end();
+                return None;
+            }
+            Either3::Third(c @ (Cmd::Start { .. } | Cmd::Tape(..))) => {
+                end();
+                return Some(c);
+            }
+            #[cfg(feature = "jack")]
+            Either3::Third(Cmd::Jack) if crate::jack::on() => {
+                end();
+                return Some(Cmd::Jack);
+            }
+            // Meters, or a stop with nothing to stop.
+            Either3::Third(_) => {}
+        }
+    }
+}
+
+/// Something on the player wants the output or the microphone: the sound
+/// card ends, the computer sees it unplugged.
+pub fn end() {
+    if ON.swap(false, Relaxed) {
+        crate::usbdev::MODE.signal(crate::usbdev::Personality::Dev);
+    }
 }
 
 /// # Safety
@@ -604,6 +666,7 @@ unsafe fn init(b: *mut Block) {
             asleep: false,
             adc: None,
             monitor_at: 0,
+            hidden: options.source == Source::Microphone,
             peak: 0,
             levels: [Peaks::default(); 2],
             stats: Stats::default(),
@@ -616,10 +679,22 @@ async fn converters(b: *mut Block) {
     // SAFETY: only the address is taken.
     let ring = unsafe { &raw mut (*b).adc };
     let mut ms = 0;
+    let mut beeps: Option<Beeps> = None;
     while WANTED.load(Relaxed) {
+        // An alarm: its beeps instead of the computer's sound, at the
+        // player's own volume.
+        let alarm = crate::audio::ALERT.load(Relaxed);
+        if alarm != beeps.is_some() {
+            beeps = alarm.then(|| Beeps::new(controls(|c| c.play_rate)));
+            ALARM.store(alarm, Relaxed);
+            apply(Change::PlayVolume);
+        }
         let (wanted, busy) = with(|e| {
             e.track();
-            e.monitor();
+            match beeps.as_mut() {
+                Some(b) => e.player.over(|| b.next()),
+                None => e.monitor(),
+            }
             if ms >= 32 {
                 e.meters(ms);
             }
@@ -641,10 +716,11 @@ async fn converters(b: *mut Block) {
             }
         }
         // Often enough to see the ring run low (3.5 ms before it is dry).
-        let step = if busy { 2 } else { 20 };
+        let step = if busy || alarm { 2 } else { 20 };
         Timer::after_millis(step).await;
         ms += step as u32;
     }
+    ALARM.store(false, Relaxed);
 }
 
 async fn start_adc(i: adc::Input, rate: u32, ring: *mut u32) {
@@ -704,6 +780,34 @@ impl Engine {
 #[must_use]
 pub fn is_on() -> bool {
     ON.load(Relaxed)
+}
+
+/// The player's volume changed (a DAC code). True: the computer's volume
+/// is the DAC's now, this one comes after the sound card (and is an
+/// alarm's meanwhile).
+pub fn user_volume(code: u8) -> bool {
+    USER_VOLUME.store(code, Relaxed);
+    is_on()
+}
+
+/// A computer would hear the microphone: the player has to show it.
+#[must_use]
+pub fn mic_wanted() -> bool {
+    is_on()
+        && with(|e| e.configured && !e.asleep && e.options.mic(e.capture.is_some(), e.controls.capture.mute))
+            .unwrap_or(false)
+}
+
+/// Every UI loop, after its frame: the panel shows (or not) that the
+/// microphone is recorded.
+pub fn mic_shown(shown: bool) {
+    with(|e| e.hidden = e.options.source == Source::Microphone && !shown);
+}
+
+/// The radio is what the computer records.
+#[must_use]
+pub fn hears_radio() -> bool {
+    unpack(OPTIONS.load(Relaxed)).source == Source::Radio
 }
 
 fn meter(p: &Peaks) -> Meter {
@@ -776,6 +880,8 @@ pub fn request(r: Request, o: Options) {
             } else {
                 with(|e| {
                     e.options = o;
+                    // Until the next frame shows it.
+                    e.hidden = o.source == Source::Microphone;
                     e.restart_recorder();
                 });
             }
@@ -798,7 +904,7 @@ pub fn volume() -> (u8, u8) {
     controls(|c| soundcard::volume_level(c))
 }
 
-/// Developer channel: `usb audio [1] [stereo] [fm|loop] [monitor]` offers
+/// Developer channel: `usb audio [1] [stereo] [fm|loop|nomic] [monitor]` offers
 /// the card (USB Audio 2.0, mono microphone without words), `usb audio
 /// stats` reports, `usb audio key up|down|mute|play|next|prev`.
 #[inline(never)]
@@ -825,6 +931,7 @@ pub fn test_command(rest: &[u8]) {
                     b"stereo" => o.stereo = true,
                     b"fm" => o.source = Source::Radio,
                     b"loop" => o.source = Source::Loopback,
+                    b"nomic" => o.source = Source::Off,
                     b"monitor" => o.monitor = true,
                     _ => {}
                 }

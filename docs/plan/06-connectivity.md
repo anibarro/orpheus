@@ -441,9 +441,34 @@ high speed, DAC and ADC together at any two rates.
 * The developer channel stays on EP0. Its WebUSB interface is left out
   (`embassy-usb` is built for four interfaces, the card has four), so the
   browser tools cannot open the player while it is a sound card.
-* While the card is offered, music cannot be started, and alarms and the
-  screen reader make no sound (as during a recording): the DAC is the
-  computer's.
+* **One user of the output and the microphone at a time.** What the user
+  starts last has them; the computer sees an ended card unplugged:
+
+  | | starts while the card is on | when the card starts |
+  |---|---|---|
+  | Music, the Sequencer | the card ends | stops, its place kept |
+  | Radio | the card ends; both go on if the radio is the card's source | stops, unless it is the source |
+  | Recording, the radio's tape | the card ends (the Recorder's meters alone do not end it) | ends, the file saved |
+  | Jack tools | the card ends | end |
+  | A book read aloud | the card ends | waits until the card ends |
+  | Alarm, timer | sounds instead of the computer, at the player's volume; the card stays | rings on |
+  | Screen reader, key click | silent | silent |
+
+  OK, Next and Prev with the screen off or the keys locked are the
+  computer's, as the volume keys are. In the firmware the card task sees
+  what needs its arena (music, recordings, Jack tools) and `Fw` the rest;
+  both call `uac::end`. Tests: `sim/tests/soundcard.rs`, `one_output`.
+* **The microphone is sent only while the panel shows it.** While a
+  computer records it, the status bar has a red microphone beside the
+  battery (the one icon that is never left out), a full screen a badge in
+  its corner. Until the frame with the icon is on the panel, and whenever
+  the panel is dark, the packets carry silence. A computer that begins to
+  record lights the screen, which then does not time out; the Power key
+  still darkens it. The radio and the played sound as sources need none of
+  this.
+* **Refusing it**: Menu › Source › No input (kept): the computer is offered
+  an output only. Mute input is for the moment: it is the feature unit's
+  mute, which the computer can take back.
 * Not measured: streaming at full speed (UAC1), drift over 5 minutes and
   more, the analogue output, the microphone over USB. Run list:
   `docs/status-inbox/UAC-2-device.md`; script `tools/uac/alsa_test.py`.

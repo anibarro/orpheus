@@ -1466,6 +1466,8 @@ strings! {
     CardNoticeText = "Plug only headphones into the jack: an amplifier or mixer can damage the player.",
     #[cfg(feature = "sound-card")]
     CardNoticeHint = "OK understood",
+    #[cfg(feature = "sound-card")]
+    CardNoInput = "No input",
 }
 
 /// Number of strings.

@@ -165,12 +165,13 @@ mod settings_effects {
     }
 
     /// Source (0x1401): the computer's input is the microphone's level, the
-    /// radio's, or what is played.
+    /// radio's, or what is played; or there is none.
     #[test]
     fn source() {
         let level =
             |v: i16| info(&reopened(&format!("set:0x1401={v} set:uaclevel=-6 set:uacmic=-40"))).input.bar[0];
-        assert_eq!((level(0), level(2)), (-40, -6));
+        assert_eq!((level(0), level(1), level(2), level(3)), (-40, -40, -6, -60));
+        assert_eq!(reopened("set:0x1401=3").sys.sound_card.card().capture, 0);
     }
 
     /// Channels (0x1402) and USB Audio version (0x1403): other descriptors,
@@ -181,8 +182,15 @@ mod settings_effects {
         let mut s = reopened("");
         assert_eq!((s.sys.sound_card.card().capture, s.sys.sound_card.version()), (1, Version::Uac2));
         assert_eq!(s.sys.sound_card.enumerations, 1);
-        for (set, n) in [("0x1402=1", 2), ("0x1403=1", 3), ("0x1401=1", 3), ("0x1401=0", 3), ("0x1404=1", 3)]
-        {
+        for (set, n) in [
+            ("0x1402=1", 2),
+            ("0x1403=1", 3),
+            ("0x1401=1", 3),
+            ("0x1401=0", 3),
+            ("0x1404=1", 3),
+            ("0x1401=3", 4),
+            ("0x1401=0", 5),
+        ] {
             run(&mut s, &format!("set:{set}"));
             s.sys.sound_card_request(Request::Apply);
             assert_eq!(s.sys.sound_card.enumerations, n, "{set}");
@@ -209,4 +217,318 @@ fn a_firmware_without_the_card_does_not_offer_it() {
     assert_eq!(s.sys.settings.get(USB_WHEN_CONNECTED), 2, "the last row is still Always");
     // Six rows: the seventh step is back on the first, "When connected".
     run(&mut s, "prev ok down*8 ok expect-screen:SettingsGroup down*6 ok expect-screen:Choice");
+}
+
+/// The output and the microphone have one user at a time (06 §2.7): each
+/// other sound of the player against the card, in both orders.
+mod one_output {
+    use super::*;
+    use orpheus_apps::books::BooksService as _;
+    use orpheus_apps::jack::JackService as _;
+    use orpheus_apps::seq::SeqService as _;
+    use orpheus_apps::services::{
+        PlayerCmd, RadioRequest, RadioService as _, RecPhase, RecRequest, RecorderService as _,
+        SettingsService as _, TapePhase, TapeRequest, ToolsService as _,
+    };
+    use orpheus_books::aloud::State;
+
+    /// The card in use, then Home.
+    const CARD: &str = "set:0x1405=1 set:uachost=both set:usb=host goto:SoundCard wait:200 goto:Home wait:50";
+    const BOOK: &str = "set:books=on goto:Books wait:50 ok wait:50 expect-screen:Reader menu up ok wait:200";
+    const TONE: &str =
+        "set:jack=on set:0x121D=1 goto:JackTools ok wait:50 expect-screen:Generator ok wait:200";
+    const ALARM: &str = "set:0x0d32=1 set:clock=06:59:59 set:clockrun=1 wait:2000 expect-screen:Alert";
+
+    fn card() -> AppSim {
+        let s = sim(CARD);
+        assert_eq!(info(&s).phase, Phase::Active);
+        s
+    }
+
+    /// The card is gone and the computer saw it unplugged.
+    fn ended(s: &AppSim) {
+        assert_eq!(info(s).phase, Phase::Off);
+        assert_eq!(s.sys.log.last(), Some(&Logged::Usb(UsbMode::ChargeOnly)));
+    }
+
+    fn start_card(s: &mut AppSim) {
+        run(s, "set:0x1405=1 set:uachost=both goto:SoundCard wait:300");
+        assert!(info(s).phase.is_on());
+    }
+
+    /// Regression (2026-12-25): music played beside the computer in the
+    /// simulator; on the player the request waited, and the music burst out
+    /// when the card ended.
+    #[test]
+    fn regress_music_ends_the_card() {
+        let mut s = card();
+        run(&mut s, "set:queue=takk set:track=1");
+        if s.sys.player().source != Source::Playing {
+            s.sys.command(PlayerCmd::PlayPause);
+        }
+        run(&mut s, "wait:100");
+        assert_eq!(s.sys.player().source, Source::Playing);
+        ended(&s);
+    }
+
+    /// (The card ending the music: `music_stops`.) OK, Next and Prev with
+    /// the screen off are the computer's, not a way to start the music.
+    #[test]
+    fn locked_keys_are_the_computers() {
+        let mut s = sim(&format!("set:queue=takk wait:100 set:0x0404=2 {CARD} power wait:100 ok next prev"));
+        assert_eq!(s.sys.sound_card.keys, [MediaKey::PlayPause, MediaKey::Next, MediaKey::Previous]);
+        assert_eq!(info(&s).phase, Phase::Active);
+        assert_ne!(s.sys.player().source, Source::Playing);
+        run(&mut s, "power wait:50");
+    }
+
+    #[test]
+    fn radio() {
+        let mut s = card();
+        s.sys.radio_request(RadioRequest::Start);
+        run(&mut s, "wait:500");
+        assert!(s.sys.radio.info().phase.is_on());
+        ended(&s);
+        start_card(&mut s);
+        assert!(!s.sys.radio.info().phase.is_on(), "the card ends the radio");
+    }
+
+    /// The radio is the source: both go on, in either order, until another
+    /// source is chosen.
+    #[test]
+    fn radio_as_the_source() {
+        let mut s = sim(&format!("set:0x1401=1 {CARD}"));
+        s.sys.radio_request(RadioRequest::Start);
+        run(&mut s, "wait:500");
+        assert!(s.sys.radio.info().phase.is_on() && info(&s).phase.is_on());
+        s.sys.sound_card_request(Request::Stop);
+        start_card(&mut s);
+        assert!(s.sys.radio.info().phase.is_on());
+        s.sys.set_setting(id::SOURCE, 0);
+        s.sys.sound_card_request(Request::Apply);
+        run(&mut s, "wait:500");
+        assert!(!s.sys.radio.info().phase.is_on() && info(&s).phase.is_on());
+    }
+
+    /// Regression (2026-12-25): the card started over a running recording,
+    /// both with the microphone. The recording ends, with its file.
+    #[test]
+    fn regress_a_recording_ends_for_the_card() {
+        let mut s = card();
+        s.sys.rec_request(RecRequest::Start);
+        run(&mut s, "wait:1500");
+        assert!(s.sys.recorder().phase.is_recording());
+        ended(&s);
+        start_card(&mut s);
+        assert!(!s.sys.recorder().phase.is_recording());
+        assert!(s.sys.rec.last_file.as_ref().is_some_and(|f| f.1 > 1000), "{:?}", s.sys.rec.last_file);
+    }
+
+    /// Looking at the Recorder's meters does not cost a call.
+    #[test]
+    fn the_recorders_meters_do_not() {
+        let mut s = card();
+        s.sys.rec_request(RecRequest::Arm);
+        run(&mut s, "wait:200");
+        assert_ne!(s.sys.recorder().phase, RecPhase::Recording);
+        assert_eq!(info(&s).phase, Phase::Active);
+    }
+
+    /// The radio's tape, with the radio as the source (else the radio had
+    /// ended one of them).
+    #[test]
+    fn tape() {
+        const ON_AIR: &str =
+            "set:0x0705=0 set:0x070A=2 set:clock=14:05:00 set:tapestation=on set:radio=101900";
+        let mut s = sim(&format!("{ON_AIR} set:0x1401=1 goto:Radio wait:300 {CARD} wait:300"));
+        assert!(info(&s).phase.is_on());
+        s.sys.tape_request(TapeRequest::Start);
+        run(&mut s, "wait:1000");
+        assert_eq!(s.sys.tape().phase, TapePhase::Recording);
+        ended(&s);
+        start_card(&mut s);
+        run(&mut s, "wait:3000");
+        assert_eq!(s.sys.tape().phase, TapePhase::Off);
+        assert!(s.sys.radio.info().phase.is_on());
+    }
+
+    /// Regression (2026-12-25, merge of UAC-4 and JACK-1, built apart): the
+    /// signal generator and the computer had the jack at the same time.
+    #[test]
+    fn regress_the_jack_tools_and_the_card() {
+        let mut s = card();
+        run(&mut s, TONE);
+        assert!(s.sys.jack.on());
+        ended(&s);
+        start_card(&mut s);
+        assert!(!s.sys.jack.on());
+        assert_eq!(s.sys.jack().mode, orpheus_apps::jack::JackState::OFF.mode);
+    }
+
+    /// Regression (2026-12-25, merge of UAC-4 and BOOK-3, built apart): a
+    /// book was read over the computer's sound. Started, it ends the card;
+    /// the card, started, holds the reading until it ends.
+    #[test]
+    fn regress_a_book_and_the_card() {
+        let words = |s: &AppSim| s.a11y.as_ref().unwrap().speech.read_words.len();
+        let mut s = card();
+        run(&mut s, &format!("{BOOK} wait:1000"));
+        assert_eq!(s.sys.reading().state(), State::Reading);
+        assert!(words(&s) > 0);
+        ended(&s);
+        // Started over the book (the question when a computer is
+        // connected; Home would end the reading).
+        s.sys.set_setting(id::NOTICE_READ, 1);
+        s.sys.sound_card_request(Request::Start);
+        run(&mut s, "wait:200");
+        let at = words(&s);
+        run(&mut s, "wait:3000");
+        assert_eq!(words(&s), at, "words over the computer's sound");
+        s.sys.sound_card_request(Request::Stop);
+        run(&mut s, "wait:3000");
+        assert!(words(&s) > at, "the reading goes on");
+    }
+
+    #[test]
+    fn sequencer() {
+        let mut s = card();
+        run(
+            &mut s,
+            "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 ok wait:50 expect-screen:SeqGrid menu ok",
+        );
+        run(&mut s, "wait:100");
+        assert!(s.sys.seq().seq.playing());
+        ended(&s);
+        s.sys.sound_card_request(Request::Start);
+        run(&mut s, "wait:100");
+        assert!(!s.sys.seq().seq.playing() && info(&s).phase.is_on());
+    }
+
+    /// An alarm: the card and its streams stay, the alarm sounds instead of
+    /// the computer (`orpheus-usb`'s `an_alarm_takes_the_place_of_the_sound`).
+    /// Started while one rings, the card does not end it.
+    #[test]
+    fn alarm() {
+        let mut s = card();
+        run(&mut s, ALARM);
+        assert_eq!(info(&s).phase, Phase::Active);
+        assert!(s.sys.tools().ringing().is_some());
+        run(&mut s, "ok wait:100");
+        assert_eq!(info(&s).phase, Phase::Active);
+        let mut s = sim(&format!("set:0x1405=1 set:uachost=both set:usb=host wait:50 {ALARM}"));
+        s.sys.sound_card_request(Request::Start);
+        run(&mut s, "wait:100");
+        assert!(s.sys.tools().ringing().is_some() && info(&s).phase.is_on());
+    }
+
+    /// After something ended the card, OK on its screen starts it again.
+    #[test]
+    fn started_again_from_its_screen() {
+        let mut s = sim(OPEN);
+        s.sys.radio_request(RadioRequest::Start);
+        run(&mut s, "wait:200 expect-screen:SoundCard");
+        assert_eq!(info(&s).phase, Phase::Off);
+        run(&mut s, "ok wait:200");
+        assert_eq!(info(&s).phase, Phase::Active);
+        assert!(s.sys.sound_card.keys.is_empty());
+    }
+}
+
+/// The microphone goes to a computer only while the player shows it, and
+/// can be refused.
+mod microphone {
+    use super::*;
+    use orpheus_ui::widgets::bars::MIC_BADGE;
+
+    /// A computer records, the microphone hears -20 dBFS.
+    const REC: &str = "set:0x1405=1 set:uacmic=-20 set:uachost=record set:usb=host goto:SoundCard wait:200";
+
+    /// What the computer gets, dBFS.
+    fn sent(s: &AppSim) -> i8 {
+        info(s).input.bar[0]
+    }
+
+    /// The pixels of the status bar's microphone, or of the badge.
+    fn icon(s: &AppSim) -> Vec<u16> {
+        let r = MIC_BADGE;
+        (r.y..r.y + r.h)
+            .flat_map(|y| (90..128).map(move |x| usize::from(y as u16) * 128 + x))
+            .map(|i| s.fb[i])
+            .collect()
+    }
+
+    /// On every screen, full ones too, the icon is there while the computer
+    /// records and gone after.
+    #[test]
+    fn shown_on_every_screen() {
+        for screen in ["SoundCard", "Home", "Settings", "Recorder", "Files", "Charging"] {
+            let mut s = sim(&format!("{REC} goto:{screen} wait:100"));
+            assert!(s.shell.mic_shown(), "{screen}");
+            assert_eq!(sent(&s), -20, "{screen}");
+            let with = icon(&s);
+            run(&mut s, "set:uachost=ready wait:100");
+            assert!(!s.shell.mic_shown(), "{screen}");
+            let without = icon(&s);
+            assert_ne!(with, without, "{screen}");
+            // Nothing of it stays behind.
+            s.shell.invalidate();
+            run(&mut s, "wait:40");
+            assert_eq!(icon(&s), without, "{screen}");
+        }
+    }
+
+    /// The screen off by the Power key: silence, until it is on again.
+    #[test]
+    fn silence_while_the_screen_is_off() {
+        let mut s = sim(&format!("{REC} power wait:100"));
+        assert!(!s.shell.gate.screen_on);
+        assert_eq!(sent(&s), -60);
+        assert!(info(&s).capture.is_some(), "the stream goes on, without gaps");
+        run(&mut s, "power wait:100");
+        assert_eq!(sent(&s), -20);
+    }
+
+    /// It does not go off by itself meanwhile; a computer that begins to
+    /// record lights it.
+    #[test]
+    fn the_screen_is_lit_for_it() {
+        let mut s = sim(&format!("set:timers=run set:0x0302=0 {REC}"));
+        run(&mut s, "set:uachost=ready wait:8000");
+        assert!(!s.shell.gate.screen_on, "off after 5 s with nothing recorded");
+        run(&mut s, "set:uachost=record wait:40");
+        assert!(s.shell.gate.screen_on);
+        run(&mut s, "wait:30000");
+        assert!(s.shell.gate.screen_on);
+        assert_eq!(sent(&s), -20);
+        run(&mut s, "set:uachost=play wait:8000");
+        assert!(!s.shell.gate.screen_on, "only for the microphone");
+    }
+
+    /// Source › No input: the computer sees no microphone at all; Mute
+    /// input: silence, and no icon.
+    #[test]
+    fn refused() {
+        let mut s = sim(REC);
+        assert_eq!(s.sys.sound_card.card().capture, 1);
+        run(&mut s, "menu down*4 ok wait:50 down*3 ok wait:200");
+        assert_eq!(s.sys.settings.get(id::SOURCE), 3);
+        assert_eq!((s.sys.sound_card.card().capture, s.sys.sound_card.enumerations), (0, 2));
+        assert_eq!((info(&s).capture, sent(&s)), (None, -60));
+        assert!(!s.shell.mic_shown());
+        let mut s = sim(REC);
+        run(&mut s, "menu down*2 ok back wait:50");
+        assert!(info(&s).controls.capture.mute && !s.shell.mic_shown());
+    }
+
+    /// The radio and the computer's own sound are no microphone: no icon,
+    /// and they go on with the screen off.
+    #[test]
+    fn other_sources_need_no_icon() {
+        for source in [1, 2] {
+            let s =
+                sim(&format!("set:0x1401={source} set:uaclevel=-20 {REC} set:uachost=both power wait:100"));
+            assert!(!s.shell.mic_shown() && !s.shell.gate.screen_on);
+            assert_eq!(sent(&s), -20, "source {source}");
+        }
+    }
 }

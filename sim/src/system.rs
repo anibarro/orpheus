@@ -83,6 +83,7 @@ impl Default for SimSystem {
                 sleep_timer: false,
                 alarm: false,
                 activity: false,
+                mic: false,
             },
             volume: 12,
             volume_max: 30,

@@ -1143,6 +1143,10 @@ pub fn apply_volume(v: u8) {
     if crate::jack::user_volume(code) {
         return;
     }
+    #[cfg(feature = "usb-audio")]
+    if crate::uac::user_volume(code) {
+        return;
+    }
     atj2157_hal::dac::set_volume(code, code);
 }
 
@@ -1485,6 +1489,15 @@ impl UsbService for Fw {
     }
 }
 
+/// The USB sound card is offered to a computer (M16): the output is
+/// the computer's, and the player is not idle.
+pub fn sound_card_on() -> bool {
+    #[cfg(feature = "usb-audio")]
+    return crate::uac::is_on();
+    #[cfg(not(feature = "usb-audio"))]
+    false
+}
+
 #[cfg(feature = "usb-audio")]
 impl orpheus_apps::soundcard::SoundCardService for Fw {
     fn sound_card(&self) -> orpheus_apps::soundcard::Info {
@@ -1494,12 +1507,19 @@ impl orpheus_apps::soundcard::SoundCardService for Fw {
         use orpheus_apps::soundcard::{Request, Source as Input, options};
         let o = options(self);
         if r == Request::Start {
-            // The output is the computer's: whatever plays stops (the
-            // radio goes on when it is what the computer records).
-            PlayerService::command(self, PlayerCmd::Stop);
-            if o.source != Input::Radio {
-                self.radio_request(RadioRequest::Stop);
-            }
+            // The output is the computer's, and the microphone may be:
+            // whatever has them ends (06 §2.7). The music keeps its place;
+            // a recording and the tape end for `rec::Cmd::SoundCard`.
+            media::play(media::PlayReq::Cmd(orpheus_player::Command::Stop));
+            #[cfg(feature = "jack")]
+            crate::jack::interrupt();
+        }
+        if (r == Request::Start || r == Request::Apply && crate::uac::is_on())
+            && o.source != Input::Radio
+            && self.radio_on()
+        {
+            // The radio goes on when it is what the computer records.
+            self.radio_request(RadioRequest::Stop);
         }
         crate::uac::request(r, o);
     }
@@ -1657,6 +1677,10 @@ impl RadioService for Fw {
         if starts && matches!(self.player.source, Source::Playing | Source::Paused) {
             PlayerService::command(self, PlayerCmd::Stop);
         }
+        #[cfg(feature = "usb-audio")]
+        if starts && !crate::uac::hears_radio() {
+            crate::uac::end();
+        }
         let req = match r {
             // The radio starts where it was last.
             RadioRequest::Start => {
@@ -1772,6 +1796,8 @@ impl Fw {
         if crate::jack::on() {
             return;
         }
+        #[cfg(feature = "usb-audio")]
+        crate::uac::end();
         if matches!(self.player.source, Source::Playing | Source::Paused) {
             media::play(media::PlayReq::Cmd(orpheus_player::Command::Stop));
         }
@@ -1996,10 +2022,15 @@ impl Fw {
             // The Jack tools too: they have the output for themselves.
             crate::jack::interrupt();
         }
+        #[cfg(feature = "usb-audio")]
+        if self.reading.starts() {
+            crate::uac::end();
+        }
         let hold = self.tools.ringing().is_some()
             || crate::rec::active()
             || self.radio_on()
             || self.jack_on()
+            || sound_card_on()
             || (key && services::reader_config(self).on);
         crate::speech::read::configure(&voice_config(self));
         let around =
@@ -2263,6 +2294,7 @@ impl System for Fw {
         if orpheus_apps::services::key_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && !self.radio.phase.is_on()
             && !self.jack_on()
+            && !sound_card_on()
         {
             crate::audio::click(self.player.source != orpheus_ui::event::Source::Playing);
         }
@@ -2273,6 +2305,7 @@ impl System for Fw {
         if orpheus_apps::services::hold_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && !self.radio.phase.is_on()
             && !self.jack_on()
+            && !sound_card_on()
         {
             crate::audio::click(self.player.source != orpheus_ui::event::Source::Playing);
         }
@@ -2286,6 +2319,10 @@ impl System for Fw {
     // Not inlined: a player command's frame in the UI task's poll frame.
     #[inline(never)]
     fn transport(&mut self, k: orpheus_ui::event::Key, p: orpheus_ui::event::KeyPhase) {
+        #[cfg(feature = "usb-audio")]
+        if orpheus_apps::soundcard::locked_key(self, k, p) {
+            return;
+        }
         #[cfg(feature = "read-aloud")]
         if orpheus_apps::read_aloud::locked_key(self, k, p) {
             return;
@@ -2294,5 +2331,9 @@ impl System for Fw {
     }
     fn saver_clock(&self) -> Option<(u8, u8)> {
         services::saver_clock(self)
+    }
+    #[cfg(feature = "usb-audio")]
+    fn mic_wanted(&self) -> bool {
+        crate::uac::mic_wanted()
     }
 }

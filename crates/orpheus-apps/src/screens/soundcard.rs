@@ -59,6 +59,7 @@ fn source_label(s: Source) -> Str {
         Source::Microphone => Str::Microphone,
         Source::Radio => Str::FmRadio,
         Source::Loopback => Str::CardLoopback,
+        Source::Off => Str::CardNoInput,
     }
 }
 
@@ -122,7 +123,8 @@ pub struct SoundCardScreen {
     notice: bool,
     notice_drawn: bool,
     lines: Option<Lines>,
-    rows: [Option<Row>; 2],
+    /// As drawn (`Some(None)`: no input, no row).
+    rows: [Option<Option<Row>>; 2],
 }
 
 impl SoundCardScreen {
@@ -260,12 +262,17 @@ impl SoundCardScreen {
         }
     }
 
-    fn rows(info: &Info) -> [Row; 2] {
+    fn rows(info: &Info, input: bool) -> [Option<Row>; 2] {
         let c = &info.controls;
         [
-            Row { meter: info.out, volume: c.play.volume, mute: c.play.mute, stereo: true },
+            Some(Row { meter: info.out, volume: c.play.volume, mute: c.play.mute, stereo: true }),
             // The microphone is one channel, whatever the computer gets.
-            Row { meter: info.input, volume: c.capture.volume, mute: c.capture.mute, stereo: false },
+            input.then_some(Row {
+                meter: info.input,
+                volume: c.capture.volume,
+                mute: c.capture.mute,
+                stereo: false,
+            }),
         ]
     }
 
@@ -280,7 +287,7 @@ impl SoundCardScreen {
             M_MUTE_PC => cx.svc.sound_card_request(Request::Key(MediaKey::Mute)),
             M_MUTE_IN => cx.svc.sound_card_request(Request::MuteInput(on)),
             M_MONITOR => set(id::MONITOR, u16::from(on)),
-            m if (M_SOURCE_0..M_SOURCE_0 + 3).contains(&m) => set(id::SOURCE, m - M_SOURCE_0),
+            m if (M_SOURCE_0..M_SOURCE_0 + 4).contains(&m) => set(id::SOURCE, m - M_SOURCE_0),
             m if (M_CHANNELS_0..M_CHANNELS_0 + 2).contains(&m) => set(id::CHANNELS, m - M_CHANNELS_0),
             m if (M_VERSION_0..M_VERSION_0 + 2).contains(&m) => set(id::VERSION, m - M_VERSION_0),
             m if (M_GAIN_0..M_GAIN_0 + GAINS.len() as u16).contains(&m) => {
@@ -332,6 +339,10 @@ impl<S: Services + ?Sized> Screen<S> for SoundCardScreen {
             }
             Event::Ui(UiEvent::Dialog { id: DLG_STOP, button: 1 }) => return Self::stop(cx),
             Event::Ui(UiEvent::Menu { id, value }) => return self.pick(cx, id, value),
+            // Something else had the output meanwhile, which ended the card.
+            Event::Key(Key::Ok, KeyPhase::Up { held: false }) if !cx.svc.sound_card().phase.is_on() => {
+                Self::start(cx);
+            }
             Event::Key(k @ (Key::Ok | Key::Prev | Key::Next), KeyPhase::Up { held: false }) => {
                 let k = match k {
                     Key::Prev => MediaKey::Previous,
@@ -374,10 +385,16 @@ impl<S: Services + ?Sized> Screen<S> for SoundCardScreen {
             self.draw_lines(cx.svc.bt_device(), g, &li);
             self.lines = Some(li);
         }
-        for (i, r) in Self::rows(&info).into_iter().enumerate() {
+        for (i, r) in Self::rows(&info, li.options.source != Source::Off).into_iter().enumerate() {
             if self.rows[i] != Some(r) {
                 let (y, h) = if i == 0 { (29, 18) } else { (62, 14) };
-                self.draw_row(g, y, h, &r, i == 1);
+                match &r {
+                    Some(r) => self.draw_row(g, y, h, r, i == 1),
+                    None => {
+                        let (w, _) = g.size();
+                        g.fill_role(Rect::new(0, y, w, h), Role::Bg);
+                    }
+                }
                 self.rows[i] = Some(r);
             }
         }
@@ -395,18 +412,25 @@ impl<S: Services + ?Sized> Screen<S> for SoundCardScreen {
             None => {
                 out.action(M_MUTE_PC, l.get(Str::CardMutePc));
                 out.toggle(M_MUTE_OUT, l.get(Str::CardMuteOut), c.play.mute);
-                out.toggle(M_MUTE_IN, l.get(Str::CardMuteIn), c.capture.mute);
-                out.sub(M_GAIN, l.get(Str::InputGain));
+                let input = cur(id::SOURCE) != 3;
+                if input {
+                    out.toggle(M_MUTE_IN, l.get(Str::CardMuteIn), c.capture.mute);
+                    out.sub(M_GAIN, l.get(Str::InputGain));
+                }
                 out.sub(M_SOURCE, l.get(Str::RecSource));
                 if cur(id::SOURCE) == 0 {
                     out.toggle(M_MONITOR, l.get(Str::Monitor), cur(id::MONITOR) != 0);
                 }
-                out.sub(M_CHANNELS, l.get(Str::Channels));
+                if input {
+                    out.sub(M_CHANNELS, l.get(Str::Channels));
+                }
                 out.sub(M_VERSION, l.get(Str::CardVersion));
             }
             Some(M_SOURCE) => {
                 out.title(l.get(Str::RecSource));
-                for (n, s) in [Source::Microphone, Source::Radio, Source::Loopback].into_iter().enumerate() {
+                for (n, s) in
+                    [Source::Microphone, Source::Radio, Source::Loopback, Source::Off].into_iter().enumerate()
+                {
                     out.radio(M_SOURCE_0 + n as u16, l.get(source_label(s)), cur(id::SOURCE) == n);
                 }
             }

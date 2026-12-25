@@ -49,6 +49,9 @@ pub struct SimSoundCard {
     obeys: bool,
     /// Times the computer set the card up.
     pub enumerations: u32,
+    /// The panel shows that the microphone is recorded: without that the
+    /// computer gets silence.
+    pub mic_shown: bool,
 }
 
 impl Default for SimSoundCard {
@@ -66,6 +69,7 @@ impl Default for SimSoundCard {
             keys: Vec::new(),
             obeys: true,
             enumerations: 0,
+            mic_shown: false,
         }
     }
 }
@@ -90,7 +94,14 @@ impl SimSoundCard {
         self.on
     }
 
-    /// The card as the screen shows it; `host`: a computer is connected.
+    /// The computer would hear the microphone (`host`: it is connected).
+    #[must_use]
+    pub fn mic_wanted(&self, host: bool) -> bool {
+        self.options.mic(self.info(host).capture.is_some(), self.controls.capture.mute)
+    }
+
+    /// The card as the screen shows it (the input's meter is what the
+    /// computer gets); `host`: a computer is connected.
     #[must_use]
     pub fn info(&self, host: bool) -> Info {
         let pc = if host { self.pc } else { Pc::Off };
@@ -103,9 +114,12 @@ impl SimSoundCard {
         };
         let on = phase == Phase::Active;
         let play = (on && matches!(pc, Pc::Play | Pc::Both)).then_some(self.format);
-        let capture = (on && matches!(pc, Pc::Record | Pc::Both)).then_some(self.format);
+        let capture = (on && matches!(pc, Pc::Record | Pc::Both) && self.options.source != Source::Off)
+            .then_some(self.format);
         let source = match self.options.source {
+            Source::Microphone if !self.mic_shown => -60,
             Source::Microphone | Source::Radio => self.mic,
+            Source::Off => -60,
             Source::Loopback if play.is_some() => self.level,
             Source::Loopback => -60,
         };

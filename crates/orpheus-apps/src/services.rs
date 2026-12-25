@@ -1488,6 +1488,7 @@ where
         sleep_timer: s.sleep_timer_left().is_some(),
         alarm,
         activity: tools.stopwatch.running(),
+        mic: false,
     }
 }
 

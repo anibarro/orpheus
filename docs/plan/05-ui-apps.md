@@ -110,7 +110,8 @@ option).
 ```
 
 * **Status bar** (14 px): left, clock `HH:MM` (or the screen title when the
-  clock is disabled); right to left: battery (5-segment glyph, bolt when
+  clock is disabled); right to left: battery (5-segment glyph, then a red
+  microphone while a computer records it, 06 §2.7; bolt when
   charging, red below 10 %), Bluetooth (off: hidden; on: outline; connected:
   filled; streaming: filled + waves), audio source state (▶ ❙❙ ● FM), lock,
   sleep-timer moon, alarm bell, USB/SD activity dot. Icons are 10 × 10 px
@@ -363,9 +364,10 @@ level and gain, the route (headphones, and the Bluetooth device) or the
 number of gaps. OK plays/pauses on the computer, Prev/Next change its track,
 the volume keys change its volume (all with the screen off too); Up/Down
 change the player's own volume. Menu: mute the computer, the player, the
-input; input gain; source (microphone, FM radio, what is played); channels;
-monitor; USB Audio version. Back asks while a stream is open, then takes
-the card away.
+input; input gain; source (microphone, FM radio, what is played, no input);
+channels; monitor; USB Audio version. Back asks while a stream is open, then
+takes the card away. While a computer records the microphone, every screen
+shows a red microphone and stays lit (06 §2.7, with what ends the card).
 
 ### 6.6 Errors
 

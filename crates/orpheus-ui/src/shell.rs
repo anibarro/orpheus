@@ -27,7 +27,8 @@ use crate::menu::{MenuBuilder, MenuSheet, SheetResult};
 use crate::nav::{Arg, Cx, Dirty, Nav, NavEntry, NavStack, ScreenId, ScreenSet, StripUse, UiRequests};
 use crate::theme::Role;
 use crate::widgets::bars::{
-    MiniPlayer, Status, draw_blank_strip, draw_hint, draw_mini_player, draw_status_bar, mini_player_overflow,
+    MiniPlayer, Status, draw_blank_strip, draw_hint, draw_mic_badge, draw_mini_player, draw_status_bar,
+    mini_player_overflow,
 };
 use crate::widgets::dialog::{Dialog, DialogResult};
 use crate::widgets::list::{ListCx, marquee_offset};
@@ -69,6 +70,12 @@ pub trait System {
     /// Keys when locked = Volume and transport ([`Gate::Transport`]): it
     /// goes to playback, never to the screen.
     fn transport(&mut self, _k: Key, _p: KeyPhase) {}
+    /// A computer records the microphone (M16). While this is true the
+    /// status bar shows it, over a full screen a badge does, and the
+    /// system sends nothing of it before [`Shell::mic_shown`] says so.
+    fn mic_wanted(&self) -> bool {
+        false
+    }
     /// The time the screen saver shows (hours as the clock setting wants
     /// them, minutes); `None`: the saver stays dark.
     fn saver_clock(&self) -> Option<(u8, u8)> {
@@ -132,6 +139,10 @@ pub struct Shell<T, S: ?Sized> {
     volume_drawn: bool,
     content_all: bool,
     status_drawn: Option<Status>,
+    /// The microphone's icon is in the last frame.
+    mic_drawn: bool,
+    /// `mic_wanted` at the last [`Shell::mic_wakes`].
+    mic_was: bool,
     strip_drawn: StripKey,
     strip_since: Instant,
     strip_hash: u32,
@@ -190,6 +201,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             volume_drawn: false,
             content_all: true,
             status_drawn: None,
+            mic_drawn: false,
+            mic_was: false,
             strip_drawn: StripKey::None,
             strip_since: now,
             strip_hash: 0,
@@ -636,6 +649,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     /// marked dirty in `g`.
     pub fn draw(&mut self, svc: &mut S, g: &mut Gfx<'_>) {
         if !self.gate.screen_on && self.gate.saver {
+            self.mic_drawn = false;
             self.draw_saver(svc, g);
             return;
         }
@@ -661,8 +675,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             CONTENT
         };
 
+        let mic = svc.mic_wanted();
+        if full && self.mic_drawn && !mic {
+            // What is under the badge comes back.
+            self.invalidate();
+        }
         if !full {
-            let status = svc.status();
+            let status = Status { mic, ..svc.status() };
             if self.status_drawn != Some(status) {
                 g.with_area(STATUS_BAR, |g| draw_status_bar(g, &status, wants.title));
                 self.status_drawn = Some(status);
@@ -741,6 +760,32 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             v.draw(g);
             self.volume_drawn = true;
         }
+        if full && mic {
+            // Each time: a screen, or a picture decoded into the frame
+            // buffer, may have covered it.
+            draw_mic_badge(g);
+        }
+        self.mic_drawn = mic;
+    }
+
+    /// The last frame shows that the microphone is recorded, and the panel
+    /// shows the frame.
+    #[must_use]
+    pub const fn mic_shown(&self) -> bool {
+        self.mic_drawn && self.gate.screen_on
+    }
+
+    /// A computer began to record the microphone since the last call: the
+    /// screen comes on for it (the keys stay as they were). True if it did.
+    pub fn mic_wakes(&mut self, svc: &S) -> bool {
+        let now = svc.mic_wanted();
+        let was = core::mem::replace(&mut self.mic_was, now);
+        let wakes = now && !was && !self.gate.screen_on;
+        if wakes {
+            self.gate.screen_on = true;
+            self.invalidate();
+        }
+        wakes
     }
 
     /// The screen saver (05 §6.3): the clock in dim large numerals on the

@@ -296,7 +296,17 @@ impl<'m> Player<'m> {
     /// Mix what the microphone heard into the next [`LEAD`] frames, on
     /// both sides: `next` gives its samples one by one, at the ring's rate.
     /// Call after [`Player::poll`], as often; works without packets too.
-    pub fn monitor(&mut self, mut next: impl FnMut() -> i16) {
+    pub fn monitor(&mut self, next: impl FnMut() -> i16) {
+        self.ahead(true, next);
+    }
+
+    /// As [`Player::monitor`], but instead of what the computer plays (an
+    /// alarm sounds).
+    pub fn over(&mut self, next: impl FnMut() -> i16) {
+        self.ahead(false, next);
+    }
+
+    fn ahead(&mut self, mix: bool, mut next: impl FnMut() -> i16) {
         let played = self.ring.played();
         // Late (or the first call): what the DAC has played is gone.
         if played.wrapping_sub(self.monitored) as i32 > 0 {
@@ -305,7 +315,7 @@ impl<'m> Player<'m> {
         while self.monitored.wrapping_sub(played) < LEAD {
             let ahead = self.monitored.wrapping_sub(played);
             let Some(c) = self.cell(self.ring.r + ahead) else { return };
-            let (x, m) = (c.get(), next());
+            let (x, m) = (if mix { c.get() } else { 0 }, next());
             let one = |s: u32| u32::from((s as u16 as i16).saturating_add(m) as u16);
             c.set(one(x) | one(x >> 16) << 16);
             self.monitored = self.monitored.wrapping_add(1);
@@ -472,6 +482,23 @@ mod tests {
             b.step(Some(&pcm(LEVEL, 48)));
         }
         assert_eq!(*b.heard.last().unwrap(), i16::MAX);
+    }
+
+    /// An alarm: its tone alone, whole, with and without packets, then the
+    /// computer's sound again.
+    #[test]
+    fn an_alarm_takes_the_place_of_the_sound() {
+        let m = mem();
+        let mut b = bench(&m);
+        for ms in 0..300 {
+            if (100..200).contains(&ms) {
+                b.p.over(|| 1000);
+            }
+            b.step((50..250).contains(&ms).then_some(&pcm(LEVEL, 48)));
+        }
+        let at = |ms: usize| b.heard[ms * 48];
+        assert_eq!((at(90), at(150), at(220)), (LEVEL, 1000, LEVEL));
+        assert!(b.heard[104 * 48..200 * 48].iter().all(|&x| x == 1000));
     }
 
     /// Whatever arrives, whenever: inside the ring, nothing repeats.

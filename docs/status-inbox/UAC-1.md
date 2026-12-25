@@ -32,8 +32,27 @@ and does not fit yet (bytes below).
   HID Volume Up/Down (lead's decision; the owner can reverse it).
 * No output route setting, no resampler fallback, no WebUSB interface while
   the player is a sound card (EP0's developer channel stays).
-* Alarms, the screen reader and music are silent while it is one.
+* The screen reader is silent while it is one.
 * Not built: MIDI clock out over USB (SEQ-2): no FIFO is left.
+
+**After the merge with integration-2026-12** (WavPack/APE, jack tools, read
+aloud)
+
+* Settings lists: 0x12 jack, 0x13 empty (IR remote), 0x14 the card; the
+  settings tests pass in all eight combinations of `seq`, `jack` and
+  `sound-card`.
+* Who has the output: the table in 06 §2.7, in the firmware and the
+  simulator, a test for each pair. Gaps found: music was only queued on the
+  player and burst out when the card ended, and played beside the computer in
+  the simulator; the card started over a running recording (simulator), over
+  the generator and over a book; alarms made no sound; OK with the screen off
+  could start music; a click pressed under the card sounded after it; a
+  power-off waited for a card task that did not listen.
+* The microphone: before, the computer could open it whenever the card was on,
+  with nothing to see outside the card's own screen, and "Mute input" (which
+  the computer can undo) was the only refusal. Now a red microphone on every
+  screen while it is recorded, silence while the screen is dark, and Source ›
+  No input.
 
 **What `usb-audio` needs** (`xtask build --features usb-audio`)
 
@@ -76,7 +95,8 @@ the audio level and below wait for it), the card reader's throughput.
 
 * With the radio as the source, is the computer's playback still heard? The
   amplifier's input is the tuner's then (step 12 of the list).
-* Should an alarm end the sound card, or sound through it?
+* A call with the screen off is not possible with the player's microphone
+  (silence is sent, below). Wanted like this?
 
 **User checks**
 

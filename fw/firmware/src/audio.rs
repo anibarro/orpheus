@@ -3288,6 +3288,32 @@ static SINE: [i16; 32] = [
     -3062, -4445, -5657, -6652, -7391, -7846, -8000, -7846, -7391, -6652, -5657, -4445, -3062, -1561,
 ];
 
+/// The alert's sound at `rate`: four 100 ms beeps of 2 kHz, 100 ms apart,
+/// every 1.2 s.
+pub(crate) struct Beeps {
+    step: u32,
+    beep: u32,
+    cycle: u32,
+    phase: u32,
+    n: u32,
+}
+
+impl Beeps {
+    pub(crate) fn new(rate: u32) -> Beeps {
+        let step = ((2000u64 << 32) / u64::from(rate.max(1))) as u32;
+        Beeps { step, beep: (rate / 10).max(1), cycle: (rate * 6 / 5).max(1), phase: 0, n: 0 }
+    }
+
+    pub(crate) fn next(&mut self) -> i16 {
+        let t = self.n % self.cycle;
+        let on = t < 8 * self.beep && (t / self.beep) % 2 == 0;
+        let v = if on { SINE.get((self.phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
+        self.phase = self.phase.wrapping_add(self.step);
+        self.n = self.n.wrapping_add(1);
+        v
+    }
+}
+
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
 /// for the card task (it comes back to sound on). At most a minute (the
@@ -3301,20 +3327,11 @@ async fn alert_tone(out: &mut PcmOut) {
     if !out.running {
         dac::set_rate(rate);
     }
-    let step = ((2000u64 << 32) / u64::from(rate)) as u32;
-    let beep = (rate / 10).max(1);
-    let cycle = rate * 6 / 5;
-    let mut phase = 0u32;
-    let mut n = 0u32;
+    let mut beeps = Beeps::new(rate);
     let t0 = time::now_us();
     while ALERT.load(Ordering::Relaxed) && !work_waiting() && time::now_us() - t0 < 61_000_000 {
         for _ in 0..256 {
-            let t = n % cycle;
-            let on = t < 8 * beep && (t / beep) % 2 == 0;
-            let v = if on { SINE.get((phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
-            phase = phase.wrapping_add(step);
-            n = n.wrapping_add(1);
-            let s = u32::from(v as u16);
+            let s = u32::from(beeps.next() as u16);
             out.push(s | s << 16).await;
         }
     }

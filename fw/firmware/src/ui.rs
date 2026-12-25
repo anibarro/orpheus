@@ -704,6 +704,13 @@ fn apply_settings(ui: &mut Ui) {
     // A11Y-1: with the reader on and Keys with screen off, the backlight
     // timeout darkens without locking (Power still locks).
     let tm = reader::timeouts(ui.fw, tm);
+    // M16: a computer that records the microphone lights the screen, which
+    // stays on as long as it does.
+    #[cfg(feature = "usb-audio")]
+    let tm = {
+        ui.shell.mic_wakes(&*ui.fw);
+        tm.keep_on(crate::uac::mic_wanted())
+    };
     if ui.timer.step(&mut ui.shell.gate, tm, t) {
         ui.shell.invalidate();
     }
@@ -1214,14 +1221,6 @@ fn enter_root(ui: &mut Ui) {
     ui.shell.enter_root(ui.fw);
 }
 
-/// The USB sound card is offered to a computer (M16): not idle.
-fn sound_card_on() -> bool {
-    #[cfg(feature = "usb-audio")]
-    return crate::uac::is_on();
-    #[cfg(not(feature = "usb-audio"))]
-    false
-}
-
 #[embassy_executor::task]
 pub async fn ui() {
     let Some(fb) = display::take_framebuffer() else { return };
@@ -1427,7 +1426,7 @@ pub async fn ui() {
                 && !crate::rec::active()
                 && !ui.fw.jack_on()
                 && !ui.fw.read_aloud_speaks()
-                && !sound_card_on()
+                && !crate::services::sound_card_on()
                 && !ui.fw.tools.stopwatch.running()
                 && !ui.fw.tools.timer.running()
                 && ui.fw.tools.ringing().is_none();
@@ -1467,6 +1466,11 @@ pub async fn ui() {
             crate::speech::read::top_up().await;
         }
         ui.draw(fb).await;
+        // Only what is on the panel counts, not a frame buffer lent out.
+        #[cfg(feature = "usb-audio")]
+        crate::uac::mic_shown(
+            ui.screen_on && ui.shell.mic_shown() && ui.fw.pic_lent.is_none() && !ui.fw.otp_lent(),
+        );
         publish_top(ui);
         // The Books model goes back to the card task until the next loop.
         crate::books::ui_release();

@@ -128,6 +128,9 @@ pub trait Host: System + Default + Sized {
     fn timeouts(&self) -> Timeouts {
         Timeouts::HELD
     }
+    /// After each frame: the panel shows (or not) that a computer records
+    /// the microphone (`Shell::mic_shown`).
+    fn mic_shown(&mut self, _shown: bool) {}
     /// The key mapper's hold and repeat timing (Settings › Accessibility,
     /// A11Y-2); `None`: the host has no such settings (the mapper's timing
     /// is left as a test set it).
@@ -395,6 +398,7 @@ impl<H: Host> Sim<H> {
             let mut g = Gfx::new(&mut self.fb, &mut dirty, pal, Some(fb));
             self.shell.draw(&mut self.sys, &mut g);
         }
+        self.sys.mic_shown(self.shell.mic_shown());
         if !dirty.is_empty() {
             self.frames += 1;
             self.dirty_pixels +=
@@ -513,6 +517,8 @@ impl<H: Host> Sim<H> {
             if let Some(c) = self.sys.reader_config() {
                 t = c.timeouts(t);
             }
+            self.shell.mic_wakes(&self.sys);
+            t = t.keep_on(self.sys.mic_wanted());
             if self.timer.step(&mut self.shell.gate, t, self.now.0) && self.shell.gate.locked {
                 self.shell.invalidate();
             }

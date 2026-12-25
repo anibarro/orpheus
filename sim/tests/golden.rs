@@ -196,6 +196,7 @@ fn sound_card_cases(add: &mut dyn FnMut(String, String)) {
     let journeys: &[(&str, String)] = &[
         ("choose", "set:usb=host wait:100 expect-screen:UsbConnect down*4".into()),
         ("notice", "goto:SoundCard wait:50 expect-screen:SoundCard".into()),
+        ("no_input", format!("set:0x1401=3 {}", open("both"))),
         ("waiting", "set:0x1405=1 goto:SoundCard wait:200 expect-screen:SoundCard".into()),
         ("ready", open("ready")),
         ("asleep", open("asleep")),
@@ -211,6 +212,19 @@ fn sound_card_cases(add: &mut dyn FnMut(String, String)) {
         ("stop_ask", format!("{} back", open("both"))),
         ("settings", "prev ok down*8 ok wait:50 down*6".into()),
     ];
+    // The microphone's icon: every place of the status bar taken, a full
+    // screen, a menu over the screen.
+    let everything = "set:bt=connected set:charge=charging set:0x0d32=1";
+    for t in ["dark", "light", "amber"] {
+        for (name, then) in
+            [("home", "goto:Home wait:100"), ("charging", "goto:Charging wait:100"), ("menu", "menu wait:50")]
+        {
+            add(
+                format!("soundcard_mic_{name}_{t}"),
+                format!("@apps theme:{t} {everything} {} {then}", open("record")),
+            );
+        }
+    }
     for t in ["dark", "light"] {
         for l in ["latin", "cyrillic", "cjk"] {
             for (name, script) in journeys {

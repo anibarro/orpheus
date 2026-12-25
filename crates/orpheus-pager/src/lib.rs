@@ -204,6 +204,16 @@ impl Page {
     /// on the current bank: [`PagerCore::page_at`].
     #[must_use]
     pub const fn of(addr: u32) -> Option<Self> {
+        if addr >= FAR && addr < GATE {
+            let off = addr - FAR;
+            Some(Self::Bank((off / BANK_STRIDE) as u8, (off % BANK_STRIDE / PAGE_SIZE) as u8))
+        } else {
+            Self::in_window(addr)
+        }
+    }
+
+    /// As [`of`](Self::of), the code and the rodata window only.
+    const fn in_window(addr: u32) -> Option<Self> {
         if addr >= CODE_WIN && addr < CODE_WIN_END {
             Some(Self::Code(((addr - CODE_WIN) / PAGE_SIZE) as u16))
         } else if addr >= RO_WIN && addr < RO_WIN_END {
@@ -213,16 +223,13 @@ impl Page {
                 return None;
             }
             Some(Self::Rodata((((off >> 15) << 1) | ((off >> 13) & 1)) as u16))
-        } else if addr >= FAR && addr < GATE {
-            let off = addr - FAR;
-            Some(Self::Bank((off / BANK_STRIDE) as u8, (off % BANK_STRIDE / PAGE_SIZE) as u8))
         } else {
             None
         }
     }
 
-    /// Link address of the page: where it runs too, but for a bank's
-    /// ([`PagerCore::run_va`]).
+    /// Link address of the page: where it runs too, but for a bank's (the
+    /// bank window).
     #[must_use]
     pub const fn va(self) -> u32 {
         match self {
@@ -509,8 +516,11 @@ pub struct PagerCore {
     clock: u32,
     stats: Stats,
     banks: Banks,
-    /// The bank in the window.
+    /// The bank in the window, its pages and where they start in the page
+    /// store ([`switch`](PagerCore::switch)); no pages: none is current.
     bank: u8,
+    bank_size: u8,
+    bank_store: u16,
     /// Calls that changed the bank and have not returned: where each
     /// returns to and the bank it left, `depth` of them. Calls nest on the
     /// one stack, those of interrupts too, so the last in is the first out.
@@ -566,6 +576,8 @@ impl PagerCore {
             },
             banks: Banks { first: 0, pages: 0, size: [0; MAX_BANKS] },
             bank: NO_BANK,
+            bank_size: 0,
+            bank_store: 0,
             depth: 0,
             ret: [0; BANK_DEPTH],
             left: [0; BANK_DEPTH],
@@ -624,28 +636,12 @@ impl PagerCore {
     /// bank window. Link addresses of banks are never mapped: none.
     #[must_use]
     pub fn page_at(&self, addr: u32) -> Option<Page> {
-        if addr >= FAR { None } else { Page::of(self.link_map().link(addr)) }
-    }
-
-    /// Where `page` runs.
-    #[must_use]
-    pub const fn run_va(&self, page: Page) -> u32 {
-        match page {
-            Page::Bank(_, p) => self.window() + p as u32 * PAGE_SIZE,
-            _ => page.va(),
+        let p = addr.wrapping_sub(self.window()) / PAGE_SIZE;
+        if p < u32::from(self.bank_size) {
+            Some(Page::Bank(self.bank, p as u8))
+        } else {
+            Page::in_window(addr)
         }
-    }
-
-    fn exists(&self, page: Page) -> bool {
-        match page {
-            Page::Code(p) => p < self.ncode,
-            Page::Rodata(q) => q < self.nro,
-            Page::Bank(b, p) => self.banks.size.get(usize::from(b)).is_some_and(|&s| p < s),
-        }
-    }
-
-    fn store_index(&self, page: Page) -> u32 {
-        page.store_index(u32::from(self.ncode), u32::from(self.nro), &self.banks)
     }
 
     /// Whether an instruction fetch at `pc` is for [`jump`](Self::jump)
@@ -671,13 +667,12 @@ impl PagerCore {
     ///   new entry;
     /// * a call into the current bank only continues at the run address.
     pub fn jump(&mut self, pc: u32, lr: u32) -> Result<Jump, Fatal> {
-        let top = usize::from(self.depth);
+        let depth = usize::from(self.depth);
         let gate = GATE + 4 * u32::from(self.depth.wrapping_sub(1));
         if pc >= GATE {
             // The return of the last call that changed the bank.
-            let (Some(&ret), Some(&left)) =
-                (self.ret.get(top.wrapping_sub(1)), self.left.get(top.wrapping_sub(1)))
-            else {
+            let top = depth.wrapping_sub(1);
+            let (Some(&ret), Some(&left)) = (self.ret.get(top), self.left.get(top)) else {
                 return Err(self.refuse(Fatal::BankReturn));
             };
             if pc != gate {
@@ -702,16 +697,17 @@ impl PagerCore {
             // cannot return through a gate), or a gate of another call.
             return Err(self.refuse(Fatal::BankReturn));
         }
-        if lr >= GATE {
-            return Ok(Jump { pc, lr, off: self.switch(bank) });
+        let mut back = lr;
+        if lr < GATE {
+            let (Some(ret), Some(left)) = (self.ret.get_mut(depth), self.left.get_mut(depth)) else {
+                return Err(self.refuse(Fatal::BankDepth));
+            };
+            *ret = lr;
+            *left = self.bank;
+            self.depth += 1;
+            back = GATE + 4 * depth as u32 + 1;
         }
-        let (Some(ret), Some(left)) = (self.ret.get_mut(top), self.left.get_mut(top)) else {
-            return Err(self.refuse(Fatal::BankDepth));
-        };
-        *ret = lr;
-        *left = self.bank;
-        self.depth += 1;
-        Ok(Jump { pc, lr: GATE + 4 * top as u32 + 1, off: self.switch(bank) })
+        Ok(Jump { pc, lr: back, off: self.switch(bank) })
     }
 
     fn refuse(&mut self, f: Fatal) -> Fatal {
@@ -722,8 +718,13 @@ impl PagerCore {
     /// Make `bank` current; the pool regions that map the other's pages are
     /// free (their physical lines keep their data and their owner, so the
     /// bank finds them again when it comes back).
+    #[inline(never)]
     fn switch(&mut self, bank: u8) -> u8 {
         self.bank = bank;
+        // `NO_BANK` (back to before the first call): past the end, 0 pages.
+        self.bank_size = self.banks.size.get(usize::from(bank)).copied().unwrap_or(0);
+        let before: u16 = self.banks.size.iter().take(usize::from(bank)).map(|&n| u16::from(n)).sum();
+        self.bank_store = self.ncode + self.nro + before;
         self.stats.bank_switches = self.stats.bank_switches.wrapping_add(1);
         let mut off = 0;
         for (i, p) in self.reg_page.iter_mut().enumerate() {
@@ -749,8 +750,7 @@ impl PagerCore {
     /// page of the store (the handler reads a bounced instruction there).
     #[must_use]
     pub fn store_offset(&self, addr: u32) -> Option<u32> {
-        let page = self.page_at(addr)?;
-        self.exists(page).then(|| self.store_index(page) * PAGE_SIZE + (addr - self.run_va(page)))
+        self.target(addr).ok().map(|t| t.store * PAGE_SIZE + (addr - t.va))
     }
 
     #[must_use]
@@ -787,21 +787,24 @@ impl PagerCore {
             return Err(Fatal::Uninitialised);
         }
         let page = self.page_at(addr).ok_or(Fatal::NotPaged)?;
-        if !self.exists(page) {
+        let (n, pages, store) = match page {
+            Page::Code(p) => (p, self.ncode, 0),
+            Page::Rodata(q) => (q, self.nro, self.ncode),
+            Page::Bank(_, p) => (u16::from(p), u16::from(self.bank_size), self.bank_store),
+        };
+        if n >= pages {
             return Err(Fatal::NoSuchPage);
         }
-        let has_next = match page {
-            Page::Code(p) => self.exists(Page::Code(p + 1)),
-            Page::Rodata(q) => q & 1 == 0 && self.exists(Page::Rodata(q + 1)),
-            Page::Bank(b, p) => self.exists(Page::Bank(b, p + 1)),
-        };
+        // Rodata pages come in pairs with SRAM3's RAM half between them.
+        let pair_end = matches!(page, Page::Rodata(q) if q & 1 != 0);
         Ok(Target {
             id: page.id(),
-            va: self.run_va(page),
+            // A page starts at a multiple of its size in every window.
+            va: addr & !(PAGE_SIZE - 1),
             slot: page.slot() as u8,
-            store: self.store_index(page),
+            store: u32::from(store) + u32::from(n),
             phys: page.phys(),
-            has_next,
+            has_next: n + 1 < pages && !pair_end,
         })
     }
 

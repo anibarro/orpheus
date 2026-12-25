@@ -379,6 +379,47 @@ exclude = [
     "*firmware::frame::Own<firmware::care::format_card*",
 ]
 
+# Code banks (PG-4, 02 §3.7): features of which one runs at a time share the
+# end of the code window. A call into a bank that is not in the window
+# costs two faults and reloads its lines, and so does the return: nothing
+# that playback, the UI's frame, idle or the developer channel's polling
+# calls all the time belongs here. Code that only one bank's code reaches
+# joins it by itself; what more than one place reaches stays common. A
+# function too large for the window, in a `hot.toml` cluster or with an
+# address computed from PC stays common, with a warning.
+[bin.firmware.banks]
+window_pages = 16
+
+[[bin.firmware.banks.bank]]
+name = "books"
+symbols = ["*orpheus_books::*", "*firmware::books::*", "*orpheus_apps::screens::books::*"]
+
+[[bin.firmware.banks.bank]]
+name = "games"
+symbols = ["*orpheus_games::*", "*firmware::games::*", "*orpheus_apps::screens::game*"]
+
+[[bin.firmware.banks.bank]]
+name = "pictures"
+symbols = ["*orpheus_img::*", "*firmware::pictures::*", "*orpheus_apps::screens::pictures::*"]
+
+# The authenticator and the firmware's updates.
+[[bin.firmware.banks.bank]]
+name = "system"
+symbols = [
+    "*orpheus_update::*",
+    "*firmware::update::*",
+    "*orpheus_apps::screens::update::*",
+    "*orpheus_otp::*",
+    "*orpheus_apps::screens::auth::*",
+    "*orpheus_hid::*",
+    "*firmware::usbdev::run_kbd*",
+    "*firmware::audio::otp_file*",
+    "*sha1::*",
+    "*sha2::*",
+    "*chacha20*",
+    "*poly1305::*",
+]
+
 [bin.bringup-pagetoy]
 # Stand-in for the MemManage handler (fw/bringup/pagetoy).
 roots = ["toy_memmanage"]

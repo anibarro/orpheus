@@ -317,6 +317,15 @@ fn patch_bank(
     Ok(done)
 }
 
+/// Whether a function starts at `addr`: a code section's first byte or a
+/// symbol in one (a library's section may hold several functions).
+fn starts_function(g: &Graph, addr: u32) -> bool {
+    g.node_at(addr).is_some_and(|n| {
+        let s = &g.nodes[n];
+        g.kinds[n] == Kind::Code && (s.addr == addr || s.symbols.iter().any(|y| y.addr & !1 == addr))
+    })
+}
+
 /// Decode every long branch of the banks as it runs, from the bytes of the
 /// page store and without the relocations [`patch`] used: each must lead
 /// into its own function or to the start of one. Also: nothing else may
@@ -353,7 +362,7 @@ pub fn verify(g: &Graph, map: &Banks, code: &BTreeMap<usize, Vec<u8>>) -> Result
             };
             seen += 1;
             let link = if window.contains(&t) { t - run + base } else { t };
-            let ok = (s.addr..s.addr + s.size).contains(&link) || g.function_at(link | 1).is_some();
+            let ok = (s.addr..s.addr + s.size).contains(&link) || starts_function(g, link);
             if !ok || (!window.contains(&t) && orpheus_pager::PagerCore::is_far(t)) {
                 bail!("{}: the branch at {pc:#x} leads to {t:#x} when it runs", g.label(n));
             }

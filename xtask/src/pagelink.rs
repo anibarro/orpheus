@@ -1212,7 +1212,7 @@ pub fn script(g: &Graph, plan: &Plan, script_dir: &Path, bin: &str) -> String {
         let base = bank_va(b as u32);
         let _ = writeln!(s, "    /* bank {} */\n    {name} {base:#010x} :\n    {{", bank.name);
         for &(n, off) in &bank.code {
-            let _ = writeln!(s, "        . = {off:#x};\n        *(\"{}\")", g.nodes[n].name);
+            let _ = writeln!(s, "        . = {:#010x};\n        *(\"{}\")", base + off, g.nodes[n].name);
         }
         s.push_str("    } > PAGED_BANK\n");
     }

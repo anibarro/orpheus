@@ -287,7 +287,7 @@ pub fn guard_intact() -> bool {
 pub fn guard_broken() -> ! {
     // The record's kind follows from a "frame" inside the guard
     // (`persist::record_fault`); its words are whatever overran it.
-    crate::persist::record_fault(stack_guard_range().0 as usize, 0, 12);
+    crate::persist::record_fault(stack_guard_range().0 as usize, 0, 12, crate::pager::mem_status());
     crate::wdt::reboot_after_fault()
 }
 
@@ -437,7 +437,7 @@ fn unhandled(n: usize) {
 /// Called by the fault shim with the stacked exception frame.
 #[unsafe(no_mangle)]
 extern "C" fn fault_entry(frame: *const u32, exc_return: u32, ipsr: u32) -> ! {
-    crate::persist::record_fault(frame as usize, exc_return, ipsr);
+    crate::persist::record_fault(frame as usize, exc_return, ipsr, crate::pager::mem_status());
     crate::wdt::reboot_after_fault()
 }
 

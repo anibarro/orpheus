@@ -323,7 +323,7 @@ impl<'a> Machine<'a> {
                 return Err("pool region is not one page");
             }
             let page = self.core.page_at(r.rbar).ok_or("pool region outside the windows")?;
-            if self.core.run_va(page) != r.rbar {
+            if !r.rbar.is_multiple_of(PAGE_SIZE) {
                 return Err("pool region base is not a page VA");
             }
             match self.core.region(i - 1) {

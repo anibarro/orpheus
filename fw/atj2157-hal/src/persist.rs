@@ -154,8 +154,9 @@ impl Results {
 }
 
 /// Fill in the fault record from a stacked exception frame.
-/// `frame` is the address of the stacked exception frame.
-pub fn record_fault(frame: usize, exc_return: u32, ipsr: u32) {
+/// `frame` is the address of the stacked exception frame; `mem` the
+/// MemManage status as the handler found it (it may have cleared it).
+pub fn record_fault(frame: usize, exc_return: u32, ipsr: u32, mem: fault::MemStatus) {
     let scb = |off: usize| {
         // SAFETY: SCB fault status registers.
         unsafe { core::ptr::read_volatile((0xE000_ED00 + off) as *const u32) }
@@ -169,12 +170,7 @@ pub fn record_fault(frame: usize, exc_return: u32, ipsr: u32) {
             0xDEAD_DEAD
         }
     };
-    let mmfar = scb(0x34);
-    let cfsr = scb(0x28);
-    let (g0, g1) = crate::rt::stack_guard_range();
-    let in_guard = |a: u32| a >= g0 && a < g1;
-    // MSTKERR/stacking errors or an MMFAR inside the guard: stack overflow.
-    let guard_hit = (cfsr & 0x80 != 0 && in_guard(mmfar)) || in_guard(frame as u32) || cfsr & 0x10 != 0;
+    let guard_hit = mem.in_guard(frame as u32, crate::rt::stack_guard_range());
     let kind = match ipsr & 0x1FF {
         _ if guard_hit => fault::Kind::StackGuard,
         // DebugMonitor: only the DWT stack watchpoint raises it (PG-2).
@@ -195,9 +191,9 @@ pub fn record_fault(frame: usize, exc_return: u32, ipsr: u32) {
     wr(b + fault::OFF_LR as u32, crate::pager::link_addr(f(5)));
     wr(b + fault::OFF_XPSR as u32, f(7));
     wr(b + fault::OFF_SP as u32, frame as u32);
-    wr(b + fault::OFF_CFSR as u32, scb(0x28));
+    wr(b + fault::OFF_CFSR as u32, mem.cfsr);
     wr(b + fault::OFF_HFSR as u32, scb(0x2C));
-    wr(b + fault::OFF_MMFAR as u32, scb(0x34));
+    wr(b + fault::OFF_MMFAR as u32, mem.mmfar);
     wr(b + fault::OFF_BFAR as u32, scb(0x38));
     wr(b + fault::OFF_IPSR as u32, ipsr);
     wr(b + fault::OFF_EXC_RETURN as u32, exc_return);

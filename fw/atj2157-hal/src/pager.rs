@@ -18,6 +18,7 @@ use orpheus_pager::{Action, Banks, PagerCore, RegionMap};
 #[cfg(feature = "code-banks")]
 use orpheus_pager::{FIRST_POOL_REGION, POOL_REGIONS};
 use orpheus_pager::{LinkMap, mpu};
+use orpheus_proto::fault::MemStatus;
 
 #[cfg(feature = "paging")]
 struct Shared(UnsafeCell<PagerCore>);
@@ -105,8 +106,6 @@ const MPU_CTRL: usize = 0xE000_ED94;
 const MPU_RNR: usize = 0xE000_ED98;
 const MPU_RBAR: usize = 0xE000_ED9C;
 const MPU_RASR: usize = 0xE000_EDA0;
-const SCB_CFSR: usize = 0xE000_ED28;
-const SCB_MMFAR: usize = 0xE000_ED34;
 #[cfg(feature = "cold-code")]
 const SCB_SHCSR: usize = 0xE000_ED24;
 #[cfg(feature = "cold-code")]
@@ -220,7 +219,7 @@ static LINK: AtomicU32 = AtomicU32::new(0);
 
 /// The link address of a run address: a function in the bank window is
 /// named by the bank that runs there now, other addresses are what they are.
-#[inline]
+#[cfg_attr(feature = "code-banks", inline(never))]
 #[must_use]
 pub fn link_addr(addr: u32) -> u32 {
     if cfg!(feature = "code-banks") { LinkMap(LINK.load(Ordering::Relaxed)).link(addr) } else { addr }
@@ -275,71 +274,96 @@ fn prepare_bounce(core: &PagerCore, pc: u32, xpsr: u32) -> Option<(u32, u32)> {
     Some((buf.as_ptr() as u32, xpsr))
 }
 
+/// The MemManage status, not cleared (the other fault handlers).
+pub(crate) fn mem_status() -> MemStatus {
+    MemStatus::read(|a| r(a as usize))
+}
+
 /// MemManage in an image that pages nothing: a crash (`paging`).
 #[cfg(not(feature = "paging"))]
 pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, ipsr: u32) {
-    let (cfsr, mmfar) = (r(SCB_CFSR), r(SCB_MMFAR));
+    let s = mem_status();
     // SAFETY: word 6 of the stacked frame is the PC.
     let pc = unsafe { core::ptr::read_volatile(frame.add(6)) };
-    fatal(frame, exc_return, ipsr, mpu::fault_address(cfsr, mmfar, pc))
+    fatal(frame, exc_return, ipsr, s, mpu::fault_address(s.cfsr, s.mmfar, pc))
 }
 
 /// Called from the MemManage entry with the stacked frame. Returns normally
 /// when the fault was served (the instruction is retried, or for a bounce
 /// runs from its trampoline); diverges into the crash path otherwise.
+/// Only tells the two kinds of fault apart: a call through a link address
+/// is short work and does not pay for the other's stack frame.
 // Not `no_mangle`: the MemManage shim names it with `sym`, so an image
 // without the shim (a payload) drops it with its statics.
 #[cfg(feature = "paging")]
 #[unsafe(link_section = ".text.resident.pager")]
 pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, ipsr: u32) {
-    let cfsr = r(SCB_CFSR);
-    let mmfar = r(SCB_MMFAR);
-    // SAFETY: `frame` is the stacked exception frame handed over by the
-    // entry shim; word 6 is the stacked PC.
-    let pc = unsafe { core::ptr::read_volatile(frame.add(6)) };
-    let addr = mpu::fault_address(cfsr, mmfar, pc);
-    // Clear the MemManage status bits (write 1 to clear).
-    w(SCB_CFSR, cfsr & 0xFF);
-    // SAFETY: only this handler mutates the core after `init`.
-    let core = unsafe { &mut *CORE.0.get() };
+    let s = MemStatus::take(|a| r(a as usize), |a, v| w(a as usize, v));
     #[cfg(feature = "code-banks")]
-    if cfsr & mpu::CFSR_MMARVALID == 0 && PagerCore::is_far(pc) {
-        // A call into a code bank, or the return from one (02 §3.7): no
-        // data moves, the window's own fault follows if its line is not in.
-        // SAFETY: word 5 of the stacked frame is LR.
-        let lr = unsafe { core::ptr::read_volatile(frame.add(5)) };
-        #[cfg(feature = "bank-probe")]
-        {
-            // SAFETY: word 7 of the stacked frame is the xPSR.
-            let xpsr = unsafe { core::ptr::read_volatile(frame.add(7)) };
-            for (p, v) in PROBE.iter().zip([pc, lr, xpsr, cfsr, mmfar, exc_return]) {
-                p.store(v, Ordering::Relaxed);
-            }
-        }
-        match core.jump(pc, lr) {
-            Ok(j) => {
-                // SAFETY: words 5 and 6 of the stacked frame: LR and PC.
-                // The xPSR stays: a function's entry is outside any IT
-                // block, and the branch here had the Thumb bit.
-                unsafe {
-                    core::ptr::write_volatile(frame.add(5), j.lr);
-                    core::ptr::write_volatile(frame.add(6), j.pc);
-                }
-                LINK.store(core.link_map().0, Ordering::Relaxed);
-                if j.off != 0 {
-                    w(MPU_CTRL, mpu::CTRL_OFF);
-                    barrier();
-                    for i in (0..POOL_REGIONS as u8).filter(|i| j.off & (1 << i) != 0) {
-                        set_region(FIRST_POOL_REGION + i, 0, 0);
-                    }
-                    w(MPU_CTRL, mpu::CTRL_ON);
-                    barrier();
-                }
-                return;
-            }
-            Err(_) => fatal(frame, exc_return, ipsr, addr),
+    {
+        // SAFETY: `frame` is the stacked exception frame handed over by the
+        // entry shim; word 6 is the stacked PC.
+        let pc = unsafe { core::ptr::read_volatile(frame.add(6)) };
+        if PagerCore::is_far(pc) && s.cfsr & mpu::CFSR_MMARVALID == 0 {
+            return bank_jump(frame, exc_return, ipsr, s, pc);
         }
     }
+    page_fault(frame, exc_return, ipsr, s);
+}
+
+/// A call into a code bank, or the return from one (02 §3.7): no data
+/// moves, the window's own fault follows if its line is not in.
+#[cfg(feature = "code-banks")]
+#[inline(never)]
+#[unsafe(link_section = ".text.resident.pager_jump")]
+fn bank_jump(frame: *mut u32, exc_return: u32, ipsr: u32, s: MemStatus, pc: u32) {
+    // SAFETY: only this handler mutates the core after `init`.
+    let core = unsafe { &mut *CORE.0.get() };
+    // SAFETY: word 5 of the stacked frame is LR.
+    let lr = unsafe { core::ptr::read_volatile(frame.add(5)) };
+    #[cfg(feature = "bank-probe")]
+    {
+        // SAFETY: word 7 of the stacked frame is the xPSR.
+        let xpsr = unsafe { core::ptr::read_volatile(frame.add(7)) };
+        for (p, v) in PROBE.iter().zip([pc, lr, xpsr, s.cfsr, s.mmfar, exc_return]) {
+            p.store(v, Ordering::Relaxed);
+        }
+    }
+    let bank = core.bank();
+    let Ok(j) = core.jump(pc, lr) else { fatal(frame, exc_return, ipsr, s, pc) };
+    // SAFETY: words 5 and 6 of the stacked frame: LR and PC. The xPSR
+    // stays: a function's entry is outside any IT block, and the branch
+    // here had the Thumb bit.
+    unsafe {
+        core::ptr::write_volatile(frame.add(5), j.lr);
+        core::ptr::write_volatile(frame.add(6), j.pc);
+    }
+    if core.bank() == bank {
+        return;
+    }
+    LINK.store(core.link_map().0, Ordering::Relaxed);
+    if j.off != 0 {
+        w(MPU_CTRL, mpu::CTRL_OFF);
+        barrier();
+        for i in (0..POOL_REGIONS as u8).filter(|i| j.off & (1 << i) != 0) {
+            set_region(FIRST_POOL_REGION + i, 0, 0);
+        }
+        w(MPU_CTRL, mpu::CTRL_ON);
+        barrier();
+    }
+}
+
+/// A fault in the code or the rodata window (or nowhere: a crash).
+#[cfg(feature = "paging")]
+#[inline(never)]
+#[unsafe(link_section = ".text.resident.pager_page")]
+fn page_fault(frame: *mut u32, exc_return: u32, ipsr: u32, s: MemStatus) {
+    let cfsr = s.cfsr;
+    // SAFETY: word 6 of the stacked frame is the PC.
+    let pc = unsafe { core::ptr::read_volatile(frame.add(6)) };
+    let addr = mpu::fault_address(cfsr, s.mmfar, pc);
+    // SAFETY: only this handler mutates the core after `init`.
+    let core = unsafe { &mut *CORE.0.get() };
     let action = core.fault(addr, pc);
     #[cfg(feature = "prof")]
     if crate::prof::faults_on() {
@@ -367,7 +391,7 @@ pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, i
                 let xpsr = unsafe { core::ptr::read_volatile(frame.add(7)) };
                 match prepare_bounce(core, pc, xpsr) {
                     Some(t) => Some(t),
-                    None => fatal(frame, exc_return, ipsr, addr),
+                    None => fatal(frame, exc_return, ipsr, s, addr),
                 }
             } else {
                 None
@@ -407,16 +431,16 @@ pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, i
                 }
                 w(MPU_CTRL, mpu::CTRL_ON);
                 barrier();
-                fatal(frame, exc_return, ipsr, addr);
+                fatal(frame, exc_return, ipsr, s, addr);
             }
         }
-        Action::Fatal(_) => fatal(frame, exc_return, ipsr, addr),
+        Action::Fatal(_) => fatal(frame, exc_return, ipsr, s, addr),
     }
 }
 
 #[cold]
-fn fatal(frame: *mut u32, exc_return: u32, ipsr: u32, addr: u32) -> ! {
-    crate::persist::record_fault(frame as usize, exc_return, ipsr);
+fn fatal(frame: *mut u32, exc_return: u32, ipsr: u32, s: MemStatus, addr: u32) -> ! {
+    crate::persist::record_fault(frame as usize, exc_return, ipsr, s);
     #[cfg(feature = "paging")]
     let loads = stats().loads;
     #[cfg(not(feature = "paging"))]

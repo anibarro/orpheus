@@ -4,7 +4,9 @@
 //! first WavPack block header, the Monkey's Audio header; for raw AAC (which
 //! says nowhere) an estimate from its first frames' size.
 
-use orpheus_audio::probe::{AdtsHeader, MpegHeader, Sync, find_mpeg_sync};
+#[cfg(feature = "mp4")]
+use orpheus_audio::probe::AdtsHeader;
+use orpheus_audio::probe::{MpegHeader, Sync, find_mpeg_sync};
 use orpheus_audio::{Format, View};
 
 fn be32(b: &[u8], o: usize) -> Option<u32> {
@@ -29,6 +31,7 @@ pub fn duration_ms(format: Format, head: &[u8], head_at: u64, file_len: u64) -> 
         Format::Wav => wav(head),
         Format::Aiff => aiff(head),
         // `.aac` files are looked up as MP4 by their extension.
+        #[cfg(feature = "mp4")]
         Format::Adts | Format::Mp4 => adts(head, file_len.saturating_sub(head_at)),
         Format::WavPack => wavpack(head),
         Format::Ape => ape(head),
@@ -82,6 +85,7 @@ fn mpeg(h: &[u8], stream_len: u64) -> Option<u32> {
     Some((bytes.saturating_mul(8) / u64::from(hdr.bitrate)).min(u64::from(u32::MAX)) as u32)
 }
 
+#[cfg(feature = "mp4")]
 fn adts(h: &[u8], stream_len: u64) -> Option<u32> {
     let v = View::new(h, &[]);
     let first = AdtsHeader::parse(v.array(0)?)?;
@@ -228,6 +232,7 @@ mod tests {
         assert_eq!(duration_ms(Format::Mpeg, &x, 0, 1_600_000), Some(99_996));
     }
 
+    #[cfg(feature = "mp4")]
     #[test]
     fn adts_estimate() {
         // 44.1 kHz stereo, frames of 400 and 336 bytes: 368 on average.

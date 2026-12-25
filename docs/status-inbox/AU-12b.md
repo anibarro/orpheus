@@ -128,12 +128,11 @@ densest passages, with the clock at its top, a card step that needs more than
 the ring can spare waits; then a book opens late, or the reading pauses until
 the passage is over.
 
-**Not without a second fix**: until the DAC runs (the first two halves of a
-file) a chore's budget has no end, and `books::chore` lays out the rest of an
-open book in one go. On the player this is the likely cause of the reset when
-a track starts with a book open (by reading). A MIDI file has it too now that
-it gives books turns: merge 2bbe2d15 together with the bound for a piece
-without a deadline (`orpheus_audio::chore`, wp/device).
+The reset when a track starts with a book open (until the DAC runs, a chore's
+budget had no end and `books::chore` laid out the whole rest of the book) is
+fixed on wp/device (f4484920), merged here with ca4628ea; a MIDI file has the
+bound too. The device worker reports it reproduced and gone on the player.
+Open and theirs: `job:bread` pieces of 200-294 ms while a book is laid out.
 
 **integration-2026-12** (028e134e, then 79f91600) merged without a conflict
 for git. Wrong all the same: the USB sound card served jobs without memory,
@@ -149,11 +148,33 @@ watchdog's feeding from running. Fixed (`regress_a_long_job_leaves_thread_mode_i
 |---|---|---|
 | a3c7a6d7: with wp/device | 16,327 B (57 short) | does not link: 33 groups of 16 KiB, 32 fit |
 | 2bbe2d15: and books beside MIDI | 16,337 B (47 short) | not built |
-| ec2cbc20: and integration-2026-12 | **12,081 B (4,303 short)** | does not link: 33 groups, 32 fit |
+| ec2cbc20: and integration-2026-12 | 12,081 B (4,303 short) | does not link: 33 groups, 32 fit |
+| c69a1578: and AU-6 (fbc9da31) | 8,076 B (8,308 short) | not built |
+| and MP4 tags only with `mp4` | **11,240 B (5,144 short)** | does not link: 33 groups, 32 fit |
 
-At ec2cbc20 with `playlists` off: resident 59,932 B, .bss 139,112 B, stack
+The last row with `playlists` off: resident 59,684 B, .bss 139,424 B, stack
 margin 13,628 B, `check-resident` passes; `size --check` **fails** on the room
-for code alone.
+for code alone (accepted until PG-4). With `speed`: it links, 2,432 B of room,
+resident 59,708 B, stack margin 13,620 B, `check-resident` passes.
+
+**AU-6 merged** (c69a1578). The time stretch outlives a gapless join, so its
+state must lie at the same bytes for every file: `pool::Beside::claim_end`
+takes the arena's last bytes and leaves the block copies a whole piece.
+Stereo Opus takes 60,032 B (AU-6 had counted 60,008); with what the library
+keeps since RAM-1 the state was 8 bytes short, and Speed would have stayed at
+1.0× for every stereo Opus file without a word. `STATE_MIN` is 2,336 B now
+and `audio/tempo.rs` asserts the room at build time. With `playlists` on it
+does not fit (INTEGRATION.md). `check-resident`: the one function it named,
+`orpheus_dsp::eq::section`, runs on a sound change and while the equaliser
+glides after it, never per sample; listed with the reason.
+
+**What 028e134e had linked with its features off** (4,256 B): most of it the
+MP4 tag reader (`TagReader::step` +3,104 B, `length::duration_ms` +532 B,
+`after_leading` 164 B). It hangs on the feature `mp4` now (`orpheus-meta`,
+`orpheus-library`; on by default, off in the firmware): 3,164 B back. Left:
+the probe's ADTS check (about 650 B; it makes the player refuse a raw AAC
+file by name instead of searching it for MPEG frames), and small changes to
+code that is used.
 
 Checks: 2,837 workspace tests with the goldens and the settings matrix
 (b583aef1 with the arena test's fix, 87849dfe); host clippy, `site --check` and `playlist_scan` for

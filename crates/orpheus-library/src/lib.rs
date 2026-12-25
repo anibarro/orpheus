@@ -202,7 +202,7 @@ impl FileFormat {
             FileFormat::Aiff => F::Aiff,
             FileFormat::Ape => F::Ape,
             FileFormat::WavPack => F::WavPack,
-            FileFormat::Mp4 => F::Mp4,
+            FileFormat::Mp4 if orpheus_meta::MP4 => F::Mp4,
             _ => return None,
         })
     }

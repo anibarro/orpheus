@@ -68,6 +68,12 @@ opt-level = "s"
 [profile.release.package.orpheus-codec-speex]
 opt-level = "s"
 
+[profile.release.package.orpheus-codec-aac]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-alac]
+opt-level = "s"
+
 [profile.release.package.orpheus-codec-wav]
 opt-level = "s"
 

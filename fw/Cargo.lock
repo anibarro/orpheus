@@ -882,6 +882,22 @@ name = "orpheus-bt"
 version = "0.1.0"
 
 [[package]]
+name = "orpheus-codec-aac"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-mp4",
+]
+
+[[package]]
+name = "orpheus-codec-alac"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-mp4",
+]
+
+[[package]]
 name = "orpheus-codec-flac"
 version = "0.1.0"
 dependencies = [
@@ -935,12 +951,15 @@ name = "orpheus-codecs"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-aac",
+ "orpheus-codec-alac",
  "orpheus-codec-flac",
  "orpheus-codec-mp3",
  "orpheus-codec-opus",
  "orpheus-codec-speex",
  "orpheus-codec-vorbis",
  "orpheus-codec-wav",
+ "orpheus-mp4",
 ]
 
 [[package]]
@@ -1011,6 +1030,13 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "orpheus-synth",
+]
+
+[[package]]
+name = "orpheus-mp4"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
 ]
 
 [[package]]

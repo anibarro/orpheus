@@ -1495,7 +1495,9 @@ fn inspect_head(src: &mut orpheus_audio::WindowSource<'_>, ext: Option<&[u8]>) -
     for _ in 0..16 {
         match probe(&*src, ext) {
             Probe::Found(format) => {
-                let hint = ContainerInfo { format, gapless: None, stream_len: None };
+                // An MP4's tables may be anywhere in it: found at the
+                // hand-over, through the ring.
+                let hint = ContainerInfo { format, ..ContainerInfo::default() };
                 let start = src.position();
                 return match orpheus_codecs::inspect(format, &*src, &hint) {
                     Ok(plan) => HeadStep::Ready(Prepared { format, plan, start }),
@@ -2376,6 +2378,17 @@ async fn play_block(
             b.serve_due = true;
             Went::On
         }
+        Ok(Step::Goto(p)) => {
+            // The next data is elsewhere (an MP4's tables, media in parts).
+            ring.s.skip_to(p);
+            let (a, head) = (now32(), out.headroom());
+            {
+                let _urgent = yoton_bsp::card::Urgent::enter();
+                ring.fill_in(vol, None, head >= ROOMY).await;
+            }
+            note(UB_FILL, a);
+            Went::On
+        }
         Ok(Step::EndOfStream) => {
             b.natural = true;
             Went::End(Ok(End::Idle))
@@ -2388,6 +2401,28 @@ async fn play_block(
             Went::On
         }
     }
+}
+
+/// The container stage of an MP4 file (AU-10): walk to its audio track,
+/// reading at the few places its boxes are.
+async fn locate(vol: &mut Volume<'static, Card>, ring: &mut Ring) -> Option<orpheus_audio::mp4::Mp4Track> {
+    use orpheus_codecs::mp4::{Head, HeadStep};
+    let mut h = Head::new();
+    // A few steps per box; damaged files end long before.
+    for _ in 0..4096 {
+        match h.step(ring).ok()? {
+            HeadStep::Done(t) => {
+                // The next file is read ahead after the media data.
+                ring.s.limit(t.media_end);
+                return Some(t);
+            }
+            HeadStep::Goto(p) => ring.s.skip_to(p),
+            HeadStep::NeedData(_) if ring.eof() => return None,
+            HeadStep::NeedData(_) => {}
+        }
+        ring.fill(vol, None).await;
+    }
+    None
 }
 
 /// Play the ring's file (`Ring::file`).
@@ -2444,7 +2479,13 @@ async fn play_file(
             }
         }
     };
-    let hint = ContainerInfo { format, gapless: None, stream_len: None };
+    let mut hint = ContainerInfo { format, ..ContainerInfo::default() };
+    if format == orpheus_audio::Format::Mp4 {
+        hint.mp4 = Apart(locate(vol, ring)).await;
+        if hint.mp4.is_none() {
+            return Err(b"unsupported stream");
+        }
+    }
     let plan = if let Some(p) = prepared {
         p.plan
     } else {
@@ -2499,9 +2540,14 @@ async fn play_file(
     // the sources the chain decimates (TTS-3b: a 96 kHz FLAC was given up
     // at Base); FLAC needs Mid (AQ-0: it underran at Base).
     use orpheus_power::governor::{Decoding, track_floor};
-    let d = match codec_name(ext) {
-        "Vorbis" | "Opus" => Decoding::Paged,
-        "FLAC" => Decoding::Blocky,
+    // An .m4a may hold either codec.
+    let codec = match info.codec {
+        orpheus_audio::CodecId::Alac => "ALAC",
+        _ => codec_name(ext),
+    };
+    let d = match codec {
+        "Vorbis" | "Opus" | "AAC" => Decoding::Paged,
+        "FLAC" | "ALAC" => Decoding::Blocky,
         _ => Decoding::Light,
     };
     CODEC_FLOOR.store(track_floor(d, info.rate), Ordering::Relaxed);
@@ -2536,7 +2582,7 @@ async fn play_file(
         paused: st.paused,
         start_ms: ms_at(rate, pos),
         duration_ms,
-        codec: codec_name(ext),
+        codec,
         rate: info.rate,
         channels: info.channels,
         bits: info.bits,

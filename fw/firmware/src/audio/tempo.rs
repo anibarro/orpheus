@@ -101,8 +101,8 @@ fn ready<'m>(out: &mut PcmOut, chain: &orpheus_dsp::Chain, mem: &'m mut [u8]) ->
     out.tempo.then_some(s)
 }
 
-/// One decoder block through the stretch: its samples, and the source
-/// frames the stretch still holds. The block back: the speed is 1×, it goes
+/// One decoder block through the stretch: its samples ([`PcmOut::lag`]: the
+/// source frames the stretch still holds). The block back: the speed is 1×, it goes
 /// the plain way (what the stretch held has been written).
 pub(super) async fn block<'b>(
     out: &mut PcmOut,
@@ -110,9 +110,9 @@ pub(super) async fn block<'b>(
     s: &mut Held<'_>,
     block: PcmBlock<'b>,
     frames: &mut u32,
-) -> Result<(usize, u16), PcmBlock<'b>> {
+) -> Result<usize, PcmBlock<'b>> {
     let Some(mut s) = ready(out, chain, s) else {
-        out.tempo = false;
+        off(out);
         return Err(block);
     };
     let (stereo, rate) = (chain.format().channels == 2, chain.format().rate);
@@ -123,9 +123,9 @@ pub(super) async fn block<'b>(
     }
     let ratio = rate / chain.output_rate().max(1);
     let src = if plain { None } else { Some((chain, &block)) };
-    run(&mut s, &mut Pieces { out, src, stereo, frames }).await;
+    run(&mut s, &mut Pieces { out: &mut *out, src, stereo, frames }).await;
     if plain {
-        out.tempo = false;
+        off(out);
         return Err(block);
     }
     let held = s.pending().max(0) as u32 * ratio.max(1);
@@ -133,7 +133,14 @@ pub(super) async fn block<'b>(
         PcmBlock::I16(s) => s.len(),
         PcmBlock::I32(s) => s.len(),
     };
-    Ok((samples, held.min(u32::from(u16::MAX)) as u16))
+    out.lag = held.min(u32::from(u16::MAX)) as u16;
+    Ok(samples)
+}
+
+/// The stretch holds nothing (any more).
+fn off(out: &mut PcmOut) -> bool {
+    out.lag = 0;
+    core::mem::take(&mut out.tempo)
 }
 
 async fn run(s: &mut Stretch<'_>, p: &mut Pieces<'_, '_>) {
@@ -147,7 +154,7 @@ async fn run(s: &mut Stretch<'_>, p: &mut Pieces<'_, '_>) {
 /// stretch (a gapless next track that leaves it no room): what it holds is
 /// played.
 pub(super) async fn run_out(out: &mut PcmOut, s: &mut Held<'_>) {
-    if !core::mem::take(&mut out.tempo) {
+    if !off(out) {
         return;
     }
     let Some(mut s) = Stretch::find(s) else { return };

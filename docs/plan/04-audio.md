@@ -350,8 +350,8 @@ speed, the other fades and the Levels tap are new.
   15 % aimed at; Opus runs at 144 MHz or more). Keeping whole samples left
   9.9 ms (voices below 100 Hz up to 8 dB rougher), half the side again gained
   1 dB at 75 Hz for half the stereo bandwidth.
-* **Feature `speed`** of the firmware is off: the image lacks stack margin
-  (docs/status-inbox/AU-6.md). Without it the menus do not offer Speed.
+* **Feature `speed`** of the firmware is on by default (sizes in
+  docs/status-inbox/AU-6.md). Without it the menus do not offer Speed.
 * **Fades** (`orpheus_audio::pcm::Edge`): a seek and a skip fade what the
   ring still holds out over 10 ms and the new sound in over 10 ms. An
   underrun decays over 5 ms to silence and fades back in; the DMA interrupt

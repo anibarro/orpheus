@@ -17,8 +17,8 @@ Host-tested and built for the player; **nothing here has run on a player**.
   7,312 to 7,604 frames (common encoders use 4,096 or 4,608); a Vorbis file
   whose set-up needs 60,041 to 62,384 B (q10 needs 55,140). Tests:
   `speed_is_refused_without_room`, `place_in_borrowed_memory`.
-* In the firmware Speed is behind the **cargo feature `speed`, off**: see
-  "Sizes".
+* In the firmware Speed is the cargo feature `speed`, **on by default**
+  (`--no-default-features` with the others leaves it out).
 * **Fades** at the PCM ring (`orpheus_audio::pcm::Edge`): 10 ms out and in
   around a seek, 10 ms out at a skip, 5 ms around an underrun. Bug found on
   the way: a decoder that came late made the DAC repeat the ring's last lap
@@ -40,6 +40,24 @@ A first version moved the chain's stages into a function that
 `resident.toml`'s name patterns did not match: 5,916 B of per-sample code
 were paged, and every gate passed. Fixed (`c49f2286`). **`check-resident`
 does not notice when a renamed function drops out of a pattern.**
+
+## Sizes (release image)
+
+| | Budget | Base `671c142a` | Without `speed` | With `speed` (default) |
+|---|---|---|---|---|
+| Resident | 61,440 B | 61,344 B | 61,420 B | 61,396 B |
+| `.bss` | 147,456 B | 146,944 B | 146,952 B | 146,976 B |
+| Worst stack depth | | 13,552 B | 13,552 B | 13,552 B |
+| Stack margin | ≥ 4,096 B | 4,112 B | 4,112 B | 4,112 B |
+| Code pages | 128 | | 127 | 127 |
+| Rodata pages | 64 | | 62 | 63 |
+
+**There is hardly any room left**: 44 B of resident space, and the usable
+stack moves in steps of 256 B, so about 12 B more of resident data and `.bss`
+together would drop the margin to 3,856 B. A merge with another package that
+adds RAM needs wp/ram first, or `speed` taken out of the defaults. An
+earlier build of this package was short by 264 B; 56 B of the audio task's
+future (`plan` kept over a wait, the stretch's lag in `Blk`) were the cause.
 
 ## Open
 

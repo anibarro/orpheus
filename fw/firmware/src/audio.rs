@@ -162,7 +162,7 @@ mod tempo {
         _s: &mut Held<'_>,
         block: PcmBlock<'b>,
         _frames: &mut u32,
-    ) -> core::future::Ready<Result<(usize, u16), PcmBlock<'b>>> {
+    ) -> core::future::Ready<Result<usize, PcmBlock<'b>>> {
         core::future::ready(Err(block))
     }
     pub(super) fn run_out(_out: &mut PcmOut, _s: &mut Held<'_>) -> core::future::Ready<()> {
@@ -1074,8 +1074,10 @@ struct PcmOut {
     book: Book,
     /// The fades around seek, skip and underrun (AU-6).
     edge: Edge,
-    /// The time stretch holds sound of this output (`tempo`).
+    /// The time stretch holds sound of this output (`tempo`), and how many
+    /// source frames of it.
     tempo: bool,
+    lag: u16,
     running: bool,
     crc: u32,
 }
@@ -1117,6 +1119,7 @@ impl PcmOut {
             book: Book::new(HALF as u32),
             edge: Edge::new(),
             tempo: false,
+            lag: 0,
             running: false,
             crc: 0xFFFF_FFFF,
         }
@@ -1317,6 +1320,7 @@ impl PcmOut {
         self.book.reset();
         self.edge = Edge::new();
         self.tempo = false;
+        self.lag = 0;
     }
 }
 
@@ -1802,10 +1806,9 @@ struct Blk<'m> {
     dsp: bool,
     /// The player drives this file (`st.track`).
     driven: bool,
-    /// Source frames decoded, and how many of them the time stretch still
-    /// holds (`tempo`): the position is the difference.
+    /// Source frames decoded; the position is what the time stretch still
+    /// holds (`PcmOut::lag`) behind it.
     pos: u64,
-    lag: u16,
     /// The time stretch's state, at the arena's end (`tempo`; none beside a
     /// decoder that leaves it no room).
     stretch: tempo::Held<'m>,
@@ -2034,11 +2037,11 @@ fn tempo_floor(floor: u8) -> u8 {
 /// player's events, the gapless join's end. Returns whether the stream
 /// ring wants a refill.
 #[inline(never)]
-fn after_block(b: &mut Blk<'_>, ring: &mut Ring, srv: &mut Server, samples: usize) -> bool {
+fn after_block(b: &mut Blk<'_>, ring: &mut Ring, srv: &mut Server, samples: usize, lag: u16) -> bool {
     // Source frames: the player's time line (the DSP may decimate).
     b.pos += (samples / b.ch) as u64;
     FRAMES.store(b.frames, Ordering::Relaxed);
-    let (rate, pos) = (b.rate, b.pos.saturating_sub(u64::from(b.lag)));
+    let (rate, pos) = (b.rate, b.pos.saturating_sub(u64::from(lag)));
     media::player_update(|p| p.position_ms = ms_at(rate, pos));
     if let (Some(item), Some(track)) = (b.early.take(), b.st.track) {
         // Now the player hears that the previous track ended (it answers
@@ -2258,7 +2261,6 @@ async fn head(
                 Some(at) => {
                     out.edge.rise(fade_frames(EDGE_MS));
                     b.pos = at;
-                    b.lag = 0;
                     b.reader_end = false;
                     let (rate, pos) = (b.rate, b.pos);
                     media::player_update(|p| p.position_ms = ms_at(rate, pos));
@@ -2466,12 +2468,8 @@ async fn play_block(
                 Err(block)
             };
             let mut feed = Feeder::new();
-            b.lag = 0;
             let samples = match block {
-                Ok((n, lag)) => {
-                    b.lag = lag;
-                    n
-                }
+                Ok(n) => n,
                 Err(PcmBlock::I16(s)) => {
                     let sc = scratch16(SCRATCH_FRAMES * ch);
                     while feed.run(s, sc, ch, &mut Out { out, chain, dsp, stereo, frames: &mut b.frames })
@@ -2492,7 +2490,7 @@ async fn play_block(
                 }
             };
             out.tail();
-            if after_block(b, ring, srv, samples) {
+            if after_block(b, ring, srv, samples, out.lag) {
                 let (a, head) = (now32(), out.headroom());
                 mark(1);
                 // The next file's head only with room to spare: near a
@@ -2537,7 +2535,6 @@ async fn play_block(
             reader_check(b, ring, srv);
             if b.fading && b.paused && chain.fade_done() {
                 Apart(tempo::run_out(out, &mut b.stretch)).await;
-                b.lag = 0;
                 return Went::Pause;
             }
             Went::On
@@ -2656,17 +2653,19 @@ async fn play_file(
         // opens again, fresh (`play_item`).
         return Ok(End::Again);
     }
+    // Not `plan` itself: it would stay in this future over the wait below.
+    let (used, channels) = (plan.arena, plan.info.channels);
     // The time stretch lives on across a gapless join unless this track
     // leaves it no room, or less than it has (MP3, then Opus: the decoder
     // would open over it), or has another channel count.
-    let (_, mut held) = tempo::state(&mut arena[plan.arena..]);
+    let (_, mut held) = tempo::state(&mut arena[used..]);
     let (room, keeps) = (tempo::is_some(&held), tempo::keeps(&mut held));
-    if !keeps || chain.format().channels != plan.info.channels {
+    if !keeps || chain.format().channels != channels {
         Apart(tempo::run_out(out, &mut tempo::state(arena).1)).await;
     }
     // The decoder's part of the arena, and the rest for file reads and
     // writes while it plays (text window, player state).
-    let (dec_mem, mut spare) = arena.split_at_mut(plan.arena);
+    let (dec_mem, mut spare) = arena.split_at_mut(used);
     // The decoder stays where `open` returned it, in this future, and is
     // used by reference: moved out of the `Result` by value it took two
     // copies (976 B each) in this poll function's frame, above the playback
@@ -2778,7 +2777,6 @@ async fn play_file(
         dsp,
         driven,
         pos,
-        lag: 0,
         stretch,
         floor: if room { floor } else { NO_FLOOR },
         frames: 0,

@@ -472,7 +472,7 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   track's own time; a gapless join stays gapless. A MIDI file, and one
   whose decoder leaves the stretch no memory (04 §5.1 lists them), play at 1×
   and the row then shows 1.0× (`PlayerState::fixed_speed`). In the firmware
-  Speed is behind its feature `speed`, off for now.
+  Speed is its feature `speed`, on by default.
   The setting is kept and applies to the next track that can be stretched.
 * **Skips and seeks** fade out and in over 10 ms.
 * **Levels** shows the sound being played, on the player and in the

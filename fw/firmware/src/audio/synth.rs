@@ -863,7 +863,6 @@ pub(super) async fn play_midi(
         dsp: DSP_ON.load(Ordering::Relaxed),
         driven,
         pos,
-        lag: 0,
         stretch: super::tempo::Held::default(),
         floor: super::NO_FLOOR,
         frames: 0,

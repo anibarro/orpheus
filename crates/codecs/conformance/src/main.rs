@@ -1,5 +1,6 @@
 //! `orpheus-codec-conformance run <corpus> [--filter S] [--no-robust] [--seeks N]`
 //! `orpheus-codec-conformance fuzz-smoke <corpus> [--iters N]`
+//! `orpheus-codec-conformance gen <dir>`
 //!
 //! Run by `cargo xtask test codecs` / `fuzz-smoke`. Prints one line per file
 //! and a verdict line last; exits non-zero on any failure.
@@ -24,7 +25,7 @@ struct Args {
 
 fn args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
-    let cmd = it.next().ok_or("usage: run|fuzz-smoke <corpus dir> [options]")?;
+    let cmd = it.next().ok_or("usage: run|fuzz-smoke|gen <corpus dir> [options]")?;
     let dir = PathBuf::from(it.next().ok_or("missing corpus directory")?);
     let mut a = Args { cmd, dir, filter: None, robust: true, seeks: 20, iters: 2000 };
     while let Some(o) = it.next() {
@@ -179,6 +180,24 @@ fn fuzz_smoke(a: &Args) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Write the generated AAC and ALAC streams into `aac/` and `alac/` of a
+/// directory; per file, its name and the reference it needs on stdout
+/// (`s16`, `s16~`: with noise bands, `s32`).
+fn generate(a: &Args) -> Result<bool, String> {
+    use orpheus_codec_conformance::{aacgen, alacgen};
+    let aac = aacgen::corpus().into_iter().map(|(n, f, noise)| {
+        (if n.ends_with("aac") { "aac/adts" } else { "aac/mp4" }, n, f, if noise { "s16~" } else { "s16" })
+    });
+    let alac =
+        alacgen::corpus().into_iter().map(|(n, f, wide)| ("alac", n, f, if wide { "s32" } else { "s16" }));
+    for (kind, name, file, reference) in aac.chain(alac) {
+        std::fs::create_dir_all(a.dir.join(kind)).map_err(|e| e.to_string())?;
+        std::fs::write(a.dir.join(kind).join(&name), file).map_err(|e| format!("{name}: {e}"))?;
+        println!("{kind}/{name}\t{reference}");
+    }
+    Ok(true)
+}
+
 fn main() -> ExitCode {
     orpheus_codec_conformance::install_panic_hook();
     let a = match args() {
@@ -191,6 +210,7 @@ fn main() -> ExitCode {
     let r = match a.cmd.as_str() {
         "run" => run(&a),
         "fuzz-smoke" => fuzz_smoke(&a),
+        "gen" => generate(&a),
         other => Err(format!("unknown command {other}")),
     };
     match r {

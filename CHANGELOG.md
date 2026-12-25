@@ -47,6 +47,15 @@ the player, but not yet tried by a person; the open checks are in
   Add to queue on albums, artists, genres, folders and playlists; `.cue`
   sheets as a list of tracks; Go to folder and Delete file… in Now Playing.
   The player's lists are ordinary files in `/Playlists` on the card.
+- **AAC-LC and Apple Lossless** (`.m4a`, `.mp4`, `.aac`; seeking, gapless
+  joins): decoders, MP4 container and tags are built and tested on the host
+  and part of the browser version. **Not in the player's firmware yet**: the
+  image has no room for them (cargo features `aac` and `alac`, off). The
+  music library already reads their tags.
+- **WavPack and Monkey's Audio** (`.wv`, `.ape`): decoders built and tested on
+  the host and part of the simulator and browser versions. **Not in the
+  player's firmware yet**, for the same reason (cargo features `wavpack` and
+  `ape`, off).
 - **MIDI and the synthesiser**: `.mid`, `.midi`, `.kar` and `.rmi` files
   play from Music and Files through Orpheus's own synthesiser (band-limited
   oscillators, FM, drum models, filters, chorus, delay, reverb) and its own

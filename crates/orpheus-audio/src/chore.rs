@@ -142,6 +142,16 @@ pub fn books_first(books: bool, job: bool, long: bool, job_ran: bool) -> bool {
     books && (!job || (long && job_ran))
 }
 
+/// How long the card task sleeps after a piece of a job that took
+/// `took_us`, where nothing plays (idle, paused) or something else shares
+/// its executor (the sound card): as long as the piece took, so that thread
+/// mode (the screen, USB, the watchdog's feeding) keeps half of the CPU. A
+/// piece spins on the card and never yields by itself.
+#[must_use]
+pub fn rest_us(took_us: u32) -> u32 {
+    took_us.clamp(2_000, 100_000)
+}
+
 /// What [`decide`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -1132,5 +1142,16 @@ mod tests {
         // The DAC not running: no deadline.
         let idle = Ask { head: i32::MAX, rate: RATE, roomy: 2304, need_us: 40_000, waited_us: 0, dec_us: 0 };
         assert_eq!(decide_beside_synth(&idle, 34_000, true), Verdict::Run { budget_us: u32::MAX });
+    }
+
+    /// Thread mode keeps half of the CPU beside a job of thousands of
+    /// pieces, whatever a piece takes, up to 100 ms each.
+    #[test]
+    fn a_rest_is_as_long_as_the_piece() {
+        for took in [0, 300, 1_999, 2_000, 9_000, 100_000] {
+            let rest = rest_us(took);
+            assert!(rest >= took && rest >= 2_000, "{took}: {rest}");
+        }
+        assert_eq!(rest_us(3_000_000), 100_000);
     }
 }

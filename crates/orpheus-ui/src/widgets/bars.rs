@@ -22,10 +22,14 @@ pub struct Status {
     pub sleep_timer: bool,
     pub alarm: bool,
     pub activity: bool,
+    /// A computer records the microphone (the shell fills this in from
+    /// `System::mic_wanted`).
+    pub mic: bool,
 }
 
 /// Draw the status bar into the current area (128 × 14).
-/// Icons are placed right to left in priority order (battery, charging,
+/// Icons are placed right to left in priority order (battery, the
+/// microphone, which always has its place, charging,
 /// Bluetooth, source, lock, sleep timer, alarm, activity); those that would
 /// collide with the clock are left out. A title (clock off) gets at least
 /// half the bar.
@@ -57,6 +61,10 @@ pub fn draw_status_bar(g: &mut Gfx<'_>, s: &Status, title: Option<&str>) {
     let warn = g.c(Role::Warning);
     let good = g.c(Role::Good);
     let acc = g.c(Role::Accent);
+    if s.mic {
+        x -= i16::from(icons::MIC.w) + 3;
+        g.icon(x, (h - i16::from(icons::MIC.h)) / 2, &icons::MIC, warn);
+    }
     let mut wanted: [Option<(&Icon, u16)>; 7] = [None; 7];
     if s.charging {
         wanted[0] = Some((&icons::BOLT, good));
@@ -98,6 +106,18 @@ pub fn draw_status_bar(g: &mut Gfx<'_>, s: &Status, title: Option<&str>) {
     if let Some(l) = label {
         g.text_in(5, 11, x - 4 - 5, l, FontId::UiBold, text, Align::Left);
     }
+}
+
+/// The microphone's place on a full screen, which has no status bar.
+pub const MIC_BADGE: Rect = Rect::new(111, 1, 16, 14);
+
+/// The status bar's microphone, for a full screen (into [`MIC_BADGE`]).
+pub fn draw_mic_badge(g: &mut Gfx<'_>) {
+    let r = MIC_BADGE;
+    let (bg, line) = (g.c(Role::Surface), g.c(Role::Warning));
+    g.fill_round(r, 3, bg);
+    g.stroke_round(r, 3, line);
+    g.icon(r.x + (r.w - i16::from(icons::MIC.w)) / 2, r.y + 2, &icons::MIC, line);
 }
 
 fn draw_battery(g: &mut Gfx<'_>, x: i16, y: i16, pct: u8, charging: bool) {

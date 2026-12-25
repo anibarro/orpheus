@@ -336,7 +336,13 @@ async fn decode(
         }
     }
     let format = format.ok_or("not a sound file")?;
-    let hint = ContainerInfo { format, ..ContainerInfo::default() };
+    let mp4 = match format {
+        orpheus_audio::Format::Mp4 => {
+            Some(orpheus_codecs::mp4::read_all(&mut src).map_err(|_| "format not supported")?)
+        }
+        _ => None,
+    };
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let plan = loop {
         match orpheus_codecs::inspect(format, &src, &hint) {
             Ok(p) => break p,
@@ -412,6 +418,7 @@ async fn decode(
                 push(&mut s.pcm, &b, n, ch);
             }
             Ok(Step::NeedData(_)) if !src.at_end() => src.refill(),
+            Ok(Step::Goto(p)) => src.seek(p).map_err(|_| "file cut off")?,
             Ok(Step::NeedData(_) | Step::EndOfStream) => return Ok(()),
             Err(DecodeError::Corrupt) => {
                 corrupt += 1;

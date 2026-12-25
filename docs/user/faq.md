@@ -51,10 +51,9 @@ it needs (saved games and bookmarks are lost).
 
 ## Which audio formats play?
 
-MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex, WavPack and Monkey's Audio (APE:
-Fast, Normal and High), and MIDI files (`.mid`,
+MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI files (`.mid`,
 `.midi`, `.kar`, `.rmi`), which the player's own synthesiser plays with its own set of
-instruments. AAC and ALAC are planned.
+instruments. AAC, ALAC, WavPack and APE are planned.
 
 ## Does the battery last as long as with the original firmware?
 

@@ -37,3 +37,10 @@ path = "fuzz_targets/usb_devchan.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "usb_uac"
+path = "fuzz_targets/usb_uac.rs"
+test = false
+doc = false
+bench = false

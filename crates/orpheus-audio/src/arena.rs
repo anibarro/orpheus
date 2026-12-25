@@ -105,6 +105,12 @@ pub fn as_i16(buf: &mut [i32]) -> &mut [i16] {
     bytemuck::cast_slice_mut(buf)
 }
 
+/// The same buffer as working space for `f32`s.
+#[must_use]
+pub fn as_f32(buf: &mut [i32]) -> &mut [f32] {
+    bytemuck::cast_slice_mut(buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

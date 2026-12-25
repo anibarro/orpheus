@@ -3,12 +3,14 @@
 //! through a simulated stream ring, checking the decoder contract on every
 //! call.
 
+use orpheus_audio::mp4::Mp4Track;
 use orpheus_audio::probe::Probe;
 use orpheus_audio::{
     ByteSource, ContainerInfo, DecodeError, Format, MAX_PEEK, OpenError, PcmBlock, SeekSource, SeekStep,
-    SliceSource, Step, StreamInfo,
+    SliceSource, Step, StreamInfo, Unsupported,
 };
 use orpheus_codecs::AnyDecoder;
+use orpheus_mp4::{Head, HeadStep};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Cfg {
@@ -75,18 +77,31 @@ pub fn source<'d>(file: &'d [u8], cfg: &Cfg) -> SliceSource<'d> {
     if cfg.ring == 0 { SliceSource::new(file) } else { SliceSource::ring(file, cfg.ring) }
 }
 
-/// Probe, skipping leading ID3v2 tags. Returns the format and the hint.
+/// Probe, skipping leading ID3v2 tags. Returns the format and an MP4
+/// file's track.
 pub fn probe(
     src: &mut SliceSource<'_>,
     cfg: &Cfg,
     ext: Option<&str>,
-) -> Result<(Format, ContainerInfo), Fail> {
-    if let Some(f) = cfg.force {
-        return Ok((f, ContainerInfo { format: f, ..ContainerInfo::default() }));
-    }
+) -> Result<(Format, Option<Mp4Track>), Fail> {
+    let format = match cfg.force {
+        Some(f) => f,
+        None => identify(src, cfg, ext)?,
+    };
+    container(src, cfg, format)
+}
+
+/// The probe alone, over a source of its own.
+pub fn format_of(file: &[u8], cfg: &Cfg, ext: Option<&str>) -> Result<Format, Fail> {
+    let mut src = source(file, cfg);
+    refill(&mut src, cfg);
+    identify(&mut src, cfg, ext)
+}
+
+fn identify(src: &mut SliceSource<'_>, cfg: &Cfg, ext: Option<&str>) -> Result<Format, Fail> {
     for _ in 0..10_000 {
         match orpheus_audio::probe(src, ext.map(str::as_bytes)) {
-            Probe::Found(f) => return Ok((f, ContainerInfo { format: f, ..ContainerInfo::default() })),
+            Probe::Found(f) => return Ok(f),
             Probe::Skip(n) => {
                 let to = src.position().saturating_add(n);
                 if src.seek(to).is_err() {
@@ -99,6 +114,39 @@ pub fn probe(
         }
     }
     Err(Fail::Probe)
+}
+
+/// The container stage: an MP4 file's audio track.
+fn container(
+    src: &mut SliceSource<'_>,
+    cfg: &Cfg,
+    format: Format,
+) -> Result<(Format, Option<Mp4Track>), Fail> {
+    if format != Format::Mp4 {
+        return Ok((format, None));
+    }
+    let mut h = Head::new();
+    for _ in 0..budget(src.data().len()) {
+        match h.step(src).map_err(Fail::Open)? {
+            HeadStep::Done(t) => return Ok((format, Some(t))),
+            HeadStep::NeedData(n) => {
+                if n <= src.available() || n > MAX_PEEK || src.at_end() {
+                    return Err(Fail::Contract("container NeedData out of range"));
+                }
+                refill(src, cfg);
+            }
+            HeadStep::Goto(p) => {
+                if p == src.position() {
+                    return Err(Fail::Contract("container Goto to where the source is"));
+                }
+                if src.seek(p).is_err() {
+                    return Err(Fail::Open(OpenError::Unsupported(Unsupported::BadHeader)));
+                }
+                refill(src, cfg);
+            }
+        }
+    }
+    Err(Fail::Contract("the container stage does not end"))
 }
 
 /// Inspect and open; returns the decoder and plan size.
@@ -182,6 +230,14 @@ pub fn step(
             refill(src, cfg);
             Ok(None)
         }
+        Ok(Step::Goto(p)) => {
+            if p == src.position() {
+                return Err(Fail::Contract("Goto to where the source is"));
+            }
+            src.seek(p).map_err(|e| Fail::Decode(DecodeError::Source(e)))?;
+            refill(src, cfg);
+            Ok(None)
+        }
         Ok(Step::EndOfStream) => Ok(Some(Next::End)),
         Err(DecodeError::Corrupt) => {
             *corrupt += 1;
@@ -200,7 +256,8 @@ pub fn budget(len: usize) -> u64 {
 /// Decode a whole file.
 pub fn decode_file(file: &[u8], cfg: &Cfg, ext: Option<&str>) -> Result<Decoded, Fail> {
     let mut src = source(file, cfg);
-    let (format, hint) = probe(&mut src, cfg, ext)?;
+    let (format, mp4) = probe(&mut src, cfg, ext)?;
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let mut arena = vec![0u8; cfg.arena];
     let (mut d, info, plan) = open(&mut src, cfg, format, &hint, &mut arena)?;
     let mut out = Decoded {
@@ -235,7 +292,8 @@ pub fn seek_and_decode(
     frames: usize,
 ) -> Result<Vec<(u64, Vec<i32>)>, Fail> {
     let mut src = source(file, cfg);
-    let (format, hint) = probe(&mut src, cfg, ext)?;
+    let (format, mp4) = probe(&mut src, cfg, ext)?;
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let mut arena = vec![0u8; cfg.arena];
     let (mut d, info, _) = open(&mut src, cfg, format, &hint, &mut arena)?;
     let ch = usize::from(info.channels);

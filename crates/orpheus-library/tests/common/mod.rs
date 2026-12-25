@@ -161,6 +161,9 @@ pub enum Carrier {
     Id3v1,
     /// FLAC: STREAMINFO, optionally a big PICTURE block, VORBIS_COMMENT.
     Flac { art: u32 },
+    /// M4A: the tags in the `moov` at the end of the file, or at its start;
+    /// the cover before the text.
+    Mp4 { art: u32, moov_first: bool },
     /// No tags at all (MP3 frames only).
     None,
     /// An Ogg file: not read.
@@ -345,6 +348,67 @@ pub fn make_file(c: Carrier, t: &Tags, size: u64) -> VFile {
             } else {
                 segs.push((0, h));
             }
+        }
+        Carrier::Mp4 { art, moov_first } => {
+            let bx = |kind: &[u8; 4], body: &[u8], extra: u32| {
+                let mut v = (body.len() as u32 + 8 + extra).to_be_bytes().to_vec();
+                v.extend_from_slice(kind);
+                v.extend_from_slice(body);
+                v
+            };
+            let item = |kind: &[u8; 4], code: u32, value: &[u8]| {
+                let head = [code.to_be_bytes(), [0; 4]].concat();
+                bx(kind, &bx(b"data", &[&head, value].concat(), 0), 0)
+            };
+            let mut text = Vec::new();
+            for (kind, v) in [
+                (b"\xA9nam", &t.title),
+                (b"\xA9ART", &t.artist),
+                (b"\xA9alb", &t.album),
+                (b"aART", &t.album_artist),
+                (b"\xA9gen", &t.genre),
+                (b"\xA9day", &if t.year == 0 { String::new() } else { format!("{}-02-03", t.year) }),
+            ] {
+                if !v.is_empty() {
+                    text.extend(item(kind, 1, v.as_bytes()));
+                }
+            }
+            for (kind, n) in [(b"trkn", t.track), (b"disk", t.disc)] {
+                if n != 0 {
+                    text.extend(item(kind, 0, &[0, 0, 0, n as u8, 0, 20, 0, 0]));
+                }
+            }
+            // The cover's bytes are the virtual file's zeros: what follows
+            // them goes into a segment of its own.
+            let cover = if art > 0 {
+                let data = bx(b"data", &[0, 0, 0, 13, 0, 0, 0, 0], art);
+                bx(b"covr", &data, art)
+            } else {
+                Vec::new()
+            };
+            let inner = |kind: &[u8; 4], pre: &[u8], body: &[u8]| {
+                bx(kind, &[pre, body].concat(), art + text.len() as u32)
+            };
+            let ilst = inner(b"ilst", &[], &cover);
+            let meta = inner(b"meta", &[0; 4], &ilst);
+            let udta = inner(b"udta", &[], &meta);
+            let mut mvhd = vec![0u8; 100];
+            mvhd[12..16].copy_from_slice(&1000u32.to_be_bytes());
+            mvhd[16..20].copy_from_slice(&180_000u32.to_be_bytes());
+            let moov = inner(b"moov", &bx(b"mvhd", &mvhd, 0), &udta);
+            let ftyp = bx(b"ftyp", b"M4A \0\0\0\0", 0);
+            let moov_len = moov.len() as u64 + u64::from(art) + text.len() as u64;
+            let mdat = bx(b"mdat", &[], (size - ftyp.len() as u64 - moov_len - 8) as u32);
+            let at = if moov_first {
+                segs.push((size - (size - ftyp.len() as u64 - moov_len), mdat));
+                ftyp.len() as u64
+            } else {
+                segs.push((ftyp.len() as u64, mdat));
+                size - moov_len
+            };
+            segs.push((0, ftyp));
+            segs.push((at + moov.len() as u64 + u64::from(art), text));
+            segs.push((at, moov));
         }
         Carrier::Ogg => segs.push((0, b"OggS".to_vec())),
     }
@@ -678,6 +742,10 @@ pub fn random_card(r: &mut Rng, tracks: usize) -> Card {
                         art_first: r.chance(50),
                     },
                     60..=69 => Carrier::Id3v1,
+                    70..=79 => Carrier::Mp4 {
+                        art: if r.chance(30) { 50_000 + r.below(200_000) as u32 } else { 0 },
+                        moov_first: r.chance(50),
+                    },
                     _ => {
                         Carrier::Flac { art: if r.chance(30) { 50_000 + r.below(200_000) as u32 } else { 0 } }
                     }
@@ -718,6 +786,7 @@ pub fn random_card(r: &mut Rng, tracks: usize) -> Card {
             let ext = match carrier {
                 Carrier::Flac { .. } => "flac",
                 Carrier::Ogg => "ogg",
+                Carrier::Mp4 { .. } => "m4a",
                 _ => "mp3",
             };
             let fname = format!("{:02} {}.{ext}", track, title.replace('/', "_"));

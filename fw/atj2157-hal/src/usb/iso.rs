@@ -1,13 +1,19 @@
-//! Isochronous endpoints (milestone M16, UAC-0; feature `usb-iso`, off in
-//! the firmware until the player has shown that they work: U-USB-12).
+//! Isochronous endpoints (milestone M16; feature `usb-iso`: the bring-up
+//! image `uac` and the firmware's `usb-audio`).
 //!
-//! **Not measured yet.** What is known: the FIFO type field takes 1 for
-//! isochronous in the FOTG210 layout this core follows
-//! (`yoton/re/usb_controller.md` §3.1), `GISR2` b3/b4 flag isochronous
-//! sequence errors and aborts there, `GISR2` b5/b6 zero-length packets,
-//! and `IN max-packet` b14:13 the transactions per microframe [FOTG210].
-//! Neither the boot ROM nor the vendor uses an isochronous endpoint, so
-//! nothing says the Actions DMA serves one. `fw/bringup/uac` asks.
+//! Measured on the player at high speed (UAC-0, 2026-12-25, U-USB-12):
+//! OUT, its feedback IN and IN at once, a packet a millisecond each, one
+//! DMA per packet (14 µs for 192 bytes). One DMA over several packets
+//! does **not** work: it ends early with wrong data. Two interrupt
+//! endpoints cannot share a FIFO either (U-USB-16). The frame register
+//! counts microframes (U-USB-15). Full speed only enumerates so far; no
+//! stream was measured there.
+//!
+//! The FIFO type field takes 1 for isochronous as in the FOTG210 layout
+//! this core follows (`yoton/re/usb_controller.md` §3.1), `GISR2` b3/b4
+//! flag isochronous sequence errors and aborts, `GISR2` b5/b6 zero-length
+//! packets [FOTG210]; transactions per microframe (`IN max-packet`
+//! b14:13) stay 0.
 //!
 //! The data path differs from the bulk endpoints': a packet is worth
 //! something for one interval only, so the FIFO's interrupt runs the
@@ -54,8 +60,7 @@ pub struct Setup {
     /// Bytes per packet, at most 1,024.
     pub max_packet: u16,
     /// Transactions per microframe for an IN endpoint, `IN max-packet`
-    /// b14:13. 0 (the bulk endpoints' value) or 1: which one a single
-    /// transaction needs is part of U-USB-12.
+    /// b14:13. 0, as the bulk endpoints, works for a single transaction.
     pub transactions: u8,
 }
 
@@ -143,10 +148,9 @@ fn map(k: usize, ep: u8) {
 }
 
 /// Let interrupt IN endpoint `ep` share FIFO `k` with the endpoint the
-/// driver gave it to: point the FIFO at `ep` until the next call. The core
-/// has four data FIFOs and the sound card wants five endpoints; whether a
-/// FIFO can change hands like this (and an IN token of the other endpoint
-/// is refused meanwhile) is part of U-USB-16. Only while the FIFO is empty
+/// driver gave it to: point the FIFO at `ep` until the next call. **Does
+/// not work** (U-USB-16: the packet goes to whichever endpoint the host
+/// asks next); kept for the bring-up image that shows it. Only while the FIFO is empty
 /// ([`fifo_empty`]).
 pub fn share_in(k: usize, ep: u8, max_packet: u16) {
     let n = usize::from(ep & 0xF);
@@ -172,13 +176,6 @@ fn stop(k: usize) {
 pub fn close(k: usize) {
     if k < FIFOS {
         critical_section::with(|_| stop(k));
-    }
-}
-
-/// Mask FIFO `k`'s packet interrupts: a task drives its DMA itself.
-pub fn mask(k: usize) {
-    if k < FIFOS {
-        critical_section::with(|_| GIMR1.set_bits(out_bits(k) | in_bit(k)));
     }
 }
 
@@ -267,8 +264,8 @@ pub fn finish(k: usize, limit_us: u32) -> bool {
     false
 }
 
-/// The frame register as it is: b10:0 the frame number; [FOTG210] says
-/// b13:11 count the microframes (U-USB-15).
+/// The frame register: b10:0 the frame number, b13:11 the microframe
+/// (U-USB-15, measured).
 #[must_use]
 pub fn frame_raw() -> u32 {
     SOFFNR.read()

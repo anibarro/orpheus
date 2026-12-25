@@ -171,6 +171,9 @@ calls = [
     "orpheus_dsp::chain::Chain<*>>::refresh",
     # While the coefficients glide after such a change (some blocks).
     "orpheus_dsp::biquad::run_ramp::*",
+    # (One band's `biquad::design` with its place in the glide; a function
+    # of its own since the pre-amp fix of 2026-12-25.)
+    "orpheus_dsp::eq::section",
     # Per sample, but only for sources above 48 kHz (`decimate`) and above
     # 16 bits (`quantize`): paged since the paged image exists.
     "orpheus_dsp::decimate::Decimator>::process",

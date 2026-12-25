@@ -114,12 +114,24 @@ impl Typist {
     }
 }
 
-/// Something that delivers keyboard reports to a computer: the USB
-/// interrupt endpoint (USB-5), the Bluetooth module (BT-4), the simulator.
+/// Something that delivers reports to a computer: the USB interrupt
+/// endpoint (USB-5), the Bluetooth module ([`crate::keys::Bluetooth`]: not
+/// yet), the simulator's computer. The computer knows one descriptor, so
+/// a back end carries the typist's reports or the remote's, not both.
 #[allow(async_fn_in_trait)]
 pub trait Transport {
     type Error;
-    async fn send(&mut self, report: &KeyboardReport) -> Result<(), Self::Error>;
+    /// Deliver one input report, as its descriptor has it.
+    async fn report(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
+    /// A report of the boot keyboard ([`crate::descriptor`]).
+    async fn send(&mut self, report: &KeyboardReport) -> Result<(), Self::Error> {
+        self.report(&report.bytes()).await
+    }
+    /// A report of the remote ([`crate::combo`]).
+    async fn send_remote(&mut self, report: &crate::combo::Report) -> Result<(), Self::Error> {
+        let (b, n) = report.bytes();
+        self.report(&b[..n]).await
+    }
 }
 
 /// Why typing stopped early.
@@ -186,13 +198,14 @@ mod tests {
 
     impl Transport for Wire {
         type Error = ();
-        async fn send(&mut self, r: &KeyboardReport) -> Result<(), ()> {
+        async fn report(&mut self, b: &[u8]) -> Result<(), ()> {
             if self.fail_at == Some(self.reports.len()) {
                 self.fail_at = None;
                 return Err(());
             }
-            self.reports.push(r.bytes());
-            self.host.feed(&r.bytes());
+            let b: [u8; 8] = b.try_into().unwrap();
+            self.reports.push(b);
+            self.host.feed(&b);
             Ok(())
         }
     }

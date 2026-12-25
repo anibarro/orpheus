@@ -11,6 +11,12 @@
 //! while pulling tokens ([`Converter::space`] says how much fits). The
 //! RAM of one converter is [`Converter`]'s size (`ram` test: 1,408 B on
 //! the host).
+//!
+//! Text prepared by a program (the Books reader's, BOOK-3) may hold three
+//! control bytes, so that it keeps the length of what it was made from and
+//! [`Word::pos`] is an offset there: [`SKIPPED`] is nothing (not even a
+//! word's end), [`PARAGRAPH`] is a blank line, [`LINE`] a line end that is
+//! a pause without [`Options::lines`].
 
 use crate::duration::{self, Context, Speed};
 use crate::fold;
@@ -22,6 +28,15 @@ use crate::words::{self, MAX_WORD_PHONES};
 
 /// Input buffer size (bytes).
 pub const INPUT: usize = 256;
+/// A byte that is not there (counted in [`Word::pos`]).
+pub const SKIPPED: u8 = 0x00;
+/// A blank line in one byte (form feed).
+pub const PARAGRAPH: u8 = 0x0C;
+/// A spoken line end in one byte (vertical tab): lists, verse.
+pub const LINE: u8 = 0x0B;
+/// [`LINE`] among the line ends counted.
+const LINE_SEEN: u8 = 0x80;
+
 /// Normaliser output queue size (bytes).
 pub const ITEMS: usize = 768;
 
@@ -122,7 +137,7 @@ pub struct Converter {
     /// Stream offset of `input[0]`.
     base: u32,
     eof: bool,
-    /// Line ends seen since the last chunk.
+    /// Line ends seen since the last chunk (and [`LINE_SEEN`]).
     newlines: u8,
     items: [u8; ITEMS],
     items_len: usize,
@@ -149,6 +164,11 @@ impl Default for Converter {
 }
 
 const BLANK: Seg = Seg { phone: Phone::new(Ph::AH, Stress::None), ms: 0 };
+
+/// Line ends `a` and `b` together (at most 127; [`LINE_SEEN`] kept).
+fn add_lines(a: u8, b: u8) -> u8 {
+    ((a & !LINE_SEEN) + (b & !LINE_SEEN)).min(!LINE_SEEN) | ((a | b) & LINE_SEEN)
+}
 
 impl Converter {
     /// A converter with the built-in lexicon.
@@ -366,7 +386,8 @@ impl Converter {
     }
 
     /// Skips white space from `at`; returns the position after it and the
-    /// line ends seen. Stops before an incomplete UTF-8 character.
+    /// line ends seen (a [`PARAGRAPH`] is two, a [`LINE`] [`LINE_SEEN`]).
+    /// Stops before an incomplete UTF-8 character.
     fn skip_space(&self, mut at: usize) -> (usize, u8) {
         let mut nl = 0u8;
         while at < self.in_len {
@@ -375,10 +396,13 @@ impl Converter {
                 break; // maybe the start of a character still to come
             }
             match cp {
-                Some(c) if fold::is_space(c) => {
-                    if c == u32::from(b'\n') {
-                        nl = nl.saturating_add(1);
-                    }
+                Some(c) if fold::is_space(c) || c == u32::from(SKIPPED) => {
+                    nl = match self.input[at] {
+                        b'\n' => add_lines(nl, 1),
+                        PARAGRAPH => add_lines(nl, 2),
+                        LINE => nl | LINE_SEEN,
+                        _ => nl,
+                    };
                     at += len;
                 }
                 _ => break,
@@ -417,7 +441,7 @@ impl Converter {
     fn fill(&mut self) -> bool {
         loop {
             let (start, nl) = self.skip_space(0);
-            self.newlines = self.newlines.saturating_add(nl);
+            self.newlines = add_lines(self.newlines, nl);
             self.drop_input(start);
             if self.in_len == 0 {
                 return false;
@@ -434,7 +458,7 @@ impl Converter {
             let mut wait = false;
             for slot in ahead.iter_mut() {
                 let (s, nl) = self.skip_space(at);
-                if nl >= 2 || (nl >= 1 && self.norm.options().lines) {
+                if nl >= 2 || (nl == 1 && self.norm.options().lines) {
                     break;
                 }
                 if s >= self.in_len {
@@ -455,10 +479,10 @@ impl Converter {
             // Line ends before this chunk.
             let mut items =
                 Items { buf: &mut self.items, len: &mut self.items_len, dropped: &mut self.dropped };
-            if self.newlines >= 2 {
+            if self.newlines & !LINE_SEEN >= 2 {
                 self.norm.paragraph(&mut items);
-            } else if self.newlines == 1 {
-                self.norm.line(&mut items);
+            } else if self.newlines != 0 {
+                self.norm.line(&mut items, self.newlines & LINE_SEEN != 0);
             }
             self.newlines = 0;
             let pos = self.base;
@@ -485,7 +509,44 @@ impl Converter {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+    use std::string::String;
+    use std::vec::Vec;
+
+    fn said(text: &[u8]) -> (Vec<String>, Vec<u32>) {
+        let (mut w, mut at) = (Vec::new(), Vec::new());
+        Converter::default().convert(text, |c, t| match t {
+            Token::Word(x) => {
+                w.push(String::from_utf8_lossy(c.word_text()).to_lowercase());
+                at.push(x.pos);
+            }
+            Token::Break(p) => w.push(String::from(crate::prosody::mark(p.kind, p.contour))),
+            Token::Phone(_) => {}
+        });
+        (w, at)
+    }
+
+    /// The control bytes of prepared text (BOOK-3): nothing said for them,
+    /// no word cut, positions counted through them.
+    #[test]
+    fn prepared_text_controls() {
+        // A style byte inside a word and before one; a bullet blanked.
+        let (w, at) = said(b"\x0C\0\0\0 The \0quick b\0rown fox");
+        assert_eq!(w, ["the", "quick", "brown", "fox"]);
+        assert_eq!(at, [5, 10, 16, 23]);
+        // One paragraph byte pauses as a blank line does.
+        assert_eq!(said(b"One\x0CTwo").0, said(b"One\n\nTwo").0);
+        assert_eq!(said(b"One\x0CTwo").0, ["one", "\u{b6}", "two"]);
+        // A line end that is said without line mode; a paragraph wins.
+        assert_eq!(said(b"One\x0BTwo").0, ["one", "/", "two"]);
+        assert_eq!(said(b"One.\x0BTwo").0, ["one", ".", "two"]);
+        assert_eq!(said(b"One\x0B\x0CTwo").0, ["one", "\u{b6}", "two"]);
+        // Nothing but skipped bytes says nothing; many do not overflow.
+        assert!(said(&[0; 700]).0.is_empty());
+        assert_eq!(said(&[&[0x0C; 700][..], b"x"].concat()).1, [700]);
+        assert_eq!(add_lines(100, 100 | LINE_SEEN), 0xFF);
+    }
 
     #[test]
     fn ram() {

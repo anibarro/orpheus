@@ -29,6 +29,7 @@ pub mod layout;
 pub mod md;
 pub mod norm;
 pub mod opf;
+pub mod say;
 pub mod shelf;
 pub mod txt;
 pub mod xhtml;

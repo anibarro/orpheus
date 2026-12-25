@@ -2011,10 +2011,10 @@ impl Normaliser {
         }
     }
 
-    /// A single line end: a pause in line mode when the line did not end in
-    /// punctuation.
-    pub fn line<S: Sink>(&mut self, sink: &mut S) {
-        if self.opts.lines && self.st.any && self.st.last.is_none() {
+    /// A single line end: a pause in line mode (or when `said`) when the
+    /// line did not end in punctuation.
+    pub fn line<S: Sink>(&mut self, sink: &mut S, said: bool) {
+        if (self.opts.lines || said) && self.st.any && self.st.last.is_none() {
             let mut cx = Cx { sink, st: &mut self.st, opts: self.opts };
             cx.brk1(BreakKind::Line);
         }

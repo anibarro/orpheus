@@ -89,10 +89,8 @@ fn keeps_own_address(g: &Graph, n: usize) -> bool {
             (a >> 8) & 7
         } else if (a & 0xFBFF == 0xF20F || a & 0xFBFF == 0xF2AF) && b & 0x8000 == 0 {
             (b >> 8) & 15
-        } else if thumb::insn_len(a) == 2 && (a & 0xFF78 == 0x4478 || a & 0xFF78 == 0x4678) {
-            return true;
         } else {
-            return false;
+            return thumb::insn_len(a) == 2 && (a & 0xFF78 == 0x4478 || a & 0xFF78 == 0x4678);
         };
         !code[i + 1..].iter().take(6).any(|&(_, x, y)| crate::linkgraph::table_branch(x, y) && x & 15 == rd)
     })

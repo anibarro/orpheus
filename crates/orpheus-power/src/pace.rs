@@ -112,25 +112,43 @@ pub fn should_rest(handler: bool, sync: bool, urgent: bool, now_us: u32, last_us
     handler && !sync && !urgent && due(now_us, last_us)
 }
 
-/// Longest the file playback loop runs without thread mode getting its
-/// share (µs): several fit into the watchdog's 5.6 s and into a USB
-/// request's timeout.
+/// Longest the file playback loop runs on while thread mode has work and
+/// gets nowhere with it (µs): several fit into the watchdog's 5.6 s and
+/// into a USB request's timeout.
 pub const HOLD_US: u32 = 1_000_000;
 /// The turn thread mode gets then (µs), at most: it ends as a rest does
 /// when thread mode sleeps ([`rest_over`]).
 pub const TURN_US: u32 = 20_000;
-/// Run time that one µs of waiting pays for: thread mode's share is at
-/// least one part in 20.
-pub const PAYS: u32 = 20;
+/// What thread mode needs at the start of a wait to load its code pages
+/// again after the decoder's (µs; 32 lines at up to 0.1 ms): a wait this
+/// short gives it nothing.
+pub const RELOAD_US: u32 = 3_000;
+/// Shortest wait after which "thread mode is asleep" is news (µs): in a
+/// shorter one it may not have woken yet, and the mark is from before the
+/// loop's run ([`slept`]).
+pub const SLEPT_US: u32 = 500;
+
+/// Whether thread mode had nothing left to do in a wait of `wait_us` that
+/// ended with it `asleep`.
+#[must_use]
+pub const fn slept(wait_us: u32, asleep: bool) -> bool {
+    asleep && wait_us >= SLEPT_US
+}
+
+/// Run time that one µs of useful waiting pays for.
+pub const PAYS: u32 = 6;
 
 /// Thread mode's share of the file playback loop (decoding, seeking),
 /// which runs on the real-time executor and waits only for room in the PCM
-/// ring. A stream that takes all the time there is at its clock level never
-/// waits, or a few µs now and then: the interface, USB and the watchdog's
-/// task stand still, and the player resets (2026-12-25, hybrid Opus). Run
-/// time adds up, waits pay it off [`PAYS`] times over; at [`HOLD_US`]
-/// owed the loop owes a turn of [`TURN_US`], in every power mode, whatever
-/// the PCM ring holds: an underrun is better than a reset.
+/// ring. A stream that takes nearly all the time there is at its clock
+/// level waits never, or a millisecond now and then: the interface, USB
+/// and the watchdog's task stand still, and the player resets (2026-12-25,
+/// hybrid Opus). Run time adds up; a wait that thread mode slept in clears
+/// the account (it had nothing left to do), any other pays [`PAYS`] times
+/// its length past [`RELOAD_US`]. At [`HOLD_US`] owed the loop gives a turn
+/// of [`TURN_US`], in every power mode, whatever the PCM ring holds, and
+/// again after 0.1 s until thread mode has caught up: an underrun is
+/// better than a reset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Share {
     owed: u32,
@@ -144,10 +162,16 @@ impl Share {
     }
 
     /// The loop waited from `from` until `now` (free-running µs; wrapping
-    /// is fine).
-    pub fn waited(&mut self, from: u32, now: u32) {
-        let run = from.wrapping_sub(self.at);
-        let paid = now.wrapping_sub(from).saturating_mul(PAYS);
+    /// is fine); `slept`: thread mode had nothing left to do ([`slept`]).
+    pub fn waited(&mut self, from: u32, now: u32, slept: bool) {
+        if slept {
+            *self = Self::new(now);
+            return;
+        }
+        // What thread mode spends on its reloads is no better than run time.
+        let wait = now.wrapping_sub(from);
+        let run = from.wrapping_sub(self.at).saturating_add(wait.min(RELOAD_US));
+        let paid = wait.saturating_sub(RELOAD_US).saturating_mul(PAYS);
         // Capped after the payment: capped before it, a stream with a tiny
         // wait a frame stayed just below the limit for ever.
         self.owed = self.owed.saturating_add(run).saturating_sub(paid).min(HOLD_US);
@@ -229,75 +253,148 @@ mod tests {
         assert!(!should_rest(true, false, false, RUN_US - 1, 0), "not due");
     }
 
-    /// A stream of 20-ms frames costing `work` µs each against the 64-ms
-    /// ring, for a minute. Returns the longest stretch without a wait, the
-    /// least thread mode got in any 5 s (both µs) and the turns forced.
-    fn stream(work: u32, rule: bool) -> (u32, u32, u32) {
-        const FRAME: i64 = 20_000;
-        const RING: i64 = 64_000;
-        let (mut t, mut head, mut last, mut longest, mut turns) = (0i64, RING, 0i64, 0i64, 0);
-        let mut share = Share::new(0);
-        // Thread mode's time, by second.
-        let mut got = [0i64; 70];
+    /// What a minute of a stream did to thread mode.
+    #[derive(Debug)]
+    struct Got {
+        /// Longest stretch without a useful wait (µs).
+        held: u32,
+        /// Least useful time in any 5 s (µs).
+        least: u32,
+        turns: u32,
+    }
+
+    /// A stream whose half PCM ring (32 ms) costs `work` µs, for a minute;
+    /// thread mode with work all the time (`busy`) or none. `share`:
+    /// whether a turn is due, and the wait's accounting.
+    fn stream(
+        work: u32,
+        busy: bool,
+        mut due: impl FnMut(u32) -> bool,
+        mut waited: impl FnMut(u32, u32, bool),
+    ) -> Got {
+        const HALF: u32 = 32_000;
+        let (mut t, mut head, mut last, mut held, mut turns) = (0u32, HALF, 0u32, 0u32, 0);
+        let mut got = [0u32; 70];
+        let mut wait = |t: &mut u32, w: u32, last: &mut u32, held: &mut u32| {
+            let useful = w.saturating_sub(RELOAD_US);
+            waited(*t, *t + w, !busy);
+            got[(*t / 1_000_000) as usize] += useful;
+            if useful > 0 || !busy {
+                *held = (*held).max(*t - *last);
+                *last = *t + w;
+            }
+            *t += w;
+        };
         while t < 60_000_000 {
-            if rule && share.due(t as u32) {
-                longest = longest.max(t - last);
-                share.waited(t as u32, t as u32 + TURN_US);
-                got[(t / 1_000_000) as usize] += i64::from(TURN_US);
-                t += i64::from(TURN_US);
-                head = (head - i64::from(TURN_US)).max(0);
-                last = t;
+            if due(t) {
+                let w = if busy { TURN_US } else { rest_len(0) };
+                wait(&mut t, w, &mut last, &mut held);
+                head = head.saturating_sub(w);
                 turns += 1;
             }
-            t += i64::from(work);
-            head = (head - i64::from(work)).max(0) + FRAME;
-            if head > RING {
-                let w = head - RING;
-                longest = longest.max(t - last);
-                share.waited(t as u32, (t + w) as u32);
-                got[(t / 1_000_000) as usize] += w;
-                (t, head) = (t + w, RING);
-                last = t;
+            t += work;
+            head = head.saturating_sub(work) + HALF;
+            if head > HALF {
+                wait(&mut t, head - HALF, &mut last, &mut held);
+                head = HALF;
             }
         }
-        longest = longest.max(t - last);
-        let least = got[..60].windows(5).map(|w| w.iter().sum::<i64>()).min().unwrap_or(0);
-        (longest as u32, least as u32, turns)
+        held = held.max(t - last);
+        let least = got[..60].windows(5).map(|w| w.iter().sum()).min().unwrap_or(0);
+        Got { held, least, turns }
+    }
+
+    fn shared(work: u32, busy: bool) -> Got {
+        let s = core::cell::Cell::new(Share::new(0));
+        stream(
+            work,
+            busy,
+            |now| s.get().due(now),
+            |from, now, slept| {
+                let mut x = s.get();
+                x.waited(from, now, slept);
+                s.set(x);
+            },
+        )
     }
 
     /// Regression (2026-12-25): an Opus file of hybrid frames reset the
     /// player. Raising the clock (`governor::stuck`) helps only in
-    /// Automatic and only if Max carries the stream.
+    /// Automatic and only if Max carries the stream; and a first rule that
+    /// took every wait for thread mode's time still let the player reset
+    /// at 192 MHz with the equaliser on (its note: watchdog, waiting for
+    /// thread mode, no turn given), the waits being too short to load
+    /// thread mode's code again.
     #[test]
     fn regress_no_stream_holds_thread_mode_at_any_level() {
-        // Hybrid Opus with the equaliser, 3.9 M cycles and 5.5 ms of line
-        // loads a frame, at each level a power mode may stay at (MHz), then
+        // Hybrid Opus with the equaliser: 6.2 M cycles and 9 ms of line
+        // loads a half, at each level a power mode may stay at (MHz); then
         // streams right at the limit and far beyond it.
-        let at = |mhz: u32| 3_900_000 / mhz + 5_500;
-        for work in
-            [at(24), at(48), at(96), at(144), at(192), at(288), 19_900, 19_999, 20_001, 21_000, 500_000]
-        {
-            let (held, least, _) = stream(work, true);
-            assert!(held <= HOLD_US + work, "{work} us a frame: held {held} us");
-            // The first turn comes after HOLD_US; each pays for TURN_US *
-            // PAYS of work, and the next waits for the frame it falls in.
-            let every = TURN_US * PAYS + TURN_US + work;
-            let bound = (5_000_000 - HOLD_US) / every * TURN_US;
-            assert!(least >= bound, "{work} us a frame: {least} us in 5 s, bound {bound}");
+        let at = |mhz: u32| 6_200_000 / mhz + 9_000;
+        let limit = [28_000, 29_500, 31_000, 31_900, 31_999, 32_001, 33_000, 800_000];
+        for work in [24, 48, 96, 144, 192, 288].map(at).into_iter().chain(limit) {
+            let g = shared(work, true);
+            assert!(g.held <= HOLD_US + work, "{work} us a half: {g:?}");
+            // The first turn comes after HOLD_US; each pays for (TURN_US -
+            // RELOAD_US) * PAYS of work, and the next waits for the half it
+            // falls in.
+            let useful = TURN_US - RELOAD_US;
+            let bound = (5_000_000 - HOLD_US) / (useful * PAYS + TURN_US + work) * useful;
+            assert!(g.least >= bound, "{work} us a half: {g:?}, bound {bound}");
         }
-        // Without the rule: past the watchdog's 5.6 s, or held by waits
-        // that are too short to do anything in.
-        assert!(stream(at(144), false).0 > 5_600_000);
-        assert!(stream(19_999, false).1 < 1_000);
-        // A stream that leaves a tenth of the time is never interrupted.
-        assert_eq!(stream(18_000, true).2, 0);
+        // Without a rule: past the watchdog's 5.6 s, or next to nothing.
+        let none = |work| stream(work, true, |_| false, |_, _, _| ());
+        assert!(none(at(144)).held > 5_600_000);
+        assert_eq!(none(31_000).least, 0);
+        // The first rule (every wait counts, 20 times over): the reset.
+        let (owed, at) = (core::cell::Cell::new(0u32), core::cell::Cell::new(0u32));
+        let first = stream(
+            30_000,
+            true,
+            |now| owed.get() + (now - at.get()) >= HOLD_US,
+            |from, now, _| {
+                owed.set((owed.get() + (from - at.get())).saturating_sub((now - from) * 20).min(HOLD_US));
+                at.set(now);
+            },
+        );
+        assert_eq!((first.turns, first.least), (0, 0));
+    }
+
+    /// A stream is interrupted only while thread mode has work it cannot
+    /// do: never when that sleeps in the stream's waits, nor when the waits
+    /// are long enough.
+    #[test]
+    fn a_stream_that_leaves_thread_mode_its_time_is_not_interrupted() {
+        assert_eq!(shared(31_900, false).turns, 0);
+        assert_eq!(shared(24_000, true).turns, 0);
+    }
+
+    /// The loop finds room without waiting while thread mode sleeps since
+    /// before: its timers are due, it has not run.
+    #[test]
+    fn an_old_sleep_does_not_clear_the_account() {
+        assert!(
+            !slept(0, true) && !slept(SLEPT_US - 1, true) && slept(SLEPT_US, true) && !slept(SLEPT_US, false)
+        );
+        let g = stream_asleep_before();
+        assert!(g.due(2_000_000));
+    }
+
+    fn stream_asleep_before() -> Share {
+        let mut s = Share::new(0);
+        for k in 1..=50 {
+            s.waited(k * 40_000, k * 40_000 + 5, slept(5, true));
+        }
+        s
     }
 
     #[test]
     fn share_counts_across_the_counters_wrap() {
         let mut s = Share::new(u32::MAX - 500_000);
         assert!(!s.due(400_000) && s.due(500_000));
-        s.waited(500_000, 500_000 + TURN_US);
+        s.waited(500_000, 500_000 + TURN_US, false);
         assert!(!s.due(500_000 + TURN_US) && s.due(1_000_000 + TURN_US));
+        s.waited(1_000_000, 1_000_050, true);
+        assert!(!s.due(1_900_000) && s.due(2_000_050));
     }
 }

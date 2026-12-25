@@ -8,8 +8,11 @@ Design and as-built description: docs/plan/02-architecture.md §3.7.
   groups of code share. Five are used: `books`, `games`, `pictures`, `system`
   (authenticator, updates, storage care, USB Drive, Bluetooth and clock
   screens, steps) and `dev` (the developer channel's tests).
-* **On in the firmware now**: `playlists`, `wavpack`, `ape`, `alac`, `aac`.
-  Still off: `jack` (fits, see below) and `usb-audio`.
+* **On in the firmware now**: `playlists`, `wavpack`, `ape`, `alac`, `aac`,
+  `mp4`, `speed`. Still off: `jack` with `ir` (see below) and `usb-audio`.
+* **Merged**: `wp/au12b-device` at `2f375752` (RAM-1, AU-6, AU-12b with
+  `b583aef1`, JACK-2, UAC-4, the player fixes up to `734780fc`, the boot
+  log's line on the last reset).
 * **Checks**: `stack --check` fails when an interrupt handler or a function
   with an audio deadline reaches a bank, or when more than 16 changes can
   nest; `size --check` has floors for the room in the slot and for free common
@@ -30,31 +33,22 @@ Design and as-built description: docs/plan/02-architecture.md §3.7.
   status and address; playlists and the Jack tools polled the UI from the RT
   executor (docs/regressions.md).
 
-## Do not install before this is merged
-
-**`b583aef1` on `wp/au12b-device` (AU-12b: a long playlist job rests between
-its pieces).** It fixes a fault that `playlists` brings with it: a big folder
-put into a list keeps the screen, USB and the watchdog's feeding from running
-for minutes. `wp/room` does not have it. Merging the two conflicts in
-`docs/regressions.md` and in the firmware's `audio.rs`, `jack.rs`,
-`playlists.rs`, `pool.rs` and `uac.rs` (`git merge-tree`). In `playlists.rs`
-both changed the same two waits: keep `rest()` of `wp/room`, it also covers
-the UI's full queue.
-
 ## Numbers
 
-| | Before banks | Now | With `jack` too |
-|---|---|---|---|
-| Room for code | 10,273 B | 77,918 B | 48,160 B |
-| Common code pages (112) | – | 103 needed, 9 free | 107 needed, 5 free |
-| Resident image (budget 61,440 B) | 59,872 B | 60,288 B | 61,000 B |
-| `.bss` | 139,464 B | 139,120 B | 139,248 B |
-| Slot (2,093,056 B) | 1,630,208 B | 1,769,472 B | 1,843,200 B |
-| Stack margin (floor 4,096 B) | not noted | 13,252 B | 12,212 B |
-| Changes of bank nested (limit 16) | – | 4 | 4 |
+| | Before banks | Banks, without the merge | **Now** | Trial with `jack` and `ir` |
+|---|---|---|---|---|
+| Room for code (32 KB wanted) | 10,273 B | 77,918 B | **63,698 B** | 29,900 B |
+| Common code pages (112, 4 to stay free) | – | 103 | **105, 7 free** | 109, 3 free |
+| Resident image (budget 61,440 B) | 59,872 B | 60,288 B | **60,304 B** | 61,040 B |
+| `.bss` | 139,464 B | 139,120 B | **139,496 B** | not noted |
+| Slot (2,093,056 B) | 1,630,208 B | 1,769,472 B | **1,785,856 B** | 1,884,160 B |
+| Stack margin (floor 4,096 B) | not noted | 13,252 B | **12,716 B** | not noted |
+| Changes of bank nested (limit 16) | – | 4 | **4** | not noted |
 
-"Before" is the firmware with speech and Books, without the five features.
-The `jack` column was measured before three list titles (140 B) became common.
+"Before" is the firmware with speech and Books, without the new features.
+The trial (before the last-reset line, +232 B resident) had the remote's screens and parsers in the bank `jack` and the
+decoders' clusters not in their places: as the features are, the common code
+needs 113 pages and the image does not link.
 
 **Changes of bank per frame** (limits: 20 changes, 200 calls by link address).
 Counted with `tests/banks/frames.py` in the simulator under callgrind, each function placed where the
@@ -92,11 +86,7 @@ not fit beside the playback clusters.
 
 ## Checks run
 
-Passed: host tests of the workspace with golden images, `settings-matrix
---check`, `site --check`, fmt and clippy of both workspaces, the firmware
-build with `size --check`, `stack --check` and `check-resident`, and
-`proto_records` fuzzed for 60 s (3.4 million runs). Not run: the full gate,
-the other fuzz targets, ASan, coverage, the browser build.
+Being run on this commit.
 
 ## Not covered
 
@@ -114,9 +104,16 @@ the other fuzz targets, ASan, coverage, the browser build.
   the methods of `WindowSource` (236 B) and the USB task's poll (2.6 KB).
   Putting them back moves the playback clusters, whose places were measured
   on the player: to do with `dev prof --faults`.
+* `play-fill` shares one physical line with each decoder's cluster (as in the
+  integration image): the clusters of playback need 33 of the 32 lines since
+  AU-6. Not measured what a refill costs now.
+* `play-pcm` (5 lines), `lossless-cold` and `window-fill` must fit their
+  places in `hot.toml`: one byte over a line and up to 32 KB per hole stay
+  empty. It happened three times in these merges. `cargo xtask build` prints
+  "code window left empty before starts_over clusters": 9,216 B is normal.
 * Which physical lines two banks that alternate use was not tuned.
 
-## Checks wanted on the player (after the lead's review, with `b583aef1`)
+## Checks wanted on the player (after the lead's review)
 
 1. Start, `status`, the start-up log; `dev prof` for bank changes per second:
    idle Home, each app, and 0 in steady playback of every format.
@@ -128,10 +125,16 @@ the other fuzz targets, ASan, coverage, the browser build.
    responsive, no watchdog reset; then a list played, Delete file….
 5. `dev update` onto the inactive slot, and the on-player Update screen with
    music playing: both run from the bank `system` while the NOR is erased.
-6. Storage care, authenticator, games (Bricks with music), Books with reading
+6. The first start: the library is built again (version 3), so that `.m4a`
+   files get their tags. Note how long it takes on the owner's card, with and
+   without music playing. "Recently added" is by file date afterwards.
+7. Speed at 0.5×, 1.5× and 2× with MP3, FLAC and AAC: underruns. Stereo Opus
+   must show 1.0×.
+8. Storage care, authenticator, games (Bricks with music), Books with reading
    aloud, pictures with music: no fault, no underrun.
 
 ## Open questions
 
-* `jack` fits. Speed and ir come first in the lead's order and are not merged;
-  with `jack` 440 B of resident memory are left for them.
+* What makes room for `jack` and `ir`: the remote's parsers and screens into a
+  bank (32 KB of common code), then one more common page and about 100 B of
+  resident memory. Photos and the authenticator's text entry come first.

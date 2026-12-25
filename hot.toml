@@ -255,9 +255,7 @@ symbols = [
     "firmware::audio::PcmOut>::wrote_half",
     "orpheus_audio::pcm::Book>::look",
     "firmware::audio::note_as",
-    # The position and the chores' decision: every codec block, every
-    # synth outer loop.
-    "firmware::media::Server>::position",
+    # The chores' decision: every codec block, every synth outer loop.
     "orpheus_audio::chore::decide",
 ]
 
@@ -294,6 +292,7 @@ symbols = [
     # cluster meets.
     "<firmware::audio::PcmOut>::tail",
     "orpheus_player::Player>::position",
+    "firmware::media::Server>::position",
     "firmware::audio::Ring>::fill_in::*",
     "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::read::*",
     "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::cluster_at::*",

@@ -95,6 +95,7 @@ name = "rt"
 banks = true
 bank_free = [
     "*firmware::audio::Apart<firmware::audio::play_block::*>*::poll",
+    "?*firmware::audio::Apart<firmware::audio::tempo::block::*>*::poll", # feature `speed`
     "* as orpheus_audio::decoder::Decoder>::decode",
     "*orpheus_synth::engine::Engine>::render_i16",
     "*orpheus_tts::speak::Speaker>::pump",

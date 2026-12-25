@@ -38,10 +38,8 @@ static LEASE: AtomicU8 = AtomicU8::new(NO);
 static STATE: AtomicPtr<IrState> = AtomicPtr::new(core::ptr::null_mut());
 /// The UI's loop has a reference to it.
 static USING: AtomicBool = AtomicBool::new(false);
-/// It has let go of it ([`end`] looks at [`USING`] again; stays set until
-/// then).
-static RELEASED: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
-    embassy_sync::signal::Signal::new();
+/// It has none any more ([`end`]; stays set until it is waited for).
+static USED: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> = embassy_sync::signal::Signal::new();
 /// Card work asked for and not begun.
 static WORK: Mutex<CriticalSectionRawMutex, Cell<Option<IrRequest>>> = Mutex::new(Cell::new(None));
 /// Counts changes for the UI (`Fw::sync_ir`).
@@ -58,9 +56,10 @@ fn changed() {
 fn look() -> *mut IrState {
     let before = USING.swap(true, Ordering::SeqCst);
     if LEASE.load(Ordering::SeqCst) != HERE {
-        USING.store(before, Ordering::SeqCst);
-        // `end` may have seen the `true` of a moment ago.
-        RELEASED.signal(());
+        // (`end` may have seen it set meanwhile, and waits.)
+        if !before {
+            ui_release();
+        }
         return core::ptr::null_mut();
     }
     STATE.load(Ordering::SeqCst)
@@ -87,8 +86,9 @@ pub fn state_mut() -> Option<&'static mut IrState> {
 /// The UI's loop has no reference any more: before it waits for an event,
 /// and before it waits for the card task.
 pub fn ui_release() {
-    USING.store(false, Ordering::SeqCst);
-    RELEASED.signal(());
+    if USING.swap(false, Ordering::SeqCst) {
+        USED.signal(());
+    }
 }
 
 #[must_use]
@@ -108,7 +108,7 @@ pub fn request(r: IrRequest) {
         WORK.lock(|w| w.set(Some(r)));
         LEASE.store(COMING, Ordering::SeqCst);
         USING.store(false, Ordering::SeqCst);
-        RELEASED.signal(());
+        USED.signal(());
     });
 }
 
@@ -216,14 +216,14 @@ pub async fn work(vol: &mut Volume<'static, Card>, mem: &mut [u8]) {
 }
 
 /// The mode is over: the memory goes. A request made meanwhile waits for
-/// the next time. The UI lets go with a signal, no timer: this task
-/// preempts it (02 §3.2 item 7).
+/// the next time. The wait for the UI is a signal, no timer: this task
+/// preempts the one it waits for (02 §3.2 item 7).
 pub async fn end() {
     if LEASE.load(Ordering::SeqCst) == HERE {
         lost();
     }
     while USING.load(Ordering::SeqCst) {
-        RELEASED.wait().await;
+        USED.wait().await;
     }
     STATE.store(core::ptr::null_mut(), Ordering::SeqCst);
 }

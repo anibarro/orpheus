@@ -42,26 +42,33 @@ and 100 MP for progressive. Both are 268 MP: phones with 200 MP cameras
 exist, and progressive reads only its first DC scan, less work per pixel
 than baseline.
 
-**Measured** (`xtask build`, `size`, `stack`, `check-resident`; on the
-merge with integration-2026-12 at 028e134e, whose own image has the same
-`.bss`, resident size and stack margin)
+**Measured** (`xtask build`, `size`, `stack`, `check-resident`; merged with
+integration-2026-12 at 028e134e, whose own image has 61,428 B resident,
+146,576 B `.bss`, 4,360 B of stack margin)
 
 | | Budget | Feature off (default) | `photos` on |
 |---|---|---|---|
-| Resident | ≤ 61,440 B | 61,428 | **61,500: 60 over** |
+| Resident | ≤ 61,440 B | 60,348 | 60,396 |
 | `.bss` | ≤ 147,456 B | 146,576 | 146,704 |
-| Stack margin | ≥ 4,096 B | 4,360 | **4,072: 24 short** |
-| Room for code | ≥ 16,384 B | 21,341 | **2,571: 13,813 short** |
+| Stack margin | ≥ 4,096 B | 5,384 | 5,352 |
+| Room for code | ≥ 16,384 B | 20,474 | **1,098: 15,286 short** |
 
-The feature takes 18,770 B of the room for code. The default image has about
-1.4 KB more code than integration's (sum over symbols), nearly all of it the
-fix for damaged pictures. The image with the feature links; it was not
-started anywhere. `check-resident` passes for both.
+Room for code is now all that `photos` lacks; it takes 19.4 KB of it. The
+image with the feature links; it was not started anywhere.
 
-*Trap in `xtask build`, not changed here*: after `--features photos`, a plain
-`xtask build --release` whose compile step finds nothing to do links the
-saved objects of the **last** link again, so the image still has the
-feature. `touch fw/firmware/src/main.rs` first.
+*1,080 B of RAM for everybody*: UI texts of exactly 4, 8, 16 or 32 bytes
+(140 of them) were in sections of mergeable constants, which stay resident.
+The string table now gives them one byte more; they are paged. It costs
+867 B of the default image's room for code.
+
+**`xtask build` gives what was asked for.** After `--features x`, a plain
+build that found cargo's output ready linked the saved link of the image
+with `x` again (three workers met it). The build now compares the saved
+link's output with cargo's; another one is compiled and linked anew. The
+features are in `layout.json` and in the `build: ok` line. `size`, `stack`,
+`check-resident`, `hot` and `metrics` refuse when the last build failed or a
+file it was made from is newer (AU-6's finding); a failed build leaves no
+`firmware.yfw`. `--elf` still judges any file.
 
 Host: thumbnails, wallpaper and the regions of a JPEG are compared pixel by
 pixel or by PSNR in `orpheus-img/tests/{region,exif_wall,steps}.rs`; the

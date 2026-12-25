@@ -142,6 +142,8 @@ then passed with it).
 | BOOK-3: "CHAPTER I." was spoken "chapter I" (the letter): an initial's rule came before the Roman numerals | 12-25 | BOOK-3 | `orpheus-tts` `convert::tests::regress_chapter_one_was_a_letter` | new |
 | A 4 KiB JPEG claiming 26,982 × 29,039 pixels decoded zeros for every block of the claimed size (19 s of a workstation) | 12-25 | AU-14b | `orpheus-img` `jpeg::tests::regress_blocks_decoded_after_the_data_ended`, `regress_every_scan_went_over_all_blocks` (blocks counted); input in `tests/regress/decode/` | new, R |
 | Pictures: Delete's question named one file and the answer deleted the one current by then (list, grid, viewer, slideshow) | 12-25 | AU-14b (as `e3956fc6` on wp/au12b) | `sim/tests/photos.rs::regress_delete_takes_the_file_it_asked_about`, `regress_delete_during_a_slideshow` | new, R |
+| `xtask build` after a build with other features gave the image of that build (cargo ran no link, pagelink took the saved one) | 12-25 | AU-14b | `xtask::buildstate::regress_the_saved_link_is_of_the_build_asked_for` | infra, new |
+| `size`, `stack` and `check-resident` passed after a failed build: they judged the image before it (AU-6) | 12-25 | AU-14b | `xtask::buildstate::regress_checks_refuse_an_older_image` | infra, new |
 | A BMP's "move" of 255 rows was one decoder step: no key was answered in it | 12-25 | AU-14b | `orpheus-img/tests/steps.rs::regress_no_step_is_long` (every format) | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)

@@ -60,7 +60,9 @@ static TEST: AtomicBool = AtomicBool::new(false);
 /// task changes the folder between two of them and looks for lists anew.
 pub fn set_test(on: bool) {
     let ok = media::try_request(media::Req::Lists(Ask::Test(on)));
-    crate::audio::reply(|w| w.s(if ok { b"lists: ok" } else { b"lists: busy" }));
+    crate::audio::reply(|w| {
+        w.s(if ok { b"lists: ok" } else { b"lists: busy" });
+    });
 }
 /// When the step began, outside chores.
 static SINCE: AtomicU32 = AtomicU32::new(0);
@@ -115,10 +117,16 @@ pub struct State {
 /// The request kinds ([`media::Req::Lists`]).
 #[derive(Clone, Copy, Debug)]
 pub enum Ask {
-    Enqueue { pick: Pick, next: bool },
+    Enqueue {
+        pick: Pick,
+        next: bool,
+    },
     Hold(Pick),
     AddTo(u32),
-    Unlist { list: u32, row: u32 },
+    Unlist {
+        list: u32,
+        row: u32,
+    },
     Open(FileRef),
     /// [`set_test`].
     Test(bool),

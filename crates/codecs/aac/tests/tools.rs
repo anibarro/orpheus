@@ -19,7 +19,11 @@ fn pcm(file: &[u8], ext: &str) -> Vec<i32> {
 /// A frame of long windows, all 49 bands noise of one energy in each
 /// channel (44.1 kHz), with every mask bit `same`.
 fn noise_frame(energy: [i32; 2], same: bool) -> Vec<u8> {
-    let mut b = Bits::default();
+    noise_after(Bits::default(), energy, same)
+}
+
+/// [`noise_frame`] behind the elements in `b`.
+fn noise_after(mut b: Bits, energy: [i32; 2], same: bool) -> Vec<u8> {
     b.put(1, 3);
     b.put(0, 4);
     b.put(1, 1);
@@ -148,4 +152,25 @@ fn mono_frame_in_a_stereo_stream() {
     let m = Mp4 { samples: blocks, config: aacgen::config(T), ..Mp4::default() };
     let both = pcm(&m.write(), "m4a");
     assert!(both.chunks_exact(2).zip(&mono).all(|(s, &m)| s[0] == m && s[1] == m));
+}
+
+/// `regress_`: 2026-12-25, a fill element with the escape byte 0 (14 bytes)
+/// overflowed the length: a panic with overflow checks, else a frame lost.
+/// Found by the robustness check of the conformance harness.
+#[test]
+fn regress_fill_element_with_escape_zero() {
+    let plain = vec![noise_frame([60, 52], false); 20];
+    let filled: Vec<_> = (0..20)
+        .map(|_| {
+            let mut b = Bits::default();
+            b.put(6, 3);
+            b.put(15, 4);
+            b.put(0, 8);
+            for _ in 0..14 {
+                b.put(0xA5, 8);
+            }
+            noise_after(b, [60, 52], false)
+        })
+        .collect();
+    assert_eq!(pcm(&aacgen::adts(T, &filled, 1), "aac"), pcm(&aacgen::adts(T, &plain, 1), "aac"));
 }

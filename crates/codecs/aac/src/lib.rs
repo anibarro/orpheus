@@ -281,7 +281,7 @@ impl AacDecoder<'_> {
                 6 => {
                     let mut n = r.read(4);
                     if n == 15 {
-                        n += r.read(8) - 1;
+                        n = n + r.read(8) - 1;
                     }
                     r.skip(8 * n as usize);
                 }
@@ -409,7 +409,7 @@ impl<'a> Decoder<'a> for AacDecoder<'a> {
     const ARENA_MIN: usize = arena_for(1);
 
     fn inspect(src: &dyn ByteSource, hint: &ContainerInfo) -> Result<Plan, OpenError> {
-        let (cfg, info) = match &hint.mp4 {
+        let (cfg, info) = match hint.mp4 {
             Some(t) if t.codec == Mp4Codec::Aac => mp4_info(t)?,
             Some(_) => return Err(Unsupported::NotThisFormat.into()),
             None => {
@@ -426,7 +426,7 @@ impl<'a> Decoder<'a> for AacDecoder<'a> {
         hint: &ContainerInfo,
     ) -> Result<(Self, StreamInfo), OpenError> {
         let mut ar = Arena::new(arena);
-        let (cfg, info, frames) = match &hint.mp4 {
+        let (cfg, info, frames) = match hint.mp4 {
             Some(t) if t.codec == Mp4Codec::Aac => {
                 let (cfg, info) = mp4_info(t)?;
                 (cfg, info, Frames::Mp4(Track::new(t, &mut ar)?))

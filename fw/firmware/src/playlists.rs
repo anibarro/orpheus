@@ -420,7 +420,11 @@ async fn step_as(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], mine: bool) ->
         return Did::More;
     }
     if let Some((l, hash)) = s.gone.take() {
-        poll_fn(|cx| Poll::Ready(journal(vol, cx, l, hash))).await;
+        poll_fn(|cx| {
+            journal(vol, cx, l, hash);
+            Poll::Ready(())
+        })
+        .await;
         return Did::More;
     }
     if let Some(l) = s.track.take() {

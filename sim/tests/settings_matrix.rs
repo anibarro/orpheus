@@ -246,7 +246,7 @@ const SPEECH_MUSIC: &str = "set:queue=takk wait:300 set:0x1004=1 wait:1500 next 
 
 /// The `read-aloud` journey (see `service_scripts`): the Tale's second
 /// sentence on.
-const READ_ALOUD: &str = "set:books=on goto:Books wait:50 down ok wait:100 expect-screen:Reader menu ok wait:100 \
+const READ_ALOUD: &str = "set:books=on goto:Books wait:50 down ok wait:100 expect-screen:Reader menu up ok wait:100 \
      next wait:5000";
 
 /// The `seq-play` journey (see `service_scripts`).

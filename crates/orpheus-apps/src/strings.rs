@@ -1052,7 +1052,9 @@ strings! {
     // Read aloud (BOOK-3).
     BooksReadingAloud = "Reading aloud",
     BooksStopReading = "Stop reading",
-    BooksOnlyEnglish = "Only English books are read aloud",
+    BooksOnlyEnglish = "Reads English only",
+    // Its speed and voice as the screen reader's.
+    BooksAsReader = "Default",
     // SEQ-2: behind the `seq` feature (the firmware, which has no
     // Sequencer yet, cannot spare the read-only data: its stack margin is
     // within one 256-byte step of the budget). They are the last strings:

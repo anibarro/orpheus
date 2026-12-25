@@ -821,10 +821,10 @@ pub fn test_look(sid: orpheus_apps::settings::SettingId) -> Option<i16> {
     // them.
     let armed = look_armed_bit(sid.0)
         .is_some_and(|b| LOOK_ARMED.load(core::sync::atomic::Ordering::Relaxed) & b == 0);
-    // Books' reading settings (0x0F01–0x0F07): the reader's pages and the
-    // library's scope in the suite's shots.
+    // Books' reading settings (0x0F01–0x0F07; read aloud's 0x0F08, 0x0F09):
+    // the reader's pages and the library's scope in the suite's shots.
     let look = (0x0304..=0x030C).contains(&sid.0)
-        || (0x0F01..=0x0F07).contains(&sid.0)
+        || (0x0F01..=0x0F09).contains(&sid.0)
         || matches!(sid.0, 0x0401 | 0x0A01 | 0x0D03)
         || armed;
     (look && TEST_LOOK.load(core::sync::atomic::Ordering::Relaxed))
@@ -1442,6 +1442,10 @@ pub async fn ui() {
             } else {
                 low_since = 0;
             }
+        }
+        #[cfg(feature = "read-aloud")]
+        if ui.screen_on && ui.fw.read_aloud_speaks() {
+            crate::speech::read::top_up().await;
         }
         ui.draw(fb).await;
         publish_top(ui);

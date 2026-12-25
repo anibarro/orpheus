@@ -32,7 +32,7 @@ pub mod id {
 }
 
 pub(crate) const VOICES: &[Choice] = &[
-    Choice::S(Str::ScreenReader),
+    Choice::S(Str::BooksAsReader),
     Choice::S(Str::VoiceNeutral),
     Choice::S(Str::Low),
     Choice::S(Str::VoiceBright),

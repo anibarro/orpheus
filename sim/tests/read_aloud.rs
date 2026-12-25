@@ -26,7 +26,7 @@ const LIB: &str = "set:books=on goto:Books wait:50 expect-screen:Books";
 
 /// The book of library row `row` open, being read aloud for 200 ms.
 fn read(row: usize) -> String {
-    format!("{LIB} down*{row} ok wait:50 expect-screen:Reader menu ok wait:200 expect-screen:Reader")
+    format!("{LIB} down*{row} ok wait:50 expect-screen:Reader menu up ok wait:200 expect-screen:Reader")
 }
 
 fn voice(s: &AppSim) -> &SimSpeech {
@@ -168,14 +168,14 @@ fn resumes_at_the_sentence() {
     let mut s = sim(&format!("{} next wait:9000", read(1)));
     let (at, _) = sentence(&s);
     assert!(at > 0);
-    run(&mut s, "back wait:200 back wait:200 expect-screen:Books ok wait:200 menu ok wait:300");
+    run(&mut s, "back wait:200 back wait:200 expect-screen:Books ok wait:200 menu up ok wait:300");
     assert_eq!((state(&s), sentence(&s).0), (State::Reading, at));
     run(&mut s, "wait:9000");
     let (at, _) = sentence(&s);
     run(&mut s, "hold:back wait:300 expect-screen:Home");
     assert_eq!(state(&s), State::Off, "leaving the app stops it");
     let n = voice(&s).read_words.len();
-    run(&mut s, "wait:1000 goto:Books wait:50 down ok wait:200 menu ok wait:300");
+    run(&mut s, "wait:1000 goto:Books wait:50 down ok wait:200 menu up ok wait:300");
     assert_eq!(sentence(&s).0, at);
     assert!(begins(voice(&s).read_words[n].1, at), "from its first word");
 }

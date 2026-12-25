@@ -55,8 +55,8 @@ Home until a script command shows it (see its page).
 ## Planned
 
 The Bluetooth presenter remote (slide clicker), the player as a USB sound
-card for a computer, reading books aloud, and tools for the headphone
-jack (signal generator, infrared remote). They are not on the player yet.
+card for a computer, and tools for the headphone jack (signal generator,
+infrared remote). They are not on the player yet.
 
 ## When something goes wrong
 

@@ -1446,11 +1446,11 @@ impl Host for HostServices {
         }
     }
 
-    fn read_aloud(&mut self, v: &mut crate::speech::SimSpeech, home: bool, key: bool, now_ms: u64) {
+    fn read_aloud(&mut self, v: &mut crate::speech::SimSpeech, home: bool, key: bool, now_ms: u64) -> bool {
         use orpheus_apps::read_aloud::{Around, voice_config};
         self.read_due |= v.take_poke();
         if !self.reading.awake() {
-            return;
+            return false;
         }
         if self.reading.starts() && self.radio.info().phase.is_on() {
             // As music does: the radio stops for it.
@@ -1462,7 +1462,7 @@ impl Host for HostServices {
             || (key && services::reader_config(self).on);
         let due = core::mem::take(&mut self.read_due) | key | home;
         if !due && self.read_seen.1 == hold && now_ms - self.read_seen.0 < 1000 {
-            return;
+            return false;
         }
         self.read_seen = (now_ms, hold);
         v.configure_read(&voice_config(self));
@@ -1483,6 +1483,7 @@ impl Host for HostServices {
                 self.command(PlayerCmd::PlayPause);
             }
         }
+        true
     }
 
     fn backlight(&self, lit: bool, now_ms: u64) -> Option<u8> {

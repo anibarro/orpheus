@@ -1041,16 +1041,16 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
             return;
         }
         let l = self.lang;
+        out.action(M_ADD, l.get(Str::BooksAddBookmark));
+        out.action(M_CONTENTS, l.get(Str::BooksContents));
+        out.action(M_MARKS, l.get(Str::BooksBookmarks));
+        out.action(M_GOTO, l.get(Str::BooksGoTo));
         #[cfg(feature = "read-aloud")]
         if cx.svc.books().book.phase == Phase::Ready {
             out.action(M_READ, l.get(read_label(cx.svc)));
         }
         #[cfg(not(feature = "read-aloud"))]
         let _ = cx;
-        out.action(M_ADD, l.get(Str::BooksAddBookmark));
-        out.action(M_CONTENTS, l.get(Str::BooksContents));
-        out.action(M_MARKS, l.get(Str::BooksBookmarks));
-        out.action(M_GOTO, l.get(Str::BooksGoTo));
     }
 
     fn wants(&self) -> Wants {

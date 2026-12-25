@@ -633,6 +633,40 @@ cmd: ui speech ~ said=Screen reader off
 expect-screen:Home
 """
 
+# BOOK-3: a book read aloud. `read=1` in `ui speech` is a reading under
+# way, 0 none; `heard=` the last word's place in the book. No shot of the
+# reader: which sentence is marked depends on the moment.
+[[journey]]
+name = "read_aloud"
+about = "Read aloud (BOOK-3) of the suite's text book: started from the reader menu (ui speech read=1, sounding, a word heard), going on after four sentences on, silent when paused (read=0), going on again, stopped by Back with the book still open; back to the library and Home. No books state is written (books test). Needs a build with feature read-aloud (skipped otherwise)"
+setup = true
+needs = "ui speech ~ \\bread="
+script = """
+expect-screen:Home shot:home
+cmd: books test on ~ ^books test on
+sim: set:bookstest=on
+prev*2 ok wait:500 expect-screen:Books
+dev: wait:8000
+cmd: books status ~ lib=ready n=2\\b
+down ok wait:500 expect-screen:Reader
+dev: wait:5000
+cmd: books status ~ book=ready .* page=0\\b
+menu up ok wait:2000 expect-screen:Reader
+cmd: ui speech ~ sounding=1 .*read=1 heard=[0-9]{1,5}\\b
+next*4 wait:1500
+cmd: ui speech ~ sounding=1 .*read=1 heard=[0-9]{2,5}\\b
+ok wait:500
+cmd: ui speech ~ sounding=0 .*read=0
+ok wait:1000
+cmd: ui speech ~ sounding=1 .*read=1
+back wait:500 expect-screen:Reader
+cmd: ui speech ~ sounding=0 .*read=0
+back wait:300 expect-screen:Books
+back wait:300 expect-screen:Home
+cmd: books test off ~ ^books test off
+sim: set:bookstest=off
+"""
+
 # VER-13 (DOC-2 findings, 2026-11-27): Settings › Storage's card work and
 # System › Diagnostics. Check card only reads (rule 5). Its time on the
 # owner's card is not measured yet: the wait below is a first guess (the

@@ -1833,12 +1833,8 @@ impl Fw {
             || self.radio_on()
             || (key && services::reader_config(self).on);
         crate::speech::read::configure(&voice_config(self));
-        let around = Around {
-            sleep: self.settings.get(id::SLEEP_TIMER),
-            hold,
-            left: home,
-            now_ms: now_ms() as u32,
-        };
+        let around =
+            Around { sleep: self.settings.get(id::SLEEP_TIMER), hold, left: home, now_ms: now_ms() as u32 };
         let face = orpheus_apps::books::Face::of(self);
         let sh = crate::books::ui_shelf();
         let out = self.reading.step(sh, &mut crate::speech::FwSpeech, &face, &around);

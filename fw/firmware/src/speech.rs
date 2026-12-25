@@ -322,7 +322,7 @@ pub mod read {
         if RUN.load(Ordering::Relaxed) == GOING {
             RUN.store(CUT, Ordering::Relaxed);
             flush();
-            crate::books::wake();
+            wake();
         }
     }
 
@@ -330,7 +330,7 @@ pub mod read {
     pub(super) fn idle() {
         OTHER.store(false, Ordering::Relaxed);
         if REFUSED.swap(false, Ordering::Relaxed) {
-            crate::books::wake();
+            wake();
         }
     }
 
@@ -356,7 +356,7 @@ pub mod read {
             }
         };
         if !end && room() >= 512 && !ASKED.swap(true, Ordering::Relaxed) {
-            crate::books::wake();
+            wake();
         }
         end
     }
@@ -366,14 +366,36 @@ pub mod read {
         HEARD.store(at, Ordering::Relaxed);
         if at >= WATCH.load(Ordering::Relaxed) {
             WATCH.store(u32::MAX, Ordering::Relaxed);
-            crate::books::wake();
+            wake();
+        }
+    }
+
+    /// The UI task's loop is to run (out of the render's lines).
+    #[inline(never)]
+    fn wake() {
+        crate::books::wake();
+    }
+
+    /// Before the UI task draws a page of the book (which holds the speech
+    /// task up: one executor): the ring filled, so that a page may take
+    /// half as long again as with what the last batch left
+    /// (`sim/tests/read_aloud_gaps.rs`). Two batches at the most, a few
+    /// times a minute more than without.
+    pub async fn top_up() {
+        for _ in 0..4 {
+            let used = HEAD.load(Ordering::Relaxed).wrapping_sub(TAIL.load(Ordering::Relaxed)) as usize;
+            if RUN.load(Ordering::Relaxed) != GOING || used > RING - CHUNK {
+                return;
+            }
+            WAKE.signal(());
+            embassy_futures::yield_now().await;
         }
     }
 
     /// All of it was spoken.
     pub(super) fn done() {
         RUN.store(DONE, Ordering::Relaxed);
-        crate::books::wake();
+        wake();
     }
 
     fn room() -> usize {
@@ -577,10 +599,18 @@ pub fn status_reply() {
 enum Playing {
     Idle,
     Speech,
-    Tone { hz: (u16, u16), level: u8, at: u32, total: u32 },
+    Tone {
+        hz: (u16, u16),
+        level: u8,
+        at: u32,
+        total: u32,
+    },
     /// The book from `base` on; `end`: all of its text was fed.
     #[cfg(feature = "read-aloud")]
-    Read { base: u32, end: bool },
+    Read {
+        base: u32,
+        end: bool,
+    },
 }
 
 struct State {
@@ -632,12 +662,20 @@ fn apply(sp: &mut Speaker, st: &mut State) {
     set_voice(sp, st, want);
 }
 
+/// A step looks for a change at every batch of a book; the change itself is
+/// out of the render's lines ([`change_voice`]).
+#[inline]
 fn set_voice(sp: &mut Speaker, st: &mut State, want: (u8, u8, i8)) {
     if st.applied != Some(want) {
-        sp.set_speed(Speed::from_quarters(want.0.clamp(1, 40)));
-        sp.set_voice(voice(want.1, want.2));
+        change_voice(sp, want);
         st.applied = Some(want);
     }
+}
+
+#[inline(never)]
+fn change_voice(sp: &mut Speaker, want: (u8, u8, i8)) {
+    sp.set_speed(Speed::from_quarters(want.0.clamp(1, 40)));
+    sp.set_voice(voice(want.1, want.2));
 }
 
 /// A stop: the speaker's own fade is not heard (the card task fades what

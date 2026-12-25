@@ -165,8 +165,10 @@ pub trait Host: System + Default + Sized {
     fn speech_step(&mut self, _speaking: bool, _now_ms: u64) {}
     /// After each time step and each key (once the screen reader has
     /// looked): read aloud's step (BOOK-3) with the voice. `home`: the
-    /// root screen shows; `key`: a key is held.
-    fn read_aloud(&mut self, _v: &mut speech::SimSpeech, _home: bool, _key: bool, _now_ms: u64) {}
+    /// root screen shows; `key`: a key is held. True: it made a step.
+    fn read_aloud(&mut self, _v: &mut speech::SimSpeech, _home: bool, _key: bool, _now_ms: u64) -> bool {
+        false
+    }
 }
 
 /// The screen reader in the simulator (A11Y-1): the chords, the reader and
@@ -475,8 +477,9 @@ impl<H: Host> Sim<H> {
         let home = self.shell.top_id() == H::Screens::HOME;
         let key = self.mapper.any_down();
         let Some(a) = self.a11y.as_mut() else { return };
-        self.sys.read_aloud(&mut a.speech, home, key, self.now.0);
-        self.settle();
+        if self.sys.read_aloud(&mut a.speech, home, key, self.now.0) {
+            self.settle();
+        }
     }
 
     /// Let `ms` milliseconds pass: key timers, ticks (every 33 ms while

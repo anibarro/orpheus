@@ -91,7 +91,7 @@ fn big_parts(v: i16, unit: Unit, lang: Lang) -> (StrBuf<12>, &'static str) {
         #[cfg(feature = "read-aloud")]
         Unit::QuartersOrReader if v <= 0 => {
             b.push('-');
-            lang.get(Str::ScreenReader)
+            lang.get(Str::BooksAsReader)
         }
         #[cfg(feature = "read-aloud")]
         Unit::QuartersOrReader => return big_parts(v, Unit::Quarters, lang),

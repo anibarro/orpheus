@@ -1045,7 +1045,7 @@ pub fn format_value<const N: usize>(s: &Setting, v: i16, lang: Lang, out: &mut S
             }
             #[cfg(feature = "read-aloud")]
             Unit::QuartersOrReader if v <= 0 => {
-                out.push_str(lang.get(Str::ScreenReader));
+                out.push_str(lang.get(Str::BooksAsReader));
             }
             #[cfg(feature = "read-aloud")]
             Unit::QuartersOrReader => {

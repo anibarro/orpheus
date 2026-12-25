@@ -371,7 +371,28 @@ pub enum Utterance {
     /// The text is in the caller's buffer.
     Text,
     Earcon(Earcon),
+    /// Read aloud (BOOK-3): a long text begins, handed over in pieces as
+    /// the voice takes them ([`UtteranceQueue::read`]); its first byte's
+    /// place in the book.
+    Read(u32),
 }
+
+/// What the queue holds of the text being read ([`UtteranceQueue::read`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Piece {
+    /// This many bytes are in the caller's buffer; still queued until
+    /// [`UtteranceQueue::read_taken`].
+    Bytes(usize),
+    /// Nothing yet: more is to come.
+    Later,
+    /// That was all of it (taken from the queue).
+    End,
+}
+
+/// Tags of what is read aloud (the texts' is 0, the earcons' their number).
+const READ: u8 = 0xFD;
+const READ_TEXT: u8 = 0xFE;
+const READ_END: u8 = 0xFF;
 
 /// A fixed byte ring of utterances (text up to 255 bytes, earcons): the
 /// queue a [`SpeechService`] keeps between the reader and the synthesiser.
@@ -459,6 +480,10 @@ impl<const N: usize> UtteranceQueue<N> {
             return None;
         }
         let tag = self.take();
+        if tag == READ {
+            let at = u32::from_le_bytes([self.take(), self.take(), self.take(), self.take()]);
+            return Some(Utterance::Read(at));
+        }
         if tag != 0 {
             return Some(Earcon::from_u8(tag).map_or(Utterance::Earcon(Earcon::Toast), Utterance::Earcon));
         }
@@ -470,6 +495,89 @@ impl<const N: usize> UtteranceQueue<N> {
         out.clear();
         out.push_str(core::str::from_utf8(&bytes[..n]).unwrap_or(""));
         Some(Utterance::Text)
+    }
+
+    /// Bytes free.
+    #[must_use]
+    pub const fn free(&self) -> usize {
+        N - self.len
+    }
+
+    fn peek(&self, i: usize) -> u8 {
+        self.buf[(self.head + i) % N]
+    }
+
+    /// A text to be read aloud begins; `at` is its first byte's place.
+    pub fn push_read(&mut self, at: u32) -> bool {
+        if self.free() < 5 {
+            return false;
+        }
+        self.put(READ);
+        for b in at.to_le_bytes() {
+            self.put(b);
+        }
+        true
+    }
+
+    /// More of it: all (at most 255 bytes) or nothing.
+    pub fn push_read_text(&mut self, t: &[u8]) -> bool {
+        let Ok(n) = u8::try_from(t.len()) else { return false };
+        if n == 0 || self.free() < t.len() + 2 {
+            return false;
+        }
+        self.put(READ_TEXT);
+        self.put(n);
+        for &b in t {
+            self.put(b);
+        }
+        true
+    }
+
+    /// That was all of it.
+    pub fn push_read_end(&mut self) -> bool {
+        if self.free() == 0 {
+            return false;
+        }
+        self.put(READ_END);
+        true
+    }
+
+    /// The oldest bytes of the text being read, copied into `out`.
+    pub fn read(&mut self, out: &mut [u8]) -> Piece {
+        if self.len == 0 {
+            return Piece::Later;
+        }
+        if self.peek(0) != READ_TEXT {
+            // Its end (or, never queued so, another utterance: the end too).
+            if self.peek(0) == READ_END {
+                self.take();
+            }
+            return Piece::End;
+        }
+        let n = usize::from(self.peek(1)).min(out.len());
+        for (i, b) in out.iter_mut().take(n).enumerate() {
+            *b = self.peek(2 + i);
+        }
+        Piece::Bytes(n)
+    }
+
+    /// The voice took `n` of the bytes [`read`](Self::read) gave.
+    pub fn read_taken(&mut self, n: usize) {
+        if self.len < 2 || self.peek(0) != READ_TEXT {
+            return;
+        }
+        let have = usize::from(self.peek(1));
+        let n = n.min(have);
+        self.head = (self.head + n) % N;
+        self.len -= n;
+        if n == have {
+            self.head = (self.head + 2) % N;
+            self.len -= 2;
+        } else {
+            let (h, rest) = (self.head, u8::try_from(have - n).unwrap_or(0));
+            self.buf[h] = READ_TEXT;
+            self.buf[(h + 1) % N] = rest;
+        }
     }
 }
 
@@ -1422,6 +1530,51 @@ mod tests {
         assert_eq!(s("−05:00"), "minus 05:00");
         assert_eq!(s("Next ›"), "Next");
         assert_eq!(speakable_len("◀▶ ·"), 0);
+    }
+
+    /// A text read aloud passes the queue in pieces, whatever the voice
+    /// takes at a time, around the ring's end, and nothing is lost.
+    #[test]
+    fn read_pieces_through_the_queue() {
+        let mut q = UtteranceQueue::<41>::new();
+        let mut out = StrBuf::new();
+        let text: std::vec::Vec<u8> = (0..=255u8).cycle().take(3000).collect();
+        assert!(q.push_read(0x0102_0304));
+        let (mut fed, mut got, mut ended) = (0, std::vec::Vec::new(), false);
+        assert_eq!(q.pop(&mut out), Some(Utterance::Read(0x0102_0304)));
+        let mut k = 0usize;
+        while !ended {
+            k += 1;
+            let n = (k * 7 % 19 + 1).min(text.len() - fed);
+            if n > 0 && q.push_read_text(&text[fed..fed + n]) {
+                fed += n;
+            } else if n == 0 {
+                assert!(q.push_read_end());
+                assert!(q.push_earcon(Earcon::Toast));
+            }
+            let mut buf = [0u8; 16];
+            loop {
+                match q.read(&mut buf[..k * 5 % 16 + 1]) {
+                    Piece::Bytes(n) => {
+                        let take = (k * 3 % 11).min(n);
+                        got.extend_from_slice(&buf[..take]);
+                        q.read_taken(take);
+                        if take < n || k % 3 == 0 {
+                            break;
+                        }
+                    }
+                    Piece::Later => break,
+                    Piece::End => {
+                        ended = true;
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(got, text);
+        assert_eq!(q.pop(&mut out), Some(Utterance::Earcon(Earcon::Toast)));
+        assert!(q.is_empty() && q.free() == 41);
+        assert!(!q.push_read_text(&[0; 40]) && !q.push_read_text(&[]) && q.is_empty(), "all or nothing");
     }
 
     #[test]

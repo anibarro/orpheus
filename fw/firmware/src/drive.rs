@@ -176,6 +176,8 @@ pub async fn find_dirs(vol: &mut Vol) {
         ENTRIES[k][1].store(l.index, Relaxed);
         DIRS[k].store(c, Relaxed);
     }
+    #[cfg(feature = "jack")]
+    crate::jack::find_dir(vol).await;
 }
 
 /// Ask for an export (the USB task is told by the caller: `MODE`).

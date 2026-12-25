@@ -540,7 +540,7 @@ fn sync_track(d: &mut Driver, port: &mut HwPort, s: &mut Session, now: u64) -> b
             },
         )),
         Source::Playing | Source::Paused => return false,
-        Source::Idle | Source::Recording | Source::Radio => None,
+        Source::Idle | Source::Recording | Source::Radio | Source::Jack => None,
     };
     d.request(now, port, &mut |o| s.on_output(o), |t, now, tx| t.sync_track(track, now, tx))
 }

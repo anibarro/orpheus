@@ -118,7 +118,9 @@ pub fn fold_char(cp: u32, out: &mut [u8; 2]) -> usize {
         2
     };
     match cp {
-        0x00..=0x1F => one(b' ', out),
+        // Prepared text's "nothing" (`convert::SKIPPED`).
+        0x00 => 0,
+        0x01..=0x1F => one(b' ', out),
         0x20..=0x7E => one(cp as u8, out),
         0xC6 => two(b'A', b'E', out),
         0xE6 => two(b'a', b'e', out),

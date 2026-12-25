@@ -136,6 +136,7 @@ then passed with it).
 | AU-13b: FM recordings clipped (the radio tape's songs and `rec start fm`: 58–74 % of the samples at full scale, RMS −1 dBFS, at every tuner volume) — the capture used the vendor's FM preset (AUX1 6 kΩ, preamp index 10, digital 25), ≈ 17 dB too hot for this tuner at the default volume, and the tuner's volume reached the ADC | 11-29 | AU-13b | `orpheus-rec/src/fmgain.rs::regress_fm_capture_peaks_below_full_scale_at_every_tuner_volume` (the measured line levels: the old preset peaks at +16.8 dBFS); on the player the suite journey `fm_level` (the meters on the last station: peaks −1…−39 dBFS, no clip) | new |
 | UI-4b: a playlist entry that ends in a slash (`http://radio.example/`) was an empty row | 12-25 | UI-4b | `orpheus-playlist` `scan::tests::regress_label_of_an_address` | new, R |
 | UI-4b: Delete file… deleted the song that played (or the row in focus) at the answer, not the one its question named; on the player it was limited to recordings until UI-4b | 12-25 | UI-4b | `sim/tests/playlists.rs::regress_delete_takes_the_song_the_question_named`, `regress_delete_in_files_takes_the_file_the_question_named` | new, R |
+| BOOK-3: "CHAPTER I." was spoken "chapter I" (the letter): an initial's rule came before the Roman numerals | 12-25 | BOOK-3 | `orpheus-tts` `convert::tests::regress_chapter_one_was_a_letter` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

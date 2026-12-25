@@ -54,8 +54,9 @@ const TURNS: &[Choice] =
 pub const TURN_SECS: [u16; 5] = [0, 10, 20, 30, 60];
 const FIND_IN: &[Choice] = &[Choice::S(Str::BooksFolder), Choice::S(Str::BooksWholeCard)];
 
-/// The reading settings in the reader menu's order, then the word.
-pub const SETTINGS: [Setting; 8] = [
+/// The reading settings in the reader menu's order, the library's, read
+/// aloud's (its own word: BOOK-3), then the words.
+pub const SETTINGS: [Setting; 8 + 3 * cfg!(feature = "read-aloud") as usize] = [
     c(0x0F01, Str::BooksFontSize, SIZES, 0).packed(0x0F80, 0, 2),
     c(0x0F02, Str::BooksMargins, MARGINS, 1).packed(0x0F80, 2, 2),
     c(0x0F03, Str::BooksLineSpacing, SPACINGS, 1).packed(0x0F80, 4, 2),
@@ -63,13 +64,19 @@ pub const SETTINGS: [Setting; 8] = [
     c(0x0F05, Str::BooksPalette, PALETTES, 0).packed(0x0F80, 7, 2),
     c(0x0F06, Str::BooksAutoTurn, TURNS, 0).packed(0x0F80, 9, 3),
     c(0x0F07, Str::BooksFindIn, FIND_IN, 0).packed(0x0F80, 12, 1),
+    #[cfg(feature = "read-aloud")]
+    r(0x0F08, Str::SpeechRate, 0, 40, 1, Unit::QuartersOrReader, 0).packed(0x0F81, 0, 6),
+    #[cfg(feature = "read-aloud")]
+    c(0x0F09, Str::Voice, crate::read_aloud::VOICES, 0).packed(0x0F81, 6, 2),
     // The word: its settings' defaults in their bits (0: every default
     // above is 0 except margins and spacing, 1 each).
     r(0x0F80, Str::AppBooks, i16::MIN, i16::MAX, 1, Unit::None, (1 << 2) | (1 << 4)),
+    #[cfg(feature = "read-aloud")]
+    r(0x0F81, Str::BooksReadAloud, i16::MIN, i16::MAX, 1, Unit::None, 0),
 ];
 
-/// Stored items of [`SETTINGS`] (the word).
-pub const STORED_SETTINGS: usize = 1;
+/// Stored items of [`SETTINGS`] (the words).
+pub const STORED_SETTINGS: usize = 1 + cfg!(feature = "read-aloud") as usize;
 
 /// The settings the reader menu shows (all but the library's).
 #[must_use]
@@ -230,6 +237,12 @@ pub fn colours<S: SettingsService + ?Sized>(s: &S, g: &Gfx<'_>) -> (Color, Color
 pub trait BooksService {
     fn books(&self) -> &Shelf;
     fn books_request(&mut self, r: Req);
+    /// Read aloud (BOOK-3): the reader, and what a key or a menu asks of
+    /// it (done at the host's next step, [`crate::read_aloud`]).
+    #[cfg(feature = "read-aloud")]
+    fn reading(&self) -> &orpheus_books::aloud::Aloud;
+    #[cfg(feature = "read-aloud")]
+    fn read_aloud(&mut self, c: crate::read_aloud::Cmd);
 }
 
 /// The reader's layout for the current settings (sent when the reader
@@ -268,22 +281,22 @@ mod tests {
     #[test]
     fn settings_table() {
         let manifest = include_str!("../../../tests/settings/effects.toml");
-        let mut used = 0u16;
+        let mut used = [0u16; 2];
         for s in &SETTINGS {
             assert!(def(s.id).is_some(), "{:#06x} in the table", s.id.0);
             assert_eq!(s.validate(s.default), s.default);
             if let Some((w, shift, bits)) = s.pack {
-                assert_eq!(w, id::WORD);
+                let used = &mut used[usize::from(w.0 - id::WORD.0)];
                 let mask = ((1u16 << bits) - 1) << shift;
-                assert_eq!(used & mask, 0, "{:#06x} overlaps", s.id.0);
-                used |= mask;
+                assert_eq!(*used & mask, 0, "{:#06x} overlaps", s.id.0);
+                *used |= mask;
                 let key = std::format!("id = \"{:#06X}\"", s.id.0).replace("0X", "0x");
                 assert!(manifest.contains(&key), "{key} missing from tests/settings/effects.toml");
             }
         }
         assert_eq!(all().filter(|s| (s.id.0 >> 8) == 0x0F && s.stored()).count(), STORED_SETTINGS);
         let c = S(SettingsCache::new());
-        for s in &SETTINGS[..7] {
+        for s in SETTINGS.iter().filter(|s| s.pack.is_some()) {
             assert_eq!(c.setting(s.id), s.default, "{:#06x} default through the word", s.id.0);
         }
     }

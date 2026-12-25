@@ -1,0 +1,12 @@
+name x
+adapter y
+level -12.5dB
+button "A" left pulse 1.5ms every 20ms times 3
+slider "P" right pwm 1kHz 0% 80% start 5% step 1%
+slider "Q" right pwm 50Hz 0% 100% tone 8kHz
+button "S" both serial 300 "a\x00\"\r\n" inverted
+button "F" left fsk "z"
+sequence "Z" repeat 3
+press "A"
+set "P" 7%
+of

@@ -77,6 +77,57 @@ pub fn flac_streaminfo_md5(file: &[u8]) -> Option<[u8; 16]> {
     (m != [0; 16]).then_some(m)
 }
 
+/// The MD5 of the samples in a lossless WavPack file of 16 or 24 bits
+/// (`wavpack -m`: metadata 0x26, in the last block), if there is one.
+#[must_use]
+pub fn wavpack_md5(file: &[u8]) -> Option<[u8; 16]> {
+    let word = |o: usize| Some(u32::from_le_bytes(file.get(o..o + 4)?.try_into().ok()?) as usize);
+    let mut o = 0;
+    while file.get(o..o + 4)? == b"wvpk" {
+        let flags = word(o + 24)?;
+        // One byte per sample, or hybrid (the last block has no flags).
+        if word(o + 20)? > 0 && (flags & 3 == 0 || flags & 8 != 0) {
+            return None;
+        }
+        let end = o + 8 + word(o + 4)?;
+        o += 32;
+        while o + 2 <= end {
+            let id = *file.get(o)?;
+            let (mut size, mut head) = (usize::from(*file.get(o + 1)?) * 2, 2);
+            if id & 0x80 != 0 {
+                size += (word(o)? >> 16) << 9;
+                head = 4;
+            }
+            if id == 0x26 && size == 16 {
+                return file.get(o + head..o + head + 16)?.try_into().ok();
+            }
+            o += head + size;
+        }
+        o = end;
+    }
+    None
+}
+
+/// Whether a Monkey's Audio file's own MD5 is right: of the original
+/// file's header, the frames, the original's end, then the APE header and
+/// the seek table. `None` without one.
+#[must_use]
+pub fn ape_file_md5_ok(file: &[u8]) -> Option<bool> {
+    let word = |i: usize| {
+        let o = 8 + 4 * i;
+        Some(u32::from_le_bytes(file.get(o..o + 4)?.try_into().ok()?) as usize)
+    };
+    let body = word(0)? + word(1)? + word(2)?;
+    let want = file.get(36..52)?;
+    if want == [0; 16] {
+        return None;
+    }
+    let mut h = Md5::new();
+    h.update(file.get(body..body + word(3)? + word(4)? + word(6)?)?);
+    h.update(file.get(word(0)?..body)?);
+    Some(h.finalize()[..] == *want)
+}
+
 /// FLAC STREAMINFO maximum block size.
 #[must_use]
 pub fn flac_max_block(file: &[u8]) -> Option<u16> {

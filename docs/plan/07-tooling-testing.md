@@ -1228,6 +1228,22 @@ and no Orpheus tool talks to it** (CLAUDE.md rule 9): it is not connected
 to the workstation's USB while any `xtask dev` command runs, and never put
 into recovery mode.
 
+**Output measurement for the Jack tools (U-AUD-15, U-AUD-16; JACK-0).
+Written 2026-12-25, NOT RUN.** Needs an image with the feature `jack` and a
+line input. (1) With nothing in the jack, over USB: `xtask dev suite
+jack_tools`. (2) Copy `tests/jack/output.txt` to the card's `/Peripherals`
+(the owner, or with their word: outside `/.orpheus/`). (3) Unplug USB, then
+connect the jack to the line input; record in stereo at 96 kHz/24 bit; open
+the profile, OK on "Measure" (27 s); unplug the jack before USB goes back.
+(4) `cargo xtask jack-measure REC.wav [--fs-volts V]`: swing at −20 to
+0 dBFS, 20 Hz to 19 kHz, phase, crosstalk, and the droop of a 40 ms level as
+a time constant (the input's own coupling is in it: measure that first with
+`rig-check`). (5) U-AUD-16, the anti-phase method: generator, sine 19 kHz,
+Right channel › Upside down: 180° and the level of 1 kHz expected. Not
+covered: levels held longer than 50 ms, the impedance (repeat (3) with a
+known load), the IR adapter, and 96 kHz, which stay refused
+(`orpheus_jack::limits`) until (3) says what the output does.
+
 **Run engine (MEAS-2, firmware).** A plan compiled by `xtask meas` into a
 small binary file under `/.orpheus/meas/` (uploaded with `dev put`) and armed
 over USB: steps such as play file/tone set at volume V, clock level or

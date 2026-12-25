@@ -25,6 +25,7 @@
 //! | `set:drivehost=1`, `set:drivewrite=8` | a computer uses the USB Drive (reads it all; writes 8 blocks) |
 //! | `expect-typed:287082↵` | fail unless the fake computer on the USB keyboard received this (`↵` = Enter) |
 //! | `set:seq=on`, `set:seqdemo=1`, `set:seqcapture=on` | the Sequencer on Home, the demo project on the card, keep its audio (`seq.rs`) |
+//! | `set:jack=on`, `set:profiles=demo`, `set:profile=TEXT`, `set:jackcapture=on`, `set:jackfail=on` | the Jack tools on Home, device profiles on the card, keep what goes out, card writes fail (`jack.rs`) |
 //! | `set:games=off` | the Games app off Home (M14; on by default, as on the player) |
 //! | `chord:back+menu`, `chord:back+ok:800` | press two keys together, hold (2.1 s, or the given ms), release: the screen reader's toggle and where-am-I chords (A11Y-1) |
 //! | `expect-said:text` | fail unless the screen reader's last utterance contains `text` |
@@ -39,6 +40,7 @@ pub mod demo;
 pub mod drive;
 pub mod fallback;
 pub mod games;
+pub mod jack;
 pub mod library;
 pub mod media;
 pub mod packs;
@@ -164,6 +166,12 @@ pub trait Host: System + Default + Sized {
     /// After each time step with the reader on: `speaking` (speech sounds
     /// or waits) for Music while speaking › Paused (TTS-3).
     fn speech_step(&mut self, _speaking: bool, _now_ms: u64) {}
+    /// After each time step and each key (once the screen reader has
+    /// looked): read aloud's step (BOOK-3) with the voice. `home`: the
+    /// root screen shows; `key`: a key is held. True: it made a step.
+    fn read_aloud(&mut self, _v: &mut speech::SimSpeech, _home: bool, _key: bool, _now_ms: u64) -> bool {
+        false
+    }
 }
 
 /// The screen reader in the simulator (A11Y-1): the chords, the reader and
@@ -463,6 +471,17 @@ impl<H: Host> Sim<H> {
             self.handle_requests(r);
             self.settle();
             self.observe(Cause::Key(k, p));
+            self.read_aloud();
+        }
+    }
+
+    /// Read aloud's step (BOOK-3), and the events it makes.
+    fn read_aloud(&mut self) {
+        let home = self.shell.top_id() == H::Screens::HOME;
+        let key = self.mapper.any_down();
+        let Some(a) = self.a11y.as_mut() else { return };
+        if self.sys.read_aloud(&mut a.speech, home, key, self.now.0) {
+            self.settle();
         }
     }
 
@@ -484,8 +503,7 @@ impl<H: Host> Sim<H> {
             if let Some(a) = self.a11y.as_mut() {
                 a.speech.music = self.sys.music_playing();
                 a.speech.advance(dt);
-                let speaking = a.on && a.speech.busy();
-                self.sys.speech_step(speaking, self.now.0);
+                self.sys.speech_step(a.speech.busy(), self.now.0);
                 if let Some(c) = a.chords.poll(self.now, self.mapper.timing.hold) {
                     self.chord(c);
                 }
@@ -507,6 +525,7 @@ impl<H: Host> Sim<H> {
             }
             self.draw();
             self.observe(Cause::Other);
+            self.read_aloud();
         }
     }
 

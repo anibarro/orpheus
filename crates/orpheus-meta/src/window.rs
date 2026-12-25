@@ -232,7 +232,10 @@ pub fn read_budgeted<R: ReadAt>(
     }
     // A long leading tag: one more read just after it.
     if duration.is_none()
-        && matches!(format, Format::Mpeg | Format::Flac | Format::Wav | Format::Aiff)
+        && matches!(
+            format,
+            Format::Mpeg | Format::Flac | Format::Wav | Format::Aiff | Format::WavPack | Format::Ape
+        )
         && lead < len
         && first_hi < len
         && first_hi.saturating_sub(lead) < LENGTH_HEAD as u64

@@ -16,6 +16,8 @@ mod game;
 #[cfg(feature = "games")]
 mod games;
 mod home;
+#[cfg(feature = "jack")]
+mod jack;
 mod library;
 mod lists;
 mod pictures;
@@ -50,6 +52,8 @@ pub use game::GameScreen;
 #[cfg(feature = "games")]
 pub use games::{GameHelpScreen, GameList, GameListScreen, game_screen, push_time};
 pub use home::HomeScreen;
+#[cfg(feature = "jack")]
+pub use jack::{GeneratorScreen, JackList, JackListScreen, PeripheralScreen};
 pub use library::LibraryScreen;
 pub use lists::{ListKind, ListScreen};
 pub use pictures::PictureScreen;
@@ -69,7 +73,9 @@ use orpheus_ui::gfx::Gfx;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, ScreenId, ScreenSet, Wants};
 
-use crate::services::{Services, UsbMode, bt_event, other, playlist_event, radio_event, tools_event};
+use crate::services::{
+    Services, UsbMode, bt_event, other, player_event, playlist_event, radio_event, tools_event,
+};
 use crate::settings::id;
 use crate::strings::Str;
 
@@ -229,6 +235,24 @@ pub const SEQ_SONG: ScreenId = ScreenId(71);
 /// The Sequencer's settings.
 #[cfg(feature = "seq")]
 pub const SEQ_SETTINGS: ScreenId = ScreenId(72);
+/// Jack tools (M18; feature `jack`; 73–79, the infrared remote from 80):
+/// the list of tools.
+#[cfg(feature = "jack")]
+pub const JACK: ScreenId = ScreenId(73);
+/// The signal generator (05 §7.17, JACK-1).
+#[cfg(feature = "jack")]
+pub const JACK_GEN: ScreenId = ScreenId(74);
+/// A page of its settings. Arg: the page (`crate::jack::PAGES`).
+#[cfg(feature = "jack")]
+pub const JACK_PAGE: ScreenId = ScreenId(75);
+#[cfg(feature = "jack")]
+pub const JACK_PRESETS: ScreenId = ScreenId(76);
+/// The device profiles on the card (05 §7.19, JACK-3). Arg: `DirId`.
+#[cfg(feature = "jack")]
+pub const PERIPHERALS: ScreenId = ScreenId(77);
+/// An open profile. Arg: the file's row in the current listing.
+#[cfg(feature = "jack")]
+pub const PERIPHERAL: ScreenId = ScreenId(78);
 
 /// One variant per screen. Only the top screen exists, so the enum's size
 /// (its largest variant, the list screen) is the UI's screen RAM.
@@ -285,6 +309,12 @@ pub enum AppScreen {
     SeqKeys(KeysScreen),
     #[cfg(feature = "seq")]
     SeqLive(LiveScreen),
+    #[cfg(feature = "jack")]
+    JackList(JackListScreen),
+    #[cfg(feature = "jack")]
+    Generator(GeneratorScreen),
+    #[cfg(feature = "jack")]
+    Peripheral(PeripheralScreen),
 }
 
 macro_rules! each {
@@ -341,6 +371,12 @@ macro_rules! each {
             AppScreen::SeqKeys($s) => $e,
             #[cfg(feature = "seq")]
             AppScreen::SeqLive($s) => $e,
+            #[cfg(feature = "jack")]
+            AppScreen::JackList($s) => $e,
+            #[cfg(feature = "jack")]
+            AppScreen::Generator($s) => $e,
+            #[cfg(feature = "jack")]
+            AppScreen::Peripheral($s) => $e,
         }
     };
 }
@@ -519,6 +555,18 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             SEQ_KEYS => AppScreen::SeqKeys(KeysScreen::default()),
             #[cfg(feature = "seq")]
             SEQ_LIVE => AppScreen::SeqLive(LiveScreen::default()),
+            #[cfg(feature = "jack")]
+            JACK => AppScreen::JackList(JackListScreen::new(JackList::Tools)),
+            #[cfg(feature = "jack")]
+            JACK_PAGE => AppScreen::JackList(JackListScreen::new(JackList::Page(0))),
+            #[cfg(feature = "jack")]
+            JACK_PRESETS => AppScreen::JackList(JackListScreen::new(JackList::Presets)),
+            #[cfg(feature = "jack")]
+            JACK_GEN => AppScreen::Generator(GeneratorScreen::default()),
+            #[cfg(feature = "jack")]
+            PERIPHERALS => AppScreen::Files(FilesScreen::new(BrowseMode::Profiles)),
+            #[cfg(feature = "jack")]
+            PERIPHERAL => AppScreen::Peripheral(PeripheralScreen::default()),
             _ => AppScreen::Home(HomeScreen::default()),
         }
     }
@@ -540,6 +588,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                 BrowseMode::Pictures => PICTURES,
                 BrowseMode::Recordings => RECORDINGS,
                 BrowseMode::DiskImages => DRIVE_FILES,
+                #[cfg(feature = "jack")]
+                BrowseMode::Profiles => PERIPHERALS,
             },
             AppScreen::Text(_) => TEXT_VIEW,
             AppScreen::NowPlaying(_) => NOW_PLAYING,
@@ -582,6 +632,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::SeqKeys(_) => SEQ_KEYS,
             #[cfg(feature = "seq")]
             AppScreen::SeqLive(_) => SEQ_LIVE,
+            #[cfg(feature = "jack")]
+            AppScreen::JackList(l) => l.screen_id(),
+            #[cfg(feature = "jack")]
+            AppScreen::Generator(_) => JACK_GEN,
+            #[cfg(feature = "jack")]
+            AppScreen::Peripheral(_) => PERIPHERAL,
         }
     }
 
@@ -602,6 +658,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                 BrowseMode::Pictures => "Pictures",
                 BrowseMode::Recordings => "Recordings",
                 BrowseMode::DiskImages => "DriveFiles",
+                #[cfg(feature = "jack")]
+                BrowseMode::Profiles => "Peripherals",
             },
             AppScreen::Text(_) => "TextViewer",
             AppScreen::NowPlaying(_) => "NowPlaying",
@@ -644,6 +702,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::SeqKeys(_) => "SeqKeys",
             #[cfg(feature = "seq")]
             AppScreen::SeqLive(_) => "SeqLive",
+            #[cfg(feature = "jack")]
+            AppScreen::JackList(l) => l.name(),
+            #[cfg(feature = "jack")]
+            AppScreen::Generator(_) => "Generator",
+            #[cfg(feature = "jack")]
+            AppScreen::Peripheral(_) => "Peripheral",
         }
     }
 
@@ -722,8 +786,11 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             // The timer or an alarm rings: the alert goes over whatever
             // is shown (an older alert under it closes itself).
             ServiceEvent::Other { kind: other::TOOLS, value: tools_event::ALERT } => Nav::Push(ALERT, Arg(0)),
-            ServiceEvent::CardRemoved => {
-                cx.ui.toast(lang.get(Str::CardRemoved));
+            // One call for both: this frame is on the deepest stack chain.
+            ServiceEvent::CardRemoved
+            | ServiceEvent::Other { kind: other::PLAYER, value: player_event::APE_LEVEL } => {
+                let removed = matches!(se, ServiceEvent::CardRemoved);
+                cx.ui.toast(lang.get(if removed { Str::CardRemoved } else { Str::ApeLevelTooHigh }));
                 Nav::Stay
             }
             ServiceEvent::SettingChanged(k) if [id::THEME.0, id::ACCENT.0, id::LANGUAGE.0].contains(&k) => {

@@ -1,0 +1,16 @@
+# Two relays through docs/hardware/tone-relay.md, one on each contact.
+# NOT BUILT OR TRIED BY ANYONE YET. Low voltage only, never mains.
+name Relay board
+adapter tone-relay.md (tone detector + relay)
+level -6
+
+toggle "Relay 1" left tone 10kHz
+toggle "Relay 2" right tone 10kHz
+button "Relay 1 for 1 s" left pulse 1s tone 10kHz
+
+sequence "1 on, 2 a second later"
+  on "Relay 1"
+  wait 1s
+  on "Relay 2"
+  wait 10s
+end

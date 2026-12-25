@@ -60,6 +60,8 @@ pub fn budget_for(file: &[u8], name: &str) -> usize {
         },
         "opus" => 64 * 1024,
         "spx" => 12 * 1024,
+        "wv" => 24 * 1024,
+        "ape" => 40 * 1024,
         _ => 4 * 1024,
     }
 }
@@ -162,17 +164,21 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
         row.realtime = (frames as f64 / f64::from(a.info.rate.max(1))) / (a.decode_ns as f64 * 1e-9);
     }
     // Restartability: the device ring and a trickling ring give the same
-    // samples as the whole file at once. The Ogg codecs also through the
-    // firmware's 16 KiB ring (one-second pages of 10–28 KB do not fit in
-    // it: they are read packet by packet).
-    let ogg = matches!(a.info.codec, CodecId::Opus | CodecId::Speex | CodecId::Vorbis);
+    // samples as the whole file at once. The Ogg codecs, WavPack
+    // and Monkey's Audio also through the firmware's 16 KiB ring (pages,
+    // blocks and frames of 10 KB to 1 MB do not fit in it: they are read
+    // piece by piece).
+    let small = matches!(
+        a.info.codec,
+        CodecId::Opus | CodecId::Speex | CodecId::Vorbis | CodecId::WavPack | CodecId::Ape
+    );
     let firmware = Cfg { ring: 16 * 1024, ..Cfg::device(row.budget) };
     for (label, cfg) in [
         ("device ring", Cfg::device(row.budget)),
         ("trickle ring", Cfg { chunk: 1531, ..Cfg::device(row.budget) }),
         ("firmware ring", firmware),
     ] {
-        if label == "firmware ring" && !ogg {
+        if label == "firmware ring" && !small {
             continue;
         }
         crate::set_context(&format!("{} {label}", e.name));
@@ -188,14 +194,18 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
     }
     let full = if a.wide { 2_147_483_648.0 } else { 32768.0 };
     compare_reference(e, &a, full, &mut row);
-    if a.info.codec == CodecId::Flac
-        && let Some(want) = compare::flac_streaminfo_md5(&file)
-    {
-        let ok = compare::flac_md5(&a.pcm, a.wide, a.info.bits) == want;
-        row.md5 = Some(ok);
-        if !ok {
-            row.failures.push("FLAC MD5 mismatch".into());
+    row.md5 = match a.info.codec {
+        CodecId::Flac => compare::flac_streaminfo_md5(&file)
+            .map(|want| compare::flac_md5(&a.pcm, a.wide, a.info.bits) == want),
+        CodecId::WavPack => {
+            compare::wavpack_md5(&file).map(|want| compare::flac_md5(&a.pcm, a.wide, a.info.bits) == want)
         }
+        // Of the file's bytes: the samples are under the frames' checksums.
+        CodecId::Ape => compare::ape_file_md5_ok(&file),
+        _ => None,
+    };
+    if row.md5 == Some(false) {
+        row.failures.push("MD5 mismatch".into());
     }
     if let Some(n) = e.src_frames
         && n != frames as u64
@@ -235,7 +245,12 @@ fn compare_reference(e: &Entry, a: &Decoded, full: f64, row: &mut Row) {
     }
     row.reference =
         format!("rms {:.1} dBFS, max {} LSB, len {}/{}", d.rms_db, d.max_abs, d.len_ours, d.len_ref);
-    if lossy(a.info.codec) {
+    if a.info.codec == CodecId::WavPack && a.info.bits == 32 {
+        // The decoder leaves out the bits below 24 (its crate header).
+        if d.len_ours != d.len_ref || d.max_abs > 0x100 {
+            row.failures.push("more than one 24-bit step off".into());
+        }
+    } else if lossy(a.info.codec) {
         if d.len_ours != d.len_ref {
             row.failures.push(format!("length {} vs reference {} (gapless)", d.len_ours, d.len_ref));
         }

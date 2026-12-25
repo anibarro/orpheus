@@ -1,7 +1,7 @@
 //! Decoder selection (04 §2.1): an enum over the codecs this build
 //! contains, chosen from the probed [`Format`], with one `match` per call.
 //! Cargo features select the codecs (`wav`, `mp3`, `flac`, `vorbis`,
-//! `opus`, `speex`).
+//! `opus`, `speex`, `wavpack`, `ape`).
 
 #![warn(missing_docs)]
 #![no_std]
@@ -12,6 +12,8 @@ use orpheus_audio::{
     Step, StreamInfo, Unsupported,
 };
 
+#[cfg(feature = "ape")]
+pub use orpheus_codec_ape::ApeDecoder;
 #[cfg(feature = "flac")]
 pub use orpheus_codec_flac::FlacDecoder;
 #[cfg(feature = "mp3")]
@@ -24,6 +26,8 @@ pub use orpheus_codec_speex::SpeexDecoder;
 pub use orpheus_codec_vorbis::VorbisDecoder;
 #[cfg(feature = "wav")]
 pub use orpheus_codec_wav::WavDecoder;
+#[cfg(feature = "wavpack")]
+pub use orpheus_codec_wavpack::WavPackDecoder;
 
 /// One open decoder of any built codec.
 ///
@@ -51,6 +55,12 @@ pub enum AnyDecoder<'a> {
     #[cfg(feature = "speex")]
     /// Ogg Speex.
     Speex(SpeexDecoder<'a>),
+    #[cfg(feature = "wavpack")]
+    /// WavPack.
+    WavPack(WavPackDecoder<'a>),
+    #[cfg(feature = "ape")]
+    /// Monkey's Audio.
+    Ape(ApeDecoder<'a>),
 }
 
 #[cfg(not(any(
@@ -59,7 +69,9 @@ pub enum AnyDecoder<'a> {
     feature = "flac",
     feature = "vorbis",
     feature = "opus",
-    feature = "speex"
+    feature = "speex",
+    feature = "wavpack",
+    feature = "ape"
 )))]
 compile_error!("enable at least one codec feature");
 
@@ -78,6 +90,10 @@ macro_rules! each {
             AnyDecoder::Opus($d) => $e,
             #[cfg(feature = "speex")]
             AnyDecoder::Speex($d) => $e,
+            #[cfg(feature = "wavpack")]
+            AnyDecoder::WavPack($d) => $e,
+            #[cfg(feature = "ape")]
+            AnyDecoder::Ape($d) => $e,
         }
     };
 }
@@ -101,6 +117,10 @@ pub fn inspect(format: Format, src: &dyn ByteSource, hint: &ContainerInfo) -> Re
         Format::Ogg(OggCodec::Opus) => OpusDecoder::inspect(src, hint),
         #[cfg(feature = "speex")]
         Format::Ogg(OggCodec::Speex) => SpeexDecoder::inspect(src, hint),
+        #[cfg(feature = "wavpack")]
+        Format::WavPack => WavPackDecoder::inspect(src, hint),
+        #[cfg(feature = "ape")]
+        Format::Ape => ApeDecoder::inspect(src, hint),
         _ => {
             let _ = (src, hint);
             Err(unsupported())
@@ -131,6 +151,10 @@ pub fn open<'a>(
         Format::Ogg(OggCodec::Opus) => open_opus(src, arena, hint),
         #[cfg(feature = "speex")]
         Format::Ogg(OggCodec::Speex) => open_speex(src, arena, hint),
+        #[cfg(feature = "wavpack")]
+        Format::WavPack => open_wavpack(src, arena, hint),
+        #[cfg(feature = "ape")]
+        Format::Ape => open_ape(src, arena, hint),
         _ => {
             let _ = (src, arena, hint);
             Err(unsupported())
@@ -174,6 +198,18 @@ fn open_opus<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &Container
 #[inline(never)]
 fn open_speex<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &ContainerInfo) -> Opened<'a> {
     SpeexDecoder::open(src, arena, hint).map(|(d, i)| (AnyDecoder::Speex(d), i))
+}
+
+#[cfg(feature = "wavpack")]
+#[inline(never)]
+fn open_wavpack<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &ContainerInfo) -> Opened<'a> {
+    WavPackDecoder::open(src, arena, hint).map(|(d, i)| (AnyDecoder::WavPack(d), i))
+}
+
+#[cfg(feature = "ape")]
+#[inline(never)]
+fn open_ape<'a>(src: &mut dyn ByteSource, arena: &'a mut [u8], hint: &ContainerInfo) -> Opened<'a> {
+    ApeDecoder::open(src, arena, hint).map(|(d, i)| (AnyDecoder::Ape(d), i))
 }
 
 impl AnyDecoder<'_> {

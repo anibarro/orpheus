@@ -71,4 +71,4 @@ are kept on the card in `/.orpheus/jack/`.
 Music, the radio, a recording, an alarm, a USB cable, using the card on a
 computer, and switching off end the signal at once. While it runs, music is
 stopped (Play goes on where it was) and nothing is sent over Bluetooth. The
-status bar shows a plug.
+status bar shows a wave.

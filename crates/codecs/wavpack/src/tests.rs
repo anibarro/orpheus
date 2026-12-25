@@ -15,7 +15,7 @@ const HYBRID: &[u8] = include_bytes!("../tests/data/hybrid_44100_2.wv");
 const HYBRID_MD5: [u8; 16] = 0xed546da3c9762642ae5cfbe2043f7c92u128.to_be_bytes();
 
 const HINT: ContainerInfo =
-    ContainerInfo { format: orpheus_audio::Format::WavPack, gapless: None, stream_len: None };
+    ContainerInfo { format: orpheus_audio::Format::WavPack, gapless: None, stream_len: None, mp4: None };
 
 fn decode(file: &[u8], ring: usize, chunk: usize) -> (StreamInfo, Vec<i32>, u32) {
     let mut src = if ring == 0 { SliceSource::new(file) } else { SliceSource::ring(file, ring) };
@@ -33,6 +33,7 @@ fn decode(file: &[u8], ring: usize, chunk: usize) -> (StreamInfo, Vec<i32>, u32)
                 src.trickle(chunk);
             }
             Ok(Step::EndOfStream) => return (info, out, corrupt),
+            Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
             Err(_) => corrupt += 1,
         }
     }
@@ -101,6 +102,7 @@ fn seeks_are_exact() {
                     Step::Pcm(PcmBlock::I32(s)) => got.extend_from_slice(s),
                     Step::NeedData(_) => src.refill(),
                     Step::EndOfStream => break,
+                    Step::Goto(_) => unreachable!("not an MP4 file"),
                 }
             }
             let want = &whole[landed as usize * ch..];

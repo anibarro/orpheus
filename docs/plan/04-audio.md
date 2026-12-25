@@ -181,8 +181,8 @@ are budgets to design against and are replaced by measured numbers in
 | A | Speex (Ogg) | 12 KiB | Narrow/wide/ultra-wide band |
 | B | AAC-LC (MP4/M4A, ADTS) | 40 KiB | No SBR/PS in v1 (HE-AAC plays its LC core at half rate) |
 | B | ALAC (MP4) | 40 KiB | Block ≤ 4096 |
-| B | WavPack (lossless and hybrid lossy) | 5.5 KiB (budget 24) | Built (AU-11, §4.5); no `.wvc`, DSD or more than 2 channels |
-| B | Monkey's Audio (APE) | 9 KiB + 4 B per APE frame, at most 25 KiB (budget 40) | Built (AU-11, §4.5): Fast, Normal, High levels, version 3.99 on; Extra High/Insane refused (CPU) |
+| B | WavPack (lossless and hybrid lossy) | 5.5 KiB (budget 24) | Built (AU-11, §4.6); no `.wvc`, DSD or more than 2 channels |
+| B | Monkey's Audio (APE) | 9 KiB + 4 B per APE frame, at most 25 KiB (budget 40) | Built (AU-11, §4.6): Fast, Normal, High levels, version 3.99 on; Extra High/Insane refused (CPU) |
 | C | WMA Standard | — | Only if a permissively licensed reference can be ported; the stock firmware has it, so parity is desirable but not required |
 | C | Tracker modules (MOD, S3M, XM) | file size | Files that fit the arena only |
 | C | CUE sheets, `.m3u/.m3u8`, `.pls` | — | Index and playlist formats, not codecs |
@@ -210,7 +210,7 @@ starting points:
 | Vorbis | Tremor (low-memory branch) | BSD-3 |
 | Opus | libopus fixed-point decoder (RFC 6716) | BSD-3 |
 | Speex | libspeex fixed-point decoder | BSD-3 |
-| AAC-LC | ISO reference behaviour; Symphonia's decoder as Rust prior art | MPL-2.0 (file-level copyleft; decide per D-1) |
+| AAC-LC | ISO 14496-3's behaviour (AU-10); code books and band tables from the VisualOn AAC encoder | Apache-2.0 |
 | ALAC | Apple ALAC | Apache-2.0 |
 | WavPack | WavPack 5.8.1 (the library the "tiny decoder" is cut from) | BSD-3 |
 | APE | Monkey's Audio SDK 13.73 | BSD-3 (checked 2026-12-25 in its `License.txt` and on its site; another version's own text would have to be checked) |
@@ -271,7 +271,58 @@ embedded USLT/`LYRICS`. Album art: embedded picture, else `cover.jpg`,
 `folder.jpg`, `front.jpg`, `AlbumArt*.jpg` in the file's directory; decoded
 once to a 56 × 56 RGB565 thumbnail cached under `.orpheus/cache/art/`.
 
-### 4.5 As built: WavPack and Monkey's Audio (AU-11, 2026-12-25)
+### 4.5 MP4, AAC-LC and ALAC (as built, AU-10, 2026-12-25)
+
+**Stages.** The probe knows MP4 files (`Format::Mp4`) and raw AAC frames
+(`Format::Adts`, two headers in a row). An MP4 file has one stage more than
+the others: `orpheus_mp4::Head::step` walks the boxes before `inspect` and
+asks its caller for bytes (`NeedData`) or another place in the file
+(`Goto`), so `moov` may lie before or after the media and nothing of it is
+buffered. Its result, `Mp4Track` (codec, configuration, table places,
+trimming), goes to the decoder in `ContainerInfo::mp4`. Decoders may answer
+`Step::Goto(offset)`: the source moves there and calls again.
+
+**Tables.** `orpheus_mp4::Track` keeps two windows of the sample tables in
+the arena (256 chunks, 256 sizes; about 3 KiB) and visits the tables again
+when one runs out. While frames end where the table says and chunks follow
+each other, sizes are not read, so that a song in one piece costs one visit;
+after a damaged frame they are, so that only that frame is lost. `stco` and
+`co64`, constant and listed sizes, QuickTime sample descriptions. Fragmented
+files are refused.
+
+**Gapless.** `iTunSMPB`, else the edit list, else the samples' playing time
+(ALAC's short last frame). Raw AAC has no such information and plays whole.
+
+**AAC-LC** (`orpheus-codec-aac`): all of the LC syntax in mono and stereo at
+the twelve rates from 8 to 96 kHz, 1024-sample frames. HE-AAC plays its core.
+Refused: Main, SSR, LTP, 960-sample frames, more than two channels; a
+coupling channel makes its frame undecodable. Single-precision floats. The
+overlap is kept as half a DCT-IV per channel, unfolded when the next frame
+needs it. The seed of the noise bands comes from the frame number, so that a
+seek plays the same samples as playing through. Intensity bands under the
+"all bands" mask are phase-inverted like those with a mask bit of their own:
+the specification's text was not at hand to settle this; ffmpeg writes and
+plays it so.
+
+**ALAC** (`orpheus-codec-alac`): 16, 20 and 24 bits, mono and stereo, frames
+of up to 4096 samples. A 24-bit stereo frame may exceed the firmware's
+16 KiB ring, so the decoder stops and goes on inside a frame, 256 samples at
+a time. Refused: 32 bits, more channels, longer frames.
+
+**Memory.** Everything is in the arena: AAC 33,476 B (stereo, MP4) or
+30,404 B (ADTS), ALAC 36,864 B; all below the 40 KiB of §4.1.
+
+**Conformance** (against ffmpeg, `cargo xtask test codecs`): ALAC bit-exact.
+AAC: rms error at most −100 dBFS and 16 LSB (measured: −114 dBFS or better;
+1 LSB, but 9 LSB in one generated stream whose noise shaping filter runs to
+nine times full scale); files with noise bands have random values, so there
+the level of each band down to 50 dB below the loudest must be within 1 dB. Besides
+ffmpeg's own encoder, two generators write streams that use all of the
+syntax at random (`conformance/src/aacgen.rs`, `alacgen.rs`), since that
+encoder leaves out pulses, mixed window shapes, most predictor orders and
+20 bits.
+
+### 4.6 As built: WavPack and Monkey's Audio (AU-11, 2026-12-25)
 
 `crates/codecs/wavpack` and `crates/codecs/ape`, rewritten in Rust from the
 two BSD-3 references (§4.2), without `unsafe` and allocation. Host only so
@@ -493,6 +544,59 @@ only a window is in RAM. Shuffle is a keyed permutation of the index range
 (a 4-round Feistel network with cycle walking), so any queue length shuffles
 with O(1) memory, "previous" works exactly, and the order survives a restart
 via the stored seed. "Play next" and "Add to queue" edit the file.
+
+### 6.6 Playlists
+
+**As built (AU-12/UI-4b, 2026-12-25; host, simulator; in the firmware the
+feature `playlists`, off until package PG-4 makes room for its code; not
+run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
+
+* **Formats** (`scan`): `.m3u`/`.m3u8` (extended or not), `.pls` (its
+  entries in the order they stand), `.cue` (a row per `TRACK` with its
+  `TITLE` and `INDEX 01`). Read through a 1 KiB window: a list is never in
+  RAM and no index of it is written; 48 marks (`Marks`) find any row again
+  (each entry marked up to 48, one in 32 at 1,500). A file over 4 MiB is
+  not read past that; a line longer than the window is an entry that is
+  missing.
+* **Paths** (`path`): relative to the list's folder or from the card's root;
+  `/` and `\`; a drive letter (`E:\Music\…`) is the card's root; `.`, `..`,
+  `file://` and `%20`. UTF-8 when the bytes are, else the Tag code page
+  (Settings › Playback). Web addresses, paths over 508 bytes and what the
+  player cannot play are rows shown as missing, and passed over.
+* **Which lists**: every `.m3u`, `.m3u8` and `.pls` in the card's visible
+  folders, at most 10 deep, by name; the first 64 found (Files opens the
+  others). CUE sheets are opened from Files only.
+* **Where the player's own lists live: `/Playlists/` in the card's root**,
+  as UTF-8 `.m3u8` with paths relative to it: `Favourites.m3u8` (made with
+  its first entry) and `Playlist 1.m3u8`, … Not in `/.orpheus/`, which §6
+  calls a cache that may be deleted at any time: these are the user's own
+  data, and other programs can play them. Automated tests on the player
+  switch to `/.orpheus/test/Playlists` first (`lists test on`), and then
+  nothing outside `/.orpheus/` can be changed or deleted.
+* **Writes** (`edit`): an entry is appended behind the end that the folder
+  entry states; a removal turns the entry's lines into comments where they
+  stand (no byte moves, the list keeps them); a new list never replaces a
+  file. A power cut at any write leaves the list as it was or as it should
+  be (`tests/desk.rs`, `tests/card.rs`: the power cut at every write, FAT32
+  and exFAT).
+* **Turns** (`desk`): one engine for all of it, driven by the simulator and
+  the firmware's card task (`src/playlists.rs`), in pieces of at most 4
+  sectors read, or 4 read and 11 written, as chores of their own kinds
+  (`job:lread`, `lwrite`, `lfolder`) that ask `piece_left` before each card
+  operation. A long action takes turns with a book's card work and lets an
+  alert through (`chore::books_first`, `Server::long_job`): a book read
+  aloud goes on. While the jack tools have the output it waits. Making
+  `/Playlists` zeroes one cluster (256 sectors on a card
+  with 128 KiB clusters) and is a kind of its own; it happens once per
+  card.
+* **A list as the queue**: the entries from 128 before the row asked for on,
+  until 256 tracks are there; missing ones take no place, and 1,024 entries
+  are tried at most. A track of a CUE sheet starts at its place
+  (`Command::StartAt`, before its file is opened): not where the file was
+  left, and not in the next track if the file is skipped.
+* **RAM**: 2.3 KB of state in the corner of the decoder arena no decoder
+  uses, after the library's build state; 2 KiB of the memory lent to a
+  chore during a step.
 
 ## 7. Picture decoding
 

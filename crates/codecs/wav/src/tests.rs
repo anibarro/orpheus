@@ -62,6 +62,7 @@ fn run(file: &[u8], cap: usize, chunk: usize) -> (StreamInfo, Vec<i32>) {
         match d.decode(&mut src) {
             Ok(Step::Pcm(PcmBlock::I16(s))) => out.extend(s.iter().map(|&x| i32::from(x))),
             Ok(Step::Pcm(PcmBlock::I32(s))) => out.extend_from_slice(s),
+            Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
             Ok(Step::NeedData(n)) => {
                 assert!(n > src.available() && n <= orpheus_audio::MAX_PEEK);
                 src.trickle(chunk);
@@ -173,6 +174,7 @@ fn robust_against_garbage() {
                         done = true;
                         break;
                     }
+                    Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
                     Ok(Step::NeedData(_)) => src.refill(),
                     _ => {}
                 }

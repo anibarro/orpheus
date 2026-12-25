@@ -420,6 +420,13 @@ pub struct Timeouts {
 impl Timeouts {
     /// No timer runs (Always, Never): what a host test holds them at.
     pub const HELD: Timeouts = Timeouts { screen_off_ms: None, lock_ms: None, saver: false };
+
+    /// With `keep`, the screen does not go off by itself (a computer
+    /// records the microphone, which only a lit screen can show).
+    #[must_use]
+    pub const fn keep_on(self, keep: bool) -> Timeouts {
+        if keep { Timeouts { screen_off_ms: None, ..self } } else { self }
+    }
 }
 
 /// The backlight timeout and the lock delay (05 §6.3): the screen goes off

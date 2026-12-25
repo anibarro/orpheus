@@ -1,0 +1,17 @@
+[package]
+name = "orpheus-codec-alac"
+description = "Apple Lossless decoder (MP4) in the codec arena, from Apple's Apache-2.0 reference"
+version.workspace = true
+edition.workspace = true
+license = "(MIT OR Apache-2.0) AND Apache-2.0"
+rust-version.workspace = true
+
+[dependencies]
+orpheus-audio = { path = "../../orpheus-audio" }
+orpheus-mp4 = { path = "../mp4" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+orpheus-codec-conformance = { path = "../conformance" }

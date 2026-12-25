@@ -4,7 +4,7 @@
 //! one colour, so that a frame says which file it shows.
 
 use orpheus_apps::photos::{CELLS, cell};
-use orpheus_apps::services::BrowseService;
+use orpheus_apps::services::{BrowseService, playlist_event};
 use orpheus_fs::host::block_on;
 use orpheus_fs::{DirEntry, OpenMode};
 use orpheus_img::thumb::THUMBS;
@@ -157,10 +157,15 @@ fn a_failed_delete_is_said() {
     run(&mut s, &format!("{GRID} ok wait:100 {ASK}"));
     // Somebody else took it (a computer, the card reader).
     block_on(s.sys.media.volume().remove("/Pictures/p00.bmp")).unwrap();
-    run(&mut s, "next ok wait:300 shot:a");
+    s.sys.media.log.clear();
+    run(&mut s, "next ok wait:300");
+    assert!(s.sys.media.log.iter().any(|l| *l == format!("playlist event {}", playlist_event::FAILED)));
     assert_eq!(on_card(&mut s), [1, 2].map(name), "nothing else was deleted");
+    // The picture is not shown from memory: it cannot be read any more.
     run(&mut s, "wait:4000");
-    assert_eq!(shown(&mut s), name(1));
+    assert_eq!(s.screen(), "PictureViewer");
+    run(&mut s, "next wait:300");
+    assert!([1, 2].map(name).contains(&shown(&mut s)));
 }
 
 /// Pictures that come after the frame, as on the player, and now and then

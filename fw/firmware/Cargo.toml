@@ -20,10 +20,11 @@ orpheus-settings = { path = "../../crates/orpheus-settings" }
 orpheus-usb = { path = "../../crates/orpheus-usb" }
 orpheus-pager = { path = "../../crates/orpheus-pager" }
 orpheus-audio = { path = "../../crates/orpheus-audio" }
-orpheus-codecs = { path = "../../crates/codecs" }
+orpheus-codecs = { path = "../../crates/codecs", default-features = false, features = ["wav", "mp3", "flac", "vorbis", "opus", "speex"] }
 orpheus-dsp = { path = "../../crates/orpheus-dsp" }
 orpheus-fs = { path = "../../crates/orpheus-fs" }
 orpheus-player = { path = "../../crates/orpheus-player" }
+orpheus-playlist = { path = "../../crates/orpheus-playlist", optional = true }
 orpheus-index = { path = "../../crates/orpheus-index" }
 orpheus-library = { path = "../../crates/orpheus-library" }
 orpheus-bt = { path = "../../crates/orpheus-bt" }
@@ -64,6 +65,15 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
+# Playlists (UI-4b, 05 §7.1): their card work in the card task
+# (`src/playlists.rs`). Off until there is room for code again (PG-4): it
+# needs 25.6 KB of it. Without it the rows are not in the menus
+# (docs/status-inbox/AU-12b.md).
+playlists = ["orpheus-apps/playlists", "dep:orpheus-playlist"]
+# MP4/M4A and raw AAC files (AU-10). Off: the image does not fit with them.
+mp4 = ["orpheus-codecs/mp4"]
+aac = ["mp4", "orpheus-codecs/aac"]
+alac = ["mp4", "orpheus-codecs/alac"]
 # The Jack tools (M18: signal generator, peripheral control; `src/jack.rs`).
 # Off: they do not fit beside the rest (docs/status-inbox/JACK-0-1-3.md:
 # what they need of each budget), and they have not run on a player.
@@ -71,6 +81,16 @@ jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
 # Read aloud (M15, 05 §7.15; BOOK-3): the open book's text through the
 # speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
 read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
+# The USB sound card (M16, `src/uac.rs`, 06 §2.7). Off: the resident image
+# has no room for its packet handlers (docs/status-inbox/UAC-1.md has the
+# bytes each budget is short of). Build it with
+# `cargo xtask build --features usb-audio`.
+usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso"]
+# WavPack and Monkey's Audio (AU-11, 04 §4.6). Off since the merge with read
+# aloud (2026-12-25): both together left 6,536 B of room for code against the
+# floor of 16,384 B. On again with PG-4 (code banks, 02 §3.7).
+wavpack = ["orpheus-codecs/wavpack"]
+ape = ["orpheus-codecs/ape"]
 
 # The rest of Pictures (AU-14b: thumbnail grid, full size, rotation
 # remembered, wallpaper, delete; `src/photos.rs`). Off: it does not fit

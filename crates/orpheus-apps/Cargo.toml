@@ -31,6 +31,10 @@ embassy-futures = "0.1"
 proptest.workspace = true
 
 [features]
+# Playlists (UI-4b, 05 §7.1): Music › Playlists, Favourites, Add to
+# playlist…, Play next and Add to queue on containers, CUE sheets as lists.
+# Without it those rows are not there (`services::playlist::ON`).
+playlists = []
 # M14 Games (GAME-0/1/3, 05 §7.13): the Games app, its screens, settings,
 # strings and `GamesService`. On in the firmware (since STACK, 2026-11-25),
 # the simulator, the browser build and the UI fuzzer.
@@ -77,6 +81,11 @@ screen-reader = ["orpheus-ui/screen-reader"]
 # speech voice (`read_aloud`): its keys, menu rows, settings (the word
 # 0x0F81) and the marked sentence.
 read-aloud = ["books", "screen-reader"]
+# M16 USB sound card (UAC-4, 06 §2.7): its screen, settings (the word
+# 0x1480), strings and `SoundCardService`. On in the simulator and the
+# browser build; not in the firmware's defaults (its feature `usb-audio`)
+# until the controller's isochronous endpoints are measured (UAC-0).
+sound-card = []
 
 [lints]
 workspace = true

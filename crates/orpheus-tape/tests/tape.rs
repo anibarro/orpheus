@@ -46,7 +46,7 @@ fn decode(format: Format, file: &[u8]) -> (u32, u8, usize) {
             match d.decode(&mut src).expect("decode") {
                 Step::Pcm(PcmBlock::I16(s)) => n += s.len(),
                 Step::Pcm(PcmBlock::I32(s)) => n += s.len(),
-                Step::NeedData(_) => panic!("all data was there"),
+                Step::NeedData(_) | Step::Goto(_) => panic!("all data was there"),
                 Step::EndOfStream => return (info.rate, info.channels, n / usize::from(info.channels)),
             }
         }

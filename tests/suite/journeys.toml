@@ -35,9 +35,10 @@
 # with all Home apps shown and nothing playing (the suite sends `stop`).
 # `ui test-look on` gives the look; `appearance` gives the simulator the
 # player's fixed facts: the full-flash layout (D-2, no "Start original
-# firmware" in Settings › System).
+# firmware" in Settings › System), and no USB sound card (`usb-audio` is
+# off in the firmware, M16; drop `uacbuilt` when it is on).
 
-appearance = "set:dual=0"
+appearance = "set:dual=0 set:uacbuilt=0"
 
 [[journey]]
 name = "home"
@@ -131,14 +132,14 @@ rects = [
 
 # Music's rows depend on the player's history (Now playing, Resume, the
 # library being built): Folders is reached from the end (Up rolls round
-# to Bookmarks, then Folders).
+# to Bookmarks, Recently added, then Folders; UI-4b).
 [[journey]]
 name = "music"
 about = "Music root and Folders (rows and listing masked)"
 card = true
 script = """
 ok expect-screen:Music wait:300 shot:music
-up*2 ok expect-screen:Folders wait:300 shot:folders back
+up*3 ok expect-screen:Folders wait:300 shot:folders back
 expect-screen:Music
 """
 

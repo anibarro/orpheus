@@ -1,0 +1,165 @@
+# AU-12 (rest) and UI-4b: playlists, queue on containers, Go to folder, Delete (2026-12-25, host only)
+
+**State.** Done in the host crates and the simulator. In the firmware it
+is the cargo feature `playlists`, **off by default** until package PG-4
+(code room) is in: beside WavPack, APE and read aloud its code does not fit
+any more. Without it the rows are not in the menus; the Delete file… fix
+below is in the screens and works without it. Nothing here has run on the
+player.
+
+## What was done
+
+* **`crates/orpheus-playlist`** (new, `no_std`, no `unsafe`): M3U, M3U8, PLS
+  and CUE read through a 1 KiB window, paths, the search for lists on the
+  card, power-cut-safe edits, and the *desk*, which does all of it in bounded
+  pieces. Spec as built: 04 §6.6.
+* **Music › Playlists**: Favourites, Queue, and the lists on the card. Add to
+  Favourites, Add to playlist… (new or existing), Remove from list, Play next
+  and Add to queue on artists, albums, genres, playlists and folders, All
+  songs, Details, Go to folder, Delete file… with its question. Spec as
+  built: 05 §7.1.
+* **Where the lists are**: `/Playlists/` in the card's root, `.m3u8` with
+  relative paths. Not `/.orpheus/`, which 04 §6 calls a cache that may be
+  deleted. This is the first folder outside `/.orpheus/` and `/Recordings`
+  the player makes on its own. Tests on the player switch to
+  `/.orpheus/test/Playlists` with `lists test on` (developer command, RAM).
+* **CUE sheets** open from Files as a list of tracks. Playing one plays the
+  big file from that track's start; the file is one queue item, so Next
+  leaves the album.
+* **Player queue**: `Edit::Insert` (Play next on containers keeps their
+  order).
+* **UI stack**: `UiRequests::toast` is no longer inlined; each copy had 52 B
+  of the caller's frame.
+* Manual: new page Playlists; Music, Now Playing, Files and FAQ changed.
+
+## Measured (host)
+
+* A step reads at most 4 sectors, or reads 4 and writes 11; making
+  `/Playlists` zeroes one cluster and is a chore kind of its own (once per
+  card). The steps are chores of three kinds (`job:lread`, `lwrite`,
+  `lfolder`) and ask `piece_left` before each card operation. Their times on
+  the player are **not measured**; the seeds (15, 20 and 40 ms) are guesses.
+* Card and USB throughput: no code on those paths changed; not measured.
+* Firmware against its budgets:
+
+| | Limit | Before (671c142a) | Feature off | Feature on |
+|---|---|---|---|---|
+| Resident | ≤ 61,440 B | 61,340 | 61,364 | 61,396 |
+| `.bss` | ≤ 147,456 B | 146,944 | 146,952 | 146,952 |
+| Room for code | ≥ 16,384 B | 43,571 | 42,199 | **16,560** |
+| Stack margin | ≥ 4,096 B | 4,112 | 4,112 | 4,112 |
+
+After the merge with integration-2026-12 (659b652b: read aloud on, WavPack
+and APE off):
+
+| | Limit | Feature off (shipped) | Feature on |
+|---|---|---|---|
+| Resident | ≤ 61,440 B | 61,412 | 61,436 |
+| `.bss` | ≤ 147,456 B | 146,584 | 146,584 |
+| Room for code | ≥ 16,384 B | 28,142 | **2,726: 13,658 B short** |
+| Stack margin | ≥ 4,096 B | 4,368 | 4,368 |
+
+With WavPack and APE on as well it does not link (129 pages of 128).
+The feature costs 25.6 KB: 22.5 KB in `orpheus-playlist` and its glue, the rest
+in the screens and in instances of the file system. The card work first was
+futures; as plain calls (`orpheus_playlist::card`) it left 7.5 KB more room
+(4,354 → 11,908 B) and 1.3 KB more stack margin (2,196 → 3,468 B).
+
+## Found by reading
+
+* **Delete file… could delete another song than its question named**: the
+  screens looked at the current track (Files: the focused row) again at the
+  answer. In the base (671c142a) too, where the player deleted only
+  recordings, so there it could take another recording; UI-4b lets it delete
+  any file. The screens now keep the file they asked about.
+* On the player Now Playing's delete skipped two songs (the screen and the
+  firmware each sent Next). Only the service sends it now. The firmware's
+  side has no host test.
+
+## Found by the gate
+
+* The device suite's `music` journey counted rows from the end of the Music
+  root, where Folders moved up by one: it opened Recently added. Fixed
+  (`up*3`), and the expected `files_menu` and `np_menu` frames redrawn. No
+  journey picks a row of a menu that has Delete file….
+
+## Merged with WavPack/APE, the jack tools and read aloud
+
+`services::other::PLAYLIST` is 16 (13 player, 14 jack, 15 read aloud).
+What merged without a conflict and was wrong, or was found by looking:
+
+* **A CUE track's start** was a seek sent after the queue. When the file is
+  skipped ("APE level too high") the next track started there. And track 1
+  of a disc image over 20 min began where the image had been left. The
+  player is now told before the file opens (`Command::StartAt`).
+* **Missing entries counted as places in the queue**: 200 at a list's start
+  left 56 tracks, 256 or more left none. They are passed over now, 1,024
+  tried at most. How long that takes on a card is not measured.
+* **Read aloud starved**: books' card work came after every job, and adding
+  a big folder to a list is one job for minutes. They take turns now; an
+  alert is let through too when nothing plays. The rule is host-tested, the
+  idle and the paused loop are not (no host test reaches them).
+* Looked at and right: `.wv` and `.ape` in lists, CUE sheets, Add to queue
+  and Delete (test added); the skip's toast beside a list's; a file deleted
+  while a book or the read-ahead has it open (only read through that
+  handle: an error on FAT, the old bytes on exFAT until they are reused).
+* While the jack tools have the output, playlist work asked for before
+  waits until they are closed; their screens cannot ask for any.
+* **Not mine, not changed:** while a *MIDI* file plays, books get no card
+  work at all (`audio/synth.rs::chore_step` has no books chore), so a book
+  cannot open or be read on until it ends or is paused. Found by reading.
+* The player gives up after ten files in a row it cannot play (as in a
+  folder), also when later ones of the list would play.
+
+## Not built
+
+Rename… and New folder… (no text entry), lyrics on the player, the fade
+around a skip, CUE tracks as separate queue items (every queue entry would
+need a start and an end). Speed and Levels are AU-6's.
+
+## Gate
+
+Host gate with `--no-dev`: every step passed except `test all`, which
+stopped at the fuzz target `mount_walk`: its seed images in
+`target/tmp/orpheus-fs/fuzz-seeds` had been deleted by this worker's own
+clean-up while the gate ran. By themselves afterwards, on e3956fc6: all
+2,484 workspace tests with the goldens, the settings matrix, `mount_walk`
+(13,263 runs) and `playlist_scan` (81,467 runs). Not run: the fuzz targets
+after `mount_walk` in the gate's order that are not this package's.
+
+After the merge (no full gate, the lead runs it): workspace tests with the
+goldens (2,703 passed), settings matrix, `site --check`, both clippies
+(firmware also with `playlists`), `playlist_scan` for 60 s (112,127 runs),
+firmware build, size, stack and check-resident as shipped: passed. With
+`playlists` on, `size --check` fails as in the table.
+
+## Not run
+
+`xtask dev hil smoke`, and anything else on the player.
+
+## Open questions
+
+* Is `/Playlists` in the card's root right for the owner?
+* The first 64 lists by name are shown. Is that enough?
+
+## User checks wanted (after it is on the player)
+
+* Music › Playlists: a list made on a computer (with folders, umlauts,
+  a missing file) shows its songs; the missing one is dimmed and passed over.
+* Add to playlist… › New playlist, twice; read `/Playlists` on a computer.
+* Remove from list; Delete file… on the song that plays: the next one starts.
+* Go to folder from Now Playing for a song started from Albums.
+* A `.cue` with one big FLAC: OK on track 5 starts there.
+
+## Device checks for the lead
+
+* First `lists test on`; `lists test off` or a reboot at the end.
+* During a 320 kbit/s MP3 and a 16/44.1 FLAC: open Playlists, scroll a long
+  list, add an album to the queue and to a list. Underruns stay 0; note the
+  measured `job:lread`, `job:lwrite` and `job:lfolder`.
+* `lfolder` on a card with 128 KiB clusters (256 sectors zeroed in one go):
+  the one step that cannot be cut shorter.
+* The stack's high-water mark after playing a playlist and after Delete.
+* A book read aloud, over music, paused and alone, while a folder of
+  hundreds of songs is added to a list: the reading has no gap.
+* A list with 1,000 missing entries at its start: how long until it plays.

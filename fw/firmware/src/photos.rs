@@ -13,16 +13,14 @@
 //! (`audio::piece_left`).
 //!
 //! **Memory.** All of it is the idle arena and the stream ring; the static
-//! RAM of this file is [`WANTED`] and a flag.
+//! RAM of this file is [`WANTED`].
 
 use core::cell::Cell;
 use core::future::poll_fn;
-use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Poll;
 
-use atj2157_hal::time;
 use critical_section::Mutex;
-use orpheus_apps::browse::{EntryKind, kind_of};
+use orpheus_apps::browse::EntryKind;
 use orpheus_apps::photos::{CELLS, THUMB_H, THUMB_W, cell, tint};
 use orpheus_apps::services::{FileRef, KEPT_TURNS, PicError, PicInfo, PicState};
 use orpheus_audio::SeekSource;
@@ -41,9 +39,6 @@ use crate::pictures::{
 /// Rows of the listing (generation, first row, cells) that wait for a
 /// thumbnail.
 static WANTED: Mutex<Cell<(u32, u32, u16)>> = Mutex::new(Cell::new((0, 0, 0)));
-
-/// A file asked to be deleted is still there (told by `Fw::care_poll`).
-pub static NOT_DELETED: AtomicBool = AtomicBool::new(false);
 
 /// The longest one thumbnail may take; then the picture counts as having
 /// none, as a damaged one does.
@@ -376,22 +371,24 @@ pub async fn wallpaper(vol: &mut Vol, j: &PicJob, bg: u16, alpha: u8) -> PicStat
 // ------------------------------------------------------------ delete
 
 /// Delete the picture `f` (the screen asked, with its name). Only a
-/// picture: whatever else is at that place by now stays.
-pub async fn delete(vol: &mut Vol, f: FileRef) {
+/// picture: whatever else is at that place by now stays. (With `playlists`
+/// the desk deletes files.)
+#[cfg(not(feature = "playlists"))]
+pub async fn delete(vol: &mut Vol, f: FileRef) -> bool {
     let at = Locator { dir: f.dir, index: f.index };
-    let t0 = time::now_us();
+    let t0 = atj2157_hal::time::now_us();
     let mut e = DirEntry::new();
     let mut ok = false;
-    if vol.open_locator(at, &mut e).await.is_ok() && kind_of(e.name(), e.is_dir()) == EntryKind::Image {
+    if vol.open_locator(at, &mut e).await.is_ok()
+        && orpheus_apps::browse::kind_of(e.name(), e.is_dir()) == EntryKind::Image
+    {
         vol.set_write_prefix(None);
         ok = vol.remove_file_at(at, e.name()).await.is_ok() && vol.flush().await.is_ok();
         vol.set_write_prefix(Some("/.orpheus"));
     }
     let mut l = atj2157_hal::log::LineBuf::new();
     l.push_str("photos: delete ").push_str(if ok { "ok, " } else { "failed, " });
-    l.push_u32(((time::now_us() - t0) / 1000) as u32).push_str(" ms");
+    l.push_u32(((atj2157_hal::time::now_us() - t0) / 1000) as u32).push_str(" ms");
     l.emit();
-    if !ok {
-        NOT_DELETED.store(true, Ordering::Relaxed);
-    }
+    ok
 }

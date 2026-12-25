@@ -79,6 +79,8 @@ priority = 3
 entry = "atj2157_hal::rt::irq_dispatch"
 indirect = [
     { callers = ["atj2157_hal::rt::irq_dispatch"], targets = ["atj2157_hal::usb::on_irq"] },
+    # The sound card's packets (feature `usb-audio`), from `iso::service`.
+    { callers = ["atj2157_hal::usb::on_irq"], targets = ["?firmware::uac::on_packet"] },
 ]
 
 # Level 2: the RT executor (software-pended line 9) and its tasks.
@@ -221,6 +223,17 @@ targets = [
 ]
 optional = true
 
+# The sound card (feature `usb-audio`, off in the shipping image): its
+# signals to the card task and the key sender, and the class's futures.
+[[indirect]]
+callers = [
+    "firmware::uac::request",
+    "firmware::uac::test_command",
+    "<firmware::frame::Own<firmware::usbdev::run_uac::*",
+]
+targets = ["embassy_executor::raw::waker::*"]
+optional = true
+
 # `dyn ByteSource` / `dyn SeekSource` (orpheus-audio): the codecs' and the
 # tag reader's input. Implementations: the audio ring, the stream ring and
 # its look-ahead, slices and windows, the tag reader's window, the picture
@@ -266,6 +279,17 @@ callers = [
     "<orpheus_index::extsort::ExtSort>::sort_collected::*",
 ]
 targets = ["orpheus_library::build::pre::*", "orpheus_library::build::str_cmp"]
+
+# Playlists (firmware feature `playlists`: `optional`): the functions in
+# `orpheus_playlist::desk::Config`.
+[[indirect]]
+optional = true
+callers = ["<orpheus_playlist::desk::*", "firmware::playlists::step_now"]
+targets = [
+    "firmware::playlists::left",
+    "orpheus_apps::browse::is_audio_name",
+    "orpheus_apps::browse::natural_cmp",
+]
 
 # Books (firmware feature `books`, off in the shipping image: `optional`):
 # the converter's and the EPUB job's `dyn Sink` (the output buffer, the

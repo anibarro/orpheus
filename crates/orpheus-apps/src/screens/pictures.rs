@@ -28,7 +28,7 @@ use crate::icons;
 #[cfg(feature = "photos")]
 use crate::photos::{Pan, shuffled};
 #[cfg(feature = "photos")]
-use crate::services::{FileOp, KEPT_TURNS, other};
+use crate::services::{FileOp, KEPT_TURNS, other, playlist_event};
 use crate::services::{PicError, PicInfo, PicReq, PicSource, PicState, Services, data};
 #[cfg(feature = "photos")]
 use crate::settings::id;
@@ -121,6 +121,8 @@ struct More {
     /// The file Delete's question is about: the slideshow goes on under it.
     asked: FileRef,
     asked_row: u32,
+    /// It is being deleted.
+    deleting: bool,
     /// The shown file was deleted: without one after it, go back.
     back: bool,
     /// Nothing is left to show.
@@ -267,6 +269,7 @@ impl PictureScreen {
                 once: self.more.once,
                 asked: self.more.asked,
                 asked_row: self.more.asked_row,
+                deleting: self.more.deleting,
                 ..More::default()
             };
         }
@@ -430,12 +433,19 @@ impl PictureScreen {
 
     /// The answer to Delete's question was yes.
     fn delete<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
-        if !cx.svc.file_op(FileOp::Delete(self.more.asked)) {
-            cx.ui.toast(self.lang.get(Str::NotDeleted));
+        // `other::PLAYLIST` says how it went; the picture stays until then.
+        self.more.deleting = cx.svc.file_op(FileOp::Delete(self.more.asked));
+        if !self.more.deleting {
+            cx.ui.toast(self.lang.get(Str::CouldNotChange));
+        }
+    }
+
+    /// A file was deleted.
+    fn deleted<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
+        cx.svc.refresh();
+        if !core::mem::take(&mut self.more.deleting) {
             return;
         }
-        cx.ui.toast(self.lang.get(Str::Deleted));
-        cx.svc.refresh();
         // The one shown, or (a slideshow went on under the question)
         // another: the shown picture stays then, at its new place.
         let forward = Seek { from: self.row, forward: true, wrap: false };
@@ -544,9 +554,17 @@ impl PictureScreen {
                 cx.ui.toast(self.lang.get(s));
                 return None;
             }
-            Event::Service(ServiceEvent::Other { kind: other::NOT_DELETED, .. }) => {
-                cx.ui.toast(self.lang.get(Str::NotDeleted));
-            }
+            Event::Service(ServiceEvent::Other { kind: other::PLAYLIST, value }) => match value {
+                playlist_event::DELETED => self.deleted(cx),
+                playlist_event::FAILED => {
+                    // Still there, or gone already: read again.
+                    if core::mem::take(&mut self.more.deleting) {
+                        cx.svc.refresh();
+                        self.again(cx);
+                    }
+                }
+                _ => return None,
+            },
             Event::Ui(UiEvent::Dialog { id: DLG_DELETE, button: 1 }) => self.delete(cx),
             Event::Ui(UiEvent::Menu { id: mid, value }) => match mid {
                 M_ROT_LEFT | M_ROT_RIGHT => {

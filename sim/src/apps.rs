@@ -1032,6 +1032,10 @@ impl System for HostServices {
     }
 
     fn mini_player(&self) -> Option<MiniPlayer<'_>> {
+        // Kept for the IR remote, whose screens say what goes out.
+        if self.jack.keep {
+            return None;
+        }
         services::mini_player(self)
     }
 

@@ -42,7 +42,7 @@ the player, but not yet tried by a person; the open checks are in
   background; album art from tags or folder covers.
 - **AAC-LC and Apple Lossless** (`.m4a`, `.mp4`, `.aac`; seeking, gapless
   joins): decoders, MP4 container and tags are built and tested on the host
-  and play in the browser version. **Not in the player's firmware yet**: the
+  and part of the browser version. **Not in the player's firmware yet**: the
   image has no room for them (cargo features `aac` and `alac`, off). The
   music library already reads their tags.
 - **MIDI and the synthesiser**: `.mid`, `.midi`, `.kar` and `.rmi` files

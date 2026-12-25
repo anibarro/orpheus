@@ -31,6 +31,9 @@ pub enum Pc {
 
 #[derive(Debug)]
 pub struct SimSoundCard {
+    /// The firmware has the sound card (`set:uacbuilt=0`: without its
+    /// feature `usb-audio`).
+    pub built: bool,
     /// The card is offered.
     on: bool,
     pub pc: Pc,
@@ -51,6 +54,7 @@ pub struct SimSoundCard {
 impl Default for SimSoundCard {
     fn default() -> Self {
         Self {
+            built: true,
             on: false,
             pc: Pc::Off,
             format: Format { rate: 48_000, bits: 16 },
@@ -182,6 +186,10 @@ impl SimSoundCard {
     /// A `set:uac…` of a script; `None`: not one of them.
     pub fn set(&mut self, key: &str, v: &str) -> Option<Result<()>> {
         Some(match key {
+            "uacbuilt" => {
+                self.built = v == "1";
+                Ok(())
+            }
             "uachost" => match v {
                 "off" => Ok(Pc::Off),
                 "ready" => Ok(Pc::Ready),

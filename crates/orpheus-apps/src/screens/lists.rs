@@ -380,6 +380,11 @@ impl ListScreen {
                 match d.kind {
                     Kind::Choice(cs) => {
                         for (i, c) in cs.iter().enumerate() {
+                            // As in the question when a computer is there.
+                            #[cfg(feature = "sound-card")]
+                            if sid == id::USB_WHEN_CONNECTED && i == 5 && !svc.usb_audio_built() {
+                                continue;
+                            }
                             let mut text = StrBuf::<40>::new();
                             settings::format_choice(*c, l, &mut text);
                             // Choices render through the value buffer when

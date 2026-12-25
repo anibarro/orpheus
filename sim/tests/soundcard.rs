@@ -198,3 +198,15 @@ mod settings_effects {
         assert!(!reopened("set:0x1404=1 set:0x1401=2").sys.sound_card.options.monitor);
     }
 }
+
+/// The shipping firmware has no sound card yet: neither the question nor
+/// Settings › USB may offer it, and their other rows stay where they were.
+#[test]
+fn a_firmware_without_the_card_does_not_offer_it() {
+    let mut s =
+        sim("set:uacbuilt=0 set:usb=host expect-screen:UsbConnect down*4 ok up*3 ok expect-screen:Home");
+    assert!(s.sys.log.contains(&Logged::Usb(UsbMode::FileTransfer)));
+    assert_eq!(s.sys.settings.get(USB_WHEN_CONNECTED), 2, "the last row is still Always");
+    // Six rows: the seventh step is back on the first, "When connected".
+    run(&mut s, "prev ok down*8 ok expect-screen:SettingsGroup down*6 ok expect-screen:Choice");
+}

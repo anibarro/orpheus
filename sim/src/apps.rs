@@ -830,7 +830,7 @@ impl SystemService for HostServices {
     }
 
     fn usb_audio_built(&self) -> bool {
-        true
+        self.sound_card.built
     }
 
     fn keys_locked(&self) -> bool {

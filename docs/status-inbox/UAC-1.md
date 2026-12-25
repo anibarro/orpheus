@@ -30,37 +30,51 @@ has run on a player.
   playlist's long work gives way to the next request.
 * Settings matrix: context `speech-sound-card`, ten settings.
 
-**Checks** (host at ac0fee42, clippy of the root workspace after it)
+**The microphone, announced** (the lead's decision, for the owner to know)
 
-* `cargo test --workspace`: 281 test binaries, 2,824 passed, 0 failed, 14
-  ignored. `settings-matrix --check`: 237 settings, 0 errors. fmt; clippy of
-  both workspaces, the firmware also with `usb-audio,jack`.
-* `site --check` **fails**, not by this work: `docs/user/music.md` has 617 words
-  (at most 600) since the merges up to 028e134e.
-* Clippy of the firmware with `--no-default-features --features usb-audio` (not
-  in the gate) fails: `Fw::read_aloud_on` is unused without `speech` (BOOK-3).
-* `usb_uac` fuzzed for 61 s: 1,198,830 runs, no crash.
+* With the reader on: "A computer is recording the microphone" when it begins,
+  on every screen, locked or dark; "The microphone is no longer recorded" when
+  it has been over for a second. The computer gets silence until the first has
+  begun to sound. "Where am I" begins with it on every screen. Rules and
+  bounds: 06 §2.7, `orpheus_ui::a11y::mic`.
+* A program that opens and closes the stream for ten minutes: at most a dozen
+  sentences, whatever its period (seven tried).
+* The card's screen no longer speaks when "In use" and "Ready" change by
+  themselves: it would have followed such a program without end. It is said
+  when the screen opens, with the volume, and by "where am I".
+* With the card on and the reader on, the UI loop runs four times a second:
+  nothing else wakes it when a computer opens a stream.
+* The screen turned off by hand still sends silence (owner).
+
+**Checks** (host at 575a9daa, after the merge of fbc9da31)
+
+* `cargo test --workspace`: 282 test binaries, 2,880 passed, 0 failed, 14
+  ignored. `settings-matrix --check`: 237 settings, 0 errors. `site --check`,
+  fmt, clippy of both workspaces; the firmware also with `--all-features`,
+  `usb-audio,jack`, `usb-audio` without `speech`, and no features.
+* Firmware with the feature off: build, `size --check`, `stack --check`,
+  `check-resident` pass.
+* `usb_uac` fuzzed for 61 s at fa3454af: 1,198,830 runs, no crash; the crate has
+  not changed since.
 * Not run: the complete gate, asan, miri, other packages' fuzz targets, the
-  player (`UAC-2-device.md`, step 15).
+  player (`UAC-2-device.md`, steps 15 and 16).
 
-**Bytes** (playlists, WavPack, APE, MP4 off, as in the shipped image)
+**Bytes** (the shipped set: `speech`, `books`, `read-aloud`)
 
 | | shipped set, off | shipped set, on | no read-aloud, off | no read-aloud, on | budget |
 |---|---|---|---|---|---|
-| resident | 61,420 B | — | 61,396 B | 65,868 B | 61,440 B |
-| .bss + .uninit | 146,576 B | — | 146,512 B | 146,572 B | 147,456 B |
-| stack margin | 4,360 B | — | 4,360 B | −312 B | 4,096 B |
-| code / rodata pages | 127 / 64 | 33 groups of 32 | 127 / 63 | 128 / 64 | 128 / 64 |
-| room for code | 23,533 B | none | 34,173 B | 6,665 B | 16,384 B |
+| resident | 61,180 B | — | 61,156 B | 65,636 B | 61,440 B |
+| .bss + .uninit | 146,880 B | — | 146,816 B | 146,916 B | 147,456 B |
+| stack margin | 4,360 B | — | 4,360 B | −584 B | 4,096 B |
+| code / rodata pages | 128 / 64 | 33 groups of 32 | 127 / 63 | 128 / 64 | 128 / 64 |
+| room for code | 20,001 B | none | 30,548 B | 1,535 B | 16,384 B |
 
-With the shipped features the image with `usb-audio` can no longer be laid out
-(paged code and rodata need 33 groups of 16 KiB, the last with 4,388 B; the
-window holds 32): it waits for PG-4. The other two columns leave `read-aloud`
-out to get the numbers at all. The feature now adds 4,472 B of resident code
-instead of 4,112 B: `apply_level` (254 B) and a longer `fade_out` (338 B) run
-with every packet. B's overlay has to hold them (second paged copies of
-`track`, 252 B, and `fade_out`, as approved; `apply_level` is called by the card
-task as well, so it needs one too).
+With the shipped set the image with `usb-audio` cannot be laid out (paged code
+and rodata need 33 groups of 16 KiB, the last with 9,260 B; the window holds
+32): it waits for PG-4. The other two columns leave `read-aloud` out to get the
+numbers at all. The feature adds 4,480 B of resident code there (4,112 B before
+the speech): `apply_level` (254 B) and a longer `fade_out` (338 B) run with every
+packet. B's overlay gets second paged copies of both and of `track` (252 B).
 
 ### 2026-12-25 — UAC-1…4: the USB sound card, host side and firmware build (worker, no player)
 

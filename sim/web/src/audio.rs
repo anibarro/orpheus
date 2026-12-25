@@ -388,7 +388,13 @@ async fn decode(
         }
     }
     let format = format.ok_or("not a sound file")?;
-    let hint = ContainerInfo { format, ..ContainerInfo::default() };
+    let mp4 = match format {
+        orpheus_audio::Format::Mp4 => {
+            Some(orpheus_codecs::mp4::read_all(&mut src).map_err(|_| "format not supported")?)
+        }
+        _ => None,
+    };
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let plan = loop {
         match orpheus_codecs::inspect(format, &src, &hint) {
             Ok(p) => break p,
@@ -487,6 +493,7 @@ async fn decode(
                 }
             }
             Ok(Step::NeedData(_)) if !src.at_end() => src.refill(),
+            Ok(Step::Goto(p)) => src.seek(p).map_err(|_| "file cut off")?,
             Ok(Step::NeedData(_) | Step::EndOfStream) => {
                 stretched(sh, &mut tempo, None, ch);
                 return Ok(());
@@ -1070,6 +1077,8 @@ mod tests {
         assert_eq!(stretch_room(55_140), Some(stretch::STATE_BYTES), "Vorbis q10");
         assert_eq!(stretch_room(60_032), Some(2352), "Opus, stereo");
         assert_eq!(stretch_room(5_444), Some(stretch::STATE_BYTES), "WavPack, any file");
+        assert_eq!(stretch_room(33_476), Some(stretch::STATE_BYTES), "AAC in MP4");
+        assert_eq!(stretch_room(36_864), Some(stretch::STATE_BYTES), "ALAC");
         assert_eq!(stretch_room(25 * 1024), Some(stretch::STATE_BYTES), "Monkey's Audio, the longest file");
         // FLAC in stereo takes 8 bytes a frame of its largest block.
         let flac = |block: usize| 38_413 + (block - 4608) * 8;

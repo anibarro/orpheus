@@ -110,7 +110,8 @@ option).
 ```
 
 * **Status bar** (14 px): left, clock `HH:MM` (or the screen title when the
-  clock is disabled); right to left: battery (5-segment glyph, bolt when
+  clock is disabled); right to left: battery (5-segment glyph, then a red
+  microphone while a computer records it, 06 §2.7; bolt when
   charging, red below 10 %), Bluetooth (off: hidden; on: outline; connected:
   filled; streaming: filled + waves), audio source state (▶ ❙❙ ● FM), lock,
   sleep-timer moon, alarm bell, USB/SD activity dot. Icons are 10 × 10 px
@@ -346,12 +347,27 @@ always carry the same sound; the setting 0x0604 is kept in the store,
 Shown when a host (not a charger) is detected, unless a default is set:
 
 Charge only · File transfer (card reader) · Present disk image… · Keyboard
-(types one-time codes) · USB audio (if built) · [Always do this].
+(types one-time codes) · Sound card (if built) · [Always do this].
 
 In File transfer mode the screen shows a large USB glyph, the transfer
 direction and rate, and "Eject on the computer before unplugging". Playback
 stops because the card belongs to the host. Back asks to disconnect (soft
 detach) and returns to the previous screen once the host has released the card.
+
+**Sound card (UAC-4, built in the simulator; in the firmware behind
+`usb-audio`).** Also Settings › USB › Sound card, and a value of "When
+connected". The first time, a notice says that the headphone jack must not
+drive equipment sharing ground with the computer (07 §7); nothing is offered
+to the computer before OK. The screen: state and class version, playback
+format with its level and volume, the input's source and format with its
+level and gain, the route (headphones, and the Bluetooth device) or the
+number of gaps. OK plays/pauses on the computer, Prev/Next change its track,
+the volume keys change its volume (all with the screen off too); Up/Down
+change the player's own volume. Menu: mute the computer, the player, the
+input; input gain; source (microphone, FM radio, what is played, no input);
+channels; monitor; USB Audio version. Back asks while a stream is open, then
+takes the card away. While a computer records the microphone, every screen
+shows a red microphone and stays lit (06 §2.7, with what ends the card).
 
 ### 6.6 Errors
 
@@ -472,7 +488,9 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   track's own time; a gapless join stays gapless. A MIDI file, and one
   whose decoder leaves the stretch no memory (04 §5.1 lists them), play at 1×
   and the row then shows 1.0× (`PlayerState::fixed_speed`). In the firmware
-  Speed is its feature `speed`, on by default.
+  Speed is its feature `speed`, off by default until PG-4 (04 §5.1): the
+  player does not offer it yet. A decoder that does not keep up at a faster
+  speed plays the rest of its track at 1×, and the row says so.
   The setting is kept and applies to the next track that can be stretched.
 * **Skips and seeks** fade out and in over 10 ms.
 * **Levels** shows the sound being played, on the player and in the

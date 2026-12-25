@@ -181,8 +181,8 @@ are budgets to design against and are replaced by measured numbers in
 | A | Speex (Ogg) | 12 KiB | Narrow/wide/ultra-wide band |
 | B | AAC-LC (MP4/M4A, ADTS) | 40 KiB | No SBR/PS in v1 (HE-AAC plays its LC core at half rate) |
 | B | ALAC (MP4) | 40 KiB | Block ≤ 4096 |
-| B | WavPack (lossless and hybrid lossy) | 5.5 KiB (budget 24) | Built (AU-11, §4.5); no `.wvc`, DSD or more than 2 channels |
-| B | Monkey's Audio (APE) | 9 KiB + 4 B per APE frame, at most 25 KiB (budget 40) | Built (AU-11, §4.5): Fast, Normal, High levels, version 3.99 on; Extra High/Insane refused (CPU) |
+| B | WavPack (lossless and hybrid lossy) | 5.5 KiB (budget 24) | Built (AU-11, §4.6); no `.wvc`, DSD or more than 2 channels |
+| B | Monkey's Audio (APE) | 9 KiB + 4 B per APE frame, at most 25 KiB (budget 40) | Built (AU-11, §4.6): Fast, Normal, High levels, version 3.99 on; Extra High/Insane refused (CPU) |
 | C | WMA Standard | — | Only if a permissively licensed reference can be ported; the stock firmware has it, so parity is desirable but not required |
 | C | Tracker modules (MOD, S3M, XM) | file size | Files that fit the arena only |
 | C | CUE sheets, `.m3u/.m3u8`, `.pls` | — | Index and playlist formats, not codecs |
@@ -210,7 +210,7 @@ starting points:
 | Vorbis | Tremor (low-memory branch) | BSD-3 |
 | Opus | libopus fixed-point decoder (RFC 6716) | BSD-3 |
 | Speex | libspeex fixed-point decoder | BSD-3 |
-| AAC-LC | ISO reference behaviour; Symphonia's decoder as Rust prior art | MPL-2.0 (file-level copyleft; decide per D-1) |
+| AAC-LC | ISO 14496-3's behaviour (AU-10); code books and band tables from the VisualOn AAC encoder | Apache-2.0 |
 | ALAC | Apple ALAC | Apache-2.0 |
 | WavPack | WavPack 5.8.1 (the library the "tiny decoder" is cut from) | BSD-3 |
 | APE | Monkey's Audio SDK 13.73 | BSD-3 (checked 2026-12-25 in its `License.txt` and on its site; another version's own text would have to be checked) |
@@ -271,7 +271,58 @@ embedded USLT/`LYRICS`. Album art: embedded picture, else `cover.jpg`,
 `folder.jpg`, `front.jpg`, `AlbumArt*.jpg` in the file's directory; decoded
 once to a 56 × 56 RGB565 thumbnail cached under `.orpheus/cache/art/`.
 
-### 4.5 As built: WavPack and Monkey's Audio (AU-11, 2026-12-25)
+### 4.5 MP4, AAC-LC and ALAC (as built, AU-10, 2026-12-25)
+
+**Stages.** The probe knows MP4 files (`Format::Mp4`) and raw AAC frames
+(`Format::Adts`, two headers in a row). An MP4 file has one stage more than
+the others: `orpheus_mp4::Head::step` walks the boxes before `inspect` and
+asks its caller for bytes (`NeedData`) or another place in the file
+(`Goto`), so `moov` may lie before or after the media and nothing of it is
+buffered. Its result, `Mp4Track` (codec, configuration, table places,
+trimming), goes to the decoder in `ContainerInfo::mp4`. Decoders may answer
+`Step::Goto(offset)`: the source moves there and calls again.
+
+**Tables.** `orpheus_mp4::Track` keeps two windows of the sample tables in
+the arena (256 chunks, 256 sizes; about 3 KiB) and visits the tables again
+when one runs out. While frames end where the table says and chunks follow
+each other, sizes are not read, so that a song in one piece costs one visit;
+after a damaged frame they are, so that only that frame is lost. `stco` and
+`co64`, constant and listed sizes, QuickTime sample descriptions. Fragmented
+files are refused.
+
+**Gapless.** `iTunSMPB`, else the edit list, else the samples' playing time
+(ALAC's short last frame). Raw AAC has no such information and plays whole.
+
+**AAC-LC** (`orpheus-codec-aac`): all of the LC syntax in mono and stereo at
+the twelve rates from 8 to 96 kHz, 1024-sample frames. HE-AAC plays its core.
+Refused: Main, SSR, LTP, 960-sample frames, more than two channels; a
+coupling channel makes its frame undecodable. Single-precision floats. The
+overlap is kept as half a DCT-IV per channel, unfolded when the next frame
+needs it. The seed of the noise bands comes from the frame number, so that a
+seek plays the same samples as playing through. Intensity bands under the
+"all bands" mask are phase-inverted like those with a mask bit of their own:
+the specification's text was not at hand to settle this; ffmpeg writes and
+plays it so.
+
+**ALAC** (`orpheus-codec-alac`): 16, 20 and 24 bits, mono and stereo, frames
+of up to 4096 samples. A 24-bit stereo frame may exceed the firmware's
+16 KiB ring, so the decoder stops and goes on inside a frame, 256 samples at
+a time. Refused: 32 bits, more channels, longer frames.
+
+**Memory.** Everything is in the arena: AAC 33,476 B (stereo, MP4) or
+30,404 B (ADTS), ALAC 36,864 B; all below the 40 KiB of §4.1.
+
+**Conformance** (against ffmpeg, `cargo xtask test codecs`): ALAC bit-exact.
+AAC: rms error at most −100 dBFS and 16 LSB (measured: −114 dBFS or better;
+1 LSB, but 9 LSB in one generated stream whose noise shaping filter runs to
+nine times full scale); files with noise bands have random values, so there
+the level of each band down to 50 dB below the loudest must be within 1 dB. Besides
+ffmpeg's own encoder, two generators write streams that use all of the
+syntax at random (`conformance/src/aacgen.rs`, `alacgen.rs`), since that
+encoder leaves out pulses, mixed window shapes, most predictor orders and
+20 bits.
+
+### 4.6 As built: WavPack and Monkey's Audio (AU-11, 2026-12-25)
 
 `crates/codecs/wavpack` and `crates/codecs/ape`, rewritten in Rust from the
 two BSD-3 references (§4.2), without `unsafe` and allocation. Host only so
@@ -378,6 +429,7 @@ speed, the other fades and the Levels tap are new.
   | A Vorbis file whose set-up needs 60,041 to 62,384 B | | refused |
   | WavPack, any file | 5,444 B | 4,096 B |
   | Monkey's Audio, by its length | 9,176 B to about 25 KiB | 4,096 B |
+  | AAC in MP4; ALAC | 33,476 B; 36,864 B | 4,096 B |
   | MIDI | the whole pool | refused |
 
   (FLAC or Vorbis files that need more do not open at all.) Refused: the

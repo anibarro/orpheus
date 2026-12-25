@@ -26,6 +26,8 @@ pub mod screens;
 pub mod seq;
 pub mod services;
 pub mod settings;
+#[cfg(feature = "sound-card")]
+pub mod soundcard;
 pub mod strings;
 pub mod tools;
 

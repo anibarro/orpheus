@@ -44,7 +44,7 @@ talk to the player.
 | `xtask build [--release] [--layout dual\|full] [--features …]` | Build the firmware ELF, then run `pagelink`; outputs `target/orpheus/firmware.yfw` (partition image), `resident.bin`, `pages.bin`, `firmware.map`, `layout.json` |
 | `xtask pagelink` | The two-pass link and page packing (02 §"Demand paging") |
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
-| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section (§4.3) |
+| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` matches; the resident per-block code has no unlisted paged neighbour (§4.3) |
 | `xtask sim [--script file] [--shot dir]` | Run the desktop simulator, optionally scripted and headless |
 | `xtask test [host\|golden\|codecs\|fuzz-smoke\|all]` | Host test suites (§3) |
 | `xtask test fuzz-seeds` | Rewrite the committed seed inputs of every fuzz target (§3.4) |
@@ -149,12 +149,14 @@ impulses, multitone, silence, a 20 s music-like mix) at every supported sample
 rate, channel layout and a spread of bitrates and encoder modes (CBR/VBR/joint
 stereo; FLAC levels 0–8 and block sizes; Vorbis q0–q10; Opus 16–256 kbit/s in
 SILK, CELT and hybrid ranges; ADPCM variants; with and without tags, gapless
-info and seek tables). Reference decodes come from `ffmpeg`.
+info and seek tables). Reference decodes come from `ffmpeg`. AAC and ALAC
+streams that use the syntax ffmpeg's encoder leaves out come from generators
+in the harness (`orpheus-codec-conformance gen DIR`, AU-10).
 
 | Check | Threshold |
 |---|---|
 | Lossless formats (WAV, FLAC, ALAC, APE, WavPack lossless) | Bit-exact; FLAC also verifies the MD5 in STREAMINFO |
-| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample) |
+| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample). AAC (AU-10): ≤ −100 dBFS and 16 LSB; where bands are coded as noise, the level of each band within 1 dB |
 | Seeking | After seeking to 20 random positions, output from the seek point matches the linear decode from the same frame boundary |
 | Robustness | Truncated and bit-flipped files: decoder returns an error or resynchronises; never panics, never loops forever (iteration budget), never reads out of bounds (run under Miri for the small codecs, plain tests + fuzzing for the rest) |
 | Memory | Each decoder runs inside its fixed arena size (04-audio table); the test harness arena fails the test on exhaustion and reports the high-water mark |
@@ -413,6 +415,38 @@ resident. `xtask check-resident`:
    printing the chain `vector → … → offender`;
 5. lists indirect calls (`blx rN`) found in the walk so that a human or the
    worker can confirm their targets are covered by `#[resident_root]`.
+
+Two more checks on `resident.toml` itself (2026-12-25, AU-6; for the
+`firmware` image, whose lists they are):
+
+6. **Every pattern matches something.** Not only a root: every entry of
+   `[resident]`, `[paged]`, `[bin.firmware.*]` (symbols, sections, files,
+   exclude, the border's lists) that matches no section of the image is an
+   error. A leading `?` marks one that may match nothing (a feature a build
+   leaves out, a function the compiler inlines at present), with the reason
+   in a comment beside or above it.
+7. **The border of the resident per-block code** (`[bin.firmware.border]`).
+   `of` names the code whose resident functions form the set (the DSP chain
+   and the MP3 kernels). A paged function they call, or one that calls into
+   them, must be in a `hot.toml` cluster or in `calls` / `callers` with the
+   reason. So per-sample code split off under a new name is found at the call
+   to it, with its size, even when every pattern still matches.
+
+   Tried on the case it is for (2026-12-24: 5,916 B of the chain's stages
+   paged, all gates green): with that change put back, both checks fail
+   (7 patterns without a match; `Chain::process -> Chain::stages (5916 B
+   paged)`).
+
+   **Not seen**: resident code inlined into a paged function (no call is
+   left; check 6 sees it only if the pattern then matches nothing and has no
+   `?`); calls through a function pointer or a trait object; a paged
+   function that only paged code calls, so one split off a cluster's function
+   (`xtask stack --check` counts those for clusters with `from`); constants
+   that moved; per-block code outside `of`. That a cluster is still a good
+   place is `xtask stack --check`'s and the profiler's question.
+
+The check reads the last image built: after a failed build it repeats the
+answer for the one before.
 
 The run-time counterpart: the fault handler records "fault taken while an
 exception was active" with the stacked PC in the persistent trace (02

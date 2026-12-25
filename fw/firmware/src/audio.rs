@@ -407,6 +407,13 @@ pub(crate) fn boost(on: bool) {
     dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
 }
 
+/// Clock floor Mid while the USB sound card is offered (M16).
+#[cfg(feature = "usb-audio")]
+pub(crate) fn uac_floor(on: bool) {
+    CODEC_FLOOR.store(u8::from(on), Ordering::Relaxed);
+    dsp_clock_floor(false);
+}
+
 /// Clock floor High while Books has card work and a track plays (the
 /// card task: `chore_due` while playing, `books` when the work is done).
 /// At Base an MP3 at 48 kHz left the DAC 2,283 frames ahead after every
@@ -1674,7 +1681,9 @@ fn inspect_head(src: &mut orpheus_audio::WindowSource<'_>, ext: Option<&[u8]>) -
     for _ in 0..16 {
         match probe(&*src, ext) {
             Probe::Found(format) => {
-                let hint = ContainerInfo { format, gapless: None, stream_len: None };
+                // An MP4's tables may be anywhere in it: found at the
+                // hand-over, through the ring.
+                let hint = ContainerInfo { format, ..ContainerInfo::default() };
                 let start = src.position();
                 return match orpheus_codecs::inspect(format, &*src, &hint) {
                     Ok(plan) => HeadStep::Ready(Prepared { format, plan, start }),
@@ -2609,6 +2618,17 @@ async fn play_block(
             b.serve_due = true;
             Went::On
         }
+        Ok(Step::Goto(p)) => {
+            // The next data is elsewhere (an MP4's tables, media in parts).
+            ring.s.skip_to(p);
+            let (a, head) = (now32(), out.headroom());
+            {
+                let _urgent = yoton_bsp::card::Urgent::enter();
+                ring.fill_in(vol, None, head >= ROOMY).await;
+            }
+            note(UB_FILL, a);
+            Went::On
+        }
         Ok(Step::EndOfStream) => {
             b.natural = true;
             Went::End(Ok(End::Idle))
@@ -2621,6 +2641,40 @@ async fn play_block(
             Went::On
         }
     }
+}
+
+/// The container stage of an MP4 file (AU-10): walk to its audio track,
+/// reading at the few places its boxes are. The track lies at the start of
+/// the arena while the file plays (in the playback future it would be
+/// static RAM for every format; in `play_file`'s frame, stack under all it
+/// calls); returns it and the rest of the arena.
+#[cfg(feature = "mp4")]
+async fn locate<'a>(
+    vol: &mut Volume<'static, Card>,
+    ring: &mut Ring,
+    arena: &'a mut [u8],
+) -> Result<(&'a orpheus_audio::mp4::Mp4Track, &'a mut [u8]), &'static [u8]> {
+    use crate::pictures::place;
+    use orpheus_codecs::mp4::{Head, HeadStep};
+    const FULL: &[u8] = b"arena too small";
+    const BAD: &[u8] = b"unsupported stream";
+    let (h, _) = place(&mut *arena, Head::new).ok_or(FULL)?;
+    // A few steps per box; damaged files end long before.
+    for _ in 0..4096 {
+        match h.step(ring).map_err(|_| BAD)? {
+            HeadStep::Done(t) => {
+                // The next file is read ahead after the media data.
+                ring.s.limit(t.media_end);
+                let (t, rest) = place(arena, || t).ok_or(FULL)?;
+                return Ok((t, rest));
+            }
+            HeadStep::Goto(p) => ring.s.skip_to(p),
+            HeadStep::NeedData(_) if ring.eof() => break,
+            HeadStep::NeedData(_) => {}
+        }
+        ring.fill(vol, None).await;
+    }
+    Err(BAD)
 }
 
 /// Play the ring's file (`Ring::file`).
@@ -2677,12 +2731,22 @@ async fn play_file(
             }
         }
     };
-    let hint = ContainerInfo { format, gapless: None, stream_len: None };
+    #[cfg(feature = "mp4")]
+    let (mp4, arena) = if format == orpheus_audio::Format::Mp4 {
+        let (t, rest) = Apart(locate(vol, ring, arena)).await?;
+        (Some(t), rest)
+    } else {
+        (None, arena)
+    };
+    #[cfg(not(feature = "mp4"))]
+    let mp4 = None;
+    // (Built where it is used: across an `await` it would be static RAM.)
+    let hint = || ContainerInfo { format, mp4, ..ContainerInfo::default() };
     let plan = if let Some(p) = prepared {
         p.plan
     } else {
         loop {
-            match orpheus_codecs::inspect(format, ring, &hint) {
+            match orpheus_codecs::inspect(format, ring, &hint()) {
                 Ok(p) => break p,
                 Err(OpenError::NeedData(_)) if !ring.eof() => {
                     ring.fill(vol, None).await;
@@ -2726,7 +2790,7 @@ async fn play_file(
     // used by reference: moved out of the `Result` by value it took two
     // copies (976 B each) in this poll function's frame, above the playback
     // loop's deepest chains (VER-10).
-    let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint);
+    let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint());
     let Ok((dec, info)) = &mut opened else { return Err(b"open decoder failed") };
     let info: &orpheus_audio::StreamInfo = info;
     if info.channels == 0 || info.channels > 2 {
@@ -2751,9 +2815,14 @@ async fn play_file(
     // Monkey's Audio by estimate (AU-11, 04 §4.3): up to about 1,000 and
     // 1,700 cycles per frame.
     use orpheus_power::governor::{Decoding, track_floor};
-    let d = match codec_name(ext) {
-        "Vorbis" | "Opus" | "APE" => Decoding::Paged,
-        "FLAC" | "WavPack" => Decoding::Blocky,
+    // An .m4a may hold either codec.
+    let codec = || match info.codec {
+        orpheus_audio::CodecId::Alac => "ALAC",
+        _ => codec_name(ext),
+    };
+    let d = match codec() {
+        "Vorbis" | "Opus" | "AAC" | "APE" => Decoding::Paged,
+        "FLAC" | "ALAC" | "WavPack" => Decoding::Blocky,
         _ => Decoding::Light,
     };
     let floor = track_floor(d, info.rate);
@@ -2792,7 +2861,7 @@ async fn play_file(
         paused: st.paused,
         start_ms: ms_at(rate, pos),
         duration_ms,
-        codec: codec_name(ext),
+        codec: codec(),
         rate: info.rate,
         channels: info.channels,
         bits: info.bits,
@@ -3533,6 +3602,32 @@ static SINE: [i16; 32] = [
     -3062, -4445, -5657, -6652, -7391, -7846, -8000, -7846, -7391, -6652, -5657, -4445, -3062, -1561,
 ];
 
+/// The alert's sound at `rate`: four 100 ms beeps of 2 kHz, 100 ms apart,
+/// every 1.2 s.
+pub(crate) struct Beeps {
+    step: u32,
+    beep: u32,
+    cycle: u32,
+    phase: u32,
+    n: u32,
+}
+
+impl Beeps {
+    pub(crate) fn new(rate: u32) -> Beeps {
+        let step = ((2000u64 << 32) / u64::from(rate.max(1))) as u32;
+        Beeps { step, beep: (rate / 10).max(1), cycle: (rate * 6 / 5).max(1), phase: 0, n: 0 }
+    }
+
+    pub(crate) fn next(&mut self) -> i16 {
+        let t = self.n % self.cycle;
+        let on = t < 8 * self.beep && (t / self.beep) % 2 == 0;
+        let v = if on { SINE.get((self.phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
+        self.phase = self.phase.wrapping_add(self.step);
+        self.n = self.n.wrapping_add(1);
+        v
+    }
+}
+
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
 /// for the card task (it comes back to sound on). At most a minute (the
@@ -3546,20 +3641,11 @@ async fn alert_tone(out: &mut PcmOut) {
     if !out.running {
         dac::set_rate(rate);
     }
-    let step = ((2000u64 << 32) / u64::from(rate)) as u32;
-    let beep = (rate / 10).max(1);
-    let cycle = rate * 6 / 5;
-    let mut phase = 0u32;
-    let mut n = 0u32;
+    let mut beeps = Beeps::new(rate);
     let t0 = time::now_us();
     while ALERT.load(Ordering::Relaxed) && !work_waiting() && time::now_us() - t0 < 61_000_000 {
         for _ in 0..256 {
-            let t = n % cycle;
-            let on = t < 8 * beep && (t / beep) % 2 == 0;
-            let v = if on { SINE.get((phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
-            phase = phase.wrapping_add(step);
-            n = n.wrapping_add(1);
-            let s = u32::from(v as u16);
+            let s = u32::from(beeps.next() as u16);
             out.push(s | s << 16).await;
         }
     }
@@ -4192,10 +4278,17 @@ async fn open_card(slot: &mut Option<Volume<'static, Card>>) -> bool {
     true
 }
 
-/// DAC up, the card opened and mounted into `slot`, the state loaded.
-async fn start(slot: &mut Option<Volume<'static, Card>>) -> Option<(&'static mut [u8], &'static mut Server)> {
+/// [`on_dac_dma`] at every half of the PCM ring (off while the USB sound card
+/// runs a ring of its own there, `crate::uac`).
+pub(crate) fn dac_irq() {
+    dma::clear(DAC_CH);
     // SAFETY: DMA channel 5 is the DAC's.
     unsafe { DmaCh::steal(DAC_CH) }.enable_irq_with(on_dac_dma, Level::Deadline);
+}
+
+/// DAC up, the card opened and mounted into `slot`, the state loaded.
+async fn start(slot: &mut Option<Volume<'static, Card>>) -> Option<(&'static mut [u8], &'static mut Server)> {
+    dac_irq();
     dac::power_up(44100, dac::VOL_0DB - 40);
     atj2157_hal::log::line(b"audio: dac up");
     if !Apart(open_card(slot)).await {
@@ -4392,6 +4485,12 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             Either3::Third(Either::Second(crate::rec::Cmd::Jack)) => {
                 speech::end_alone();
                 return Idle::Jack;
+            }
+            #[cfg(feature = "usb-audio")]
+            Either3::Third(Either::Second(crate::rec::Cmd::SoundCard)) => {
+                speech::end_alone();
+                Apart(crate::uac::run(vol, srv, arena)).await;
+                continue;
             }
             Either3::Third(Either::Second(c)) => {
                 // Recording (AU-13): the arena is the recorder's until it

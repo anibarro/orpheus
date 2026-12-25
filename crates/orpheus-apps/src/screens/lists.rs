@@ -222,6 +222,8 @@ const fn action_code(a: Action) -> u16 {
         Action::FactoryReset => 8,
         Action::Recovery => 9,
         Action::Developer => 10,
+        #[cfg(feature = "sound-card")]
+        Action::SoundCard => 11,
     }
 }
 
@@ -339,6 +341,10 @@ impl ListScreen {
                     if s.kind == Kind::Action(Action::Developer) && !svc.developer() {
                         continue;
                     }
+                    #[cfg(feature = "sound-card")]
+                    if s.kind == Kind::Action(Action::SoundCard) && !svc.usb_audio_built() {
+                        continue;
+                    }
                     let v = svc.setting(s.id);
                     let Some(r) = rows.push(l.get(s.label), s.id.0) else { break };
                     match s.kind {
@@ -381,6 +387,11 @@ impl ListScreen {
                 match d.kind {
                     Kind::Choice(cs) => {
                         for (i, c) in cs.iter().enumerate() {
+                            // As in the question when a computer is there.
+                            #[cfg(feature = "sound-card")]
+                            if sid == id::USB_WHEN_CONNECTED && i == 5 && !svc.usb_audio_built() {
+                                continue;
+                            }
                             let mut text = StrBuf::<40>::new();
                             settings::format_choice(*c, l, &mut text);
                             // Choices render through the value buffer when
@@ -706,6 +717,8 @@ impl ListScreen {
                     Kind::Action(Action::SetTime) => Nav::Push(PICKER, Arg(0)),
                     Kind::Action(Action::SetDate) => Nav::Push(PICKER, Arg(1)),
                     Kind::Action(Action::Developer) => Nav::Push(DEVELOPER, Arg(0)),
+                    #[cfg(feature = "sound-card")]
+                    Kind::Action(Action::SoundCard) => Nav::Push(super::SOUND_CARD, Arg(0)),
                     Kind::Action(Action::CheckCard) => {
                         Self::storage(cx, lang, StorageRequest::CheckCard);
                         Nav::Stay
@@ -825,6 +838,14 @@ impl ListScreen {
                         cx.svc.set_setting(id::USB_WHEN_CONNECTED, 4);
                     }
                     return Nav::Replace(super::USB_DRIVE, Arg(0));
+                }
+                #[cfg(feature = "sound-card")]
+                if tag == 4 {
+                    // Its screen offers the card (after the notice).
+                    if self.always {
+                        cx.svc.set_setting(id::USB_WHEN_CONNECTED, 5);
+                    }
+                    return Nav::Replace(super::SOUND_CARD, Arg(0));
                 }
                 let mode = match tag {
                     1 => UsbMode::FileTransfer,

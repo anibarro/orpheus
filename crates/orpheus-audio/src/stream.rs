@@ -103,13 +103,17 @@ pub enum Step<'a> {
     /// `n` is larger than what is buffered now and at most
     /// [`crate::MAX_PEEK`].
     NeedData(usize),
+    /// Move the read position to this offset of the file and call again
+    /// (the MP4 decoders: a sample table, media data that does not follow
+    /// on). Never the position the source is at.
+    Goto(u64),
     /// The stream is finished; further calls return `EndOfStream` again.
     EndOfStream,
 }
 
 /// What the container layer knows when the decoder is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ContainerInfo {
+pub struct ContainerInfo<'t> {
     /// Format found by [`crate::probe()`].
     pub format: Format,
     /// Gapless information found in tags outside the codec stream (iTunSMPB
@@ -118,6 +122,10 @@ pub struct ContainerInfo {
     /// Length of the codec stream when known (file length minus trailing
     /// tags), counted from the decoder's start position.
     pub stream_len: Option<u64>,
+    /// The audio track of an MP4 file ([`Format::Mp4`]), found before the
+    /// decoder opens. (Borrowed: the firmware keeps this struct in static
+    /// RAM, and the track in the arena.)
+    pub mp4: Option<&'t crate::mp4::Mp4Track>,
 }
 
 /// Why a stream cannot be played. Reported to the user (04 §1 item 4).

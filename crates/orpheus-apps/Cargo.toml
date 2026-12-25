@@ -80,6 +80,11 @@ speed = []
 # speech voice (`read_aloud`): its keys, menu rows, settings (the word
 # 0x0F81) and the marked sentence.
 read-aloud = ["books", "screen-reader"]
+# M16 USB sound card (UAC-4, 06 §2.7): its screen, settings (the word
+# 0x1480), strings and `SoundCardService`. On in the simulator and the
+# browser build; not in the firmware's defaults (its feature `usb-audio`)
+# until the controller's isochronous endpoints are measured (UAC-0).
+sound-card = []
 
 [lints]
 workspace = true

@@ -59,7 +59,8 @@ dropout at the start of a track (known issue).
 * On a track in Up next: **Remove from queue**, **Move up**, **Move down**
 * **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a
   piece. Very low notes can warble. MIDI files always play at 1.0×, and the
-  menu shows that. In the simulator; **in progress** on the player
+  menu shows that. In the simulator; not on the player yet (**in progress**:
+  it has no room there)
 
 ## Sound
 

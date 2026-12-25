@@ -422,6 +422,7 @@ pub fn try_request(r: Req) -> bool {
 }
 
 /// Send a player request; false if the queue is full.
+#[inline(never)] // named in stack.toml
 pub fn play(r: PlayReq) -> bool {
     PLAY.try_send(r).is_ok()
 }

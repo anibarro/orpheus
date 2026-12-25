@@ -1380,6 +1380,14 @@ pub use crate::jack::JackService as JackPart;
 pub trait JackPart {}
 #[cfg(not(feature = "jack"))]
 impl<T: ?Sized> JackPart for T {}
+/// The USB sound card's service (M16) with the `sound-card` feature;
+/// without it, a part every type has.
+#[cfg(feature = "sound-card")]
+pub use crate::soundcard::SoundCardService as SoundCardPart;
+#[cfg(not(feature = "sound-card"))]
+pub trait SoundCardPart {}
+#[cfg(not(feature = "sound-card"))]
+impl<T: ?Sized> SoundCardPart for T {}
 
 /// Everything the apps need. Implemented automatically for any type with
 /// all the parts; the toolkit's `System` (status bar, volume, mini-player)
@@ -1411,6 +1419,7 @@ pub trait Services:
     + BooksPart
     + SeqPart
     + JackPart
+    + SoundCardPart
 {
 }
 
@@ -1440,6 +1449,7 @@ impl<T> Services for T where
         + BooksPart
         + SeqPart
         + JackPart
+        + SoundCardPart
 {
 }
 
@@ -1478,6 +1488,7 @@ where
         sleep_timer: s.sleep_timer_left().is_some(),
         alarm,
         activity: tools.stopwatch.running(),
+        mic: false,
     }
 }
 

@@ -1,9 +1,10 @@
 //! Playing time from the first bytes of a stream, where the format puts it
 //! there: FLAC `STREAMINFO`, the MPEG Xing/Info/VBRI header (or the
 //! bitrate of a constant-rate stream), WAV `fmt `/`data`, AIFF `COMM`, the
-//! first WavPack block header, the Monkey's Audio header.
+//! first WavPack block header, the Monkey's Audio header; for raw AAC (which
+//! says nowhere) an estimate from its first frames' size.
 
-use orpheus_audio::probe::{MpegHeader, Sync, find_mpeg_sync};
+use orpheus_audio::probe::{AdtsHeader, MpegHeader, Sync, find_mpeg_sync};
 use orpheus_audio::{Format, View};
 
 fn be32(b: &[u8], o: usize) -> Option<u32> {
@@ -27,6 +28,8 @@ pub fn duration_ms(format: Format, head: &[u8], head_at: u64, file_len: u64) -> 
         Format::Mpeg => mpeg(head, file_len.saturating_sub(head_at)),
         Format::Wav => wav(head),
         Format::Aiff => aiff(head),
+        // `.aac` files are looked up as MP4 by their extension.
+        Format::Adts | Format::Mp4 => adts(head, file_len.saturating_sub(head_at)),
         Format::WavPack => wavpack(head),
         Format::Ape => ape(head),
         _ => None,
@@ -77,6 +80,21 @@ fn mpeg(h: &[u8], stream_len: u64) -> Option<u32> {
     // at most 128 + a few hundred bytes).
     let bytes = stream_len.saturating_sub(at as u64);
     Some((bytes.saturating_mul(8) / u64::from(hdr.bitrate)).min(u64::from(u32::MAX)) as u32)
+}
+
+fn adts(h: &[u8], stream_len: u64) -> Option<u32> {
+    let v = View::new(h, &[]);
+    let first = AdtsHeader::parse(v.array(0)?)?;
+    let (mut at, mut blocks) = (0usize, 0u64);
+    while let Some(f) = v.array(at).and_then(AdtsHeader::parse).filter(|f| first.compatible(f)) {
+        at += f.len as usize;
+        blocks += u64::from(f.blocks);
+    }
+    // One frame proves nothing.
+    if blocks < 2 {
+        return None;
+    }
+    ms(stream_len.saturating_mul(1024 * blocks) / at as u64, first.rate())
 }
 
 fn wav(h: &[u8]) -> Option<u32> {
@@ -208,6 +226,22 @@ mod tests {
         x[4 + 40..4 + 44].copy_from_slice(&3828u32.to_be_bytes());
         // 3828 frames × 1152 / 44100 = 99.99 s.
         assert_eq!(duration_ms(Format::Mpeg, &x, 0, 1_600_000), Some(99_996));
+    }
+
+    #[test]
+    fn adts_estimate() {
+        // 44.1 kHz stereo, frames of 400 and 336 bytes: 368 on average.
+        let mut s = Vec::new();
+        for n in [400usize, 336, 400, 336] {
+            let l = n as u32;
+            s.extend([0xFF, 0xF1, 0x50, 0x80 | (l >> 11) as u8, (l >> 3) as u8, (l << 5) as u8 | 0x1F, 0xFC]);
+            s.resize(s.len() + n - 7, 0);
+        }
+        // 4307 frames × 1024 / 44100 = 100 s.
+        let d = duration_ms(Format::Mp4, &s, 0, 368 * 4307).unwrap();
+        assert!((99_900..100_100).contains(&d), "{d}");
+        assert_eq!(duration_ms(Format::Adts, &s[..300], 0, 1 << 20), None);
+        assert_eq!(duration_ms(Format::Mp4, b"\0\0\0\x18ftypM4A ", 0, 1 << 20), None);
     }
 
     #[test]

@@ -17,8 +17,10 @@ Host-tested and built for the player; **nothing here has run on a player**.
   7,312 to 7,604 frames (common encoders use 4,096 or 4,608); a Vorbis file
   whose set-up needs 60,041 to 62,384 B (q10 needs 55,140). Tests:
   `speed_is_refused_without_room`, `place_in_borrowed_memory`.
-* In the firmware Speed is the cargo feature `speed`, **on by default**
-  (`--no-default-features` with the others leaves it out).
+* In the firmware Speed is the cargo feature `speed`, **off by default**
+  since the merge of 2026-12-25: with read aloud the room for code is below
+  its floor until PG-4. The simulator and the browser build have it. The
+  fades and the underrun fix are in either way.
 * **Fades** at the PCM ring (`orpheus_audio::pcm::Edge`): 10 ms out and in
   around a seek, 10 ms out at a skip, 5 ms around an underrun. Bug found on
   the way: a decoder that came late made the DAC repeat the ring's last lap
@@ -38,12 +40,12 @@ at 0.5× five of 40 are heard twice. The cycle figures are a model's.
 
 A first version moved the chain's stages into a function that
 `resident.toml`'s name patterns did not match: 5,916 B of per-sample code
-were paged, and every gate passed. Fixed (`c49f2286`). **`check-resident`
-does not notice when a renamed function drops out of a pattern.**
+were paged, and every gate passed. Fixed (`c49f2286`); `check-resident` now
+finds it (below).
 
-## Sizes (release image)
+## Sizes before the merges (release image, `0020c0e3`)
 
-| | Budget | Base `671c142a` | Without `speed` | With `speed` (default) |
+| | Budget | Base `671c142a` | Without `speed` | With `speed` |
 |---|---|---|---|---|
 | Resident | 61,440 B | 61,344 B | 61,420 B | 61,396 B |
 | `.bss` | 147,456 B | 146,944 B | 146,952 B | 146,976 B |
@@ -66,6 +68,62 @@ future (`plan` kept over a wait, the stretch's lag in `Blk`) were the cause.
 size, check-resident, stack. **Not run: `dev hil smoke`.** `ui_keys` met
 inputs that take 30 s of CPU; the time is in `orpheus_fs` (a simulated card's
 directory search), none in this package's code.
+
+## Merged with the rest (2026-12-25)
+
+`integration-2026-12` up to `028e134e` (WavPack and Monkey's Audio, jack
+tools, read aloud, playlists, MP4/AAC/ALAC, USB sound card). Wrong without a
+conflict, and fixed:
+
+* **The USB sound card would have been silent or full of holes**: the DAC's
+  half interrupt clears the 1,536 frames that were played (this package). The
+  sound card runs its own ring of 1,024 frames at the same address and DMA
+  channel, so every interrupt would have wiped all or part of it, played or not.
+  `uac::run` takes the interrupt off and gives it back (`audio::dac_irq`).
+  Test: `regress_dac_interrupt_wiped_the_sound_cards_ring` (reads the source;
+  the controller needs `UAC-2-device.md` step 4).
+* **`--features usb-audio` did not compile** in `028e134e`: `Server::step`
+  got a scratch argument with the playlists. It gets the rest of the arena.
+* **A faster speed could lose a track**: a decoder that keeps up at 1× but
+  not at 2× (Monkey's Audio at High by its estimate, 96 kHz files) was given
+  up as "decoder too slow for this player". It now goes on at 1× and the
+  menu says 1.0× (`regress_fast_speed_gave_the_track_up`).
+* `play-tempo` comes last in `hot.toml`: the clusters before it fill holes
+  exactly.
+
+Looked at and right:
+
+* **Speed beside the new decoders**: WavPack needs 5,444 B, Monkey's Audio
+  9 to 25 KiB, AAC 33,476 B, ALAC 36,864 B: all leave the stretch its full
+  4,096 B. Decoded and stretched on the host: WavPack and Monkey's Audio
+  (`speed_with_wavpack_and_monkeys_audio`); AAC and ALAC only by size.
+* **Read aloud**: speech over music is mixed after the stretch, at its own
+  speed; a pause fades the music and lets the speech in the ring play out.
+  Speech alone has its own ring keeping and clears for itself. A skip or a
+  seek still drops up to 64 ms of speech that is in the ring, as before.
+* **Jack tools**: they start their own output after the music has stopped
+  and end in their own silence. After an underrun the signal fades in over
+  5 ms.
+* **Levels** is at rest while a jack tool, the sound card or speech alone has
+  the output, and follows the music under read aloud (tests in `jack.rs`,
+  `soundcard.rs`, `read_aloud.rs`).
+
+**`check-resident`** (07 §4.3): a pattern of `resident.toml` that matches
+nothing is an error, and the calls over the border of the resident per-block
+code are checked. 44 patterns matched nothing: 9 could never match (deleted),
+35 are functions the compiler inlines or names otherwise (marked `?` with the
+reason). One of these is a real miss: `firmware::bench::*` was meant to be
+cold, but the benchmark's futures are `Apart<firmware::bench::…>` and stay in
+the code window. Left so: PG-4 may want the room, and `card bench`'s numbers
+may change with it. With the bug of 2026-12-24 put back both checks fail and
+name the 5,916 B.
+
+SIZES
+
+The device suite: its expected frames come from the simulator, which has
+Speed and playlists. On a player without them `nowplaying/np_menu` differs
+(the rows and the scroll bar); the Playback list's difference is under its
+mask.
 
 ## With wp/ram and wp/device
 

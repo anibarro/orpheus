@@ -376,6 +376,31 @@ mod tests {
         assert!(named("bringup-pagetoy").is_empty());
     }
 
+    /// Regression (2026-12-25, merge of AU-6 and M16): the DAC's half
+    /// interrupt clears the half of the PCM ring that was played (AU-6). The
+    /// USB sound card runs a shorter ring at the same place and channel, and
+    /// the interrupt, left on, would have wiped all of it every 10 ms,
+    /// played or not. Whoever starts the DAC's channel outside
+    /// `audio.rs` takes the interrupt off first and gives it back
+    /// (`audio::dac_irq`). The controller itself: `UAC-2-device.md`.
+    #[test]
+    fn regress_dac_interrupt_wiped_the_sound_cards_ring() {
+        let src = root().join("fw/firmware/src");
+        let mut rings = 0;
+        for f in std::fs::read_dir(&src).unwrap().map(|e| e.unwrap().path()) {
+            if f.extension().is_none_or(|e| e != "rs") || f.ends_with("audio.rs") {
+                continue;
+            }
+            let t = std::fs::read_to_string(&f).unwrap();
+            let Some(at) = t.find("steal(DAC_CH)") else { continue };
+            let Some(start) = t[at..].find("ch.start(") else { continue };
+            rings += 1;
+            assert!(t[at..at + start].contains("ch.disable_irq();"), "{}", f.display());
+            assert!(t[at + start..].contains("crate::audio::dac_irq();"), "{}", f.display());
+        }
+        assert_eq!(rings, 1, "the sound card's");
+    }
+
     /// Every optional pattern of the real file says why it is one: beside
     /// it or in the comment above.
     #[test]

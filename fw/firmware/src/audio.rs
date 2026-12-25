@@ -3498,8 +3498,13 @@ static PUT_LEN: AtomicU32 = AtomicU32::new(0);
 /// Who may touch the halves (`devchan::upload::Gate`, RAM-1): the USB task
 /// enters it to write one; the upload loop closes it and waits until the
 /// USB task has left before the arena is anybody else's.
-static GATE: orpheus_proto::devchan::upload::Gate =
-    orpheus_proto::devchan::upload::Gate::new(|| GATE_LEFT.signal(()));
+static GATE: orpheus_proto::devchan::upload::Gate<GateLeft> = orpheus_proto::devchan::upload::Gate::new();
+struct GateLeft;
+impl orpheus_proto::devchan::upload::Left for GateLeft {
+    fn left() {
+        GATE_LEFT.signal(());
+    }
+}
 /// Somebody left [`GATE`] (it stays set until the next look).
 static GATE_LEFT: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
     embassy_sync::signal::Signal::new();

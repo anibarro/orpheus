@@ -225,6 +225,11 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
             "jack profile error",
             format!("{JACK} set:profile=nope goto:JackTools down ok wait:50 ok wait:50 expect-screen:Peripheral"),
         ),
+        ("ir remotes", "set:irdemo=1 goto:JackTools down*2 ok wait:50 expect-screen:IrList".into()),
+        ("ir remote", "set:irdemo=1 goto:JackTools down*2 ok wait:50 down*4 ok wait:50 expect-screen:IrRemote ok wait:300".into()),
+        ("ir list", "set:irdemo=1 goto:JackTools down*2 ok wait:50 down*2 ok wait:50 expect-screen:IrRemote".into()),
+        ("ir favourites", "goto:JackTools down*2 ok wait:50 ok wait:50 expect-screen:IrRemote".into()),
+        ("ir search", "goto:JackTools down*2 ok wait:50 down ok wait:50 expect-screen:IrSearch".into()),
     ];
     for g in 0..13 {
         v.push(("settings group", format!("prev ok down*{g} ok expect-screen:SettingsGroup")));
@@ -312,6 +317,9 @@ const ALL_SCREENS: &[&str] = &[
     "JackSettings",
     "Peripherals",
     "Peripheral",
+    "IrList",
+    "IrRemote",
+    "IrSearch",
 ];
 
 /// What the reader would say on entering what `s` shows, at `v`.

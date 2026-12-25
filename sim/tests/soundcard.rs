@@ -381,6 +381,35 @@ mod one_output {
         assert_eq!(s.sys.jack().mode, orpheus_apps::jack::JackState::OFF.mode);
     }
 
+    /// The IR remote drives the jack: opened, it ends the card; the card,
+    /// started, takes the output, and OK takes it back.
+    #[test]
+    fn the_ir_remote_and_the_card() {
+        use orpheus_apps::ir::{IrService as _, Lease};
+        let mut s = card();
+        run(&mut s, "set:0x121D=1 goto:JackTools down*2 ok wait:50 expect-screen:IrList");
+        assert!(s.sys.jack.on());
+        assert_eq!(s.sys.ir_lease(), Lease::Here);
+        ended(&s);
+        // Its codes go out.
+        run(&mut s, "down*3 ok wait:50 expect-screen:IrRemote ok wait:200");
+        assert!(!s.sys.ir.frames().is_empty());
+        // Started over it (the question when a computer is connected).
+        s.sys.set_setting(id::NOTICE_READ, 1);
+        s.sys.sound_card_request(Request::Start);
+        run(&mut s, "set:irclear=1 wait:300");
+        assert!(info(&s).phase.is_on());
+        assert!(!s.sys.jack.on());
+        assert_eq!(s.sys.ir_lease(), Lease::Lost);
+        assert!(s.sys.ir.frames().is_empty(), "nothing goes out over the computer's sound");
+        // Not before a key asks for it; then the card ends.
+        run(&mut s, "ok wait:100");
+        assert_eq!(s.sys.ir_lease(), Lease::Here);
+        ended(&s);
+        run(&mut s, "back*2 wait:50");
+        assert!(!s.sys.jack.on());
+    }
+
     /// Regression (2026-12-25, merge of UAC-4 and BOOK-3, built apart): a
     /// book was read over the computer's sound. Started, it ends the card;
     /// the card, started, holds the reading until it ends.

@@ -1,0 +1,7 @@
+functionname,protocol,device,subdevice,function
+POWER,NEC1,4,-1,8
+"A,B",Sony12,1,,21
+K,RC6,4,-1,12
+J,JVC,3,-1,23
+S,Sharp,1,-1,22
+P,Panasonic,128,0,61

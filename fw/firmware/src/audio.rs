@@ -1400,6 +1400,8 @@ const _: () = assert!(USB_BUFFER <= RING + EXTENTS_AT);
 const EXTENTS_AT: usize = 48 * 1024;
 const EXTENTS_LEN: usize = 8192;
 const _: () = assert!(EXTENTS_AT + EXTENTS_LEN + crate::library::STATE <= ARENA);
+#[cfg(feature = "jack")]
+const _: () = assert!(crate::jack::ARENA + crate::library::STATE <= ARENA);
 
 /// The extent area of the arena (the card task's view: inside its arena
 /// slice, before the library state).

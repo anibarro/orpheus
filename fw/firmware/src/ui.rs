@@ -494,6 +494,8 @@ impl Ui {
         // Silence at the jack first (M18).
         #[cfg(feature = "jack")]
         crate::jack::interrupt();
+        #[cfg(feature = "ir")]
+        crate::ir::ui_release();
         // A recording is stopped and saved first (AU-13).
         crate::rec::stop_for_power_off().await;
         // The game in progress goes to its save file (05 §7.13).
@@ -528,6 +530,9 @@ impl Ui {
         if !self.fw.games().session.in_progress() && !self.fw.games_busy() {
             return;
         }
+        // The card task may be waiting for the IR remote's state.
+        #[cfg(feature = "ir")]
+        crate::ir::ui_release();
         self.fw.games_request(orpheus_apps::games::GamesRequest::Save);
         let t0 = now().0;
         while self.fw.games_busy() && now().0.saturating_sub(t0) < max_ms {
@@ -1321,6 +1326,14 @@ pub async fn ui() {
         if ui.fw.auth_busy() {
             deadline = deadline.min(t.0 + 2);
         }
+        // The IR remote's macros and search, the end of a code.
+        #[cfg(feature = "ir")]
+        {
+            if orpheus_apps::ir::busy(&*ui.fw) {
+                deadline = deadline.min(t.0 + 20);
+            }
+            crate::ir::ui_release();
+        }
         let wait = Duration::from_millis(deadline.saturating_sub(t.0).max(1));
         match select4(KEYS.receive(), BATTERY.receive(), Timer::after(wait), crate::media::READY.receive())
             .await
@@ -1411,6 +1424,9 @@ pub async fn ui() {
             let r = ui.shell.tick(&mut *ui.fw, t);
             ui.handle(r);
         }
+        // The codes of the keys above go out at once.
+        #[cfg(feature = "ir")]
+        ui.fw.sync_ir(t.0 as u32);
         ui.after(fb).await;
         // A11Y-1: chords, the reader, Music while speaking (TTS-3).
         reader::reader_loop(ui, now());
@@ -1427,7 +1443,7 @@ pub async fn ui() {
                 orpheus_ui::event::Source::Idle | orpheus_ui::event::Source::Paused
             ) && !ui.fw.radio_on()
                 && !crate::rec::active()
-                && !ui.fw.jack_on()
+                && !ui.fw.jack_busy()
                 && !ui.fw.read_aloud_speaks()
                 && !crate::services::sound_card_on()
                 && !ui.fw.tools.stopwatch.running()

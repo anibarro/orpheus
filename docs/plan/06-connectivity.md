@@ -450,6 +450,7 @@ high speed, DAC and ADC together at any two rates.
   | Radio | the card ends; both go on if the radio is the card's source | stops, unless it is the source |
   | Recording, the radio's tape | the card ends (the Recorder's meters alone do not end it) | ends, the file saved |
   | Jack tools | the card ends | end |
+  | IR remote (it drives the jack) | the card ends when the app is opened | loses the output; its screen says so, OK takes it back |
   | A book read aloud | the card ends | waits until the card ends |
   | Alarm, timer | sounds instead of the computer, at the player's volume; the card stays | rings on |
   | Screen reader, key click | silent | silent |

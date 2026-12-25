@@ -84,6 +84,9 @@ alac = ["mp4", "orpheus-codecs/alac"]
 # Off: they do not fit beside the rest (docs/status-inbox/JACK-0-1-3.md:
 # what they need of each budget), and they have not run on a player.
 jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
+# The IR remote in the Jack tools (JACK-2; `src/ir.rs`). Off: it needs
+# `jack`, and more room than there is.
+ir = ["jack", "orpheus-apps/ir"]
 # Read aloud (M15, 05 §7.15; BOOK-3): the open book's text through the
 # speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
 read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]

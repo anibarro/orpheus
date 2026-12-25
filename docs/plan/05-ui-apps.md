@@ -2748,6 +2748,57 @@ signals on the two channels light one LED or the other).
   disconnected) and decoded by a host IR decoder; the owner checks a real
   TV with the adapter.
 
+**As built (JACK-2, 2026-12-25; simulator only, nothing tried on the
+player, with an adapter or on a device).**
+
+* `crates/orpheus-ir` (`no_std`, no allocation, no `unsafe`): the encoders
+  (`proto`), files (`own`, `pronto`, `lirc`, `csv` → `remote`), built-in
+  remotes (`layouts`), the search (`search`) and `Deck`, which holds the
+  open remote, what is being sent, a macro and the search. The carrier is
+  `orpheus_jack::keyed`; `carrier` only turns microseconds into its
+  segments. `crates/orpheus-apps`: `ir` (service, card work, settings) and
+  `screens::ir`, feature `ir`, which needs `jack`. Not an app on Home: a
+  row of the Jack tools (screen ids 80–82).
+* **Output**: the deck renders nothing. It says what the output is to do
+  (`Order`), and `ir::pump` does it through `JackService::jack_code` and
+  `jack_release`: one owner of the output, at its limits (the volume limit
+  counts for codes too, "Line level" lifts it). `CODE_SEGMENTS` is 640,
+  the most a file's code can have.
+* **The output is kept while the app is open** (`JackRequest::Keep`). Its
+  state (22 KB) has no other place on the player than the arena the music
+  decodes in, so opening the app stops the music, with its place kept.
+  Whatever ends the jack's mode (music, an alert, a cable) ends the app's
+  work and its state; the screen says so and OK starts again. Nothing takes
+  the output back by itself. Kept with nothing going on, it does not hold
+  off the auto-off. The screen reader is silent while the Jack tools have
+  the output, so in this app too.
+* **Carrier**: at 48 kHz up to 43.2 kHz, at 44.1 kHz up to 39.69 kHz (so
+  always 48 kHz: Sony needs 40). Its step is a 32-bit fraction: the
+  frequency error is under 0.0001 Hz at either rate and the DAC's clock
+  decides. 56 and 455 kHz remotes are refused with a message until 96 kHz
+  is measured (U-AUD-16). Edges are at the nearest sample (10.4 µs).
+* **Protocol sources**: sbprojects.net for the encoders, the JP1 wiki's IRP
+  notations for the decoder that checks them; Samsung and Kaseikyo, only in
+  the second, are checked against captures published by others.
+* **LIRC**: space-encoded and raw remotes. RC5, RC6, RC-MM and the other
+  encodings are left out and counted, and so are keys with several codes.
+  `toggle_bit_mask` works; with the older `toggle_bit` the code is sent as
+  written, without toggling.
+* **Files**: at most 16 KiB and 96 buttons each, 24 files listed from
+  `/IR/` (`.txt .ir .conf .csv .hex`; the format is found from the text).
+  The own format is described in `orpheus_ir::own` and the manual.
+  Favourites are such a file, `/.orpheus/ir/Favourites.txt`; a favourite
+  keeps the code, not a link to its remote.
+* **Built in**: TV (Samsung, LG, Sony, Panasonic, RC5), amplifier and CD
+  player (RC5), projector (InFocus). No air conditioner: no code we may
+  bundle; the manual shows how to write one.
+* **Screens**: OK sends while held. Vol keys (player / this remote), View
+  (from file / list / grid) and Per code (1, 0.5, 2, 4 s) are in
+  the menus, packed in the word `0x1380`.
+* **For the player**: `fw/firmware/src/ir.rs`, cargo feature `ir`, off; it
+  builds but does not fit the code window, and has not run on a player.
+  Sizes are in the package's STATUS entry.
+
 ### 7.19 Peripheral control (M18; owner's requirement 2026-11-25)
 
 Simple control of external devices plugged into the TRS jack through

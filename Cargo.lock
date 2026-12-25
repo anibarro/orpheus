@@ -927,6 +927,7 @@ dependencies = [
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-ir",
  "orpheus-jack",
  "orpheus-otp",
  "orpheus-power",
@@ -1174,6 +1175,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-ir"
+version = "0.1.0"
+dependencies = [
+ "orpheus-ir",
+ "orpheus-jack",
+ "proptest",
+]
+
+[[package]]
 name = "orpheus-jack"
 version = "0.1.0"
 dependencies = [
@@ -1338,6 +1348,7 @@ dependencies = [
  "orpheus-host",
  "orpheus-img",
  "orpheus-index",
+ "orpheus-ir",
  "orpheus-jack",
  "orpheus-library",
  "orpheus-meta",

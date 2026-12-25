@@ -105,6 +105,10 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("SeqGrid", format!("{SEQ} down ok wait:50 expect-screen:SeqGrid")),
         ("JackTools", JACK.into()),
         ("Generator", format!("{JACK} ok wait:50 expect-screen:Generator")),
+        ("IrList", format!("{IR} expect-screen:IrList")),
+        ("IrRemote", format!("{IR} down*8 ok wait:50 expect-screen:IrRemote")),
+        ("IrRemote.List", format!("{IR} down*3 ok wait:50 expect-screen:IrRemote")),
+        ("IrSearch", format!("{IR} down ok wait:50 expect-screen:IrSearch")),
         ("SoundCard", CARD.into()),
     ];
     for (g, name) in [
@@ -250,6 +254,12 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
             let a = s.sys.jack.capture.take().unwrap_or_default();
             format!("{:016x} {}", fnv(a.iter().flatten().map(|v| *v as u16)), s.sys.jack.engine.rate())
         }),
+        // JACK-2: what a receiver in front of the IR adapter got, and the
+        // level at the jack.
+        ("ir-remote", IR_SEND, |s| {
+            let v: Vec<String> = s.sys.ir.frames().iter().map(|f| format!("{f:?}")).collect();
+            format!("{} {}", s.sys.ir.peak, v.join(" "))
+        }),
         // UAC-4: the sound card as the computer has it: what it was shown,
         // the streams, the keys it got, and what the input carries.
         ("sound-card", CARD, |s| {
@@ -262,6 +272,14 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
 /// The `jack-out` journey (see `service_scripts`).
 const JACK_OUT: &str = "set:jack=on set:0x121D=1 goto:JackTools ok wait:50 expect-screen:Generator \
      set:jackcapture=on ok wait:200 up wait:100";
+
+/// The IR remote with the example files on the card.
+const IR: &str = "set:irdemo=1 goto:JackTools down*2 ok wait:50";
+
+/// The `ir-remote` journey (see `service_scripts`): the built-in LG
+/// remote (its power button, Vol+), then five seconds of the search.
+const IR_SEND: &str = "goto:JackTools down*2 ok wait:50 down*3 ok wait:50 expect-screen:IrRemote ok wait:200 volup wait:200 back wait:50 \
+     up*2 ok wait:50 expect-screen:IrSearch ok wait:5000 ok wait:200";
 
 /// The `speech` journey (see `service_scripts`).
 const SPEECH: &str = "set:0x1004=1 wait:1500 next wait:1500 down wait:1500 chord:back+ok:700 wait:3000";
@@ -2095,6 +2113,18 @@ mod matrix {
     #[test]
     fn s121d() {
         row(0x121D);
+    }
+    #[test]
+    fn s1301() {
+        row(0x1301);
+    }
+    #[test]
+    fn s1302() {
+        row(0x1302);
+    }
+    #[test]
+    fn s1303() {
+        row(0x1303);
     }
     #[test]
     fn s1401() {

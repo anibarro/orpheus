@@ -673,7 +673,7 @@ static REINIT: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::C
 /// The liveness state word for `STATS` (`orpheus_proto::devchan::usb::W_STATE`).
 static LIVE_STATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-fn request_recovery(code: u8) {
+pub fn request_recovery(code: u8) {
     usb::note_recovery(code);
     let mut l = log::LineBuf::new();
     l.push_str("usb: recovery (").push_str(dc::usb::error_name(code)).push_str("), setups ");

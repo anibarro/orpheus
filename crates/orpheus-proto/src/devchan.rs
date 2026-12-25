@@ -175,8 +175,16 @@ pub mod upload {
     /// Two bits in one atomic, so that "is it open" and "I am inside" are
     /// one step: an entry either comes before the close, which then sees
     /// it, or finds the gate closed.
-    #[derive(Debug, Default)]
-    pub struct Gate(core::sync::atomic::AtomicU8);
+    ///
+    /// Waiting for [`Gate::busy`] to end is a wait for `left`, which the
+    /// gate calls each time somebody has left: the firmware's sets a latched
+    /// signal, and the waiter looks again after each one. Never a timer: the
+    /// card task preempts the USB task it waits for (02 §3.2).
+    #[derive(Debug)]
+    pub struct Gate {
+        state: core::sync::atomic::AtomicU8,
+        left: fn(),
+    }
 
     const OPEN: u8 = 1;
     const INSIDE: u8 = 2;
@@ -186,42 +194,45 @@ pub mod upload {
     pub struct Inside<'a>(&'a Gate);
 
     impl Gate {
+        /// `left` runs after each leave, when the gate no longer counts the
+        /// one who left.
         #[must_use]
-        pub const fn new() -> Self {
-            Self(core::sync::atomic::AtomicU8::new(0))
+        pub const fn new(left: fn()) -> Self {
+            Self { state: core::sync::atomic::AtomicU8::new(0), left }
         }
 
         /// The card task: an upload starts. Not while somebody is inside.
         pub fn open(&self) {
-            self.0.fetch_or(OPEN, core::sync::atomic::Ordering::AcqRel);
+            self.state.fetch_or(OPEN, core::sync::atomic::Ordering::AcqRel);
         }
 
         /// The card task: no more entries.
         pub fn close(&self) {
-            self.0.fetch_and(!OPEN, core::sync::atomic::Ordering::AcqRel);
+            self.state.fetch_and(!OPEN, core::sync::atomic::Ordering::AcqRel);
         }
 
         #[must_use]
         pub fn is_open(&self) -> bool {
-            self.0.load(core::sync::atomic::Ordering::Acquire) & OPEN != 0
+            self.state.load(core::sync::atomic::Ordering::Acquire) & OPEN != 0
         }
 
         /// Somebody is inside: the halves are not the card task's yet.
         #[must_use]
         pub fn busy(&self) -> bool {
-            self.0.load(core::sync::atomic::Ordering::Acquire) & INSIDE != 0
+            self.state.load(core::sync::atomic::Ordering::Acquire) & INSIDE != 0
         }
 
         /// The USB side: enter, if the gate is open and nobody is inside.
         pub fn enter(&self) -> Option<Inside<'_>> {
             use core::sync::atomic::Ordering::{AcqRel, Acquire};
-            self.0.compare_exchange(OPEN, OPEN | INSIDE, AcqRel, Acquire).ok().map(|_| Inside(self))
+            self.state.compare_exchange(OPEN, OPEN | INSIDE, AcqRel, Acquire).ok().map(|_| Inside(self))
         }
     }
 
     impl Drop for Inside<'_> {
         fn drop(&mut self) {
-            self.0.0.fetch_and(!INSIDE, core::sync::atomic::Ordering::AcqRel);
+            self.0.state.fetch_and(!INSIDE, core::sync::atomic::Ordering::AcqRel);
+            (self.0.left)();
         }
     }
 
@@ -624,8 +635,6 @@ mod tests {
         const { assert!(UPLOAD_IDLE_MS >= 2_000 && UPLOAD_IDLE_MS <= 30_000) };
     }
 
-    /// A bulk upload's pieces cover the file exactly, half 0 first, the
-    /// halves in turn, none longer than a half.
     /// RAM-1, 2026-12-25 (found reading the code, not seen on a player): an
     /// upload ended by another command only cleared its "uploading" flag;
     /// the bulk transfer in progress kept its DMA on the staging half (up
@@ -635,7 +644,7 @@ mod tests {
     #[test]
     fn regress_upload_ended_under_a_transfer() {
         use super::upload::Gate;
-        let g = Gate::new();
+        let g = Gate::new(|| {});
         assert!(!g.is_open() && g.enter().is_none(), "closed until an upload opens it");
         g.open();
         let dma = g.enter().expect("open");
@@ -653,6 +662,81 @@ mod tests {
         assert!(g.is_open() && !g.busy());
     }
 
+    /// RAM-1, 2026-12-25 (seen on the player, 4 of 4): a bulk `fput` whose
+    /// host was killed, then any card command: the card task looked every
+    /// 500 us whether the USB task had left the gate, and each look evicted
+    /// the code line the USB task needed for its next instruction. It never
+    /// left, and the watchdog reset the player. The wait is for the gate's
+    /// own call now; this walks every order in which it can come, and none
+    /// is lost.
+    ///
+    /// The card task preempts the USB task between any two of its steps, so
+    /// it runs here at every point: before the leave, between the leave and
+    /// the call, right after the signal, and later.
+    #[test]
+    fn regress_upload_end_polled_for_the_usb_task() {
+        use super::upload::Gate;
+        use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
+        /// The latched signal, and the waiter: 0 not begun, 1 asleep, 2 done.
+        static LEFT: AtomicBool = AtomicBool::new(false);
+        static WAITER: AtomicU8 = AtomicU8::new(0);
+        static EARLY: AtomicBool = AtomicBool::new(false);
+        static GATE: Gate = Gate::new(|| {
+            if EARLY.load(SeqCst) {
+                run();
+            }
+            LEFT.store(true, SeqCst);
+            // The wake-up preempts the USB task at once, still in its leave.
+            wake();
+        });
+        /// `end_staging`: close, then `while busy { left.wait() }`, up to
+        /// where it sleeps.
+        fn run() {
+            GATE.close();
+            while GATE.busy() {
+                if !LEFT.swap(false, SeqCst) {
+                    WAITER.store(1, SeqCst);
+                    return;
+                }
+            }
+            WAITER.store(2, SeqCst);
+        }
+        /// What the executor does: a sleeper runs on when the signal is set.
+        fn wake() {
+            if WAITER.load(SeqCst) == 1 && LEFT.swap(false, SeqCst) {
+                run();
+            }
+        }
+        // stale: signals of earlier leaves are still latched. leaves: the
+        // USB task comes and goes that often (chunks) before the last time.
+        for (stale, leaves, at) in
+            [false, true].into_iter().flat_map(|s| (0..3).flat_map(move |l| (0..3).map(move |a| (s, l, a))))
+        {
+            LEFT.store(stale, SeqCst);
+            WAITER.store(0, SeqCst);
+            EARLY.store(false, SeqCst);
+            GATE.open();
+            for _ in 0..leaves {
+                drop(GATE.enter().expect("open"));
+            }
+            let inside = GATE.enter().expect("open");
+            if at == 0 {
+                run();
+                assert_eq!(WAITER.load(SeqCst), 1, "it waits while somebody is inside");
+            }
+            EARLY.store(at == 1, SeqCst);
+            drop(inside);
+            wake();
+            if at == 2 {
+                run();
+            }
+            assert_eq!(WAITER.load(SeqCst), 2, "stale {stale}, leaves {leaves}, order {at}");
+            assert!(!GATE.busy() && GATE.enter().is_none());
+        }
+    }
+
+    /// A bulk upload's pieces cover the file exactly, half 0 first, the
+    /// halves in turn, none longer than a half.
     #[test]
     fn bulk_upload_pieces() {
         use upload::{STAGE_HALF, pieces};

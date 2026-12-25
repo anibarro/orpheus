@@ -557,6 +557,23 @@ exactly, with host tests replaying recorded traces, 07 §3.1).
    that alternates between more hot lines than fit thrashes at 180 µs per
    miss. Hot loops are either resident (§3.4) or packed together by profile
    (§3.5).
+7. **The RT executor never polls with a timer for something thread mode has
+   to do.** It waits for a signal that the thread side gives when it is done
+   (`pool::reclaim`, `Gate`'s `left`), with a long time limit if there must be
+   one, and a defined outcome when that runs out. The RT executor preempts
+   thread mode, and each wake runs paged code: if one of its lines falls on
+   the physical line (code address / 1 KiB, modulo 32) that thread mode is
+   executing from, every wake throws the thread's line out. The line comes
+   back in ≈ 180 µs, the next wake throws it out again, and with a period of
+   a few hundred µs thread mode does not get one instruction further. Seen on
+   the player, 2026-12-25: `end_staging` looked every 500 µs whether the USB
+   task had left the upload's gate; the USB task stood at one instruction
+   (30 samples of 30) until the watchdog came. **It depends on where the
+   linker puts the code**: another image can hide it, so a test that passes
+   proves nothing about the next build.
+   Allowed: waiting for hardware (the card, a DMA), which goes on by itself;
+   sleeping between pieces of work to give thread mode the CPU; thread mode
+   polling for the RT executor, which preempts it.
 
 ### 3.3 Implementation plan (`orpheus-pager`, with `xtask pagelink`)
 

@@ -73,10 +73,10 @@ mod off {
         0
     }
     pub fn arena_taken() {}
-    pub async fn chore(_vol: &mut Volume<'static, Card>) {}
-    pub async fn run_paused(_vol: &mut Volume<'static, Card>) {}
+    pub async fn chore(_vol: &mut Volume<'static, Card>, _spare: &mut [u8]) {}
+    pub async fn run_paused(_vol: &mut Volume<'static, Card>, _spare: &mut [u8]) {}
     pub async fn run_idle(_vol: &mut Volume<'static, Card>, _arena: &mut [u8]) {}
-    pub async fn card_leaving(_vol: &mut Volume<'static, Card>) {}
+    pub async fn card_leaving(_vol: &mut Volume<'static, Card>, _scratch: &mut [u8]) {}
     /// `books …`: not in this build.
     pub fn test_command(_rest: &[u8]) -> bool {
         crate::audio::reply(|w| {

@@ -570,6 +570,7 @@ Raw numbers are in `docs/STATUS.md` §4; each item names the bring-up image
 | Charger | `CHG_CTL` reset state `0x8C40073A`: CHGEN 0, `CHG_VLOT` 14 (4.1875 V), `STOPV` 1 (4.18 V), `ENCHGATDT` 1. Vendor sequence with code 4 gives `0x8C450738` and `CHG_DET = 0xB8` (CC phase, current > 87.5 %) | charge |
 | U-SD (no card) | With no card, CMD8 returns STATE `0xCB8`: bit 4 set without bit 0 means "no response" | sd |
 | SD speed | 24 MHz data clock (CK24M), 4-bit, multi-block DMA: 9.3 MB/s with 64 KiB requests | sd |
+| SD write busy time (2026-12-25) | A card can hold the bus far longer than the specification's 250 ms: an old 1.9 GB card (CSD v1, CID manufacturer `0x00`, OEM `0x3000`) was busy for 1.14–1.15 s inside one 64-block write (6 ms otherwise), in two runs of 100 such writes from LBA 46. A data command given up on (DMA aborted at 1.0 s) leaves the host controller stuck: every later command, CMD13 included, timed out for 5 s more; `Sd::new` (reset of the block) clears it. Limits: `orpheus_sdcard::data_limit_ms` | sd, firmware |
 | U-DMA-1 | The general DMA reads a PCM ring at `0x304000` through `0x18000000` | audio |
 | U-DMA-2 | Reload mode re-arms automatically; the half-transfer interrupt needs `DMAIE` bit n+16 (pending bit n+16); then half/complete interrupts alternate | audio |
 | DAC rate | Consumption measured against T0: 44,168 Hz for 44.1 kHz and 48,076 Hz for 48 kHz (≈ +0.15 %); **answered 2026-11-28 (AQ-0b): the DMA over-delivered into an overflowing FIFO (U-AUD-7); the DAC plays 44,099 Hz** | audio |

@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 orpheus-fs = { path = "../orpheus-fs" }
-orpheus-meta = { path = "../orpheus-meta" }
+orpheus-meta = { path = "../orpheus-meta", default-features = false }
 
 [dev-dependencies]
 proptest.workspace = true

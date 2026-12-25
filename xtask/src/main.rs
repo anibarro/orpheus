@@ -35,6 +35,8 @@ mod test;
 mod thumb;
 mod tts;
 mod util;
+#[cfg(test)]
+mod waits;
 mod wasm;
 
 use std::process::ExitCode;

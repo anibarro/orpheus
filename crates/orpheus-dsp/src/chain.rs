@@ -162,13 +162,34 @@ impl Chain<SoftCascade<MAX_BANDS>> {
     pub fn new(out_width: OutWidth, direct_high: bool) -> Self {
         Self::with_cascade(SoftCascade::new(), out_width, direct_high)
     }
+
+    /// [`new`](Self::new) for a chain that is written to its place first:
+    /// call [`start`](Self::start) on it there, before anything else. A
+    /// chain is 4 KiB, and `new` holds it more than once while it sets the
+    /// rate (RAM-1: 11 KiB of the player's stack at start-up).
+    #[must_use]
+    #[inline(never)]
+    pub fn parts(out_width: OutWidth, direct_high: bool) -> Self {
+        Self::unrated(SoftCascade::new(), out_width, direct_high)
+    }
 }
 
 impl<E: BiquadCascade> Chain<E> {
     /// A chain whose equaliser runs on `cascade`.
     #[must_use]
     pub fn with_cascade(cascade: E, out_width: OutWidth, direct_high: bool) -> Self {
-        let mut c = Self {
+        let mut c = Self::unrated(cascade, out_width, direct_high);
+        c.start();
+        c
+    }
+
+    /// The filters set for the default rate ([`parts`](Chain::parts)).
+    pub fn start(&mut self) {
+        self.apply_rate();
+    }
+
+    fn unrated(cascade: E, out_width: OutWidth, direct_high: bool) -> Self {
+        Self {
             fmt: Format { rate: 44100, channels: 2, kind: SampleKind::I16, bits: 16 },
             out_rate: 44100,
             out_width,
@@ -189,9 +210,7 @@ impl<E: BiquadCascade> Chain<E> {
             tags: RgTags::default(),
             preamp: EqPreamp::Auto,
             settled: None,
-        };
-        c.apply_rate();
-        c
+        }
     }
 
     // ------------------------------------------------------------ stream
@@ -323,6 +342,16 @@ impl<E: BiquadCascade> Chain<E> {
         self.update_gain(false);
     }
 
+    /// The equaliser, the bass shelf and ReplayGain together (a change of
+    /// the sound settings): the pre-amp is worked out once, not per part.
+    pub fn set_sound(&mut self, bands: &[Band], bass_mb: i16, rg: RgSettings) {
+        self.settled = None;
+        self.eq.set_bands(bands);
+        self.tone.set_bass(bass_mb);
+        self.rg = rg;
+        self.update_gain(false);
+    }
+
     /// Crossfeed on (with these parameters) or off.
     pub fn set_crossfeed(&mut self, p: Option<CrossfeedParams>) {
         self.settled = None;
@@ -432,31 +461,16 @@ impl<E: BiquadCascade> Chain<E> {
 
     /// Largest boost of EQ and tone together, mB.
     fn filter_boost_mb(&self) -> i32 {
+        let mut s = crate::eq::Sections::new();
         let te = self.tone.equalizer();
-        let eq_up = self.eq.bands().any(|b| b.gain_mb > 0);
-        let tone_up = te.bands().any(|b| b.gain_mb > 0);
-        if !eq_up && !tone_up {
-            return 0;
+        // A part that only cuts is left out: the pre-amp never counts on it.
+        if self.eq.bands().any(|b| b.gain_mb > 0) {
+            self.eq.targets(&mut s);
         }
-        if !tone_up {
-            return self.eq.peak_boost_mb();
+        if te.bands().any(|b| b.gain_mb > 0) {
+            te.targets(&mut s);
         }
-        if !eq_up {
-            return te.peak_boost_mb();
-        }
-        // Both: evaluate the product on the same grid.
-        let top = (0.45 * self.out_rate as f32).min(20000.0);
-        let (l0, l1) = (crate::math::log2(20.0), crate::math::log2(top));
-        let mut worst: f32 = 0.0;
-        for k in 0..64 {
-            let f = crate::math::exp2(l0 + (l1 - l0) * k as f32 / 63.0);
-            worst = worst.max(self.eq.response_db(f) + te.response_db(f));
-        }
-        for b in self.eq.bands() {
-            let f = (b.freq_hz as f32).min(top);
-            worst = worst.max(self.eq.response_db(f) + te.response_db(f));
-        }
-        (worst * 100.0 + 0.5) as i32
+        crate::eq::peak_boost_mb(&s, self.out_rate)
     }
 
     fn update_gain(&mut self, immediate: bool) {
@@ -592,6 +606,44 @@ impl<E: BiquadCascade> Chain<E> {
     /// [`Chain::process`] for a left-justified `i32` slice.
     pub fn process_i32(&mut self, s: &mut [i32]) -> usize {
         self.run(s)
+    }
+
+    /// [`Chain::process`] from `src` to 16-bit samples in `dst` (the time
+    /// stretch, [`crate::stretch::Tempo`]): the decoder's block is read, not
+    /// written. Returns the samples of `src` used (whole frames, as many as
+    /// fit `dst` before the chain; wider samples take two places there) and
+    /// those written.
+    ///
+    /// It works in `dst` through [`Chain::process`], so that the stages exist
+    /// once in the program: the firmware keeps them resident.
+    pub fn process_to16(&mut self, src: &PcmBlock<'_>, from: usize, dst: &mut [i16]) -> (usize, usize) {
+        let ch = usize::from(self.fmt.channels.clamp(1, 2));
+        match src {
+            PcmBlock::I16(s) => {
+                let s = s.get(from..).unwrap_or(&[]);
+                let n = s.len().min(dst.len()) / ch * ch;
+                let (Some(s), Some(d)) = (s.get(..n), dst.get_mut(..n)) else { return (0, 0) };
+                d.copy_from_slice(s);
+                (n, self.process(&mut PcmBlock::I16(d)))
+            }
+            PcmBlock::I32(s) => {
+                let s = s.get(from..).unwrap_or(&[]);
+                let (head, wide, _) = bytemuck::pod_align_to_mut::<i16, i32>(dst);
+                let (skip, n) = (head.len(), s.len().min(wide.len()) / ch * ch);
+                let (Some(s), Some(d)) = (s.get(..n), wide.get_mut(..n)) else { return (0, 0) };
+                d.copy_from_slice(s);
+                let made = self.process(&mut PcmBlock::I32(d));
+                // The upper halves (the 16-bit word, `OutWidth::Bits16`) to
+                // the front: a sample's place is never after its own.
+                let half = usize::from(cfg!(target_endian = "little"));
+                for i in 0..made {
+                    if let Some(&x) = dst.get(skip + 2 * i + half) {
+                        dst[i] = x;
+                    }
+                }
+                (n, made)
+            }
+        }
     }
 
     /// The stages that run on this block: the settled mask, else computed

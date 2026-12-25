@@ -437,11 +437,7 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
                 i.uptime_ms,
                 i.battery_mv,
                 i.flags,
-                if i.build_id.iter().all(|&c| c == 0 || c.is_ascii_graphic()) {
-                    String::from_utf8_lossy(&i.build_id).trim_end_matches('\0').to_string()
-                } else {
-                    i.build_id.iter().map(|x| format!("{x:02x}")).collect()
-                },
+                player::build_text(&i.build_id),
                 i.reserved & 0xFFFF,
                 i.reserved >> 16
             ))

@@ -44,7 +44,7 @@ talk to the player.
 | `xtask build [--release] [--layout dual\|full] [--features …]` | Build the firmware ELF, then run `pagelink`; outputs `target/orpheus/firmware.yfw` (partition image), `resident.bin`, `pages.bin`, `firmware.map`, `layout.json`. The image always has the features asked for (`xtask/src/buildstate.rs`); they are in `layout.json` and in the last line. `size`, `stack`, `check-resident`, `hot` and `metrics` refuse when the last build failed or a source is newer than it |
 | `xtask pagelink` | The two-pass link and page packing (02 §"Demand paging") |
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
-| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section (§4.3) |
+| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` matches; the resident per-block code has no unlisted paged neighbour (§4.3) |
 | `xtask sim [--script file] [--shot dir]` | Run the desktop simulator, optionally scripted and headless |
 | `xtask test [host\|golden\|codecs\|fuzz-smoke\|all]` | Host test suites (§3) |
 | `xtask test fuzz-seeds` | Rewrite the committed seed inputs of every fuzz target (§3.4) |
@@ -415,6 +415,38 @@ resident. `xtask check-resident`:
    printing the chain `vector → … → offender`;
 5. lists indirect calls (`blx rN`) found in the walk so that a human or the
    worker can confirm their targets are covered by `#[resident_root]`.
+
+Two more checks on `resident.toml` itself (2026-12-25, AU-6; for the
+`firmware` image, whose lists they are):
+
+6. **Every pattern matches something.** Not only a root: every entry of
+   `[resident]`, `[paged]`, `[bin.firmware.*]` (symbols, sections, files,
+   exclude, the border's lists) that matches no section of the image is an
+   error. A leading `?` marks one that may match nothing (a feature a build
+   leaves out, a function the compiler inlines at present), with the reason
+   in a comment beside or above it.
+7. **The border of the resident per-block code** (`[bin.firmware.border]`).
+   `of` names the code whose resident functions form the set (the DSP chain
+   and the MP3 kernels). A paged function they call, or one that calls into
+   them, must be in a `hot.toml` cluster or in `calls` / `callers` with the
+   reason. So per-sample code split off under a new name is found at the call
+   to it, with its size, even when every pattern still matches.
+
+   Tried on the case it is for (2026-12-24: 5,916 B of the chain's stages
+   paged, all gates green): with that change put back, both checks fail
+   (7 patterns without a match; `Chain::process -> Chain::stages (5916 B
+   paged)`).
+
+   **Not seen**: resident code inlined into a paged function (no call is
+   left; check 6 sees it only if the pattern then matches nothing and has no
+   `?`); calls through a function pointer or a trait object; a paged
+   function that only paged code calls, so one split off a cluster's function
+   (`xtask stack --check` counts those for clusters with `from`); constants
+   that moved; per-block code outside `of`. That a cluster is still a good
+   place is `xtask stack --check`'s and the profiler's question.
+
+The check reads the last image built: after a failed build it repeats the
+answer for the one before.
 
 The run-time counterpart: the fault handler records "fault taken while an
 exception was active" with the stacked PC in the persistent trace (02
@@ -1146,6 +1178,13 @@ replayable), `summary.txt`/`.json`, `index.html` (nine inline SVG charts
 with the budgets dashed and findings marked; no scripts, no CDN). Player
 runs also write `metrics/soak/<scenario>-<UTC>-seed<N>.csv` and a row in
 `metrics/soak/history.csv` (the previous row of the scenario is printed).
+In both, `slot` and `build` are the image that ran, read from the player at
+the start (`boot status`, `INFO`); `commit` in the history is only the host
+tool's. Rows from before 2026-12-25 have them empty. `dev suite`, `dev
+fuzz-ui` and `dev msc-bench` name the slot and the build in their reports as
+well; `dev prof` always kept the build id. A finding keeps the player's log
+lines since its boot (the `pcm: head … ub=` label), as `# log:` lines in the
+saved sequence and as notes in the summary.
 
 Findings: replayed from a fresh boot each time (prologue as above): the
 last 2, 4, 8 … actions until it reproduces, then `ddmin`, at most
@@ -1437,8 +1476,8 @@ matrix, measured like code coverage.
 * **Second round (2026-11-26)**: Key click, Fade on pause, Gapless,
   Resume at start-up, Seek step and Auto-bookmark long files have their
   effect (04 §2.2, 04 §5.1, 05 §3, §6.1, §7.1 "As built (VER-13)");
-  16 settings remain `gap` (Speed: 04 §5.1's time stretch is not built,
-  see its entry), 63 reviewed exclusions.
+  16 settings remain `gap` (Speed, 0x0206, was one until AU-6 built the
+  time stretch, 2026-12-25), 63 reviewed exclusions.
 * **Display, Power, Date & time, USB (VER-13 follow-up, 2026-11-26).**
   Backlight timeout, Lock delay, Screen saver, Animations, Rotate, Power
   mode, Keys when locked, Time zone, Correction, Set from RDS, Read-only

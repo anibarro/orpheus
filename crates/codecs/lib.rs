@@ -30,7 +30,7 @@ pub use orpheus_codec_flac::FlacDecoder;
 #[cfg(feature = "mp3")]
 pub use orpheus_codec_mp3::Mp3Decoder;
 #[cfg(feature = "opus")]
-pub use orpheus_codec_opus::OpusDecoder;
+pub use orpheus_codec_opus::{OpusDecoder, arena_for as opus_arena};
 #[cfg(feature = "speex")]
 pub use orpheus_codec_speex::SpeexDecoder;
 #[cfg(feature = "vorbis")]

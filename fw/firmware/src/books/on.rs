@@ -13,7 +13,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use orpheus_apps::books::{FACES, Face};
 use orpheus_books::inflate::SCRATCH;
-use orpheus_books::shelf::{Desk, Kind, LibPhase, Phase, Req, Scope, Shelf};
+use orpheus_books::shelf::{Desk, Kind, LibPhase, Phase, Req, Scope, Shelf, StepMem};
 use orpheus_fs::Volume;
 use yoton_bsp::card::Card;
 
@@ -253,16 +253,36 @@ pub fn arena_taken() {
     ARENA_GEN.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The memory of a step ([`StepMem`]) in bytes this task has free: the
+/// spare ones beside a decoder, or the idle arena. `None`: `mem` is too
+/// short for it (never: both have 2 KiB).
+#[inline(never)]
+fn step_mem(mem: &mut [u8]) -> Option<&mut StepMem> {
+    let at = mem.as_ptr().align_offset(align_of::<StepMem>());
+    let bytes = mem.get_mut(at..)?.get_mut(..size_of::<StepMem>())?;
+    // SAFETY: as many bytes as a `StepMem` has, aligned for it, borrowed
+    // for the result's lifetime; `MaybeUninit` asks nothing of what is in
+    // them.
+    let place = unsafe { &mut *bytes.as_mut_ptr().cast::<MaybeUninit<StepMem>>() };
+    Some(place.write(StepMem::new()))
+}
+const _: () = assert!(align_of::<StepMem>() - 4 + size_of::<StepMem>() <= orpheus_audio::pool::SPARE);
+
 /// One step on the model (held by this task); afterwards the observables,
 /// the next step's kind and, if the model changed, the UI's wake-up.
-async fn step_once(vol: &mut Volume<'static, Card>, scratch: Option<&mut [u8]>, mkdir: bool) -> bool {
+async fn step_once(
+    vol: &mut Volume<'static, Card>,
+    t: &mut StepMem,
+    scratch: Option<&mut [u8]>,
+    mkdir: bool,
+) -> bool {
     // SAFETY: the callers took the model (`card_try`, `card_take`) and
     // give it back after this step.
     let (sh, desk) = unsafe { card_parts() };
     desk.mkdir = mkdir;
     let lent = scratch.is_some();
     let face: &Face = sh.params.as_ref().map_or(&FACES[0], Face::of_params);
-    let changed = desk.step_with(sh, vol, face, scratch).await;
+    let changed = desk.step_with(sh, vol, t, face, scratch).await;
     if !changed {
         WORK.store(false, Ordering::Release);
         IDLE_WORK.store(desk.needs_scratch(sh) || desk.wants_mkdir(), Ordering::Release);
@@ -309,7 +329,8 @@ fn publish(sh: &Shelf, desk: &Desk, lent: bool) {
 /// waits for a chore of its own: its need is not the one this chore was
 /// measured and admitted with (BOOK-1/2b: a write after the reads of an
 /// open ran inside a `job:bread` piece).
-pub async fn chore(vol: &mut Volume<'static, Card>) {
+pub async fn chore(vol: &mut Volume<'static, Card>, spare: &mut [u8]) {
+    let Some(t) = step_mem(spare) else { return };
     if !card_try() {
         critical_section::with(|cs| {
             let c = STAT.borrow(cs);
@@ -326,7 +347,7 @@ pub async fn chore(vol: &mut Volume<'static, Card>) {
     // most that long, as for the refill).
     let _urgent = yoton_bsp::card::Urgent::enter();
     while crate::audio::piece_left() {
-        if !step_once(vol, None, false).await || kind() != admitted {
+        if !step_once(vol, t, None, false).await || kind() != admitted {
             break;
         }
     }
@@ -338,12 +359,13 @@ pub async fn chore(vol: &mut Volume<'static, Card>) {
 /// folders may be made, the scratch is not lent (the decoder is loaded).
 /// After each step this task sleeps as long as it took (at least 2 ms), as
 /// the index build does: the card spins, and the UI keeps half the CPU.
-pub async fn run_paused(vol: &mut Volume<'static, Card>) {
+pub async fn run_paused(vol: &mut Volume<'static, Card>, spare: &mut [u8]) {
+    let Some(t) = step_mem(spare) else { return };
     let t0 = time::now_us();
     while wants() && media::REQS.is_empty() && media::PLAY.is_empty() && time::now_us() - t0 < 150_000 {
         card_take().await;
         let s0 = time::now_us();
-        let more = step_once(vol, None, true).await;
+        let more = step_once(vol, t, None, true).await;
         card_release();
         if !more {
             break;
@@ -359,6 +381,9 @@ pub async fn run_paused(vol: &mut Volume<'static, Card>) {
 /// loop gave the arena to something else: then one step without it, and
 /// an entry half decoded starts again). Paced as [`run_paused`].
 pub async fn run_idle(vol: &mut Volume<'static, Card>, arena: &mut [u8]) {
+    // The step's memory lies after the EPUB's.
+    let Some((epub, after)) = arena.split_at_mut_checked(SCRATCH) else { return };
+    let Some(t) = step_mem(after) else { return };
     while wants_idle() && !crate::audio::work_waiting() {
         card_take().await;
         // SAFETY: this task holds the model (`card_take`) until
@@ -377,9 +402,9 @@ pub async fn run_idle(vol: &mut Volume<'static, Card>, arena: &mut [u8]) {
                 c.set(s);
             });
         }
-        let scratch = (lend && !retake).then(|| arena.get_mut(..SCRATCH)).flatten();
+        let scratch = (lend && !retake).then_some(&mut *epub);
         let s0 = time::now_us();
-        let more = step_once(vol, scratch, true).await;
+        let more = step_once(vol, t, scratch, true).await;
         card_release();
         // A step taken without the scratch it asked for may have had
         // nothing to do (the entry waits): again, with it.
@@ -393,6 +418,7 @@ pub async fn run_idle(vol: &mut Volume<'static, Card>, arena: &mut [u8]) {
 /// Sleep as long as the step took (2–100 ms), or until a request comes.
 async fn rest(dt_us: u64) {
     let _ = select(
+        // WAITS: rest
         Timer::after_micros(dt_us.clamp(2_000, 100_000)),
         select3(
             crate::audio::CMDS.ready_to_receive(),
@@ -407,11 +433,12 @@ async fn rest(dt_us: u64) {
 /// reading state written, the files the jobs left closed, the sector
 /// cache written back; the desk starts afresh and the open book is opened
 /// again when the card is back (its position kept).
-pub async fn card_leaving(vol: &mut Volume<'static, Card>) {
+pub async fn card_leaving(vol: &mut Volume<'static, Card>, scratch: &mut [u8]) {
+    let Some(t) = step_mem(scratch) else { return };
     card_take().await;
     // SAFETY: this task holds the model until `card_release`.
     let (sh, desk) = unsafe { card_parts() };
-    desk.suspend(sh, vol, 64).await;
+    desk.suspend(sh, vol, t, 64).await;
     WORK.store(true, Ordering::Release);
     IDLE_WORK.store(false, Ordering::Release);
     LENT_GEN.store(u32::MAX, Ordering::Relaxed);

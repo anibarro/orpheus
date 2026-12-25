@@ -419,8 +419,13 @@ impl<S: Services + ?Sized> Screen<S> for LibraryScreen {
             Event::Data(d) if d.tag == data::LIBRARY => {
                 let l = cx.svc.lib_listing();
                 if l.list == self.list {
+                    let empty = self.count == 0 && self.complete;
                     self.count = l.count;
                     self.complete = l.complete;
+                    if empty != (self.count == 0 && self.complete) {
+                        // "No music" or rows: drawn with a full repaint.
+                        cx.ui.invalidate_all();
+                    }
                     self.seek_focus(cx.svc, cx.now);
                     self.view.invalidate();
                 }

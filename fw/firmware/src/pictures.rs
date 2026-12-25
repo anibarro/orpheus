@@ -329,6 +329,7 @@ pub(crate) async fn run(
         let el = time::now_us() - t0;
         if el >= 8_000 {
             longest = longest.max(el);
+            // WAITS: rest
             Timer::after_micros(1_500).await;
             t0 = time::now_us();
         }
@@ -624,14 +625,18 @@ pub async fn track_art(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &m
 /// cache has it, else the cover of its folder if that is the folder looked
 /// at last (an album's next track); nothing is made or scanned.
 pub async fn track_art_cached(vol: &mut Vol, srv: &mut Server, l: Locator) {
-    let serial = vol.serial();
-    let mut e = DirEntry::new();
-    if vol.open_locator(l, &mut e).await.is_ok() {
-        let key = file_key(serial, &e);
-        if cached_meta(vol, &ART, &sized(key, &ART)).await.is_some_and(|m| m.orig_w > 0) {
-            srv.set_art(Some(ArtRef { key }));
-            return;
-        }
+    // The key first: the entry (888 B) is out of the future before the
+    // cache is opened (RAM-1).
+    let key = {
+        let serial = vol.serial();
+        let mut e = DirEntry::new();
+        vol.open_locator(l, &mut e).await.is_ok().then(|| file_key(serial, &e))
+    };
+    if let Some(key) = key
+        && cached_meta(vol, &ART, &sized(key, &ART)).await.is_some_and(|m| m.orig_w > 0)
+    {
+        srv.set_art(Some(ArtRef { key }));
+        return;
     }
     let art = srv.folder_art.filter(|&(dir, _)| dir == l.dir).and_then(|(_, a)| a);
     srv.set_art(art);
@@ -710,6 +715,7 @@ async fn embedded(
             break;
         }
         if time::now_us() - t0 >= 8_000 {
+            // WAITS: rest
             Timer::after_micros(1_500).await;
             t0 = time::now_us();
         }

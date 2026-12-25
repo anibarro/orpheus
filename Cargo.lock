@@ -927,6 +927,7 @@ dependencies = [
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-ir",
  "orpheus-jack",
  "orpheus-otp",
  "orpheus-power",
@@ -997,6 +998,7 @@ dependencies = [
 name = "orpheus-codec-conformance"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "md-5",
  "orpheus-audio",
  "orpheus-codecs",
@@ -1087,6 +1089,7 @@ dependencies = [
 name = "orpheus-dsp"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "orpheus-audio",
 ]
 
@@ -1170,6 +1173,15 @@ dependencies = [
  "orpheus-update",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "orpheus-ir"
+version = "0.1.0"
+dependencies = [
+ "orpheus-ir",
+ "orpheus-jack",
+ "proptest",
 ]
 
 [[package]]
@@ -1330,6 +1342,7 @@ dependencies = [
  "orpheus-books",
  "orpheus-codec-flac",
  "orpheus-codec-wav",
+ "orpheus-dsp",
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
@@ -1337,6 +1350,7 @@ dependencies = [
  "orpheus-host",
  "orpheus-img",
  "orpheus-index",
+ "orpheus-ir",
  "orpheus-jack",
  "orpheus-library",
  "orpheus-meta",

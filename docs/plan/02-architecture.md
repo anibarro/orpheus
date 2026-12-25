@@ -54,7 +54,8 @@ SRAM0 224 KiB  0x100000 ┌─────────────────�
                         ├──────────────────────────────┤
                         │ caches                       │     8 KiB  FS sector cache, dir window, glyph cache
                         ├──────────────────────────────┤
-                        │ mode pool                    │   104 KiB  re-partitioned per mode (§1.3)
+                        │ mode pool                    │   104 KiB  re-partitioned per mode (§1.3;
+                        │                              │            as built 80 KiB, in .bss)
                         ├──────────────────────────────┤
                         │ stack (MSP), guard below     │    12 KiB  one stack for thread mode, both
                         │                              │            executors and all interrupts
@@ -119,11 +120,134 @@ Notes:
 
 ### 1.3 The mode pool
 
-The largest RAM consumers never run at the same time, so one 104 KiB region is
-handed out by a small **lease allocator** (`orpheus-audio::pool`): a lease is a
-`&'static mut [u8]` slice with an owner tag; the pool has a fixed partition
-table per mode, and a mode switch waits until every lease of the old mode has
-been returned.
+**As built (RAM-1, 2026-12-25).** The pool is one 80 KiB region of SRAM0,
+`fw/firmware/src/pool.rs`: the stream ring's 16 KiB followed by the decoder
+arena's 64 KiB. The arena's last `library::STATE` bytes (1,120) hold the
+music library's build state and are never handed out; the rest
+(`pool::BYTES`, 80,800) is. There are two ways to it and no third: the
+static is private to that file, and every way in is a value the type system
+moves or borrows.
+
+| Who | How it holds the memory | Uses today |
+|---|---|---|
+| Code the **card task** runs | an ordinary `&mut` borrow of the ring and the arena, for as long as the call or its future lives | every decoder, the MIDI synth (ring and arena as one, `pool::join`), pictures and thumbnails, the library and listing builds, the recorder, the tape (its futures too) |
+| **Another task** | a `pool::Lease`: the card task gives its slices away (`pool::lend`), the other task gets them (`pool::borrow`), dropping the lease gives them back (`pool::reclaim` waits for it) | the USB card reader and USB Drive: transfer halves 64 KiB, extent table 8 KiB, and their own futures (`pool::placed`) |
+
+What cannot happen, by construction:
+
+* Two users in the card task: both would need the one `&mut`.
+* The card task using the pool while it is lent: `lend` moved its only
+  reference away; the ring and the arena are rebuilt from what `reclaim`
+  returns.
+* A borrower meant for something else getting it: an offer names its
+  borrower (`orpheus_audio::pool::Use`).
+* A mode switch halfway: the states (`orpheus_audio::pool::Loan`: at home,
+  offered, out, back) are a host-tested machine; its tests walk every
+  sequence of eight calls and count the memory: never lost, never doubled.
+  An offer nobody took is taken back at once; a borrower whose future is
+  dropped gives back in `Lease::drop`.
+
+What the types do not see is a **DMA**: hardware writes on after a borrow has
+ended. So a DMA into the pool must be owned by a guard that aborts it when it
+is dropped, or be waited for before the borrow ends. The HAL's bulk endpoints
+have such guards (`EndpointOut::read_exact` got its own with RAM-1); the
+developer channel's bulk upload, which writes into the arena on behalf of the
+card task, passes `orpheus_proto::devchan::upload::Gate`.
+
+#### Claiming memory
+
+For a new feature, in this order:
+
+1. **It makes the sound, or runs only while nothing sounds** (a codec, a
+   synthesiser, a sequencer, a signal generator, an IR carrier): it runs in
+   the card task and takes `&mut` ring and arena. No static. It states its
+   need at open and refuses if the slice is shorter. A codec states only
+   its own need (`Plan::arena`): 62,368 bytes at most, which is the arena
+   less the 2 KiB kept free beside every decoder (`pool::SPARE`).
+2. **It runs in the card task beside a decoder** (a time stretch, a
+   playlist job): it asks for bytes the open file's decoder does not need.
+   `orpheus_audio::pool::beside_decoder(arena, need)` splits the arena when
+   a file opens and is the only way to that memory; it returns the decoder's
+   part and a `Beside`. The feature calls `Beside::claim(n)` in `play_file`,
+   before `Beside::spare` ends the claims, and gets `n` bytes, aligned to 8,
+   for as long as the file plays, or `None`. **It must work without them**,
+   or say that it is not available with this file: how much there is depends
+   on the file, and no claim makes a file unplayable.
+
+   Claims are cut off one after the other, so two features never get the
+   same bytes; the one that asks second is refused if there is not enough
+   for both. The order of the calls in `play_file` is therefore the
+   priority. What there is to claim is 62,368 bytes less the decoder's need
+   (and up to 7 for alignment):
+
+   | Stream | Need | To claim |
+   |---|---|---|
+   | Opus stereo | 60,032 | 2,336 |
+   | Vorbis, the largest of 264 made with libvorbis (8-192 kHz, mono and stereo, every quality) | 55,169 | 7,199 |
+   | FLAC stereo, blocks of 4,608 | 38,413 | 23,955 |
+   | FLAC stereo, blocks of 7,602 (the longest that plays) | 62,365 | 3 |
+
+   `Beside::claim`'s address depends on the decoder's need. What must
+   outlive the file (the time stretch's state, over a gapless join) takes
+   the arena's last bytes with `Beside::claim_end`: the same place for every
+   file. The next file finds it there if its own claim reaches as far.
+
+   So 4 KiB is there for every Vorbis file libvorbis makes and for ordinary
+   FLAC, and **not** for Opus stereo.
+
+   The last 2 KiB (`pool::SPARE`) cannot be claimed. They are the `Spare`:
+   the DSP's pieces and the chores take turns in it within one pass of the
+   playback loop, and nothing in it lasts. The largest need that plays is
+   what it was before the DSP's pieces moved there
+   (`crates/codecs/conformance/tests/arena_limit.rs` plays FLAC and Vorbis
+   at the limit while every spare byte is overwritten).
+3. **It runs in another task and nothing sounds meanwhile** (a USB
+   personality): add a variant to `Use` with its need in `Use::bytes` (the
+   build fails if it does not fit), and a request that makes the card task's
+   idle loop return `Idle::Release` with `lend` set to it. In the task:
+   `let mut lease = pool::borrow(Use::X)`, `let (data, room) =
+   lease.parts()`, and the mode's future in `room` with `pool::placed`, so
+   that it does not enlarge the task's storage for good. The
+   future may have 7,064 bytes at most, 4,752 with the feature `playlists`,
+   whose state is in the arena's kept end (`pool::FUTURE_MAX`: the pool less
+   the largest `Use` and 8 bytes of alignment); a larger one fails
+   `cargo build` and `xtask build` with an assertion that names the
+   constant (`orpheus_audio::pool::assert_fits`; `cargo check` and clippy
+   do not notice). The lease ends
+   before the card goes back.
+   A **USB sound card** is this case if the card is unmounted for it, as
+   the card reader does. If the card stays mounted, only the pool is lent:
+   `lend`, wait for the end, `reclaim`; the card task then serves requests
+   that need no arena and refuses the others while it waits. Its isochronous
+   DMA must have stopped before the lease drops.
+4. **Only one screen needs it, whatever sounds**: a static, counted.
+   A second lease ("one foreground app") was looked at in RAM-1 and not
+   built; see below.
+
+Futures: a task's storage is the largest set of locals alive across an
+`.await` on its deepest path, for good. A `DirEntry` is 888 bytes: one per
+path, passed down as `&mut`, and out of scope before the next file is opened.
+A block passed by value through channels costs its size at every stop (the
+card's 512-byte bounce block did, five times).
+
+**Looked at and not built (RAM-1).** An *app slot* shared by foreground apps:
+the Books desk (7,696 B) and shelf (5,484 B) are free while no book is open,
+and the text viewer (1,556 B) and the games (1,736 B) could lie in them.
+Reading aloud goes on in the background and reads its text through both, so
+they would be busy exactly while another app wants the slot. *One listing
+window* instead of two (`media::BROWSE` and the UI's copy, 3,616 B each): the
+card task fills its own over several chores while the screen shows the old
+one; with one, rows would blank while a folder is re-sorted during playback.
+*A decoder arena 960 B shorter* (Opus's transition and redundant frames are
+never both needed and could share a buffer): Opus fits, but a Vorbis or FLAC
+file that needs between 59,048 and 60,008 bytes would no longer play.
+
+**Text windows** travel from the card task to the UI through the profiler's
+block in SRAM3 (`orpheus_proto::prof::Share`): a capture always gets the
+block, and then a parcel not yet taken is lost and the viewer asks again.
+
+**The plan** was a lease allocator over 104 KiB with a partition table per
+mode:
 
 | Mode | Partition of the 104 KiB |
 |---|---|
@@ -473,6 +597,28 @@ exactly, with host tests replaying recorded traces, 07 §3.1).
    that alternates between more hot lines than fit thrashes at 180 µs per
    miss. Hot loops are either resident (§3.4) or packed together by profile
    (§3.5).
+7. **The RT executor never polls with a timer for something thread mode has
+   to do.** It waits for a signal that the thread side gives when it is done
+   (`pool::reclaim`, `Gate`'s `left`), with a long time limit if there must be
+   one, and a defined outcome when that runs out. The RT executor preempts
+   thread mode, and each wake runs paged code: if one of its lines falls on
+   the physical line (code address / 1 KiB, modulo 32) that thread mode is
+   executing from, every wake throws the thread's line out. The line comes
+   back in ≈ 180 µs, the next wake throws it out again, and with a period of
+   a few hundred µs thread mode does not get one instruction further. Seen on
+   the player, 2026-12-25: `end_staging` looked every 500 µs whether the USB
+   task had left the upload's gate; the USB task stood at one instruction
+   (30 samples of 30) until the watchdog came. **It depends on where the
+   linker puts the code**: another image can hide it, so a test that passes
+   proves nothing about the next build.
+   Allowed: waiting for hardware (the card, a DMA), which goes on by itself;
+   sleeping between pieces of work to give thread mode the CPU; thread mode
+   polling for the RT executor, which preempts it.
+   Which executor a future runs on is not in the ELF file, so the check is
+   of the source (`xtask/src/waits.rs`, part of `test all`): every timer
+   wait below 10 ms or of a computed length says `// WAITS:` and one of
+   *hardware*, *rest*, *from thread for rt*, *same executor*. It makes the
+   author say it; it does not prove that what is said is true.
 
 ### 3.3 Implementation plan (`orpheus-pager`, with `xtask pagelink`)
 

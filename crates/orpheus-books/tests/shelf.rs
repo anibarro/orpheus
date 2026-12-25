@@ -16,7 +16,7 @@ mod kit;
 use orpheus_books::files::{self, CACHE_DIR, LibRecord, NORM_HEADER, PROGRESS_NEW};
 use orpheus_books::layout::{self, Line, Mark, Metrics, Params, Skip};
 use orpheus_books::norm::{BOLD, Item, item_at};
-use orpheus_books::shelf::{Books, LibPhase, Phase, Req, Scope, Shelf};
+use orpheus_books::shelf::{Books, LibPhase, Phase, Req, Scope, Shelf, StepMem};
 use orpheus_fs::host::{RamDisk, block_on};
 use orpheus_fs::{BlockDevice, CacheSlot, MountOptions, OpenMode, Sector, Volume};
 
@@ -765,7 +765,7 @@ fn regress_abandoned_job_loses_no_clusters() {
 fn split_step(sh: &mut Shelf, desk: &mut orpheus_books::shelf::Desk, vol: &mut Vol<'_>) -> (bool, u64) {
     let kind = desk.next_kind(sh);
     let w0 = vol.device().writes;
-    let changed = block_on(desk.step_with(sh, vol, &Mono, None));
+    let changed = block_on(desk.step_with(sh, vol, &mut StepMem::new(), &Mono, None));
     if kind.is_none() {
         assert!(!changed, "a step did work no kind predicted");
     }
@@ -853,7 +853,7 @@ fn split(exfat: bool) {
     }
     // The card goes to USB and comes back: the position written, the
     // volume clean, the book open again where it was.
-    block_on(desk.suspend(&mut sh, &mut vol, 64));
+    block_on(desk.suspend(&mut sh, &mut vol, &mut StepMem::new(), 64));
     assert_eq!(vol.dirty_sectors(), 0);
     assert_eq!(sh.book.phase, Phase::Opening);
     go(&mut sh, &mut desk, &mut vol, &|s| s.book.phase == Phase::Ready && s.book.window().is_some());
@@ -1015,15 +1015,15 @@ fn regress_book_open_was_one_long_step() {
     let (mut sh, mut desk) = (Shelf::new(), Desk::new());
     sh.request(Req::Library(Scope::Test));
     sh.request(Req::Params(P));
-    while block_on(desk.step_with(&mut sh, &mut vol, &Mono, None)) {}
+    while block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None)) {}
     // Both opened once (cached, laid out), and many other files beside
     // their caches.
     for row in 0..2 {
         sh.request(Req::Open(row));
-        while block_on(desk.step_with(&mut sh, &mut vol, &Mono, None)) {}
+        while block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None)) {}
         assert_eq!(sh.book.phase, Phase::Ready);
         sh.request(Req::Close);
-        while block_on(desk.step_with(&mut sh, &mut vol, &Mono, None)) {}
+        while block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None)) {}
     }
     for i in 0..60 {
         put(&mut vol, &format!("/.orpheus/cache/books/other cached file {i:03}.txt"), b"x");
@@ -1041,12 +1041,12 @@ fn regress_book_open_was_one_long_step() {
                 break;
             }
             let r0 = vol.device().reads;
-            block_on(desk.step_with(&mut sh, &mut vol, &Mono, None));
+            block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None));
             most = most.max(vol.device().reads - r0);
         }
         assert_eq!(sh.book.phase, Phase::Ready);
         sh.request(Req::Close);
-        while block_on(desk.step_with(&mut sh, &mut vol, &Mono, None)) {}
+        while block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None)) {}
     }
     assert!(most <= 8, "a step of an open read {most} sectors");
     // A book never opened: its conversion starts, the text's and the
@@ -1056,7 +1056,7 @@ fn regress_book_open_was_one_long_step() {
     sh.request(Req::Open(2));
     for _ in 0..12 {
         let (r0, w0) = (vol.device().reads, vol.device().writes);
-        block_on(desk.step_with(&mut sh, &mut vol, &Mono, None));
+        block_on(desk.step_with(&mut sh, &mut vol, &mut StepMem::new(), &Mono, None));
         most_io = most_io.max(vol.device().reads - r0 + vol.device().writes - w0);
     }
     assert_eq!(sh.book.phase, Phase::Converting);
@@ -1090,7 +1090,7 @@ fn regress_open_after_loaded_rows_never_ran() {
     // As the firmware's card task: steps until one does nothing.
     let work = |sh: &mut Shelf, desk: &mut Desk, vol: &mut Vol<'_>| {
         let mut n = 0;
-        while block_on(desk.step_with(sh, vol, &Mono, None)) {
+        while block_on(desk.step_with(sh, vol, &mut StepMem::new(), &Mono, None)) {
             n += 1;
             assert!(n < 100_000);
         }

@@ -949,6 +949,7 @@ async fn listen() {
     // ≈ 4 s of 10-ms sampling slices, the executor runs in between.
     for _ in 0..400 {
         l.sample(10_000);
+        // WAITS: rest
         Timer::after_millis(1).await;
     }
     let (falls, lows, n) = (l.falls, l.lows, l.samples);

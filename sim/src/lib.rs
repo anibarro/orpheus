@@ -26,6 +26,7 @@
 //! | `expect-typed:287082↵` | fail unless the fake computer on the USB keyboard received this (`↵` = Enter) |
 //! | `set:seq=on`, `set:seqdemo=1`, `set:seqcapture=on` | the Sequencer on Home, the demo project on the card, keep its audio (`seq.rs`) |
 //! | `set:jack=on`, `set:profiles=demo`, `set:profile=TEXT`, `set:jackcapture=on`, `set:jackfail=on` | the Jack tools on Home, device profiles on the card, keep what goes out, card writes fail (`jack.rs`) |
+//! | `set:irdemo=1`, `set:irclear=1` | the IR remote (a row in the Jack tools): example remotes in `/IR/`, forget what the fake receiver got (`ir.rs`) |
 //! | `set:games=off` | the Games app off Home (M14; on by default, as on the player) |
 //! | `chord:back+menu`, `chord:back+ok:800` | press two keys together, hold (2.1 s, or the given ms), release: the screen reader's toggle and where-am-I chords (A11Y-1) |
 //! | `expect-said:text` | fail unless the screen reader's last utterance contains `text` |
@@ -40,6 +41,7 @@ pub mod demo;
 pub mod drive;
 pub mod fallback;
 pub mod games;
+pub mod ir;
 pub mod jack;
 pub mod library;
 pub mod media;
@@ -176,6 +178,11 @@ pub trait Host: System + Default + Sized {
     fn set_reader(&mut self, _on: bool) -> Vec<Event> {
         Vec::new()
     }
+    /// A computer plays through the player (the USB sound card: the speech
+    /// is laid over it).
+    fn computer_plays(&self) -> bool {
+        false
+    }
     /// Music plays (the speech is mixed over it: Music while speaking,
     /// TTS-3).
     fn music_playing(&self) -> bool {
@@ -204,6 +211,10 @@ pub struct A11y {
     on: bool,
     /// The keys were locked at the last look.
     locked: bool,
+    /// Says that a computer records the microphone (UAC-4), and whether it
+    /// was said.
+    mic: a11y::mic::MicNotice,
+    mic_told: bool,
 }
 
 /// The simulator: frame buffer, input mapper, shell and fake services.
@@ -298,6 +309,8 @@ impl<H: Host> Sim<H> {
                 desc: Desc::new(),
                 on: false,
                 locked: false,
+                mic: a11y::mic::MicNotice::new(),
+                mic_told: true,
             }));
         }
         s.draw();
@@ -356,11 +369,14 @@ impl<H: Host> Sim<H> {
                 self.observe(Cause::Other);
             }
             Chord::WhereAmI | Chord::TimeBattery if cfg.on => {
-                let status = self.sys.status();
+                let (status, mic) = (self.sys.status(), self.sys.mic_wanted());
                 let Some(a) = self.a11y.as_mut() else { return };
                 if c == Chord::WhereAmI {
                     self.shell.describe(&mut self.sys, &mut a.desc);
-                    a.reader.where_am_i(&a.desc, &cfg, &mut a.speech);
+                    a.reader.where_am_i(&a.desc, mic, &cfg, &mut a.speech);
+                    if mic {
+                        a.mic.named();
+                    }
                 } else {
                     a.reader.time_battery(&status, &cfg, &mut a.speech);
                 }
@@ -429,7 +445,8 @@ impl<H: Host> Sim<H> {
             let mut g = Gfx::new(&mut self.fb, &mut dirty, pal, Some(fb));
             self.shell.draw(&mut self.sys, &mut g);
         }
-        self.sys.mic_shown(self.shell.mic_shown());
+        let told = self.a11y.as_ref().is_none_or(|a| a.mic_told);
+        self.sys.mic_shown(self.shell.mic_shown() && told);
         if !dirty.is_empty() {
             self.frames += 1;
             self.dirty_pixels +=
@@ -537,6 +554,7 @@ impl<H: Host> Sim<H> {
             self.sys.advance(dt);
             if let Some(a) = self.a11y.as_mut() {
                 a.speech.music = self.sys.music_playing();
+                a.speech.computer = self.sys.computer_plays();
                 a.speech.advance(dt);
                 self.sys.speech_step(a.speech.busy(), self.now.0);
                 if let Some(c) = a.chords.poll(self.now, self.mapper.timing.hold) {
@@ -559,6 +577,9 @@ impl<H: Host> Sim<H> {
                 let r = self.shell.tick(&mut self.sys, self.now);
                 self.handle_requests(r);
                 self.settle();
+            }
+            if let (Some(a), Some(cfg)) = (self.a11y.as_mut(), self.sys.reader_config()) {
+                a.mic_told = a.mic.step(self.now.0, self.sys.mic_wanted(), &cfg, &mut a.speech);
             }
             self.draw();
             self.observe(Cause::Other);

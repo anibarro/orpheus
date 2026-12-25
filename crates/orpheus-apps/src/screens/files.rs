@@ -437,9 +437,14 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 {
                     g.invalidate();
                 }
+                let empty = self.count == 0 && self.complete;
                 self.count = l.count;
                 self.sorted = l.sorted;
                 self.complete = l.complete;
+                if empty != (self.count == 0 && self.complete) {
+                    // "Empty folder" or rows: drawn with a full repaint.
+                    cx.ui.invalidate_all();
+                }
                 if resorted && let Some(row) = self.focus_file.and_then(|f| cx.svc.position(f)) {
                     // The index is ready: keep the focused item in place.
                     self.focus_on(cx.svc, row, cx.now);

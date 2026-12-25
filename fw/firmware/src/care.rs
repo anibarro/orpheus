@@ -21,7 +21,9 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::frame::Own;
+use crate::media::Req;
 use critical_section::Mutex;
+use embassy_futures::select::{Either3, select3};
 use orpheus_apps::services::{CACHE_DIRS, CHECK_DEPTH, StorageOutcome, StorageRequest};
 use orpheus_fs::{DirEntry, Volume};
 use yoton_bsp::card::Card;
@@ -128,6 +130,49 @@ pub async fn format(slot: &mut Option<Volume<'static, Card>>, arena: &mut [u8]) 
         crate::state::CARD_READY.store(slot.is_some(), Ordering::Relaxed);
     }
     finish(StorageOutcome { req: Some(StorageRequest::Format), ok, ..IDLE });
+}
+
+/// Format card without a volume, and mount the result into `slot`. The card
+/// is opened afresh: a write that was given up leaves the host controller
+/// stuck until it is reset.
+async fn format_unmounted(slot: &mut Option<Volume<'static, Card>>, arena: &mut [u8]) {
+    let Ok(mut card) = Own(Card::open()).await else { return };
+    if Own(format_card(&mut card, arena)).await {
+        *slot = Own(crate::audio::mount(card)).await;
+    }
+}
+
+/// No volume is mounted (no card, an unreadable one, or a format that was
+/// cut): the card task waits here for Format card, the one request that can
+/// help, until a volume is mounted into `slot`. Before 2026-12-25 the task
+/// ended instead: after a failed format neither "Try again" nor a restart
+/// could format the card, and a storage request was never answered.
+pub async fn rescue(slot: &mut Option<Volume<'static, Card>>, arena: &mut [u8]) {
+    // Only without a volume: this also runs after every USB card reader
+    // session, and clearing the flag there left "No card" on every app.
+    while slot.is_none() {
+        crate::state::CARD_READY.store(false, Ordering::Relaxed);
+        match select3(
+            crate::media::REQS.receive(),
+            crate::audio::CMDS.receive(),
+            crate::audio::speech::serve(),
+        )
+        .await
+        {
+            Either3::First(Req::Care(StorageRequest::Format)) => {
+                Own(format_unmounted(slot, arena)).await;
+                let ok = slot.is_some();
+                crate::state::CARD_READY.store(ok, Ordering::Relaxed);
+                finish(StorageOutcome { req: Some(StorageRequest::Format), ok, ..IDLE });
+            }
+            Either3::First(Req::Care(r)) => finish(StorageOutcome { req: Some(r), ..IDLE }),
+            Either3::First(_) => {}
+            Either3::Second(_) => crate::audio::reply(|w| {
+                w.s(b"card: not mounted");
+            }),
+            Either3::Third(never) => match never {},
+        }
+    }
 }
 
 #[inline(never)]

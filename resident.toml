@@ -26,6 +26,12 @@
 # stay resident if any section that is not paged refers to them, else are
 # paged (2026-11-26: `.rodata.str1.1`, 8 KB of panic-location file names).
 # RAM sections (.data/.bss/.uninit) are never paged.
+#
+# Every pattern must match something in the firmware's image: one that does
+# not is an error of check-resident (a rename or a change of inlining may
+# have moved what it was for). A leading `?` marks one that may match
+# nothing, with the reason in a comment beside or above it. (So a pattern
+# cannot start with the glob `?`.)
 
 # Hard roots: their whole reference closure is made resident (pagelink) and
 # checked (check-resident). `@vectors` is every vector-table entry except
@@ -44,12 +50,12 @@ symbols = [
     # Start-up, vectors, IRQ dispatch, fault capture, critical section,
     # interrupt control, the time driver, the persistent area, watchdog.
     "atj2157_hal::rt::*",
-    "atj2157_hal::cs::*",
+    "?atj2157_hal::cs::*", # inlined into its callers
     "atj2157_hal::interrupt::*",
     "atj2157_hal::time::*",
     "atj2157_hal::persist::*",
     "atj2157_hal::wdt::*",
-    "critical_section::*",
+    "?critical_section::*", # inlined into its callers
     # Handlers bound at run time through `rt::bind` (the indirect `bx` in
     # `irq_dispatch`): placed resident for latency (02 §3.2 rule 3). Not
     # roots: the RT executor's entry reaches every task body, which may
@@ -60,24 +66,24 @@ symbols = [
     # Executor core, wakers, run and timer queues (not the task bodies:
     # `TaskStorage<F>::poll` is each task's future, excluded below).
     "embassy_executor::raw::*",
-    "embassy_time_driver::*",
-    "embassy_time_queue_utils::*",
+    "?embassy_time_driver::*", # inlined into its callers
+    "?embassy_time_queue_utils::*", # inlined into its callers
     # The executor's timer-queue item of a waker (unmangled, so not under
     # `embassy_executor::raw::*`): every timer's wake-up runs it. Paged, it
     # straddled two lines of `games-io` that the synth's per-piece code
     # shares (SYN-3, 2026-11-26; 60 B).
     "__embassy_time_queue_item_from_waker",
     # Builtins (the library is a separate archive; see `files`).
-    "memcpy",
-    "memset",
-    "memmove",
+    "?memcpy", # named `compiler_builtins::mem::…` or `__aeabi_…` by this toolchain
+    "?memset", # named `compiler_builtins::mem::…` or `__aeabi_…` by this toolchain
+    "?memmove", # named `compiler_builtins::mem::…` or `__aeabi_…` by this toolchain
     "memcmp",
     "__aeabi_*",
     "compiler_builtins::*",
 ]
 sections = [
     ".text.resident.*",
-    ".rodata.resident.*",
+    "?.rodata.resident.*", # no constant asks for it at present
     # The linker's constant pools (16/32-byte vectors, f32/f64 constants:
     # 3,836 B in 2026-11-26's build): the per-frame decoders (MP3 `decode`,
     # Opus CELT, the MIDI player) read them, and one merged section cannot
@@ -136,18 +142,48 @@ roots = [
 # (02 §3.2 rule 6; 2026-11-24). Paid for by the 16 KiB stream ring.
 symbols = [
     "main",
-    "firmware::main",
     "orpheus_codec_mp3::*",
     "orpheus_dsp::chain::*process*",
-    "orpheus_dsp::chain::*run*",
+    "?orpheus_dsp::chain::*run*", # inlined into `process` without the feature `speed`
     "orpheus_dsp::eq::*process*",
-    "orpheus_dsp::biquad::*process*",
+    "?orpheus_dsp::biquad::*process*", # inlined into the equaliser's and the tone's `process`
     "orpheus_dsp::crossfeed::*process*",
     "orpheus_dsp::limiter::*process*",
     "orpheus_dsp::matrix::*process*",
     "orpheus_dsp::gain::*process*",
     "orpheus_dsp::fade::*process*",
     "orpheus_dsp::meter::*",
+]
+
+[bin.firmware.border]
+# The border of the resident per-block code (check-resident; 2026-12-25):
+# what the resident functions of `of` call, and who calls them, is resident,
+# in a `hot.toml` cluster, or listed here with the reason. A piece split
+# off a resident function under a name no pattern above has is an error at
+# the call to it (2026-12-24: 5,916 B of the DSP chain's stages were paged
+# and nothing said so).
+of = ["orpheus_codec_mp3::*", "orpheus_dsp::*"]
+calls = [
+    # On a change of a setting or the track, not per block.
+    "orpheus_dsp::eq::Params>::of",
+    "orpheus_dsp::biquad::design",
+    "orpheus_dsp::biquad::SoftCascade<*> as orpheus_dsp::biquad::BiquadCascade>::set",
+    "orpheus_dsp::chain::Chain<*>>::refresh",
+    # While the coefficients glide after such a change (some blocks).
+    "orpheus_dsp::biquad::run_ramp::*",
+    # (One band's `biquad::design` with its place in the glide; a function
+    # of its own since the pre-amp fix of 2026-12-25.)
+    "orpheus_dsp::eq::section",
+    # Per sample, but only for sources above 48 kHz (`decimate`) and above
+    # 16 bits (`quantize`): paged since the paged image exists.
+    "orpheus_dsp::decimate::Decimator>::process",
+    "orpheus_dsp::dither::Ditherer>::quantize",
+]
+callers = [
+    # MP3: once per seek, up to the frame wanted.
+    "firmware::audio::seek_to::*",
+    # The player's idle loop: the chain's tail when the music ends.
+    "*firmware::audio::Apart<firmware::audio::idle::*",
 ]
 
 [bin.firmware.cold]
@@ -251,40 +287,33 @@ symbols = [
     "orpheus_tape::name::*",
     "orpheus_tape::tags::*",
     "orpheus_tape::io::song_tags",
-    "orpheus_tape::io::folder_find::*",
-    "orpheus_tape::io::locate::*",
-    "orpheus_tape::io::append::*",
     "*<orpheus_tape::io::Card<*>>::look_step*",
     "*<orpheus_tape::io::Card<*>>::open_step*",
     "*<orpheus_tape::io::Card<*>>::begin_step*",
     "*<orpheus_tape::io::Card<*>>::finish*",
-    "*<orpheus_tape::io::Card<*>>::playlist*",
+    "?*<orpheus_tape::io::Card<*>>::playlist*", # inlined into its callers
     "*<orpheus_tape::io::Card<*>>::tape_dir*",
     "*<orpheus_tape::io::Card<*>>::start_in*",
     "*<orpheus_tape::io::Card<*>>::shut*",
     "*<orpheus_tape::io::Card<*>>::card_full*",
-    "*<orpheus_tape::io::Extract<*>>::begin*",
+    "?*<orpheus_tape::io::Extract<*>>::begin*", # inlined into its callers
     "*<orpheus_tape::io::Extract<*>>::finish*",
     "*<orpheus_tape::io::Extract<*>>::abort*",
-    "*orpheus_tape::io::Own<*look_step*",
-    "*orpheus_tape::io::Own<*open_step*",
-    "*orpheus_tape::io::Own<*begin*",
+    "?*orpheus_tape::io::Own<*begin*", # inlined into its callers
     "*orpheus_tape::io::Own<*finish*",
     "*orpheus_tape::io::Own<*locate*",
     "*orpheus_tape::io::Own<*folder_find*",
     "*orpheus_tape::io::Own<*tape_dir*",
     "*orpheus_tape::io::Own<*append*",
-    "*orpheus_tape::io::Own<*playlist*",
     "*orpheus_tape::io::Own<*abort*",
-    "*orpheus_tape::io::Own<*card_full*",
     "*orpheus_tape::io::Own<*Catalog*",
     "orpheus_library::journal::*",
     "orpheus_library::song::*",
-    "orpheus_library::query::find_song::*",
+    "?orpheus_library::query::find_song::*", # inlined into its callers
     "*<orpheus_library::query::Library>::songs_with_key*",
     "firmware::tape::notify",
-    "firmware::tape::test_command",
-    "firmware::rec::tape_status",
+    "?firmware::tape::test_command", # inlined into its callers
+    "?firmware::rec::tape_status", # inlined into its callers
     "firmware::rec::delete_now",
     "firmware::tape::poll_at::<*start_in*",
     "firmware::tape::poll_at::<*shut*",
@@ -325,32 +354,31 @@ symbols = [
     "*::test_command::*",
     "*::status_reply",
     "*::status_reply::*",
-    "firmware::usbdev::prof_command",
-    "firmware::usbdev::boot_status_reply",
+    "?firmware::usbdev::prof_command", # inlined into its callers
+    "?firmware::usbdev::boot_status_reply", # inlined into its callers
     # AQ-0b's on-device checks (suite `dac_pace`, `speech_tap`).
-    "firmware::usbdev::dac_rate",
-    "firmware::speech::say",
-    "firmware::ui::top_reply",
+    "?firmware::usbdev::dac_rate", # inlined into its callers
+    "?firmware::speech::say", # inlined into its callers
+    "?firmware::ui::top_reply", # inlined into its callers
     "firmware::ui::session_reply",
-    "firmware::ui::settings_command",
+    "?firmware::ui::settings_command", # inlined into its callers
     "firmware::sensor::trace_reply",
-    "firmware::sensor::acc_command",
+    "?firmware::sensor::acc_command", # inlined into its callers
     # The card benchmark (PERF-SD, `card bench`) and the card's high-speed
     # switch (once per card-reader session).
-    "firmware::bench::*",
+    "?firmware::bench::*", # its futures are `Apart<firmware::bench::…>`, which this does not match: they run from the code window
     "<yoton_bsp::card::Card>::high_speed*",
-    "<atj2157_hal::sd::Sd>::high_speed*",
+    "?<atj2157_hal::sd::Sd>::high_speed*", # inlined into its callers
     "firmware::usbdev::card_fast*",
     # The card reader's stage counters' reply and reset (`usb msc stats`).
-    "firmware::usbdev::msc_stats_reply",
+    "?firmware::usbdev::msc_stats_reply", # inlined into its callers
     "firmware::usbdev::msc_reset",
     # The USB keyboard personality's session (the Authenticator's typing;
     # PERF-SD round 2: out of the USB task's poll for the code window).
     "*firmware::frame::Own<firmware::usbdev::run_kbd*",
-    "firmware::usbdev::run_kbd*",
     # Bulk uploads (`fput N`): one pass per 16 KiB piece, the data by DMA.
     "*firmware::usbdev::upload_pump*",
-    "firmware::audio::bulk_feed*",
+    "?firmware::audio::bulk_feed*", # inlined into its callers
 ]
 # Never cold: an update's data path, which runs once per byte or per
 # 64-byte block over the whole 1.3 MB image (PG-2b, 2026-11-27). Cold, the
@@ -362,18 +390,18 @@ symbols = [
 # `rules::tests::regress_update_data_path_ran_from_the_rodata_window`.
 exclude = [
     "<orpheus_update::install::Installer>::write::*",
-    "<orpheus_update::install::Installer>::take::*",
-    "<orpheus_update::install::Installer>::same::*",
+    "?<orpheus_update::install::Installer>::take::*", # inlined into its callers
+    "?<orpheus_update::install::Installer>::same::*", # inlined into its callers
     "<orpheus_update::install::Installer>::program::*",
     "<orpheus_update::install::Installer>::erase::*",
     "<orpheus_update::install::Installer>::verify_step::*",
-    "<orpheus_update::install::Installer>::guard",
+    "?<orpheus_update::install::Installer>::guard", # inlined into its callers
     "<orpheus_update::slots::Target>::allows",
-    "<firmware::update::Nor as *",
-    "firmware::update::usb_out",
-    "firmware::update::with_usb*",
-    "firmware::update::poll",
-    "firmware::update::install_file*",
+    "?<firmware::update::Nor as *", # inlined into its callers
+    "?firmware::update::usb_out", # inlined into its callers
+    "?firmware::update::with_usb*", # inlined into its callers
+    "?firmware::update::poll", # inlined into its callers
+    "?firmware::update::install_file*", # inlined into its callers
     "<sha2::Sha256 as digest::Update>::update",
     "sha2::sha256::*",
     # PG-3: its poll has a load inside an IT block that ends in a call

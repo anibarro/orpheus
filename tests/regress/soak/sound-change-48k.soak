@@ -1,0 +1,38 @@
+# soak scenario=mixed: a sound change while an Ogg Vorbis file at 48 kHz plays (demo card), 5 rounds
+# 2026-12-25, slot B, build 4b7d7107: every change underran (pcm: head -2296 ub=- n=2), the cause of
+# mixed-underrun-seed20261225-5.soak
+playdir /Music/Beethoven/Symphony No. 5
+listen 2
+eq -4 0 0 -3 -1 4 1
+listen 5
+eq 2 0 0 -3 -1 4 1
+listen 5
+eq 0 0 0 0 0 0 0
+playdir /Music/Beethoven/Symphony No. 5
+listen 2
+eq -4 0 0 -3 -1 4 1
+listen 5
+eq 2 0 0 -3 -1 4 1
+listen 5
+eq 0 0 0 0 0 0 0
+playdir /Music/Beethoven/Symphony No. 5
+listen 2
+eq -4 0 0 -3 -1 4 1
+listen 5
+eq 2 0 0 -3 -1 4 1
+listen 5
+eq 0 0 0 0 0 0 0
+playdir /Music/Beethoven/Symphony No. 5
+listen 2
+eq -4 0 0 -3 -1 4 1
+listen 5
+eq 2 0 0 -3 -1 4 1
+listen 5
+eq 0 0 0 0 0 0 0
+playdir /Music/Beethoven/Symphony No. 5
+listen 2
+eq -4 0 0 -3 -1 4 1
+listen 5
+eq 2 0 0 -3 -1 4 1
+listen 5
+eq 0 0 0 0 0 0 0

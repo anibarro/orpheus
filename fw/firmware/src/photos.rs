@@ -12,24 +12,34 @@
 //! and a page takes as many jobs as its chore budget asks for
 //! (`audio::piece_left`).
 //!
-//! **Memory.** All of it is the idle arena and the stream ring; the static
-//! RAM of this file is [`WANTED`].
+//! **Turns.** Card work spins on the RT executor, so outside a chore every
+//! piece of 8 ms is followed by a [`rest`] as long as itself, as a
+//! playlist's job is (`audio::job_piece`); decoding rests in
+//! `pictures::run`. A thumbnail also gives way to an alert, to speech and
+//! to a book ([`waiting`]): it may take seconds.
+//!
+//! **Memory.** The stream ring and the arena, borrowed from the idle loop
+//! for one call (02 §1.3, the card task's way to the pool); while a track
+//! is loaded nothing here has either. The static RAM of this file is
+//! [`WANTED`].
 
 use core::cell::Cell;
 use core::future::poll_fn;
+use core::sync::atomic::Ordering;
 use core::task::Poll;
 
 use critical_section::Mutex;
+use embassy_time::Timer;
 use orpheus_apps::browse::EntryKind;
 use orpheus_apps::photos::{CELLS, THUMB_H, THUMB_W, cell, tint};
 use orpheus_apps::services::{FileRef, KEPT_TURNS, PicError, PicInfo, PicState};
-use orpheus_audio::SeekSource;
+use orpheus_audio::{SeekSource, chore};
 use orpheus_fs::{DirEntry, Locator, OpenMode};
 use orpheus_img::marks::RowMarks;
 use orpheus_img::thumb::{THUMBS, TURNS, ThumbKey, ThumbMeta};
 use orpheus_img::{Fit, Orient, Placement, Scaler, Target, exif, wall};
 
-use crate::audio::{Ring, boost};
+use crate::audio::{Ring, boost, now32};
 use crate::media::{self, PicJob, Vol};
 use crate::pictures::{
     CardFile, STRIDE, Stop, cached_meta, carve_u16, carve_u32, decoder_in, file_key, frame_buffer, job_box,
@@ -43,6 +53,21 @@ static WANTED: Mutex<Cell<(u32, u32, u16)>> = Mutex::new(Cell::new((0, 0, 0)));
 /// The longest one thumbnail may take; then the picture counts as having
 /// none, as a damaged one does.
 const THUMB_US: u64 = 20_000_000;
+
+/// Card work of this length (µs) is followed by a rest.
+const PIECE_US: u32 = 8_000;
+
+/// Between two pieces of card work: thread mode's turn, as long as the work
+/// since `t0`, once that is [`PIECE_US`]. Not in a chore of the playback
+/// loop, which has its own budget and must not sleep.
+async fn rest(t0: &mut u32) {
+    let took = now32().wrapping_sub(*t0);
+    if took >= PIECE_US && !crate::audio::in_piece() {
+        // WAITS: rest
+        Timer::after_micros(u64::from(chore::rest_us(took))).await;
+        *t0 = now32();
+    }
+}
 
 fn wanted_set(v: (u32, u32, u16)) {
     critical_section::with(|cs| WANTED.borrow(cs).set(v));
@@ -93,8 +118,9 @@ async fn key_of(vol: &mut Vol, f: FileRef) -> Option<ThumbKey> {
 pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicState {
     let Some((x, y, w, h)) = job_box(j) else { return PicState::Nothing };
     let fb = frame_buffer(j);
-    let (mut shown, mut none, mut rest, mut later) = (0u16, 0u16, 0u16, false);
+    let (mut shown, mut none, mut missing, mut later) = (0u16, 0u16, 0u16, false);
     let mut lgen = 0;
+    let mut t0 = now32();
     for i in (0..CELLS).filter(|&i| need & 1 << i != 0) {
         let (now, f) = row(first + i);
         lgen = now;
@@ -103,6 +129,7 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
         if r.x + r.w > w as i16 || r.y + r.h > h as i16 {
             continue;
         }
+        rest(&mut t0).await;
         // While playing: the chore's budget; a key: back to the screen.
         if !crate::audio::piece_left() || ui_cancelled() {
             later = true;
@@ -116,10 +143,10 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
         match show_cached(vol, &THUMBS, &sized(key, &THUMBS), fb, at).await {
             Some(m) if m.orig_w > 0 => shown |= 1 << i,
             Some(_) => none |= 1 << i,
-            None => rest |= 1 << i,
+            None => missing |= 1 << i,
         }
     }
-    wanted_set((lgen, first, rest));
+    wanted_set((lgen, first, missing));
     if later {
         // The screen asks for the others with its next job.
         media::ready(media::tag::THUMBS);
@@ -130,6 +157,7 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
 /// Make the next thumbnail (the idle loop).
 pub async fn build(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8]) {
     let Some(f) = next() else { return };
+    let mut t0 = now32();
     let mut e = DirEntry::new();
     if vol.open_locator(Locator { dir: f.dir, index: f.index }, &mut e).await.is_err() {
         return;
@@ -141,7 +169,9 @@ pub async fn build(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8]) {
     }
     boost(true);
     let turns = turns(vol, &key).await;
+    rest(&mut t0).await;
     let r = make(vol, ring, arena, &e, turns).await;
+    t0 = now32();
     boost(false);
     let meta = match r {
         Ok(m) => m,
@@ -168,10 +198,16 @@ pub async fn build(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8]) {
     if store(vol, &THUMBS, &key, &meta, px).await && vol.flush().await.is_ok() {
         media::ready(media::tag::THUMBS);
     }
+    rest(&mut t0).await;
 }
 
+/// Something waits that must not wait for a thumbnail: a request, an alert,
+/// speech, a book.
 fn waiting() -> bool {
     crate::audio::work_waiting()
+        || crate::audio::ALERT.load(Ordering::Relaxed)
+        || crate::speech::speaking()
+        || crate::books::wants_idle()
 }
 
 /// The thumbnail of `e` into the first pixels of `arena`: from the
@@ -247,9 +283,11 @@ async fn turns(vol: &mut Vol, key: &ThumbKey) -> u8 {
 /// Remember it; the thumbnail is made anew.
 async fn set_turns(vol: &mut Vol, key: &ThumbKey, turns: u8) {
     let k = sized(*key, &TURNS);
+    let mut t0 = now32();
     if !store(vol, &TURNS, &k, &ThumbMeta::default(), &[u16::from(turns)]).await {
         return;
     }
+    rest(&mut t0).await;
     let k = sized(*key, &THUMBS);
     if cached_meta(vol, &THUMBS, &k).await.is_some()
         && let Some(mut f) = open_bucket(vol, &THUMBS, &k, true).await
@@ -324,6 +362,7 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
 /// The frame as the wallpaper: into the file's other half, then its head;
 /// the old one stays until then.
 async fn keep(vol: &mut Vol, fb: &[u16]) -> bool {
+    let mut t0 = now32();
     let _ = vol.create_dir("/.orpheus").await;
     let Ok(mut f) = vol.open(wall::PATH, OpenMode::Create).await else { return false };
     let p = poll_fn(|cx| {
@@ -335,6 +374,7 @@ async fn keep(vol: &mut Vol, fb: &[u16]) -> bool {
         && vol.flush_file(&mut f).await.is_ok()
         && vol.flush().await.is_ok()
     {
+        rest(&mut t0).await;
         ok = poll_fn(|cx| {
             Poll::Ready(wall::commit(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, p).is_ok())
         })
@@ -343,21 +383,35 @@ async fn keep(vol: &mut Vol, fb: &[u16]) -> bool {
     vol.close(f).await.is_ok() && vol.flush().await.is_ok() && ok
 }
 
+/// Rows of the wallpaper read as one piece (8 KiB).
+const BAND: usize = 32;
+
 /// The box's part of the wallpaper, mixed into `bg`.
 pub async fn wallpaper(vol: &mut Vol, j: &PicJob, bg: u16, alpha: u8) -> PicState {
     let Some((x, y, w, h)) = job_box(j) else { return PicState::Nothing };
     let Ok(mut f) = vol.open(wall::PATH, OpenMode::Read).await else { return PicState::Nothing };
     let Some(out) = frame_buffer(j).get_mut(y * STRIDE + x..) else { return PicState::Nothing };
-    let part = (x, y, usize::from(w), usize::from(h));
-    let r = poll_fn(|cx| {
-        let c = &mut CardFile { vol: &mut *vol, cx, f: &mut f };
-        Poll::Ready(match wall::current(c) {
-            Ok(Some(s)) => wall::show(c, s, part, &mut *out, STRIDE, |p| tint(p, bg, alpha)).map(Some),
-            Ok(None) => Ok(None),
-            Err(()) => Err(()),
+    let (w, h) = (usize::from(w), usize::from(h));
+    let mut t0 = now32();
+    let mut r = Ok(None);
+    for row in (0..h).step_by(BAND) {
+        let part = (x, y + row, w, BAND.min(h - row));
+        r = poll_fn(|cx| {
+            let c = &mut CardFile { vol: &mut *vol, cx, f: &mut f };
+            Poll::Ready(match wall::current(c) {
+                Ok(Some(s)) => {
+                    wall::show(c, s, part, &mut out[row * STRIDE..], STRIDE, |p| tint(p, bg, alpha)).map(Some)
+                }
+                Ok(None) => Ok(None),
+                Err(()) => Err(()),
+            })
         })
-    })
-    .await;
+        .await;
+        if r != Ok(Some(true)) || row + BAND >= h {
+            break;
+        }
+        rest(&mut t0).await;
+    }
     let _ = vol.close(f).await;
     match r {
         Ok(Some(true)) => {

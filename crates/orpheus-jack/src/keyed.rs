@@ -147,62 +147,103 @@ impl Clock {
     }
 }
 
-/// A segment list in 2 bytes a piece: bit 15 on, 15 bits of samples (a
-/// longer segment takes several).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct List<const N: usize> {
-    len: u16,
-    items: [u16; N],
-}
-
+/// Longest segment of one piece, samples (a longer one takes several).
 const LONGEST: u32 = 0x7FFF;
 
-impl<const N: usize> List<N> {
-    const EMPTY: Self = List { len: 0, items: [0; N] };
-
-    fn push(&mut self, s: Segment) -> Result<(), Refused> {
-        let mut left = s.samples;
-        let on = if s.on { 0x8000 } else { 0 };
-        while left > 0 {
-            let n = left.min(LONGEST);
-            let slot = self.items.get_mut(usize::from(self.len)).ok_or(Refused::TooLong)?;
-            *slot = on | n as u16;
-            self.len += 1;
-            left -= n;
-        }
-        Ok(())
-    }
-
-    fn get(&self, i: u16) -> Option<Segment> {
-        if i >= self.len {
-            return None;
-        }
-        let v = *self.items.get(usize::from(i))?;
-        Some(Segment { on: v & 0x8000 != 0, samples: u32::from(v & 0x7FFF) })
-    }
-
-    fn samples(&self) -> u64 {
-        self.items.iter().take(usize::from(self.len)).map(|v| u64::from(v & 0x7FFF)).sum()
-    }
-}
-
 /// What to send: a carrier, the first list, the repeat list. `N` segments
-/// each (2 bytes a segment); segments of no samples are left out.
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// in both together, 2 bytes each; segments of no samples are left out.
+#[derive(Clone, Copy, Debug)]
 pub struct Code<const N: usize> {
     carrier: Carrier,
-    first: List<N>,
-    repeat: List<N>,
+    /// The first list, then the repeat list. Bit 15: on; 15 bits of
+    /// samples.
+    items: [u16; N],
+    /// Length of the first list, of both.
+    first: u16,
+    len: u16,
     /// Repeat lists sent even when the key is released at once (a protocol
     /// that wants every code three times has 2 here).
     pub min_repeats: u16,
+}
+
+/// What is in it, not what an earlier code left behind the end.
+impl<const N: usize> PartialEq for Code<N> {
+    fn eq(&self, o: &Self) -> bool {
+        self.carrier == o.carrier
+            && self.list(false) == o.list(false)
+            && self.list(true) == o.list(true)
+            && self.min_repeats == o.min_repeats
+    }
 }
 
 impl<const N: usize> Code<N> {
     /// Nothing to send yet.
     #[must_use]
     pub const fn new(carrier: Carrier) -> Self {
-        Code { carrier, first: List::EMPTY, repeat: List::EMPTY, min_repeats: 0 }
+        Code { carrier, items: [0; N], first: 0, len: 0, min_repeats: 0 }
+    }
+
+    /// Nothing, with a carrier that is silent: a place for
+    /// [`Code::reset`] and [`Code::copy_from`].
+    #[must_use]
+    pub const fn empty() -> Self {
+        Code::new(Carrier { inc: 0, amp: [0.0; 2] })
+    }
+
+    /// Empty it for another code, where it is: a code is some KB, too much
+    /// to pass by value on a small stack.
+    pub fn reset(&mut self, carrier: Carrier) {
+        self.carrier = carrier;
+        self.first = 0;
+        self.len = 0;
+        self.min_repeats = 0;
+    }
+
+    /// Become `o`; only the segments it has are copied.
+    pub fn copy_from(&mut self, o: &Self) {
+        self.reset(o.carrier);
+        let n = usize::from(o.len);
+        if let (Some(d), Some(s)) = (self.items.get_mut(..n), o.items.get(..n)) {
+            d.copy_from_slice(s);
+            self.first = o.first;
+            self.len = o.len;
+        }
+        self.min_repeats = o.min_repeats;
+    }
+
+    /// The first or the repeat list.
+    fn list(&self, repeat: bool) -> &[u16] {
+        let (a, b) = if repeat { (self.first, self.len) } else { (0, self.first) };
+        self.items.get(usize::from(a)..usize::from(b)).unwrap_or(&[])
+    }
+
+    fn get(&self, repeat: bool, i: u16) -> Option<Segment> {
+        let v = *self.list(repeat).get(usize::from(i))?;
+        Some(Segment { on: v & 0x8000 != 0, samples: u32::from(v & 0x7FFF) })
+    }
+
+    fn push(&mut self, repeat: bool, s: Segment) -> Result<(), Refused> {
+        let mut left = s.samples;
+        let on = if s.on { 0x8000 } else { 0 };
+        while left > 0 {
+            let n = left.min(LONGEST);
+            let end = usize::from(self.len);
+            if end >= N {
+                return Err(Refused::TooLong);
+            }
+            let at = if repeat { end } else { usize::from(self.first) };
+            if at < end {
+                // The repeat list makes room.
+                self.items.copy_within(at..end, at + 1);
+            }
+            if let Some(x) = self.items.get_mut(at) {
+                *x = on | n as u16;
+            }
+            self.len += 1;
+            self.first += u16::from(!repeat);
+            left -= n;
+        }
+        Ok(())
     }
 
     /// Add segments to the list sent once.
@@ -213,7 +254,7 @@ impl<const N: usize> Code<N> {
         &mut self,
         list: impl IntoIterator<Item = S>,
     ) -> Result<(), Refused> {
-        list.into_iter().try_for_each(|s| self.first.push(s.into()))
+        list.into_iter().try_for_each(|s| self.push(false, s.into()))
     }
 
     /// Add segments to the list sent while the key is held.
@@ -224,19 +265,31 @@ impl<const N: usize> Code<N> {
         &mut self,
         list: impl IntoIterator<Item = S>,
     ) -> Result<(), Refused> {
-        list.into_iter().try_for_each(|s| self.repeat.push(s.into()))
+        list.into_iter().try_for_each(|s| self.push(true, s.into()))
     }
 
     /// While held, send the first list again (codes without a repeat frame
     /// of their own).
-    pub fn repeat_first(&mut self) {
-        self.repeat = self.first;
+    ///
+    /// # Errors
+    /// [`Refused::TooLong`] when it does not fit twice; the repeat list is
+    /// empty then.
+    pub fn repeat_first(&mut self) -> Result<(), Refused> {
+        let n = usize::from(self.first);
+        self.len = self.first;
+        if 2 * n > N {
+            return Err(Refused::TooLong);
+        }
+        self.items.copy_within(..n, n);
+        self.len *= 2;
+        Ok(())
     }
 
     /// Length of the first and the repeat list, samples.
     #[must_use]
     pub fn samples(&self) -> (u64, u64) {
-        (self.first.samples(), self.repeat.samples())
+        let sum = |l: &[u16]| l.iter().map(|v| u64::from(v & 0x7FFF)).sum();
+        (sum(self.list(false)), sum(self.list(true)))
     }
 }
 
@@ -263,6 +316,36 @@ impl<const N: usize> Keyed<N> {
     #[must_use]
     pub fn new(code: Code<N>, held: bool) -> Self {
         Keyed { code, held, repeating: false, next: 0, on: false, left: 0, phase: 0, sent: 0, done: false }
+    }
+
+    /// Nothing to send (finished), for [`Keyed::start`].
+    #[must_use]
+    pub const fn idle() -> Self {
+        Keyed {
+            code: Code::empty(),
+            held: false,
+            repeating: false,
+            next: 0,
+            on: false,
+            left: 0,
+            phase: 0,
+            sent: 0,
+            done: true,
+        }
+    }
+
+    /// Start sending `code` instead of whatever is being sent: [`Keyed::new`]
+    /// in place.
+    pub fn start(&mut self, code: &Code<N>, held: bool) {
+        self.code.copy_from(code);
+        self.held = held;
+        self.repeating = false;
+        self.next = 0;
+        self.on = false;
+        self.left = 0;
+        self.phase = 0;
+        self.sent = 0;
+        self.done = false;
     }
 
     /// The key came up: the list being sent is finished, then (after
@@ -292,8 +375,7 @@ impl<const N: usize> Keyed<N> {
     /// The next segment, or the end.
     fn advance(&mut self) -> bool {
         loop {
-            let list = if self.repeating { &self.code.repeat } else { &self.code.first };
-            if let Some(s) = list.get(self.next) {
+            if let Some(s) = self.code.get(self.repeating, self.next) {
                 self.next += 1;
                 if s.on && !self.on {
                     // Half a step in: the first and the last sample of a
@@ -308,7 +390,7 @@ impl<const N: usize> Keyed<N> {
                 self.sent = self.sent.saturating_add(1);
             }
             let more = self.held || self.sent < self.code.min_repeats;
-            if !more || self.code.repeat.len == 0 {
+            if !more || self.code.list(true).is_empty() {
                 self.done = true;
                 return false;
             }

@@ -105,7 +105,7 @@ fn a_code_runs_to_its_end() {
     let mut c = Code::new(Carrier::antiphase(38_000, 48_000, 0, &L).unwrap());
     c.extend_first([(true, 100), (false, 100), (true, 100)]).unwrap();
     c.extend_repeat([(true, 50), (false, 150)]).unwrap();
-    e.key(c, true);
+    e.key(&c, true);
     assert_eq!(e.mode(), Mode::Keyed);
     let x = take(&mut e, 320);
     assert!(x[0][0] == -x[0][1] && x[0] != SILENCE, "no ramp: the first sample is the mark's");
@@ -113,7 +113,7 @@ fn a_code_runs_to_its_end() {
     e.release_key();
     take(&mut e, 480);
     assert_eq!((e.mode(), e.end()), (Mode::Off, End::Finished));
-    e.key(c, true);
+    e.key(&c, true);
     take(&mut e, 96);
     e.kill();
     assert!(take(&mut e, 96).iter().all(|f| *f == SILENCE));

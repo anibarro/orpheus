@@ -32,6 +32,8 @@ mod drive;
 mod fm;
 mod frame;
 mod games;
+#[cfg(feature = "ir")]
+mod ir;
 #[cfg(feature = "jack")]
 mod jack;
 mod kbd;
@@ -42,6 +44,7 @@ mod photos;
 mod pictures;
 #[cfg(feature = "playlists")]
 mod playlists;
+mod pool;
 mod rec;
 mod sensor;
 mod services;

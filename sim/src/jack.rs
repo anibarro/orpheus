@@ -49,6 +49,11 @@ pub struct SimJack {
     pub fail: bool,
     /// Frames rendered (tests).
     pub frames: u64,
+    /// The output is kept for keyed codes.
+    pub keep: bool,
+    /// What goes out while a code does, for the receiver of `ir.rs`
+    /// (`None`: nobody listens).
+    pub heard: Option<Vec<Frame>>,
     /// Bluetooth audio as it was before the mode, to put back.
     pub bt_audio: Option<bool>,
     /// To start at another rate when the ramp down is over.
@@ -67,6 +72,8 @@ impl Default for SimJack {
             capture: None,
             fail: false,
             frames: 0,
+            keep: false,
+            heard: None,
             bt_audio: None,
             then: None,
             ms: 0,
@@ -88,12 +95,22 @@ fn write(media: &mut Media, dir: &str, path: &str, data: &[u8]) -> bool {
 impl SimJack {
     #[must_use]
     pub fn state(&self) -> JackState {
-        JackState::of(&self.engine, self.opened)
+        JackState { kept: self.keep, ..JackState::of(&self.engine, self.opened) }
     }
 
     #[must_use]
     pub fn on(&self) -> bool {
-        self.engine.mode() != Mode::Off || self.then.is_some()
+        self.engine.mode() != Mode::Off || self.then.is_some() || self.keep
+    }
+
+    /// The output for keyed codes.
+    pub fn keep(&mut self, limits: Limits) {
+        if !self.keep {
+            self.then = None;
+            *self.engine = Engine::new(RATE, limits);
+            self.opened = Opened::No;
+            self.keep = true;
+        }
     }
 
     /// The generator, at the configuration's rate and `limits`. Running
@@ -138,6 +155,7 @@ impl SimJack {
         self.then = None;
         if self.on() {
             self.engine.kill();
+            self.keep = false;
             if self.opened == Opened::Yes {
                 self.opened = Opened::Interrupted;
             }
@@ -147,6 +165,7 @@ impl SimJack {
     pub fn close(&mut self) {
         self.then = None;
         self.engine.kill();
+        self.keep = false;
         self.opened = Opened::No;
     }
 
@@ -211,10 +230,14 @@ impl SimJack {
         let mut buf = [SILENCE; 256];
         while n > 0 && (self.on() || self.capture.is_some()) {
             let k = n.min(256) as usize;
+            let keyed = self.engine.mode() == Mode::Keyed;
             if !self.engine.render(&mut buf[..k])
                 && let Some((c, l)) = self.then.take()
             {
                 self.generate(&c, l);
+            }
+            if let Some(h) = self.heard.as_mut().filter(|_| keyed) {
+                h.extend_from_slice(&buf[..k]);
             }
             if let Some(c) = self.capture.as_mut() {
                 c.extend_from_slice(&buf[..k]);

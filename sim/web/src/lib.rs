@@ -266,7 +266,12 @@ impl Web {
         self.engine.set_fade_on_pause(st.get(SettingId(0x0109)) != 0);
         let now = sim.sys.media.now_audio();
         let media = &mut sim.sys.media;
+        let at = now.as_ref().filter(|n| n.playing).map(|n| n.position_ms);
         self.engine.sync(now, |p| media.read_file(p));
+        // What the player would do with this file, and what its Levels view
+        // reads.
+        media.fixed = self.engine.fixed_speed();
+        media.heard = at.map(|ms| self.engine.heard(ms));
     }
 
     fn key(&mut self, name: &str, press: bool) -> bool {

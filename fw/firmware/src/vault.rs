@@ -512,7 +512,8 @@ impl Fw {
     /// cut down to [`CodeInput`].
     #[inline(never)]
     fn auth_code_input(&mut self, i: usize) -> Option<CodeInput> {
-        let e = block_on(self.auth.entry(i)).ok()?;
+        // Pinned here: by value it would be in `block_on`'s frame as well.
+        let e = block_on(core::pin::pin!(self.auth.entry(i))).ok()?;
         let s = e.secret();
         let mut secret = [0u8; orpheus_otp::entry::MAX_SECRET];
         let n = s.len().min(secret.len());

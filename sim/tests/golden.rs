@@ -147,6 +147,8 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         ("np_details", "set:0x0d03=4 set:queue={album} set:track=1 goto:NowPlaying wait:100"),
         ("np_levels", "set:0x0d03=5 set:queue={album} set:pos=12000 goto:NowPlaying wait:100"),
         ("np_menu", "set:queue={album} goto:NowPlaying wait:100 menu"),
+        // Scrolled to Speed (AU-6).
+        ("np_menu_speed", "set:0x0206=6 set:queue={album} goto:NowPlaying wait:100 menu down*6"),
         ("np_idle", "goto:NowPlaying wait:100"),
         ("eq", "set:queue={album} goto:Equaliser wait:100"),
         ("eq_custom", "set:queue={album} goto:Equaliser up*3 next up*2 next down*2 wait:100"),
@@ -182,6 +184,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
     games_cases(add);
     books_cases(add);
     seq_cases(add);
+    ir_cases(add);
     sound_card_cases(add);
 }
 
@@ -335,6 +338,54 @@ fn jack_cases(add: &mut dyn FnMut(String, String)) {
         "jack_status_music".into(),
         format!("@apps set:queue=takk set:track=1 {gen_} ok wait:200 menu down ok"),
     );
+}
+
+/// M18 IR remote (JACK-2, 05 §7.18): the remotes (with and without files on
+/// the card), a remote as a grid of two and three columns and as a list,
+/// scrolled, sending, its menu, a macro, a carrier too high, a file with
+/// lines left out, empty and filled favourites, the search stopped, running
+/// and saved, a setting's choice, the output taken by the music. Large text for the grid. Strings are
+/// English until the packs have them.
+fn ir_cases(add: &mut dyn FnMut(String, String)) {
+    let list = "set:irdemo=1 goto:JackTools down*2 ok wait:50 expect-screen:IrList";
+    let room = format!("{list} down*4 ok wait:50 expect-screen:IrRemote");
+    let samsung = "goto:JackTools down*2 ok wait:50 down*2 ok wait:50 expect-screen:IrRemote".to_string();
+    let search = "goto:JackTools down*2 ok wait:50 down ok wait:50 expect-screen:IrSearch";
+    let journeys: &[(&str, String)] = &[
+        ("list", list.into()),
+        ("list_built_in", format!("{list} down*7")),
+        ("list_no_files", "goto:JackTools down*2 ok wait:50".into()),
+        ("grid", samsung.clone()),
+        ("grid_sending", format!("{samsung} next press:ok wait:60")),
+        ("grid_scrolled", format!("{samsung} down*8 ok wait:300")),
+        ("room", room.clone()),
+        ("room_macro", format!("{room} down*2 next ok wait:700")),
+        ("room_too_high", format!("{room} down*3 next ok wait:50")),
+        ("menu", format!("{samsung} menu")),
+        ("as_list", format!("set:0x1302=1 {room} down*3")),
+        ("lirc", format!("{list} down*2 ok wait:50 down ok wait:300")),
+        ("favourites_empty", "goto:JackTools down*2 ok wait:50 ok wait:50 expect-screen:IrRemote".into()),
+        ("added", format!("{samsung} menu ok wait:50")),
+        (
+            "favourites",
+            format!("{samsung} menu ok wait:50 down menu ok wait:2500 back wait:50 up*2 ok wait:50"),
+        ),
+        ("search", search.into()),
+        ("search_running", format!("{search} next ok wait:3000")),
+        ("search_menu", format!("{search} menu")),
+        ("view", format!("{samsung} menu down ok wait:50 expect-screen:Choice")),
+        ("large_grid", format!("set:0x1001=1 {samsung}")),
+        ("lost", format!("{samsung} set:queue=takk wait:300")),
+    ];
+    for t in ["dark", "light"] {
+        for (name, script) in journeys {
+            add(format!("ir_{name}_{t}"), format!("@apps theme:{t} {script}"));
+        }
+    }
+    for name in ["grid", "search"] {
+        let script = &journeys.iter().find(|(n, _)| *n == name).expect("journey").1;
+        add(format!("ir_{name}_amber"), format!("@apps theme:amber {script}"));
+    }
 }
 
 /// M17 Sequencer, SEQ-2: the demo song "Tram Lights" (`set:seqsong=1`:
@@ -1020,16 +1071,16 @@ fn library_cases(add: &mut dyn FnMut(String, String)) {
         ("recent", format!("{lib} down*7 ok wait:100")),
         ("menu", format!("{lib} down ok wait:100 menu")),
         ("play", format!("{lib} down ok wait:100 down*2 ok wait:100 ok wait:100 down ok wait:100")),
-        // Now Playing's menu without Speed (hidden until the time stretch,
-        // owner 2026-11-26): Go to album is the 9th row down.
-        ("np_menu", "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*8".into()),
+        // Now Playing's menu with playlists' two rows and Speed: Go to album is
+        // the 10th row, Go to artist the 11th.
+        ("np_menu", "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*9".into()),
         (
             "goto_album",
-            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*8 ok wait:100".into(),
+            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*9 ok wait:100".into(),
         ),
         (
             "goto_artist",
-            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*9 ok wait:100".into(),
+            "set:library=ready set:queue=kino goto:NowPlaying wait:100 menu down*10 ok wait:100".into(),
         ),
     ];
     for (t, l) in [("dark", "latin"), ("light", "cjk")] {

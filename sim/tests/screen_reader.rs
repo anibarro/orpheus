@@ -147,6 +147,11 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
                  expect-screen:DriveStatus"
             ),
         ),
+        ("sound card notice", "goto:SoundCard wait:50 expect-screen:SoundCard".into()),
+        (
+            "sound card",
+            "set:uachost=both goto:SoundCard wait:50 ok set:usb=host wait:200 expect-screen:SoundCard".into(),
+        ),
         ("settings", "prev ok expect-screen:Settings".into()),
         ("choice", "prev ok down*2 ok down*3 ok expect-screen:Choice".into()),
         ("slider", "prev ok down*2 ok ok expect-screen:Slider".into()),

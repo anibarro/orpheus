@@ -39,6 +39,11 @@ const STOPWATCH: &str = "next*7 ok wait:100 expect-screen:Stopwatch";
 const BOOKS: &str = "set:books=on goto:Books wait:50 expect-screen:Books";
 const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen:Sequencer";
 
+/// The sound card offered from its screen (OK: the notice, or play), then a
+/// computer that plays and records.
+const CARD: &str =
+    "set:uachost=both goto:SoundCard wait:50 ok wait:50 set:usb=host wait:200 expect-screen:SoundCard";
+
 /// Screen context → journey from a fresh simulator at Home.
 fn context_scripts() -> Vec<(&'static str, String)> {
     let mut v: Vec<(&'static str, String)> = vec![
@@ -96,6 +101,7 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("BookMenu", format!("{BOOKS} down ok wait:50 expect-screen:Reader ok wait:50 expect-screen:BookMenu down*8")),
         ("Sequencer", SEQ.into()),
         ("SeqGrid", format!("{SEQ} down ok wait:50 expect-screen:SeqGrid")),
+        ("SoundCard", CARD.into()),
     ];
     for (g, name) in [
         "Settings.Sound",
@@ -227,6 +233,12 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
                 st.seq.counting_in(),
                 s.sys.clicks
             )
+        }),
+        // UAC-4: the sound card as the computer has it: what it was shown,
+        // the streams, the keys it got, and what the input carries.
+        ("sound-card", CARD, |s| {
+            let c = &s.sys.sound_card;
+            format!("{:?} {:?} {} {:?} {:?}", c.card(), c.options, c.enumerations, c.keys, c.info(true))
         }),
     ]
 }
@@ -1870,5 +1882,25 @@ mod matrix {
     #[test]
     fn s1107() {
         row(0x1107);
+    }
+    #[test]
+    fn s1401() {
+        row(0x1401);
+    }
+    #[test]
+    fn s1402() {
+        row(0x1402);
+    }
+    #[test]
+    fn s1403() {
+        row(0x1403);
+    }
+    #[test]
+    fn s1404() {
+        row(0x1404);
+    }
+    #[test]
+    fn s1405() {
+        row(0x1405);
     }
 }

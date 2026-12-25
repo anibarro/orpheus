@@ -44,6 +44,7 @@ use crate::media::Media;
 use crate::radio::SimRadio;
 use crate::recorder::SimRecorder;
 use crate::seq::SimSeq;
+use crate::soundcard::SimSoundCard;
 use crate::steps::FakeSteps;
 use crate::tape::SimTape;
 use crate::{Host, packs};
@@ -134,6 +135,8 @@ pub struct HostServices {
     pub books_on_home: bool,
     /// The Sequencer (M17, SEQ-1): the studio, the synth, its files.
     pub seq: SimSeq,
+    /// The USB sound card and the fake computer using it (M16, UAC-4).
+    pub sound_card: SimSoundCard,
     /// The Sequencer on Home: off (not on the player yet); `set:seq=on`.
     pub seq_on_home: bool,
     /// Key clicks the sound output got (Settings › Sound › Key click, 05
@@ -227,6 +230,7 @@ impl HostServices {
             books: SimBooks::default(),
             books_on_home: true,
             seq: SimSeq::default(),
+            sound_card: SimSoundCard::default(),
             seq_on_home: false,
             clicks: 0,
             hold_clicks: 0,
@@ -269,6 +273,27 @@ impl orpheus_apps::books::BooksService for HostServices {
     fn books_request(&mut self, r: orpheus_books::shelf::Req) {
         let r = self.books.test_scope(r);
         self.books.shelf.request(r);
+    }
+}
+
+impl orpheus_apps::soundcard::SoundCardService for HostServices {
+    fn sound_card(&self) -> orpheus_apps::soundcard::Info {
+        self.sound_card.info(self.usb == UsbState::Host)
+    }
+
+    fn sound_card_request(&mut self, r: orpheus_apps::soundcard::Request) {
+        if r == orpheus_apps::soundcard::Request::Start {
+            // The output is the computer's: whatever plays stops.
+            // The radio goes on when it is what the computer records.
+            self.media.command(PlayerCmd::Stop, 0);
+            if self.settings.get(orpheus_apps::soundcard::id::SOURCE) != 1 {
+                self.radio.request(RadioRequest::Stop);
+                self.radio_events();
+            }
+            self.seq.studio.seq.stop();
+        }
+        let o = orpheus_apps::soundcard::options(self);
+        self.sound_card.request(r, o);
     }
 }
 
@@ -481,6 +506,10 @@ impl PlaybackService for HostServices {
     }
 
     fn volume_step(&mut self, delta: i8) -> (u8, u8) {
+        if self.sound_card.is_on() {
+            // The volume keys are the computer's output's (06 §2.7).
+            return self.sound_card.volume_step(delta);
+        }
         let max = u8::try_from(self.settings.get(id::VOLUME_LIMIT)).unwrap_or(30);
         let v = i16::from(self.volume) + i16::from(delta);
         self.volume = u8::try_from(v.clamp(0, i16::from(max))).unwrap_or(0);
@@ -801,7 +830,7 @@ impl SystemService for HostServices {
     }
 
     fn usb_audio_built(&self) -> bool {
-        false
+        true
     }
 
     fn keys_locked(&self) -> bool {
@@ -970,6 +999,10 @@ impl Host for HostServices {
                     ServiceEvent::CardInserted
                 }));
             }
+            k if k.starts_with("uac") => match self.sound_card.set(k, v) {
+                Some(r) => r?,
+                None => bail!("unknown key {k}"),
+            },
             "usb" => {
                 self.usb = match v {
                     "off" => UsbState::Detached,
@@ -1317,6 +1350,7 @@ impl Host for HostServices {
             "BookBookmarks" => screens::BOOK_MARKS,
             "BookGoTo" => screens::BOOK_GOTO,
             "Sequencer" => screens::SEQ,
+            "SoundCard" => screens::SOUND_CARD,
             "SeqGrid" => screens::SEQ_GRID,
             "SeqTransport" => screens::SEQ_TRANSPORT,
             "SeqStep" => screens::SEQ_STEP,

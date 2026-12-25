@@ -46,6 +46,7 @@ pub mod pictures;
 pub mod radio;
 pub mod recorder;
 pub mod seq;
+pub mod soundcard;
 pub mod speech;
 pub mod steps;
 pub mod system;

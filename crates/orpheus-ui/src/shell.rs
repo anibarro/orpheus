@@ -464,6 +464,14 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.now = now;
         // App-wide reactions first (low battery, USB host, card removed).
         self.global_reactions(svc, &ev, now);
+        // The volume changed behind the bar that shows it (a computer
+        // answering the sound card's volume key, UAC-4).
+        if let Event::Service(crate::event::ServiceEvent::Volume(level)) = ev
+            && let Some(v) = &mut self.volume
+        {
+            v.level = level;
+            self.volume_drawn = false;
+        }
         self.deliver(svc, ev, now);
         Requests::default()
     }

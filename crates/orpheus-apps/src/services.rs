@@ -1372,6 +1372,15 @@ pub trait SeqPart {}
 #[cfg(not(feature = "seq"))]
 impl<T: ?Sized> SeqPart for T {}
 
+/// The USB sound card's service (M16) with the `sound-card` feature;
+/// without it, a part every type has.
+#[cfg(feature = "sound-card")]
+pub use crate::soundcard::SoundCardService as SoundCardPart;
+#[cfg(not(feature = "sound-card"))]
+pub trait SoundCardPart {}
+#[cfg(not(feature = "sound-card"))]
+impl<T: ?Sized> SoundCardPart for T {}
+
 /// Everything the apps need. Implemented automatically for any type with
 /// all the parts; the toolkit's `System` (status bar, volume, mini-player)
 /// can be implemented with [`status`], [`mini_player`] and
@@ -1401,6 +1410,7 @@ pub trait Services:
     + GamesPart
     + BooksPart
     + SeqPart
+    + SoundCardPart
 {
 }
 
@@ -1429,6 +1439,7 @@ impl<T> Services for T where
         + GamesPart
         + BooksPart
         + SeqPart
+        + SoundCardPart
 {
 }
 

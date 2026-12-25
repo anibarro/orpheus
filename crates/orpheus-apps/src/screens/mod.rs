@@ -29,6 +29,8 @@ mod salvo;
 mod seq;
 #[cfg(feature = "games")]
 mod solitaire;
+#[cfg(feature = "sound-card")]
+mod soundcard;
 mod steps;
 mod system;
 mod text;
@@ -59,6 +61,8 @@ pub use recorder::RecorderScreen;
 pub use rows::{MAX_ROWS, RowData, Rows};
 #[cfg(feature = "seq")]
 pub use seq::{GridScreen, KeysScreen, LiveScreen, SeqEdit, SeqEditScreen, SeqListScreen, SongScreen};
+#[cfg(feature = "sound-card")]
+pub use soundcard::SoundCardScreen;
 pub use steps::{DAY_SHORT, StepsScreen, push_distance, push_energy, push_grouped, steps_hint};
 pub use system::{BootScreen, ChargingScreen, GoodbyeScreen, LockScreen, Notice, NoticeScreen};
 pub use text::TextScreen;
@@ -229,6 +233,8 @@ pub const SEQ_SONG: ScreenId = ScreenId(71);
 /// The Sequencer's settings.
 #[cfg(feature = "seq")]
 pub const SEQ_SETTINGS: ScreenId = ScreenId(72);
+#[cfg(feature = "sound-card")]
+pub const SOUND_CARD: ScreenId = ScreenId(90);
 
 /// One variant per screen. Only the top screen exists, so the enum's size
 /// (its largest variant, the list screen) is the UI's screen RAM.
@@ -285,6 +291,8 @@ pub enum AppScreen {
     SeqKeys(KeysScreen),
     #[cfg(feature = "seq")]
     SeqLive(LiveScreen),
+    #[cfg(feature = "sound-card")]
+    SoundCard(SoundCardScreen),
 }
 
 macro_rules! each {
@@ -341,6 +349,8 @@ macro_rules! each {
             AppScreen::SeqKeys($s) => $e,
             #[cfg(feature = "seq")]
             AppScreen::SeqLive($s) => $e,
+            #[cfg(feature = "sound-card")]
+            AppScreen::SoundCard($s) => $e,
         }
     };
 }
@@ -504,6 +514,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             SEQ_KEYS => AppScreen::SeqKeys(KeysScreen::default()),
             #[cfg(feature = "seq")]
             SEQ_LIVE => AppScreen::SeqLive(LiveScreen::default()),
+            #[cfg(feature = "sound-card")]
+            SOUND_CARD => AppScreen::SoundCard(SoundCardScreen::default()),
             _ => AppScreen::Home(HomeScreen::default()),
         }
     }
@@ -567,6 +579,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::SeqKeys(_) => SEQ_KEYS,
             #[cfg(feature = "seq")]
             AppScreen::SeqLive(_) => SEQ_LIVE,
+            #[cfg(feature = "sound-card")]
+            AppScreen::SoundCard(_) => SOUND_CARD,
         }
     }
 
@@ -629,6 +643,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::SeqKeys(_) => "SeqKeys",
             #[cfg(feature = "seq")]
             AppScreen::SeqLive(_) => "SeqLive",
+            #[cfg(feature = "sound-card")]
+            AppScreen::SoundCard(_) => "SoundCard",
         }
     }
 
@@ -651,10 +667,16 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                 5 => Nav::Push(NOTICE, Arg(Notice::BatteryLow.arg())),
                 _ => Nav::Stay,
             },
+            // Offered from its own screen before the cable was plugged in:
+            // the computer has what it is to have.
+            #[cfg(feature = "sound-card")]
+            ServiceEvent::Usb { host: true } if cx.svc.sound_card().phase.is_on() => Nav::Stay,
             ServiceEvent::Usb { host: true } => match cx.svc.setting(id::USB_WHEN_CONNECTED) {
                 0 => Nav::Push(USB_CONNECT, Arg(0)),
                 // Present disk image…: the USB Drive app chooses the image.
                 4 => Nav::Push(USB_DRIVE, Arg(0)),
+                #[cfg(feature = "sound-card")]
+                5 if cx.svc.usb_audio_built() => Nav::Push(SOUND_CARD, Arg(0)),
                 n => {
                     let mode = match n {
                         2 => UsbMode::FileTransfer,

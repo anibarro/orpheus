@@ -113,6 +113,7 @@
 "BookMenu" = "the reader's menu"
 "Sequencer" = "the Sequencer's project list (the demo project)"
 "SeqGrid" = "the Sequencer's grid (the demo beat, full screen)"
+"SoundCard" = "the USB sound card's screen with a computer that plays and records"
 # Service contexts (the simulator's services after a fixed journey).
 "playback" = "the player: queue order, track, position, state after a journey through an album"
 "radio-tuner" = "the FM tuner: band, frequency, stereo, seek after tuning and a seek"
@@ -128,6 +129,7 @@
 "volume" = "the volume the keys reach"
 "key-click" = "the key clicks the sound output gets for a few key presses on Home and in Music (05 §3)"
 "seq-play" = "the Sequencer: a new project's kit, length and swing, then the demo beat played 2.5 s from its grid (its notes, the metronome, the count-in) and the key clicks of two keys pressed while it plays (SEQ-2)"
+"sound-card" = "the USB sound card as a computer has it (UAC-4): the card it is shown, the streams, the media keys it got, the input's level"
 # Host-crate contexts (a host test of the crate that does it).
 "radio-tape" = "the radio's tape (UI-5e, 05 §7.3.1): what a tape of a scripted programme leaves on a card image — its files (names, format, rate, loudness), the playlist, the pieces the splitter cuts and the deck's sides (orpheus-tape host tests over Config::from_settings)"
 "audio" = "the rendered sound of music (EQ, bass, balance, crossfeed, channels, ReplayGain): the settings → chain mapping of the browser build (sim/web Sound::from_settings) over the real orpheus-dsp chain; the pause fade and the key click of orpheus-dsp (VER-13)"
@@ -154,11 +156,12 @@ screens = [
     "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language",
     "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Blocks",
     "Game4096", "Solitaire", "Salvo", "Bricks", "GamePause", "Books", "Reader", "BookMenu", "Sequencer",
-    "SeqGrid",
+    "SeqGrid", "SoundCard",
 ]
 services = [
     "playback", "radio-tuner", "recording", "usb-keyboard", "usb-host", "bt-module", "steps-counter",
     "alarms", "sleep", "volume", "key-click", "seq-play", "speech", "speech-music",
+    "sound-card",
 ]
 host = ["audio", "governor", "radio-tape"]
 device = [
@@ -1034,12 +1037,12 @@ uncovered = { "recording-player" = "the level of the recorded sound: the firmwar
 id = "0x0901"
 name = "Settings › USB › When connected"
 scope = "local"
-values = ["Ask", "Charge only", "File transfer", "Keyboard", "Last image"]
+values = ["Ask", "Charge only", "File transfer", "Keyboard", "Last image", "Sound card"]
 default = 0
 contexts = ["UsbConnect", "Settings.Usb", "usb-host"]
 unaffected = ["@screens", "@services", "audio"]
 oracle = "USB host (service): the personality requested when a computer is connected (or the question asked); the USB screen shown."
-tests = ["sim/tests/settings_matrix.rs::matrix::s0901", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+tests = ["sim/tests/settings_matrix.rs::matrix::s0901", "sim/tests/soundcard.rs::always_the_sound_card", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0901"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0901"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 
 [[setting]]
@@ -2684,3 +2687,79 @@ contexts = ["seq-play"]
 oracle = "Not shown: holds the bits of the Sequencer's settings packed into it; each of those has its own entry and tests."
 tests = ["crates/orpheus-apps/src/seq.rs::tests::settings_table"]
 cover = { "seq-play" = ["crates/orpheus-apps/src/seq.rs::tests::settings_table"] }
+
+# ---------------------------------------------------------------- USB sound card
+# UAC-4 (06 §2.7): the sound card › Menu, five fields packed into the word
+# 0x1480 (with the `sound-card` feature: not in the firmware's defaults
+# yet).
+
+[[setting]]
+id = "0x1401"
+name = "USB sound card › Menu › Source"
+scope = "local"
+values = ["Microphone", "FM radio", "What is played"]
+default = 0
+contexts = ["SoundCard", "sound-card"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "sound-card: what the computer records: the microphone, the radio, or the computer's own sound. The screen names it."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1401", "sim/tests/soundcard.rs::settings_effects::source", "crates/orpheus-apps/src/soundcard.rs::tests::options_follow_the_settings", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1401"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1401"], "sound-card" = ["sim/tests/settings_matrix.rs::matrix::s1401", "sim/tests/soundcard.rs::settings_effects::source"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1402"
+name = "USB sound card › Menu › Channels"
+scope = "local"
+values = ["Mono", "Stereo"]
+default = 0
+contexts = ["sound-card"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "sound-card: the input's channels in the descriptors (the microphone on both); changed while a computer has the card, it is set up again."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1402", "sim/tests/soundcard.rs::settings_effects::what_reconnects", "crates/orpheus-apps/src/soundcard.rs::tests::options_follow_the_settings", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1402"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1402"], "sound-card" = ["sim/tests/settings_matrix.rs::matrix::s1402", "sim/tests/soundcard.rs::settings_effects::what_reconnects"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1403"
+name = "USB sound card › Menu › USB Audio version"
+scope = "local"
+values = ["2.0", "1.0"]
+default = 0
+contexts = ["SoundCard", "sound-card"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "sound-card: the class and speed the computer sees (orpheus-usb golden descriptors); changed while a computer has the card, it is set up again. The screen shows it."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1403", "sim/tests/soundcard.rs::settings_effects::what_reconnects", "crates/orpheus-apps/src/soundcard.rs::tests::options_follow_the_settings", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1403"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1403"], "sound-card" = ["sim/tests/settings_matrix.rs::matrix::s1403", "sim/tests/soundcard.rs::settings_effects::what_reconnects"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1404"
+name = "USB sound card › Menu › Monitor in headphones"
+scope = "local"
+values = ["off", "on"]
+default = 0
+contexts = ["sound-card"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "sound-card: the microphone mixed into the player's output; only with the microphone as the source."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1404", "sim/tests/soundcard.rs::settings_effects::monitor", "crates/orpheus-apps/src/soundcard.rs::tests::options_follow_the_settings", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1404"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1404"], "sound-card" = ["sim/tests/settings_matrix.rs::matrix::s1404", "sim/tests/soundcard.rs::settings_effects::monitor"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1405"
+name = "USB sound card › (no row) the notice about the headphone jack was read"
+scope = "local"
+values = ["not read", "read"]
+default = 0
+contexts = ["sound-card"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "sound-card: not read, the card's screen shows the notice and offers nothing to a computer until OK; read, it is offered at once."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1405", "sim/tests/soundcard.rs::the_notice_comes_first_and_once", "crates/orpheus-apps/src/soundcard.rs::tests::options_follow_the_settings", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1405"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1405"], "sound-card" = ["sim/tests/settings_matrix.rs::matrix::s1405", "sim/tests/soundcard.rs::the_notice_comes_first_and_once"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x1480"
+name = "(storage) the USB sound card's settings, packed"
+scope = "local"
+values = ["bit fields of the sound card settings above"]
+default = 0
+contexts = ["sound-card"]
+oracle = "Not shown: holds the bits of the sound card's settings packed into it; each of those has its own entry and tests."
+tests = ["crates/orpheus-apps/src/soundcard.rs::tests::settings_table"]
+cover = { "sound-card" = ["crates/orpheus-apps/src/soundcard.rs::tests::settings_table"] }

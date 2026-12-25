@@ -180,6 +180,56 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
     games_cases(add);
     books_cases(add);
     seq_cases(add);
+    sound_card_cases(add);
+}
+
+/// UAC-4: the USB sound card with the simulator's computer
+/// (`sim/src/soundcard.rs`): the choice, the notice, waiting, idle, in use
+/// both ways, 24 bits, muted, a headset connected, gaps, its menus, the
+/// question at Back, Settings › USB.
+fn sound_card_cases(add: &mut dyn FnMut(String, String)) {
+    let open = |pc: &str| {
+        format!(
+            "set:0x1405=1 set:uachost={pc} goto:SoundCard wait:50 set:usb=host wait:200 expect-screen:SoundCard"
+        )
+    };
+    let journeys: &[(&str, String)] = &[
+        ("choose", "set:usb=host wait:100 expect-screen:UsbConnect down*4".into()),
+        ("notice", "goto:SoundCard wait:50 expect-screen:SoundCard".into()),
+        ("waiting", "set:0x1405=1 goto:SoundCard wait:200 expect-screen:SoundCard".into()),
+        ("ready", open("ready")),
+        ("asleep", open("asleep")),
+        ("play", format!("set:uacformat=44100/24 {}", open("play"))),
+        ("both", format!("set:uacvolume=-12 {}", open("both"))),
+        ("muted", format!("set:uacmute=1 set:0x1401=1 {} menu down*2 ok wait:100", open("both"))),
+        ("headset", format!("set:bt=streaming set:0x1401=2 {}", open("both"))),
+        ("gaps", format!("set:uacgaps=3 set:0x1403=1 {}", open("both"))),
+        ("volume", format!("{} vol-", open("both"))),
+        ("menu", format!("{} menu", open("both"))),
+        ("menu_gain", format!("{} menu down*3 ok", open("both"))),
+        ("menu_source", format!("{} menu down*4 ok", open("both"))),
+        ("stop_ask", format!("{} back", open("both"))),
+        ("settings", "prev ok down*8 ok wait:50 down*6".into()),
+    ];
+    for t in ["dark", "light"] {
+        for l in ["latin", "cyrillic", "cjk"] {
+            for (name, script) in journeys {
+                add(format!("soundcard_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+            }
+        }
+    }
+    add("soundcard_both_amber".into(), format!("@apps theme:amber {}", open("both")));
+    add("soundcard_notice_amber".into(), "@apps theme:amber goto:SoundCard wait:50".into());
+    for size in [1, 2] {
+        add(
+            format!("soundcard_both_text{size}"),
+            format!("@apps theme:dark set:0x1001={size} {}", open("both")),
+        );
+        add(
+            format!("soundcard_notice_text{size}"),
+            format!("@apps theme:dark set:0x1001={size} goto:SoundCard wait:50"),
+        );
+    }
 }
 
 /// M17 Sequencer (SEQ-1): the project list, the grid (empty, the demo

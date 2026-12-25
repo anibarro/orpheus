@@ -268,7 +268,7 @@ strings! {
     FileTransfer = "File transfer",
     DiskImage = "Present disk image…",
     Keyboard = "Keyboard",
-    UsbAudio = "USB audio",
+    UsbAudio = "Sound card",
     LastImage = "Last disk image",
     ReadOnlyCard = "Read-only card reader",
     DevChannel = "Developer channel",
@@ -1244,6 +1244,42 @@ strings! {
     TapeTurnedShort = "Side B",
     TapeCardFullShort = "Card full",
     TapeCardErrorShort = "Card error",
+    // M16 USB sound card (UAC-4): behind `sound-card`, last for the same
+    // reason as the Sequencer's.
+    #[cfg(feature = "sound-card")]
+    CardWaiting = "Not connected",
+    #[cfg(feature = "sound-card")]
+    CardReady = "Ready",
+    #[cfg(feature = "sound-card")]
+    CardActive = "In use",
+    #[cfg(feature = "sound-card")]
+    CardAsleep = "Asleep",
+    #[cfg(feature = "sound-card")]
+    CardLoopback = "Playback",
+    #[cfg(feature = "sound-card")]
+    CardVersion = "USB Audio version",
+    #[cfg(feature = "sound-card")]
+    CardNoticeRead = "Jack notice read",
+    #[cfg(feature = "sound-card")]
+    CardMutePc = "Mute computer",
+    #[cfg(feature = "sound-card")]
+    CardMuteOut = "Mute player",
+    #[cfg(feature = "sound-card")]
+    CardMuteIn = "Mute input",
+    #[cfg(feature = "sound-card")]
+    CardGaps = "gaps in the sound",
+    #[cfg(feature = "sound-card")]
+    CardHint = "OK play · ▲▼ volume",
+    #[cfg(feature = "sound-card")]
+    CardStopQ = "Stop sound card?",
+    #[cfg(feature = "sound-card")]
+    CardStopText = "The computer is using it.",
+    #[cfg(feature = "sound-card")]
+    CardNoticeTitle = "Caution",
+    #[cfg(feature = "sound-card")]
+    CardNoticeText = "Plug only headphones into the jack: an amplifier or mixer can damage the player.",
+    #[cfg(feature = "sound-card")]
+    CardNoticeHint = "OK understood",
 }
 
 /// Number of strings.

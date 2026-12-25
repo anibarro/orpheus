@@ -48,7 +48,10 @@ impl Playback {
     /// from a player that opened the 24-bit format): that passes unchanged
     /// too.
     pub fn convert(&mut self, v: Version, w: Width, src: &[u8], dst: &mut [i16]) -> usize {
-        let samples = src.chunks_exact(w.slot(v)).zip(dst.iter_mut());
+        // Never 0; said here, the compiler leaves out a panic that would
+        // have to be resident.
+        let slot = w.slot(v).max(1);
+        let samples = src.chunks_exact(slot).zip(dst.iter_mut());
         let mut n = 0;
         if w == Width::S16 {
             for (s, d) in samples {
@@ -57,7 +60,7 @@ impl Playback {
             }
             return n;
         }
-        let exact = src.chunks_exact(w.slot(v)).all(|s| s24(s) & 0xFFFF == 0);
+        let exact = src.chunks_exact(slot).all(|s| s24(s) & 0xFFFF == 0);
         for (s, d) in samples {
             let x = s24(s);
             *d = if exact {

@@ -62,6 +62,11 @@ seq = ["dep:orpheus-seq"]
 # the browser build and the firmware (its default feature `speech`, with the
 # speech voice, since PG-2, 2026-11-27).
 screen-reader = ["orpheus-ui/screen-reader"]
+# M16 USB sound card (UAC-4, 06 §2.7): its screen, settings (the word
+# 0x1480), strings and `SoundCardService`. On in the simulator and the
+# browser build; not in the firmware's defaults (its feature `usb-audio`)
+# until the controller's isochronous endpoints are measured (UAC-0).
+sound-card = []
 
 [lints]
 workspace = true

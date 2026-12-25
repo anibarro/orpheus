@@ -92,7 +92,9 @@ impl Feedback {
     }
 
     fn point(&mut self, ms: u32, played: u32) {
-        self.points[self.head] = (ms, played);
+        // Every index is taken modulo its array: nothing here can panic
+        // (`ring::wrap`).
+        self.points[self.head % POINTS] = (ms, played);
         self.head = (self.head + 1) % POINTS;
         self.n = (self.n + 1).min(POINTS);
         if self.n < 5 {

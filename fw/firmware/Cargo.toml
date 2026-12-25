@@ -55,7 +55,9 @@ critical-section = "1.2"
 # (2026-11-27): with cold code in the rodata window (02 §3.6, 7 pages) the
 # image takes 127 of the 128 code pages (one kept free) and 45 of the 64
 # rodata pages; `.bss` +9.9 KB, stack margin 17 KB.
-default = ["speech", "books", "read-aloud"]
+# Playlists, WavPack, Monkey's Audio, ALAC and AAC (2026-12-25, PG-4): on with
+# the code banks (02 §3.7); room for code 77,970 B with all of them.
+default = ["speech", "books", "read-aloud", "playlists", "wavpack", "ape", "alac", "aac"]
 speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus-tts"]
 # Books on the player (M15, 05 §7.15; the BOOK-1/2 wiring): the Books app,
 # its card work in the card task (`src/books.rs`). On by default since
@@ -66,11 +68,10 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # the other link).
 books = ["orpheus-apps/books"]
 # Playlists (UI-4b, 05 §7.1): their card work in the card task
-# (`src/playlists.rs`). Off until there is room for code again (PG-4): it
-# needs 25.6 KB of it. Without it the rows are not in the menus
+# (`src/playlists.rs`). 25.6 KB of code. Without it the rows are not in the menus
 # (docs/status-inbox/AU-12b.md).
 playlists = ["orpheus-apps/playlists", "dep:orpheus-playlist"]
-# MP4/M4A and raw AAC files (AU-10). Off: the image does not fit with them.
+# MP4/M4A and raw AAC files (AU-10). On since PG-4.
 mp4 = ["orpheus-codecs/mp4"]
 aac = ["mp4", "orpheus-codecs/aac"]
 alac = ["mp4", "orpheus-codecs/alac"]
@@ -86,9 +87,7 @@ read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
 # bytes each budget is short of). Build it with
 # `cargo xtask build --features usb-audio`.
 usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso"]
-# WavPack and Monkey's Audio (AU-11, 04 §4.6). Off since the merge with read
-# aloud (2026-12-25): both together left 6,536 B of room for code against the
-# floor of 16,384 B. On again with PG-4 (code banks, 02 §3.7).
+# WavPack and Monkey's Audio (AU-11, 04 §4.6). On since PG-4.
 wavpack = ["orpheus-codecs/wavpack"]
 ape = ["orpheus-codecs/ape"]
 

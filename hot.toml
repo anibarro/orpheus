@@ -1010,14 +1010,16 @@ symbols = [
     "orpheus_codec_wavpack::head::Meta>::parse",
 ]
 
-# The filling of the hole before `ape-frame` (23 lines at most): a large
-# function of rare use (a seek; until PG-4 `Desk::step_with`, now in the bank
-# `books`), and the card's formatting.
+# The filling of the hole before `ape-frame` (23 lines at most): large
+# functions of rare use (a seek, a track found, a player request; until PG-4
+# `Desk::step_with` and the card's formatting, now in banks).
 [[cluster]]
 name = "window-fill"
 bins = ["firmware"]
 symbols = [
     "firmware::audio::seek_to::*",
+    "*firmware::audio::Apart<firmware::audio::locate::*",
+    "*firmware::audio::Apart<firmware::audio::request_flow::*",
 ]
 
 # The Monkey's Audio decoder per part, on the same physical lines.
@@ -1034,24 +1036,13 @@ symbols = [
 ]
 
 # AAC and ALAC per frame (AU-10, 2026-12-25; firmware features `aac` and
-# `alac`, off: without them these clusters are empty and take no room). The
-# image did not link with AAC, so the places are not tuned: no `starts_over`
-# (it may leave up to 31 lines empty), and AAC's 20 lines or so do not fit
-# the cache beside the playback clusters' 32, like Vorbis and Opus, which
-# also play at High. To do with the first image that has room: `xtask dev
-# prof --faults` of both, then `starts_over = "mp3-frame"` for ALAC. They
-# come last so that they do not move the clusters above, whose places count.
-[[cluster]]
-name = "alac-frame"
-bins = ["firmware"]
-fits_with = ["play-pcm", "play-block", "play-fill"]
-symbols = [
-    "<orpheus_codec_alac::AlacDecoder as orpheus_audio::decoder::Decoder>::decode",
-    "orpheus_codec_alac::frame::*",
-    "<orpheus_codec_alac::frame::*",
-    "<orpheus_mp4::track::Track>::next",
-]
-
+# `alac`; without them these clusters are empty and take no room). AAC's
+# 20 lines do not fit the cache beside the playback clusters' 21, like Vorbis
+# and Opus, which also play at High. ALAC's 11 do, on the lines of
+# `mp3-frame` (PG-4: before, it shared 5 with `play-pcm`); AAC fills most of
+# the hole before it (5 lines stay empty instead of 25). Not measured on the
+# player: `xtask dev prof --faults` of both. They come last so that they do
+# not move the clusters above, whose places count.
 [[cluster]]
 name = "aac-frame"
 bins = ["firmware"]
@@ -1061,4 +1052,16 @@ symbols = [
     "<orpheus_codec_aac::channel::*",
     "orpheus_codec_aac::math::dct4",
     "<orpheus_codec_aac::Adts>::*",
+]
+
+[[cluster]]
+name = "alac-frame"
+bins = ["firmware"]
+fits_with = ["play-pcm", "play-block", "play-fill"]
+starts_over = "mp3-frame"
+symbols = [
+    "<orpheus_codec_alac::AlacDecoder as orpheus_audio::decoder::Decoder>::decode",
+    "orpheus_codec_alac::frame::*",
+    "<orpheus_codec_alac::frame::*",
+    "<orpheus_mp4::track::Track>::next",
 ]

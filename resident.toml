@@ -167,6 +167,34 @@ symbols = [
 # code back, **from the end of this list**, while the code window keeps a
 # page free (`pagelink::place_cold`). So the list runs coldest first.
 symbols = [
+    # Once per start, or per card put in (PG-4).
+    "firmware::start",
+    "firmware::speech::init",
+    "firmware::ui::mount_store",
+    "firmware::audio::init_chain",
+    "firmware::audio::mount::*",
+    "*firmware::audio::Apart<firmware::audio::mount::*",
+    "firmware::audio::load_state::*",
+    "firmware::audio::open_card::*",
+    "*firmware::audio::Apart<firmware::audio::start::*",
+    "<atj2157_hal::sd::Sd>::init_card::*",
+    # The developer channel's uploads and traces to the card.
+    "*firmware::audio::Apart<firmware::audio::upload::*",
+    "firmware::audio::trace_write::*",
+    # USB Drive's CD commands (a computer asks them once per disc).
+    "<orpheus_usb::msc::scsi::Scsi>::mmc",
+    # Names in a folder made, changed or deleted: once per file, a card job.
+    # Not in `games-io`'s path either (its `stop`).
+    "*Volume<*>::create_entry::*",
+    "*Volume<*>::create_dir::*",
+    "*Volume<*>::rename::*",
+    "*Volume<*>::remove::*",
+    # The playlists' card work (feature `playlists`): entries looked up in
+    # steps with the card chores' budget, nothing per audio block.
+    "orpheus_playlist::*",
+    "*<orpheus_playlist::*",
+    "firmware::playlists::*",
+    "*firmware::frame::Own<firmware::playlists::*",
     # Books' conversion and its formats (once per book).
     "orpheus_books::convert::*",
     "*<orpheus_books::convert::*",
@@ -363,6 +391,8 @@ symbols = [
 # step of ≈ 6 s, which the watchdog (5.6 s) reset. Test
 # `rules::tests::regress_update_data_path_ran_from_the_rodata_window`.
 exclude = [
+    # A constant loaded inside an IT block cannot be bounced.
+    "<orpheus_playlist::desk::Desk>::look::*",
     "<orpheus_update::install::Installer>::write::*",
     "<orpheus_update::install::Installer>::take::*",
     "<orpheus_update::install::Installer>::same::*",
@@ -403,7 +433,9 @@ common = [
     # converter's output (per piece of text), a list's rows (per row).
     "*orpheus_apps::books::Face*>::advance",
     "*orpheus_books::shelf::* as orpheus_books::norm::Sink>::*",
-    "*orpheus_apps::screens::books::* as orpheus_ui::widgets::list::ListSource>::*",
+    "* as orpheus_ui::widgets::list::ListSource>::*",
+    # Called per round by a function that stays common.
+    "sha1::compress::soft::*",
     "<orpheus_books::fb2::MetaText<*>>::as_str",
     # The entropy pool is stirred at every key, in any app.
     "<orpheus_otp::vault::Pool>::mix",
@@ -420,11 +452,24 @@ common = [
 
 [[bin.firmware.banks.bank]]
 name = "books"
-symbols = ["*orpheus_books::*", "*firmware::books::*", "*orpheus_apps::screens::books::*"]
+symbols = [
+    "*orpheus_books::*",
+    "*firmware::books::*",
+    "*orpheus_apps::screens::books::*",
+    "firmware::services::Fw>::read_awake",
+]
 
 [[bin.firmware.banks.bank]]
 name = "games"
-symbols = ["*orpheus_games::*", "*firmware::games::*", "*orpheus_apps::screens::game*"]
+symbols = [
+    "*orpheus_games::*",
+    "*firmware::games::*",
+    "*orpheus_apps::screens::game*",
+    # A game started, loaded or saved: a few times per game.
+    "orpheus_apps::games::start_session::*",
+    "orpheus_apps::games::loaded",
+    "orpheus_apps::games::salvo_config::*",
+]
 
 [[bin.firmware.banks.bank]]
 name = "pictures"
@@ -439,6 +484,13 @@ symbols = [
     "*firmware::update::*",
     "*orpheus_apps::screens::update::*",
     "*orpheus_otp::*",
+    # The vault's operations: one at a time, when a screen asked for it.
+    "firmware::services::Fw>::auth_run",
+    "firmware::services::Fw>::derive_start",
+    "firmware::services::Fw>::finish_unlock",
+    "firmware::services::Fw>::finish_create",
+    "firmware::services::Fw>::finish_change",
+    "firmware::services::Fw>::import_read",
     "*orpheus_apps::screens::auth::*",
     "*orpheus_hid::*",
     "*firmware::usbdev::run_kbd*",

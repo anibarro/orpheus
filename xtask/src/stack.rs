@@ -110,6 +110,10 @@ pub struct ContextCfg {
     /// not reach a bank with anything they call (`?`: may be absent).
     #[serde(default)]
     pub bank_free: Vec<String>,
+    /// Where those functions start work with a time budget of its own,
+    /// taken only while enough is buffered: may reach a bank.
+    #[serde(default)]
+    pub bank_jobs: Vec<String>,
     /// Indirect call targets valid in this context only (the executors'
     /// task polls, the dispatcher's handlers). Their targets are the
     /// context's reported roots.
@@ -776,6 +780,7 @@ struct CtxResult {
     name: String,
     banks: bool,
     bank_free: Vec<usize>,
+    bank_jobs: Vec<usize>,
     priority: u8,
     emergency: Option<u32>,
     phase: Option<String>,
@@ -906,9 +911,18 @@ fn analyse(an: &mut Analysis, cfg: &Config) -> Report {
             }
             bank_free.extend(v);
         }
+        let mut bank_jobs = stop.clone();
+        for p in &c.bank_jobs {
+            let v = an.find(p);
+            if v.is_empty() {
+                missing.push(format!("bank_jobs `{p}` matches nothing"));
+            }
+            bank_jobs.extend(v);
+        }
         results.push(CtxResult {
             banks: c.banks,
             bank_free,
+            bank_jobs,
             name: c.name.clone(),
             priority: c.priority,
             emergency,
@@ -1008,12 +1022,13 @@ fn analyse(an: &mut Analysis, cfg: &Config) -> Report {
                         w.way(r.entry, &an.cg.names)
                     ));
                 }
+                let mut timed = BankWalk::new(&an.cg, res, &an.bank, &r.bank_jobs);
                 for &f in &r.bank_free {
-                    if w.enter(f, None) > 0 {
+                    if timed.enter(f, None) > 0 {
                         errors.push(format!(
                             "{} has an audio deadline (stack.toml bank_free) and reaches a code bank through {}",
                             an.cg.names[f],
-                            w.way(f, &an.cg.names)
+                            timed.way(f, &an.cg.names)
                         ));
                     }
                 }

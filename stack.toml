@@ -50,8 +50,8 @@ banks = true
 priority = 4
 phase = "run"
 entry = "*MainExecutor>::run*"
-# `main` never returns from `run`: its frame stays below.
-under = ["main"]
+# `main` and `start` never return from `run`: their frames stay below.
+under = ["main", "firmware::start"]
 indirect = [
     # The main executor's loop (`atj2157_hal::executor::main_loop`, out of
     # `MainExecutor::run` since SYN-3): the raw executor's poll (inlined)
@@ -103,6 +103,15 @@ bank_free = [
     "?firmware::jack::mode::*",
     "?*orpheus_jack::Engine>::*",
     "?*firmware::uac::*",
+]
+# The card's jobs between the blocks. `chores` runs what `audio::chore_due`
+# lets run: a job that fits the PCM ring's headroom, or a starved one with a
+# short budget. `Server::serve` is also called by `head` for a card
+# hand-over, which ends the file. The walk stops at these two, so what they
+# reach is NOT checked against the deadline here.
+bank_jobs = [
+    "*firmware::audio::Apart<firmware::audio::chores::*>*::poll",
+    "<firmware::media::Server>::serve::*",
 ]
 phase = "run"
 priority = 2

@@ -414,6 +414,14 @@ extern "C" fn main() -> ! {
     let paged = start_pager();
     hal::init();
     clock::set_level(Level::Base);
+    start(paged)
+}
+
+/// The rest of the start-up. Paged (PG-4, 2026-12-25: with the spawns it was
+/// most of `main`'s 1,188 resident bytes, which run once): everything
+/// here comes after the pager.
+#[inline(never)]
+fn start(paged: bool) -> ! {
     log::line(if paged { b"fw: start (paged)" } else { b"fw: start (no pages)" });
     // PG-2: how the stack guard is kept (01 §9 U-DWT-2).
     log::line(match hal::rt::guard() {
@@ -434,8 +442,7 @@ extern "C" fn main() -> ! {
         log::line(b"fw: crash test: this start fails");
         wdt::reboot_after_fault();
     }
-    // Also the battery logger's shared state (`drain::init`): main is
-    // resident, its callees here are not.
+    // Also the battery logger's shared state (`drain::init`).
     audio::init_chain();
     // The Books model and card side (statics both tasks use).
     books::init();

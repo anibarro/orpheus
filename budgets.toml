@@ -114,6 +114,12 @@ slot_bytes_full = 2093056       # 2044 KiB
 # 95 KB in its bank and 25 KB outside): less, and the next package finds out
 # at its link.
 slot_room_min_bytes = 65536     # 64 KiB
+# Common code pages (PG-4, 2026-12-25): code in no bank has 112 of the 128
+# code pages; the figure is `code_room_min_bytes`' in whole pages, on its own
+# because this limit, not the banks, stops the next feature. Measured with
+# playlists, WavPack, APE, ALAC and AAC on: 103 needed, 9 free. The floor is
+# the 32 KiB the lead asked to keep.
+common_pages_free_min = 4
 # Page store (02 §3.1): what the alias windows can address. 2026-11-27
 # (PG-2): the rodata window covers all of SRAM3's aliases (48 -> 64
 # pages; MPU region 7 grants SRAM3's RAM half instead of a 256 KiB hole

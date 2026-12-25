@@ -37,6 +37,7 @@ use atj2157_hal::dac;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
+use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use orpheus_apps::jack::{
     CODE_SEGMENTS, JackRequest, JackState, Opened, PRESET_DIR, PRESET_FILE, PROFILE_DIR, RATE,
@@ -117,6 +118,8 @@ static ON: AtomicBool = AtomicBool::new(false);
 static SHARED: AtomicPtr<Shared> = AtomicPtr::new(core::ptr::null_mut());
 /// The UI looks at the profile.
 static READING: AtomicBool = AtomicBool::new(false);
+/// The UI stopped looking ([`quiet`]).
+static READ_ENDS: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Counts changes for the UI ([`crate::services::Fw::sync_jack`]).
 pub static GEN: AtomicU32 = AtomicU32::new(0);
 /// The DAC code of the user's volume, set when the mode ends.
@@ -180,6 +183,7 @@ pub fn with_profile(f: &mut dyn FnMut(&Profile)) {
         f(p);
     }
     READING.store(false, Ordering::SeqCst);
+    READ_ENDS.signal(());
 }
 
 #[must_use]
@@ -391,10 +395,16 @@ fn wanted() -> bool {
         || radio_on()
 }
 
-/// Until the UI has stopped looking at the profile.
+/// Until the UI has stopped looking at the profile. A signal, not a timer:
+/// the UI is thread mode, which this executor's wake-ups could starve
+/// (02 §3.2 item 7).
 async fn quiet() {
-    while READING.load(Ordering::SeqCst) {
-        Timer::after_millis(1).await;
+    loop {
+        READ_ENDS.reset();
+        if !READING.load(Ordering::SeqCst) {
+            return;
+        }
+        READ_ENDS.wait().await;
     }
 }
 

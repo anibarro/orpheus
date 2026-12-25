@@ -43,6 +43,11 @@ in the simulator and on the website's
 [Try it](https://timschmidt.github.io/orpheus/try.html) page, hidden from
 Home until a script command shows it (see its page).
 
+The **Jack tools** are built but not on the player yet either: the
+[signal generator](signal-generator.md) and
+[Peripherals](peripherals.md), which controls devices through adapters in
+the headphone jack (no adapter has been built or checked).
+
 ## Also on the player
 
 * [Power mode](power.md): how fast the processor runs, and what that
@@ -55,8 +60,8 @@ Home until a script command shows it (see its page).
 ## Planned
 
 The Bluetooth presenter remote (slide clicker), the player as a USB sound
-card for a computer, reading books aloud, and tools for the headphone
-jack (signal generator, infrared remote). They are not on the player yet.
+card for a computer, reading books aloud, and an infrared remote through
+the headphone jack. They are not on the player yet.
 
 ## When something goes wrong
 

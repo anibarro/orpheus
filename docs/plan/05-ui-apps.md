@@ -2564,6 +2564,31 @@ over Bluetooth), built on `orpheus-synth`'s band-limited oscillators
   level, phase) and through the M13 capture on the player; golden images
   of the screens; VER-13 entries for every parameter.
 
+**As built (JACK-0/JACK-1, 2026-12-25; host and simulator; feature `jack`,
+off in the firmware, never run on a player).**
+
+* `orpheus-jack` (no_std, no `unsafe`, host-tested): `engine` (one source at
+  a time, 10 ms ramps, `stop` with the ramp, `kill` at once), `generator`,
+  `guard` (a contact that stands still for 50 ms, or whose average leaves a
+  quarter of full scale, ends the output), `limits`. The waveforms come
+  from `orpheus-synth`'s `Osc`.
+* One app, **Jack tools** (Home, before Settings), a list of tools
+  (`screens::jack::TOOLS`; the IR remote adds a row). Screens 73–78,
+  settings `0x1201–0x121D` in the words `0x1280–0x1286` and four keys.
+* **Limits until U-AUD-15/16 are measured** (`Limits::UNMEASURED`): no
+  constant level, no 96 kHz, nothing above the level of music at volume step
+  30 (DAC code 183, amplifier gain 7: values the drivers already use). No
+  DC offset and no dBV readout are offered.
+* **Not built**: the generator over Bluetooth (the module takes its audio
+  after the amplifier; the mode turns Bluetooth audio off).
+* Music: the simulator pauses it; the firmware stops it with its place kept,
+  because a paused track's decoder holds the arena. Play goes on there.
+* A computer or a charger plugged in ends the output; starting while one is
+  connected is allowed, after a note shown once.
+* Measured on the host at 48 kHz: 440 Hz to 20 kHz within 0.0005 Hz, level
+  within 0.01 dB, phase within 0.01°, THD −110 dB or better, noise about
+  −93 dBFS (16-bit dither).
+
 ### 7.18 IR remote (M18; owner's requirement 2026-11-25)
 
 Sends infrared remote-control codes through an **IR adapter in the
@@ -2633,6 +2658,24 @@ small adapters, using the two output channels as control signals.
   the sample, levels, servo pulse widths, serial frames decoded); on the
   player through the line-input capture; adapter schematics documented in
   `docs/hardware/` (owner-built), each checked once by the owner.
+
+**As built (JACK-0/JACK-3, 2026-12-25; host and simulator; feature `jack`,
+off in the firmware, never run on a player).**
+
+* `orpheus_jack::{control, profile, rig}`: tones, pulses, servo, PWM, UART
+  frames at 300–9600 baud, FSK at 1200 baud, timed sequences to the sample.
+  A level is a tone whose size is the level (an adapter rectifies it): a
+  steady level is refused until U-AUD-15 is measured, so CV and gate need
+  the adapter too.
+* Profile format: [the user page](../user/peripherals.md) and the crate's
+  `profile` module. At most 4,096 bytes, 16 controls, 48 steps, 512 bytes of
+  text; refused at the first wrong line, with its number. Fuzz target
+  `jack_profile`.
+* **All off**: held Back from any screen (the shell goes Home, Home closes
+  the engine), Back, Menu; and at once for music, the radio, a recording, an
+  alarm, a cable, the card going to USB, the power-off.
+* The adapters in [docs/hardware](../hardware/README.md) are designs on
+  paper: **not built, not verified by anyone.**
 
 ## 8. Non-goals for v1 (recorded so nobody builds them by accident)
 

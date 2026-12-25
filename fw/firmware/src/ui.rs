@@ -472,6 +472,9 @@ impl Ui {
     /// at start-up reopened the track at its start (2026-11-26).
     #[inline(never)]
     async fn save_for_shutdown(&mut self) {
+        // Silence at the jack first (M18).
+        #[cfg(feature = "jack")]
+        crate::jack::interrupt();
         // A recording is stopped and saved first (AU-13).
         crate::rec::stop_for_power_off().await;
         // The game in progress goes to its save file (05 §7.13).
@@ -1352,6 +1355,8 @@ pub async fn ui() {
         ui.fw.sync_radio(now().0);
         ui.fw.sync_rec();
         ui.fw.sync_drive();
+        #[cfg(feature = "jack")]
+        ui.fw.sync_jack();
         // SENS-1 / UI-5c: the Steps app counts while it is open.
         let steps_open = ui.shell.top_id() == screens::STEPS;
         ui.fw.sync_steps(steps_open);
@@ -1394,6 +1399,7 @@ pub async fn ui() {
                 orpheus_ui::event::Source::Idle | orpheus_ui::event::Source::Paused
             ) && !ui.fw.radio_on()
                 && !crate::rec::active()
+                && !ui.fw.jack_on()
                 && !ui.fw.tools.stopwatch.running()
                 && !ui.fw.tools.timer.running()
                 && ui.fw.tools.ringing().is_none();

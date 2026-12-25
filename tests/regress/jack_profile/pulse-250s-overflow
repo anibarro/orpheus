@@ -1,0 +1,16 @@
+# 1# A gate and a control voltage for a modular syniser through
+# docs/hardware/gate-cv.md. NOT BUILT OR TRIED BY ANYONE YET.
+name Modular gate/CV
+adapter gate-cv.md (two tone detectors)
+level -6
+
+button "Trigger" left pulse 250s
+levelevery -6
+
+button "LE0ms tone 10kHz
+toggle "GD on" left serial 9600 "L000000000ate" left tone 10kHz
+slider "CV" right level 0% 100% tone 10kHz s000tep 1%
+
+sequence "Four steps" repeat forever
+  set "CV" 0%
+0000077916803846835  press "Trigger91452ED 1\r\

@@ -88,6 +88,20 @@ fn big_parts(v: i16, unit: Unit, lang: Lang) -> (StrBuf<12>, &'static str) {
             b.push_i32(i32::from(v));
             "m/s"
         }
+        #[cfg(feature = "jack")]
+        Unit::Jack(u) => {
+            let mut t = StrBuf::<24>::new();
+            crate::jack::push_unit(&mut t, v, u);
+            let (n, unit) = t.as_str().split_once(' ').unwrap_or((t.as_str(), ""));
+            b.push_str(n);
+            match unit {
+                "Hz" => "Hz",
+                "dBFS" => "dBFS",
+                "%" => "%",
+                "s" => "s",
+                _ => "",
+            }
+        }
         #[cfg(feature = "screen-reader")]
         Unit::Quarters => {
             let mut t = StrBuf::<12>::new();

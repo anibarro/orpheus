@@ -14,7 +14,6 @@ orpheus-fs = { path = "../../crates/orpheus-fs" }
 orpheus-sdcard = { path = "../../crates/orpheus-sdcard" }
 orpheus-settings = { path = "../../crates/orpheus-settings" }
 embassy-futures = "0.1"
-static_cell = "2"
 orpheus-power = { path = "../../crates/orpheus-power" }
 orpheus-input = { path = "../../crates/orpheus-input" }
 

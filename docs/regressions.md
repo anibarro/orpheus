@@ -136,6 +136,7 @@ then passed with it).
 | AU-13b: FM recordings clipped (the radio tape's songs and `rec start fm`: 58–74 % of the samples at full scale, RMS −1 dBFS, at every tuner volume) — the capture used the vendor's FM preset (AUX1 6 kΩ, preamp index 10, digital 25), ≈ 17 dB too hot for this tuner at the default volume, and the tuner's volume reached the ADC | 11-29 | AU-13b | `orpheus-rec/src/fmgain.rs::regress_fm_capture_peaks_below_full_scale_at_every_tuner_volume` (the measured line levels: the old preset peaks at +16.8 dBFS); on the player the suite journey `fm_level` (the meters on the last station: peaks −1…−39 dBFS, no clip) | new |
 | Format card failed on a card that stays busy for more than a second (the write was given up at 1.0 s) | 12-25 | DEVICE | `orpheus_sdcard::regress_write_given_up_while_the_card_was_still_busy`; `dev ram sd --test sd --arg 0xE4A5E001 --arg LBA` (overwrites that part of the card) | new |
 | After a failed format, or with an unreadable card, the card task ended: no second try, storage requests never answered | 12-25 | DEVICE | on the player: Settings › Storage › Format card with an unreadable card | device (card task glue) |
+| Format card on an unreadable card failed at once (RAM-1 with the rescue path: the card's only bounce block was taken for good by the first, dropped `Card`) | 12-25 | DEVICE | `orpheus_sdcard::regress_card_opened_once_only`; on the player as the row above | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

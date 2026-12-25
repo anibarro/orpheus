@@ -3,7 +3,7 @@
 use atj2157_hal::dma;
 use atj2157_hal::sd::{self, Error, Sd};
 pub use orpheus_fs::BlockDevice;
-use static_cell::ConstStaticCell;
+use orpheus_sdcard::{Claim, Held};
 
 /// Card read and write operations (wrapping; only differences mean
 /// anything: the word is not cleared at boot): the battery logger's
@@ -55,14 +55,43 @@ struct Bounce([u8; 512]);
 /// by value between the card task's volume, `CARD_OUT`, the USB task and
 /// `CARD_BACK`, and each of those places (and the futures in between) kept
 /// 512 B of static RAM for a block only one of them ever holds.
-static BOUNCE: ConstStaticCell<Bounce> = ConstStaticCell::new(Bounce([0; 512]));
+static mut BOUNCE: Bounce = Bounce([0; 512]);
+static BOUNCE_CLAIM: Claim = Claim::new();
 
-/// The microSD card. There is one: [`Card::open`] takes [`BOUNCE`], so a
-/// second call fails; whoever holds the `Card` holds the block.
+/// [`BOUNCE`], for whoever holds this; free again when it is dropped.
+struct Block {
+    mem: &'static mut Bounce,
+    _held: Held,
+}
+
+impl Block {
+    fn take() -> Option<Self> {
+        let held = BOUNCE_CLAIM.take()?;
+        // SAFETY: the claim is held, so this is the only reference to the
+        // static; it lives no longer than the claim (both are in `Self`,
+        // private to this file, and only `Card` keeps one).
+        Some(Self { mem: unsafe { &mut *(&raw mut BOUNCE) }, _held: held })
+    }
+}
+
+impl Drop for Block {
+    /// A card operation dropped halfway leaves its DMA running, perhaps into
+    /// the block: stopped before the claim (a field, dropped after this) is
+    /// free for the next `Card`.
+    fn drop(&mut self) {
+        // SAFETY: channel 4 is the SD channel (01-hardware §6); the `Card`
+        // that used it is being dropped.
+        unsafe { dma::Channel::steal(4) }.abort();
+    }
+}
+
+/// The microSD card. There is one at a time: [`Card::open`] takes the
+/// bounce block, which is free again once the `Card` is dropped (a mount
+/// that failed; `care::rescue` then opens the card afresh to format it).
 pub struct Card {
     sd: Sd,
     blocks: u32,
-    bounce: &'static mut Bounce,
+    bounce: Block,
     pub bounced: u32,
 }
 
@@ -72,10 +101,10 @@ fn dma_ok(p: *const u8, len: usize) -> bool {
 }
 
 impl Card {
-    /// Power the host up and initialise the card. Once: a second call (also
-    /// after a failed first one) is [`Error::Unsupported`].
+    /// Power the host up and initialise the card. While another `Card`
+    /// exists: [`Error::Unsupported`].
     pub async fn open() -> Result<Self, Error> {
-        let bounce = BOUNCE.try_take().ok_or(Error::Unsupported)?;
+        let bounce = Block::take().ok_or(Error::Unsupported)?;
         // SAFETY: channel 4 is the SD channel (01-hardware §6).
         let mut sd = Sd::new(&sd::Pins { pads: &pins::SD_PADS, func: pins::SD_FUNC }, unsafe {
             dma::Channel::steal(4)
@@ -127,11 +156,11 @@ impl Card {
         let lbas = [0, self.blocks / 3, self.blocks / 3 * 2];
         let mut want = [0u32; 3];
         for (w, &lba) in want.iter_mut().zip(&lbas) {
-            self.sd.read(lba, &mut self.bounce.0).await?;
-            *w = hash(&self.bounce.0);
+            self.sd.read(lba, &mut self.bounce.mem.0).await?;
+            *w = hash(&self.bounce.mem.0);
         }
         atj2157_hal::clock::set_devpll(DEVPLL_N);
-        let Some(status) = self.bounce.0.first_chunk_mut::<64>() else { return Ok(DEFAULT) };
+        let Some(status) = self.bounce.mem.0.first_chunk_mut::<64>() else { return Ok(DEFAULT) };
         Sd::set_timing(HS_TIMING);
         match self.sd.high_speed(status, word).await {
             Ok(true) => {}
@@ -142,7 +171,7 @@ impl Card {
             }
         }
         for (&w, &lba) in want.iter().zip(&lbas) {
-            if self.sd.read(lba, &mut self.bounce.0).await.is_err() || hash(&self.bounce.0) != w {
+            if self.sd.read(lba, &mut self.bounce.mem.0).await.is_err() || hash(&self.bounce.mem.0) != w {
                 HS_FALLBACKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 self.reinit().await?;
                 return Ok(DEFAULT);
@@ -262,8 +291,8 @@ impl BlockDevice for Card {
         }
         for (i, s) in buf.iter_mut().enumerate() {
             self.bounced += 1;
-            counted(self.sd.read(lba + i as u32, &mut self.bounce.0).await)?;
-            s.copy_from_slice(&self.bounce.0);
+            counted(self.sd.read(lba + i as u32, &mut self.bounce.mem.0).await)?;
+            s.copy_from_slice(&self.bounce.mem.0);
         }
         Ok(())
     }
@@ -278,8 +307,8 @@ impl BlockDevice for Card {
         }
         for (i, s) in buf.iter().enumerate() {
             self.bounced += 1;
-            self.bounce.0.copy_from_slice(s);
-            counted(self.sd.write(lba + i as u32, &self.bounce.0).await)?;
+            self.bounce.mem.0.copy_from_slice(s);
+            counted(self.sd.write(lba + i as u32, &self.bounce.mem.0).await)?;
         }
         Ok(())
     }

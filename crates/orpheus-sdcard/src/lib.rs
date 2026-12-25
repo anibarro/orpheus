@@ -76,6 +76,35 @@ pub const fn data_limit_ms(write: bool, spinning: bool) -> u32 {
     }
 }
 
+/// One owner at a time for something there is one of (the card's bounce
+/// block): [`Self::take`] gives it to the first who asks, and dropping the
+/// [`Held`] gives it back.
+#[derive(Debug, Default)]
+pub struct Claim(core::sync::atomic::AtomicBool);
+
+/// The claim, held; given back when this is dropped.
+#[derive(Debug)]
+pub struct Held(&'static Claim);
+
+impl Claim {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(core::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// `None`: somebody holds it.
+    pub fn take(&'static self) -> Option<Held> {
+        use core::sync::atomic::Ordering::{AcqRel, Acquire};
+        self.0.compare_exchange(false, true, AcqRel, Acquire).ok().map(|_| Held(self))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.0.store(false, core::sync::atomic::Ordering::Release);
+    }
+}
+
 /// The SD host's delay chains at 48 MHz high speed (`SD_CTL` bits 23:16:
 /// RDELAY in the high nibble, WDELAY in the low; U-SD-1, PERF-SD round 2):
 /// RDELAY 7, WDELAY 4, the middle of [`hs_delays_good`]'s window.
@@ -371,6 +400,24 @@ mod tests {
         }
         // A spinning wait holds thread mode: well under the watchdog's 3 s.
         assert!(data_limit_ms(true, true) <= 2_000 && data_limit_ms(false, true) <= 2_000);
+    }
+
+    /// Regression (2026-12-25, on the player): Format card on an unreadable
+    /// card failed at once. The card's one bounce block was taken for good by
+    /// the first `Card`, which the failed mount had dropped, so the card
+    /// could not be opened again for the format.
+    #[test]
+    fn regress_card_opened_once_only() {
+        static BLOCK: Claim = Claim::new();
+        let first = BLOCK.take().expect("free");
+        assert!(BLOCK.take().is_none(), "one card at a time");
+        drop(first); // the mount failed
+        let again = BLOCK.take().expect("free again");
+        // It moves with the card and stays held.
+        let moved = Some(again);
+        assert!(BLOCK.take().is_none());
+        drop(moved);
+        assert!(BLOCK.take().is_some());
     }
 
     #[test]

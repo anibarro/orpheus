@@ -513,3 +513,92 @@ mod settings_effects {
         }
     }
 }
+
+/// Random walks through the app with the cable, the computer's sleep, other
+/// users of USB and the Power key on their way: keys arrive only while
+/// `may_send` holds, nothing is down on a computer that lost the remote or
+/// a moment after the last key, and a full redraw is what was on the panel.
+#[test]
+fn random_walks() {
+    use orpheus_apps::remote::may_send;
+    const STEPS: [&str; 30] = [
+        "next",
+        "next",
+        "prev",
+        "up",
+        "down",
+        "down",
+        "ok",
+        "ok",
+        "ok",
+        "hold:ok:700",
+        "press:next",
+        "release:next",
+        "press:volup",
+        "release:volup",
+        "menu",
+        "back",
+        "back",
+        "power",
+        "power",
+        "wait:3",
+        "wait:30",
+        "wait:400",
+        "set:usb=off",
+        "set:usb=host",
+        "set:remotepc=asleep",
+        "set:remotepc=awake",
+        "again",
+        "again",
+        "again",
+        "taken",
+    ];
+    let (mut keys, mut shows, mut unsent) = (0, 0, 0);
+    for walk in 0u32..80 {
+        let mut s = open(&format!("set:0x1501={} set:0x1505={}", walk % 10, walk / 10 % 2));
+        let mut x = walk.wrapping_mul(2_654_435_761) | 1;
+        let mut path = String::new();
+        for _ in 0..80 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let step = STEPS[(x >> 8) as usize % STEPS.len()];
+            path.push_str(step);
+            path.push(' ');
+            let (could, link, was) = (may_send(&s.sys), s.sys.remote_link(), s.sys.remote.host.count());
+            if step == "taken" {
+                s.sys.select_usb(UsbMode::Keyboard);
+                run(&mut s, "wait:1");
+            } else if step == "again" {
+                // Unlocked, and back to the show.
+                s.shell.gate.wake_for_test();
+                run(&mut s, "goto:Remote wait:10 ok wait:600");
+            } else {
+                run(&mut s, step);
+            }
+            let sent = s.sys.remote.host.count() - was;
+            keys += sent;
+            shows += u32::from(s.sys.remote().running());
+            // (A link that comes up within the step lets a held key through
+            // before the step's Power locks it.)
+            if !could && !may_send(&s.sys) && link == s.sys.remote_link() {
+                unsent += 1;
+                assert_eq!(sent, 0, "walk {walk}: sent on {} by {path}", s.screen());
+            }
+            assert!(s.sys.remote_link() == Link::Live || released(&s), "walk {walk}: held after {path}");
+            s.draw();
+            let before = s.fb.clone();
+            s.shell.invalidate();
+            s.draw();
+            // The overlay of the volume keys blends over itself (F-UI-1).
+            let ours = matches!(s.screen(), "Remote" | "Present");
+            if ours && s.fb != before && !s.shell.overlay_shown() {
+                panic!("walk {walk}: stale frame on {} after {path}", s.screen());
+            }
+        }
+        run(&mut s, "release:next release:volup wait:300");
+        assert!(released(&s), "walk {walk}: held after {path}");
+        assert_eq!(s.sys.remote.host.bad, 0);
+    }
+    assert!(keys > 200 && shows > 200 && unsent > 200, "{keys} {shows} {unsent}");
+}

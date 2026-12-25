@@ -43,6 +43,16 @@ TTS-3b, a page's drawing assumed 40 ms): whole books at 1×, 4× and 10×,
 alone and over music, 43–259 pages: no gap, text never late. A page may
 take 95 ms to draw alone and 50 ms over music before there is a gap.
 
+**Gate** (`xtask gate --no-dev` on 0f9d8ce3): all host steps passed (fmt,
+clippy, tests, goldens, codecs, 49 fuzz targets × 60 s with 0 crashes,
+settings matrix, brand, site, build, size, check-resident, stack); `dev
+hil smoke` **not run**. Coverage, ASan and Miri not run. New tests: 12 in
+`orpheus-books/tests/aloud.rs` (spoken goldens of TXT, Markdown, FB2 and
+EPUB; random reading: 20,000 steps passed once with `ORPHEUS_LONG=1`), 12
+in `sim/tests/read_aloud.rs`, 3 in the gap model, fuzz target `books_say`
+(169,152 runs), 11 golden screens, suite journey `read_aloud` (run on the
+simulator only).
+
 **Open**
 
 * The drawing time of a book page on the player was never measured; over

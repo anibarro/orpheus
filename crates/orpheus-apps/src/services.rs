@@ -1389,6 +1389,15 @@ pub trait SoundCardPart {}
 #[cfg(not(feature = "sound-card"))]
 impl<T: ?Sized> SoundCardPart for T {}
 
+/// The IR remote's service (M18, JACK-2) with the `ir` feature; without
+/// it, a part every type has.
+#[cfg(feature = "ir")]
+pub use crate::ir::IrService as IrPart;
+#[cfg(not(feature = "ir"))]
+pub trait IrPart {}
+#[cfg(not(feature = "ir"))]
+impl<T: ?Sized> IrPart for T {}
+
 /// Everything the apps need. Implemented automatically for any type with
 /// all the parts; the toolkit's `System` (status bar, volume, mini-player)
 /// can be implemented with [`status`], [`mini_player`] and
@@ -1419,6 +1428,7 @@ pub trait Services:
     + BooksPart
     + SeqPart
     + JackPart
+    + IrPart
     + SoundCardPart
 {
 }
@@ -1449,6 +1459,7 @@ impl<T> Services for T where
         + BooksPart
         + SeqPart
         + JackPart
+        + IrPart
         + SoundCardPart
 {
 }
@@ -1970,6 +1981,8 @@ pub mod other {
     pub const SEQ: u16 = 11;
     /// Settings › Storage: card work ended (`StorageService::storage_outcome`).
     pub const STORAGE: u16 = 12;
+    /// IR remote: a card request was answered, or what is being sent changed.
+    pub const IR: u16 = 20;
     /// Playback: `value` is one of [`super::player_event`].
     pub const PLAYER: u16 = 13;
     /// Jack tools: the engine changed (started, ended, a profile opened).

@@ -16,6 +16,8 @@ mod game;
 #[cfg(feature = "games")]
 mod games;
 mod home;
+#[cfg(feature = "ir")]
+mod ir;
 #[cfg(feature = "jack")]
 mod jack;
 mod library;
@@ -54,6 +56,8 @@ pub use game::GameScreen;
 #[cfg(feature = "games")]
 pub use games::{GameHelpScreen, GameList, GameListScreen, game_screen, push_time};
 pub use home::HomeScreen;
+#[cfg(feature = "ir")]
+pub use ir::{IrListScreen, IrRemoteScreen, IrSearchScreen};
 #[cfg(feature = "jack")]
 pub use jack::{GeneratorScreen, JackList, JackListScreen, PeripheralScreen};
 pub use library::LibraryScreen;
@@ -257,6 +261,16 @@ pub const PERIPHERALS: ScreenId = ScreenId(77);
 /// An open profile. Arg: the file's row in the current listing.
 #[cfg(feature = "jack")]
 pub const PERIPHERAL: ScreenId = ScreenId(78);
+/// The IR remote (05 §7.18, JACK-2; feature `ir`): its remotes. A row of
+/// the jack tools opens it.
+#[cfg(feature = "ir")]
+pub const IR: ScreenId = ScreenId(80);
+/// A remote's buttons. Arg: `ir::Source::arg`.
+#[cfg(feature = "ir")]
+pub const IR_REMOTE: ScreenId = ScreenId(81);
+/// The search for a device's power code.
+#[cfg(feature = "ir")]
+pub const IR_SEARCH: ScreenId = ScreenId(82);
 #[cfg(feature = "sound-card")]
 pub const SOUND_CARD: ScreenId = ScreenId(90);
 
@@ -321,6 +335,12 @@ pub enum AppScreen {
     Generator(GeneratorScreen),
     #[cfg(feature = "jack")]
     Peripheral(PeripheralScreen),
+    #[cfg(feature = "ir")]
+    IrList(IrListScreen),
+    #[cfg(feature = "ir")]
+    IrRemote(IrRemoteScreen),
+    #[cfg(feature = "ir")]
+    IrSearch(IrSearchScreen),
     #[cfg(feature = "sound-card")]
     SoundCard(SoundCardScreen),
 }
@@ -385,6 +405,12 @@ macro_rules! each {
             AppScreen::Generator($s) => $e,
             #[cfg(feature = "jack")]
             AppScreen::Peripheral($s) => $e,
+            #[cfg(feature = "ir")]
+            AppScreen::IrList($s) => $e,
+            #[cfg(feature = "ir")]
+            AppScreen::IrRemote($s) => $e,
+            #[cfg(feature = "ir")]
+            AppScreen::IrSearch($s) => $e,
             #[cfg(feature = "sound-card")]
             AppScreen::SoundCard($s) => $e,
         }
@@ -408,6 +434,8 @@ fn enter_of<S: Services + ?Sized, T: Screen<S>>(s: &mut T, cx: &mut Cx<'_, S>, a
 
 impl<S: Services + ?Sized> Screen<S> for AppScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, arg: Arg) {
+        #[cfg(feature = "ir")]
+        crate::ir::on_enter(cx.svc, ScreenSet::<S>::id(self));
         each!(self, s => enter_of(s, cx, arg));
     }
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
@@ -577,6 +605,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             PERIPHERALS => AppScreen::Files(FilesScreen::new(BrowseMode::Profiles)),
             #[cfg(feature = "jack")]
             PERIPHERAL => AppScreen::Peripheral(PeripheralScreen::default()),
+            #[cfg(feature = "ir")]
+            IR => AppScreen::IrList(IrListScreen::default()),
+            #[cfg(feature = "ir")]
+            IR_REMOTE => AppScreen::IrRemote(IrRemoteScreen::default()),
+            #[cfg(feature = "ir")]
+            IR_SEARCH => AppScreen::IrSearch(IrSearchScreen::default()),
             #[cfg(feature = "sound-card")]
             SOUND_CARD => AppScreen::SoundCard(SoundCardScreen::default()),
             _ => AppScreen::Home(HomeScreen::default()),
@@ -650,6 +684,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::Generator(_) => JACK_GEN,
             #[cfg(feature = "jack")]
             AppScreen::Peripheral(_) => PERIPHERAL,
+            #[cfg(feature = "ir")]
+            AppScreen::IrList(_) => IR,
+            #[cfg(feature = "ir")]
+            AppScreen::IrRemote(_) => IR_REMOTE,
+            #[cfg(feature = "ir")]
+            AppScreen::IrSearch(_) => IR_SEARCH,
             #[cfg(feature = "sound-card")]
             AppScreen::SoundCard(_) => SOUND_CARD,
         }
@@ -722,6 +762,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::Generator(_) => "Generator",
             #[cfg(feature = "jack")]
             AppScreen::Peripheral(_) => "Peripheral",
+            #[cfg(feature = "ir")]
+            AppScreen::IrList(_) => "IrList",
+            #[cfg(feature = "ir")]
+            AppScreen::IrRemote(_) => "IrRemote",
+            #[cfg(feature = "ir")]
+            AppScreen::IrSearch(_) => "IrSearch",
             #[cfg(feature = "sound-card")]
             AppScreen::SoundCard(_) => "SoundCard",
         }

@@ -102,4 +102,21 @@ each: it ends (a recording is saved and plays), the book waits. A timer's
 alert while `aplay` plays: the beeps alone, at the player's volume, then the
 tone again, no gap counted.
 
+**15. The screen reader over the stream** (owner, 2026-12-25). Reader on
+(Back + Menu for 2 s), `aplay` a tone at 48 kHz, then 44.1: move through the card's
+screen, its menu, Back's question. `usb audio stats` before and after: `dry=
+full=` unchanged, `irq_us=` still below 200; `ui speech`: `late=` stays (each
+one is a gap in the voice). Once with the computer's volume at 0 dB, once at
+−40 dB, once muted: the voice always at the player's volume, no click where it
+starts and ends. Record with `arecord` meanwhile from the microphone in a
+quiet room and from `usb audio loop`: no voice in it (headphones, not a
+speaker). With `usb audio fm`: is the voice heard at all (step 12)?
+
+**16. The microphone, said** (reader on). `arecord` from Home, with the keys
+locked, with the screen dark: "A computer is recording the microphone" each
+time, within half a second; the recording begins with silence and the voice
+in the room follows. Stop it: the second sentence after a second. Then
+`for i in $(seq 60); do arecord -d 1 …; sleep 2; done`: a few sentences, not
+sixty. Reader off: none, the red icon as before.
+
 Open for the owner: analogue sound (by ear), Windows and macOS, a call.

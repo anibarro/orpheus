@@ -105,6 +105,10 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("SeqGrid", format!("{SEQ} down ok wait:50 expect-screen:SeqGrid")),
         ("JackTools", JACK.into()),
         ("Generator", format!("{JACK} ok wait:50 expect-screen:Generator")),
+        ("IrList", format!("{IR} expect-screen:IrList")),
+        ("IrRemote", format!("{IR} down*8 ok wait:50 expect-screen:IrRemote")),
+        ("IrRemote.List", format!("{IR} down*3 ok wait:50 expect-screen:IrRemote")),
+        ("IrSearch", format!("{IR} down ok wait:50 expect-screen:IrSearch")),
         ("SoundCard", CARD.into()),
     ];
     for (g, name) in [
@@ -217,6 +221,17 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
                 s.sys.speech_pauses, st.source
             )
         }),
+        // UAC-4: the screen reader over a computer's sound, on the sound
+        // card's screen: what was said, the audio's hash, the computer's
+        // sound lowered or silenced under it, the card at the end.
+        ("speech-sound-card", SPEECH_CARD, |s| {
+            let a = s.a11y.as_mut().expect("the apps have a reader");
+            a.speech.drain(20_000);
+            let log: Vec<String> = a.speech.log.iter().map(orpheus_sim::speech::Said::line).collect();
+            let (ducked, low, hash) = (a.speech.ducked, a.speech.duck_min, a.speech.audio_hash());
+            let on = s.sys.sound_card.is_on();
+            format!("{log:?} {hash:016x} ducked={ducked} low={low} pauses={} on={on}", s.sys.speech_pauses)
+        }),
         // BOOK-3: a book read aloud, a sentence on: the words with their
         // times, the audio's hash.
         ("read-aloud", READ_ALOUD, |s| {
@@ -250,6 +265,12 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
             let a = s.sys.jack.capture.take().unwrap_or_default();
             format!("{:016x} {}", fnv(a.iter().flatten().map(|v| *v as u16)), s.sys.jack.engine.rate())
         }),
+        // JACK-2: what a receiver in front of the IR adapter got, and the
+        // level at the jack.
+        ("ir-remote", IR_SEND, |s| {
+            let v: Vec<String> = s.sys.ir.frames().iter().map(|f| format!("{f:?}")).collect();
+            format!("{} {}", s.sys.ir.peak, v.join(" "))
+        }),
         // UAC-4: the sound card as the computer has it: what it was shown,
         // the streams, the keys it got, and what the input carries.
         ("sound-card", CARD, |s| {
@@ -263,12 +284,25 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
 const JACK_OUT: &str = "set:jack=on set:0x121D=1 goto:JackTools ok wait:50 expect-screen:Generator \
      set:jackcapture=on ok wait:200 up wait:100";
 
+/// The IR remote with the example files on the card.
+const IR: &str = "set:irdemo=1 goto:JackTools down*2 ok wait:50";
+
+/// The `ir-remote` journey (see `service_scripts`): the built-in LG
+/// remote (its power button, Vol+), then five seconds of the search.
+const IR_SEND: &str = "goto:JackTools down*2 ok wait:50 down*3 ok wait:50 expect-screen:IrRemote ok wait:200 volup wait:200 back wait:50 \
+     up*2 ok wait:50 expect-screen:IrSearch ok wait:5000 ok wait:200";
+
 /// The `speech` journey (see `service_scripts`).
 const SPEECH: &str = "set:0x1004=1 wait:1500 next wait:1500 down wait:1500 chord:back+ok:700 wait:3000";
 
 /// The `speech-music` journey (see `service_scripts`): an album playing,
 /// the reader on over it, two moves on Home.
 const SPEECH_MUSIC: &str = "set:queue=takk wait:300 set:0x1004=1 wait:1500 next wait:1500 down wait:1500";
+
+/// The `speech-sound-card` journey (see `service_scripts`): the card in use,
+/// the reader on, its volume down, Back's question and its two answers.
+const SPEECH_CARD: &str = "set:uachost=both goto:SoundCard wait:50 ok wait:50 set:usb=host wait:200 \
+     expect-screen:SoundCard set:0x1004=1 wait:2500 down wait:1000 vol- wait:1000 back wait:2500 prev wait:1500";
 
 /// The `read-aloud` journey (see `service_scripts`): the Tale's second
 /// sentence on. (Down, not Up, to the menu's last row: List roll-around may be
@@ -2095,6 +2129,18 @@ mod matrix {
     #[test]
     fn s121d() {
         row(0x121D);
+    }
+    #[test]
+    fn s1301() {
+        row(0x1301);
+    }
+    #[test]
+    fn s1302() {
+        row(0x1302);
+    }
+    #[test]
+    fn s1303() {
+        row(0x1303);
     }
     #[test]
     fn s1401() {

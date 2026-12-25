@@ -1655,6 +1655,10 @@ strings! {
     AuthPhraseSet = "Passphrase set",
     #[cfg(feature = "otp-entry")]
     AuthChanging = "Changing…",
+    // The present secret before a new one (OTP-2b).
+    AuthCurrentPin = "Current PIN",
+    #[cfg(feature = "otp-entry")]
+    AuthCurrentPhrase = "Current passphrase",
 }
 
 /// Number of strings.

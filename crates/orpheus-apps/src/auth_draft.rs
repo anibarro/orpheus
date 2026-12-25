@@ -34,6 +34,9 @@ pub enum Purpose {
     Rename(u8),
     /// The passphrase of the locked vault.
     Unlock,
+    /// The present passphrase again, before another secret is chosen: a
+    /// PIN, or another passphrase.
+    Prove { pin: bool },
     /// The passphrase of a new vault.
     Create,
     /// A new passphrase for the unlocked vault.
@@ -153,7 +156,9 @@ impl AuthDraft {
                 self.guided = true;
                 self.open(Field::Issuer);
             }
-            Purpose::Unlock | Purpose::Create | Purpose::Change => self.open(Field::Phrase),
+            Purpose::Unlock | Purpose::Prove { .. } | Purpose::Create | Purpose::Change => {
+                self.open(Field::Phrase);
+            }
         }
     }
 
@@ -276,7 +281,7 @@ impl AuthDraft {
                 }
                 self.secret.set(self.work.as_str());
             }
-            Field::Phrase if self.purpose == Purpose::Unlock => {
+            Field::Phrase if matches!(self.purpose, Purpose::Unlock | Purpose::Prove { .. }) => {
                 return if self.work.is_empty() { Ok(Next::Stay) } else { Ok(Next::Submit) };
             }
             Field::Phrase => {
@@ -365,7 +370,7 @@ impl AuthDraft {
     /// The passphrase to open, make or change the vault with.
     #[must_use]
     pub fn phrase(&self) -> Option<&[u8]> {
-        matches!(self.purpose, Purpose::Unlock | Purpose::Create | Purpose::Change)
+        matches!(self.purpose, Purpose::Unlock | Purpose::Prove { .. } | Purpose::Create | Purpose::Change)
             .then(|| self.work.as_str().as_bytes())
     }
 }
@@ -401,7 +406,7 @@ pub async fn start<S: Storage>(core: &mut Authenticator<S>, d: &mut AuthDraft, n
     let kind = SecretKind::Passphrase;
     let Some(p) = d.phrase() else { return Ran::Refused };
     let job = match d.purpose() {
-        Purpose::Unlock => core.unlock(p, now_ms).await,
+        Purpose::Unlock | Purpose::Prove { .. } => core.unlock(p, now_ms).await,
         // The rule is checked here too: the vault takes what it is given.
         _ if check_phrase(p).is_err() => return Ran::Kept(AuthOutcome::Failed),
         Purpose::Create => core.begin_create(kind, p, now_ms),

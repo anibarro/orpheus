@@ -34,6 +34,19 @@ pub(super) struct Typing {
     pub(super) phrase_job: bool,
     /// An account was sent off to be saved.
     pub(super) adding: bool,
+    /// What follows the present PIN or passphrase.
+    pub(super) then: Then,
+}
+
+/// The new secret that is wanted, while the present one is asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Then {
+    #[default]
+    No,
+    Pin,
+    Phrase,
+    /// The present one was sent; the vault stays open if it was right.
+    PhraseNow,
 }
 
 /// The form's rows: what each sets.
@@ -125,6 +138,7 @@ const fn field_title(f: Option<Field>, p: Purpose) -> Str {
         Some(Field::PhraseAgain) => Str::AuthPhraseAgain,
         Some(Field::Phrase) | None => match p {
             Purpose::Create | Purpose::Change => Str::AuthNewPhrase,
+            Purpose::Prove { .. } => Str::AuthCurrentPhrase,
             _ => Str::AuthEnterPhrase,
         },
     }
@@ -149,15 +163,16 @@ impl AuthScreen {
         match (svc.vault(), d.purpose()) {
             (VaultState::Locked { .. }, _) if svc.auth_kind() == SecretKind::Passphrase => Some(View::Entry),
             (VaultState::Absent, Purpose::Create) => Some(View::Entry),
-            (VaultState::Unlocked { .. }, Purpose::Add | Purpose::Rename(_) | Purpose::Change) => {
-                Some(if d.field().is_some() {
-                    View::Entry
-                } else if d.checking() {
-                    View::Check
-                } else {
-                    View::Form
-                })
-            }
+            (
+                VaultState::Unlocked { .. },
+                Purpose::Add | Purpose::Rename(_) | Purpose::Change | Purpose::Prove { .. },
+            ) => Some(if d.field().is_some() {
+                View::Entry
+            } else if d.checking() {
+                View::Check
+            } else {
+                View::Form
+            }),
             _ => None,
         }
     }
@@ -172,6 +187,17 @@ impl AuthScreen {
             svc.draft_mut().start(Purpose::Unlock, "", "");
             self.typing.field = None;
         }
+        // The present secret was right (wrong: locked).
+        match svc.vault() {
+            VaultState::Working { .. } => {}
+            VaultState::Unlocked { .. } if self.typing.then == Then::PhraseNow => {
+                self.typing.then = Then::No;
+                self.begin(svc, Purpose::Change);
+                return;
+            }
+            VaultState::Unlocked { .. } => {}
+            _ => self.typing.then = Then::No,
+        }
         let d = svc.draft();
         if d.field() != self.typing.field {
             self.typing.field = d.field();
@@ -182,6 +208,26 @@ impl AuthScreen {
 
     fn touched(&mut self) {
         self.serial = self.serial.wrapping_add(1);
+    }
+
+    /// Ask for what opens the vault now, before another secret.
+    pub(super) fn ask_current<S: Services + ?Sized>(&mut self, svc: &mut S, then: Then) {
+        if svc.auth_kind() == SecretKind::Passphrase {
+            self.begin(svc, Purpose::Prove { pin: then == Then::Pin });
+        } else {
+            self.mode = Mode::CurrentPin;
+        }
+        self.error = None;
+        self.typing.then = then;
+    }
+
+    /// The present secret was sent to the service.
+    pub(super) fn proof_sent(&mut self) {
+        self.mode = Mode::List;
+        match core::mem::take(&mut self.typing.then) {
+            Then::Phrase => self.typing.then = Then::PhraseNow,
+            _ => self.mode = Mode::ChangePin,
+        }
     }
 
     /// Start typing for `p`.
@@ -227,6 +273,7 @@ impl AuthScreen {
     /// Leave the field, or the form, without what was typed there.
     pub(super) fn leave<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) -> Nav {
         self.error = None;
+        self.typing.then = Then::No;
         let view = Self::typed_view(cx.svc);
         let d = cx.svc.draft_mut();
         let unlocking = d.purpose() == Purpose::Unlock;
@@ -300,6 +347,13 @@ impl AuthScreen {
                     Ok(Next::Stay) => {}
                     Ok(Next::Submit) => {
                         self.typing.phrase_job = cx.svc.draft().phrase().is_some();
+                        if let Purpose::Prove { pin } = cx.svc.draft().purpose() {
+                            // From the draft: it outlives a covered screen.
+                            self.typing.then = if pin { Then::Pin } else { Then::Phrase };
+                            // Another PIN is not typed here.
+                            self.typing.phrase_job = !pin;
+                            self.proof_sent();
+                        }
                         cx.svc.auth_request(AuthRequest::Draft);
                     }
                     Err(e) => self.error = Some(problem(e)),

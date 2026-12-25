@@ -797,6 +797,7 @@ fn auth_cases(add: &mut dyn FnMut(String, String)) {
         ("no_file", format!("set:vault=empty {app} menu ok wait:100")),
         ("provision", format!("{open} set:provision=demo wait:50")),
         ("change_pin", format!("{open} menu down*4 ok")),
+        ("change_pin_new", format!("{open} menu down*4 ok ok next ok next ok down next ok hold:ok wait:200")),
         ("wipe", format!("{open} menu down*6 ok")),
         ("damaged", format!("set:vault=damaged {app}")),
     ];
@@ -875,6 +876,7 @@ fn auth_entry_cases(add: &mut dyn FnMut(String, String)) {
         ("phrase_differ", format!("{app} next ok wait:50 {phrase} hold:ok wait:50 ok hold:ok wait:50")),
         ("phrase_menu_end", format!("set:vault=phrase {app} down menu down*9")),
         ("use_pin", format!("set:vault=phrase {app} menu down*7 ok wait:50")),
+        ("phrase_current", format!("set:vault=phrase {app} menu down*7 ok wait:50 next ok wait:50")),
     ];
     let mut one = |style: &str, tag: &str, names: Option<&[&str]>| {
         for (name, script) in journeys {

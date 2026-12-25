@@ -1272,7 +1272,7 @@ threat model in 06-connectivity §"Authenticator".
   is only possible by import. **Rename…** changes site and name. A twin or a
   full vault is refused with the text kept.
   **Passphrase**: set-up asks "PIN or passphrase?" (PIN focused); Menu › Use
-  passphrase… / New passphrase… / Use a PIN…. 12–64 ASCII characters, at
+  passphrase… / New passphrase… / Use a PIN…, each after the present one. 12–64 ASCII characters, at
   least 5 different ones, not digits only; typed twice. Same back-off and
   relock as the PIN; the text typed is gone after a wrong one. What is typed
   lives in the service (`orpheus_apps::auth_draft`), survives the quick

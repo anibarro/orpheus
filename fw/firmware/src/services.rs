@@ -2304,7 +2304,7 @@ impl AuthService for Fw {
             AuthRequest::Draft => {
                 use orpheus_apps::{auth_draft::Purpose, services::VaultWork};
                 let work = match self.draft.purpose() {
-                    Purpose::Unlock => VaultWork::Unlock,
+                    Purpose::Unlock | Purpose::Prove { .. } => VaultWork::Unlock,
                     Purpose::Create => VaultWork::Create,
                     Purpose::Change => VaultWork::ChangePin,
                     _ => {

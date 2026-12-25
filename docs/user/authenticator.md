@@ -74,7 +74,8 @@ USB: **Keyboard layout** (the computer's: US, UK, German, French),
 ## Menu
 
 Import from card, Move up / down, Delete…, Time check (the time in UTC that
-the codes use), Change PIN, Lock, Wipe vault… (deletes every account). If
+the codes use), Change PIN (asks for the present PIN first; a wrong one
+locks the vault), Lock, Wipe vault… (deletes every account). If
 the app says "Vault damaged", wipe it and import again.
 
 ## What has been tested

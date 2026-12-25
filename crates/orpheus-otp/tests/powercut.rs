@@ -365,9 +365,14 @@ fn check(m: &Nor, old: &[u8], new: &[u8], before: &[Entry], after: &[Entry], at:
     is_new
 }
 
-fn change(kind: SecretKind, secret: &'static [u8]) -> impl Fn(&mut Auth<'_>) -> bool {
+/// The change as the app makes it: the present secret again, then the new.
+fn change(old: &'static [u8], kind: SecretKind, secret: &'static [u8]) -> impl Fn(&mut Auth<'_>) -> bool {
     move |a| {
-        let job = a.begin_change(kind, secret, 0).unwrap();
+        let Ok(job) = block_on(a.unlock(old, 0)) else { return false };
+        if finish(a, job) != Event::Unlocked {
+            return false;
+        }
+        let Ok(job) = a.begin_change(kind, secret, 0) else { return false };
         finish(a, job) == Event::PinChanged
     }
 }
@@ -380,9 +385,9 @@ fn with(f: impl Fn(&mut Auth<'_>, &mut [u8]) -> bool) -> impl Fn(&mut Auth<'_>) 
 #[test]
 fn pin_to_passphrase_and_back() {
     let start = vault(SecretKind::Pin, PIN);
-    sweep("PIN to passphrase", &start, PIN, PHRASE, &change(SecretKind::Passphrase, PHRASE));
+    sweep("PIN to passphrase", &start, PIN, PHRASE, &change(PIN, SecretKind::Passphrase, PHRASE));
     let start = vault(SecretKind::Passphrase, PHRASE);
-    sweep("passphrase to PIN", &start, PHRASE, PIN, &change(SecretKind::Pin, PIN));
+    sweep("passphrase to PIN", &start, PHRASE, PIN, &change(PHRASE, SecretKind::Pin, PIN));
 }
 
 /// Every change of the shipped firmware: import, "Next code", another PIN,
@@ -394,7 +399,7 @@ fn every_change_under_a_pin() {
     let more =
         b"otpauth://totp/A:a?secret=KRUGKIDROVUWG2ZA\notpauth://hotp/B:b?secret=MFRGGZDFMZTWQ2LK&counter=1\n";
     let p = PIN;
-    sweep("PIN", &start, PIN, b"13579", &change(SecretKind::Pin, b"13579"));
+    sweep("PIN", &start, PIN, b"13579", &change(PIN, SecretKind::Pin, b"13579"));
     sweep("import", &start, p, p, &with(|a, s| block_on(a.import(more, s, 0)).is_ok_and(|r| r.added == 2)));
     sweep("next code", &start, p, p, &with(|a, s| block_on(a.next_code(1, s, 0)).is_ok()));
     sweep("add", &start, p, p, &with(|a, s| block_on(a.add(&e, s, 0)) == Ok(true)));
@@ -412,7 +417,7 @@ fn changes_under_a_passphrase() {
         &start,
         PHRASE,
         b"another long one!",
-        &change(SecretKind::Passphrase, b"another long one!"),
+        &change(PHRASE, SecretKind::Passphrase, b"another long one!"),
     );
     sweep("rename", &start, p, p, &with(|a, s| block_on(a.rename(0, "GitLab", "x", s, 0)) == Ok(true)));
     sweep("next code", &start, p, p, &with(|a, s| block_on(a.next_code(1, s, 0)).is_ok()));
@@ -450,7 +455,7 @@ fn a_foreign_journal_sector_is_never_written() {
         let mut s = vec![0u8; SCRATCH];
         assert!(block_on(a.next_code(1, &mut s, 0)).is_ok());
         assert!(block_on(a.delete(0, &mut s, 0)).is_ok());
-        assert!(change(SecretKind::Pin, b"13579")(&mut a));
+        assert!(change(PIN, SecretKind::Pin, b"13579")(&mut a));
         drop(a);
         assert_eq!(nor.mem[JOURNAL], was, "byte {at}");
         assert!(nor.refused >= 4);
@@ -572,7 +577,7 @@ fn set_up_and_wipe() {
 #[test]
 fn a_failure_past_the_point_of_no_return_locks_and_reads_again() {
     let start = vault(SecretKind::Pin, PIN);
-    let op = change(SecretKind::Pin, b"13579");
+    let op = change(PIN, SecretKind::Pin, b"13579");
     let total = count_ops(&mut start.clone(), PIN, &op);
     let mut locked = 0;
     for k in 0..total {
@@ -630,7 +635,7 @@ fn an_old_vault_opens_unchanged() {
     block_on(a.load(0)).unwrap();
     let job = block_on(a.unlock(b"1234", 0)).unwrap();
     assert_eq!(finish(&mut a, job), Event::Unlocked);
-    assert!(change(SecretKind::Passphrase, PHRASE)(&mut a));
+    assert!(change(b"1234", SecretKind::Passphrase, PHRASE)(&mut a));
     assert_eq!(entries(&mut a), list);
 }
 
@@ -643,8 +648,7 @@ fn no_change_of_kind_without_a_journal() {
     let mut a = unlock(&mut nor, PIN).unwrap();
     assert!(!a.can_switch());
     assert_eq!(a.begin_change(SecretKind::Passphrase, PHRASE, 0).err(), Some(VaultError::BadIndex));
-    let job = a.begin_change(SecretKind::Pin, b"99999", 0).unwrap();
-    assert_eq!(finish(&mut a, job), Event::PinChanged);
+    assert!(change(PIN, SecretKind::Pin, b"99999")(&mut a));
 }
 
 /// A journal left by a newer firmware is not touched.

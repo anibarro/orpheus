@@ -10,6 +10,8 @@ use orpheus_ui::a11y::Desc;
 
 const APP: &str = "set:otpentry=on goto:Authenticator wait:100";
 const PHRASE: &str = "correct horse battery";
+/// The demo PIN on the pad, from its first key.
+const PIN_1234: &str = "ok next ok next ok down next ok hold:ok";
 /// RFC 6238's SHA-1 seed.
 const SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
@@ -193,17 +195,59 @@ fn a_passphrase_from_the_start() {
 fn from_a_pin_to_a_passphrase_and_back() {
     let mut s = sim(&format!("set:vault=unlocked {APP}"));
     menu(&mut s, "Use passphrase…");
+    // The present PIN first: 1234.
+    assert!(describe(&mut s).summary.as_str().contains("Current PIN"));
+    run(&mut s, &format!("{PIN_1234} wait:200"));
+    assert_eq!(draft(&s), Purpose::Change);
     field(&mut s, PHRASE);
     field(&mut s, PHRASE);
     run(&mut s, "wait:200");
     assert_eq!((s.sys.auth_outcome(), s.sys.auth_kind()), (AuthOutcome::PinChanged, SecretKind::Passphrase));
     assert_eq!(s.sys.vault(), VaultState::Unlocked { count: 7 });
     menu(&mut s, "Use a PIN…");
-    // The warning; then the pad, twice: 1111.
-    run(&mut s, "next ok wait:50 ok*4 hold:ok wait:50 ok*4 hold:ok wait:200");
+    // The warning; the present passphrase; then the pad, twice: 1111.
+    run(&mut s, "next ok wait:50");
+    assert!(describe(&mut s).summary.as_str().contains("Current passphrase"));
+    field(&mut s, PHRASE);
+    run(&mut s, "wait:200 ok*4 hold:ok wait:50 ok*4 hold:ok wait:200");
     assert_eq!(s.sys.auth_kind(), SecretKind::Pin);
     run(&mut s, &format!("back wait:100 {APP} ok*4 hold:ok wait:200"));
     assert_eq!(s.sys.vault(), VaultState::Unlocked { count: 7 });
+}
+
+/// The present passphrase before another secret (lead's decision, 2026-12-25): wrong,
+/// the vault locks and nothing goes on; and covering the screen while it is
+/// asked for does not turn a new passphrase into a PIN.
+#[test]
+fn another_passphrase_needs_the_present_one() {
+    let mut s = sim(&format!("set:vault=phrase {APP}"));
+    menu(&mut s, "New passphrase…");
+    assert_eq!(draft(&s), Purpose::Prove { pin: false });
+    field(&mut s, "not the passphrase");
+    run(&mut s, "wait:200");
+    assert!(matches!(s.sys.vault(), VaultState::Locked { failures: 1, .. }));
+    assert_eq!(draft(&s), Purpose::Unlock);
+    run(&mut s, "wait:1100");
+    field(&mut s, PHRASE);
+    run(&mut s, "wait:200");
+    assert_eq!(s.sys.vault(), VaultState::Unlocked { count: 7 });
+    assert_eq!(draft(&s), Purpose::None, "nothing left of the change");
+    menu(&mut s, "New passphrase…");
+    run(&mut s, &format!("hold:back wait:100 expect-screen:Home {APP}"));
+    assert!(describe(&mut s).summary.as_str().contains("Current passphrase"));
+    field(&mut s, PHRASE);
+    run(&mut s, "wait:200");
+    assert_eq!(draft(&s), Purpose::Change);
+    field(&mut s, "another long phrase");
+    field(&mut s, "another long phrase");
+    run(&mut s, "wait:200");
+    assert_eq!((s.sys.auth_outcome(), s.sys.auth_kind()), (AuthOutcome::PinChanged, SecretKind::Passphrase));
+    // A wrong PIN on the way to a passphrase locks too.
+    let mut s = sim(&format!("set:vault=unlocked {APP}"));
+    menu(&mut s, "Use passphrase…");
+    run(&mut s, "ok*4 hold:ok wait:200");
+    assert!(matches!(s.sys.vault(), VaultState::Locked { failures: 1, .. }));
+    assert_eq!((draft(&s), s.sys.auth_kind()), (Purpose::None, SecretKind::Pin));
 }
 
 /// The back-off holds for passphrases: finishing the field too early does

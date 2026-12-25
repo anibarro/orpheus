@@ -219,6 +219,9 @@ pub struct Authenticator<S: Storage> {
     device_id: &'static [u8],
     iterations: u32,
     last_touch_ms: u64,
+    /// The secret was entered again while unlocked: one change of it may
+    /// follow ([`begin_change`](Self::begin_change)).
+    proved: bool,
     /// The HOTP code last generated (entry, code): shown until locked.
     hotp: Option<(u8, Code)>,
 }
@@ -251,6 +254,7 @@ impl<S: Storage> Authenticator<S> {
             device_id,
             iterations,
             last_touch_ms: 0,
+            proved: false,
             hotp: None,
         }
     }
@@ -317,11 +321,18 @@ impl<S: Storage> Authenticator<S> {
     pub fn lock(&mut self) {
         self.key = None;
         self.hotp = None;
+        self.proved = false;
     }
 
     /// Start unlocking: the attempt is recorded on the NOR before anything
     /// else (so a reset counts as a failure). Refused during the back-off.
+    ///
+    /// Of an unlocked vault: the user enters the secret again before giving
+    /// it another one, with the same counter and delays. Right, it stays
+    /// open and [`begin_change`](Self::begin_change) is allowed once; wrong,
+    /// it locks.
     pub async fn unlock(&mut self, pin: &[u8], now_ms: u64) -> R<Job, S> {
+        self.proved = false;
         self.mix(&now_ms.to_le_bytes());
         let job = self.vault.begin_unlock(pin, self.device_id, now_ms).await?;
         Ok(Job::new(JobKind::Unlock(job)))
@@ -351,12 +362,19 @@ impl<S: Storage> Authenticator<S> {
     /// Start giving the unlocked vault another PIN or passphrase; also from
     /// one kind to the other, which needs the journal sector
     /// ([`can_switch`](Self::can_switch)): refused without it.
+    ///
+    /// Refused as [`VaultError::WrongKey`] unless the present secret was just
+    /// entered again ([`unlock`](Self::unlock)): a player left unlocked on a
+    /// table must not be enough to lock its owner out.
     pub fn begin_change(&mut self, kind: SecretKind, secret: &[u8], now_ms: u64) -> R<Job, S> {
         if self.key.is_none() {
             return Err(VaultError::NoVault);
         }
         if kind != self.kind() && !self.can_switch() {
             return Err(VaultError::BadIndex);
+        }
+        if !core::mem::replace(&mut self.proved, false) {
+            return Err(VaultError::WrongKey);
         }
         self.mix(&now_ms.to_le_bytes());
         let job = Vault::<S>::begin_rekey(secret, kind, self.device_id, self.iterations, &mut self.pool);
@@ -425,14 +443,17 @@ impl<S: Storage> Authenticator<S> {
             Ok(k) => {
                 let Ok(n) = self.vault.count(&k).await else { return Event::Failed };
                 self.count = u8::try_from(n).unwrap_or(0);
-                self.key = Some(k);
+                self.proved = self.key.replace(k).is_some();
                 self.touch(now_ms);
                 if self.vault.needs_compaction() {
                     let _ = self.vault.compact_with(scratch).await;
                 }
                 Event::Unlocked
             }
-            Err(VaultError::WrongKey) => Event::WrongPin,
+            Err(VaultError::WrongKey) => {
+                self.lock();
+                Event::WrongPin
+            }
             Err(_) => Event::Failed,
         }
     }
@@ -857,6 +878,54 @@ mod tests {
         assert_eq!(a.hotp_shown(0), None);
     }
 
+    /// Enter the present secret again.
+    fn prove(a: &mut Authenticator<&mut Ram>, secret: &[u8], now: u64) {
+        let job = block_on(a.unlock(secret, now)).unwrap();
+        assert_eq!(run(a, job, now, &mut std::vec![0u8; SCRATCH]), Event::Unlocked);
+    }
+
+    /// Lead's decision, 2026-12-25: an unlocked player left on a table must not be
+    /// enough to lock its owner out.
+    #[test]
+    fn a_change_needs_the_present_secret() {
+        let mut ram = Ram::default();
+        let mut a = unlocked(&mut ram);
+        let mut s = std::vec![0u8; SCRATCH];
+        assert!(block_on(a.import(GH, &mut s, 1)).unwrap().consumed());
+        // Unlocking (or making) the vault is no proof for later.
+        assert_eq!(a.change_pin(b"1111", 2).err(), Some(VaultError::WrongKey));
+        a.lock();
+        prove(&mut a, b"2580", 3);
+        assert_eq!(a.change_pin(b"1111", 3).err(), Some(VaultError::WrongKey));
+        // The present one: once.
+        prove(&mut a, b"2580", 4);
+        assert_eq!(a.state(4), State::Unlocked { count: 1 });
+        let job = a.change_pin(b"13579", 4).unwrap();
+        assert_eq!(a.change_pin(b"1111", 4).err(), Some(VaultError::WrongKey));
+        assert_eq!(run(&mut a, job, 4, &mut s), Event::PinChanged);
+        assert_eq!(a.change_pin(b"1111", 5).err(), Some(VaultError::WrongKey));
+        // Proof does not outlast the open vault, nor a wrong try.
+        prove(&mut a, b"13579", 6);
+        a.lock();
+        prove(&mut a, b"13579", 7);
+        assert_eq!(a.change_pin(b"1111", 7).err(), Some(VaultError::WrongKey));
+        prove(&mut a, b"13579", 8);
+        let job = block_on(a.unlock(b"0000", 9)).unwrap();
+        assert_eq!(run(&mut a, job, 9, &mut s), Event::WrongPin);
+        // Wrong: locked, with the counter and the delays of an unlock.
+        assert_eq!(a.state(9), State::Locked { failures: 1, wait_ms: 1000 });
+        assert!(block_on(a.entry(0)).is_err());
+        assert!(matches!(block_on(a.unlock(b"13579", 10)), Err(VaultError::Backoff { .. })));
+        let job = block_on(a.unlock(b"1111", 1009)).unwrap();
+        assert_eq!(run(&mut a, job, 1009, &mut s), Event::WrongPin);
+        assert_eq!(a.state(1009), State::Locked { failures: 2, wait_ms: 2000 });
+        // The counter is on the NOR: a restart does not shorten it.
+        let mut b = Authenticator::new(a.into_storage(), b"dev", IT);
+        block_on(b.load(0)).unwrap();
+        assert_eq!(b.state(0), State::Locked { failures: 2, wait_ms: 2000 });
+        prove(&mut b, b"13579", 2000);
+    }
+
     /// Set-up, an import, a PIN change and an unlock, finished through
     /// [`Authenticator::finish`] or (`per_kind`) the finishes the firmware
     /// polls in frames of their own (STACK, 2026-11-25); the sector after.
@@ -870,6 +939,7 @@ mod tests {
         let ev = if per_kind { block_on(a.finish_create(job, 0)) } else { run(&mut a, job, 0, &mut s) };
         assert_eq!(ev, Event::Created);
         assert!(block_on(a.import(GH, &mut s, 1)).unwrap().consumed());
+        prove(&mut a, b"2580", 2);
         let job = a.change_pin(b"13579", 2).unwrap();
         let ev =
             if per_kind { block_on(a.finish_change(job, 2, &mut s)) } else { run(&mut a, job, 2, &mut s) };
@@ -913,8 +983,10 @@ mod tests {
         assert_eq!(a.state(0), State::Absent);
         let job = a.create(b"2580", 0).unwrap();
         assert_eq!(block_on(a.finish_create(job, 0)), Event::Created);
+        prove(&mut a, b"2580", 1);
         let job = a.change_pin(b"13579", 1).unwrap();
         assert_eq!(block_on(a.finish_create(job, 1)), Event::Failed);
+        prove(&mut a, b"2580", 1);
         let job = a.change_pin(b"13579", 1).unwrap();
         assert_eq!(block_on(a.finish_unlock(job, 1, &mut s)), Event::Failed);
         assert!(a.is_unlocked(), "the key is kept");
@@ -939,6 +1011,7 @@ mod tests {
         let mut a = unlocked(&mut ram);
         let mut s = std::vec![0u8; SCRATCH];
         assert!(block_on(a.import(GH, &mut s, 1)).unwrap().consumed());
+        prove(&mut a, b"2580", 2);
         let job = a.change_pin(b"13579", 2).unwrap();
         assert_eq!(run(&mut a, job, 2, &mut s), Event::PinChanged);
         a.lock();
@@ -1001,6 +1074,7 @@ mod tests {
         // This storage has no journal: the kind cannot change, the
         // passphrase can.
         assert_eq!(a.begin_change(SecretKind::Pin, b"1234", 4).err(), Some(VaultError::BadIndex));
+        prove(&mut a, phrase, 4);
         let job = a.begin_change(SecretKind::Passphrase, b"some other words", 4).unwrap();
         assert_eq!(run(&mut a, job, 4, &mut s), Event::PinChanged);
         a.lock();

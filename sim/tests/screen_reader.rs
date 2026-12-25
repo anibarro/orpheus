@@ -156,6 +156,8 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("account secret", format!("{TO_SECRET} ok*2")),
         ("account form", format!("{TO_SECRET} ok*8 hold:ok wait:50 down*3")),
         ("account check", format!("{TO_SECRET} ok*8 hold:ok wait:50 up ok wait:50")),
+        ("change PIN", "set:vault=unlocked goto:Authenticator wait:100 menu down*4 ok wait:50".into()),
+        ("current passphrase", format!("set:vault=phrase {TYPED} menu down*7 ok wait:50 next ok wait:50")),
         ("rename", format!("set:vault=unlocked {TYPED} menu down*3 ok wait:50")),
         ("usb drive", DRIVE.into()),
         ("drive files", format!("{DRIVE} ok wait:100 expect-screen:DriveFiles")),

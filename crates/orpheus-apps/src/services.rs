@@ -919,6 +919,8 @@ impl Pin {
 pub enum AuthRequest {
     /// A key was pressed in the app (restarts the 60-s relock timer).
     Touch,
+    /// Open the vault; of an open one: the present PIN again, which
+    /// `ChangePin` needs just before it. Wrong, it locks the vault.
     Unlock(Pin),
     Create(Pin),
     ChangePin(Pin),

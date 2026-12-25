@@ -827,18 +827,36 @@ HOTP (RFC 4226) and TOTP (RFC 6238): SHA-1, SHA-256, SHA-512; 6 or 8 digits;
   and are zeroised on lock, screen-off and before any reboot into ADFU
   (the RAM survives resets).
 
-*As built (OTP-2b, 2026-12-25; feature `otp-entry`, off in the firmware):*
+*As built (OTP-2b, 2026-12-25). The first four points are in every
+firmware; passphrases need the feature `otp-entry`, off in the firmware:*
 
 * **Journal sector.** Every change of the vault rewrites its one sector; a
-  power cut in between lost all entries. With a second sector
+  power cut in between lost all accounts. With a second sector
   (`layout::full::VAULT_JOURNAL`, `0x7D9000`, the last of the full layout's
-  reserved region) the new contents are first written, read back and
-  committed there, then copied, then the journal is erased; at the next
-  start `Vault::load` finishes what a cut left. A cut leaves the old vault
-  or the new one, never neither, and no copy that the old PIN or passphrase
-  opens. The vault sector's format has not changed: old vaults open as they
-  are. In the dual-boot layout that sector belongs to slot A, so there is no
-  journal there; writes are as before.
+  reserved region; lead's decision, 2026-12-25) the new contents are
+  first written, read back and committed there, then copied, then the
+  journal is erased. The next start finishes what a cut left; a start
+  without a cut before it writes nothing, and there is no migration. A cut
+  leaves the old vault or the new one, never neither, and no copy that the
+  old PIN or passphrase opens. The vault sector's format has not changed.
+  No journal in the dual-boot layout (that sector is slot A's there).
+* **Whose sector.** The journal is written only over a blank sector or one
+  that begins with our magic. Anything else is left alone: the change is
+  written straight to the vault sector, as before, and the log says
+  `vault: 0x7D9000 is not ours`. A cut during the journal's own erase
+  (about 50 ms of each change) can leave such a sector; from then on that
+  player works without the journal.
+* **Older images** (the other slot) do not know the journal. After a cut
+  they find the old vault or the new one, or, if the cut fell between the
+  vault sector's erase and its commit word, say "Vault damaged"; a start of
+  this firmware then brings it back. Do not wipe it there: a vault that is
+  only wiped comes back too; one newly made there stays, and so does every
+  other change the older image makes (the journal names the vault it
+  replaces and is dropped if that is no longer there).
+* **The present PIN or passphrase** is asked for before another one can be
+  set (lead's decision, 2026-12-25), in the service, not only on the screen.
+  It counts as an unlock attempt, with the same delays; a wrong one locks
+  the vault. Wipe vault… does not ask: it is offered on the locked pad too.
 * **PIN ↔ passphrase** re-encrypts the vault under a new salt and key and is
   offered only with the journal. The header's `kind` byte (there since OTP-1)
   says which it is; a firmware without the feature shows a passphrase vault
@@ -896,8 +914,8 @@ test session.
   are decrypted one at a time on demand, and changes borrow 3.8 KiB of the
   frame buffer for the moment of the write (wiped after, screen redrawn).
   The key derivation runs to the end in one UI step (≈ 0.3 s at 144 MHz).
-  Device id for the KDF: a fixed label until the eFuse words can be read
-  without PMU writes (§5.2; changing it later needs a new vault).
+  Device id for the KDF: a fixed label, which stays (lead, 2026-12-25:
+  another would orphan existing vaults; SECURITY.md). The eFuse words cannot be read without PMU writes anyway.
 
 ### 5.5 Later, optional: FIDO U2F / CTAP2
 

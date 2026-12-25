@@ -254,7 +254,12 @@ impl SimAuth {
             self.draft.clear();
         }
         match e {
-            AuthEvent::WrongPin => self.events.push(auth_event::WRONG_PIN),
+            // Also of an open vault (the present secret before a new one):
+            // it is locked now, and nothing waits for it.
+            AuthEvent::WrongPin => {
+                self.pending = None;
+                self.events.push(auth_event::WRONG_PIN);
+            }
             AuthEvent::PinChanged => self.out(AuthOutcome::PinChanged),
             AuthEvent::Failed => self.out(AuthOutcome::Failed),
             AuthEvent::Unlocked | AuthEvent::Created | AuthEvent::AutoLocked => {}

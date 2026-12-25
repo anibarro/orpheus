@@ -87,7 +87,9 @@ enum Mode {
     /// Set-up: first entry, then the confirmation.
     NewPin,
     ConfirmPin,
-    /// Change PIN (unlocked).
+    /// Change PIN (unlocked): the present one first (the service insists),
+    /// then the new one twice.
+    CurrentPin,
     ChangePin,
     ChangeConfirm,
 }
@@ -215,7 +217,7 @@ impl AuthScreen {
             VaultState::Working { work, percent } => View::Working(work, percent),
             VaultState::Unlocked { .. } => match self.mode {
                 Mode::Code if self.count > 0 => View::Code,
-                Mode::ChangePin | Mode::ChangeConfirm => View::Pad(self.mode),
+                Mode::CurrentPin | Mode::ChangePin | Mode::ChangeConfirm => View::Pad(self.mode),
                 _ => View::List,
             },
         }
@@ -349,9 +351,13 @@ impl AuthScreen {
             (Key::Back, KeyPhase::Up { held: false }) => {
                 if !self.pin.is_empty() {
                     self.pin.pop();
-                } else if matches!(pad, Mode::ChangePin | Mode::ChangeConfirm) {
+                } else if matches!(pad, Mode::CurrentPin | Mode::ChangePin | Mode::ChangeConfirm) {
                     self.reset_pad();
                     self.mode = Mode::List;
+                    #[cfg(feature = "otp-entry")]
+                    {
+                        self.typing.then = entry::Then::No;
+                    }
                 } else if pad == Mode::ConfirmPin {
                     self.reset_pad();
                     self.mode = Mode::NewPin;
@@ -375,6 +381,15 @@ impl AuthScreen {
                 }
                 let pin = core::mem::take(&mut self.pin);
                 cx.svc.auth_request(AuthRequest::Unlock(pin));
+            }
+            Mode::CurrentPin => {
+                let pin = core::mem::take(&mut self.pin);
+                cx.svc.auth_request(AuthRequest::Unlock(pin));
+                // What follows if it is right; if it is wrong the vault
+                // locks, and the mode is the list's again.
+                self.mode = Mode::ChangePin;
+                #[cfg(feature = "otp-entry")]
+                self.proof_sent();
             }
             Mode::NewPin | Mode::ChangePin => {
                 self.first = core::mem::take(&mut self.pin);
@@ -587,9 +602,12 @@ impl AuthScreen {
             M_RENAME if self.count > 0 => self.begin(cx.svc, Purpose::Rename(self.focus)),
             #[cfg(feature = "otp-entry")]
             M_PHRASE => {
-                let new = cx.svc.vault() == VaultState::Absent;
                 self.reset_pad();
-                self.begin(cx.svc, if new { Purpose::Create } else { Purpose::Change });
+                if cx.svc.vault() == VaultState::Absent {
+                    self.begin(cx.svc, Purpose::Create);
+                } else {
+                    self.ask_current(cx.svc, entry::Then::Phrase);
+                }
             }
             #[cfg(feature = "otp-entry")]
             M_PIN => cx.ui.dialog(DialogSpec::destructive(
@@ -602,7 +620,7 @@ impl AuthScreen {
             M_CHANGE => {
                 self.reset_pad();
                 self.error = None;
-                self.mode = Mode::ChangePin;
+                self.mode = Mode::CurrentPin;
             }
             M_LOCK => {
                 cx.svc.auth_request(AuthRequest::Lock);
@@ -682,6 +700,7 @@ impl AuthScreen {
             line.push_str(l.get(match pad {
                 Mode::NewPin => Str::AuthNewPin,
                 Mode::ConfirmPin | Mode::ChangeConfirm => Str::AuthConfirmPin,
+                Mode::CurrentPin => Str::AuthCurrentPin,
                 Mode::ChangePin => Str::AuthNewPinChange,
                 _ => Str::AuthEnterPin,
             }));
@@ -904,6 +923,7 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
         self.drawn = None;
         #[cfg(feature = "otp-entry")]
         {
+            self.typing.then = entry::Then::No;
             self.typing_ready(cx.svc);
             if cx.svc.vault() == VaultState::Absent && offered(cx.svc) {
                 if cx.svc.draft().purpose() != Purpose::Create {
@@ -977,7 +997,7 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                         self.reset_pad();
                         self.error = None;
                         self.typing.phrase_job = false;
-                        self.mode = Mode::ChangePin;
+                        self.ask_current(cx.svc, entry::Then::Pin);
                     }
                     (DLG_PROVISION, b) => cx.svc.auth_request(AuthRequest::Provision(b == 1)),
                     _ => {}
@@ -1182,6 +1202,7 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                     d.say(l.get(match pad {
                         Mode::NewPin => Str::AuthNewPin,
                         Mode::ConfirmPin | Mode::ChangeConfirm => Str::AuthConfirmPin,
+                        Mode::CurrentPin => Str::AuthCurrentPin,
                         Mode::ChangePin => Str::AuthNewPinChange,
                         _ => Str::AuthEnterPin,
                     }));

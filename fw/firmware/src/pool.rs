@@ -41,6 +41,10 @@ pub const BYTES: usize = RING + ARENA - KEPT;
 const ROOM: usize = BYTES - Use::max_bytes();
 /// The alignment [`placed`] gives a future.
 const FUTURE_ALIGN: usize = 8;
+/// The largest future [`placed`] takes: 7,064 bytes. It shrinks when a
+/// [`Use`] needs more bytes for data or the arena gets shorter.
+pub const FUTURE_MAX: usize = ROOM - FUTURE_ALIGN;
+const _: () = assert!(FUTURE_MAX == 7_064, "say so in docs/plan/02-architecture.md §1.3 too");
 
 /// The region: the ring's last byte is followed by the arena's first, so
 /// that a synth source (SYN-3) or the USB buffer can use both as one.
@@ -128,14 +132,19 @@ impl Lease {
 
 /// Run the future `make` builds inside `room` instead of in the caller's
 /// own state, which for a task is `.bss` for good: what a mode needs only
-/// while it has the pool lives in the pool. That it fits is checked when
-/// the firmware is built. `None`: `room` is shorter than a lease's is
-/// (never).
+/// while it has the pool lives in the pool. `None`: `room` is shorter than
+/// a lease's is (never).
+///
+/// A future larger than [`FUTURE_MAX`] (or aligned to more than 8 bytes)
+/// does not build: the assertion below is evaluated for every `F` this is
+/// called with. That happens when code is generated, so `cargo build` and
+/// `xtask build` stop with its message; `cargo check` and clippy do not see
+/// it.
 pub async fn placed<F: Future>(room: &mut [u8], make: impl FnOnce() -> F) -> Option<F::Output> {
     const {
         assert!(
-            size_of::<F>() + FUTURE_ALIGN <= ROOM && align_of::<F>() <= FUTURE_ALIGN,
-            "a future does not fit the pool's room for it (fw/firmware/src/pool.rs ROOM)"
+            size_of::<F>() <= FUTURE_MAX && align_of::<F>() <= FUTURE_ALIGN,
+            "a future does not fit the pool's room for it (fw/firmware/src/pool.rs FUTURE_MAX)"
         );
     }
     let at = room.as_ptr().align_offset(FUTURE_ALIGN);

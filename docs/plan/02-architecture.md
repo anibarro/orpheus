@@ -122,9 +122,9 @@ Notes:
 
 **As built (RAM-1, 2026-12-25).** The pool is one 80 KiB region of SRAM0,
 `fw/firmware/src/pool.rs`: the stream ring's 16 KiB followed by the decoder
-arena's 64 KiB. The arena's last `library::STATE` bytes (3,480) hold the
+arena's 64 KiB. The arena's last `library::STATE` bytes (1,120) hold the
 music library's build state and are never handed out; the rest
-(`pool::BYTES`, 78,440) is. There are two ways to it and no third: the
+(`pool::BYTES`, 80,800) is. There are two ways to it and no third: the
 static is private to that file, and every way in is a value the type system
 moves or borrows.
 
@@ -173,7 +173,11 @@ For a new feature, in this order:
    idle loop return `Idle::Release` with `lend` set to it. In the task:
    `let mut lease = pool::borrow(Use::X)`, `let (data, room) =
    lease.parts()`, and the mode's future in `room` with `pool::placed`, so
-   that it does not enlarge the task's storage for good. The lease ends
+   that it does not enlarge the task's storage for good. The
+   future may have 7,064 bytes at most (`pool::FUTURE_MAX`: the pool less
+   the largest `Use` and 8 bytes of alignment); a larger one fails
+   `cargo build` and `xtask build` with an assertion that names the
+   constant (`cargo check` and clippy do not notice). The lease ends
    before the card goes back.
    A **USB sound card** is this case if the card is unmounted for it, as
    the card reader does. If the card stays mounted, only the pool is lent:

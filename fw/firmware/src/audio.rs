@@ -1795,6 +1795,24 @@ fn full_level(chain: &mut orpheus_dsp::Chain) {
     chain.end_pause(false);
 }
 
+/// The sound settings changed while a track plays: applied between two
+/// blocks, and the time it took logged with the pager's line loads (one
+/// line per change: `sound: 2140us l31`).
+#[inline(never)]
+fn sound_change(chain: &mut orpheus_dsp::Chain) {
+    let (t0, l0) = (now32(), pager_loads());
+    dsp_clock_floor(sound_active());
+    mark(7);
+    media::apply_sound(chain);
+    note_as(UB_SERVE, D_SOUND, t0);
+    let mut s = atj2157_hal::log::LineBuf::new();
+    s.push_str("sound: ")
+        .push_u32(now32().wrapping_sub(t0))
+        .push_str("us l")
+        .push_u32(pager_loads().wrapping_sub(l0));
+    s.emit();
+}
+
 /// A new block: the end of a gapless join's hand-over, a change of the
 /// sound settings.
 #[inline(never)]
@@ -1814,11 +1832,7 @@ fn begin_block(b: &mut Blk, chain: &mut orpheus_dsp::Chain) {
     let g = media::SOUND_GEN.load(Ordering::Acquire);
     if g != b.sound_gen {
         b.sound_gen = g;
-        let t0 = now32();
-        dsp_clock_floor(sound_active());
-        mark(7);
-        media::apply_sound(chain);
-        note_as(UB_SERVE, D_SOUND, t0);
+        sound_change(chain);
     }
 }
 

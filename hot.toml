@@ -550,6 +550,7 @@ stop = [
     "*firmware::audio::head_log",
     "*firmware::audio::click_mix::*",
     "*firmware::media::apply_sound",
+    "*firmware::audio::sound_change",
     # A change of the clock step (`synth_floor`'s raise, once in a while).
     "*firmware::audio::dsp_clock_floor",
     "*firmware::audio::sound_active",

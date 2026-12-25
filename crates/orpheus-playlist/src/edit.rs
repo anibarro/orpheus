@@ -10,7 +10,7 @@
 use orpheus_fs::{BlockDevice, DirEntry, Error, File, OpenMode, SeekFrom};
 
 use crate::card::Card;
-use crate::path::{Path, relative_to};
+use crate::path::{Path, relative_to, slash};
 use crate::scan::{Entry, Scan, Span, Step, WINDOW};
 
 /// The largest list read: a longer file with a playlist's name is not one.
@@ -150,7 +150,7 @@ pub fn open_append<D: BlockDevice>(
 ) -> Result<File, Error<D::Error>> {
     match vol.open(path, OpenMode::ReadWrite) {
         Err(Error::NotFound) => {
-            if let Some((dir, _)) = path.rsplit_once('/') {
+            if let Some(dir) = slash(path).and_then(|i| path.get(..i)) {
                 make_dir(vol, dir)?;
             }
             vol.open(path, OpenMode::Create)

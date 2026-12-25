@@ -36,6 +36,17 @@ pub enum Unusable {
     Malformed,
 }
 
+/// Where the last name's slash is. (Bytes: `str`'s own searches are 0.5 KB
+/// of code more in the firmware.)
+pub(crate) fn slash(s: &str) -> Option<usize> {
+    s.as_bytes().iter().rposition(|&b| b == b'/')
+}
+
+/// A folder without the slash at its end.
+fn bare(s: &str) -> &str {
+    s.strip_suffix('/').unwrap_or(s)
+}
+
 impl Path {
     #[must_use]
     pub const fn new() -> Self {
@@ -83,7 +94,7 @@ impl Path {
 
     /// Drop the last name; `false` at the root.
     pub fn pop(&mut self) -> bool {
-        let Some(i) = self.as_str().rfind('/') else { return false };
+        let Some(i) = slash(self.as_str()) else { return false };
         self.len = i as u16;
         true
     }
@@ -91,7 +102,8 @@ impl Path {
     /// The last name.
     #[must_use]
     pub fn name(&self) -> &str {
-        self.as_str().rsplit('/').next().unwrap_or("")
+        let s = self.as_str();
+        s.get(slash(s).map_or(0, |i| i + 1)..).unwrap_or("")
     }
 
     /// End the name being written (what follows the last `/`): `.` and
@@ -152,7 +164,7 @@ pub fn resolve(folder: &str, raw: &[u8], cp: CodePage, out: &mut Path) -> Result
         return Err(Unusable::Malformed);
     }
     root |= matches!(raw[0], b'/' | b'\\');
-    if !root && !out.push_str(folder.trim_end_matches('/')) {
+    if !root && !out.push_str(bare(folder)) {
         return Err(Unusable::Long);
     }
     if !out.push_str("/") {
@@ -244,8 +256,9 @@ fn next_utf8(it: &mut Percent<'_>) -> Option<char> {
 /// length, or `None` if it does not fit or there is no name. Other players
 /// and computers resolve it wherever the card is mounted.
 pub fn relative_to(folder: &str, target: &str, out: &mut [u8]) -> Option<usize> {
-    let mut f = folder.trim_matches('/').as_bytes();
-    let mut t = target.trim_start_matches('/').as_bytes();
+    let (f, t) = (bare(folder).as_bytes(), target.as_bytes());
+    let mut f = f.strip_prefix(b"/").unwrap_or(f);
+    let mut t = t.strip_prefix(b"/").unwrap_or(t);
     // The last name of the target is the file's, never a folder's.
     while !f.is_empty() {
         let n = f.iter().position(|&b| b == b'/').unwrap_or(f.len());

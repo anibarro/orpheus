@@ -414,6 +414,9 @@ high speed, DAC and ADC together at any two rates.
   decoder's arena is idle; the card task lends about 11 KiB of it for as
   long as the personality runs, and the DAC's ring is 4 KiB of the PCM
   ring in SRAM3.
+  The packet handler runs in the USB interrupt and is resident with
+  everything it reaches, about 4 KB; it is written so that it cannot
+  panic, because the panics' text would add 12 KB (`check-resident`).
 
 *Details:*
 

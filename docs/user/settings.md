@@ -18,7 +18,7 @@ or changes, Back goes up a level.
 | **Bluetooth** | On/off, device name, reconnect | See [Bluetooth](bluetooth.md). No Output choice: the headphone jack stays on while Bluetooth plays |
 | **Radio** | Region, mono, seek, tapes | [Radio](radio.md), [tapes](tapes.md) |
 | **Recording** | Format, quality, gain, voice activation, auto split, monitor, low cut (the microphone) | See [Recorder](recorder.md); monitor is **in progress** |
-| **USB** | When connected (ask, charge only, file transfer, keyboard, last disk image), read-only card reader, developer channel, keyboard layout, digits from keypad, Enter after code | Works |
+| **USB** | When connected (ask, charge only, file transfer, keyboard, last disk image), read-only card reader, developer channel, keyboard layout, digits from keypad, Enter after code, [sound card](usb-sound-card.md) (not in the released firmware yet) | Works |
 | **Language** | English; Russian and Japanese | English on the player; the others run in the simulator and are **in progress** on the player |
 | **Storage** | Card info, rebuild library, clear caches, check card, format card | The last three are new, **being checked** ([below](#storage)) |
 | **System** | About, update firmware, diagnostics, factory reset, recovery mode | Works; diagnostics **being checked** |

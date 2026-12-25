@@ -36,13 +36,13 @@ Bluetooth has no such limit.
 | Back | stop being a sound card |
 
 The two bars show the level played and the level recorded, each with its
-format: 24/44.1 is 24 bits at 44.1 kHz. The last line
-names where the sound goes; it shows the number of gaps instead if the
-computer did not send sound in time.
+format: 24/44.1 is 24 bits at 44.1 kHz. The last line names where the sound
+goes; it shows the number of gaps instead if the computer did not send
+sound in time.
 
 **Source** is what the computer records: the microphone, the radio (switch
-it on first), or **Playback**, what is being played. **Monitor** lets you hear the
-microphone in the headphones.
+it on first), or **Playback**, what is being played. **Monitor** lets you hear
+the microphone in the headphones.
 
 Music on the player stops while it is a sound card, and alarms and the screen
 reader make no sound. The memory card stays with the player.

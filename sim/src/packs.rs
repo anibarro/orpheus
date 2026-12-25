@@ -795,7 +795,7 @@ pub const JA: &[(Str, &str)] = &[
     (CardStopQ, "終了しますか？"),
     (CardStopText, "PCが使用中です。"),
     (CardNoticeTitle, "確認"),
-    (CardNoticeText, "ヘッドホンだけを接続。アンプやミキサーは接続しないでください。"),
+    (CardNoticeText, "ヘッドホンだけを接続。アンプやミキサーはつながないで。"),
     (CardNoticeHint, "OK 了解"),
     (LastImage, "前回のイメージ"),
     (ReadOnlyCard, "読み取り専用"),

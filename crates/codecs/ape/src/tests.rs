@@ -341,8 +341,12 @@ fn treble(n: usize, quiet: u32) -> Vec<i32> {
 /// Files of 5.01 to 8.51 and others do not say how predictions were added
 /// up. The usual way is never doubted wrongly; of the other files, the
 /// first frame where it matters is lost, not the ones after it.
+///
+/// 2026-12-25, found with `mac`'s own files: the first version guessed from
+/// a residual's size and took ordinary loud 24-bit files for the other
+/// kind: noise and damaged frames.
 #[test]
-fn both_ways_to_add_up_play() {
+fn regress_ape_loud_24_bit_sums() {
     const LEN: usize = 6000;
     for quiet in [0, 1, 2, 4] {
         let pcm = treble(15_000, quiet);
@@ -367,7 +371,7 @@ fn both_ways_to_add_up_play() {
     }
 }
 
-/// 2026-12-25, found by `both_ways_to_add_up_play`: a frame with a wrong
+/// 2026-12-25, found by `regress_ape_loud_24_bit_sums`: a frame with a wrong
 /// checksum took the next one with it, if that one started inside the
 /// 32-bit word read last (three of four do).
 #[test]

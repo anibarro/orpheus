@@ -59,10 +59,9 @@ works either way.
 
 Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex, WavPack, Monkey's
 Audio (APE) and MIDI. Other formats (AAC/M4A, ALAC, WMA) are **in
-progress** and do not play yet. APE files made with Extra High or Insane
-compression do not play: convert them to High, or to FLAC, which loses
-nothing. In [Battery saver](power.md) some files are too much for the
-slow processor and stutter or stop: switch Power mode to Automatic.
+progress**. APE files made with Extra High or Insane do not play: convert
+them to High or FLAC. In [Battery saver](power.md) some files are too much
+for the slow processor and stutter or stop: switch Power mode to Automatic.
 
 A heavy MIDI file can sound thinner: at 288 MHz the player leaves out
 effects and some notes rather than stop ([MIDI files](music.md#midi-files)).

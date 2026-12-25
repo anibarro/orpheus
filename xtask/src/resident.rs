@@ -245,7 +245,8 @@ pub fn print(r: &Report) {
         log(&format!("  MATCHES NOTHING: `{}` in {}", l.pattern, l.list));
     }
     for c in &r.crossings {
-        let way = if c.out { "resident per-block code calls paged" } else { "paged code calls per-block code" };
+        let way =
+            if c.out { "resident per-block code calls paged" } else { "paged code calls per-block code" };
         log(&format!("  BORDER: {way}: {} -> {} ({} B paged)", c.from, c.to, c.bytes));
     }
     if !r.indirect.is_empty() {
@@ -321,7 +322,8 @@ mod tests {
         // Paged: every pattern matches, but the calls to and from it cross.
         let g = split(PAGED + 0x2000);
         assert!(stale(&g, &r, "firmware").is_empty());
-        let cross = |out, from: &str, to: &str| Crossing { out, from: from.into(), to: to.into(), bytes: 5916 };
+        let cross =
+            |out, from: &str, to: &str| Crossing { out, from: from.into(), to: to.into(), bytes: 5916 };
         assert_eq!(
             border(&g, b, &hot).0,
             vec![
@@ -359,7 +361,8 @@ mod tests {
             "firmware",
         )
         .unwrap();
-        let named = |bin| stale(&g, &r, bin).iter().map(|l| format!("{} {}", l.list, l.pattern)).collect::<Vec<_>>();
+        let named =
+            |bin| stale(&g, &r, bin).iter().map(|l| format!("{} {}", l.list, l.pattern)).collect::<Vec<_>>();
         assert_eq!(
             named("firmware"),
             [

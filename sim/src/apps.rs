@@ -284,21 +284,34 @@ impl orpheus_apps::books::BooksService for HostServices {
 }
 
 impl orpheus_apps::ir::IrService for HostServices {
-    fn ir(&self) -> &orpheus_apps::ir::IrState {
-        &self.ir.state
+    fn ir(&self) -> Option<&orpheus_apps::ir::IrState> {
+        self.ir.get()
     }
 
-    fn ir_mut(&mut self) -> &mut orpheus_apps::ir::IrState {
-        &mut self.ir.state
+    fn ir_mut(&mut self) -> Option<&mut orpheus_apps::ir::IrState> {
+        self.ir.get_mut()
     }
 
     fn ir_request(&mut self, r: orpheus_apps::ir::IrRequest) {
-        self.ir.request(&mut self.media, r);
-        self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::IR, value: 0 }));
+        use orpheus_apps::jack::{JackRequest, JackService};
+        if !self.jack.keep {
+            self.jack_request(JackRequest::Keep);
+        }
+        self.ir.request(r);
     }
 
-    fn ir_focus(&mut self, f: orpheus_apps::ir::Focus) {
-        self.ir.focus(f);
+    fn ir_lease(&self) -> orpheus_apps::ir::Lease {
+        self.ir.lease()
+    }
+
+    fn ir_send(&mut self, held: bool) -> bool {
+        use orpheus_apps::jack::JackService;
+        let code = self.ir.get().filter(|_| self.jack.keep).map(|st| *st.deck.code());
+        code.is_some_and(|c| self.jack_code(&c, held))
+    }
+
+    fn ir_end(&mut self) {
+        self.ir.end();
     }
 }
 
@@ -377,6 +390,10 @@ impl orpheus_apps::jack::JackService for HostServices {
                 let _ = self.jack.engine.rig.set(usize::from(i), v);
             }
             R::AllOff => self.jack.engine.all_off(),
+            R::Keep => {
+                self.jack_begin();
+                self.jack.keep(limits);
+            }
             R::Close => self.jack.close(),
             R::SavePreset(i, c) => self.jack.save(&mut self.media, usize::from(i), c),
         }
@@ -388,7 +405,9 @@ impl orpheus_apps::jack::JackService for HostServices {
         code: &orpheus_jack::keyed::Code<{ orpheus_apps::jack::CODE_SEGMENTS }>,
         held: bool,
     ) -> bool {
+        let limits = orpheus_apps::jack::limits(self);
         self.jack_begin();
+        self.jack.keep(limits);
         self.jack.engine.key(code, held);
         self.jack_events();
         true
@@ -1414,7 +1433,7 @@ impl Host for HostServices {
             "jackcapture" => self.jack.capture = on.then(Vec::new),
             "jackfail" => self.jack.fail = on,
             "irdemo" => {
-                if !self.ir.add_demo(&mut self.media) {
+                if !crate::ir::SimIr::add_demo(&mut self.media) {
                     bail!("irdemo: the card cannot be written");
                 }
             }
@@ -1501,7 +1520,6 @@ impl Host for HostServices {
             "UsbConnect" => screens::USB_CONNECT,
             "Goodbye" => screens::GOODBYE,
             "HomeApps" => screens::HOME_APPS,
-            "Ir" => screens::IR,
             "Bluetooth" => screens::BLUETOOTH,
             "BtScan" => screens::BT_SCAN,
             "BtPaired" => screens::BT_PAIRED,
@@ -1671,16 +1689,22 @@ impl Host for HostServices {
         // is on): the firmware's synth task.
         self.seq.advance(ms);
         self.jack.load(&mut self.media);
-        self.jack_watch();
-        self.jack.advance(ms);
+        // The IR remote's deck gives its codes to the millisecond.
+        let step = if self.ir.lease() == orpheus_apps::ir::Lease::No { ms.max(1) } else { 1 };
+        let mut left = ms;
+        while left > 0 {
+            left = left.saturating_sub(step);
+            self.jack_watch();
+            let mut new = self.ir.serve(&mut self.media, &mut self.jack);
+            let now = self.ir.now();
+            new |= orpheus_apps::ir::pump(self, now);
+            if new {
+                self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::IR, value: 0 }));
+            }
+            self.jack.advance(step);
+            self.ir.hear(step, &mut self.jack);
+        }
         self.jack_events();
-        // The IR remote has the jack while it sends: the music waits.
-        if self.ir.busy() && self.media.state().source == Source::Playing {
-            PlayerService::command(self, PlayerCmd::PlayPause);
-        }
-        if self.ir.advance(ms) {
-            self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::IR, value: 0 }));
-        }
         self.update.advance(ms);
         self.now_ms += ms;
         if self.clock_run {

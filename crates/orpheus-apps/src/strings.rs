@@ -1492,6 +1492,8 @@ strings! {
     #[cfg(feature = "ir")]
     IrLoading = "Loading…",
     #[cfg(feature = "ir")]
+    IrLost = "Stopped: the player needed the output. OK: go on",
+    #[cfg(feature = "ir")]
     IrPace = "Per code",
 }
 

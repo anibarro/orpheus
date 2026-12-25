@@ -3,7 +3,7 @@
 //! simulator's back end (`sim/src/jack.rs`), judged by the samples that
 //! went out, and everything that must end in silence.
 
-use orpheus_apps::jack::{JackService, Opened, config, id};
+use orpheus_apps::jack::{JackRequest, JackService, Opened, config, id};
 use orpheus_apps::services::{PlaybackService, PlayerCmd, PlayerService, SettingsService};
 use orpheus_jack::generator::{Channels, Config, Wave};
 use orpheus_jack::{Frame, Mode};
@@ -409,7 +409,11 @@ fn keyed_codes_take_the_output() {
     assert!(a.iter().all(|f| i32::from(f[0]) == -i32::from(f[1]) || f[0] == i16::MIN || f[1] == i16::MIN));
     assert!(peak(&a, 0) > 30_000);
     s.sys.jack_release();
-    run(&mut s, "wait:300");
+    let a = heard(&mut s, "wait:300");
+    assert_eq!(peak(&a[a.len() / 2..], 0), 0);
+    // Kept for the next code, until it is given back.
+    assert!(s.sys.jack.on() && s.sys.jack().kept && !s.sys.jack().sounding);
+    s.sys.jack_request(JackRequest::Close);
     assert!(!s.sys.jack.on());
 }
 

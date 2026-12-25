@@ -255,11 +255,11 @@ const JACK_OUT: &str = "set:jack=on set:0x121D=1 goto:JackTools ok wait:50 expec
      set:jackcapture=on ok wait:200 up wait:100";
 
 /// The IR remote with the example files on the card.
-const IR: &str = "set:irdemo=1 goto:Ir wait:50";
+const IR: &str = "set:irdemo=1 goto:JackTools down*2 ok wait:50";
 
 /// The `ir-remote` journey (see `service_scripts`): the built-in LG
 /// remote (its power button, Vol+), then five seconds of the search.
-const IR_SEND: &str = "goto:Ir wait:50 down*3 ok wait:50 expect-screen:IrRemote ok wait:200 volup wait:200 back wait:50 \
+const IR_SEND: &str = "goto:JackTools down*2 ok wait:50 down*3 ok wait:50 expect-screen:IrRemote ok wait:200 volup wait:200 back wait:50 \
      up*2 ok wait:50 expect-screen:IrSearch ok wait:5000 ok wait:200";
 
 /// The `speech` journey (see `service_scripts`).

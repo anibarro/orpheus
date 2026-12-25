@@ -59,6 +59,9 @@ pub enum JackRequest {
     Set(u8, i16),
     /// Every control off, the profile stays open.
     AllOff,
+    /// Take the output for keyed codes ([`JackService::jack_code`]) and
+    /// keep it, silent between them, until [`JackRequest::Close`].
+    Keep,
     /// Silence, the mode ends, the profile is closed.
     Close,
     /// Keep a configuration as the user's preset `i` (`None`: remove it).
@@ -87,6 +90,9 @@ pub struct JackState {
     pub mode: Mode,
     /// A signal is going out.
     pub sounding: bool,
+    /// The output is kept for keyed codes ([`JackRequest::Keep`]; set by
+    /// the service).
+    pub kept: bool,
     /// Why it went silent last.
     pub end: End,
     pub elapsed_s: u32,
@@ -103,6 +109,7 @@ impl JackState {
     pub const OFF: JackState = JackState {
         mode: Mode::Off,
         sounding: false,
+        kept: false,
         end: End::Stopped,
         elapsed_s: 0,
         opened: Opened::No,

@@ -26,7 +26,7 @@
 //! | `expect-typed:287082↵` | fail unless the fake computer on the USB keyboard received this (`↵` = Enter) |
 //! | `set:seq=on`, `set:seqdemo=1`, `set:seqcapture=on` | the Sequencer on Home, the demo project on the card, keep its audio (`seq.rs`) |
 //! | `set:jack=on`, `set:profiles=demo`, `set:profile=TEXT`, `set:jackcapture=on`, `set:jackfail=on` | the Jack tools on Home, device profiles on the card, keep what goes out, card writes fail (`jack.rs`) |
-//! | `goto:Ir`, `set:irdemo=1`, `set:irclear=1` | the IR remote, example remotes in `/IR/`, forget what the fake receiver got (`ir.rs`) |
+//! | `set:irdemo=1`, `set:irclear=1` | the IR remote (a row in the Jack tools): example remotes in `/IR/`, forget what the fake receiver got (`ir.rs`) |
 //! | `set:games=off` | the Games app off Home (M14; on by default, as on the player) |
 //! | `chord:back+menu`, `chord:back+ok:800` | press two keys together, hold (2.1 s, or the given ms), release: the screen reader's toggle and where-am-I chords (A11Y-1) |
 //! | `expect-said:text` | fail unless the screen reader's last utterance contains `text` |

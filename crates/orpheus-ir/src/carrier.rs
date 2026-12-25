@@ -43,17 +43,17 @@ pub fn reachable(hz: u32, limits: &Limits) -> bool {
     Carrier::antiphase(hz, RATE, limits.ceiling_db10, limits).is_ok()
 }
 
-/// `sig` for the engine at `level_db10`.
+/// Make `c` the code of `sig` for the engine, at `level_db10`.
 ///
 /// # Errors
 /// [`Refused`]: the carrier or the level is not possible.
-pub fn code(sig: &Signal, level_db10: i16, limits: &Limits) -> Result<JackCode, Refused> {
-    let mut c = Code::new(Carrier::antiphase(sig.carrier, RATE, level_db10, limits)?);
+pub fn fill(c: &mut JackCode, sig: &Signal, level_db10: i16, limits: &Limits) -> Result<(), Refused> {
+    c.reset(Carrier::antiphase(sig.carrier, RATE, level_db10, limits)?);
     let mut clock = Clock::new(RATE);
     let on = |i: usize| i % 2 == 0;
     c.extend_first(sig.once().iter().enumerate().map(|(i, &us)| clock.segment(on(i), u32::from(us))))?;
     let mut clock = Clock::new(RATE);
     c.extend_repeat(sig.repeat().iter().enumerate().map(|(i, &us)| clock.segment(on(i), u32::from(us))))?;
     c.min_repeats = u16::from(sig.min_repeats);
-    Ok(c)
+    Ok(())
 }

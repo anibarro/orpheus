@@ -1,19 +1,19 @@
 //! Everything the IR app holds: the open remote and its file's text, the
 //! code being sent, a running macro, a running search.
 //!
-//! The caller polls [`Deck::poll`] with a clock and takes samples with
-//! [`Deck::render`] while [`Deck::sending`]; nothing here does I/O.
+//! The caller polls [`Deck::poll`] with a clock, does what
+//! [`Deck::order`] says to the jack's output, and tells the deck when a
+//! code has gone out ([`Deck::ended`]); nothing here does I/O.
 
-use orpheus_jack::keyed::Keyed;
 use orpheus_jack::limits::{Limits, Refused};
 
-use crate::carrier::{self, RATE};
+use crate::carrier::{self, JackCode};
 use crate::layouts::LAYOUTS;
 use crate::own::{self, Step};
 use crate::proto::Code;
 use crate::remote::{self, Button, Kind, LoadError, MAX_NAME, MAX_TEXT, Remote};
 use crate::search::Set;
-use crate::signal::{MAX_DURS, Signal};
+use crate::signal::Signal;
 use crate::text::{Lines, Out};
 
 /// Why a button sent nothing.
@@ -33,6 +33,28 @@ pub const MAX_HOLD: u32 = 20_000;
 
 /// Pause between two buttons of a macro, ms (besides the codes' own gaps).
 pub const STEP_PAUSE: u32 = 100;
+
+/// What the output is to do ([`Deck::order`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Order {
+    /// Send [`Deck::code`] instead of what goes out, repeated until a
+    /// release if `held`; asked for again until [`Deck::sent`].
+    Send { held: bool },
+    /// The key came up.
+    Release,
+    /// Silence.
+    Stop,
+}
+
+/// Where the code is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stage {
+    Idle,
+    /// Waits for the output; its key is held.
+    Ready(bool),
+    /// The output has it.
+    Sent,
+}
 
 /// A macro being sent: the button, the next step, when it goes on.
 #[derive(Clone, Copy, Debug)]
@@ -62,7 +84,11 @@ pub struct Deck {
     len: u16,
     remote: Remote,
     signal: Signal,
-    tx: Option<Keyed<MAX_DURS>>,
+    code: JackCode,
+    out: Stage,
+    /// Orders for the output not given yet.
+    up: bool,
+    cut: bool,
     /// When the key went down.
     down: Option<u32>,
     toggle: bool,
@@ -98,7 +124,10 @@ impl Deck {
             len: 0,
             remote: Remote::new(),
             signal: Signal::new(),
-            tx: None,
+            code: JackCode::empty(),
+            out: Stage::Idle,
+            up: false,
+            cut: false,
             down: None,
             toggle: false,
             running: None,
@@ -172,10 +201,50 @@ impl Deck {
         core::str::from_utf8(s).unwrap_or("")
     }
 
-    /// Whether [`Deck::render`] has something to give.
+    /// Whether a code goes out, or is about to.
     #[must_use]
     pub fn sending(&self) -> bool {
-        self.tx.is_some()
+        self.out != Stage::Idle
+    }
+
+    /// The code to send.
+    #[must_use]
+    pub fn code(&self) -> &JackCode {
+        &self.code
+    }
+
+    /// What the output is to do now, if anything.
+    pub fn order(&mut self) -> Option<Order> {
+        let (cut, up) = (core::mem::take(&mut self.cut), core::mem::take(&mut self.up));
+        match self.out {
+            // Takes the place of whatever goes out.
+            Stage::Ready(held) => Some(Order::Send { held }),
+            _ if cut => Some(Order::Stop),
+            _ => up.then_some(Order::Release),
+        }
+    }
+
+    /// The output took the code.
+    pub fn sent(&mut self) {
+        if self.out != Stage::Idle {
+            self.out = Stage::Sent;
+        }
+    }
+
+    /// The output has a code of ours.
+    #[must_use]
+    pub fn out(&self) -> bool {
+        self.out == Stage::Sent
+    }
+
+    /// The code went out to its end: the pauses count from here.
+    pub fn ended(&mut self, now: u32) {
+        self.out = Stage::Idle;
+        self.down = None;
+        if let Some(r) = &mut self.running {
+            r.at = now.wrapping_add(STEP_PAUSE);
+        }
+        self.search.at = now.wrapping_add(self.search.pause);
     }
 
     /// Whether anything goes on: a code, a macro or the search.
@@ -210,25 +279,24 @@ impl Deck {
     /// The key came up: the frame being sent is the last.
     pub fn release(&mut self) {
         self.down = None;
-        if let Some(t) = &mut self.tx {
-            t.release();
+        match self.out {
+            Stage::Idle => {}
+            Stage::Ready(_) => self.out = Stage::Ready(false),
+            Stage::Sent => self.up = true,
         }
     }
 
     /// Stop everything at once.
     pub fn stop(&mut self) {
-        self.tx = None;
-        self.down = None;
+        self.silence();
         self.running = None;
         self.search.running = false;
     }
 
-    /// Send a single code (the search's "again").
-    ///
-    /// # Errors
-    /// [`SendError`].
-    pub fn send_code(&mut self, c: Code, now: u32) -> Result<(), SendError> {
-        self.send(Kind::Code(c), false, now)
+    fn silence(&mut self) {
+        self.cut |= self.out == Stage::Sent;
+        self.out = Stage::Idle;
+        self.down = None;
     }
 
     fn describe(&mut self, kind: Kind) {
@@ -239,35 +307,19 @@ impl Deck {
 
     fn send(&mut self, kind: Kind, held: bool, now: u32) -> Result<(), SendError> {
         self.describe(kind);
-        self.tx = None;
-        self.down = None;
+        self.silence();
         let text = self.text.get(..usize::from(self.len)).unwrap_or(&[]);
         remote::encode(text, kind, self.toggle, &mut self.signal).map_err(SendError::Code)?;
         self.toggle = !self.toggle;
-        let code =
-            carrier::code(&self.signal, self.limits.ceiling_db10, &self.limits).map_err(|e| match e {
-                Refused::Frequency => SendError::Carrier(self.signal.carrier),
-                Refused::TooLong => SendError::Code(LoadError::TooLong),
-                _ => SendError::Output,
-            })?;
-        self.tx = Some(Keyed::new(code, held));
+        let level = self.limits.ceiling_db10;
+        carrier::fill(&mut self.code, &self.signal, level, &self.limits).map_err(|e| match e {
+            Refused::Frequency => SendError::Carrier(self.signal.carrier),
+            Refused::TooLong => SendError::Code(LoadError::TooLong),
+            _ => SendError::Output,
+        })?;
+        self.out = Stage::Ready(held);
         self.down = held.then_some(now);
         Ok(())
-    }
-
-    /// The next samples at [`RATE`]; returns how many belong to the code
-    /// (the rest is silent).
-    pub fn render(&mut self, out: &mut [orpheus_jack::Frame]) -> usize {
-        let Some(t) = &mut self.tx else {
-            out.fill(orpheus_jack::SILENCE);
-            return 0;
-        };
-        let n = t.render(out);
-        if t.finished() {
-            self.tx = None;
-            self.down = None;
-        }
-        n
     }
 
     /// Go on with a macro or the search, and let go of a stuck key.
@@ -316,20 +368,10 @@ impl Deck {
                     self.running = None;
                     return sent;
                 }
-                // Its length in samples is known: the pause counts from
-                // its end.
-                let ms = self.tx_ms();
-                self.running = Some(Running { at: now.wrapping_add(ms + STEP_PAUSE), ..next });
+                self.running = Some(next);
             }
         }
         Ok(())
-    }
-
-    /// Length of a short press of the code being sent, ms.
-    fn tx_ms(&self) -> u32 {
-        let us = Signal::us(self.signal.once())
-            + Signal::us(self.signal.repeat()) * u64::from(self.signal.min_repeats);
-        (us / 1000) as u32
     }
 
     /// Start or go on with the search through `set`, a code every `pause`
@@ -381,9 +423,7 @@ impl Deck {
     fn search_send(&mut self, now: u32) -> Result<(), SendError> {
         let c = self.search_code().ok_or(SendError::Code(LoadError::Code))?;
         self.search.sent = true;
-        let r = self.send(Kind::Code(c), false, now);
-        self.search.at = now.wrapping_add(self.tx_ms() + self.search.pause);
-        r
+        self.send(Kind::Code(c), false, now)
     }
 
     /// The search's current code.
@@ -463,6 +503,3 @@ fn favourite_name(name: &[u8], of: &str, o: &mut Out<'_>) {
     own::write_name(buf.get(..n).unwrap_or(&[]), o);
     o.str(" = ");
 }
-
-/// Rate of [`Deck::render`]'s samples, Hz.
-pub const RENDER_RATE: u32 = RATE;

@@ -276,17 +276,17 @@ fn jack_cases(add: &mut dyn FnMut(String, String)) {
 /// the card), a remote as a grid of two and three columns and as a list,
 /// scrolled, sending, its menu, a macro, a carrier too high, a file with
 /// lines left out, empty and filled favourites, the search stopped, running
-/// and saved, a setting's choice. Large text for the grid. Strings are
+/// and saved, a setting's choice, the output taken by the music. Large text for the grid. Strings are
 /// English until the packs have them.
 fn ir_cases(add: &mut dyn FnMut(String, String)) {
-    let list = "set:irdemo=1 goto:Ir wait:50 expect-screen:IrList";
+    let list = "set:irdemo=1 goto:JackTools down*2 ok wait:50 expect-screen:IrList";
     let room = format!("{list} down*4 ok wait:50 expect-screen:IrRemote");
-    let samsung = "goto:Ir wait:50 down*2 ok wait:50 expect-screen:IrRemote".to_string();
-    let search = "goto:Ir wait:50 down ok wait:50 expect-screen:IrSearch";
+    let samsung = "goto:JackTools down*2 ok wait:50 down*2 ok wait:50 expect-screen:IrRemote".to_string();
+    let search = "goto:JackTools down*2 ok wait:50 down ok wait:50 expect-screen:IrSearch";
     let journeys: &[(&str, String)] = &[
         ("list", list.into()),
         ("list_built_in", format!("{list} down*7")),
-        ("list_no_files", "goto:Ir wait:50".into()),
+        ("list_no_files", "goto:JackTools down*2 ok wait:50".into()),
         ("grid", samsung.clone()),
         ("grid_sending", format!("{samsung} next press:ok wait:60")),
         ("grid_scrolled", format!("{samsung} down*8 ok wait:300")),
@@ -296,7 +296,7 @@ fn ir_cases(add: &mut dyn FnMut(String, String)) {
         ("menu", format!("{samsung} menu")),
         ("as_list", format!("set:0x1302=1 {room} down*3")),
         ("lirc", format!("{list} down*2 ok wait:50 down ok wait:300")),
-        ("favourites_empty", "goto:Ir wait:50 ok wait:50 expect-screen:IrRemote".into()),
+        ("favourites_empty", "goto:JackTools down*2 ok wait:50 ok wait:50 expect-screen:IrRemote".into()),
         ("added", format!("{samsung} menu ok wait:50")),
         (
             "favourites",
@@ -307,6 +307,7 @@ fn ir_cases(add: &mut dyn FnMut(String, String)) {
         ("search_menu", format!("{search} menu")),
         ("view", format!("{samsung} menu down ok wait:50 expect-screen:Choice")),
         ("large_grid", format!("set:0x1001=1 {samsung}")),
+        ("lost", format!("{samsung} set:queue=takk wait:300")),
     ];
     for t in ["dark", "light"] {
         for (name, script) in journeys {

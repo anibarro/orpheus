@@ -21,7 +21,7 @@ use orpheus_ui::widgets::list::{
 use orpheus_ui::widgets::misc::draw_progress;
 
 use super::{CHOICE, IR_REMOTE, IR_SEARCH};
-use crate::ir::{self, IrError, IrRequest, IrState, Source, columns, file_title, pace};
+use crate::ir::{self, IrError, IrRequest, IrState, Lease, Source, columns, file_title, pace, request};
 use crate::services::{Services, other};
 use crate::settings::{self, SettingId};
 use crate::strings::{Lang, Str};
@@ -75,6 +75,35 @@ fn refused<S: Services + ?Sized>(cx: &mut Cx<'_, S>, e: SendError, l: Lang) {
         }
         SendError::Code(c) => cx.ui.toast(l.get(load_text(c))),
         SendError::Output => cx.ui.toast(l.get(Str::IrNoOutput)),
+    }
+}
+
+/// What is said while the screens do not have the state.
+fn waiting_text<S: Services + ?Sized>(svc: &S) -> Str {
+    if svc.ir_lease() == Lease::Lost { Str::IrLost } else { Str::IrLoading }
+}
+
+/// [`waiting_text`] in the middle of an empty screen.
+fn draw_waiting(g: &mut Gfx<'_>, s: &str) {
+    g.clear(Role::Bg);
+    let ((w, h), font, c) = (g.size(), g.ui(false), g.c(Role::Text));
+    let n = g.wrap(s, font, w - 12, |_, _| {}) as i16;
+    let mut y = (h - 15 * n) / 2 + 11;
+    g.wrap(s, font, w - 12, |g, line| {
+        g.text_in(6, y, w - 12, line, font, c, Align::Center);
+        y += 15;
+    });
+}
+
+/// Something else took the output, and OK asks for it back.
+fn wants_back<S: Services + ?Sized>(svc: &S, ev: &Event) -> bool {
+    matches!(ev, Event::Key(Key::Ok, KeyPhase::Down)) && svc.ir_lease() == Lease::Lost
+}
+
+/// Stop what is being sent.
+fn stop<S: Services + ?Sized>(svc: &mut S) {
+    if let Some(st) = svc.ir_mut() {
+        st.deck.stop();
     }
 }
 
@@ -164,37 +193,54 @@ impl ListSource for RemotesSrc<'_> {
 /// The app's first screen: the remotes.
 pub struct IrListScreen {
     list: ListView,
+    /// The files' names are being read.
+    waiting: bool,
+    /// The list is on the display (else [`waiting_text`]).
+    drawn: bool,
     lang: Lang,
 }
 
 impl Default for IrListScreen {
     fn default() -> Self {
-        IrListScreen { list: ListView::new(), lang: Lang::ENGLISH }
+        IrListScreen { list: ListView::new(), waiting: false, drawn: false, lang: Lang::ENGLISH }
     }
 }
 
 impl<S: Services + ?Sized> Screen<S> for IrListScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, _arg: Arg) {
         self.lang = cx.svc.lang();
-        cx.svc.ir_mut().deck.stop();
-        cx.svc.ir_request(IrRequest::List);
         self.list = ListView::new();
+        self.drawn = false;
+        stop(cx.svc);
+        if cx.svc.ir_lease() != Lease::Lost && !cx.svc.ir().is_some_and(|st| st.listed) {
+            self.waiting = true;
+            request(cx.svc, IrRequest::List);
+        }
     }
 
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
         match *ev {
             Event::Key(Key::Back, KeyPhase::Up { held: false }) => return Nav::Pop,
             Event::Service(ServiceEvent::Other { kind: other::IR, .. }) => {
-                if cx.svc.ir().result == Some(Err(IrError::Card)) {
+                if let Some(r) = cx.svc.ir().and_then(|st| st.result)
+                    && core::mem::take(&mut self.waiting)
+                    && r == Err(IrError::Card)
+                {
                     cx.ui.toast(self.lang.get(Str::IrCardError));
                 }
                 self.list.invalidate();
                 return Nav::Stay;
             }
+            _ if wants_back(cx.svc, ev) => {
+                self.waiting = true;
+                request(cx.svc, IrRequest::List);
+                return Nav::Stay;
+            }
             _ => {}
         }
         let mut list = self.list;
-        let src = RemotesSrc { st: cx.svc.ir(), l: self.lang };
+        let Some(st) = cx.svc.ir() else { return Nav::Stay };
+        let src = RemotesSrc { st, l: self.lang };
         let act = list.handle(&src, ev, VISIBLE, cx.list());
         let entry = if let ListAction::Activated(i) = act { src.entry(i) } else { None };
         self.list = list;
@@ -206,7 +252,13 @@ impl<S: Services + ?Sized> Screen<S> for IrListScreen {
     }
 
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
-        self.list.draw(&RemotesSrc { st: cx.svc.ir(), l: self.lang }, g, dirty, cx.now, Role::Bg);
+        let Some(st) = cx.svc.ir() else {
+            draw_waiting(g, self.lang.get(waiting_text(cx.svc)));
+            self.drawn = false;
+            return;
+        };
+        let dirty = if core::mem::replace(&mut self.drawn, true) { dirty } else { Dirty::All };
+        self.list.draw(&RemotesSrc { st, l: self.lang }, g, dirty, cx.now, Role::Bg);
     }
 
     fn wants(&self) -> Wants {
@@ -230,7 +282,14 @@ impl<S: Services + ?Sized> Screen<S> for IrListScreen {
     #[cfg(feature = "screen-reader")]
     fn describe(&self, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
         d.title(self.lang.get(Str::IrTitle));
-        d.list(&RemotesSrc { st: cx.svc.ir(), l: self.lang }, &self.list, "empty");
+        match cx.svc.ir() {
+            Some(st) => {
+                d.list(&RemotesSrc { st, l: self.lang }, &self.list, "empty");
+            }
+            None => {
+                d.say(self.lang.get(waiting_text(cx.svc)));
+            }
+        }
     }
 }
 
@@ -313,21 +372,21 @@ impl Default for IrRemoteScreen {
 }
 
 impl IrRemoteScreen {
-    /// Ask for card work; the answer may be there at once.
+    /// Ask for card work.
     fn request<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, r: IrRequest, w: Waiting) {
         self.waiting = Some(w);
-        cx.svc.ir_request(r);
-        self.answered(cx);
+        request(cx.svc, r);
     }
 
     /// Take the answer to the last request, if it came.
     fn answered<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
-        let (Some(w), Some(r)) = (self.waiting, cx.svc.ir().result) else { return };
+        let (Some(w), Some(st)) = (self.waiting, cx.svc.ir()) else { return };
+        let Some(r) = st.result else { return };
+        let skipped = st.deck.remote().skipped;
         self.waiting = None;
         let l = self.lang;
         match w {
             Waiting::Open => {
-                let skipped = cx.svc.ir().deck.remote().skipped;
                 match r {
                     // Empty favourites are drawn, not an error.
                     Err(IrError::Load(LoadError::NoButtons)) if self.source == Source::Favourites => {}
@@ -353,13 +412,21 @@ impl IrRemoteScreen {
         self.refresh(cx.svc);
     }
 
+    /// Said in place of buttons.
+    fn empty_text(&self) -> Str {
+        if self.source == Source::Favourites { Str::IrNoFavourites } else { Str::IrNoButtons }
+    }
+
     fn refresh<S: Services + ?Sized>(&mut self, svc: &S) {
         self.lang = svc.lang();
         self.columns = columns(svc);
-        self.volume = svc.setting(ir::id::VOLUME_KEYS) == 1 && svc.ir().deck.remote().volume.is_some();
-        let n = svc.ir().deck.remote().buttons().len() as u32;
-        self.list.focus = self.list.focus.min(n.saturating_sub(1));
-        self.list.top = self.list.top.min(self.list.focus);
+        let remote = svc.ir().map(|st| st.deck.remote());
+        self.volume = svc.setting(ir::id::VOLUME_KEYS) == 1 && remote.is_some_and(|r| r.volume.is_some());
+        if let Some(r) = remote {
+            let n = r.buttons().len() as u32;
+            self.list.focus = self.list.focus.min(n.saturating_sub(1));
+            self.list.top = self.list.top.min(self.list.focus);
+        }
         self.list.invalidate();
         self.drawn = None;
         self.strip = None;
@@ -368,7 +435,7 @@ impl IrRemoteScreen {
     /// The key on button `i` went down.
     fn press<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, i: u8) {
         let now = cx.now.0 as u32;
-        let deck = &mut cx.svc.ir_mut().deck;
+        let Some(IrState { deck, .. }) = cx.svc.ir_mut() else { return };
         if deck.running() == Some(i) {
             // OK on a running macro stops it.
             deck.stop();
@@ -456,7 +523,8 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
         self.lang = cx.svc.lang();
         self.source = Source::from_arg(arg.0);
         // Back from a menu's choice the remote is still open.
-        if cx.svc.ir().source == Some(self.source) && self.source != Source::Favourites {
+        let open = cx.svc.ir().is_some_and(|st| st.source == Some(self.source));
+        if cx.svc.ir_lease() == Lease::Lost || (open && self.source != Source::Favourites) {
             self.refresh(cx.svc);
         } else {
             self.request(cx, IrRequest::Open(self.source), Waiting::Open);
@@ -466,26 +534,30 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
         let focus = self.list.focus as u8;
         match *ev {
+            _ if wants_back(cx.svc, ev) => {
+                self.request(cx, IrRequest::Open(self.source), Waiting::Open);
+            }
             Event::Key(Key::Ok, KeyPhase::Down) => self.press(cx, focus),
             Event::Key(k @ (Key::VolUp | Key::VolDown), KeyPhase::Down) => {
-                if let Some(v) = cx.svc.ir().deck.remote().volume {
+                if let Some(v) = cx.svc.ir().and_then(|st| st.deck.remote().volume) {
                     self.press(cx, v[usize::from(k == Key::VolDown)]);
                 }
             }
             Event::Key(Key::Ok | Key::VolUp | Key::VolDown, KeyPhase::Up { .. }) => {
-                cx.svc.ir_mut().deck.release();
+                if let Some(st) = cx.svc.ir_mut() {
+                    st.deck.release();
+                }
             }
             Event::Key(Key::Back, KeyPhase::Up { held: false }) => {
                 // The first Back stops a macro.
-                let deck = &mut cx.svc.ir_mut().deck;
-                let running = deck.running().is_some();
-                deck.stop();
+                let running = cx.svc.ir().is_some_and(|st| st.deck.running().is_some());
+                stop(cx.svc);
                 if !running {
                     return Nav::Pop;
                 }
             }
             Event::Service(ServiceEvent::Other { kind: other::IR, .. }) => {
-                if let Some(e) = cx.svc.ir_mut().error.take() {
+                if let Some(e) = cx.svc.ir_mut().and_then(|st| st.error.take()) {
                     refused(cx, e, self.lang);
                 }
                 self.answered(cx);
@@ -500,34 +572,39 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
             Event::Ui(UiEvent::Menu { id, .. }) => return open_setting(id),
             Event::Key(Key::Ok, _) => {}
             _ if self.columns > 1 => {
-                let n = cx.svc.ir().deck.remote().buttons().len() as u32;
+                let n = cx.svc.ir().map_or(0, |st| st.deck.remote().buttons().len() as u32);
                 self.grid_key(n, ev, cx.roll);
             }
             _ => {
-                let mut list = self.list;
-                list.handle(&ButtonsSrc(cx.svc.ir(), ""), ev, VISIBLE, cx.list());
-                self.list = list;
+                if let Some(st) = cx.svc.ir() {
+                    let mut list = self.list;
+                    list.handle(&ButtonsSrc(st, ""), ev, VISIBLE, cx.list());
+                    self.list = list;
+                }
             }
         }
         Nav::Stay
     }
 
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
-        let st = cx.svc.ir();
         let (w, _) = g.size();
-        if dirty == Dirty::All {
+        let Some(st) = cx.svc.ir() else {
+            // A favourite being written: what is there stays.
+            if dirty == Dirty::All || self.strip.is_none() || cx.svc.ir_lease() == Lease::Lost {
+                draw_waiting(g, self.lang.get(waiting_text(cx.svc)));
+                self.strip = None;
+            }
+            return;
+        };
+        if dirty == Dirty::All || self.strip.is_none() {
             self.drawn = None;
             self.strip = None;
             self.list.invalidate();
         }
         if st.deck.remote().buttons().is_empty() {
-            if dirty == Dirty::All || self.strip.is_none() {
+            if self.strip.is_none() {
                 g.fill_role(Rect::new(0, 0, w, CONTENT.h), Role::Bg);
-                let s = match (self.waiting, self.source) {
-                    (Some(_), _) => Str::IrLoading,
-                    (None, Source::Favourites) => Str::IrNoFavourites,
-                    _ => Str::IrNoButtons,
-                };
+                let s = self.empty_text();
                 let (font, c) = (g.ui(false), g.c(Role::TextDim));
                 g.text_in(4, 50, w - 8, self.lang.get(s), font, c, Align::Center);
             }
@@ -536,6 +613,7 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
         } else {
             let list = &mut self.list;
             let src = ButtonsSrc(st, self.lang.get(Str::IrMacro));
+            let dirty = if self.strip.is_none() { Dirty::All } else { dirty };
             g.with_area(Rect::new(0, 0, w, CONTENT.h), |g| list.draw(&src, g, dirty, cx.now, Role::Bg));
         }
         let key = (self.presses, st.deck.sending());
@@ -550,8 +628,7 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
             return;
         }
         let l = self.lang;
-        let st = cx.svc.ir();
-        if let Some(b) = st.deck.button(self.list.focus as u8) {
+        if let Some(b) = cx.svc.ir().and_then(|st| st.deck.button(self.list.focus as u8)) {
             if self.source == Source::Favourites {
                 out.action(M_REMOVE, l.get(Str::IrRemove));
             } else if !matches!(b.kind, Kind::Macro(_)) {
@@ -584,7 +661,11 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
     /// The remote, the button (its place in it), the last code.
     #[cfg(feature = "screen-reader")]
     fn describe(&self, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
-        let st = cx.svc.ir();
+        let Some(st) = cx.svc.ir() else {
+            d.title(self.lang.get(Str::IrTitle));
+            d.say(self.lang.get(waiting_text(cx.svc)));
+            return;
+        };
         let n = st.deck.remote().buttons().len() as u32;
         d.title(if self.source == Source::Favourites {
             self.lang.get(Str::IrFavourites)
@@ -592,8 +673,7 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
             st.title()
         });
         if n == 0 {
-            let s = if self.waiting.is_some() { Str::IrLoading } else { Str::IrNoFavourites };
-            d.say(self.lang.get(s));
+            d.say(self.lang.get(self.empty_text()));
             return;
         }
         d.focus(orpheus_ui::a11y::Role::Button, label(st, self.list.focus as u8)).at(self.list.focus, n);
@@ -632,7 +712,7 @@ impl IrSearchScreen {
     }
 
     fn answered<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
-        if let Some(r) = cx.svc.ir().result.filter(|_| self.waiting) {
+        if let Some(r) = cx.svc.ir().and_then(|st| st.result).filter(|_| self.waiting) {
             self.waiting = false;
             cx.ui.toast(self.lang.get(outcome(r, Str::IrAdded)));
         }
@@ -643,19 +723,24 @@ impl<S: Services + ?Sized> Screen<S> for IrSearchScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, _arg: Arg) {
         self.lang = cx.svc.lang();
         self.drawn = None;
-        cx.svc.ir_mut().deck.stop();
+        stop(cx.svc);
+        // Back at a player that was locked meanwhile, say.
+        if cx.svc.ir_lease() == Lease::No {
+            request(cx.svc, IrRequest::List);
+        }
     }
 
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
         let now = cx.now.0 as u32;
         match *ev {
             Event::Key(Key::Back, KeyPhase::Up { held: false }) => {
-                cx.svc.ir_mut().deck.stop();
+                stop(cx.svc);
                 return Nav::Pop;
             }
+            _ if wants_back(cx.svc, ev) => request(cx.svc, IrRequest::List),
             Event::Key(Key::Ok, KeyPhase::Down) => {
                 let pause = pace(cx.svc);
-                let deck = &mut cx.svc.ir_mut().deck;
+                let Some(IrState { deck, .. }) = cx.svc.ir_mut() else { return Nav::Stay };
                 if deck.search.running {
                     deck.stop();
                 } else {
@@ -665,28 +750,26 @@ impl<S: Services + ?Sized> Screen<S> for IrSearchScreen {
             }
             Event::Key(k @ (Key::Up | Key::Down), KeyPhase::Down | KeyPhase::Repeat) => {
                 let by = if k == Key::Down { 1 } else { -1 };
-                if let Err(e) = cx.svc.ir_mut().deck.search_step(by, now) {
+                if let Some(Err(e)) = cx.svc.ir_mut().map(|st| st.deck.search_step(by, now)) {
                     refused(cx, e, self.lang);
                 }
             }
             Event::Key(k @ (Key::Prev | Key::Next), KeyPhase::Down) => {
-                let deck = &mut cx.svc.ir_mut().deck;
+                let Some(IrState { deck, .. }) = cx.svc.ir_mut() else { return Nav::Stay };
                 let n = Set::ALL.len();
                 let i = Set::ALL.iter().position(|&s| s == deck.search.set).unwrap_or(0);
                 let to = if k == Key::Next { i + 1 } else { i + n - 1 } % n;
                 deck.search_reset(Set::ALL.get(to).copied().unwrap_or(Set::Known));
             }
             Event::Service(ServiceEvent::Other { kind: other::IR, .. }) => {
-                if let Some(e) = cx.svc.ir_mut().error.take() {
+                if let Some(e) = cx.svc.ir_mut().and_then(|st| st.error.take()) {
                     refused(cx, e, self.lang);
                 }
                 self.answered(cx);
             }
             Event::Ui(UiEvent::Menu { id: M_ADD, .. }) => {
-                cx.svc.ir_mut().deck.stop();
                 self.waiting = true;
-                cx.svc.ir_request(IrRequest::AddFound);
-                self.answered(cx);
+                request(cx.svc, IrRequest::AddFound);
             }
             Event::Ui(UiEvent::Menu { id, .. }) => return open_setting(id),
             _ => {}
@@ -695,7 +778,13 @@ impl<S: Services + ?Sized> Screen<S> for IrSearchScreen {
     }
 
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
-        let st = cx.svc.ir();
+        let Some(st) = cx.svc.ir() else {
+            if dirty == Dirty::All || self.drawn.is_none() || cx.svc.ir_lease() == Lease::Lost {
+                draw_waiting(g, self.lang.get(waiting_text(cx.svc)));
+                self.drawn = None;
+            }
+            return;
+        };
         let s = st.deck.search;
         let key = (s.set, s.index, s.running, st.deck.sending());
         if dirty == Dirty::Changed && self.drawn == Some(key) {
@@ -740,9 +829,12 @@ impl<S: Services + ?Sized> Screen<S> for IrSearchScreen {
     /// The set, the code and its place, whether it runs.
     #[cfg(feature = "screen-reader")]
     fn describe(&self, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
-        let st = cx.svc.ir();
-        let s = st.deck.search;
         d.title(self.lang.get(Str::IrFind));
+        let Some(st) = cx.svc.ir() else {
+            d.say(self.lang.get(waiting_text(cx.svc)));
+            return;
+        };
+        let s = st.deck.search;
         d.focus(orpheus_ui::a11y::Role::Slider, set_name(s.set, self.lang))
             .value(Self::code(st).as_str())
             .at(u32::from(s.index), u32::from(s.set.count()));

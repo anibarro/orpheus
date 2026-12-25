@@ -7,17 +7,19 @@
 //!
 //! # The service
 //!
-//! [`IrState`] is what the screens read and press buttons on. It is needed
-//! only from [`Focus::Here`] to [`Focus::Away`], so the owner may keep it in
-//! memory shared with other apps ([`IrState::new`] at the next `Here`; the
-//! screens ask for everything again). While [`Deck::active`] the owner
+//! [`IrState`] is what the screens read and press buttons on. On the
+//! player it lies in memory the music uses otherwise, so it exists only
+//! while the jack's output is kept for codes ([`JackRequest::Keep`]): the
+//! first request of a screen takes the output (the music stops, with its
+//! place kept) and
+//! leaving the app gives it back ([`on_enter`]). [`IrService::ir`] is
+//! `None` before that, while the card task works on it, and after
+//! something else took the output ([`Lease`]).
 //!
-//! * calls [`IrState::poll`] every 20 ms or so (macros, the search) with
-//!   the clock the screens get (`Cx::now`),
-//! * pauses the music and gives the jack to [`Deck::render`]: 48 kHz
-//!   frames, already at their level, with the volume, the sound settings
-//!   and the key click bypassed and Bluetooth output off,
-//! * posts `other::IR` when [`IrState::poll`] says something changed.
+//! Codes go out through [`JackService::jack_code`], as every signal at the
+//! jack does, at its limits. [`pump`] does it: the owner calls it with the
+//! screens' clock (`Cx::now`) after each key and every 20 ms or so while
+//! [`busy`], and posts `other::IR` when it says that something changed.
 //!
 //! # Settings
 //!
@@ -26,14 +28,20 @@
 
 pub use orpheus_ir as core;
 use orpheus_ir::Deck;
-use orpheus_ir::deck::SendError;
+use orpheus_ir::deck::{Order, SendError};
 use orpheus_ir::remote::LoadError;
 use orpheus_ui::nav::ScreenId;
 use orpheus_ui::text::StrBuf;
 
+use orpheus_jack::{End, Mode};
+
+use crate::jack::{CODE_SEGMENTS, JackRequest, JackService, limits};
 use crate::services::SettingsService;
 use crate::settings::{Choice, Setting, Unit, c, r};
 use crate::strings::Str;
+
+// Every signal a file can hold can be sent.
+const _: () = assert!(CODE_SEGMENTS == orpheus_ir::signal::MAX_DURS);
 
 /// Files listed from [`DIR`]; more are left out.
 pub const MAX_FILES: usize = 24;
@@ -99,8 +107,8 @@ pub enum IrError {
     There,
 }
 
-/// Card work the screens ask for; answered by [`IrState::result`] (`None`
-/// until then) and an `other::IR` event.
+/// Card work the screens ask for; answered by [`IrState::result`] and an
+/// `other::IR` event. [`IrService::ir`] is `None` until then.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IrRequest {
     /// Read the names of the files in [`DIR`].
@@ -166,13 +174,15 @@ impl Files {
 pub struct IrState {
     pub deck: Deck,
     pub files: Files,
+    /// [`IrState::files`] has been read.
+    pub listed: bool,
     /// The remote in the deck.
     pub source: Option<Source>,
     /// The last request's outcome; `None` while it runs.
     pub result: Option<Result<(), IrError>>,
     /// Why a macro or the search stopped (taken by the screen).
     pub error: Option<SendError>,
-    /// What [`IrState::poll`] last saw.
+    /// What [`pump`] last saw.
     seen: (bool, u16, bool),
 }
 
@@ -188,6 +198,7 @@ impl IrState {
         IrState {
             deck: Deck::new(),
             files: Files::EMPTY,
+            listed: false,
             source: None,
             result: None,
             error: None,
@@ -197,7 +208,7 @@ impl IrState {
 
     /// Go on with what runs; `true` when the screen has something new to
     /// show.
-    pub fn poll(&mut self, now_ms: u32) -> bool {
+    fn poll(&mut self, now_ms: u32) -> bool {
         if let Err(e) = self.deck.poll(now_ms) {
             self.error = Some(e);
         }
@@ -232,33 +243,103 @@ pub fn file_title(name: &str) -> &str {
 
 /// The IR remote's service (part of `Services` with the feature).
 pub trait IrService {
-    fn ir(&self) -> &IrState;
-    fn ir_mut(&mut self) -> &mut IrState;
+    /// The state, while the screens have it ([`Lease::Here`]).
+    fn ir(&self) -> Option<&IrState>;
+    fn ir_mut(&mut self) -> Option<&mut IrState>;
+    fn ir_lease(&self) -> Lease;
+    /// Card work ([`request`] is for the screens); takes the output first
+    /// if need be. A later request takes the place of one not begun.
     fn ir_request(&mut self, r: IrRequest);
-    /// Another screen opened ([`on_enter`]).
-    fn ir_focus(&mut self, f: Focus);
+    /// [`JackService::jack_code`] with the deck's code.
+    fn ir_send(&mut self, held: bool) -> bool;
+    /// The state may go: the app was left.
+    fn ir_end(&mut self);
 }
 
-/// Which screen is on top, as far as the IR remote goes.
+/// Where the [`IrState`] is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Focus {
-    /// One of its own.
+pub enum Lease {
+    /// Not asked for, or the app was left.
+    No,
+    /// On its way, or with the card task.
+    Coming,
+    /// With the screens.
     Here,
-    /// A menu's choice, the lock screen or another one that goes away
-    /// again: what is held is let go of, macros and the search go on.
-    Under,
-    /// Another app: everything stops, the state may be given up.
-    Away,
+    /// Something else took the output, and the memory with it. The screens
+    /// do not take it back by themselves.
+    Lost,
 }
 
-/// A screen opened: tell the service.
-pub fn on_enter<S: IrService + ?Sized>(svc: &mut S, id: ScreenId) {
+/// Ask for card work. What is being sent stops: the deck goes with it.
+pub fn request<S: IrService + JackService + ?Sized>(svc: &mut S, r: IrRequest) {
+    if let Some(st) = svc.ir_mut() {
+        st.deck.stop();
+        orders(svc);
+    }
+    svc.ir_request(r);
+}
+
+/// Whether [`pump`] has to be called often.
+pub fn busy<S: IrService + ?Sized>(svc: &S) -> bool {
+    svc.ir().map_or(svc.ir_lease() == Lease::Coming, |st| st.deck.active())
+}
+
+/// Bring the deck and the jack's output together; `true` when the screens
+/// have something new to show.
+pub fn pump<S: IrService + JackService + SettingsService + ?Sized>(svc: &mut S, now_ms: u32) -> bool {
+    let (jack, limits) = (svc.jack(), limits(svc));
+    let Some(st) = svc.ir_mut() else { return false };
+    st.deck.limits = limits;
+    if st.deck.out() && jack.mode != Mode::Keyed {
+        if jack.end == End::Guard {
+            st.deck.stop();
+            st.error = Some(SendError::Output);
+        } else {
+            st.deck.ended(now_ms);
+        }
+    }
+    let new = st.poll(now_ms);
+    orders(svc);
+    new
+}
+
+/// Do what the deck says.
+fn orders<S: IrService + JackService + ?Sized>(svc: &mut S) {
+    match svc.ir_mut().and_then(|st| st.deck.order()) {
+        // Not taken: the deck says so again.
+        Some(Order::Send { held }) => {
+            if svc.ir_send(held)
+                && let Some(st) = svc.ir_mut()
+            {
+                st.deck.sent();
+            }
+        }
+        Some(Order::Release) => svc.jack_release(),
+        Some(Order::Stop) => svc.jack_request(JackRequest::Stop),
+        None => {}
+    }
+}
+
+/// A screen opened. A menu's choice, the lock screen and others that go
+/// away again: what is held is let go of, macros and the search go on.
+/// Another app: everything stops, the output and the memory go back.
+pub fn on_enter<S: IrService + JackService + ?Sized>(svc: &mut S, id: ScreenId) {
     use crate::screens::{CHOICE, IR, IR_REMOTE, IR_SEARCH, LOCK, NOTICE, POWER_MENU, QUICK_PANEL};
-    svc.ir_focus(match id {
-        IR | IR_REMOTE | IR_SEARCH => Focus::Here,
-        CHOICE | LOCK | NOTICE | POWER_MENU | QUICK_PANEL => Focus::Under,
-        _ => Focus::Away,
-    });
+    if svc.ir_lease() == Lease::No || matches!(id, IR | IR_REMOTE | IR_SEARCH) {
+        return;
+    }
+    if matches!(id, CHOICE | LOCK | NOTICE | POWER_MENU | QUICK_PANEL) {
+        if let Some(st) = svc.ir_mut() {
+            st.deck.release();
+        }
+        orders(svc);
+        return;
+    }
+    // Lost: the output is somebody else's.
+    if svc.ir_lease() != Lease::Lost {
+        svc.jack_request(JackRequest::Close);
+    }
+    svc.ir_end();
 }
 
 /// The card work: the same for the firmware's card task and the
@@ -267,16 +348,14 @@ pub mod card {
     use orpheus_fs::{BlockDevice, DirEntry, File, OpenMode, SeekFrom, Volume};
     use orpheus_ir::remote::{LoadError, MAX_BUTTONS, MAX_TEXT};
 
-    use super::{
-        DIR, FAVOURITES, FAVOURITES_NEW, Files, IrError, IrRequest, IrState, Source, is_remote_file,
-    };
+    use super::{DIR, FAVOURITES, FAVOURITES_NEW, IrError, IrRequest, IrState, Source, is_remote_file};
     use orpheus_ui::text::StrBuf;
 
     /// Do `r` and put its outcome into `st.result`.
     pub async fn run<D: BlockDevice>(vol: &mut Volume<'_, D>, st: &mut IrState, r: IrRequest) {
         st.result = None;
         let done = match r {
-            IrRequest::List => list(vol, &mut st.files).await,
+            IrRequest::List => list(vol, st).await,
             IrRequest::Open(s) => open(vol, st, s).await,
             IrRequest::Add(_) | IrRequest::AddFound => add(vol, st, r).await,
             IrRequest::Remove(i) => remove(vol, st, i).await,
@@ -284,8 +363,11 @@ pub mod card {
         st.result = Some(done);
     }
 
-    async fn list<D: BlockDevice>(vol: &mut Volume<'_, D>, files: &mut Files) -> Result<(), IrError> {
-        *files = Files::EMPTY;
+    async fn list<D: BlockDevice>(vol: &mut Volume<'_, D>, st: &mut IrState) -> Result<(), IrError> {
+        let files = &mut st.files;
+        files.n = 0;
+        files.more = 0;
+        st.listed = true;
         // No folder: no files.
         let Ok(mut cur) = vol.open_dir(DIR).await else { return Ok(()) };
         let mut e = DirEntry::new();
@@ -312,8 +394,8 @@ pub mod card {
             }
             Source::File(i) => {
                 // The state may be new since the list was read.
-                if st.files.is_empty() {
-                    list(vol, &mut st.files).await?;
+                if !st.listed {
+                    list(vol, st).await?;
                 }
                 let name = st.files.get(usize::from(i)).unwrap_or("");
                 path.push_str(DIR);
@@ -449,7 +531,7 @@ pub fn pace<S: SettingsService + ?Sized>(s: &S) -> u32 {
 /// Columns the open remote is shown with (1: a list); at most two with
 /// large text.
 pub fn columns<S: SettingsService + IrService + ?Sized>(s: &S) -> u8 {
-    let own = s.ir().deck.remote().columns;
+    let own = s.ir().map_or(1, |st| st.deck.remote().columns);
     let most = if s.setting(crate::settings::id::TEXT_SIZE) > 0 { 2 } else { u8::MAX };
     match s.setting(id::VIEW) {
         1 => 1,

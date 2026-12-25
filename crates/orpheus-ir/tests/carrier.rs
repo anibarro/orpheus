@@ -3,13 +3,19 @@
 
 use std::f64::consts::{PI, TAU};
 
-use orpheus_ir::carrier::{RATE, code, reachable};
+use orpheus_ir::carrier::{JackCode, RATE, fill, reachable};
 use orpheus_ir::receiver::{Demod, Frame, decode, pairs};
+use orpheus_ir::signal::MAX_DURS;
 use orpheus_ir::{Code, Protocol, Signal};
 use orpheus_jack::keyed::Keyed;
 use orpheus_jack::limits::{Limits, Refused};
 
 const LIMITS: Limits = Limits::UNMEASURED;
+
+fn code(s: &Signal, level_db10: i16, limits: &Limits) -> Result<JackCode, Refused> {
+    let mut c = JackCode::empty();
+    fill(&mut c, s, level_db10, limits).map(|()| c)
+}
 
 /// A short press of `s`, rendered in blocks of an odd size.
 fn render(s: &Signal) -> Vec<[i16; 2]> {
@@ -100,6 +106,27 @@ fn highest_carrier() {
         s.pair(500, 500).unwrap();
         s.finish().unwrap();
         assert_eq!(code(&s, 0, &LIMITS).unwrap_err(), Refused::Frequency);
+    }
+}
+
+/// Every signal a file can hold fits a code of the jack's engine, whether
+/// it is all in one part or in two, with the longest spaces.
+#[test]
+fn the_longest_signals_fit() {
+    for once in [0, 160, 320] {
+        let mut s = Signal::new();
+        s.clear(38_000);
+        for i in 0..320u32 {
+            if i == once {
+                s.end_once().unwrap();
+            }
+            s.pair(500 + i, 65_535 - i).unwrap();
+        }
+        s.finish().unwrap();
+        assert_eq!(s.once().len() + s.repeat().len(), MAX_DURS);
+        let (first, repeat) = code(&s, 0, &LIMITS).unwrap().samples();
+        // Each part ends on the nearest sample.
+        assert!((first + repeat).abs_diff(320 * 66_035 * 48 / 1000) <= 1);
     }
 }
 

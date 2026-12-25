@@ -1,23 +1,24 @@
 //! The simulator's IR remote back end (M18, JACK-2, 05 §7.18): the state
 //! the screens use, its card files (`orpheus_apps::ir::card` over the
-//! simulated card, as the firmware's card task would run it), and in
-//! place of the jack an IR adapter with a receiver in front of it: the
-//! samples of `Deck::render` go through `orpheus_ir::receiver`, which
-//! finds the marks and decodes the frames.
+//! simulated card, as the firmware's card task would run it), and an IR
+//! adapter in the jack with a receiver in front of it: what the jack
+//! tools' engine (`jack.rs`) gives while a code goes out passes through
+//! `orpheus_ir::receiver`, which finds the marks and decodes the frames.
+//!
+//! As on the player the state exists only while the output is kept for
+//! codes, and is gone when something else takes it; card work takes until
+//! the next step of the simulated time.
 //!
 //! Script hooks (`set:`): `irdemo=1` puts example remotes into `/IR/`;
-//! `irclear=1` forgets what was received; `goto:Ir` opens the app (until
-//! the jack tools have a row for it).
+//! `irclear=1` forgets what was received.
 
-use orpheus_apps::ir::{Focus, IrRequest, IrState, card};
+use orpheus_apps::ir::{IrRequest, IrState, Lease, card};
 use orpheus_fs::OpenMode;
 use orpheus_fs::host::block_on;
 use orpheus_ir::receiver::{Demod, FRAME_GAP, Frame, decode_frame};
 
+use crate::jack::SimJack;
 use crate::media::Media;
-
-/// Samples a millisecond.
-const PER_MS: usize = 48;
 
 /// Example files for `/IR/`: one of each format.
 pub const DEMO: [(&str, &str); 4] = [
@@ -46,7 +47,11 @@ pub const DEMO: [(&str, &str); 4] = [
 
 /// The app's back end.
 pub struct SimIr {
-    pub state: Box<IrState>,
+    state: Option<Box<IrState>>,
+    /// Card work asked for.
+    work: Option<IrRequest>,
+    /// Something else took the output.
+    lost: bool,
     /// The receiver's front end.
     demod: Demod,
     /// Frames received since the start or `set:irclear`, `None` for one
@@ -66,7 +71,9 @@ pub struct SimIr {
 impl Default for SimIr {
     fn default() -> Self {
         SimIr {
-            state: Box::new(IrState::new()),
+            state: None,
+            work: None,
+            lost: false,
             demod: Demod::new(48_000),
             seen: Vec::new(),
             unknown: Vec::new(),
@@ -79,27 +86,66 @@ impl Default for SimIr {
 }
 
 impl SimIr {
-    pub fn request(&mut self, media: &mut Media, r: IrRequest) {
-        block_on(card::run(media.volume(), &mut self.state, r));
+    /// The state (panics without: tests).
+    #[must_use]
+    pub fn state(&self) -> &IrState {
+        self.get().expect("the IR app is open")
     }
 
-    pub fn focus(&mut self, f: Focus) {
-        match f {
-            Focus::Here => {}
-            Focus::Under => self.state.deck.release(),
-            // The memory goes back, as on the player.
-            Focus::Away => {
-                if self.state.source.is_some() || self.state.result.is_some() {
-                    *self.state = IrState::new();
-                }
-            }
+    /// The state, while the screens have it.
+    #[must_use]
+    pub fn get(&self) -> Option<&IrState> {
+        self.state.as_deref().filter(|_| self.work.is_none())
+    }
+
+    pub fn get_mut(&mut self) -> Option<&mut IrState> {
+        self.state.as_deref_mut().filter(|_| self.work.is_none())
+    }
+
+    #[must_use]
+    pub fn lease(&self) -> Lease {
+        match (self.lost, self.work, &self.state) {
+            (true, ..) => Lease::Lost,
+            (_, Some(_), _) => Lease::Coming,
+            (_, _, Some(_)) => Lease::Here,
+            _ => Lease::No,
         }
     }
 
-    /// Whether the jack is the IR remote's: the music waits.
+    pub fn request(&mut self, r: IrRequest) {
+        self.work = Some(r);
+        self.lost = false;
+    }
+
+    /// The app was left.
+    pub fn end(&mut self) {
+        self.state = None;
+        self.work = None;
+        self.lost = false;
+    }
+
+    /// Whether anything goes on.
     #[must_use]
     pub fn busy(&self) -> bool {
-        self.state.deck.active()
+        self.get().is_some_and(|st| st.deck.active())
+    }
+
+    /// The card task's part: the state comes and goes with the output,
+    /// card work. `true`: the screens have something new to show.
+    pub fn serve(&mut self, media: &mut Media, jack: &mut SimJack) -> bool {
+        if !jack.keep {
+            // Something else has the output.
+            if matches!(self.lease(), Lease::No | Lease::Lost) {
+                return false;
+            }
+            self.end();
+            self.lost = true;
+            return true;
+        }
+        let Some(r) = self.work.take() else { return false };
+        let st = self.state.get_or_insert_with(|| Box::new(IrState::new()));
+        block_on(card::run(media.volume(), st, r));
+        true
     }
 
     /// The marks received up to now, frame by frame.
@@ -122,28 +168,28 @@ impl SimIr {
         }
     }
 
-    /// Let `ms` pass; `true` when the screen has something new to show.
-    pub fn advance(&mut self, ms: u64) -> bool {
-        let mut new = false;
-        for _ in 0..ms {
-            self.ms += 1;
-            new |= self.state.poll(self.ms as u32);
-            if self.state.deck.sending() {
-                let mut b = [[0i16; 2]; PER_MS];
-                self.state.deck.render(&mut b);
-                self.demod.push(&b);
-                self.samples += PER_MS as u64;
-                self.listen(false);
-                if !self.state.deck.sending() {
-                    self.listen(true);
-                    self.carrier = self.demod.carrier();
-                    self.unbalanced += self.demod.unbalanced;
-                    self.demod = Demod::new(48_000);
-                }
-            }
+    /// The clock of [`SimIr::seen`] and of the deck, ms.
+    #[must_use]
+    pub fn now(&self) -> u32 {
+        self.ms as u32
+    }
+
+    /// A step of the simulated time: what the jack gave in it.
+    pub fn hear(&mut self, ms: u64, jack: &mut SimJack) {
+        self.ms += ms;
+        let b = jack.heard.replace(Vec::new()).unwrap_or_default();
+        if b.is_empty() {
+            return;
         }
-        // The end of a code is news too.
-        new | self.state.poll(self.ms as u32)
+        self.demod.push(&b);
+        self.samples += b.len() as u64;
+        self.listen(false);
+        if !jack.state().sounding {
+            self.listen(true);
+            self.carrier = self.demod.carrier();
+            self.unbalanced += self.demod.unbalanced;
+            self.demod = Demod::new(48_000);
+        }
     }
 
     /// The frames decoded (panics on one that was not: tests).
@@ -153,16 +199,20 @@ impl SimIr {
     }
 
     /// `set:irdemo=1`.
-    pub fn add_demo(&mut self, media: &mut Media) -> bool {
+    pub fn add_demo(media: &mut Media) -> bool {
+        DEMO.iter().all(|(name, text)| Self::write_file(media, name, text))
+    }
+
+    /// Write a file into `/IR/`.
+    pub fn write_file(media: &mut Media, name: &str, text: &str) -> bool {
         let vol = media.volume();
         let _ = block_on(vol.create_dir("/IR"));
-        let ok = DEMO.iter().all(|(name, text)| {
-            let Ok(mut f) = block_on(vol.open(&format!("/IR/{name}"), OpenMode::Truncate)) else {
-                return false;
-            };
-            block_on(vol.write(&mut f, text.as_bytes())).is_ok() && block_on(vol.close(f)).is_ok()
-        });
-        ok && block_on(vol.flush()).is_ok()
+        let Ok(mut f) = block_on(vol.open(&format!("/IR/{name}"), OpenMode::Truncate)) else {
+            return false;
+        };
+        block_on(vol.write(&mut f, text.as_bytes())).is_ok()
+            && block_on(vol.close(f)).is_ok()
+            && block_on(vol.flush()).is_ok()
     }
 
     /// `set:irclear=1`.

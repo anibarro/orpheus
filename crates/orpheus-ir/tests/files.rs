@@ -1,12 +1,15 @@
 //! Remote files in every format, the built-in remotes, the search and the
 //! deck (press, hold, macros, favourites).
 
-use orpheus_ir::deck::{STEP_PAUSE, SendError};
+use orpheus_ir::deck::{Order, STEP_PAUSE, SendError};
 use orpheus_ir::layouts::LAYOUTS;
 use orpheus_ir::receiver::{Demod, Frame, decode, pairs};
 use orpheus_ir::remote::{LoadError, MAX_TEXT, encode};
 use orpheus_ir::search::{Set, known};
+use orpheus_ir::signal::MAX_DURS;
 use orpheus_ir::{Code, Deck, Kind, Protocol, Remote, Signal};
+use orpheus_jack::limits::Limits;
+use orpheus_jack::{Engine, Mode};
 
 struct File {
     text: Vec<u8>,
@@ -261,9 +264,11 @@ fn search_sets() {
 
 // ---- the deck ----
 
-/// Run the deck's output and clock; returns the frames received.
+/// Run the deck, the jack's engine and the clock; returns the frames
+/// received.
 struct Bench {
     deck: Deck,
+    engine: Engine<MAX_DURS>,
     demod: Demod,
     samples: u64,
 }
@@ -273,7 +278,8 @@ impl Bench {
         let mut deck = Deck::new();
         deck.buffer()[..text.len()].copy_from_slice(text.as_bytes());
         deck.open(text.len(), false).unwrap();
-        Bench { deck, demod: Demod::new(48_000), samples: 0 }
+        let engine = Engine::new(48_000, Limits::UNMEASURED);
+        Bench { deck, engine, demod: Demod::new(48_000), samples: 0 }
     }
 
     fn now(&self) -> u32 {
@@ -282,11 +288,23 @@ impl Bench {
 
     fn run(&mut self, ms: u32) {
         for _ in 0..ms {
+            if self.deck.out() && self.engine.mode() == Mode::Off {
+                self.deck.ended(self.now());
+            }
+            self.deck.poll(self.now()).unwrap();
+            match self.deck.order() {
+                Some(Order::Send { held }) => {
+                    self.engine.key(self.deck.code(), held);
+                    self.deck.sent();
+                }
+                Some(Order::Release) => self.engine.release_key(),
+                Some(Order::Stop) => self.engine.stop(),
+                None => {}
+            }
             let mut b = [[0; 2]; 48];
-            self.deck.render(&mut b);
+            self.engine.render(&mut b);
             self.demod.push(&b);
             self.samples += 48;
-            self.deck.poll(self.now()).unwrap();
         }
     }
 
@@ -337,6 +355,37 @@ fn press_hold_release() {
     b.deck.press(0, b.now()).unwrap();
     b.run(20_200);
     assert!(!b.deck.active());
+}
+
+/// What the output is told: a code until it has it, a key let go of before
+/// that makes it a tap; one press after another needs no stop.
+#[test]
+fn orders() {
+    let mut d = Bench::new(FILE).deck;
+    assert_eq!(d.order(), None);
+    d.press(0, 0).unwrap();
+    assert_eq!(d.order(), Some(Order::Send { held: true }));
+    d.release();
+    // The output was not ready: again, once now.
+    assert_eq!(d.order(), Some(Order::Send { held: false }));
+    d.sent();
+    assert!(d.out() && d.order().is_none());
+    d.press(1, 0).unwrap();
+    assert_eq!(d.order(), Some(Order::Send { held: true }));
+    d.sent();
+    d.release();
+    assert_eq!((d.order(), d.order()), (Some(Order::Release), None));
+    d.stop();
+    assert_eq!((d.order(), d.order()), (Some(Order::Stop), None));
+    // Stopped before the output had it: nothing to stop.
+    d.press(0, 0).unwrap();
+    d.stop();
+    assert_eq!(d.order(), None);
+    // A refused code still ends the one before.
+    d.press(0, 0).unwrap();
+    d.sent();
+    d.press(2, 0).unwrap_err();
+    assert_eq!(d.order(), Some(Order::Stop));
 }
 
 #[test]

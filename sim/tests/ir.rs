@@ -2,8 +2,11 @@
 //! simulator's back end (`sim/src/ir.rs`), whose fake receiver decodes
 //! the samples that would go to the jack.
 
-use orpheus_apps::ir::FAVOURITES;
+use orpheus_apps::ir::{FAVOURITES, IrService, Lease};
+use orpheus_apps::jack::JackService;
+use orpheus_apps::services::{PlayerCmd, PlayerService};
 use orpheus_ir::receiver::Frame;
+use orpheus_jack::Mode;
 use orpheus_sim::AppSim;
 use orpheus_sim::games::read;
 use orpheus_ui::event::Source;
@@ -18,23 +21,23 @@ fn sim(script: &str) -> AppSim {
     s
 }
 
-const LIST: &str = "goto:Ir wait:50 expect-screen:IrList";
+const LIST: &str = "goto:JackTools down*2 ok wait:50 expect-screen:IrList";
 /// The built-in "TV · LG" (the second one), without files on the card.
-const LG: &str = "goto:Ir wait:50 down*3 ok wait:50 expect-screen:IrRemote";
+const LG: &str = "goto:JackTools down*2 ok wait:50 down*3 ok wait:50 expect-screen:IrRemote";
 /// "Living room.txt" of the demo files (the third, after Hi-fi and Lamp).
-const ROOM: &str = "set:irdemo=1 goto:Ir wait:50 down*4 ok wait:50 expect-screen:IrRemote";
+const ROOM: &str = "set:irdemo=1 goto:JackTools down*2 ok wait:50 down*4 ok wait:50 expect-screen:IrRemote";
 const POWER: Frame = Frame::Nec([4, 0xFB, 8, 0xF7]);
 
 /// A tap sends the code once; OK held repeats it until it comes up.
 #[test]
 fn a_tap_and_a_held_key() {
     let mut s = sim(LG);
-    assert_eq!(s.sys.ir.state.title(), "TV · LG");
+    assert_eq!(s.sys.ir.state().title(), "TV · LG");
     run(&mut s, "ok wait:300");
     assert_eq!(s.sys.ir.frames(), [POWER]);
     assert!((s.sys.ir.carrier - 38_000.0).abs() < 30.0, "{} Hz", s.sys.ir.carrier);
     assert_eq!(s.sys.ir.unbalanced, 0);
-    assert_eq!(s.sys.ir.state.deck.last(), "NEC 4 8");
+    assert_eq!(s.sys.ir.state().deck.last(), "NEC 4 8");
     // The grid: right of Power is Mute.
     run(&mut s, "set:irclear=1 next hold:ok:1000 wait:300");
     let f = s.sys.ir.frames();
@@ -49,7 +52,7 @@ fn a_tap_and_a_held_key() {
 #[test]
 fn files_of_the_card() {
     let mut s = sim(&format!("set:irdemo=1 {LIST}"));
-    let files = &s.sys.ir.state.files;
+    let files = &s.sys.ir.state().files;
     let v: Vec<&str> = (0..files.len()).map(|i| files.get(i).unwrap()).collect();
     assert_eq!(v, ["Hi-fi.conf", "Lamp.csv", "Living room.txt", "Pronto.hex"]);
     for (downs, ok, frame) in [
@@ -71,7 +74,7 @@ fn macros_and_refusals() {
     // The grid of two columns: Film is the sixth button, Off the seventh,
     // Old lamp the eighth.
     let mut s = sim(ROOM);
-    assert_eq!(s.sys.ir.state.title(), "Living room");
+    assert_eq!(s.sys.ir.state().title(), "Living room");
     run(&mut s, "down*2 next ok wait:3000");
     let amp =
         |function| move |f: &Frame| matches!(*f, Frame::Rc5 { device: 16, function: g, .. } if g == function);
@@ -100,7 +103,7 @@ fn favourites() {
     run(&mut s, "menu ok wait:50 set:irclear=1 ok wait:300");
     assert_eq!(s.sys.ir.frames(), [Frame::Nec([4, 0xFB, 9, 0xF6])]);
     run(&mut s, "menu ok wait:50 ok wait:300");
-    assert!(s.sys.ir.state.deck.remote().buttons().is_empty());
+    assert!(s.sys.ir.state().deck.remote().buttons().is_empty());
     assert_eq!(read(&mut s.sys.media, FAVOURITES).unwrap(), b"");
     // Nothing else was written, and only under /.orpheus.
     assert_eq!(s.sys.media.ls("/.orpheus/ir").unwrap(), ["Favourites.txt"]);
@@ -110,7 +113,9 @@ fn favourites() {
 /// kept as a favourite.
 #[test]
 fn find_a_code() {
-    let mut s = sim("goto:Ir wait:50 down ok wait:50 expect-screen:IrSearch ok wait:1500 ok wait:300");
+    let mut s = sim(
+        "goto:JackTools down*2 ok wait:50 down ok wait:50 expect-screen:IrSearch ok wait:1500 ok wait:300",
+    );
     assert_eq!(s.sys.ir.frames(), [Frame::Samsung([7, 7, 2, 0xFD]), POWER]);
     run(&mut s, "wait:3000");
     assert_eq!(s.sys.ir.frames().len(), 2, "it stays stopped");
@@ -123,20 +128,96 @@ fn find_a_code() {
     assert_eq!(s.sys.ir.frames(), [Frame::Nec([0, 255, 8, 247])]);
 }
 
-/// The music waits while something is sent; leaving the app by a long
-/// Back stops the macro and gives the memory back.
+/// A row of the jack tools; Back returns there, and the generator has the
+/// output again.
+#[test]
+fn from_the_jack_tools_and_back() {
+    let mut s = sim("set:jack=on set:0x121D=1 prev*2 ok wait:50 expect-screen:JackTools down*2 ok wait:50 \
+         expect-screen:IrList");
+    assert!(s.sys.jack().kept, "the output is taken with the app");
+    run(
+        &mut s,
+        "down*3 ok wait:50 ok wait:300 back wait:50 expect-screen:IrList back wait:50 expect-screen:JackTools",
+    );
+    assert_eq!(s.sys.ir.frames(), [POWER]);
+    assert!(!s.sys.jack.on() && s.sys.ir_lease() == Lease::No);
+    run(&mut s, "up*2 ok wait:50 expect-screen:Generator ok wait:100");
+    assert_eq!(s.sys.jack().mode, Mode::Generator);
+    assert!(!s.sys.jack().kept);
+}
+
+/// Opening the app stops the music, its place is kept; leaving it by a
+/// long Back stops the macro and gives output and memory back.
 #[test]
 fn music_and_leaving() {
     let mut s = sim("set:queue=takk wait:300");
     let source = |s: &AppSim| s.sys.media.state().source;
     assert_eq!(source(&s), Source::Playing);
-    run(&mut s, &format!("{ROOM} down*2 next ok wait:300"));
+    run(&mut s, LIST);
     assert_eq!(source(&s), Source::Paused);
+    run(&mut s, &format!("goto:Home {ROOM} down*2 next ok wait:300"));
     assert!(s.sys.ir.busy());
     run(&mut s, "hold:back wait:50 expect-screen:Home wait:3000");
-    assert!(!s.sys.ir.busy());
     assert_eq!(s.sys.ir.frames(), [POWER]);
-    assert!(s.sys.ir.state.source.is_none(), "given up");
+    assert!(!s.sys.jack.on() && s.sys.ir_lease() == Lease::No);
+}
+
+/// Music started while the search runs takes the output and keeps it: the
+/// search is over, the screen says so and OK goes on; leaving instead
+/// leaves the music alone.
+#[test]
+fn the_player_takes_the_output() {
+    let source = |s: &AppSim| s.sys.media.state().source;
+    for screen in ["down ok wait:50 expect-screen:IrSearch ok wait:700", "down*3 ok wait:50 ok wait:300", ""]
+    {
+        let mut s = sim(&format!("set:queue=takk wait:300 {LIST} {screen}"));
+        s.sys.command(PlayerCmd::PlayPause);
+        run(&mut s, "wait:100 set:irclear=1 wait:3000");
+        assert_eq!(source(&s), Source::Playing, "{screen}");
+        assert_eq!((s.sys.ir_lease(), s.sys.ir.samples), (Lease::Lost, 0), "{screen}");
+        assert!(!s.sys.jack.on());
+        let mut left = sim(&format!("set:queue=takk wait:300 {LIST} {screen}"));
+        left.sys.command(PlayerCmd::PlayPause);
+        run(&mut left, "wait:100 goto:Home wait:50");
+        assert_eq!((source(&left), left.sys.ir_lease()), (Source::Playing, Lease::No), "{screen}");
+        run(&mut s, "ok wait:50");
+        assert_eq!((source(&s), s.sys.ir_lease()), (Source::Paused, Lease::Here), "{screen}");
+        run(&mut s, "wait:300 ok wait:300");
+        assert_eq!(s.sys.ir.frames().is_empty(), screen.is_empty(), "{screen}");
+    }
+}
+
+/// One owner of the output, one set of limits: the volume limit holds for
+/// codes too, "Line level" lifts it.
+#[test]
+fn the_volume_limit_holds() {
+    let peak = |set: &str| {
+        let mut s = sim(&format!("{set} {LG}"));
+        s.sys.jack.capture = Some(Vec::new());
+        run(&mut s, "ok wait:200");
+        let c = s.sys.jack.capture.take().unwrap();
+        c.iter().map(|f| i32::from(f[0]).abs()).max().unwrap()
+    };
+    assert!(peak("wait:1") > 32_000);
+    let low = peak("set:0x0107=20");
+    // Step 20 is 15 dB below step 30.
+    assert!((5700..5900).contains(&low), "{low}");
+    assert!(peak("set:0x0107=20 set:0x121C=1") > 32_000);
+}
+
+/// A learned code as long as an air conditioner's goes out whole.
+#[test]
+fn a_long_raw_code() {
+    let bits: String = (0..290).map(|i| if i % 3 == 0 { " 450 1300" } else { " 450 420" }).collect();
+    let mut s = AppSim::new();
+    assert!(orpheus_sim::ir::SimIr::write_file(
+        &mut s.sys.media,
+        "Cool.txt",
+        &format!("Cool = raw 38000: 3500 1700{bits} 450 29000\n")
+    ));
+    run(&mut s, &format!("{LIST} down*2 ok wait:50 expect-screen:IrRemote ok wait:1000"));
+    let marks: usize = s.sys.ir.unknown.iter().map(Vec::len).sum();
+    assert_eq!(marks, 292);
 }
 
 mod settings_effects {
@@ -168,8 +249,11 @@ mod settings_effects {
         let mut s = sim(&format!("set:0x1301=1 {LG} hold:volup:600 wait:300"));
         assert!(s.sys.ir.frames().len() >= 5);
         // A remote without volume buttons leaves the keys alone.
-        run(&mut s, "goto:Home set:irclear=1 goto:Ir wait:50 down*8 ok wait:50 volup wait:200");
-        assert_eq!(s.sys.ir.state.title(), "CD player · RC5");
+        run(
+            &mut s,
+            "goto:Home set:irclear=1 goto:JackTools down*2 ok wait:50 down*8 ok wait:50 volup wait:200",
+        );
+        assert_eq!(s.sys.ir.state().title(), "CD player · RC5");
         assert!(s.sys.ir.frames().is_empty());
     }
 
@@ -184,12 +268,14 @@ mod settings_effects {
         }
         // A file without a layout is a list, or a grid if asked for.
         for (v, columns) in [(0, 1), (1, 1), (2, 3)] {
-            let s = sim(&format!("set:0x1302={v} set:irdemo=1 goto:Ir wait:50 down*2 ok wait:50"));
+            let s = sim(&format!(
+                "set:0x1302={v} set:irdemo=1 goto:JackTools down*2 ok wait:50 down*2 ok wait:50"
+            ));
             assert_eq!(orpheus_apps::ir::columns(&s.sys), columns, "{v}");
         }
         // Large text leaves room for two.
-        let s = sim("set:0x1001=1 goto:Ir wait:50 down*2 ok wait:50");
-        assert_eq!(s.sys.ir.state.title(), "TV · Samsung");
+        let s = sim("set:0x1001=1 goto:JackTools down*2 ok wait:50 down*2 ok wait:50");
+        assert_eq!(s.sys.ir.state().title(), "TV · Samsung");
         assert_eq!(orpheus_apps::ir::columns(&s.sys), 2);
     }
 
@@ -197,8 +283,10 @@ mod settings_effects {
     #[test]
     fn pace() {
         for (v, n) in [(0, 9), (1, 9), (2, 5), (3, 3)] {
-            let s = sim(&format!("set:0x1303={v} goto:Ir wait:50 down ok wait:50 ok wait:10000"));
-            let sent = usize::from(s.sys.ir.state.deck.search.index) + 1;
+            let s = sim(&format!(
+                "set:0x1303={v} goto:JackTools down*2 ok wait:50 down ok wait:50 ok wait:10000"
+            ));
+            let sent = usize::from(s.sys.ir.state().deck.search.index) + 1;
             assert_eq!(sent, n, "{v}");
             assert_eq!(orpheus_apps::ir::pace(&s.sys), orpheus_apps::ir::PACE_MS[v]);
         }

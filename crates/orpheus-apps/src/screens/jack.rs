@@ -95,9 +95,13 @@ pub enum JackList {
     Page(u8),
 }
 
-/// The tools: label, whether it needs the card, screen. A new tool (the
-/// infrared remote) is a row here.
-const TOOLS: &[(Str, ScreenId)] = &[(Str::JackGenerator, JACK_GEN), (Str::JackPeripherals, PERIPHERALS)];
+/// The tools: label, screen. A new tool is a row here.
+const TOOLS: &[(Str, ScreenId)] = &[
+    (Str::JackGenerator, JACK_GEN),
+    (Str::JackPeripherals, PERIPHERALS),
+    #[cfg(feature = "ir")]
+    (Str::IrTitle, super::IR),
+];
 
 const M_SAVE: u16 = 1;
 const M_DELETE: u16 = 2;

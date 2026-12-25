@@ -31,7 +31,7 @@ fn section<'a>(l: &'a Layout, symbol: &str) -> Result<&'a pagelink::SectionInfo>
 }
 
 pub fn run() -> Result<String> {
-    crate::build::cargo_build(BIN, BIN, true, None)?;
+    crate::buildstate::build(BIN, BIN, true, None)?;
     let opts = |name: &str, paged: &[&str]| Options {
         bin: BIN.into(),
         release: true,

@@ -104,7 +104,11 @@ pub fn check(elf: &Path, map: &Path, bin: &str) -> Result<Report> {
 pub fn cmd(args: &mut Args) -> Result<String> {
     let bin = args.value("bin").unwrap_or_else(|| "firmware".into());
     let a = artefacts(&bin);
-    let elf = args.value("elf").map_or(a.elf, Into::into);
+    let explicit = args.value("elf");
+    if explicit.is_none() {
+        crate::buildstate::require(&bin)?;
+    }
+    let elf = explicit.map_or(a.elf, Into::into);
     let map = args.value("map").map_or(a.map, Into::into);
     if !elf.exists() || !map.exists() {
         bail!("{} / {} missing; run `cargo xtask build` (or pagelink) first", elf.display(), map.display());

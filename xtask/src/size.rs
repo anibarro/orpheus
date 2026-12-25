@@ -152,6 +152,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let check = args.flag("check");
     let bin = args.value("bin").unwrap_or_else(|| "firmware".into());
     let explicit = args.value("elf").map(PathBuf::from);
+    if explicit.is_none() {
+        crate::buildstate::require(&bin)?;
+    }
     let elf = explicit.clone().unwrap_or_else(|| artefacts(&bin).elf);
     if !elf.exists() {
         bail!("{} does not exist; run `cargo xtask build` first", elf.display());

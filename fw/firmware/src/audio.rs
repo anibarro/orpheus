@@ -3498,7 +3498,11 @@ static PUT_LEN: AtomicU32 = AtomicU32::new(0);
 /// Who may touch the halves (`devchan::upload::Gate`, RAM-1): the USB task
 /// enters it to write one; the upload loop closes it and waits until the
 /// USB task has left before the arena is anybody else's.
-static GATE: orpheus_proto::devchan::upload::Gate = orpheus_proto::devchan::upload::Gate::new();
+static GATE: orpheus_proto::devchan::upload::Gate =
+    orpheus_proto::devchan::upload::Gate::new(|| GATE_LEFT.signal(()));
+/// Somebody left [`GATE`] (it stays set until the next look).
+static GATE_LEFT: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
 /// The halves of the open upload (`upload`'s arena); valid inside the gate.
 static STAGING: core::sync::atomic::AtomicPtr<u8> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 /// The upload is closing: a bulk transfer in progress is given up.
@@ -3609,11 +3613,20 @@ pub async fn bulk_feed(ep: &mut atj2157_hal::usb::EndpointOut, total: u32) -> bo
 /// The upload ends: no more writes into the halves, and the one in progress
 /// (a chunk's copy, a bulk transfer's DMA) over. Only then is the arena
 /// this task's alone again.
+///
+/// The USB task leaves at its next poll. If it has not after 3 s, it is
+/// asked to start its controller afresh, which drops the transfer; the arena
+/// is never handed on under it. (If thread mode does not run at all, the
+/// watchdog is not fed either.)
 async fn end_staging() {
     GATE.close();
     UPLOAD_ENDS.signal(());
     while GATE.busy() {
-        Timer::after_micros(500).await;
+        // Not a timer's poll: this task preempts the one it waits for, and
+        // one short enough kept evicting its code (02 §3.2).
+        if let Either::Second(()) = select(GATE_LEFT.wait(), Timer::after_secs(3)).await {
+            crate::usbdev::request_recovery(orpheus_proto::devchan::usb::ERR_BULK);
+        }
     }
 }
 

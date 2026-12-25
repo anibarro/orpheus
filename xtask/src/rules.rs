@@ -13,6 +13,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::banks::BankRules;
 use crate::linkgraph::demangle;
 use crate::linkmap::InputSection;
 
@@ -85,6 +86,8 @@ struct BinRules {
     paged: Patterns,
     #[serde(default)]
     cold: Patterns,
+    #[serde(default)]
+    banks: BankRules,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -119,6 +122,8 @@ pub struct Rules {
     /// instead of the code window, unless a `hot.toml` cluster claims it or
     /// it is larger than a rodata group.
     pub cold: Patterns,
+    /// Code banks (PG-4: 02 §3.7).
+    pub banks: BankRules,
 }
 
 impl Rules {
@@ -135,12 +140,14 @@ impl Rules {
             resident: f.resident,
             paged: f.paged,
             cold: f.cold,
+            banks: BankRules::default(),
         };
         if let Some(b) = f.bin.get(bin) {
             r.roots.extend(b.roots.iter().cloned());
             r.resident.extend(&b.resident);
             r.paged.extend(&b.paged);
             r.cold.extend(&b.cold);
+            r.banks = b.banks.clone();
         }
         Ok(r)
     }

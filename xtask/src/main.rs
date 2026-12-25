@@ -5,6 +5,7 @@
 //! one-line verdict last.
 
 mod args;
+mod banks;
 mod brand;
 mod bt_controller;
 mod build;

@@ -1362,6 +1362,8 @@ name = "orpheus-ui"
 version = "0.1.0"
 dependencies = [
  "embedded-graphics-core",
+ "proptest",
+ "zeroize",
 ]
 
 [[package]]

@@ -71,6 +71,7 @@ use orpheus_index::Progress;
 use orpheus_index::card::{CardIo, Handles, Mode};
 use orpheus_player::image::{IMAGE_LEN, decode_queue, encode_queue, queue_file_len};
 use orpheus_player::{Command, Event, TrackRef};
+use orpheus_proto::devchan::upload::STAGE_HALF;
 use orpheus_proto::hash::crc32_update;
 use orpheus_ui::event::Source;
 use static_cell::ConstStaticCell;
@@ -3518,9 +3519,32 @@ async fn request_flow(
 /// A staging half handed to the card task (`devchan::upload`, PERF-SD):
 /// its bytes << 1 | which half; 0 = none. The two halves are the first
 /// 32 KiB of the decoder arena, idle while the card task runs the upload
-/// loop (and only then is `UPLOADING` set).
+/// loop (and only then is [`GATE`] open).
 static PUT_LEN: AtomicU32 = AtomicU32::new(0);
-static UPLOADING: AtomicBool = AtomicBool::new(false);
+/// Who may touch the halves (`devchan::upload::Gate`, RAM-1): the USB task
+/// enters it to write one; the upload loop closes it and waits until the
+/// USB task has left before the arena is anybody else's.
+static GATE: orpheus_proto::devchan::upload::Gate = orpheus_proto::devchan::upload::Gate::new();
+/// The halves of the open upload (`upload`'s arena); valid inside the gate.
+static STAGING: core::sync::atomic::AtomicPtr<u8> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+/// The upload is closing: a bulk transfer in progress is given up.
+static UPLOAD_ENDS: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
+
+/// Bytes `at..at + n` of the staging halves.
+///
+/// # Safety
+/// The caller is inside [`GATE`] and writes a half that is not handed over
+/// (`PUT_LEN`), or is the upload loop: with a half handed over to it, or
+/// after closing the gate and seeing nobody inside.
+unsafe fn staged(at: usize, n: usize) -> &'static mut [u8] {
+    let at = at.min(2 * STAGE_HALF);
+    let n = n.min(2 * STAGE_HALF - at);
+    // SAFETY: the loop published its arena's first `2 * STAGE_HALF` bytes
+    // (length checked there) for as long as the upload runs; the caller's
+    // promise makes these bytes its own.
+    unsafe { core::slice::from_raw_parts_mut(STAGING.load(Ordering::Acquire).add(at), n) }
+}
 static PUT_SIGNAL: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
     embassy_sync::signal::Signal::new();
 /// The staging state (the USB task's; the card task reads it at the end).
@@ -3535,9 +3559,7 @@ static STAGE: critical_section::Mutex<core::cell::Cell<orpheus_proto::devchan::u
 /// staging half being filled; a full half goes to the card task.
 pub fn put_chunk(seq: u16, data: &[u8]) -> bool {
     use orpheus_proto::devchan::upload::Put;
-    if !UPLOADING.load(Ordering::Acquire) {
-        return false;
-    }
+    let Some(_inside) = GATE.enter() else { return false };
     let busy = PUT_LEN.load(Ordering::Acquire) != 0;
     let d = critical_section::with(|cs| {
         let c = STAGE.borrow(cs);
@@ -3555,17 +3577,18 @@ pub fn put_chunk(seq: u16, data: &[u8]) -> bool {
             at
         }
     };
-    // SAFETY: while UPLOADING is set the card task reads the arena's
-    // staging halves only from a half handed over in PUT_LEN, which
-    // `Stage::put` never fills until the card task cleared PUT_LEN.
-    unsafe { (&mut (*(&raw mut POOL)).arena)[at..at + data.len()].copy_from_slice(data) };
+    // SAFETY: inside the gate; the card task reads a half only once it is
+    // handed over in PUT_LEN, and `Stage::put` never fills that one until
+    // the card task cleared PUT_LEN.
+    let to = unsafe { staged(at, data.len()) };
+    to.copy_from_slice(&data[..to.len()]);
     PUT_SIGNAL.signal(());
     true
 }
 
 /// An upload is open (`fcreate`): chunks or a bulk upload are taken.
 pub fn uploading() -> bool {
-    UPLOADING.load(Ordering::Acquire)
+    GATE.is_open()
 }
 
 /// A bulk upload (PERF-SD round 2, `fput N`): `total` bytes from the
@@ -3575,20 +3598,26 @@ pub fn uploading() -> bool {
 /// handed over as a half of chunks is. `false`: the upload closed, or the
 /// endpoint failed (the host's transfer timed out).
 pub async fn bulk_feed(ep: &mut atj2157_hal::usb::EndpointOut, total: u32) -> bool {
-    use orpheus_proto::devchan::upload::{STAGE_HALF, pieces};
+    use orpheus_proto::devchan::upload::pieces;
+    // Inside for the whole transfer: left when this future ends or is
+    // dropped, after the DMA (the read's guard) has stopped.
+    let Some(_inside) = GATE.enter() else { return false };
     for (half, n) in pieces(u64::from(total)) {
         if !uploading() {
             return false;
         }
         let at = usize::from(half) * STAGE_HALF;
-        // SAFETY: while UPLOADING is set the card task reads a staging half
-        // only after it is handed over in PUT_LEN; this half was handed
-        // over two pieces ago and written before the last piece was handed
-        // over (the wait below), and no chunk fills a half meanwhile (the
-        // host sends either chunks or a bulk upload).
-        let buf = unsafe { &mut (&mut (*(&raw mut POOL)).arena)[at..at + n] };
-        if ep.read_exact(buf).await.is_err() {
-            return false;
+        // SAFETY: inside the gate; the card task reads a half only once it
+        // is handed over in PUT_LEN; this half was handed over two pieces
+        // ago and written before the last piece was handed over (the wait
+        // below), and no chunk fills a half meanwhile (one at a time
+        // inside).
+        let buf = unsafe { staged(at, n) };
+        // The upload can end while the host still sends (another command,
+        // a failed card write): the read is dropped, its DMA with it.
+        match select(ep.read_exact(buf), UPLOAD_ENDS.wait()).await {
+            Either::First(Ok(_)) => {}
+            _ => return false,
         }
         // The other half's card write first.
         while PUT_LEN.load(Ordering::Acquire) != 0 {
@@ -3601,6 +3630,17 @@ pub async fn bulk_feed(ep: &mut atj2157_hal::usb::EndpointOut, total: u32) -> bo
         PUT_SIGNAL.signal(());
     }
     true
+}
+
+/// The upload ends: no more writes into the halves, and the one in progress
+/// (a chunk's copy, a bulk transfer's DMA) over. Only then is the arena
+/// this task's alone again.
+async fn end_staging() {
+    GATE.close();
+    UPLOAD_ENDS.signal(());
+    while GATE.busy() {
+        Timer::after_micros(500).await;
+    }
 }
 
 /// Upload loop (`fcreate PATH`): appends chunks until `fclose` arrives as
@@ -3618,11 +3658,16 @@ async fn upload(vol: &mut Volume<'static, Card>, arena: &mut [u8], path: &str) {
             return;
         }
     };
-    use orpheus_proto::devchan::upload::{STAGE_HALF, Stage};
+    use orpheus_proto::devchan::upload::Stage;
     let mut total = 0u64;
     PUT_LEN.store(0, Ordering::Release);
     critical_section::with(|cs| STAGE.borrow(cs).set(Stage::default()));
-    UPLOADING.store(true, Ordering::Release);
+    // The halves are lent to the USB task until `end_staging`; this loop
+    // reaches them only through `staged` meanwhile.
+    let Some(halves) = arena.get_mut(..2 * STAGE_HALF) else { return };
+    STAGING.store(halves.as_mut_ptr(), Ordering::Release);
+    UPLOAD_ENDS.reset();
+    GATE.open();
     reply(|w| {
         w.s(b"put 0");
     });
@@ -3633,11 +3678,13 @@ async fn upload(vol: &mut Volume<'static, Card>, arena: &mut [u8], path: &str) {
                 let p = PUT_LEN.load(Ordering::Acquire) as usize;
                 if p > 0 {
                     let at = (p & 1) * STAGE_HALF;
-                    let r = vol.write(&mut f, &arena[at..at + (p >> 1)]).await;
+                    // SAFETY: this half was handed over (PUT_LEN) and is not
+                    // written again until PUT_LEN is cleared below.
+                    let r = vol.write(&mut f, unsafe { staged(at, p >> 1) }).await;
                     PUT_LEN.store(0, Ordering::Release);
                     let n = p >> 1;
                     if r.is_err() {
-                        UPLOADING.store(false, Ordering::Release);
+                        end_staging().await;
                         reply(|w| {
                             w.s(b"put write failed");
                         });
@@ -3653,14 +3700,15 @@ async fn upload(vol: &mut Volume<'static, Card>, arena: &mut [u8], path: &str) {
             Either3::Second(c) => Some(c),
             Either3::Third(()) => None,
         };
-        UPLOADING.store(false, Ordering::Release);
+        end_staging().await;
         // What is still staged: a half handed over, then the one filling.
         let st = critical_section::with(|cs| STAGE.borrow(cs).get());
         let p = PUT_LEN.swap(0, Ordering::AcqRel) as usize;
         let mut ok = true;
         for (at, n) in [((p & 1) * STAGE_HALF, p >> 1), (usize::from(st.half) * STAGE_HALF, st.fill)] {
             if n > 0 {
-                ok &= vol.write(&mut f, &arena[at..at + n]).await.is_ok();
+                // SAFETY: the gate is closed and nobody is inside.
+                ok &= vol.write(&mut f, unsafe { staged(at, n) }).await.is_ok();
                 total += n as u64;
             }
         }

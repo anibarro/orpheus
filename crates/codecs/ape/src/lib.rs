@@ -201,7 +201,10 @@ impl ApeDecoder<'_> {
     /// Start the current frame.
     fn begin(&mut self, src: &mut dyn ByteSource) -> Result<(), Need> {
         if self.jump {
-            // To the first known frame not before the read position.
+            // To the first known frame not before the read position. (Only
+            // every `stride`-th is in the table, which has a fixed size: a
+            // damaged header's frame count is not walked.)
+            self.frame = self.frame.checked_next_multiple_of(self.stride).unwrap_or(u32::MAX);
             let (at, odd) = loop {
                 if self.frame >= self.head.frames {
                     self.ended = true;
@@ -213,7 +216,7 @@ impl ApeDecoder<'_> {
                         break (at, odd);
                     }
                 }
-                self.frame += 1;
+                self.frame = self.frame.saturating_add(self.stride);
             };
             // It may start in the word read last.
             let mut word = self.word.all;
@@ -581,10 +584,11 @@ impl<'a> Decoder<'a> for ApeDecoder<'a> {
         self.ended = to >= total;
         if !self.ended {
             let mut k = (to / u64::from(self.head.frame_len)) as u32;
+            k -= k % self.stride;
             let at = loop {
                 match self.entry(k) {
                     Some(e) => break e,
-                    None => k -= 1,
+                    None => k = k.saturating_sub(self.stride),
                 }
             };
             self.frame = k;

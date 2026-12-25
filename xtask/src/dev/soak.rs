@@ -2772,7 +2772,7 @@ pub fn session(rig: &mut dyn Rig, ctx: &mut Ctx, c: &Config, homes: &[Vec<u16>])
 /// The firmware's test command length (`audio::CMD_LEN`).
 const CMD_LEN: usize = 120;
 
-const AUDIO: [&str; 9] = ["mp3", "flac", "ogg", "oga", "opus", "wav", "spx", "m4a", "aac"];
+const AUDIO: [&str; 11] = ["mp3", "flac", "ogg", "oga", "opus", "wav", "spx", "m4a", "aac", "wv", "ape"];
 
 /// Folders with at least two audio files: the fixtures, then the card's
 /// (breadth first from `/`, at most `max_ls` listings, `max` folders).

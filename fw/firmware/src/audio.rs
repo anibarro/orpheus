@@ -2454,6 +2454,7 @@ async fn play_file(
                 Err(OpenError::NeedData(_)) if !ring.eof() => {
                     ring.fill(vol, None).await;
                 }
+                Err(OpenError::Unsupported(u)) => return Err(u.reason().as_bytes()),
                 Err(_) => return Err(b"unsupported stream"),
             }
         }
@@ -2497,11 +2498,13 @@ async fn play_file(
     let sound_gen = media::SOUND_GEN.load(Ordering::Acquire);
     // Vorbis and Opus need High at the moment (paged decoders), and so do
     // the sources the chain decimates (TTS-3b: a 96 kHz FLAC was given up
-    // at Base); FLAC needs Mid (AQ-0: it underran at Base).
+    // at Base); FLAC needs Mid (AQ-0: it underran at Base). WavPack and
+    // Monkey's Audio by estimate (AU-11, 04 §4.3): up to about 1,000 and
+    // 1,700 cycles per frame.
     use orpheus_power::governor::{Decoding, track_floor};
     let d = match codec_name(ext) {
-        "Vorbis" | "Opus" => Decoding::Paged,
-        "FLAC" => Decoding::Blocky,
+        "Vorbis" | "Opus" | "APE" => Decoding::Paged,
+        "FLAC" | "WavPack" => Decoding::Blocky,
         _ => Decoding::Light,
     };
     CODEC_FLOOR.store(track_floor(d, info.rate), Ordering::Relaxed);

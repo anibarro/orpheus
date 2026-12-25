@@ -385,3 +385,69 @@ fn regress_ape_frame_after_a_bad_checksum() {
         assert!(out.len() > tail && out[out.len() - tail..] == want[2 * LEN..], "{n}");
     }
 }
+
+/// 2026-12-25, found by the conformance crate's `ape_header_fields_at_
+/// their_edges`: a damaged header with four billion frames held a seek, and
+/// the way on after a damaged frame, for as many steps (seconds on a PC,
+/// minutes on the player).
+#[test]
+fn regress_ape_frame_count_is_not_walked() {
+    let mut f = FAST.to_vec();
+    f[64..68].copy_from_slice(&u32::MAX.to_le_bytes());
+    f[3000] ^= 0x10;
+    let t = std::time::Instant::now();
+    let mut src = SliceSource::new(&f);
+    let mut arena = std::vec![0u8; arena_for(u32::MAX)];
+    let (mut d, info) = ApeDecoder::open(&mut src, &mut arena, &HINT).unwrap();
+    for _ in 0..20 {
+        let to = info.frames.unwrap() - 5;
+        assert_eq!(d.seek(&mut src, to).unwrap(), SeekStep::Done(to));
+        while !matches!(d.decode(&mut src), Ok(Step::EndOfStream)) {}
+    }
+    assert!(t.elapsed().as_secs() < 5);
+}
+
+/// More frames than the table keeps (two hours of audio): every second one
+/// is known.
+#[test]
+fn seeks_in_a_file_with_more_frames_than_entries() {
+    const LEN: usize = 9;
+    let pcm = treble(LEN * (ENTRIES + 700) + 4, 2);
+    let want: Vec<i32> = pcm.iter().map(|&s| s << 8).collect();
+    let mut f = encoder::encode(&pcm, 1000, LEN, false);
+    let total = (pcm.len() / 2) as u64;
+    let mut at = |f: &[u8], to: u64| {
+        let mut src = SliceSource::ring(f, 16 * 1024);
+        let mut arena = std::vec![0u8; arena_for(u32::MAX)];
+        let (mut d, info) = ApeDecoder::open(&mut src, &mut arena, &HINT).unwrap();
+        assert_eq!(info.frames, Some(total));
+        while let SeekStep::NeedData(_) = d.seek(&mut src, to).unwrap() {
+            src.trickle(4096);
+        }
+        let mut out = Vec::new();
+        while out.len() < 200 {
+            match d.decode(&mut src) {
+                Ok(Step::Pcm(PcmBlock::I32(s))) => out.extend_from_slice(s),
+                Ok(Step::NeedData(_)) => {
+                    src.trickle(4096);
+                }
+                Ok(Step::EndOfStream) => break,
+                Ok(Step::Pcm(PcmBlock::I16(_))) => panic!(),
+                Err(_) => out.clear(),
+            }
+        }
+        out
+    };
+    for to in [0, 8, 9, 17, 18, 20_000, 20_005, 43_163, total - 5, total - 1] {
+        let out = at(&f, to);
+        let i = 2 * to as usize;
+        assert!(!out.is_empty() && out[..] == want[i..i + out.len()], "{to}");
+    }
+    // Frame 101 damaged: on from 102.
+    let table = |k: usize| u32::from_le_bytes(f[76 + 4 * k..][..4].try_into().unwrap()) as usize;
+    let b = table(101) - table(0);
+    let b = table(0) + (b ^ 3);
+    f[b] ^= 0x10;
+    let out = at(&f, 101 * LEN as u64);
+    assert_eq!(out[..], want[2 * 102 * LEN..][..out.len()]);
+}

@@ -641,7 +641,7 @@ impl BmWin {
 }
 
 pub static BROWSE: Mutex<RefCell<BrowseWin>> = Mutex::new(RefCell::new(BrowseWin::EMPTY));
-pub static TEXT: Mutex<RefCell<TextWin>> = Mutex::new(RefCell::new(TextWin::EMPTY));
+const _: () = assert!(TEXT_WIN <= orpheus_proto::prof::PARCEL_MAX);
 pub static PLAYER: Mutex<RefCell<PlayerSnap>> = Mutex::new(RefCell::new(PlayerSnap::IDLE));
 
 /// Indexed tags for the open track. Keep these separate from the UI snapshot.
@@ -1968,14 +1968,10 @@ impl Server {
                 }
             }
         }
-        let text = &*buf;
-        critical_section::with(|cs| {
-            let mut w = TEXT.borrow(cs).borrow_mut();
-            w.file = file;
-            w.offset = offset;
-            w.len = got as u32;
-            w.buf[..got].copy_from_slice(&text[..got]);
-        });
+        // To the UI through the profiler's block (RAM-1; `false` while a
+        // capture has it: the viewer asks again at the next key).
+        let head = [file.dir, file.index, offset, got as u32];
+        critical_section::with(|cs| atj2157_hal::prof::parcel_put(cs, head, &buf[..got]));
         ready(tag::TEXT);
     }
 

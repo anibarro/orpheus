@@ -191,10 +191,20 @@ A block passed by value through channels costs its size at every stop (the
 card's 512-byte bounce block did, five times).
 
 **Looked at and not built (RAM-1).** An *app slot* shared by foreground apps:
-the Books desk (7,696 B) is free while no book is open, and the text viewer
-(two windows of 1,556 B) and the games (1,736 B) could lie in it. Reading
-aloud goes on in the background, so the desk would be busy exactly while
-another app wants the slot; and none of the features now being built needs it.
+the Books desk (7,696 B) and shelf (5,484 B) are free while no book is open,
+and the text viewer (1,556 B) and the games (1,736 B) could lie in them.
+Reading aloud goes on in the background and reads its text through both, so
+they would be busy exactly while another app wants the slot. *One listing
+window* instead of two (`media::BROWSE` and the UI's copy, 3,616 B each): the
+card task fills its own over several chores while the screen shows the old
+one; with one, rows would blank while a folder is re-sorted during playback.
+*A decoder arena 960 B shorter* (Opus's transition and redundant frames are
+never both needed and could share a buffer): Opus fits, but a Vorbis or FLAC
+file that needs between 59,048 and 60,008 bytes would no longer play.
+
+**Text windows** travel from the card task to the UI through the profiler's
+block in SRAM3 (`orpheus_proto::prof::Share`): a capture always gets the
+block, and then a parcel not yet taken is lost and the viewer asks again.
 
 **The plan** was a lease allocator over 104 KiB with a partition table per
 mode:

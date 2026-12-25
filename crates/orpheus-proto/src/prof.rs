@@ -43,6 +43,8 @@
 //! interrupt: no panics (every index is checked), no loops but the
 //! thinning, no formatting.
 
+use core::sync::atomic::{AtomicU8, Ordering};
+
 use crate::{magic, rd32};
 
 /// Profiler block: SRAM3, the 2 KiB after the PCM ring
@@ -76,6 +78,67 @@ pub const RUNNING: u32 = 1 << 4;
 pub const BURST: u32 = 1 << 5;
 /// A burst capture filled the ring.
 pub const FULL: u32 = 1 << 6;
+
+/// The block's second use (RAM-1): while no capture runs it carries a
+/// *parcel*, a window of the text viewer on its way from the card task to
+/// the UI. This says whose the block is; the bytes are the HAL's
+/// (`atj2157_hal::prof`), which calls these inside a critical section.
+///
+/// A capture always gets the block: a parcel that nobody took yet is lost
+/// (the viewer shows its placeholder and asks
+/// again at the next key). While one runs no parcel is
+/// accepted.
+#[derive(Debug, Default)]
+pub struct Share(AtomicU8);
+
+const FREE: u8 = 0;
+const CAPTURE: u8 = 1;
+const PARCEL: u8 = 2;
+
+impl Share {
+    #[must_use]
+    pub const fn new() -> Share {
+        Share(AtomicU8::new(FREE))
+    }
+
+    /// Before a capture writes its first word. False if one has it already.
+    pub fn begin(&self) -> bool {
+        self.0.swap(CAPTURE, Ordering::AcqRel) != CAPTURE
+    }
+
+    /// The capture's writers have stopped (the block keeps it for the host
+    /// until the next parcel).
+    pub fn end(&self) {
+        if self.0.load(Ordering::Acquire) == CAPTURE {
+            self.0.store(FREE, Ordering::Release);
+        }
+    }
+
+    /// Before a parcel is written: false while a capture has the block. A
+    /// parcel not yet taken is replaced.
+    pub fn put(&self) -> bool {
+        if self.0.load(Ordering::Acquire) == CAPTURE {
+            return false;
+        }
+        self.0.store(PARCEL, Ordering::Release);
+        true
+    }
+
+    /// Before a parcel is read: true if there is one (once).
+    pub fn take(&self) -> bool {
+        if self.0.load(Ordering::Acquire) != PARCEL {
+            return false;
+        }
+        self.0.store(FREE, Ordering::Release);
+        true
+    }
+}
+
+/// Words of a parcel's own header, after a zero where a capture has its
+/// [`MAGIC`].
+pub const PARCEL_HEAD: usize = 4;
+/// Most bytes a parcel carries.
+pub const PARCEL_MAX: usize = SIZE - 4 * (1 + PARCEL_HEAD);
 
 /// Words per entry.
 pub const PC_WORDS: usize = 1;
@@ -344,6 +407,38 @@ mod tests {
 
     fn bytes(b: &Block) -> Vec<u8> {
         b.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// Every sequence of eight calls: a parcel is taken at most once and
+    /// only if no capture began after it was put; a running capture never
+    /// loses the block, and always gets it.
+    #[test]
+    fn a_parcel_and_a_capture_never_share_the_block() {
+        for mut code in 0..4u32.pow(8) {
+            let s = Share::new();
+            let (mut capture, mut parcel) = (false, false);
+            for _ in 0..8 {
+                match code % 4 {
+                    0 => {
+                        assert_eq!(s.begin(), !capture);
+                        (capture, parcel) = (true, false);
+                    }
+                    1 => {
+                        s.end();
+                        capture = false;
+                    }
+                    2 => {
+                        assert_eq!(s.put(), !capture);
+                        parcel |= !capture;
+                    }
+                    _ => {
+                        assert_eq!(s.take(), parcel);
+                        parcel = false;
+                    }
+                }
+                code /= 4;
+            }
+        }
     }
 
     #[test]

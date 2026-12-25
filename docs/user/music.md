@@ -64,18 +64,12 @@ What the player shows while playing is on [Now Playing](now-playing.md).
 `.mid`, `.midi`, `.kar` and `.rmi` files play from Music and Files like
 any other song, with pause and seek. The player's own synthesiser plays
 them with the project's own General MIDI sound set (32 sounds shared by
-the 128 instruments), so they sound different from a computer or a
-keyboard. A heavy file makes the player run its processor
-faster (up to 288 MHz in [Automatic](power.md)); if even that is not
+the 128 instruments), so they sound different from a computer.
+A heavy file makes the player run its processor faster (up to 288 MHz in [Automatic](power.md)); if even that is not
 enough, it leaves out the effects (chorus, delay, reverb) and then some
 notes rather than stop. The lyrics of `.kar` files show in the
 simulator; on the player that view is **in progress**.
 
-## Playlists
+## Not on the player yet
 
-Music › Playlists: [Playlists](playlists.md). Not on the player yet.
-
-## Not yet
-
-**In progress**: fades on skip, playback speed (hidden until it is
-built).
+[Playlists](playlists.md), playback [speed](now-playing.md).

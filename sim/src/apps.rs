@@ -2015,6 +2015,9 @@ impl HostServices {
         let on = |id| self.settings.get(id) != 0;
         let (gapless, auto, fade) = (on(id::GAPLESS), on(id::AUTO_BOOKMARK), on(id::FADE_ON_PAUSE));
         self.media.set_options(gapless, auto, fade);
+        let speed = usize::try_from(self.settings.get(id::SPEED)).ok();
+        let speed = speed.and_then(|i| orpheus_apps::settings::SPEEDS.get(i).copied());
+        self.media.set_speed(speed.unwrap_or(100));
     }
 
     /// The fake module's events as service events (and the status bar's

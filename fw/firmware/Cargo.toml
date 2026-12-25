@@ -65,6 +65,12 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
+# Now Playing › Speed (AU-6, 04 §5.1): the time stretch between the DSP
+# chain and the PCM ring (`src/audio/tempo.rs`). Off for now: with read aloud
+# and RAM-1 the room for code falls below its floor (`code_room_min_bytes`)
+# until PG-4 is in. Clippy it with `--features speed`. Without it the menus do
+# not offer Speed; fades and the Levels view are in either way.
+speed = ["orpheus-apps/speed"]
 # Playlists (UI-4b, 05 §7.1): their card work in the card task
 # (`src/playlists.rs`). Off until there is room for code again (PG-4): it
 # needs 25.6 KB of it. Without it the rows are not in the menus

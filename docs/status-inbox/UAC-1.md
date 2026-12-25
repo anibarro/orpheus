@@ -1,3 +1,66 @@
+### 2026-12-25 — UAC-4: the screen reader over the computer's sound (worker, no player)
+
+Owner's answer of 2026-12-25: the screen reader shall speak while the player
+is a sound card. Built as an overlay on the stream, not by taking the output:
+the alarm's way would have silenced the computer for every word. Nothing here
+has run on a player.
+
+* **One way for all the player's own voices** (06 §2.7, `orpheus_usb::uac::
+  desk`): the card task lays speech and an alarm's beeps over the next 3 ms of
+  the ring; the packets do not wait for it. Speech follows Speech volume and
+  Music while speaking (Paused silences the computer, which the player cannot
+  pause). The player's volume holds for the voice, the computer's for the
+  computer; where the one DAC volume has to move, it moves in under 12 ms of
+  silence at each end.
+* **Simulated** (`sim/tests/soundcard.rs`, `under_the_speech`): real speech, 44.1
+  and 48 kHz, clocks ±500 ppm apart, packets up to 0.7 ms and the card task
+  up to 1 ms late: no gap, never under 300 of 384 frames of reserve, every
+  sample of the speech heard once. Card task up to 40 ms late (`desk::tests`):
+  the voice has holes, the stream none.
+* **Recording**: neither the loopback source nor the microphone's or the
+  radio's samples get the voice added; the loopback is not lowered either.
+* **By ear**: Up/Down say "Output minus 2 dB" (they said nothing), Volume keys
+  the volume once; Back's question and both answers are spoken, also with the
+  screen dark. Spoken journey `sound_card`.
+* **Bugs fixed**, with `regress_` tests: "where am I" said a screen's summary
+  twice (every screen with one, so in the shipped firmware too); the end of
+  the computer's stream cut 2 ms out of an alarm's beep.
+* `usb-audio` no longer compiled at 028e134e (`Server::step` takes memory since
+  the playlists): it gets what the card's block leaves of the arena, and a
+  playlist's long work gives way to the next request.
+* Settings matrix: context `speech-sound-card`, ten settings.
+
+**Checks** (host at ac0fee42, clippy of the root workspace after it)
+
+* `cargo test --workspace`: 281 test binaries, 2,824 passed, 0 failed, 14
+  ignored. `settings-matrix --check`: 237 settings, 0 errors. fmt; clippy of
+  both workspaces, the firmware also with `usb-audio,jack`.
+* `site --check` **fails**, not by this work: `docs/user/music.md` has 617 words
+  (at most 600) since the merges up to 028e134e.
+* Clippy of the firmware with `--no-default-features --features usb-audio` (not
+  in the gate) fails: `Fw::read_aloud_on` is unused without `speech` (BOOK-3).
+* Not run: the complete gate, asan, miri, other packages' fuzz targets, the
+  player (`UAC-2-device.md`, step 15).
+
+**Bytes** (playlists, WavPack, APE, MP4 off, as in the shipped image)
+
+| | shipped set, off | shipped set, on | no read-aloud, off | no read-aloud, on | budget |
+|---|---|---|---|---|---|
+| resident | 61,420 B | — | 61,396 B | 65,868 B | 61,440 B |
+| .bss + .uninit | 146,576 B | — | 146,512 B | 146,572 B | 147,456 B |
+| stack margin | 4,360 B | — | 4,360 B | −312 B | 4,096 B |
+| code / rodata pages | 127 / 64 | 33 groups of 32 | 127 / 63 | 128 / 64 | 128 / 64 |
+| room for code | 23,533 B | none | 34,173 B | 6,665 B | 16,384 B |
+
+With the shipped features the image with `usb-audio` can no longer be laid out
+(paged code and rodata need 33 groups of 16 KiB, the last with 4,388 B; the
+window holds 32): it waits for PG-4. The other two columns leave `read-aloud`
+out to get the numbers at all. The feature now adds 4,472 B of resident code
+instead of 4,112 B: `apply_level` (254 B) and a longer `fade_out` (338 B) run
+with every packet. B's overlay has to hold them (second paged copies of
+`track`, 252 B, and `fade_out`, as approved; `apply_level` is called by the card
+task as well, so it needs one too).
+
 ### 2026-12-25 — UAC-1…4: the USB sound card, host side and firmware build (worker, no player)
 
 Nothing here has run on a player. The firmware feature `usb-audio` is off
@@ -53,7 +116,7 @@ aloud)
   screen while it is recorded, silence while the screen is dark, and Source ›
   No input.
 
-**What `usb-audio` needs** (`xtask build --features usb-audio`; merged tree
+**What `usb-audio` needed before the screen reader's part** (`xtask build --features usb-audio`; merged tree
 4457190c, WavPack and APE off)
 
 | | off | on | on, packet code not resident | budget | short (on) |

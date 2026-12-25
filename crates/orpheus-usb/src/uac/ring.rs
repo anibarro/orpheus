@@ -314,7 +314,7 @@ impl<'m> Player<'m> {
                 };
                 self.silent_from = self.levelled_to;
             }
-            let level = self.level as i64;
+            let level = i64::from(self.level);
             if let Some(c) = self.cell(self.ring.r + self.levelled_to.wrapping_sub(played)) {
                 c.set(both(c.get(), |s| ((i64::from(s) * level) >> 16) as i32));
             }

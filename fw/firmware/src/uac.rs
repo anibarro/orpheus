@@ -840,7 +840,7 @@ pub fn mic_wanted() -> bool {
 }
 
 /// Every UI loop, after its frame: the panel shows (or not) that the
-/// microphone is recorded.
+/// microphone is recorded, and the screen reader said so if it is on.
 pub fn mic_shown(shown: bool) {
     with(|e| e.hidden = e.options.source == Source::Microphone && !shown);
 }

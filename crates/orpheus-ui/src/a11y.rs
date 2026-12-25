@@ -42,6 +42,8 @@ use crate::text::StrBuf;
 use crate::widgets::bars::Status;
 use crate::widgets::list::{Accessory, Item, ListSource, ListView, Row};
 
+pub mod mic;
+
 /// What a focusable element is (spoken after its label and value).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Role {
@@ -1165,9 +1167,15 @@ impl Reader {
     }
 
     /// "Where am I": the screen's title (and what it is over), its
-    /// summary, the focus with its position, at Detailed verbosity.
-    pub fn where_am_i(&mut self, d: &Desc, cfg: &Config, sp: &mut dyn SpeechService) {
+    /// summary, the focus with its position, at Detailed verbosity. `mic`:
+    /// a computer records the microphone (`System::mic_wanted`), which is
+    /// said on every screen.
+    pub fn where_am_i(&mut self, d: &Desc, mic: bool, cfg: &Config, sp: &mut dyn SpeechService) {
         sp.stop();
+        if mic {
+            sp.configure(cfg);
+            sp.say(mic::BEGAN);
+        }
         self.context_line(d, Verbosity::Detailed);
         if d.layer != Layer::Screen && !d.under.is_empty() {
             let mut b = StrBuf::<64>::new();
@@ -1414,8 +1422,11 @@ mod tests {
         d.say("24 bit");
         d.focus(Role::Text, "In use");
         let mut sp = Log::default();
-        Reader::new().where_am_i(&d, &cfg, &mut sp);
+        Reader::new().where_am_i(&d, false, &cfg, &mut sp);
         assert_eq!(said(&sp), ["Sound card. 24 bit. In use"]);
+        sp.0.clear();
+        Reader::new().where_am_i(&d, true, &cfg, &mut sp);
+        assert_eq!(said(&sp), [mic::BEGAN, "Sound card. 24 bit. In use"]);
     }
 
     /// A volume key says the volume, not also the value on the screen that

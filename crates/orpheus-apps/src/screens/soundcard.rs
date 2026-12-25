@@ -490,7 +490,9 @@ impl<S: Services + ?Sized> Screen<S> for SoundCardScreen {
         }
         let info = cx.svc.sound_card();
         let c = &info.controls;
-        // The output's volume with it: said when Up or Down changes it.
+        // The output's volume: said when Up or Down changes it. The phase is
+        // a part of the value, which is not said when it changes by itself:
+        // a program may open and close its streams all day.
         let mut b = StrBuf::<64>::new();
         b.push_str(l.get(Str::Output));
         b.push(' ');
@@ -499,7 +501,9 @@ impl<S: Services + ?Sized> Screen<S> for SoundCardScreen {
         } else {
             push_db(c.play.volume, false, &mut b);
         }
-        d.focus(orpheus_ui::a11y::Role::Text, l.get(phase_label(info.phase))).value(b.as_str());
+        b.push_str(", ");
+        b.push_str(l.get(phase_label(info.phase)));
+        d.focus(orpheus_ui::a11y::Role::Text, l.get(Str::UsbAudio)).value(b.as_str());
         for (label, f) in
             [(l.get(Str::Output), info.play), (l.get(source_label(options(&*cx.svc).source)), info.capture)]
         {

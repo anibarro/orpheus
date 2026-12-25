@@ -81,6 +81,11 @@ mod reader {
         /// The reader was on, the keys locked, at the last look.
         pub(super) on: bool,
         locked: bool,
+        /// UAC-4: says that a computer records the microphone.
+        #[cfg(feature = "usb-audio")]
+        mic: a11y::mic::MicNotice,
+        #[cfg(feature = "usb-audio")]
+        mic_told: bool,
     }
 
     impl A11y {
@@ -93,6 +98,10 @@ mod reader {
                 pause: services::SpeechPause::new(),
                 on: false,
                 locked: false,
+                #[cfg(feature = "usb-audio")]
+                mic: a11y::mic::MicNotice::new(),
+                #[cfg(feature = "usb-audio")]
+                mic_told: false,
             }
         }
     }
@@ -160,7 +169,12 @@ mod reader {
             Chord::WhereAmI if cfg.on => {
                 let a = &mut ui.a11y;
                 ui.shell.describe(&mut *ui.fw, &mut a.desc);
-                a.reader.where_am_i(&a.desc, &cfg, &mut a.speech);
+                let mic = orpheus_ui::shell::System::mic_wanted(&*ui.fw);
+                a.reader.where_am_i(&a.desc, mic, &cfg, &mut a.speech);
+                #[cfg(feature = "usb-audio")]
+                if mic {
+                    a.mic.named();
+                }
             }
             Chord::TimeBattery if cfg.on => {
                 let st = orpheus_ui::shell::System::status(&*ui.fw);
@@ -216,6 +230,11 @@ mod reader {
             orpheus_apps::services::PlayerService::command(&mut *ui.fw, cmd);
             ui.settle();
         }
+        #[cfg(feature = "usb-audio")]
+        {
+            let a = &mut ui.a11y;
+            a.mic_told = a.mic.step(t.0, crate::uac::mic_wanted(), &cfg, &mut a.speech);
+        }
         if cfg.on || ui.a11y.on {
             observe(ui, Cause::Other);
         }
@@ -246,7 +265,19 @@ mod reader {
         {
             d = Some(d.map_or(t + 100, |d| d.min(t + 100)));
         }
+        #[cfg(feature = "usb-audio")]
+        if ui.a11y.on && crate::uac::is_on() {
+            // (Nothing else wakes the loop when a computer opens a stream.)
+            let look = ui.a11y.mic.next_look(t).map_or(t + 250, |l| l.min(t + 250));
+            d = Some(d.map_or(look, |d| d.min(look)));
+        }
         d
+    }
+
+    /// Whoever needs to hear that the microphone is recorded was told.
+    #[cfg(feature = "usb-audio")]
+    pub(super) fn mic_told(ui: &Ui) -> bool {
+        ui.a11y.mic_told
     }
 
     /// The screen timers with the reader's keys with the screen off: the
@@ -277,6 +308,11 @@ mod reader {
 
     pub(super) fn deadline(_ui: &Ui, _t: u64) -> Option<u64> {
         None
+    }
+
+    #[cfg(feature = "usb-audio")]
+    pub(super) fn mic_told(_ui: &Ui) -> bool {
+        true
     }
 
     pub(super) fn timeouts(_fw: &Fw, t: Timeouts) -> Timeouts {
@@ -1469,10 +1505,15 @@ pub async fn ui() {
             crate::speech::read::top_up().await;
         }
         ui.draw(fb).await;
-        // Only what is on the panel counts, not a frame buffer lent out.
+        // Only what is on the panel counts, not a frame buffer lent out; with
+        // the screen reader on, what was said as well.
         #[cfg(feature = "usb-audio")]
         crate::uac::mic_shown(
-            ui.screen_on && ui.shell.mic_shown() && ui.fw.pic_lent.is_none() && !ui.fw.otp_lent(),
+            ui.screen_on
+                && ui.shell.mic_shown()
+                && ui.fw.pic_lent.is_none()
+                && !ui.fw.otp_lent()
+                && reader::mic_told(ui),
         );
         publish_top(ui);
         // The Books model goes back to the card task until the next loop.

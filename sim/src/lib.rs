@@ -195,6 +195,10 @@ pub struct A11y {
     on: bool,
     /// The keys were locked at the last look.
     locked: bool,
+    /// Says that a computer records the microphone (UAC-4), and whether it
+    /// was said.
+    mic: a11y::mic::MicNotice,
+    mic_told: bool,
 }
 
 /// The simulator: frame buffer, input mapper, shell and fake services.
@@ -289,6 +293,8 @@ impl<H: Host> Sim<H> {
                 desc: Desc::new(),
                 on: false,
                 locked: false,
+                mic: a11y::mic::MicNotice::new(),
+                mic_told: true,
             }));
         }
         s.draw();
@@ -347,11 +353,14 @@ impl<H: Host> Sim<H> {
                 self.observe(Cause::Other);
             }
             Chord::WhereAmI | Chord::TimeBattery if cfg.on => {
-                let status = self.sys.status();
+                let (status, mic) = (self.sys.status(), self.sys.mic_wanted());
                 let Some(a) = self.a11y.as_mut() else { return };
                 if c == Chord::WhereAmI {
                     self.shell.describe(&mut self.sys, &mut a.desc);
-                    a.reader.where_am_i(&a.desc, &cfg, &mut a.speech);
+                    a.reader.where_am_i(&a.desc, mic, &cfg, &mut a.speech);
+                    if mic {
+                        a.mic.named();
+                    }
                 } else {
                     a.reader.time_battery(&status, &cfg, &mut a.speech);
                 }
@@ -404,7 +413,8 @@ impl<H: Host> Sim<H> {
             let mut g = Gfx::new(&mut self.fb, &mut dirty, pal, Some(fb));
             self.shell.draw(&mut self.sys, &mut g);
         }
-        self.sys.mic_shown(self.shell.mic_shown());
+        let told = self.a11y.as_ref().is_none_or(|a| a.mic_told);
+        self.sys.mic_shown(self.shell.mic_shown() && told);
         if !dirty.is_empty() {
             self.frames += 1;
             self.dirty_pixels +=
@@ -535,6 +545,9 @@ impl<H: Host> Sim<H> {
                 let r = self.shell.tick(&mut self.sys, self.now);
                 self.handle_requests(r);
                 self.settle();
+            }
+            if let (Some(a), Some(cfg)) = (self.a11y.as_mut(), self.sys.reader_config()) {
+                a.mic_told = a.mic.step(self.now.0, self.sys.mic_wanted(), &cfg, &mut a.speech);
             }
             self.draw();
             self.observe(Cause::Other);

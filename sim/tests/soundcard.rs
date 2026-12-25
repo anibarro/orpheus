@@ -452,7 +452,7 @@ mod one_output {
         for (mode, low) in [(0, 16_462), (1, 0), (2, 65_536)] {
             let mut s = sim(&format!("set:0x0108=1 set:0x100D={mode} set:uacmic=-40 {CARD}"));
             let (clicks, recorded) = (s.sys.clicks, info(&s).input);
-            run(&mut s, "set:0x1004=1 wait:2500 next wait:1500");
+            run(&mut s, "set:0x1004=1 wait:9000 next wait:1500");
             assert_eq!(texts(&s).last().map(String::as_str), Some("Files, button, 2 of 13"));
             let sp = &s.a11y.as_ref().unwrap().speech;
             assert_eq!((sp.duck_min, sp.ducked > 16_000), (low, low < 65_536), "mode {mode}");
@@ -465,7 +465,7 @@ mod one_output {
         run(&mut s, "wait:2000 set:usb=host wait:3000");
         let n = texts(&s).len();
         run(&mut s, "down wait:1000");
-        assert_eq!(texts(&s)[n..], ["Output minus 2 dB"]);
+        assert_eq!(texts(&s)[n..], ["Output minus 2 dB, In use"]);
     }
 
     /// By ear alone, the screen dark: the card is found, used and stopped.
@@ -483,7 +483,7 @@ mod one_output {
         const ASKED: &str = "Stop sound card?, dialog. The computer is using it. Stop, button, 2 of 2";
         step("back", ASKED);
         step("prev", "Cancel, button, 1 of 2");
-        assert_eq!(step("ok", "Sound card. In use, Output 0 dB"), Phase::Active);
+        assert_eq!(step("ok", "Sound card. Output 0 dB, In use"), Phase::Active);
         step("back", ASKED);
         assert_eq!(step("ok", "Home. Music, button, 1 of 13"), Phase::Off);
         assert_eq!(s.sys.log.last(), Some(&Logged::Usb(UsbMode::ChargeOnly)));
@@ -494,7 +494,7 @@ mod one_output {
     fn alarm_and_screen_reader() {
         let mut s = card();
         run(&mut s, &format!("set:0x1004=1 wait:1500 {ALARM} wait:500"));
-        assert!(texts(&s).last().is_some_and(|t| t.contains("Alarm")), "{:?}", texts(&s));
+        assert!(texts(&s).iter().any(|t| t.starts_with("Alarm. 07:00")), "{:?}", texts(&s));
         run(&mut s, "ok wait:500");
         assert_eq!(info(&s).phase, Phase::Active);
         assert!(s.sys.tools().ringing().is_none());
@@ -517,6 +517,7 @@ mod one_output {
 /// can be refused.
 mod microphone {
     use super::*;
+    use orpheus_ui::a11y::mic::{BEGAN, ENDED};
     use orpheus_ui::widgets::bars::MIC_BADGE;
 
     /// A computer records, the microphone hears -20 dBFS.
@@ -597,6 +598,133 @@ mod microphone {
         let mut s = sim(REC);
         run(&mut s, "menu down*2 ok back wait:50");
         assert!(info(&s).controls.capture.mute && !s.shell.mic_shown());
+    }
+
+    /// The screen reader's settings; a card that waits for its computer.
+    const READER: &str = "set:0x1004=1 set:0x1405=1 set:uacmic=-20 set:uachost=ready set:usb=host \
+                          goto:SoundCard wait:12000";
+
+    fn said(s: &AppSim) -> Vec<String> {
+        s.a11y.as_ref().unwrap().speech.texts().into_iter().map(String::from).collect()
+    }
+
+    fn notices(s: &AppSim) -> Vec<String> {
+        said(s).into_iter().filter(|t| t.contains("microphone")).collect()
+    }
+
+    /// The samples of speech since `from` that are not silence.
+    fn sounded(s: &AppSim, from: usize) -> usize {
+        s.a11y.as_ref().unwrap().speech.audio[from..].iter().filter(|&&x| x != 0).count()
+    }
+
+    /// With the screen reader on the icon is not enough (owner's rule: never
+    /// recorded without the player plainly showing it): one sentence when it
+    /// begins, on every screen, and one when it ends. The computer gets
+    /// silence until the first has begun to sound.
+    #[test]
+    fn said_on_every_screen() {
+        for screen in ["SoundCard", "Home", "Settings", "Recorder", "Files", "Charging"] {
+            let mut s = sim(&format!("{READER} goto:{screen} wait:9000"));
+            assert!(notices(&s).is_empty(), "{screen}");
+            let from = s.a11y.as_ref().unwrap().speech.audio.len();
+            run(&mut s, "set:uachost=record");
+            let mut waited = 0;
+            while sent(&s) == -60 {
+                s.advance(10);
+                waited += 10;
+                assert!(waited < 500, "{screen}");
+                assert!(sent(&s) == -60 || sounded(&s, from) > 0, "{screen}");
+            }
+            assert_eq!(notices(&s), [BEGAN], "{screen}");
+            run(&mut s, "wait:20000");
+            assert_eq!((notices(&s).len(), sent(&s)), (1, -20), "{screen}");
+            run(&mut s, "set:uachost=ready wait:900");
+            assert_eq!(notices(&s).len(), 1, "{screen}");
+            run(&mut s, "wait:300");
+            assert_eq!(notices(&s), [BEGAN, ENDED], "{screen}");
+        }
+    }
+
+    /// Locked and dark, by the Power key or by the screen timers: said, and
+    /// the screen lit as without the reader.
+    #[test]
+    fn said_with_the_screen_dark() {
+        for dark in ["power wait:3000", "set:timers=run set:0x0302=0 set:0x1401=0 wait:12000"] {
+            let mut s = sim(&format!("{READER} goto:Home wait:9000 {dark}"));
+            assert!(!s.shell.gate.screen_on, "{dark}");
+            run(&mut s, "set:uachost=record wait:600");
+            assert_eq!((notices(&s), sent(&s)), (vec![BEGAN.to_string()], -20), "{dark}");
+            // Dark again by hand: the computer gets silence, as without the
+            // reader; the end is said all the same.
+            s.shell.gate.screen_on = false;
+            run(&mut s, "wait:3000");
+            assert!(!s.shell.gate.screen_on && sent(&s) == -60, "{dark}");
+            run(&mut s, "set:uachost=ready wait:1500");
+            assert_eq!(notices(&s), [BEGAN, ENDED], "{dark}");
+            assert!(!s.shell.gate.screen_on, "{dark}");
+        }
+    }
+
+    /// A program that opens and closes the stream for ten minutes gets a
+    /// dozen sentences at the most, and the last one is true.
+    #[test]
+    fn a_program_that_flaps_is_not_followed() {
+        let mut s = sim(READER);
+        for _ in 0..200 {
+            run(&mut s, "set:uachost=record wait:1000 set:uachost=ready wait:2000");
+        }
+        assert!((2..=12).contains(&notices(&s).len()), "{}", notices(&s).len());
+        assert!(said(&s).len() <= 14, "nor does the card's screen: {:?}", said(&s));
+        run(&mut s, "wait:40000");
+        assert_eq!(notices(&s).last().map(String::as_str), Some(ENDED));
+    }
+
+    /// A key cuts the sentence off: it comes again after what the key says.
+    #[test]
+    fn a_key_does_not_hide_it() {
+        let mut s = sim(&format!("{READER} goto:Home wait:9000 set:uachost=record wait:300 next wait:5000"));
+        assert_eq!(said(&s)[said(&s).len() - 3..], [BEGAN, "Files, button, 2 of 13", BEGAN]);
+        run(&mut s, "wait:9000 next wait:5000");
+        assert_eq!(notices(&s).len(), 2);
+    }
+
+    /// "Where am I" names it on every screen while it lasts, and only then.
+    #[test]
+    fn where_am_i_names_it() {
+        for screen in ["SoundCard", "Home", "Settings", "Charging"] {
+            let mut s = sim(&format!("{READER} set:uachost=record goto:{screen} wait:12000"));
+            let n = said(&s).len();
+            run(&mut s, "chord:back+ok:800 wait:9000");
+            assert_eq!((said(&s)[n].as_str(), said(&s).len()), (BEGAN, n + 2), "{screen}: {:?}", said(&s));
+            run(&mut s, "set:uachost=ready wait:9000");
+            let n = said(&s).len();
+            run(&mut s, "chord:back+ok:800 wait:1000");
+            assert!(said(&s)[n..].iter().all(|t| t != BEGAN), "{screen}");
+        }
+    }
+
+    /// The reader turned on in a recording says it after its own words, off
+    /// it says nothing.
+    #[test]
+    fn the_reader_comes_on_in_a_recording() {
+        let mut s = sim(&format!("{REC} wait:3000"));
+        assert_eq!((said(&s).len(), sent(&s)), (0, -20));
+        run(&mut s, "set:0x1004=1 wait:100");
+        assert_eq!(sent(&s), -60);
+        run(&mut s, "wait:9000");
+        assert_eq!((notices(&s), sent(&s)), (vec![BEGAN.to_string()], -20));
+        assert_eq!(said(&s)[0], "Screen reader on");
+        run(&mut s, "set:0x1004=0 wait:100");
+        assert_eq!(sent(&s), -20);
+    }
+
+    /// Muted, refused or not the microphone at all: nothing to say.
+    #[test]
+    fn nothing_said_without_the_microphone() {
+        for source in [1, 2, 3] {
+            let s = sim(&format!("set:0x1401={source} {READER} set:uachost=both wait:9000"));
+            assert!(notices(&s).is_empty(), "source {source}");
+        }
     }
 
     /// The radio and the computer's own sound are no microphone: no icon,

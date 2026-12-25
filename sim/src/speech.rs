@@ -20,6 +20,7 @@
 use orpheus_books::aloud::{self, Run};
 use orpheus_tts::mix::{self, MusicMode};
 use orpheus_tts::{Config as TtsConfig, Event as Spoken, Options, Speaker, Speed, Stop, Voice};
+use orpheus_ui::a11y::mic::{Notice, NoticeVoice};
 use orpheus_ui::a11y::{Config, Earcon, Piece, SpeechService, Tone, Utterance, UtteranceQueue};
 use orpheus_ui::text::StrBuf;
 
@@ -115,6 +116,8 @@ pub struct SimSpeech {
     pub ducked: u64,
     pub duck_min: u32,
     reading: Reading,
+    /// The utterance whose fate the reader follows (UAC-4).
+    notice: Notice,
     /// The words of the book as they were spoken: time (ms), place.
     pub read_words: Vec<(u64, u32)>,
     /// Samples of silence because the book's text came too late.
@@ -163,6 +166,7 @@ impl SimSpeech {
             ducked: 0,
             duck_min: mix::Q16_ONE,
             reading: Reading::default(),
+            notice: Notice::Over,
             read_words: Vec::new(),
             read_late: 0,
         }
@@ -207,6 +211,11 @@ impl SimSpeech {
     }
 
     fn silence(&mut self) {
+        self.notice = match self.notice {
+            Notice::Waits => Notice::Cut(false),
+            Notice::Sounds => Notice::Cut(true),
+            n => n,
+        };
         self.queue.clear();
         self.reading.other = false;
         if !matches!(self.playing, Playing::Idle | Playing::Tone { .. }) {
@@ -310,7 +319,13 @@ impl SimSpeech {
     /// Start the next queued utterance, if any.
     fn next(&mut self) {
         let mut text = StrBuf::<255>::new();
-        match self.queue.pop(&mut text) {
+        let next = self.queue.pop(&mut text);
+        self.notice = match self.notice {
+            Notice::Waits if matches!(next, Some(Utterance::Text)) => Notice::Sounds,
+            Notice::Sounds => Notice::Over,
+            n => n,
+        };
+        match next {
             Some(Utterance::Text) => {
                 self.apply(self.cfg);
                 let mut rest = text.as_str().as_bytes();
@@ -509,6 +524,22 @@ impl SpeechService for SimSpeech {
 
     fn configure(&mut self, cfg: &Config) {
         self.cfg = *cfg;
+    }
+}
+
+impl NoticeVoice for SimSpeech {
+    fn notice(&mut self, text: &str) {
+        SpeechService::stop(self);
+        self.say(text);
+        self.notice = Notice::Waits;
+    }
+
+    fn noticed(&self) -> Notice {
+        self.notice
+    }
+
+    fn speaking(&self) -> bool {
+        self.busy()
     }
 }
 

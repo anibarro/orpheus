@@ -116,14 +116,15 @@ pub fn init() -> &'static mut Authenticator<NorVault> {
 }
 
 #[cfg(feature = "otp-entry")]
-static mut DRAFT: auth_draft::AuthDraft = auth_draft::AuthDraft::new();
+static mut DRAFT: MaybeUninit<auth_draft::AuthDraft> = MaybeUninit::uninit();
 
 /// What is being typed (OTP-2b): a static, so that [`wipe_secrets`] reaches
 /// it. Once, from `Fw::new` (UI task).
 #[cfg(feature = "otp-entry")]
 pub fn draft() -> &'static mut auth_draft::AuthDraft {
-    // SAFETY: called once; the UI task is the only user afterwards.
-    unsafe { &mut *(&raw mut DRAFT) }
+    // SAFETY: called once; the UI task is the only user afterwards. (Not a
+    // constant initialiser: it is not all zero, and `.data` is resident.)
+    unsafe { (*(&raw mut DRAFT)).write(auth_draft::AuthDraft::new()) }
 }
 
 /// Mirror for the USB task: PROVISION is accepted only while unlocked.
@@ -371,6 +372,14 @@ impl Fw {
         }
         // One operation that needs the scratch (each wipes what it used;
         // an import's file bytes are with the card task until it answers).
+        #[cfg(feature = "otp-entry")]
+        if lend && self.auth_op == Some(AuthOp::Draft) {
+            self.auth_op = None;
+            self.draft_save(&mut bytes(fb)[..SCRATCH], now_ms);
+            wipe(&mut bytes(fb)[..SCRATCH]);
+            self.auth_event(auth_event::ENTRIES);
+            return true;
+        }
         if lend && let Some(op) = self.auth_op.take() {
             used |= self.auth_run(op, fb, now_ms);
         }
@@ -454,11 +463,9 @@ impl Fw {
                 self.auth_event(auth_event::STATE);
                 r
             }
+            // Taken in `auth_step`, not to stand on this frame.
             #[cfg(feature = "otp-entry")]
-            AuthOp::Draft => {
-                self.draft_save(scratch, now_ms);
-                Ok(())
-            }
+            AuthOp::Draft => return false,
         };
         wipe(&mut bytes(fb)[..SCRATCH]);
         match r {
@@ -479,7 +486,7 @@ impl Fw {
         // the finish's sealing and hashing (VER-10).
         #[cfg(feature = "otp-entry")]
         let job = if self.draft.phrase().is_some() {
-            self.draft_job(scratch, now_ms)
+            self.draft_job(now_ms)
         } else {
             self.derive_start(work, pin, now_ms)
         };
@@ -513,8 +520,8 @@ impl Fw {
     /// The typed passphrase's derivation, started; the draft is wiped.
     #[cfg(feature = "otp-entry")]
     #[inline(never)]
-    fn draft_job(&mut self, scratch: &mut [u8], now_ms: u64) -> Option<service::Job> {
-        match block_on(auth_draft::run(self.auth, self.draft, scratch, now_ms)) {
+    fn draft_job(&mut self, now_ms: u64) -> Option<service::Job> {
+        match block_on(auth_draft::start(self.auth, self.draft, now_ms)) {
             Ran::Job(j) => Some(j),
             _ => None,
         }
@@ -525,7 +532,7 @@ impl Fw {
     #[inline(never)]
     fn draft_save(&mut self, scratch: &mut [u8], now_ms: u64) {
         if let Ran::Saved(o) | Ran::Kept(o) =
-            block_on(auth_draft::run(self.auth, self.draft, scratch, now_ms))
+            block_on(auth_draft::save(self.auth, self.draft, scratch, now_ms))
         {
             self.auth_out(o);
         }

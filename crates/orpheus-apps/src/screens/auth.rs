@@ -474,7 +474,9 @@ impl AuthScreen {
             AuthOutcome::NoCode => Some(Str::AuthNoCode),
             #[cfg(feature = "otp-entry")]
             AuthOutcome::Added if self.typing.adding => {
-                // The new account is the last one.
+                // The new account is the last one (this may come before the
+                // news of the entries).
+                self.reload(cx.svc);
                 self.focus = self.count.saturating_sub(1);
                 self.reload(cx.svc);
                 Some(Str::Done)

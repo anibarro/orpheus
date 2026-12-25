@@ -371,6 +371,7 @@ impl AuthDraft {
 }
 
 /// What came of a [`Draft`](crate::services::AuthRequest::Draft) request.
+#[allow(clippy::large_enum_variant)] // returned by value, not stored; no `alloc` to box the job
 pub enum Ran {
     /// The derivation to run on (unlock, set-up, change).
     Job(Job),
@@ -384,45 +385,55 @@ pub enum Ran {
 
 /// Do what the draft `d` is for with the vault: the one implementation for
 /// the firmware's service and the simulator's. The draft is wiped as soon as
-/// it is not needed any more.
+/// it is not needed any more. ([`start`] and [`save`] apart, for a caller
+/// that cannot have both futures on its stack.)
 pub async fn run<S: Storage>(
     core: &mut Authenticator<S>,
     d: &mut AuthDraft,
     scratch: &mut [u8],
     now_ms: u64,
 ) -> Ran {
+    if d.phrase().is_some() { start(core, d, now_ms).await } else { save(core, d, scratch, now_ms).await }
+}
+
+/// Start the passphrase's derivation; the draft is wiped.
+pub async fn start<S: Storage>(core: &mut Authenticator<S>, d: &mut AuthDraft, now_ms: u64) -> Ran {
     let kind = SecretKind::Passphrase;
+    let Some(p) = d.phrase() else { return Ran::Refused };
     let job = match d.purpose() {
-        Purpose::Unlock => match d.phrase() {
-            Some(p) => core.unlock(p, now_ms).await,
-            None => return Ran::Refused,
-        },
+        Purpose::Unlock => core.unlock(p, now_ms).await,
         // The rule is checked here too: the vault takes what it is given.
-        Purpose::Create | Purpose::Change => match d.phrase() {
-            Some(p) if check_phrase(p).is_err() => return Ran::Kept(AuthOutcome::Failed),
-            Some(p) if d.purpose() == Purpose::Create => core.begin_create(kind, p, now_ms),
-            Some(p) => core.begin_change(kind, p, now_ms),
-            None => return Ran::Refused,
-        },
-        Purpose::Add => {
-            let r = match d.entry(true) {
-                Some(e) => core.add(&e, scratch, now_ms).await,
-                None => return Ran::Kept(AuthOutcome::Failed),
-            };
-            return saved(d, r, AuthOutcome::Added);
-        }
-        Purpose::Rename(i) => {
-            let (issuer, account) = (d.issuer.as_str(), d.account.as_str());
-            let r = core.rename(usize::from(i), issuer, account, scratch, now_ms).await;
-            return saved(d, r, AuthOutcome::Renamed);
-        }
-        Purpose::None => return Ran::Refused,
+        _ if check_phrase(p).is_err() => return Ran::Kept(AuthOutcome::Failed),
+        Purpose::Create => core.begin_create(kind, p, now_ms),
+        _ => core.begin_change(kind, p, now_ms),
     };
     d.clear();
     match job {
         Ok(j) => Ran::Job(j),
         Err(VaultError::Backoff { .. }) => Ran::Refused,
         Err(_) => Ran::Saved(AuthOutcome::Failed),
+    }
+}
+
+/// Save the typed account or names. The draft is wiped once they are saved.
+pub async fn save<S: Storage>(
+    core: &mut Authenticator<S>,
+    d: &mut AuthDraft,
+    scratch: &mut [u8],
+    now_ms: u64,
+) -> Ran {
+    match d.purpose() {
+        Purpose::Add => {
+            let Some(e) = d.entry(true) else { return Ran::Kept(AuthOutcome::Failed) };
+            let r = core.add(&e, scratch, now_ms).await;
+            saved(d, r, AuthOutcome::Added)
+        }
+        Purpose::Rename(i) => {
+            let (issuer, account) = (d.issuer.as_str(), d.account.as_str());
+            let r = core.rename(usize::from(i), issuer, account, scratch, now_ms).await;
+            saved(d, r, AuthOutcome::Renamed)
+        }
+        _ => Ran::Refused,
     }
 }
 

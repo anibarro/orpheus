@@ -2219,6 +2219,8 @@ impl AuthService for Fw {
             }
             AuthRequest::Lock => {
                 self.auth.lock();
+                #[cfg(feature = "otp-entry")]
+                self.draft.clear();
                 self.pending.push(Event::Service(ServiceEvent::Other {
                     kind: other::AUTH,
                     value: auth_event::STATE,

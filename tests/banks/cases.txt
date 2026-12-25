@@ -1,0 +1,22 @@
+# name | script to the screen | script that is counted (tests/banks/frames.py)
+blocks | set:gameseed=7 goto:Blocks wait:100 expect-screen:Blocks | wait:3000
+bricks | set:gameseed=7 goto:Bricks wait:100 expect-screen:Bricks press:ok release:ok | wait:2000
+salvo | set:gameseed=7 goto:Salvo wait:100 expect-screen:Salvo | press:ok release:ok wait:1500
+# Solitaire counts too high: `Board::stuck` is inlined into code of the same bank
+# in the firmware, and its calls of `legal` (350 a frame) are no changes.
+solitaire | set:gameseed=7 goto:Solitaire wait:100 | next wait:30 next wait:30 next wait:30 next wait:30
+tiles | set:gameseed=7 goto:Game4096 wait:100 | left wait:300 down wait:300 right wait:300
+gamelist | set:games=on goto:Games wait:100 | down wait:50 down wait:50 up wait:50 up wait:50
+booklist | set:books=on goto:Books wait:50 | down wait:50 up wait:50 down wait:50 up wait:50
+reader | set:books=on goto:Books wait:50 down ok wait:50 expect-screen:Reader | next wait:50 next wait:50 next wait:50 next wait:50
+pictures | next*5 ok wait:100 expect-screen:Pictures ok wait:300 | next wait:500 prev wait:500
+clocks | goto:Stopwatch wait:100 | wait:3000
+home | goto:Home wait:100 | down wait:50 up wait:50 down wait:50 up wait:50
+nowplaying | set:queue=kino goto:NowPlaying wait:100 | wait:3000
+auth | goto:Authenticator wait:100 | down wait:300 up wait:300
+drive | goto:UsbDrive wait:100 | wait:3000
+steps | goto:Steps wait:100 | wait:3000
+bluetooth | goto:Bluetooth wait:100 | down wait:50 down wait:50 up wait:50
+quickpanel | goto:Home wait:100 goto:QuickPanel wait:50 | down wait:50 down wait:50 up wait:50
+settings | goto:Settings wait:100 | down wait:50 down wait:50 up wait:50
+files | goto:Files wait:100 | down wait:50 down wait:50 up wait:50

@@ -14,6 +14,18 @@ Design and as-built description: docs/plan/02-architecture.md §3.7.
   with an audio deadline reaches a bank, or when more than 16 changes can
   nest; `size --check` has floors for the room in the slot and for free common
   code pages. STATS and `dev prof` count bank calls and changes.
+* **The finished slot image is checked before a player sees it** (`cargo xtask
+  bank-run`, two steps of the gate): all 10,017 long branches of the five banks
+  lead where the linker's do. Then the image runs in an emulated Cortex-M4 with
+  the NOR, DMA and MPU modelled. All of it passed: the start-up to the
+  executor; all 703 banked functions called from thread mode and back; an
+  interrupt at 507 points inside banked code that calls other banks (the
+  results stay right); 16 changes nested; five wrong jumps, each ending in the
+  right fault record; the other slot with an image without banks, and back.
+* **`hot.toml` names constants by what refers to them** (`constants_of`);
+  `check-resident` fails on a pattern that matches nothing. 46 such patterns
+  and 29 names of constants went; no code cluster moved. The settings tables had
+  shared two physical lines again and now share none.
 * **Found on the way, fixed with tests**: fault records lost the MemManage
   status and address; playlists and the Jack tools polled the UI from the RT
   executor (docs/regressions.md).
@@ -45,7 +57,7 @@ the UI's full queue.
 The `jack` column was measured before three list titles (140 B) became common.
 
 **Changes of bank per frame** (limits: 20 changes, 200 calls by link address).
-Counted in the simulator under callgrind, each function placed where the
+Counted with `tests/banks/frames.py` in the simulator under callgrind, each function placed where the
 firmware's link put it. Every call from common code into a bank is a change
 and back, 16 µs at 144 MHz.
 
@@ -92,7 +104,16 @@ the other fuzz targets, ASan, coverage, the browser build.
 * `stack --check` stops at `audio::chores` and `Server::serve` (`bank_jobs` in
   stack.toml). These jobs do reach banks, so their cost in a change of bank
   and its line loads counts against the chore budgets; not measured.
-* No end-to-end emulator run of a paged image with banks.
+* The emulated run executes few of the banks' branches (`bank-run --static`
+  checks all of them), and has no clocks, timing, NOR errors or real
+  interrupts: the RT executor's interrupt is entered by the script, and what
+  it polls there is the script's choice of banked and common functions, not
+  the card task itself.
+* Three functions left their `hot.toml` clusters when they were renamed, some
+  time before PG-4: `audio::prepare` (now `Apart<…prepare…>::poll`, 688 B),
+  the methods of `WindowSource` (236 B) and the USB task's poll (2.6 KB).
+  Putting them back moves the playback clusters, whose places were measured
+  on the player: to do with `dev prof --faults`.
 * Which physical lines two banks that alternate use was not tuned.
 
 ## Checks wanted on the player (after the lead's review, with `b583aef1`)
@@ -100,8 +121,7 @@ the other fuzz targets, ASan, coverage, the browser build.
 1. Start, `status`, the start-up log; `dev prof` for bank changes per second:
    idle Home, each app, and 0 in steady playback of every format.
 2. Line loads of idle Home and of music against the image before (`dev prof
-   --faults`): the anonymous constants in the cluster `idle-home` renumber
-   with every change of the firmware.
+   --faults`): the constants of the cluster `idle-home` moved.
 3. AAC, ALAC, WavPack and APE: underruns, and `dev prof --faults` of AAC and
    ALAC; gapless joins between formats.
 4. Playlists with music playing: a big folder into a list, screen and USB

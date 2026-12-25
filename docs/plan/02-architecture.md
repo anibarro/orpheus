@@ -978,6 +978,15 @@ from one that ran from common code.
 headers, seek tables). The card task opens the next file while the last one
 still plays, for the gapless join, so that work has a deadline.
 
+**Checked on every build's image.** `xtask bank-run` compares the banks in the
+finished slot with the ELF: only long branches may differ, and each must lead
+at its run address where the linker's leads at its link address. Then it runs
+the image in an emulated Cortex-M4 (`tools/bankrun`, needs Unicorn; 07 §2):
+start-up, every banked function from thread mode and back, preemption inside
+a bank, 16 nested changes, wrong jumps up to the fault record, and the change
+to a slot without banks and back. The emulator has no timing and no interrupts
+of its own, so it does not replace the player.
+
 **What it does not do.** Two banks do not run faster than one: they share the
 same 32 lines. Code of a deadline or a `hot.toml` cluster never goes into a
 bank (`stack --check`), so steady playback never changes the bank. The next

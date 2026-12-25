@@ -2670,7 +2670,7 @@ off in the firmware, never run on a player).**
 * Profile format: [the user page](../user/peripherals.md) and the crate's
   `profile` module. At most 4,096 bytes, 16 controls, 48 steps, 512 bytes of
   text; refused at the first wrong line, with its number. Fuzz target
-  `jack_profile` (607,447 runs in 10 min, no finding).
+  `jack_profile`.
 * **All off**: held Back from any screen (the shell goes Home, Home closes
   the engine), Back, Menu; and at once for music, the radio, a recording, an
   alarm, a cable, the card going to USB, the power-off.

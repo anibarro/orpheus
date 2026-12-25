@@ -27,7 +27,8 @@ does not fit (numbers below).
 **Measured on the host** (48 kHz): frequency within 0.0005 Hz from 440 Hz to
 20 kHz; level within 0.01 dB; phase within 0.01°; THD −110.2 dB (440 Hz at
 −20 dBFS) to −128.7 dB; noise about −93.3 dBFS. Fuzz target `jack_profile`:
-607,447 runs in 601 s, no finding.
+its first 607,447 runs found nothing, the gate's smoke then found an overflow
+(below); after the fix 671,137 runs in 301 s, nothing.
 
 **What the feature needs** (measured 2026-12-25; "full" is the shipped set,
 speech and books; "no speech" was built only to measure, because the full set
@@ -55,6 +56,12 @@ Without the feature every section keeps its size to the byte.
   stands 50 ms on each sample step and the guard took that for a constant
   level. Found by the random-case test; dithered now
   (`regress_a_slow_quiet_slope_is_no_constant_level`).
+* A plain pulse of 43 s or longer in a profile overflowed the check against
+  constant levels, and `wait 999999999h` the time itself: a panic on the
+  host, a wrong answer in the firmware's release build
+  (`regress_a_very_long_plain_pulse_is_refused`,
+  `regress_a_duration_of_many_hours_is_refused`,
+  `tests/regress/jack_profile/`).
 * The mode's state was made on the card task's stack first (a frame of
   8,944 B, 3,032 B more than the image's worst); written in place now. Found
   by `xtask stack`; that check is its regression test, with the feature on.

@@ -101,6 +101,24 @@ fn text_viewer_pages_and_remembers() {
     run(&mut s, "prev wait:200 prev wait:200");
 }
 
+/// 2026-12-25, on the player: the profiler was on while the text viewer
+/// paged, so a window of text was lost. After it was off, Next and Down did
+/// nothing and the page stayed blank until Prev.
+#[test]
+fn regress_text_viewer_stayed_blank_after_a_lost_window() {
+    let mut s = sim("next ok ok wait:100");
+    s.sys.media.text_lost = true;
+    run(&mut s, "ok wait:200 expect-screen:TextViewer next wait:200 down wait:200");
+    assert!(s.sys.text_window().1.is_empty(), "no window came");
+    s.sys.media.text_lost = false;
+    run(&mut s, "next wait:300");
+    assert!(!s.sys.text_window().1.is_empty(), "Next asks for the page again");
+    // And with the page there it turns it.
+    run(&mut s, "next wait:200 back wait:200");
+    let f = s.sys.entry(0).unwrap().file;
+    assert!(s.sys.text_position(f) > 0);
+}
+
 #[test]
 fn playing_a_file_queues_its_folder() {
     let s = sim("next ok down*2 ok down*2 ok ok wait:100 down*2 ok wait:100 expect-screen:NowPlaying");

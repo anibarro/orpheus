@@ -173,6 +173,9 @@ pub struct Media {
     /// the card needs this many ms to say so. (Elsewhere the simulator
     /// answers at once; the player never does.)
     pub empty_after_ms: Option<u64>,
+    /// The card task cannot answer the text viewer (a failed read, or the
+    /// profiler has the memory the window goes through): requests are lost.
+    pub text_lost: bool,
     /// Time left until that answer; `Some(0)` once it is given.
     empty_left: Option<u64>,
     /// The library list opened last under `empty_after_ms`.
@@ -276,6 +279,7 @@ impl Media {
             win0: 0,
             pending_win: None,
             empty_after_ms: None,
+            text_lost: false,
             empty_left: None,
             empty_list: LibList::Artists,
             text: Vec::new(),
@@ -714,7 +718,7 @@ impl Media {
             && offset >= ws
             && (offset as usize + 600 <= ws as usize + win.len()
                 || ws as usize + win.len() == self.text.len());
-        if !have {
+        if !have && !self.text_lost {
             self.text_pending = Some((offset.saturating_sub(512) / 512 * 512, LOAD_MS));
         }
     }

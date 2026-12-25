@@ -665,6 +665,7 @@ dependencies = [
  "orpheus-otp",
  "orpheus-pager",
  "orpheus-player",
+ "orpheus-playlist",
  "orpheus-power",
  "orpheus-proto",
  "orpheus-rec",
@@ -1072,6 +1073,14 @@ version = "0.1.0"
 dependencies = [
  "orpheus-fs",
  "orpheus-proto",
+]
+
+[[package]]
+name = "orpheus-playlist"
+version = "0.1.0"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-meta",
 ]
 
 [[package]]

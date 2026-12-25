@@ -163,7 +163,7 @@ impl SimLib {
     #[must_use]
     pub fn row(&self, i: u32) -> Option<LibRow<'_>> {
         let r = self.rows.get(i as usize)?;
-        Some(LibRow { kind: r.kind, id: r.id, name: &r.name, duration_ms: r.duration_ms })
+        Some(LibRow { kind: r.kind, id: r.id, name: &r.name, duration_ms: r.duration_ms, missing: false })
     }
 
     #[must_use]
@@ -210,6 +210,15 @@ impl SimLib {
             });
             (v, (at - first) as usize)
         })
+    }
+
+    /// Every track of a track list (at most `max`), or its row `row`.
+    pub fn tracks(&self, vol: &mut Vol, list: LibList, row: Option<u32>, max: u32) -> Vec<Locator> {
+        let (v, at) = self.queue(vol, list, row, max);
+        match row {
+            Some(_) => v.get(at).copied().into_iter().collect(),
+            None => v,
+        }
     }
 
     /// Shuffle all: a uniform sample of `n` tracks.

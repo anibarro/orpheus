@@ -1430,6 +1430,20 @@ strings! {
     JackLevelOn = "level",
     #[cfg(feature = "jack")]
     JackOpening = "Reading…",
+    Favourites = "Favourites",
+    PlayQueue = "Queue",
+    AllSongs = "All songs",
+    AddToPlaylist = "Add to playlist…",
+    NewPlaylist = "New playlist",
+    RemoveFromPlaylist = "Remove from list",
+    AddedToPlaylist = "Added to the playlist",
+    AlreadyFavourite = "Already in Favourites",
+    RemovedFromPlaylist = "Removed from the playlist",
+    EmptyPlaylist = "Empty playlist",
+    NothingToPlay = "Nothing to play in it",
+    CouldNotChange = "Could not be changed",
+    TrackMissing = "missing",
+    MountOnUsb = "Mount on USB…",
 }
 
 /// Number of strings.

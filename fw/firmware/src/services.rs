@@ -449,6 +449,15 @@ impl Fw {
         if tag == media::tag::OTP {
             self.otp_sync();
         }
+        if tag & 0xFF00 == media::tag::LISTS {
+            use services::playlist_event as ev;
+            let value = u32::from(tag & 0xFF);
+            if matches!(value, ev::ADDED | ev::FAVOURITE | ev::REMOVED | ev::DELETED) {
+                // What is listed may be older than the card.
+                self.browse.listing.complete = false;
+            }
+            self.pending.push(Event::Service(ServiceEvent::Other { kind: services::other::PLAYLIST, value }));
+        }
         if tag == crate::games::TAG {
             self.games_poll(now_ms());
         }
@@ -1216,16 +1225,24 @@ impl BrowseService for Fw {
         self.path[..self.depth].iter().find(|p| p.0 == dir).map_or("", |p| p.2.as_str())
     }
     fn file_op(&mut self, op: FileOp) -> bool {
-        // Writes only inside /.orpheus/ (CLAUDE.md rule 5) until FS-3;
-        // the one exception is deleting a recording in /Recordings (UI-5b,
-        // checked again by the card task).
+        // Without the playlists' desk only a recording in /Recordings is
+        // deleted (UI-5b, checked again by the card task).
         match op {
             FileOp::Delete(f) => {
                 let dir = crate::rec::rec_dir();
                 // In `/Recordings`, or below it (a radio tape's folder,
                 // UI-5e): the card task checks the folder again.
                 let inside = f.dir == dir || self.path[..self.depth].iter().any(|p| p.0.0 == dir);
-                let ok = dir != 0 && inside && media::try_request(media::Req::Delete(f));
+                // Any file with the playlists' desk (UI-4b).
+                if !cfg!(feature = "playlists") && (dir == 0 || !inside) {
+                    return false;
+                }
+                // The track that plays gives way first (its file is read
+                // until then), and only that one is skipped.
+                if self.player.source != Source::Idle && self.player.file == f {
+                    media::play(media::PlayReq::Cmd(orpheus_player::Command::Next));
+                }
+                let ok = media::try_request(media::Req::Delete(f));
                 if ok {
                     // The screen browses again at once: the card task serves
                     // that after the delete (one queue), so the cached listing
@@ -1384,10 +1401,40 @@ impl PlayerService for Fw {
             PlayerCmd::MoveDown(p) => PlayReq::Edit(Edit::MoveDown(p)),
             PlayerCmd::PlayNext(f) => PlayReq::Edit(Edit::PlayNext(Locator { dir: f.dir, index: f.index })),
             PlayerCmd::AddToQueue(f) => PlayReq::Edit(Edit::Add(Locator { dir: f.dir, index: f.index })),
-            // Favourites need playlists (later package).
-            PlayerCmd::Favourite => return,
+            #[cfg(feature = "playlists")]
+            PlayerCmd::Enqueue { .. }
+            | PlayerCmd::Hold(_)
+            | PlayerCmd::AddTo(_)
+            | PlayerCmd::Unlist { .. }
+            | PlayerCmd::OpenList(_) => return self.lists(c),
+            #[cfg(not(feature = "playlists"))]
+            PlayerCmd::Enqueue { .. }
+            | PlayerCmd::Hold(_)
+            | PlayerCmd::AddTo(_)
+            | PlayerCmd::Unlist { .. }
+            | PlayerCmd::OpenList(_) => return,
         };
         media::play(r);
+    }
+}
+
+#[cfg(feature = "playlists")]
+impl Fw {
+    fn lists(&mut self, c: PlayerCmd) {
+        use crate::playlists::Ask;
+        let a = match c {
+            PlayerCmd::Enqueue { pick, next } => Ask::Enqueue { pick, next },
+            PlayerCmd::Hold(p) => Ask::Hold(p),
+            PlayerCmd::AddTo(l) => Ask::AddTo(l),
+            PlayerCmd::Unlist { list, row } => Ask::Unlist { list, row },
+            PlayerCmd::OpenList(f) => {
+                // Another file may be the list `OPENED` now.
+                self.browse.listing.complete = false;
+                Ask::Open(f)
+            }
+            _ => return,
+        };
+        media::request(media::Req::Lists(a));
     }
 }
 
@@ -1423,6 +1470,7 @@ impl LibraryService for Fw {
             id: r.file.index,
             name: r.name.as_str(),
             duration_ms: u32::try_from(r.size).unwrap_or(0),
+            missing: r.file.dir == crate::library::MISSING,
         })
     }
     fn lib_want(&mut self, first: u32, count: u32) {

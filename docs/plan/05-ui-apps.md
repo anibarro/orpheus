@@ -519,6 +519,41 @@ point of the change. Swapping two UI elements."
   view, the mini player; the screen reader's description (title, artist,
   state, queue place, album, times).
 
+**As built (UI-4b, 2026-12-25; host, simulator; in the firmware the feature
+`playlists`, off until PG-4 makes room, not run on the player; formats, storage and card work: 04 §6.6).**
+
+* **Root list** in the order above (Folders now before Recently added).
+  Playlists and Folders need no library.
+* **Playlists**: Favourites · Queue (opens Up next; the view last used
+  stays the setting's) · the lists found, by name. An entry whose file is
+  not on the card is dimmed, "missing" beside it when focused; OK on it says
+  so, and playing the list passes it over. OK on another plays the list
+  from there (up to 256 tracks around it).
+* **Menu** on tracks: Play · Shuffle · Play next · Add to queue · Add to
+  Favourites · Add to playlist… · Remove from list (in a playlist). On
+  artists, albums, genres, playlists, Queue, and on folders and playlists in
+  Files: Play · Shuffle · Play next · Add to queue · Add to playlist… (a
+  folder gives its own files, in the order they are stored). The queue takes
+  256 tracks; what does not fit is left out.
+* **Add to playlist…** lists New playlist, Favourites and the M3U lists. A
+  new list is called "Playlist 1", … (there is no text entry on the
+  player). The Favourites take a track once. The toast comes when the card
+  has it ("Added to …", "Already in Favourites", "Could not be changed").
+* **All songs** is the last row of an artist's albums, when they are more
+  than one.
+* **CUE sheets** open from Files as a list of their tracks. Playing one
+  plays the big file from that track's start; the file is one item of the
+  queue, so Next leaves the album. Separate queue items need a start and an
+  end in every queue entry (`queue.bin`, bookmarks, resume): not built.
+* **Go to folder** finds the folder on the card from the track alone (level
+  by level); **Delete file…** asks, skips to the next track when the file is
+  the one that plays, deletes it, and records it in the library's journal
+  (04 §6.4). **Details** is in the menu too.
+* Entries added on the player carry no title of their own; lists show their
+  file names.
+* Not built: fade around a skip, lyrics on the player (the simulator has
+  them), Rename… and New folder… (text entry). Speed and Levels: AU-6.
+
 **Acceptance**: every list reachable; 3000-entry lists scroll without stalls;
 track change by end-of-track and by Next keeps the display consistent; resume
 after simulated power loss; all views render with missing tags and missing art;
@@ -535,7 +570,7 @@ A browser over the card. Directories first, then files, natural sort
 * Row: type icon (folder, audio, playlist, image, text, disk image, firmware,
   other), name, size for files when focused.
 * OK: folder → enter; audio → play, queue = this folder from that file;
-  playlist → open as list; image → viewer; `.txt/.lrc/.cue/.md/.log` → text
+  playlist or `.cue` → open as list (§7.1); image → viewer; `.txt/.lrc/.md/.log` → text
   viewer (word wrap, page by Prev/Next, remembers position); `.iso/.img/.bin`
   → USB Drive app with the file selected; `.yfw` → firmware update prompt;
   `otpauth.txt` → Authenticator import prompt.

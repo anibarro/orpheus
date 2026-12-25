@@ -40,17 +40,23 @@ and it remembers where you were.
 | Entry | What it does |
 |---|---|
 | Play folder / Shuffle folder | Plays the whole folder as the queue |
-| Play next | Puts the file after the current track |
+| Play next | Puts the file after the current track; a folder's or a playlist's songs too |
 | Add to queue | Puts it at the end of the queue (256 songs at most) |
+| Add to playlist… | Adds it to one of your [playlists](playlists.md) |
+| Mount on USB… | A disk image: opens it in USB Drive |
 | Properties | Size and date; tags for music files |
 | Sort | Name, Date or Size |
 | Show hidden | Shows dot-files, `System Volume Information` and `/.orpheus` |
 | Card info | Capacity, free space, file system |
+| Delete… | Asks, then deletes the file from the card |
 
-**In progress**: Rename, Delete, New folder and Add to playlist. Until
-they exist Orpheus does not change your files: it writes only inside
-`/.orpheus/` on the card, and the [Recorder](recorder.md) in
-`/Recordings`.
+**In progress**: Rename and New folder. **Not on the player yet** (they work
+in the simulator): Add to playlist…, Play next and Add to queue on a folder
+or a playlist, opening a playlist or a `.cue` sheet, and Delete… on anything
+but your own recordings in `/Recordings`. Apart from the lists
+in `/Playlists` and the files you delete, Orpheus does not change your
+files: it writes only inside `/.orpheus/` on the card, and the
+[Recorder](recorder.md) in `/Recordings`.
 
 ## Cards
 

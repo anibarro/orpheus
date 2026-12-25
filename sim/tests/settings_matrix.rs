@@ -54,7 +54,7 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("Charging", "set:charge=charging set:battery=64 goto:Charging expect-screen:Charging".into()),
         ("UsbConnect", "set:usb=host wait:100".into()),
         ("Music", "ok wait:100 expect-screen:Music".into()),
-        ("Folders", "ok down*8 ok wait:100 expect-screen:Folders".into()),
+        ("Folders", "ok down*7 ok wait:100 expect-screen:Folders".into()),
         ("MusicLibrary", "set:library=ready ok down ok wait:100 expect-screen:MusicLibrary".into()),
         ("NowPlaying", format!("{PLAY} goto:NowPlaying wait:100")),
         ("NowPlaying.Menu", format!("{PLAY} goto:NowPlaying wait:100 menu")),
@@ -661,7 +661,7 @@ mod effects {
     fn speed_shows_in_the_menu() {
         let menu = |queue: &str, v: i16| {
             frame(&format!(
-                "set:0x0206={v} set:queue={queue} wait:100 set:pause=1 set:pos=5000 goto:NowPlaying wait:100 menu down*5"
+                "set:0x0206={v} set:queue={queue} wait:100 set:pause=1 set:pos=5000 goto:NowPlaying wait:100 menu down*6"
             ))
         };
         let album: std::collections::BTreeSet<u64> = (0..8).map(|v| menu("takk", v)).collect();
@@ -709,7 +709,7 @@ mod effects {
             let mut s = sim(&format!("set:0x0206={v} set:queue=midi wait:200 set:pos=1000 wait:2000"));
             assert!(s.sys.media.state().fixed_speed);
             let at = s.sys.media.state().position_ms;
-            run(&mut s, "goto:NowPlaying wait:100 menu down*5");
+            run(&mut s, "goto:NowPlaying wait:100 menu down*6");
             s.draw();
             (at, fnv(s.fb.iter().copied()))
         };

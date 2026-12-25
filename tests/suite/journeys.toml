@@ -131,14 +131,14 @@ rects = [
 
 # Music's rows depend on the player's history (Now playing, Resume, the
 # library being built): Folders is reached from the end (Up rolls round
-# to Bookmarks, then Folders).
+# to Bookmarks, Recently added, then Folders; UI-4b).
 [[journey]]
 name = "music"
 about = "Music root and Folders (rows and listing masked)"
 card = true
 script = """
 ok expect-screen:Music wait:300 shot:music
-up*2 ok expect-screen:Folders wait:300 shot:folders back
+up*3 ok expect-screen:Folders wait:300 shot:folders back
 expect-screen:Music
 """
 

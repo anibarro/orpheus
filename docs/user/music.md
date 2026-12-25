@@ -73,6 +73,11 @@ enough, it leaves out the effects (chorus, delay, reverb) and then some
 notes rather than stop. The lyrics of `.kar` files show in the
 simulator; on the player that view is **in progress**.
 
+## Playlists
+
+Music › Playlists: [Playlists](playlists.md). Not on the player yet.
+
 ## Not yet
 
-**In progress**: playlists (`.m3u`), Favourites.
+Playback **speed** and playlists: in the simulator, **in progress** on the
+player.

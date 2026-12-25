@@ -566,6 +566,59 @@ only a window is in RAM. Shuffle is a keyed permutation of the index range
 with O(1) memory, "previous" works exactly, and the order survives a restart
 via the stored seed. "Play next" and "Add to queue" edit the file.
 
+### 6.6 Playlists
+
+**As built (AU-12/UI-4b, 2026-12-25; host, simulator; in the firmware the
+feature `playlists`, off until package PG-4 makes room for its code; not
+run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
+
+* **Formats** (`scan`): `.m3u`/`.m3u8` (extended or not), `.pls` (its
+  entries in the order they stand), `.cue` (a row per `TRACK` with its
+  `TITLE` and `INDEX 01`). Read through a 1 KiB window: a list is never in
+  RAM and no index of it is written; 48 marks (`Marks`) find any row again
+  (each entry marked up to 48, one in 32 at 1,500). A file over 4 MiB is
+  not read past that; a line longer than the window is an entry that is
+  missing.
+* **Paths** (`path`): relative to the list's folder or from the card's root;
+  `/` and `\`; a drive letter (`E:\Music\…`) is the card's root; `.`, `..`,
+  `file://` and `%20`. UTF-8 when the bytes are, else the Tag code page
+  (Settings › Playback). Web addresses, paths over 508 bytes and what the
+  player cannot play are rows shown as missing, and passed over.
+* **Which lists**: every `.m3u`, `.m3u8` and `.pls` in the card's visible
+  folders, at most 10 deep, by name; the first 64 found (Files opens the
+  others). CUE sheets are opened from Files only.
+* **Where the player's own lists live: `/Playlists/` in the card's root**,
+  as UTF-8 `.m3u8` with paths relative to it: `Favourites.m3u8` (made with
+  its first entry) and `Playlist 1.m3u8`, … Not in `/.orpheus/`, which §6
+  calls a cache that may be deleted at any time: these are the user's own
+  data, and other programs can play them. Automated tests on the player
+  switch to `/.orpheus/test/Playlists` first (`lists test on`), and then
+  nothing outside `/.orpheus/` can be changed or deleted.
+* **Writes** (`edit`): an entry is appended behind the end that the folder
+  entry states; a removal turns the entry's lines into comments where they
+  stand (no byte moves, the list keeps them); a new list never replaces a
+  file. A power cut at any write leaves the list as it was or as it should
+  be (`tests/desk.rs`, `tests/card.rs`: the power cut at every write, FAT32
+  and exFAT).
+* **Turns** (`desk`): one engine for all of it, driven by the simulator and
+  the firmware's card task (`src/playlists.rs`), in pieces of at most 4
+  sectors read, or 4 read and 11 written, as chores of their own kinds
+  (`job:lread`, `lwrite`, `lfolder`) that ask `piece_left` before each card
+  operation. A long action takes turns with a book's card work and lets an
+  alert through (`chore::books_first`, `Server::long_job`): a book read
+  aloud goes on. While the jack tools have the output it waits. Making
+  `/Playlists` zeroes one cluster (256 sectors on a card
+  with 128 KiB clusters) and is a kind of its own; it happens once per
+  card.
+* **A list as the queue**: the entries from 128 before the row asked for on,
+  until 256 tracks are there; missing ones take no place, and 1,024 entries
+  are tried at most. A track of a CUE sheet starts at its place
+  (`Command::StartAt`, before its file is opened): not where the file was
+  left, and not in the next track if the file is skipped.
+* **RAM**: 2.3 KB of state in the corner of the decoder arena no decoder
+  uses, after the library's build state; 2 KiB of the memory lent to a
+  chore during a step.
+
 ## 7. Picture decoding
 
 All image decoders are streaming: source bytes come from a `ByteSource`,

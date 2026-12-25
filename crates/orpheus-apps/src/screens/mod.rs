@@ -73,7 +73,9 @@ use orpheus_ui::gfx::Gfx;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, ScreenId, ScreenSet, Wants};
 
-use crate::services::{Services, UsbMode, bt_event, other, player_event, radio_event, tools_event};
+use crate::services::{
+    Services, UsbMode, bt_event, other, player_event, playlist_event, radio_event, tools_event,
+};
 use crate::settings::id;
 use crate::strings::Str;
 
@@ -429,6 +431,21 @@ impl<S: Services + ?Sized> Screen<S> for AppScreen {
     }
 }
 
+/// What a finished playlist action says. Not in the shell's frame (56 B
+/// there, on the UI's deepest stack).
+#[inline(never)]
+fn playlist_toast(event: u32) -> Str {
+    match event {
+        playlist_event::ADDED => Str::AddedToPlaylist,
+        playlist_event::FAVOURITE => Str::AddedFavourites,
+        playlist_event::ALREADY => Str::AlreadyFavourite,
+        playlist_event::REMOVED => Str::RemovedFromPlaylist,
+        playlist_event::DELETED => Str::Deleted,
+        playlist_event::NOTHING => Str::NothingToPlay,
+        _ => Str::CouldNotChange,
+    }
+}
+
 impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
     const HOME: ScreenId = HOME;
     const QUICK_PANEL: Option<ScreenId> = Some(QUICK_PANEL);
@@ -758,6 +775,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                     b.push_str(lang.get(Str::StationsFound));
                     cx.ui.toast(b.as_str());
                 }
+                Nav::Stay
+            }
+            // The card task answers a while after the menu (it finds the
+            // file's folder first): the user may be anywhere by then.
+            ServiceEvent::Other { kind: other::PLAYLIST, value } => {
+                cx.ui.toast(lang.get(playlist_toast(value)));
                 Nav::Stay
             }
             // The timer or an alarm rings: the alert goes over whatever

@@ -373,3 +373,27 @@ mod settings_effects {
         assert_eq!(state(&s), State::Off, "Stop reading");
     }
 }
+
+/// Playlist work and Delete file… while a book is read aloud over music:
+/// the reading goes on, also when the song that plays is deleted.
+#[test]
+fn lists_and_deletes_beside_the_reading() {
+    use orpheus_apps::services::{BrowseService, FileOp, Pick, PlayerCmd, PlayerService, playlist};
+    let mut s = sim("set:queue=album goto:NowPlaying wait:100");
+    run(&mut s, &format!("back {}", read(1)));
+    let on = |s: &mut AppSim| {
+        let w = word(s);
+        run(s, "wait:3000");
+        assert_eq!(state(s), State::Reading);
+        assert!(word(s) > w, "the reading goes on");
+        follows(s);
+    };
+    on(&mut s);
+    let song = s.sys.track().expect("a song").file;
+    s.sys.command(PlayerCmd::Hold(Pick::Queue));
+    s.sys.command(PlayerCmd::AddTo(playlist::NEW));
+    on(&mut s);
+    assert!(s.sys.file_op(FileOp::Delete(song)));
+    on(&mut s);
+    assert_ne!(s.sys.track().expect("the next song").file, song);
+}

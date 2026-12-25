@@ -511,6 +511,9 @@ impl Ui {
         if !self.fw.games().session.in_progress() && !self.fw.games_busy() {
             return;
         }
+        // The card task may be waiting for the IR remote's state.
+        #[cfg(feature = "ir")]
+        crate::ir::ui_release();
         self.fw.games_request(orpheus_apps::games::GamesRequest::Save);
         let t0 = now().0;
         while self.fw.games_busy() && now().0.saturating_sub(t0) < max_ms {

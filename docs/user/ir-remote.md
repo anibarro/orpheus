@@ -7,7 +7,11 @@ The player sends the codes of infrared remotes through an **IR adapter in
 the headphone jack** (two infrared LEDs, one each way round between left
 and right). Take headphones off first: they get a loud, very high tone.
 
-In the simulator: `--script "set:irdemo=1 goto:Ir"`.
+It is in the **Jack tools**. Opening it stops the music; Play goes on
+later where it was. When the player needs its output for something else (an
+alarm, music you start), the remote stops and says so: **OK** goes on.
+
+In the simulator: `--script "set:irdemo=1 goto:JackTools down*2 ok"`.
 
 ![Remotes](../shots/ir_list_dark.png) ![A remote](../shots/ir_grid_dark.png)
 
@@ -22,11 +26,12 @@ Panasonic, RC5), an amplifier and a CD player (RC5), a projector (InFocus).
 | **OK** | Send the button; hold it to repeat |
 | **Up / Down / Prev / Next** | Move |
 | **Menu** | Add to favourites (or remove), View, Vol keys |
-| **Back** | Stop a macro; back to the list |
+| **Back** | Stop a macro; back to the list, then to the Jack tools |
 
 The line at the bottom shows the last code sent. **View** is a list, a grid
 or what the file asks for. **Vol keys** can press the remote's volume
-buttons.
+buttons. The **volume limit** in the settings limits the codes too, and
+with them the range.
 
 ## Find a code
 

@@ -46,10 +46,8 @@ Home until a script command shows it (see its page).
 The **Jack tools** are built but not on the player yet either: the
 [signal generator](signal-generator.md) and
 [Peripherals](peripherals.md), which controls devices through adapters in
-the headphone jack (no adapter has been built or checked).
-
-The **IR remote** ([ir-remote.md](ir-remote.md)) sends infrared codes
-through an adapter in the headphone jack. It runs in the simulator only.
+the headphone jack (no adapter has been built or checked), and the
+[IR remote](ir-remote.md), which sends infrared codes.
 
 ## Also on the player
 

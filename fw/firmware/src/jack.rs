@@ -352,6 +352,8 @@ pub fn status_reply() {
         w.s(b" block_us=").u(u64::from(WORST_US.swap(0, Ordering::Relaxed)));
         w.s(b" underruns=").u(u64::from(crate::audio::UNDERRUNS.load(Ordering::Relaxed)));
         w.s(b" shared=").u(size_of::<Shared>() as u64).s(b" kept=").u(u64::from(s.kept));
+        #[cfg(feature = "ir")]
+        w.s(b" ir=").u(IR as u64);
     });
 }
 

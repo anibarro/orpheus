@@ -1,19 +1,26 @@
 ## JACK-2 — IR remote (2026-12-25, branch wp/ir)
 
 Simulator and host only. Nothing was run on the player, with an IR adapter
-or against a real device; the firmware build does not contain it
-(`orpheus-apps/ir` is off there).
+or against a real device. The firmware has the code behind the feature
+`ir`, which is off.
 
 **Done**
 * `crates/orpheus-ir`: encoders for NEC, extended NEC, Samsung, SIRC
   12/15/20, RC5, RC6 mode 0, Panasonic/Kaseikyo, JVC, Sharp, raw timings and
   Pronto hex with their repeats; files (own format, Pronto, LIRC, CSV);
-  eight built-in remotes; macros; the search. Output through
-  `orpheus_jack::keyed` (cherry-pick of d95e97c8, unchanged).
-* The app (`orpheus_apps::{ir, screens::ir}`), `IrService`, favourites in
+  eight built-in remotes; macros; the search.
+* Codes go out through `JackService::jack_code` / `jack_release` only; the
+  deck's own output path is gone. `JackRequest::Keep` keeps the output for
+  the app from its opening to its end.
+* `orpheus_jack::keyed`: codes are built and started in place
+  (`Code::reset`, `copy_from`, `Keyed::start`, `Engine::key` by reference),
+  tested against the old way. Both lists of a `Code` share one array;
+  `CODE_SEGMENTS` is 640 (was 256 for each list), so no code a file can
+  hold is refused for its length.
+* The app: a row in Jack tools, Back returns there. Favourites in
   `/.orpheus/ir/Favourites.txt`, settings 0x1301–0x1303 in the word 0x1380.
-* Simulator: `set:irdemo=1 goto:Ir`; its receiver demodulates and decodes
-  the samples meant for the jack. 42 goldens.
+* Simulator: `set:irdemo=1 goto:JackTools down*2 ok`; the receiver
+  decodes what the jack's engine gives. 44 goldens.
 * Found by the fuzzer and fixed: a favourite named like a CSV or LIRC line
   was read back as that format
   (`regress_favourite_named_like_another_format`).
@@ -34,37 +41,27 @@ misreading shared by both is possible; the captures are the outside check.
 * Edges within one sample (10.4 µs), no drift over a code.
 * Fuzzing `ir_file`: 391,519 runs in 421 s after the fix, no crash.
 
-**What the player needs** (thumbv7em, opt-level z, fat LTO, linked alone)
-* RAM: `IrState` 23,712 B, only from `Focus::Here` to `Focus::Away`; the
-  firmware has 512 B of .bss left, so it needs a shared arena.
-* Stack: a press moves a `Code<640>` and a `Keyed<640>` (about 2.6 KB each)
-  by value, because `orpheus_jack::keyed` has no way to build in place. The
-  firmware has 16 B of margin left. An in-place constructor there would
-  solve it.
-* Flash: about 53 KB more (orpheus-ir 19 KB, the app 17 KB, the rest
-  strings, layouts and the keyed engine), without orpheus-fs, which the
-  firmware has. `AppScreen` stays 848 B.
+**What the player needs** (built with `--features jack,ir`, thumbv7em)
+* Arena, while the app is open: `IrState` 22,424 B, behind the jack mode's
+  engine and file buffer; a constant assertion checks that it all fits
+  the 64 KB. The longer codes add 512 B to the jack mode's `Shared`.
+* RAM: 24 B of .bss over `jack` alone.
+* Stack: the state is built field by field, largest frame 2,304 B (3,964 B
+  is the jack mode's own `place_engine`). Built whole it took 23.5 KB. The
+  margin with the features on is not known: `xtask stack` needs the paged
+  image.
+* Code: 38,744 B and 5,568 B of constants over `jack` alone. The paged code
+  needs 135 of 128 pages (54,230 B too much); with `jack` alone 130 pages
+  (16,302 B too much). That is why it does not build to an image yet.
+* Features off: unchanged (resident 61,356 B, .bss 146,944 B, stack margin
+  4,112 B of 4,096 B).
 
-**To connect at the merge** (read against wp/jack 031825b5; not built
-together)
-* The row: in `screens/jack.rs`, `TOOLS`, add
-  `(Str::IrTitle, crate::screens::IR)` (with the feature `ir`). Its
-  `Nav::Push(*s, Arg(0))` opens the app.
-* The output: `Deck` renders its own `Keyed` (`Deck::render`). Either the
-  owner of the jack takes frames from it while `Deck::sending()`, or the
-  deck passes its `Code` to `JackService::jack_code` / `jack_release`. For
-  the second, `CODE_SEGMENTS` is 256 there and `MAX_DURS` 640 here: every
-  built-in protocol fits (at most 102 segments, tested); long raw codes (air
-  conditioners) may not.
-* `IrService` in the firmware: `ir_request` runs `ir::card::run` in the card
-  task and sends the service event `other::IR` (20) when done;
-  `IrState::poll` every ~20 ms while the state exists (event when it returns
-  true); `ir_focus(Away)` gives the state up; the music waits while
-  `Deck::active()`. `sim/src/ir.rs` is the model.
-* Settings: `LISTS` byte 0x12 is an empty list here, wp/jack's there;
-  `LIST_COUNT` is 19 with `ir`.
-* Volume limit: `Deck::limits` takes `Limits`; with the volume limit applied
-  the range drops.
+**Behaviour to know**
+* Opening the app stops the music, also a paused track: they share the
+  arena. The simulator does the same.
+* The screen reader is silent in the app, as in the other Jack tools: their
+  mode has the DAC. To speak there, the mode would have to mix speech
+  between codes.
 
 **Open questions**
 * 56 kHz (some set-top boxes) needs 96 kHz output (U-AUD-16); refused with a
@@ -90,19 +87,9 @@ together)
 **Lead's device checks**
 * Jack into the line input (USB disconnected), record a code of each
   protocol and run it through `orpheus_ir::receiver` (carrier, edges).
+* `jack status` while the app is open (`kept=1`), after music starts
+  (`jack off`) and after Back; no underrun when a favourite is written.
 * Stack margin and RAM with the feature on; card throughput unchanged (no
   card work except listing `/IR`, opening a file and writing favourites).
 
-**Gate** (host; the feature is off in the firmware build)
-* Pass: `cargo fmt --check`, workspace clippy, `brand --check`,
-  `site --check`, `build --release`, `size --check` (resident 61,340 B, bss
-  146,944 B), `check-resident`, `stack --check` (margin 4,112 B of the
-  4,096 B budget).
-* `test all` was run as its parts, to save disk: host (2,508
-  tests passed, 0 failed, 14 ignored), golden, pagelink, codecs and
-  `settings-matrix --check` pass. Fuzz: `ir_file` 60 s (42,994 runs) and
-  `ui_keys` without a crash; `ui_keys` only replayed its 810 stored inputs
-  (647 s on the loaded machine), no new ones.
-* Not run: the other targets of `fuzz-smoke` (their builds do not fit the
-  disk space left; this package does not touch them), coverage, ASan, Miri
-  and every step on the player.
+**Checks**: see the last commit of the package.

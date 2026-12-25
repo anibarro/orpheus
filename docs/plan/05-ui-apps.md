@@ -2631,8 +2631,21 @@ player, with an adapter or on a device).**
   open remote, what is being sent, a macro and the search. The carrier is
   `orpheus_jack::keyed`; `carrier` only turns microseconds into its
   segments. `crates/orpheus-apps`: `ir` (service, card work, settings) and
-  `screens::ir`, feature `ir`. Not an app on Home: the jack tools open
-  `screens::IR` (ids 80–82).
+  `screens::ir`, feature `ir`, which needs `jack`. Not an app on Home: a
+  row of the Jack tools (screen ids 80–82).
+* **Output**: the deck renders nothing. It says what the output is to do
+  (`Order`), and `ir::pump` does it through `JackService::jack_code` and
+  `jack_release`: one owner of the output, at its limits (the volume limit
+  counts for codes too, "Line level" lifts it). `CODE_SEGMENTS` is 640,
+  the most a file's code can have.
+* **The output is kept while the app is open** (`JackRequest::Keep`). Its
+  state (22 KB) has no other place on the player than the arena the music
+  decodes in, so opening the app stops the music, with its place kept.
+  Whatever ends the jack's mode (music, an alert, a cable) ends the app's
+  work and its state; the screen says so and OK starts again. Nothing takes
+  the output back by itself. Kept with nothing going on, it does not hold
+  off the auto-off. The screen reader is silent while the Jack tools have
+  the output, so in this app too.
 * **Carrier**: at 48 kHz up to 43.2 kHz, at 44.1 kHz up to 39.69 kHz (so
   always 48 kHz: Sony needs 40). Its step is a 32-bit fraction: the
   frequency error is under 0.0001 Hz at either rate and the DAC's clock
@@ -2656,9 +2669,9 @@ player, with an adapter or on a device).**
 * **Screens**: OK sends while held. Vol keys (player / this remote), View
   (from file / list / grid) and Per code (1, 0.5, 2, 4 s) are in
   the menus, packed in the word `0x1380`.
-* **For the player**: `IrState` is needed only while the app is open
-  (`IrService::ir_focus`); its size and what else is missing are in the
-  package's STATUS entry.
+* **For the player**: `fw/firmware/src/ir.rs`, cargo feature `ir`, off; it
+  builds but does not fit the code window, and has not run on a player.
+  Sizes are in the package's STATUS entry.
 
 ### 7.19 Peripheral control (M18; owner's requirement 2026-11-25)
 

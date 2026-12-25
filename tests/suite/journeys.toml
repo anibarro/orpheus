@@ -366,6 +366,38 @@ cmd: settings test-set 0x121D 0 ~ ^test-set 4637=0 ok
 sim: set:0x121D=0
 """
 
+# The IR remote (M18, 05 §7.18): only with the firmware feature `ir`
+# (`requires` skips it without). Opening it takes the output, the search
+# sends codes for three seconds, Back gives the output back. The list is not
+# shot: it shows the files the card has in /IR.
+[[journey]]
+name = "ir_remote"
+about = "IR remote (with the firmware feature `ir`; nothing in the jack): the output is kept while it is open, the search sends without underruns, Back to the Jack tools ends the mode"
+requires = "jack status ~ ^jack off .* ir=[0-9]+"
+script = """
+sim: set:jack=on
+prev*2 ok wait:300 expect-screen:JackTools
+down*2 ok
+dev: wait:1500
+sim: wait:100
+expect-screen:IrList
+cmd: jack status ~ ^jack on mode=0 sounding=0 .* kept=1
+down ok
+wait:500
+expect-screen:IrSearch
+shot:search
+ok
+wait:3000
+cmd: jack status ~ ^jack on .* dac=183 pa=7 .* underruns=0 .* kept=1
+ok wait:300 back wait:300 expect-screen:IrList
+back
+dev: wait:1000
+sim: wait:100
+expect-screen:JackTools
+cmd: jack status ~ ^jack off mode=0 sounding=0 .* kept=0
+hold:back wait:300 expect-screen:Home
+"""
+
 # Books (M15, 05 §7.15; the BOOK-1/2 wiring): runs on an image built with
 # the firmware feature `books` (on by default since 2026-11-27; `requires`
 # skips it on an image without). The library is the suite's two

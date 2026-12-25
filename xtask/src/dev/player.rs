@@ -644,9 +644,10 @@ pub fn sim_speech(sim: &AppSim) -> String {
         }
         said.truncate(n);
     }
+    let (read, heard) = sp.read_status();
     format!(
         "speech sounding={} alone={} queued={} ring=0 vol={} music={} duck={duck} texts={} earcons={} stops={} \
-         dropped=0 late=0 rendered={} tap=0/0/0/0/0/0/0/0 tapok=1 said={said}",
+         dropped=0 late=0 rendered={} read={read} heard={heard} tap=0/0/0/0/0/0/0/0 tapok=1 said={said}",
         u8::from(busy),
         u8::from(busy && !sp.music),
         u8::from(busy),

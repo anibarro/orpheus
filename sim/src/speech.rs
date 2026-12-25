@@ -180,6 +180,18 @@ impl SimSpeech {
         self.reading.heard
     }
 
+    /// `read=` and `heard=` of the firmware's `ui speech` (0 none, 1 under
+    /// way, 2 cut off, 3 spoken to the end; the last word's place).
+    #[must_use]
+    pub fn read_status(&self) -> (u32, u32) {
+        let run = match self.reading.run {
+            Run::Going => u32::from(self.reading.on),
+            Run::Cut => 2,
+            Run::Done => 3,
+        };
+        (run, self.reading.heard.unwrap_or(u32::MAX))
+    }
+
     /// The screen reader speaks: what is being read is dropped.
     fn cut(&mut self) {
         if self.reading.on {

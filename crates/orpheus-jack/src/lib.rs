@@ -34,6 +34,7 @@ pub mod guard;
 pub mod keyed;
 pub mod level;
 pub mod limits;
+pub mod preset;
 pub mod profile;
 pub mod rig;
 

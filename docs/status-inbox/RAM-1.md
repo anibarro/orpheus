@@ -93,6 +93,18 @@ and 5805d9eb passed `clippy (fw)`. Known: 850cbf13 fails `clippy (fw)` (fixed
 in 88c491f9); 7be4c700 builds but fails `stack --check`, by an indirect call
 that came with 70fd3a96 (fixed in 1e594bab without an exemption).
 
+Slow units of that gate run, tried again alone. `ui_keys`: 30 s of CPU time
+at the base and at the tip alike (sanitizer build), so not from here.
+`orpheus-img` `decode`, unchanged by this package: **a truncated 4 KiB
+progressive JPEG whose header says 26,982 x 29,039 pixels costs 19 s of CPU
+time** on the workstation (sanitizer build); `MAX_DIM` allows it. Open: how
+long the player works on such a file, and whether a limit on the pixel count
+is wanted.
+
+Creating files costs what it did (2fb3f87e): 1,600 files in 4 folders on
+FAT16 take 108,295 sector reads and 14,928 writes before and after, the card
+image is identical, instructions within 0.03 %.
+
 **The device step was not run by this package.** The device worker reported,
 on the player:
 

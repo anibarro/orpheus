@@ -40,8 +40,8 @@ the player, but not yet tried by a person; the open checks are in
   bookmarks; shuffle, repeat, A–B repeat, sleep timer; music library
   (artists, albums, songs, genres, recently added) built in the
   background; album art from tags or folder covers.
-- **Playlists** (simulator and browser only: the firmware has no room for
-  them yet, and nothing of them has run on a player): Music › Playlists with
+- **Playlists** (in the firmware since 2026-12-25; nothing of them has run on
+  a player): Music › Playlists with
   Favourites, the queue and the `.m3u`, `.m3u8` and `.pls` files on the
   card; Add to Favourites, Add to playlist…, Remove from list; Play next and
   Add to queue on albums, artists, genres, folders and playlists; `.cue`
@@ -49,13 +49,14 @@ the player, but not yet tried by a person; the open checks are in
   The player's lists are ordinary files in `/Playlists` on the card.
 - **AAC-LC and Apple Lossless** (`.m4a`, `.mp4`, `.aac`; seeking, gapless
   joins): decoders, MP4 container and tags are built and tested on the host
-  and part of the browser version. **Not in the player's firmware yet**: the
-  image has no room for them (cargo features `aac` and `alac`, off). The
-  music library already reads their tags.
+  and part of the browser version. In the firmware since 2026-12-25, not yet
+  run on the player. The music library already reads their tags.
 - **WavPack and Monkey's Audio** (`.wv`, `.ape`): decoders built and tested on
-  the host and part of the simulator and browser versions. **Not in the
-  player's firmware yet**, for the same reason (cargo features `wavpack` and
-  `ape`, off).
+  the host and part of the simulator and browser versions. In the firmware
+  since 2026-12-25, not yet run on the player.
+- **Code banks** (PG-4): the apps' code shares one 128 KiB window of
+  addresses, which made room for the two lines above and playlists. Not yet
+  run on the player as a whole firmware.
 - **MIDI and the synthesiser**: `.mid`, `.midi`, `.kar` and `.rmi` files
   play from Music and Files through Orpheus's own synthesiser (band-limited
   oscillators, FM, drum models, filters, chorus, delay, reverb) and its own

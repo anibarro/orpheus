@@ -39,13 +39,12 @@ card is changed.
 ## Playing
 
 * **Formats**: MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI
-  files (below). AAC, ALAC, WavPack and Monkey's Audio (APE) are **in
-  progress**: their decoders are built, but the player's firmware has no
-  room for them yet.
-* **WavPack** (`.wv`, once it is in): lossless and hybrid files, mono and
+  files (below). New and not yet checked on the player: AAC and ALAC
+  (`.m4a`, `.mp4`, `.aac`), WavPack and Monkey's Audio (APE).
+* **WavPack** (`.wv`): lossless and hybrid files, mono and
   stereo. A `.wvc` correction file next to a hybrid file is not used. DSD
   and surround files do not play.
-* **Monkey's Audio** (`.ape`, once it is in): the levels Fast, Normal and High, of files
+* **Monkey's Audio** (`.ape`): the levels Fast, Normal and High, of files
   made with version 3.99 or later. Extra High and Insane need
   more memory and processor time than the player has, and are skipped.
   Seeking takes longer than in other formats: decoding starts up to seven
@@ -76,7 +75,7 @@ simulator; on the player that view is **in progress**.
 
 ## Playlists
 
-Music › Playlists: [Playlists](playlists.md). Not on the player yet.
+Music › Playlists: [Playlists](playlists.md). New, not yet checked on the player.
 
 ## Not yet
 

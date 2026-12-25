@@ -6,6 +6,7 @@
 //! plays right while the pieces and the chores write all over the rest.
 //! The split is the firmware's own (`pool::beside_decoder`).
 
+use orpheus_audio::ContainerInfo;
 use orpheus_audio::pool::{SPARE, beside_decoder};
 use orpheus_codec_conformance::drive::{Cfg, Next, budget, decode_file, open, probe, source, step};
 
@@ -26,7 +27,8 @@ const VORBIS: &[u8] = include_bytes!("../../vorbis/tests/data/sine_44100_2.ogg")
 fn play(file: &[u8], ext: &str) -> Option<(usize, Vec<i32>)> {
     let cfg = Cfg::device(ARENA);
     let mut src = source(file, &cfg);
-    let (format, hint) = probe(&mut src, &cfg, Some(ext)).unwrap();
+    let (format, mp4) = probe(&mut src, &cfg, Some(ext)).unwrap();
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let need = need_of(file, ext);
     let mut mem = vec![0u64; ARENA / 8];
     let arena: &mut [u8] = bytemuck::cast_slice_mut(&mut mem);
@@ -81,7 +83,8 @@ fn flac_with_the_longest_blocks_plays() {
     f[10..12].copy_from_slice(&7603u16.to_be_bytes());
     let cfg = Cfg::device(ARENA);
     let mut src = source(&f, &cfg);
-    let (format, hint) = probe(&mut src, &cfg, Some("flac")).unwrap();
+    let (format, mp4) = probe(&mut src, &cfg, Some("flac")).unwrap();
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let need = orpheus_codecs::inspect(format, &src, &hint).unwrap().arena;
     assert_eq!(need, 62_373);
     let mut mem = vec![0u8; ARENA];

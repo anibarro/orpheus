@@ -529,7 +529,7 @@ point of the change. Swapping two UI elements."
   state, queue place, album, times).
 
 **As built (UI-4b, 2026-12-25; host, simulator; in the firmware the feature
-`playlists`, off until PG-4 makes room, not run on the player; formats, storage and card work: 04 §6.6).**
+`playlists`, on since PG-4, not run on the player; formats, storage and card work: 04 §6.6).**
 
 * **Root list** in the order above (Folders now before Recently added).
   Playlists and Folders need no library.

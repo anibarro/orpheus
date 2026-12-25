@@ -144,6 +144,9 @@ then passed with it).
 | UI-4b: missing entries counted as places in the queue: a list with 300 of them at its start did not play, one with 200 gave 56 tracks | 12-25 | UI-4b | `orpheus-playlist` `tests/desk.rs::regress_missing_entries_take_no_place_in_the_queue` | new, R |
 | UI-4b with BOOK-3: a book read aloud got no card work until a playlist's (thousands of entries: minutes) was done; an alert waited too when nothing played | 12-25 | UI-4b | `orpheus-audio` `chore::tests::regress_a_long_playlist_leaves_read_aloud_its_turns` (while a track plays; the idle and paused loops need a check on the player) | new, R |
 | BOOK-3: "CHAPTER I." was spoken "chapter I" (the letter): an initial's rule came before the Roman numerals | 12-25 | BOOK-3 | `orpheus-tts` `convert::tests::regress_chapter_one_was_a_letter` | new |
+| A MemManage fault record lost its status and address (both read after `CFSR` was cleared) | 12-25 | PG-4 | `orpheus_proto::fault::regress_mem_fault_record_lost_its_status`; `dev ram --expect-fault` | new |
+| Playlists' `finish` and `queue` polled every 200 µs on the RT executor while the UI had a notice to take (found by the check of the short waits; not seen on a player) | 12-25 | PG-4 | `orpheus-playlist/tests/desk.rs::regress_finish_polled_for_the_ui` | new |
+| Jack tools' `quiet` polled every 1 ms on the RT executor for the UI: a signal now (the feature is off; not run on a player) | 12-25 | PG-4 | `xtask waits::regress_rt_polled_for_thread_mode` | covered |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

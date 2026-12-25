@@ -448,6 +448,11 @@ common = [
     "orpheus_apps::screens::clocks::push_hms::*",
     # Every change of screen asks.
     "<orpheus_games::Session>::in_progress",
+    # Every UI loop asks for a list's title (`AppScreen::wants`): 2-3
+    # changes of the bank per loop in the simulator's count (PG-4).
+    "<orpheus_apps::screens::books::BookListScreen>::title",
+    "<orpheus_apps::screens::games::GameListScreen>::title",
+    "<orpheus_apps::screens::bluetooth::BluetoothScreen>::title",
 ]
 
 [[bin.firmware.banks.bank]]

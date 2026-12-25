@@ -47,7 +47,7 @@ dropout at the start of a track (known issue).
 ![Now Playing menu](../shots/media_np_menu_dark_latin.png)
 
 * **Shuffle**, **Repeat** (off, one, all)
-* **Add to Favourites**, **Add to playlist…** (not on the player yet, see
+* **Add to Favourites**, **Add to playlist…** (see
   [Playlists](playlists.md))
 * **Bookmark here**: saves the position; Music › Bookmarks lists them
 * **A–B repeat**: set A, set B, clear

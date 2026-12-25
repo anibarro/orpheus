@@ -190,7 +190,7 @@ impl FileFormat {
     }
 
     /// The tag parser's format, `None` where `orpheus-meta` reads nothing
-    /// useful (Ogg and MP4 carry their tags inside the container): such
+    /// useful (Ogg carries its tags inside the container): such
     /// files are listed under their file and folder names without a read.
     #[must_use]
     pub fn tag_format(self) -> Option<orpheus_audio::Format> {
@@ -202,6 +202,7 @@ impl FileFormat {
             FileFormat::Aiff => F::Aiff,
             FileFormat::Ape => F::Ape,
             FileFormat::WavPack => F::WavPack,
+            FileFormat::Mp4 => F::Mp4,
             _ => return None,
         })
     }

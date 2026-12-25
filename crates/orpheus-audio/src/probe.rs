@@ -24,6 +24,8 @@ pub enum Format {
     Ogg(OggCodec),
     /// ISO base media (MP4/M4A).
     Mp4,
+    /// Raw AAC in ADTS frames (`.aac`).
+    Adts,
     Ape,
     WavPack,
 }
@@ -103,6 +105,16 @@ pub fn probe(src: &dyn ByteSource, ext: Option<&[u8]>) -> Probe {
         };
         return Probe::Found(Format::Ogg(codec));
     }
+    // ADTS before MPEG audio: its layer bits are none of layer I–III, so
+    // neither takes the other's frames.
+    let aac_ext = ext.is_some_and(|e| e.eq_ignore_ascii_case(b"aac"));
+    if v.byte(0) == 0xFF && v.byte(1) & 0xF6 == 0xF0 {
+        match adts_chain(&v, end, if aac_ext { 2 } else { 3 }) {
+            Sync::Found(_) => return Probe::Found(Format::Adts),
+            Sync::NeedData(n) => return Probe::NeedData(n),
+            Sync::None => {}
+        }
+    }
     let mpeg_ext = ext.is_some_and(|e| {
         let mut l = [0u8; 4];
         let n = e.len().min(4);
@@ -122,6 +134,90 @@ pub fn probe(src: &dyn ByteSource, ext: Option<&[u8]>) -> Probe {
             }
         }
     }
+}
+
+/// An ADTS frame header (ISO 13818-7 §6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdtsHeader {
+    /// Audio object type (2 = AAC-LC).
+    pub object: u8,
+    /// Sampling frequency index (0–12).
+    pub rate_index: u8,
+    /// Channel configuration (0: in the stream).
+    pub channels: u8,
+    /// Frame length in bytes, header included.
+    pub len: u32,
+    /// Header length (7, or 9 and more with a CRC).
+    pub header: u8,
+    /// A CRC is present.
+    pub crc: bool,
+    /// Raw data blocks of 1024 frames (1–4).
+    pub blocks: u8,
+}
+
+/// Sampling frequencies by index (ISO 14496-3 table 1.18).
+pub const AAC_RATES: [u32; 13] =
+    [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8000, 7350];
+
+impl AdtsHeader {
+    /// Parse 7 header bytes; `None` if they are not a valid header.
+    #[must_use]
+    pub fn parse(h: [u8; 7]) -> Option<Self> {
+        if h[0] != 0xFF || h[1] & 0xF6 != 0xF0 {
+            return None;
+        }
+        let rate_index = (h[2] >> 2) & 0xF;
+        let crc = h[1] & 1 == 0;
+        let blocks = (h[6] & 3) + 1;
+        // With a CRC and several blocks: the blocks' positions, one CRC.
+        let header = if crc { 9 + 2 * (blocks - 1) } else { 7 };
+        let len = (u32::from(h[3] & 3) << 11) | (u32::from(h[4]) << 3) | (u32::from(h[5]) >> 5);
+        if usize::from(rate_index) >= AAC_RATES.len() || len <= u32::from(header) {
+            return None;
+        }
+        Some(Self {
+            object: (h[2] >> 6) + 1,
+            rate_index,
+            channels: ((h[2] & 1) << 2) | (h[3] >> 6),
+            len,
+            header,
+            crc,
+            blocks,
+        })
+    }
+
+    #[must_use]
+    pub fn rate(&self) -> u32 {
+        AAC_RATES.get(usize::from(self.rate_index)).copied().unwrap_or(0)
+    }
+
+    /// Whether `other` can be another frame of the same stream.
+    #[must_use]
+    pub fn compatible(&self, other: &Self) -> bool {
+        (self.object, self.rate_index, self.channels) == (other.object, other.rate_index, other.channels)
+    }
+}
+
+/// Whether `chain` compatible ADTS frames start at the front of `v` (fewer
+/// if the data ends after a frame).
+#[must_use]
+pub fn adts_chain(v: &View<'_>, at_end: bool, chain: usize) -> Sync {
+    let Some(h) = v.array::<7>(0).and_then(AdtsHeader::parse) else { return Sync::None };
+    let mut off = 0usize;
+    let mut cur = h;
+    for _ in 1..chain {
+        off += cur.len as usize;
+        match v.array::<7>(off) {
+            None if at_end && off <= v.len() => break,
+            None if at_end => return Sync::None,
+            None => return Sync::NeedData(off + 7),
+            Some(b) => match AdtsHeader::parse(b) {
+                Some(n) if h.compatible(&n) => cur = n,
+                _ => return Sync::None,
+            },
+        }
+    }
+    Sync::Found(0)
 }
 
 /// Length (header + body + footer) of an ID3v2 tag at the start of `v`.
@@ -314,6 +410,26 @@ mod tests {
         assert_eq!(probe(&SliceSource::new(&id3), None), Probe::Skip(10 + 257));
         assert_eq!(probe(&SliceSource::ring(&id3, 4), None), Probe::NeedData(12));
         assert_eq!(probe(&SliceSource::new(&[0u8; 100]), None), Probe::Unknown);
+    }
+
+    #[test]
+    fn adts_frames() {
+        // AAC-LC, 44.1 kHz, stereo, 371-byte frames, no CRC.
+        let h = [0xFF, 0xF1, 0x50, 0x80, 0x2E, 0x7F, 0xFC];
+        let p = AdtsHeader::parse(h).unwrap();
+        assert_eq!((p.object, p.rate(), p.channels, p.len, p.header, p.blocks), (2, 44_100, 2, 371, 7, 1));
+        let mut data = std::vec![0u8; 371 * 3];
+        for k in 0..3 {
+            data[k * 371..k * 371 + 7].copy_from_slice(&h);
+        }
+        assert_eq!(probe(&SliceSource::new(&data), None), Probe::Found(Format::Adts));
+        assert_eq!(probe(&SliceSource::ring(&data, 700), None), Probe::NeedData(371 * 2 + 7));
+        // A second frame of another rate: not a stream.
+        data[371 + 2] = 0x4C;
+        assert_eq!(probe(&SliceSource::new(&data), Some(b"aac")), Probe::Unknown);
+        // An MPEG layer III header is not ADTS, nor the other way round.
+        assert!(AdtsHeader::parse([0xFF, 0xFB, 0x90, 0, 0, 0xFF, 0]).is_none());
+        assert!(MpegHeader::parse([h[0], h[1], h[2], h[3]]).is_none());
     }
 
     #[test]

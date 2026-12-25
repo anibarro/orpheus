@@ -21,6 +21,7 @@ fn decode_all(file: &[u8], ring: usize, chunk: usize) -> (StreamInfo, Vec<i32>) 
         match d.decode(&mut src) {
             Ok(Step::Pcm(PcmBlock::I16(s))) => out.extend(s.iter().map(|&x| i32::from(x))),
             Ok(Step::Pcm(PcmBlock::I32(s))) => out.extend_from_slice(s),
+            Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
             Ok(Step::NeedData(n)) => {
                 assert!(n > src.available() && !src.at_end() && n <= MAX_PEEK);
                 src.trickle(chunk);
@@ -86,6 +87,7 @@ fn seeks_are_exact() {
         while got.len() < 100 {
             match d.decode(&mut src).unwrap() {
                 Step::Pcm(PcmBlock::I16(s)) => got.extend(s.iter().map(|&x| i32::from(x))),
+                Step::Goto(_) => unreachable!("not an MP4 file"),
                 Step::NeedData(_) => src.refill(),
                 _ => break,
             }
@@ -113,6 +115,7 @@ fn corrupt_frames_are_skipped() {
         match d.decode(&mut src) {
             Ok(Step::Pcm(b)) => samples += b.len(),
             Ok(Step::EndOfStream) => break,
+            Ok(Step::Goto(_)) => unreachable!("not an MP4 file"),
             Ok(Step::NeedData(_)) => panic!("all data was there"),
             Err(_) => corrupt += 1,
         }

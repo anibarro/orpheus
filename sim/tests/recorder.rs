@@ -55,7 +55,7 @@ fn decode<'a, D: Decoder<'a>>(file: &[u8], arena: &'a mut Vec<u8>) -> (u32, u8, 
         match d.decode(&mut src).expect("decode") {
             Step::Pcm(PcmBlock::I16(x)) => n += x.len(),
             Step::Pcm(PcmBlock::I32(x)) => n += x.len(),
-            Step::NeedData(_) => panic!("short file"),
+            Step::NeedData(_) | Step::Goto(_) => panic!("short file"),
             Step::EndOfStream => break,
         }
     }

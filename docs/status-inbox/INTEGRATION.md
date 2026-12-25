@@ -7,6 +7,7 @@ The room for code is the limit (floor 16,384 B, `size --check`) until PG-4
 |---|---|---|
 | `wavpack`, `ape` | AU-11 | merge with BOOK-3: 6,536 B left with both |
 | `playlists` | AU-12b, UI-4b | merge with BOOK-3: 2,726 B left with it, 28,142 B without (`wavpack`, `ape` off) |
+| `mp4`, `aac`, `alac` | AU-10 | as delivered (`aac` also resident and stack) |
 | `jack` | JACK-0/1/3 | as delivered (also resident and stack) |
 
 **Before a release**: switch them on, or change what promises them for the

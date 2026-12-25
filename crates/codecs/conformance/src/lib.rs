@@ -11,11 +11,14 @@
 //!
 //! The binary (`src/main.rs`) prints the report; `xtask test codecs` runs it.
 
+pub mod aacgen;
+pub mod alacgen;
 pub mod checks;
 pub mod compare;
 pub mod drive;
 pub mod fuzz;
 pub mod join;
+pub mod mp4gen;
 pub mod rng;
 
 use std::cell::RefCell;

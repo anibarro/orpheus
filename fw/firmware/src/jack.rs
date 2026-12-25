@@ -24,8 +24,9 @@
 //!   power-off and a cable plugged in ([`interrupt`]); otherwise through
 //!   the engine's ramp.
 //! * Everything large lives in the card task's arena while the mode runs:
-//!   [`Shared`] (the engine with an open profile, a keyed code) and the
-//!   read buffer. A mode that is off costs the statics below.
+//!   [`Shared`] (the engine with an open profile, a keyed code), the read
+//!   buffer, and behind them the IR remote's state (`crate::ir`). A mode
+//!   that is off costs the statics below.
 //! * The UI reads the engine where it is ([`with`], [`with_profile`]):
 //!   short copies under the critical section; the profile's names while
 //!   [`READING`] keeps the card task from replacing it.
@@ -37,7 +38,6 @@ use atj2157_hal::dac;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use orpheus_apps::jack::{
     CODE_SEGMENTS, JackRequest, JackState, Opened, PRESET_DIR, PRESET_FILE, PROFILE_DIR, RATE,
@@ -67,8 +67,10 @@ const BLOCK: usize = 128;
 /// What lives in the arena while the mode runs.
 struct Shared {
     engine: Jack,
-    /// A keyed code to start, and whether its key is held.
-    code: Option<(Code<CODE_SEGMENTS>, bool)>,
+    /// The keyed code last asked for.
+    code: Code<CODE_SEGMENTS>,
+    /// It is to start; whether its key is held.
+    send: Option<bool>,
     last: JackState,
     buf: [Frame; BLOCK],
 }
@@ -114,12 +116,15 @@ static LOADED: AtomicU8 = AtomicU8::new(0);
 
 /// The mode has the output.
 static ON: AtomicBool = AtomicBool::new(false);
+/// The output stays the keyed codes' between two of them.
+static KEEP: AtomicBool = AtomicBool::new(false);
 /// Set while the mode runs (`Shared` in the arena).
 static SHARED: AtomicPtr<Shared> = AtomicPtr::new(core::ptr::null_mut());
 /// The UI looks at the profile.
 static READING: AtomicBool = AtomicBool::new(false);
-/// The UI stopped looking ([`quiet`]).
-static READ_ENDS: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// It has stopped ([`quiet`]; stays set until the next look).
+static READ_DONE: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
 /// Counts changes for the UI ([`crate::services::Fw::sync_jack`]).
 pub static GEN: AtomicU32 = AtomicU32::new(0);
 /// The DAC code of the user's volume, set when the mode ends.
@@ -163,7 +168,13 @@ fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
 #[must_use]
 pub fn state() -> JackState {
     let opened = mail(|m| m.opened);
-    with(|s| JackState::of(&s.engine, opened)).unwrap_or(JackState { opened, ..JackState::OFF })
+    let kept = KEEP.load(Ordering::Relaxed) && STOPS.load(Ordering::Relaxed) & (KILL | CLOSE) == 0;
+    with(|s| {
+        let now = JackState { kept, ..JackState::of(&s.engine, opened) };
+        // A code on its way to the engine is as good as sent.
+        if s.send.is_some() { JackState { mode: Mode::Keyed, sounding: true, ..now } } else { now }
+    })
+    .unwrap_or(JackState { opened, ..JackState::OFF })
 }
 
 /// The open profile. The card task does not replace or drop it meanwhile
@@ -183,7 +194,7 @@ pub fn with_profile(f: &mut dyn FnMut(&Profile)) {
         f(p);
     }
     READING.store(false, Ordering::SeqCst);
-    READ_ENDS.signal(());
+    READ_DONE.signal(());
 }
 
 #[must_use]
@@ -234,6 +245,7 @@ pub fn nudge() {
 /// Stops go before everything asked for earlier.
 fn stop_with(bit: u8) {
     mail(|m| (m.generate, m.open) = (None, None));
+    let _ = with(|s| s.send = None);
     OPS.clear();
     STOPS.fetch_or(bit, Ordering::Relaxed);
 }
@@ -258,6 +270,10 @@ pub fn request(r: JackRequest, limits: Limits) {
         }
         JackRequest::Stop => stop_with(STOP),
         JackRequest::AllOff => stop_with(ALL_OFF),
+        JackRequest::Keep => {
+            mail(|m| m.keyed = Some(limits));
+            wake();
+        }
         JackRequest::Close => {
             stop_with(CLOSE);
             mail(|m| (m.opened, m.keyed) = (Opened::No, None));
@@ -277,10 +293,17 @@ pub fn request(r: JackRequest, limits: Limits) {
     changed();
 }
 
-/// Send `code`. False: the output is not the jack's yet (it is asked for;
-/// an event comes when it is), nothing was sent.
+/// Send `code`. False: the output is not kept for codes yet (it is asked
+/// for; an event comes when it is), nothing was sent.
 pub fn code(code: &Code<CODE_SEGMENTS>, held: bool, limits: Limits) -> bool {
-    let sent = with(|s| s.code = Some((*code, held))).is_some();
+    let sent = state().kept
+        && with(|s| {
+            s.code.copy_from(code);
+            s.send = Some(held);
+            // One that is still there is an earlier code's.
+            STOPS.fetch_and(!RELEASE, Ordering::Relaxed);
+        })
+        .is_some();
     if !sent {
         mail(|m| m.keyed = Some(limits));
         wake();
@@ -289,7 +312,16 @@ pub fn code(code: &Code<CODE_SEGMENTS>, held: bool, limits: Limits) -> bool {
 }
 
 pub fn release() {
-    STOPS.fetch_or(RELEASE, Ordering::Relaxed);
+    let waiting = with(|s| match &mut s.send {
+        Some(held) => {
+            *held = false;
+            true
+        }
+        None => false,
+    });
+    if waiting != Some(true) {
+        STOPS.fetch_or(RELEASE, Ordering::Relaxed);
+    }
 }
 
 /// Something else needs the output: silence at once.
@@ -302,6 +334,8 @@ pub fn interrupt() {
                 m.opened = Opened::Interrupted;
             }
         });
+        #[cfg(feature = "ir")]
+        crate::ir::lost();
         changed();
     }
 }
@@ -321,7 +355,9 @@ pub fn status_reply() {
         w.s(b" dac=").u(u64::from(vol & 0xFF)).s(b" pa=").u(u64::from(pa >> 12 & 7));
         w.s(b" block_us=").u(u64::from(WORST_US.swap(0, Ordering::Relaxed)));
         w.s(b" underruns=").u(u64::from(crate::audio::UNDERRUNS.load(Ordering::Relaxed)));
-        w.s(b" shared=").u(size_of::<Shared>() as u64);
+        w.s(b" shared=").u(size_of::<Shared>() as u64).s(b" kept=").u(u64::from(s.kept));
+        #[cfg(feature = "ir")]
+        w.s(b" ir=").u(IR as u64);
     });
 }
 
@@ -395,16 +431,11 @@ fn wanted() -> bool {
         || radio_on()
 }
 
-/// Until the UI has stopped looking at the profile. A signal, not a timer:
-/// the UI is thread mode, which this executor's wake-ups could starve
-/// (02 §3.2 item 7).
+/// Until the UI has stopped looking at the profile. A signal, no timer: this
+/// task preempts the one it waits for (02 §3.2 item 7).
 async fn quiet() {
-    loop {
-        READ_ENDS.reset();
-        if !READING.load(Ordering::SeqCst) {
-            return;
-        }
-        READ_ENDS.wait().await;
+    while READING.load(Ordering::SeqCst) {
+        READ_DONE.wait().await;
     }
 }
 
@@ -416,7 +447,8 @@ fn place(p: *mut Shared) {
     // SAFETY: `run`'s: aligned, room for a `Shared`, nothing refers to it;
     // every field is written (the engine above).
     unsafe {
-        (&raw mut (*p).code).write(None);
+        (&raw mut (*p).code).write(Code::empty());
+        (&raw mut (*p).send).write(None);
         (&raw mut (*p).last).write(JackState::OFF);
         (&raw mut (*p).buf).write([SILENCE; BLOCK]);
     }
@@ -448,7 +480,7 @@ pub async fn run(vol: &mut Vol, srv: &mut crate::media::Server, arena: &mut [u8]
         return;
     };
     const { assert!(MAX_FILE + 1 >= preset::FILE) };
-    let Some(buf) = spare.get_mut(..MAX_FILE + 1) else { return };
+    let Some((buf, rest)) = spare.split_at_mut_checked(MAX_FILE + 1) else { return };
     if presets_due() {
         presets(vol, buf).await;
     }
@@ -483,7 +515,7 @@ pub async fn run(vol: &mut Vol, srv: &mut crate::media::Server, arena: &mut [u8]
     dac::set_rate(RATE);
     dac::set_volume(DAC_CODE, DAC_CODE);
     dac::set_pa_gain(dac::PA_GAIN_MUSIC);
-    let ramped = mode(vol, srv, p, &mut out, buf).await;
+    let ramped = mode(vol, srv, p, &mut out, buf, rest).await;
     if ramped {
         // The ring's last samples (the ramp's end) play out.
         out.finish().await;
@@ -493,6 +525,9 @@ pub async fn run(vol: &mut Vol, srv: &mut crate::media::Server, arena: &mut [u8]
         quiet().await;
     }
     quiet().await;
+    KEEP.store(false, Ordering::Relaxed);
+    #[cfg(feature = "ir")]
+    crate::ir::end().await;
     critical_section::with(|_| SHARED.store(core::ptr::null_mut(), Ordering::SeqCst));
     ON.store(false, Ordering::Relaxed);
     let v = USER_VOLUME.load(Ordering::Relaxed);
@@ -501,16 +536,23 @@ pub async fn run(vol: &mut Vol, srv: &mut crate::media::Server, arena: &mut [u8]
     changed();
 }
 
+/// The arena the mode needs, with room to align its parts.
+pub const ARENA: usize = size_of::<Shared>() + MAX_FILE + 1 + 16 + IR;
+#[cfg(feature = "ir")]
+const IR: usize = size_of::<orpheus_apps::ir::IrState>();
+#[cfg(not(feature = "ir"))]
+const IR: usize = 0;
+
 /// Render until the mode is over. False: it is to be silent at once.
+/// `rest`: the arena behind the mode's own data.
 async fn mode(
     vol: &mut Vol,
     srv: &mut crate::media::Server,
     p: *mut Shared,
     out: &mut PcmOut,
     file: &mut [u8],
+    #[cfg_attr(not(feature = "ir"), allow(unused_variables))] rest: &mut [u8],
 ) -> bool {
-    // The output stays the keyed codes' between two of them.
-    let mut hold = false;
     let mut then: Option<(Config, Limits)> = None;
     let mut since = 0;
     loop {
@@ -553,9 +595,18 @@ async fn mode(
             changed();
         }
         if let Some(limits) = keyed {
-            hold = true;
-            place_engine(p, RATE, limits);
+            // Asked for again meanwhile: what is being sent goes on.
+            if !KEEP.swap(true, Ordering::Relaxed) {
+                place_engine(p, RATE, limits);
+            }
             changed();
+        }
+        // Between two codes (the UI stopped the one before it asked).
+        #[cfg(feature = "ir")]
+        if KEEP.load(Ordering::Relaxed) && crate::ir::due() && own(p, |s| s.engine.mode()) == Mode::Off {
+            // Silence first: the ring runs dry while the card is read.
+            out.finish().await;
+            crate::ir::work(vol, rest).await;
         }
         if let Some((c, limits)) = generate {
             let ready = own(p, |s| {
@@ -586,8 +637,8 @@ async fn mode(
             if stops & RELEASE != 0 {
                 e.release_key();
             }
-            if let Some((c, held)) = s.code.take() {
-                e.key(c, held && stops & RELEASE == 0);
+            if let Some(held) = s.send.take() {
+                e.key(&s.code, held);
             }
             while let Ok((i, v)) = OPS.try_receive() {
                 // A refusal shows as the control staying as it was.
@@ -629,7 +680,8 @@ async fn mode(
                 own(p, |s| {
                     let _ = s.engine.generate(&c);
                 });
-            } else if !hold && own(p, |s| s.engine.mode()) == Mode::Off && !on_mail() {
+            } else if !KEEP.load(Ordering::Relaxed) && own(p, |s| s.engine.mode()) == Mode::Off && !on_mail()
+            {
                 return true;
             }
         }

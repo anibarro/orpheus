@@ -253,12 +253,11 @@ symbols = [
     "orpheus_audio::pcm::Feeder>::run::*",
     "firmware::audio::PcmOut>::look",
     "firmware::audio::PcmOut>::wrote_half",
-    "orpheus_audio::pcm::Book>::*",
+    "orpheus_audio::pcm::Book>::look",
     "firmware::audio::note_as",
     # The position and the chores' decision: every codec block, every
     # synth outer loop.
     "firmware::media::Server>::position",
-    "orpheus_player::Player>::position",
     "orpheus_audio::chore::decide",
 ]
 
@@ -290,6 +289,11 @@ symbols = [
 name = "play-fill"
 bins = ["firmware"]
 symbols = [
+    # Once a block (AU-6), here because `play-block` and `play-pcm` have no
+    # line free; first, clear of `mp3-frame`, which the last line of this
+    # cluster meets.
+    "<firmware::audio::PcmOut>::tail",
+    "orpheus_player::Player>::position",
     "firmware::audio::Ring>::fill_in::*",
     "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::read::*",
     "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::cluster_at::*",
@@ -515,6 +519,8 @@ stop = [
     "*firmware::audio::click_mix::*",
     "*firmware::media::apply_sound",
     "*firmware::audio::sound_change",
+    # The 10 ms after a seek, the 5 ms after an underrun (AU-6).
+    "*orpheus_audio::pcm::Edge>::risen",
     # A change of the clock step (`synth_floor`'s raise, once in a while).
     "*firmware::audio::dsp_clock_floor",
     "*firmware::audio::sound_active",
@@ -797,7 +803,7 @@ symbols = [
 name = "speech-render"
 bins = ["firmware"]
 from = [
-    "?firmware::speech::step",
+    "?firmware::speech::step", # feature `speech`
 ]
 stop = [
     # The converter (a word's normalisation, lexicon and rules: once a
@@ -942,15 +948,15 @@ symbols = [
 ]
 
 # The filling of the hole before `ape-frame` (23 lines at most): large
-# functions of rare use (a seek, a track found, a player request; until PG-4
-# `Desk::step_with` and the card's formatting, now in banks).
+# functions of rare use (a seek, a track found, a request during a MIDI file;
+# until PG-4 `Desk::step_with` and the card's formatting, now in banks).
 [[cluster]]
 name = "window-fill"
 bins = ["firmware"]
 symbols = [
     "firmware::audio::seek_to::*",
     "*firmware::audio::Apart<firmware::audio::locate::*",
-    "*firmware::audio::Apart<firmware::audio::request_flow::*",
+    "*firmware::audio::Apart<firmware::audio::synth::command::*",
 ]
 
 # The Monkey's Audio decoder per part, on the same physical lines.
@@ -995,4 +1001,21 @@ symbols = [
     "orpheus_codec_alac::frame::*",
     "<orpheus_codec_alac::frame::*",
     "<orpheus_mp4::track::Track>::next",
+]
+
+# Playback at another speed than 1× (AU-6): the feeder and the time stretch
+# (`orpheus_dsp::stretch`), run for every block then and never at 1×.
+# Packed so that it is a few lines; with the four playback clusters (32
+# lines) it shares physical lines with some of them. Last in the list: the
+# clusters above are placed one after another, with holes that are filled
+# exactly (`lossless-cold`, `window-fill`).
+[[cluster]]
+name = "play-tempo"
+bins = ["firmware"]
+symbols = [
+    "firmware::audio::Apart<firmware::audio::tempo::block::*>::poll",
+    "firmware::audio::tempo::run::*",
+    "firmware::audio::tempo::ready",
+    "<orpheus_dsp::stretch::Stretch>::*",
+    "orpheus_dsp::stretch::dot::*",
 ]

@@ -886,6 +886,7 @@ dependencies = [
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-ir",
  "orpheus-jack",
  "orpheus-otp",
  "orpheus-power",
@@ -1018,6 +1019,7 @@ dependencies = [
 name = "orpheus-dsp"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "orpheus-audio",
 ]
 
@@ -1056,6 +1058,13 @@ dependencies = [
 [[package]]
 name = "orpheus-input"
 version = "0.1.0"
+
+[[package]]
+name = "orpheus-ir"
+version = "0.1.0"
+dependencies = [
+ "orpheus-jack",
+]
 
 [[package]]
 name = "orpheus-jack"

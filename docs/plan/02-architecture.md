@@ -182,10 +182,15 @@ For a new feature, in this order:
 
    | Stream | Need | To claim |
    |---|---|---|
-   | Opus stereo | 60,008 | 2,360 |
+   | Opus stereo | 60,032 | 2,336 |
    | Vorbis, the largest of 264 made with libvorbis (8-192 kHz, mono and stereo, every quality) | 55,169 | 7,199 |
    | FLAC stereo, blocks of 4,608 | 38,413 | 23,955 |
    | FLAC stereo, blocks of 7,602 (the longest that plays) | 62,365 | 3 |
+
+   `Beside::claim`'s address depends on the decoder's need. What must
+   outlive the file (the time stretch's state, over a gapless join) takes
+   the arena's last bytes with `Beside::claim_end`: the same place for every
+   file. The next file finds it there if its own claim reaches as far.
 
    So 4 KiB is there for every Vorbis file libvorbis makes and for ordinary
    FLAC, and **not** for Opus stereo.
@@ -203,7 +208,8 @@ For a new feature, in this order:
    `let mut lease = pool::borrow(Use::X)`, `let (data, room) =
    lease.parts()`, and the mode's future in `room` with `pool::placed`, so
    that it does not enlarge the task's storage for good. The
-   future may have 7,064 bytes at most (`pool::FUTURE_MAX`: the pool less
+   future may have 7,064 bytes at most, 4,752 with the feature `playlists`,
+   whose state is in the arena's kept end (`pool::FUTURE_MAX`: the pool less
    the largest `Use` and 8 bytes of alignment); a larger one fails
    `cargo build` and `xtask build` with an assertion that names the
    constant (`orpheus_audio::pool::assert_fits`; `cargo check` and clippy

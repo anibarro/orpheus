@@ -43,7 +43,8 @@ const _: () = assert!(
         && desk::NEW == playlist::NEW
 );
 /// What a chore is lent at least (`audio::chores`).
-const _: () = assert!(core::mem::size_of::<Work>() + core::mem::align_of::<Work>() <= 2048);
+const _: () =
+    assert!(core::mem::size_of::<Work>() + core::mem::align_of::<Work>() <= orpheus_audio::pool::SPARE);
 
 /// A step outside a chore ends its card operations after this.
 const IDLE_US: u32 = 15_000;

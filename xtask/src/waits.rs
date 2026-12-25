@@ -78,6 +78,25 @@ fn regress_rt_polled_for_thread_mode() {
     assert!(found.is_empty(), "02 §3.2 item 7:\n{}", found.join("\n"));
 }
 
+/// AU-12b, 2026-12-25: with the feature `playlists` the idle and the paused
+/// loop ran a job's pieces one after the other; each spins on the card on
+/// the RT executor, so a big folder put into a list (minutes) kept the
+/// screen, USB and the watchdog's feeding from running. Found by reading.
+/// Such a loop goes through `audio::job_piece`, which rests.
+#[test]
+fn regress_a_long_job_leaves_thread_mode_its_turns() {
+    let unpaced = |text: &str| {
+        let l: Vec<&str> = text.lines().collect();
+        let head = |s: &&str| s.contains(".has_job()") && (s.contains("while ") || s.contains("if "));
+        l.windows(4).filter(|w| head(&w[0]) && w[1..].iter().any(|s| s.contains("srv.step("))).count()
+    };
+    assert_eq!(unpaced("while srv.has_job() {\n    srv.step(vol, m).await;\n}\n\n"), 1);
+    for f in ["audio.rs", "audio/synth.rs", "uac.rs", "rec.rs", "tape.rs", "jack.rs"] {
+        let p = crate::util::root().join("fw/firmware/src").join(f);
+        assert_eq!(unpaced(&std::fs::read_to_string(&p).unwrap()), 0, "{f}");
+    }
+}
+
 fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();

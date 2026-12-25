@@ -199,7 +199,7 @@ const _: () = assert!(4 * PIECE_WORDS <= SPARE);
 ///
 /// This is the only way to memory beside a decoder. A codec does not see it
 /// (its `Plan::arena` says what it needs), and a feature that wants some
-/// asks [`Beside::claim`].
+/// asks [`Beside::claim`] or [`Beside::claim_end`].
 #[must_use]
 pub fn beside_decoder(arena: &mut [u8], need: usize) -> Option<(&mut [u8], Beside<'_>)> {
     if need.checked_add(SPARE)? > arena.len() {
@@ -233,6 +233,21 @@ impl<'a> Beside<'a> {
         let (got, rest) = core::mem::take(&mut self.0).split_at_mut(end);
         self.0 = rest;
         got.get_mut(pad..)
+    }
+
+    /// The arena's **last** bytes: the same place whatever the decoder needs,
+    /// for what outlives a file (the time stretch over a gapless join,
+    /// AU-6). `want` is told how many there are for it and says how many it
+    /// takes, or `None`; what is left still holds [`SPARE`] bytes and a whole
+    /// piece ([`Spare`]), also where the decoder's need is not a multiple
+    /// of 4. The cut's start is aligned to 4 as the arena's end is.
+    pub fn claim_end(&mut self, want: impl FnOnce(usize) -> Option<usize>) -> Option<&'a mut [u8]> {
+        let free = self.0.len().checked_sub(self.0.as_ptr().align_offset(4) + SPARE)? & !3;
+        let n = want(free)?.checked_next_multiple_of(4).filter(|&n| n <= free)?;
+        let at = self.0.len() - n;
+        let (rest, got) = core::mem::take(&mut self.0).split_at_mut(at);
+        self.0 = rest;
+        Some(got)
     }
 
     /// No more claims: the rest, for the DSP's pieces and the chores.
@@ -489,6 +504,39 @@ mod tests {
         assert_eq!(ARENA - SPARE, 62_368);
         assert!(beside_decoder(all, 62_369).is_none());
         assert!(beside_decoder(all, usize::MAX).is_none());
+    }
+
+    /// AU-6 with RAM-1: the time stretch's state ends where the arena ends
+    /// for every decoder, takes what is there up to 4 KiB, and never costs a
+    /// file its playback: also where the decoder's need is not a multiple of
+    /// 4, a whole piece is left (cut without looking at that, the rest held
+    /// 511 words and the file was refused).
+    #[test]
+    fn a_claim_at_the_end_stays_put_and_leaves_a_piece() {
+        let room = |free: usize| (free >= 2336).then_some(free.min(4096));
+        let mut arena = std::vec![0u64; ARENA / 8];
+        let all: &mut [u8] = bytemuck::cast_slice_mut(&mut arena);
+        let end = all.as_ptr_range().end;
+        for need in 0..=ARENA - SPARE {
+            let (dec, mut b) = beside_decoder(all, need).unwrap();
+            let dec_end = dec.as_ptr_range().end;
+            let free = (ARENA - need.next_multiple_of(4)).saturating_sub(SPARE);
+            let got = b.claim_end(room);
+            assert_eq!(got.as_ref().map(|g| g.len()), room(free), "need {need}");
+            let cut = got.map_or(end, |g| {
+                assert_eq!(g.as_ptr_range().end, end);
+                g.as_ptr()
+            });
+            let mut sp = b.spare().unwrap();
+            assert_eq!((sp.piece32(512).len(), sp.piece16(1024).len()), (512, 1024));
+            let sp = sp.bytes().as_ptr_range();
+            assert!(sp.start >= dec_end && sp.end <= cut);
+        }
+        // More than there is, or nothing wanted: refused, nothing changed.
+        let (_, mut b) = beside_decoder(all, 60_000).unwrap();
+        assert!(b.claim_end(|n| Some(n + 1)).is_none() && b.claim_end(|_| None).is_none());
+        assert_eq!(b.claim_end(Some).map(|g| g.len()), Some(2368));
+        assert!(b.claim(1).is_none());
     }
 
     /// Claims never share a byte, never reach the spare bytes or the

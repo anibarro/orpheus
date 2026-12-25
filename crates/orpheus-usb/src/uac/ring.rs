@@ -15,6 +15,12 @@
 //!
 //! Both are counted, except a dry spell of over half a second: that is a
 //! computer that paused, not a gap in the sound.
+//!
+//! The player's own sounds (the monitor, an alarm, the screen reader) are
+//! added right ahead of the DAC ([`Player::lay`]), over the computer's at a
+//! level of its own ([`Player::level`]). The level is applied by
+//! [`Player::poll`], thus with every packet: a player busy elsewhere cannot
+//! let a stretch of the computer's sound through at another level.
 
 use core::cell::Cell;
 
@@ -145,10 +151,13 @@ const LOW: i32 = (FADE + LATE + 48) as i32;
 /// Frames of silence after which a stop was a pause, not a gap.
 const PAUSE: u32 = 24_000;
 
-/// How far ahead of the DAC [`Player::monitor`] adds: 3 ms, less than the
+/// How far ahead of the DAC [`Player::lay`] adds: 3 ms, less than the
 /// sound is ever ahead while the ring runs.
 pub const LEAD: u32 = 144;
 const _: () = assert!((LEAD as i32) < LOW);
+
+/// The computer's sound as it is ([`Player::level`], Q16).
+pub const FULL: u32 = 0x1_0000;
 
 /// Smallest target that leaves room for the fades and a late packet.
 pub const MIN_TARGET: u32 = 2 * LOW as u32;
@@ -179,18 +188,34 @@ pub struct Player<'m> {
     pub overfull: u32,
     /// Largest samples since they were last taken, left and right.
     pub peak: [i16; 2],
-    /// Frames of the ring, counted as [`Ring::played`], that the monitor
-    /// has done.
-    monitored: u32,
+    /// Frames of the ring, counted as [`Ring::played`], that
+    /// [`Player::lay`] has done, and what it added to the last ones.
+    laid_to: u32,
+    laid: [i16; LEAD as usize],
+    /// The computer's level (Q16): now, where it goes and by how much a
+    /// frame, and the frames that have it (counted as `laid_to`).
+    level: u32,
+    goal: u32,
+    step: u32,
+    levelled_to: u32,
+    /// The first frame at level 0, and the one after the last that
+    /// anything was laid over.
+    silent_from: u32,
+    bare_from: u32,
     /// A packet's samples between conversion and ring (here, not on the
     /// interrupt's stack).
     pcm: [i16; 2 * MAX_FRAMES],
 }
 
+/// `f` on both sides of a frame.
+fn both(x: u32, f: impl Fn(i32) -> i32) -> u32 {
+    let one = |s: u32| f(i32::from(s as u16 as i16)).clamp(-0x8000, 0x7FFF) as u16;
+    u32::from(one(x)) | u32::from(one(x >> 16)) << 16
+}
+
 /// `x` times `n / FADE`.
 fn scale(x: u32, n: u32) -> u32 {
-    let one = |s: u32| (i32::from(s as u16 as i16) * n as i32 / FADE as i32) as u16;
-    u32::from(one(x)) | u32::from(one(x >> 16)) << 16
+    both(x, |s| s * n as i32 / FADE as i32)
 }
 
 impl<'m> Player<'m> {
@@ -207,7 +232,14 @@ impl<'m> Player<'m> {
             dry: 0,
             overfull: 0,
             peak: [0; 2],
-            monitored: 0,
+            laid_to: 0,
+            laid: [0; LEAD as usize],
+            level: FULL,
+            goal: FULL,
+            step: 0,
+            levelled_to: 0,
+            silent_from: 0,
+            bare_from: 0,
             pcm: [0; 2 * MAX_FRAMES],
         }
     }
@@ -216,13 +248,77 @@ impl<'m> Player<'m> {
         self.mem.get(wrap(at, self.mem.len() as u32) as usize)
     }
 
-    /// Fade the newest `n` frames to silence.
+    /// Fade the newest `n` frames to silence; what was laid over them
+    /// stays.
     fn fade_out(&self, n: u32) {
         let n = n.min(FADE);
+        let (played, over) = (self.ring.played(), self.laid_to.wrapping_sub(self.ring.played()) as i32);
         for (i, at) in self.ring.newest(n).places().enumerate() {
+            let ahead = self.ring.fill() - n as i32 + i as i32;
+            let laid = if ahead >= 0 && ahead < over {
+                self.laid
+                    .get(wrap(played.wrapping_add(ahead as u32), LEAD) as usize)
+                    .map_or(0, |&v| i32::from(v))
+            } else {
+                0
+            };
             if let (Some(c), Some(k)) = (self.mem.get(at), ((n - 1 - i as u32) * FADE).checked_div(n)) {
-                c.set(scale(c.get(), k));
+                c.set(both(c.get(), |s| (s - laid) * k as i32 / FADE as i32 + laid));
             }
+        }
+    }
+
+    /// The computer's sound goes to `goal` (Q16, at most [`FULL`]) over
+    /// 2 ms, from the first frame on that nothing was laid over.
+    pub fn level(&mut self, goal: u32) {
+        let goal = goal.min(FULL);
+        if goal == self.goal {
+            return;
+        }
+        if self.level == FULL && self.goal == FULL {
+            // (Left alone so far.)
+            let (played, laid) = (self.ring.played(), self.laid_to);
+            self.levelled_to = if laid.wrapping_sub(played) <= LEAD { laid } else { played };
+        }
+        self.goal = goal;
+        self.step = goal.abs_diff(self.level).div_ceil(FADE);
+        // Before anything is laid over these frames.
+        self.apply_level();
+    }
+
+    /// Nothing is on its way to the DAC: the computer's level is 0, and the
+    /// last frame before, and the last that anything was laid over, were
+    /// played.
+    #[must_use]
+    pub fn silent(&self) -> bool {
+        let past = |f: u32| self.ring.played().wrapping_sub(f).wrapping_sub(LATE) as i32 >= 0;
+        self.level == 0 && past(self.silent_from) && past(self.bare_from)
+    }
+
+    /// Bring the next [`LEAD`] frames to the computer's level.
+    fn apply_level(&mut self) {
+        if self.level == FULL && self.goal == FULL {
+            return;
+        }
+        let played = self.ring.played();
+        if self.levelled_to.wrapping_sub(played) > LEAD {
+            // Late: the DAC has been there.
+            self.levelled_to = played;
+        }
+        while self.levelled_to.wrapping_sub(played) < LEAD {
+            if self.level != self.goal {
+                self.level = if self.goal > self.level {
+                    self.level.saturating_add(self.step).min(self.goal)
+                } else {
+                    self.level.saturating_sub(self.step).max(self.goal)
+                };
+                self.silent_from = self.levelled_to;
+            }
+            let level = i64::from(self.level);
+            if let Some(c) = self.cell(self.ring.r + self.levelled_to.wrapping_sub(played)) {
+                c.set(both(c.get(), |s| ((i64::from(s) * level) >> 16) as i32));
+            }
+            self.levelled_to = self.levelled_to.wrapping_add(1);
         }
     }
 
@@ -238,6 +334,7 @@ impl<'m> Player<'m> {
             self.fade_out((self.ring.fill() - LATE as i32).max(0) as u32);
             self.state = State::Dry(self.ring.played());
         }
+        self.apply_level();
     }
 
     /// The computer closed the stream: what is left ends without a click.
@@ -293,32 +390,35 @@ impl<'m> Player<'m> {
         n
     }
 
-    /// Mix what the microphone heard into the next [`LEAD`] frames, on
-    /// both sides: `next` gives its samples one by one, at the ring's rate.
-    /// Call after [`Player::poll`], as often; works without packets too.
-    pub fn monitor(&mut self, next: impl FnMut() -> i16) {
-        self.ahead(true, next);
+    /// Frames the next [`Player::lay`] takes.
+    #[must_use]
+    pub fn due(&self) -> u32 {
+        let done = self.laid_to.wrapping_sub(self.ring.played());
+        if done > LEAD { LEAD } else { LEAD - done }
     }
 
-    /// As [`Player::monitor`], but instead of what the computer plays (an
-    /// alarm sounds).
-    pub fn over(&mut self, next: impl FnMut() -> i16) {
-        self.ahead(false, next);
-    }
-
-    fn ahead(&mut self, mix: bool, mut next: impl FnMut() -> i16) {
+    /// Add sounds of the player's own to the next [`LEAD`] frames, on both
+    /// sides: `next` gives the samples one by one, at the ring's rate, and
+    /// gets the computer's level (Q16) for what is to go with it. Call
+    /// after [`Player::poll`], as often; works without packets too.
+    pub fn lay(&mut self, mut next: impl FnMut(u32) -> i16) {
         let played = self.ring.played();
         // Late (or the first call): what the DAC has played is gone.
-        if played.wrapping_sub(self.monitored) as i32 > 0 {
-            self.monitored = played;
+        if self.laid_to.wrapping_sub(played) > LEAD {
+            self.laid_to = played;
         }
-        while self.monitored.wrapping_sub(played) < LEAD {
-            let ahead = self.monitored.wrapping_sub(played);
+        while self.laid_to.wrapping_sub(played) < LEAD {
+            let ahead = self.laid_to.wrapping_sub(played);
             let Some(c) = self.cell(self.ring.r + ahead) else { return };
-            let (x, m) = (if mix { c.get() } else { 0 }, next());
-            let one = |s: u32| u32::from((s as u16 as i16).saturating_add(m) as u16);
-            c.set(one(x) | one(x >> 16) << 16);
-            self.monitored = self.monitored.wrapping_add(1);
+            let m = next(self.level);
+            c.set(both(c.get(), |s| s + i32::from(m)));
+            if let Some(l) = self.laid.get_mut(wrap(self.laid_to, LEAD) as usize) {
+                *l = m;
+            }
+            self.laid_to = self.laid_to.wrapping_add(1);
+            if m != 0 {
+                self.bare_from = self.laid_to;
+            }
         }
     }
 
@@ -470,7 +570,7 @@ mod tests {
         let m = mem();
         let mut b = bench(&m);
         for ms in 0..300 {
-            b.p.monitor(|| 1000);
+            b.p.lay(|_| 1000);
             b.step((100..200).contains(&ms).then_some(&pcm(LEVEL, 48)));
         }
         let at = |ms: usize| b.heard[ms * 48];
@@ -478,7 +578,7 @@ mod tests {
         assert!(b.heard[..100 * 48].iter().all(|&x| x == 1000), "no frame twice, none left out");
         let mut b = bench(&m);
         for _ in 0..50 {
-            b.p.monitor(|| 20_000);
+            b.p.lay(|_| 20_000);
             b.step(Some(&pcm(LEVEL, 48)));
         }
         assert_eq!(*b.heard.last().unwrap(), i16::MAX);
@@ -491,14 +591,58 @@ mod tests {
         let m = mem();
         let mut b = bench(&m);
         for ms in 0..300 {
+            b.p.level(if (100..200).contains(&ms) { 0 } else { FULL });
             if (100..200).contains(&ms) {
-                b.p.over(|| 1000);
+                b.p.lay(|_| 1000);
             }
             b.step((50..250).contains(&ms).then_some(&pcm(LEVEL, 48)));
         }
         let at = |ms: usize| b.heard[ms * 48];
         assert_eq!((at(90), at(150), at(220)), (LEVEL, 1000, LEVEL));
-        assert!(b.heard[104 * 48..200 * 48].iter().all(|&x| x == 1000));
+        assert!(b.heard[106 * 48..200 * 48].iter().all(|&x| x == 1000));
+        assert!(jump(&b.heard) <= 1000 + SMOOTH, "{}", jump(&b.heard));
+    }
+
+    /// Regression (2026-12-25, found while the screen reader was added): a
+    /// stream that ended or ran dry faded out what was laid over its last
+    /// 3 ms as well: a click in the alarm or the monitor.
+    #[test]
+    fn regress_a_streams_end_cut_into_the_alarm() {
+        for close in [false, true] {
+            for end in 60..70 {
+                let m = mem();
+                let mut b = bench(&m);
+                for ms in 0..200 {
+                    b.p.level(FULL / 2);
+                    b.p.lay(|_| 9000);
+                    if close && ms == end {
+                        b.p.close();
+                    }
+                    b.step((ms < end).then_some(&pcm(1000, 48)));
+                }
+                assert!(b.heard[200..].iter().all(|x| (9000..=9501).contains(x)), "{close} {end}");
+            }
+        }
+    }
+
+    /// The loopback source records the computer's sound as it came: without
+    /// the player's voice over it, and not lowered under it.
+    #[test]
+    fn the_loopback_is_what_the_computer_sent() {
+        let m = mem();
+        let mut b = bench(&m);
+        let mut rec = super::super::recorder::Recorder::new(48_000, LEN as u32);
+        let mut out = [0i32; 64];
+        for ms in 0..400 {
+            b.p.level(if ms > 200 { FULL / 8 } else { FULL });
+            b.p.lay(|_| if ms > 200 { 5000 } else { 0 });
+            b.step(Some(&pcm(LEVEL, 48)));
+            let n = rec.packet(b.p.ring.write_at(), |i| b.p.mono(i), &mut out);
+            if ms > 20 {
+                assert!(out[..n].iter().all(|&x| x == i32::from(LEVEL) << 16), "{ms}: {out:?}");
+            }
+        }
+        assert_eq!(*b.heard.last().unwrap(), LEVEL / 8 + 5000);
     }
 
     /// Whatever arrives, whenever: inside the ring, nothing repeats.
@@ -514,6 +658,8 @@ mod tests {
             match (x >> 24) % 5 {
                 0 => {}
                 1 => b.p.close(),
+                2 => b.p.level(x >> 12),
+                3 if x & 1 << 21 == 0 => b.p.lay(|_| x as i16),
                 _ => {
                     b.p.packet(Version::Uac2, w, &bytes);
                 }

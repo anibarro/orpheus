@@ -27,7 +27,7 @@ use orpheus_audio::pool::{Loan, Reclaim, Use};
 
 /// The stream ring's bytes (a power of two).
 pub const RING: usize = 16 * 1024;
-/// The decoder arena's bytes: the largest need (Opus stereo 60,008 B;
+/// The decoder arena's bytes: the largest need (Opus stereo 60,032 B;
 /// Vorbis q10 55,140 B), the 2 KiB kept free while playing
 /// (`audio::SPARE`) and [`KEPT`].
 pub const ARENA: usize = 64 * 1024;
@@ -44,12 +44,13 @@ const _: () = assert!(BYTES.is_multiple_of(8));
 const ROOM: usize = BYTES - Use::max_bytes();
 /// The alignment [`placed`] gives a future.
 const FUTURE_ALIGN: usize = 8;
-/// The largest future [`placed`] takes: 7,064 bytes, with `playlists`
-/// less their state ([`crate::library::LISTS_BYTES`]). It shrinks when a
+/// The largest future [`placed`] takes: 7,064 bytes (4,752 with the feature
+/// `playlists`). It shrinks when a
 /// [`Use`] needs more bytes for data or the arena gets shorter.
 pub const FUTURE_MAX: usize = ROOM - FUTURE_ALIGN;
+/// (Playlists keep their 2.3 KB in [`KEPT`].)
 const _: () = assert!(
-    FUTURE_MAX + crate::library::LISTS_BYTES == 7_064,
+    FUTURE_MAX == if cfg!(feature = "playlists") { 4_752 } else { 7_064 },
     "say so in docs/plan/02-architecture.md §1.3 too"
 );
 

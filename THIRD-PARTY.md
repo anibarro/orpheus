@@ -26,6 +26,17 @@ domain; no implementation of them was copied. The word counts that rank the
 lexicon come from public-domain Project Gutenberg books (only counts are
 used; nothing of the texts is kept).
 
+The infrared codes (`crates/orpheus-ir`) are written from published
+descriptions; no code and no code database was copied. Timings: San
+Bergmans' *IR Remote Control Theory* (sbprojects.net) and the IRP notations
+of the JP1 Remotes wiki (hifi-remote.com), which also describes Pronto hex.
+Function numbers of the built-in remotes: Philips' RC-5 tables (Wikipedia),
+San Bergmans' Sony list, the key-code table in LG's television owner's
+manuals, InFocus' remote information for the IN5312a, and captures in the
+Tasmota documentation (single codes, decoded to their numbers). LIRC files
+are read by their documented format (`lircd.conf(5)`); nothing was taken
+from LIRC's source, which is GPL.
+
 The browser build (`sim/web`, the website's Try it page) contains the
 codecs, fonts and glyphs above in compiled form; the page links this file.
 
@@ -59,6 +70,11 @@ licence:
 | `Books/` | Bulfinch, The Age of Fable (PG #3327); Browning, The Pied Piper of Hamelin (PG #18343) | Public domain; Project Gutenberg files unmodified, with the Project Gutenberg License |
 
 `About this card.txt` and `Music/Demo tour.m3u8` are the project's own.
+
+The time stretch in `crates/orpheus-dsp/src/stretch.rs` follows the method
+of W. Verhelst and S. Hermans, "Waveform similarity based overlap-add
+(WSOLA) for time-scale modification of speech", ICASSP 1993. The code is the
+project's own; no implementation was copied.
 
 The Rockbox port in the companion repository is GPL and is used only as a
 hardware reference; no Rockbox code is copied (decision D-1).

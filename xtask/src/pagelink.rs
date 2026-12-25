@@ -970,9 +970,10 @@ pub fn pack_cold_sharing(
     plan.ncode = cur.div_ceil(PAGE_SIZE);
     if plan.ncode > max_code_pages {
         bail!(
-            "paged code needs {} pages ({} B), the code window holds {max_code_pages} ({} B) beside the banks",
+            "paged code needs {} pages ({} B, {} of it left empty before starts_over clusters: does a filling cluster of hot.toml still fit its hole?), the code window holds {max_code_pages} ({} B) beside the banks",
             plan.ncode,
             cur,
+            plan.padding,
             max_code_pages * PAGE_SIZE
         );
     }

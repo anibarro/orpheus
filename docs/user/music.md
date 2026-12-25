@@ -41,14 +41,11 @@ card is changed.
 * **Formats**: MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI
   files (below). New, not yet checked on the player: AAC and ALAC
   (`.m4a`, `.mp4`, `.aac`), WavPack, Monkey's Audio.
-* **WavPack** (`.wv`): lossless and hybrid files, mono and
-  stereo. A `.wvc` correction file next to a hybrid file is not used. DSD
-  and surround files do not play.
-* **Monkey's Audio** (`.ape`): the levels Fast, Normal and High, of files
-  made with version 3.99 or later. Extra High and Insane need
-  more memory and processor time than the player has, and are skipped.
-  Seeking takes longer than in other formats: decoding starts up to seven
-  seconds of music before the place asked for.
+* **WavPack** (`.wv`): lossless and hybrid, mono and stereo. `.wvc`
+  correction files are not used. DSD and surround do not play.
+* **Monkey's Audio** (`.ape`): levels Fast, Normal and High, made with version
+  3.99 or later. Extra High and Insane need more than the player has and are
+  skipped. Seeking is slower than in other formats.
 * **Gapless**: consecutive tracks join without a gap. MP3 joins are clean;
   the first FLAC join after a queue starts can tick (known issue).
 * **Resume**: the player remembers the queue and the position when it is
@@ -66,18 +63,13 @@ What the player shows while playing is on [Now Playing](now-playing.md).
 `.mid`, `.midi`, `.kar` and `.rmi` files play from Music and Files like
 any other song, with pause and seek. The player's own synthesiser plays
 them with the project's own General MIDI sound set (32 sounds shared by
-the 128 instruments), so they sound different from a computer or a
-keyboard. A heavy file makes the player run its processor
-faster (up to 288 MHz in [Automatic](power.md)); if even that is not
+the 128 instruments), so they sound different from a computer.
+A heavy file makes the player run its processor faster (up to 288 MHz in [Automatic](power.md)); if even that is not
 enough, it leaves out the effects (chorus, delay, reverb) and then some
 notes rather than stop. The lyrics of `.kar` files show in the
 simulator; on the player that view is **in progress**.
 
-## Playlists
+## Playlists and speed
 
-Music › Playlists: [Playlists](playlists.md). New.
-
-## Not yet
-
-**In progress**: fades on skip, playback speed (hidden until it is
-built).
+Music › [Playlists](playlists.md), and [Speed](now-playing.md) in Now
+Playing's menu. New, not yet checked on the player.

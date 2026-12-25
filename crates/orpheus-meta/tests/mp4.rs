@@ -1,5 +1,7 @@
 //! MP4 tags, over files from the conformance crate's writer.
 
+#![cfg(feature = "mp4")]
+
 use orpheus_audio::{Format, Gapless, SliceSource};
 use orpheus_codec_conformance::mp4gen::Mp4;
 use orpheus_meta::window::{Budget, ReadAt, read_budgeted};

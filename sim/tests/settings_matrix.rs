@@ -105,6 +105,10 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("SeqGrid", format!("{SEQ} down ok wait:50 expect-screen:SeqGrid")),
         ("JackTools", JACK.into()),
         ("Generator", format!("{JACK} ok wait:50 expect-screen:Generator")),
+        ("IrList", format!("{IR} expect-screen:IrList")),
+        ("IrRemote", format!("{IR} down*8 ok wait:50 expect-screen:IrRemote")),
+        ("IrRemote.List", format!("{IR} down*3 ok wait:50 expect-screen:IrRemote")),
+        ("IrSearch", format!("{IR} down ok wait:50 expect-screen:IrSearch")),
         ("SoundCard", CARD.into()),
     ];
     for (g, name) in [
@@ -217,6 +221,17 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
                 s.sys.speech_pauses, st.source
             )
         }),
+        // UAC-4: the screen reader over a computer's sound, on the sound
+        // card's screen: what was said, the audio's hash, the computer's
+        // sound lowered or silenced under it, the card at the end.
+        ("speech-sound-card", SPEECH_CARD, |s| {
+            let a = s.a11y.as_mut().expect("the apps have a reader");
+            a.speech.drain(20_000);
+            let log: Vec<String> = a.speech.log.iter().map(orpheus_sim::speech::Said::line).collect();
+            let (ducked, low, hash) = (a.speech.ducked, a.speech.duck_min, a.speech.audio_hash());
+            let on = s.sys.sound_card.is_on();
+            format!("{log:?} {hash:016x} ducked={ducked} low={low} pauses={} on={on}", s.sys.speech_pauses)
+        }),
         // BOOK-3: a book read aloud, a sentence on: the words with their
         // times, the audio's hash.
         ("read-aloud", READ_ALOUD, |s| {
@@ -250,6 +265,12 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
             let a = s.sys.jack.capture.take().unwrap_or_default();
             format!("{:016x} {}", fnv(a.iter().flatten().map(|v| *v as u16)), s.sys.jack.engine.rate())
         }),
+        // JACK-2: what a receiver in front of the IR adapter got, and the
+        // level at the jack.
+        ("ir-remote", IR_SEND, |s| {
+            let v: Vec<String> = s.sys.ir.frames().iter().map(|f| format!("{f:?}")).collect();
+            format!("{} {}", s.sys.ir.peak, v.join(" "))
+        }),
         // UAC-4: the sound card as the computer has it: what it was shown,
         // the streams, the keys it got, and what the input carries.
         ("sound-card", CARD, |s| {
@@ -263,12 +284,25 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
 const JACK_OUT: &str = "set:jack=on set:0x121D=1 goto:JackTools ok wait:50 expect-screen:Generator \
      set:jackcapture=on ok wait:200 up wait:100";
 
+/// The IR remote with the example files on the card.
+const IR: &str = "set:irdemo=1 goto:JackTools down*2 ok wait:50";
+
+/// The `ir-remote` journey (see `service_scripts`): the built-in LG
+/// remote (its power button, Vol+), then five seconds of the search.
+const IR_SEND: &str = "goto:JackTools down*2 ok wait:50 down*3 ok wait:50 expect-screen:IrRemote ok wait:200 volup wait:200 back wait:50 \
+     up*2 ok wait:50 expect-screen:IrSearch ok wait:5000 ok wait:200";
+
 /// The `speech` journey (see `service_scripts`).
 const SPEECH: &str = "set:0x1004=1 wait:1500 next wait:1500 down wait:1500 chord:back+ok:700 wait:3000";
 
 /// The `speech-music` journey (see `service_scripts`): an album playing,
 /// the reader on over it, two moves on Home.
 const SPEECH_MUSIC: &str = "set:queue=takk wait:300 set:0x1004=1 wait:1500 next wait:1500 down wait:1500";
+
+/// The `speech-sound-card` journey (see `service_scripts`): the card in use,
+/// the reader on, its volume down, Back's question and its two answers.
+const SPEECH_CARD: &str = "set:uachost=both goto:SoundCard wait:50 ok wait:50 set:usb=host wait:200 \
+     expect-screen:SoundCard set:0x1004=1 wait:2500 down wait:1000 vol- wait:1000 back wait:2500 prev wait:1500";
 
 /// The `read-aloud` journey (see `service_scripts`): the Tale's second
 /// sentence on. (Down, not Up, to the menu's last row: List roll-around may be
@@ -522,6 +556,7 @@ fn contexts_are_the_manifest_screens_and_services() {
 /// setting (pairwise), time to pass, or a file to look into.
 mod effects {
     use super::{AppSim, PLAY, fnv, run};
+    use orpheus_apps::services::PlayerCmd;
     use orpheus_apps::services::ToolsService;
     use orpheus_apps::tools::Alert;
 
@@ -664,6 +699,68 @@ mod effects {
         let (on, off) = (after(1), after(0));
         assert_eq!((on.0, on.2, off.0, off.2), (1, Some(true), 1, Some(false)));
         assert_eq!(on.1 - off.1, orpheus_sim::media::GAP_MS, "{on:?} {off:?}");
+    }
+
+    /// Now Playing › menu › Speed (0x0206): the row, below the menu's first
+    /// page, shows each value; for a MIDI file always 1.0×.
+    #[test]
+    fn speed_shows_in_the_menu() {
+        let menu = |queue: &str, v: i16| {
+            frame(&format!(
+                "set:0x0206={v} set:queue={queue} wait:100 set:pause=1 set:pos=5000 goto:NowPlaying wait:100 menu down*6"
+            ))
+        };
+        let album: std::collections::BTreeSet<u64> = (0..8).map(|v| menu("takk", v)).collect();
+        assert_eq!(album.len(), 8, "a frame for each speed");
+        let midi: std::collections::BTreeSet<u64> = (0..8).map(|v| menu("midi", v)).collect();
+        assert_eq!(midi.len(), 1, "MIDI at 1×");
+    }
+
+    /// Now Playing › Speed (0x0206; AU-6): the place in the track moves by
+    /// the speed; an A–B section, a track's end and the next track follow
+    /// it; paused nothing moves. A MIDI file plays at 1× whatever the
+    /// setting (the synth leaves the stretch no memory on the player) and
+    /// its menu says so.
+    #[test]
+    fn speed_moves_the_place_in_the_track() {
+        use orpheus_apps::settings::SPEEDS;
+        let speeds = || SPEEDS.into_iter().zip(0i16..);
+        for (speed, v) in speeds() {
+            let speed = u32::from(speed);
+            let mut s = sim(&format!("set:0x0206={v} set:queue=takk wait:200 set:pos=10000"));
+            run(&mut s, "wait:10000");
+            assert_eq!(s.sys.media.state().position_ms, 10_000 + 100 * speed, "{speed} %");
+            // A section of 2 s comes round after 2 s of the track.
+            run(&mut s, "set:pos=20000");
+            s.sys.media.command(PlayerCmd::SetA, 0);
+            run(&mut s, "set:pos=22000");
+            s.sys.media.command(PlayerCmd::SetB, 0);
+            run(&mut s, &format!("wait:{}", 1000 * 100 / speed + 100));
+            let at = s.sys.media.state().position_ms;
+            assert!((20_900..=21_250).contains(&at), "{speed} %: {at}");
+            s.sys.media.command(PlayerCmd::ClearAb, 0);
+            // The end of the track in the player's time.
+            let d = s.sys.media.state().duration_ms;
+            run(&mut s, &format!("set:pos={} wait:900", d - 10 * speed));
+            assert_eq!(s.sys.media.state().queue_pos, 0, "{speed} %");
+            run(&mut s, "wait:200");
+            let st = s.sys.media.state();
+            assert_eq!((st.queue_pos, st.position_ms <= 250), (1, true), "{speed} %: {}", st.position_ms);
+            run(&mut s, "set:pause=1");
+            let at = s.sys.media.state().position_ms;
+            run(&mut s, "wait:3000");
+            assert_eq!(s.sys.media.state().position_ms, at);
+        }
+        let midi = |v: i16| {
+            let mut s = sim(&format!("set:0x0206={v} set:queue=midi wait:200 set:pos=1000 wait:2000"));
+            assert!(s.sys.media.state().fixed_speed);
+            let at = s.sys.media.state().position_ms;
+            run(&mut s, "goto:NowPlaying wait:100 menu down*6");
+            s.draw();
+            (at, fnv(s.fb.iter().copied()))
+        };
+        assert_eq!(midi(7), midi(3), "MIDI at 1×");
+        assert_eq!(midi(7).0, 3000);
     }
 
     /// Settings › Playback › Auto-bookmark long files (0x0207): a podcast
@@ -2032,6 +2129,18 @@ mod matrix {
     #[test]
     fn s121d() {
         row(0x121D);
+    }
+    #[test]
+    fn s1301() {
+        row(0x1301);
+    }
+    #[test]
+    fn s1302() {
+        row(0x1302);
+    }
+    #[test]
+    fn s1303() {
+        row(0x1303);
     }
     #[test]
     fn s1401() {

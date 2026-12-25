@@ -151,6 +151,34 @@ pub struct NowAudio {
     pub position_ms: u32,
     pub duration_ms: u32,
     pub playing: bool,
+    /// Now Playing › Speed, percent.
+    pub speed: u16,
+}
+
+/// 64 ms (stereo, 44.1 kHz) of a made-up piece at `ms`, for the Levels view
+/// of a simulator without sound: a beat, a bass line, a chord and a hiss,
+/// the right channel a little quieter.
+fn test_sound(ms: u32) -> Vec<i16> {
+    let tau = std::f64::consts::TAU;
+    let mut seed = ms.wrapping_mul(2_654_435_761) | 1;
+    (0..2822u32)
+        .flat_map(|k| {
+            let t = f64::from(ms) / 1000.0 + f64::from(k) / 44_100.0;
+            let since = |every: f64, fall: f64| (-(t % every) / fall).exp();
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let hiss = f64::from((seed >> 16) as i16) / 32768.0;
+            let bass = [55.0, 65.4, 73.4, 82.4][(t / 2.0) as usize % 4] * 2.0;
+            let v = 0.35 * (tau * 60.0 * t).sin() * since(0.5, 0.12)
+                + 0.2 * (tau * bass * t).sin()
+                + [440.0, 554.4, 659.3, 1318.5, 2637.0]
+                    .iter()
+                    .zip([0.08, 0.07, 0.06, 0.03, 0.015])
+                    .map(|(f, a)| a * (tau * f * t).sin())
+                    .sum::<f64>()
+                + 0.12 * hiss * since(0.25, 0.04);
+            [(v * 30_000.0) as i16, (v * 24_000.0) as i16]
+        })
+        .collect()
 }
 
 pub struct Media {
@@ -227,6 +255,16 @@ pub struct Media {
     marks: Vec<(String, u32)>,
     /// Playing time, for the automatic bookmarks' 30 s.
     played_ms: u64,
+    /// Now Playing › Speed, percent (`set_speed`), and the hundredths of a
+    /// millisecond the position is past `position`.
+    speed: u16,
+    pos_frac: u64,
+    /// The current track plays at 1× only: what the audio output found (the
+    /// browser build), else as far as its kind says (`fixed_speed`).
+    pub fixed: Option<bool>,
+    /// The sound at the position (stereo, 64 ms), from the audio output.
+    pub heard: Option<Vec<i16>>,
+    hold: std::cell::Cell<orpheus_dsp::spectrum::Hold>,
 }
 
 impl Drop for Media {
@@ -320,6 +358,11 @@ impl Media {
             last_change: None,
             marks: Vec::new(),
             played_ms: 0,
+            speed: 100,
+            pos_frac: 0,
+            fixed: None,
+            heard: None,
+            hold: std::cell::Cell::default(),
         }
     }
 
@@ -411,6 +454,26 @@ impl Media {
         self.fade = fade;
     }
 
+    /// Now Playing › Speed, percent.
+    pub fn set_speed(&mut self, percent: u16) {
+        self.speed = percent;
+    }
+
+    /// Whether the current track plays at 1× whatever the setting, as on the
+    /// player: a MIDI file, or one whose decoder leaves the time stretch no
+    /// memory (which only the browser build, that decodes, finds out).
+    #[must_use]
+    pub fn fixed_speed(&self) -> bool {
+        self.current()
+            .is_some_and(|q| orpheus_midi::extension(&q.path).is_some() || self.fixed.unwrap_or(false))
+    }
+
+    /// The speed the current track plays at, percent.
+    #[must_use]
+    pub fn speed(&self) -> u16 {
+        if self.fixed_speed() { 100 } else { self.speed }
+    }
+
     /// The automatic bookmarks (path, ms), the most recently left last.
     #[must_use]
     pub fn auto_marks(&self) -> &[(String, u32)] {
@@ -473,6 +536,7 @@ impl Media {
             position_ms: self.position,
             duration_ms: q.duration,
             playing: self.playing,
+            speed: self.speed,
         })
     }
 
@@ -1289,7 +1353,10 @@ impl Media {
             let ms = ms - u64::from(gap);
             let before = self.played_ms;
             self.played_ms += ms;
-            self.position = self.position.saturating_add(u32::try_from(ms).unwrap_or(0));
+            // Source time: faster or slower than the clock.
+            let hundredths = ms * u64::from(self.speed()) + self.pos_frac;
+            self.pos_frac = hundredths % 100;
+            self.position = self.position.saturating_add(u32::try_from(hundredths / 100).unwrap_or(0));
             if before / MARK_EVERY_MS != self.played_ms / MARK_EVERY_MS && self.position < dur {
                 self.leave();
             }
@@ -1360,6 +1427,7 @@ impl Media {
             b_ms: self.b,
             buffer_pct: 87,
             cpu_pct: 23,
+            fixed_speed: self.fixed_speed(),
             art: self.art_for.map_or(0, |s| s.max(1)),
         }
     }
@@ -1456,18 +1524,28 @@ impl Media {
         Some(LyricLine { time_ms: *t, text: s })
     }
 
+    /// The Levels view, by the firmware's own arithmetic
+    /// (`orpheus_dsp::spectrum`): from the sound the browser build plays
+    /// ([`Media::heard`]), else from [`test_sound`]. Nothing plays: empty.
     pub fn levels(&self) -> Levels {
-        let t = self.position as f32 / 1000.0;
-        let wave = |f: f32, ph: f32| (t * f + ph).sin() * 0.5 + 0.5;
-        let mut bands = [0u8; 16];
-        for (i, b) in bands.iter_mut().enumerate() {
-            let fi = i as f32;
-            let base = 1.0 - fi / 20.0;
-            *b = ((base * (0.55 + 0.45 * wave(1.3 + fi * 0.37, fi))) * 230.0) as u8;
+        use orpheus_dsp::spectrum;
+        let (mut peak, mut bands) = ([0; 2], [0; spectrum::BANDS]);
+        if self.playing {
+            let pcm = self.heard.clone().unwrap_or_else(|| test_sound(self.position));
+            for (c, p) in peak.iter_mut().enumerate() {
+                let top = pcm.iter().skip(c).step_by(2).map(|v| v.unsigned_abs()).max();
+                *p = spectrum::reading(top.unwrap_or(0));
+            }
+            let mut x = [0i16; spectrum::WORK];
+            for (x, f) in x.iter_mut().zip(pcm.chunks_exact(2)) {
+                *x = ((i32::from(f[0]) + i32::from(f[1])) / 2) as i16;
+            }
+            bands = spectrum::bands(&mut x);
         }
-        let l = (170.0 + 70.0 * wave(2.1, 0.0)) as u8;
-        let r = (160.0 + 80.0 * wave(1.7, 1.0)) as u8;
-        Levels { peak: [l, r], hold: [l.saturating_add(14), r.saturating_add(10)], bands }
+        let mut hold = self.hold.get();
+        let marks = hold.update(peak);
+        self.hold.set(hold);
+        Levels { peak, hold: marks, bands }
     }
 
     pub fn resume_title(&self) -> Option<&str> {

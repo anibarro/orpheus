@@ -49,7 +49,8 @@ pub struct Engine<const N: usize> {
     /// The configuration to start when the ramp down is done.
     then: Option<Config>,
     pub rig: Rig,
-    keyed: Option<Keyed<N>>,
+    /// In place: a code is some KB.
+    keyed: Keyed<N>,
     /// Ramp: where (samples), length, direction.
     ramp: u32,
     ramp_len: u32,
@@ -70,7 +71,7 @@ impl<const N: usize> Engine<N> {
             generator: None,
             then: None,
             rig: Rig::new(rate, limits),
-            keyed: None,
+            keyed: Keyed::idle(),
             ramp: 0,
             ramp_len: 0,
             down: false,
@@ -136,7 +137,7 @@ impl<const N: usize> Engine<N> {
     fn drop_sources(&mut self) {
         self.mode = Mode::Off;
         self.generator = None;
-        self.keyed = None;
+        self.keyed.cancel();
         self.rig.off();
     }
 
@@ -176,18 +177,16 @@ impl<const N: usize> Engine<N> {
     }
 
     /// Send a code; `held`: until [`Engine::release_key`].
-    pub fn key(&mut self, code: Code<N>, held: bool) {
+    pub fn key(&mut self, code: &Code<N>, held: bool) {
         self.drop_sources();
         self.then = None;
-        self.keyed = Some(Keyed::new(code, held));
+        self.keyed.start(code, held);
         self.begin(Mode::Keyed, 0);
     }
 
     /// The key of a code came up.
     pub fn release_key(&mut self) {
-        if let Some(k) = &mut self.keyed {
-            k.release();
-        }
+        self.keyed.release();
     }
 
     fn go_down(&mut self) {
@@ -286,11 +285,9 @@ impl<const N: usize> Engine<N> {
                     }
                 }
                 Mode::Keyed => {
-                    if let Some(k) = &mut self.keyed {
-                        k.render(piece);
-                        if k.finished() {
-                            end = Some(End::Finished);
-                        }
+                    self.keyed.render(piece);
+                    if self.keyed.finished() {
+                        end = Some(End::Finished);
                     }
                 }
             }

@@ -31,6 +31,7 @@ mod id3;
 mod io;
 pub mod length;
 pub mod lrc;
+#[cfg(feature = "mp4")]
 mod mp4;
 mod riff;
 pub mod sylt;
@@ -40,6 +41,9 @@ pub mod window;
 
 use orpheus_audio::{ByteSource, Format, Gapless, SeekSource, SourceError};
 pub use text::{CodePage, Encoding, Text};
+
+/// MP4 files are read (feature `mp4`); without it their name is all there is.
+pub const MP4: bool = cfg!(feature = "mp4");
 
 /// Bytes of a unit's content examined (text fields, picture and lyric
 /// headers); the rest is skipped.
@@ -293,6 +297,7 @@ enum Phase {
     Leading(Option<id3::Id3>),
     Flac(flac::Flac),
     Riff(riff::Riff),
+    #[cfg(feature = "mp4")]
     Mp4(mp4::Mp4),
     /// ID3v1 and APEv2 at the end of the file.
     Trailing(ape::Tail),
@@ -354,6 +359,7 @@ impl TagReader {
                 }
                 Phase::Flac(f) => f.step(src, tags, &self.opts, &mut self.scratch)?,
                 Phase::Riff(r) => r.step(src, tags, &self.opts, &mut self.scratch)?,
+                #[cfg(feature = "mp4")]
                 Phase::Mp4(m) => {
                     let p = m.step(src, tags, &mut self.scratch)?;
                     self.ms = m.ms;
@@ -368,6 +374,7 @@ impl TagReader {
                     self.phase = match self.phase {
                         Phase::Flac(_) | Phase::Riff(_) => Phase::Trailing(ape::Tail::new(self.format)),
                         // Raw AAC under the same extension: ID3v1, APE.
+                        #[cfg(feature = "mp4")]
                         Phase::Mp4(m) if m.other() => Phase::Trailing(ape::Tail::new(self.format)),
                         _ => Phase::Done,
                     };
@@ -381,6 +388,7 @@ impl TagReader {
         match self.format {
             Format::Flac => Phase::Flac(flac::Flac::new()),
             Format::Wav | Format::Aiff => Phase::Riff(riff::Riff::new(self.format == Format::Aiff)),
+            #[cfg(feature = "mp4")]
             Format::Mp4 => Phase::Mp4(mp4::Mp4::new()),
             _ => Phase::Trailing(ape::Tail::new(self.format)),
         }

@@ -2499,12 +2499,13 @@ async fn play_file(
     };
     #[cfg(not(feature = "mp4"))]
     let mp4 = None;
-    let hint = ContainerInfo { format, mp4, ..ContainerInfo::default() };
+    // (Built where it is used: across an `await` it would be static RAM.)
+    let hint = || ContainerInfo { format, mp4, ..ContainerInfo::default() };
     let plan = if let Some(p) = prepared {
         p.plan
     } else {
         loop {
-            match orpheus_codecs::inspect(format, ring, &hint) {
+            match orpheus_codecs::inspect(format, ring, &hint()) {
                 Ok(p) => break p,
                 Err(OpenError::NeedData(_)) if !ring.eof() => {
                     ring.fill(vol, None).await;
@@ -2531,7 +2532,7 @@ async fn play_file(
     // used by reference: moved out of the `Result` by value it took two
     // copies (976 B each) in this poll function's frame, above the playback
     // loop's deepest chains (VER-10).
-    let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint);
+    let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint());
     let Ok((dec, info)) = &mut opened else { return Err(b"open decoder failed") };
     let info: &orpheus_audio::StreamInfo = info;
     if info.channels == 0 || info.channels > 2 {
@@ -2555,11 +2556,11 @@ async fn play_file(
     // at Base); FLAC needs Mid (AQ-0: it underran at Base).
     use orpheus_power::governor::{Decoding, track_floor};
     // An .m4a may hold either codec.
-    let codec = match info.codec {
+    let codec = || match info.codec {
         orpheus_audio::CodecId::Alac => "ALAC",
         _ => codec_name(ext),
     };
-    let d = match codec {
+    let d = match codec() {
         "Vorbis" | "Opus" | "AAC" => Decoding::Paged,
         "FLAC" | "ALAC" => Decoding::Blocky,
         _ => Decoding::Light,
@@ -2596,7 +2597,7 @@ async fn play_file(
         paused: st.paused,
         start_ms: ms_at(rate, pos),
         duration_ms,
-        codec,
+        codec: codec(),
         rate: info.rate,
         channels: info.channels,
         bits: info.bits,

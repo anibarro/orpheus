@@ -490,6 +490,22 @@ high speed, DAC and ADC together at any two rates.
   record lights the screen, which then does not time out; the Power key
   still darkens it. The radio and the played sound as sources need none of
   this.
+* **With the screen reader on it is said as well** (`orpheus_ui::a11y::mic`;
+  2026-12-25), on every screen, locked or dark: "A computer is recording the
+  microphone", at once and over what is being said. The packets carry silence
+  until the first samples of the sentence have left the speech ring. "The
+  microphone is no longer recorded" follows when the recording has been over
+  for 1 s and the reader is quiet. For a program that opens and closes the
+  stream again and again that second doubles with every end said, to 32 s at
+  the most, until nothing changed for a minute; a beginning is said only
+  after an end was: at most a dozen sentences in ten minutes, simulated. In
+  the pauses the user was told "is recording", never the reverse. Cut off by
+  a key, the sentence comes again in the next quiet (after 3 s at the latest
+  while the computer waits for it). A reader turned on in a recording says it
+  after its own words. "Where am I" begins with it on every screen. The
+  screen turned off by hand still means silence. For the same reason the
+  card's screen no longer speaks when "In use" and "Ready" change by
+  themselves.
 * **Refusing it**: Menu › Source › No input (kept): the computer is offered
   an output only. Mute input is for the moment: it is the feature unit's
   mute, which the computer can take back.

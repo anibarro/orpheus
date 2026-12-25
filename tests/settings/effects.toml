@@ -3173,11 +3173,11 @@ name = "USB sound card › Menu › Source"
 scope = "local"
 values = ["Microphone", "FM radio", "What is played", "No input"]
 default = 0
-contexts = ["SoundCard", "sound-card"]
+contexts = ["SoundCard", "sound-card", "speech-sound-card"]
 unaffected = ["@screens", "@services", "audio"]
-oracle = "sound-card: what the computer records: the microphone, the radio, or the computer's own sound; with No input the computer sees no input (set up again when that changes). The screen names it. The microphone alone lights the status bar's microphone, keeps the screen on and is silent while it is off."
-tests = ["sim/tests/settings_matrix.rs::matrix::s1401", "sim/tests/soundcard.rs::settings_effects::source", "sim/tests/soundcard.rs::microphone::refused", "sim/tests/soundcard.rs::microphone::other_sources_need_no_icon", "crates/orpheus-apps/src/soundcard.rs::tests::options_follow_the_settings", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
-cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1401"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1401"], "sound-card" = ["sim/tests/settings_matrix.rs::matrix::s1401", "sim/tests/soundcard.rs::settings_effects::source"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+oracle = "sound-card: what the computer records: the microphone, the radio, or the computer's own sound; with No input the computer sees no input (set up again when that changes). The screen names it. The microphone alone lights the status bar's microphone, keeps the screen on and is silent while it is off. speech-sound-card: only the microphone is announced by the screen reader."
+tests = ["sim/tests/settings_matrix.rs::matrix::s1401", "sim/tests/soundcard.rs::settings_effects::source", "sim/tests/soundcard.rs::microphone::refused", "sim/tests/soundcard.rs::microphone::other_sources_need_no_icon", "sim/tests/soundcard.rs::microphone::nothing_said_without_the_microphone", "crates/orpheus-apps/src/soundcard.rs::tests::options_follow_the_settings", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1401"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s1401"], "sound-card" = ["sim/tests/settings_matrix.rs::matrix::s1401", "sim/tests/soundcard.rs::settings_effects::source"], "speech-sound-card" = ["sim/tests/settings_matrix.rs::matrix::s1401", "sim/tests/soundcard.rs::microphone::nothing_said_without_the_microphone"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 
 [[setting]]
 id = "0x1402"

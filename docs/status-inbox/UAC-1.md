@@ -179,8 +179,6 @@ the audio level and below wait for it), the card reader's throughput.
 
 * With the radio as the source, is the computer's playback still heard? The
   amplifier's input is the tuner's then (step 12 of the list).
-* Should the reader say that a computer began to record the microphone? Now
-  "where am I" on the card's screen says it, the red icon is only seen.
 
 **User checks**
 

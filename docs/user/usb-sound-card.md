@@ -66,7 +66,11 @@ computer. The memory card stays with the player.
 
 The [screen reader](screen-reader.md) speaks over the computer's sound, at the
 player's own volume; the computer does not record it. **Music while speaking**
-lowers the computer's sound, silences it (Paused) or leaves it. Up and Down say
-the new output volume. To stop by ear: **Back**; if the computer is using the
-card, "Stop sound card?" follows with Stop chosen: **OK** stops, **Prev** goes
-to Cancel. Key clicks stay silent.
+lowers the computer's sound, silences it (Paused) or leaves it.
+
+It says when a computer begins to **record the microphone**, on every screen,
+and when that is over; the computer gets silence until you were told. "Where am
+I" names it too.
+
+To stop by ear: **Back**; at "Stop sound card?" **OK** stops, **Prev** goes to
+Cancel.

@@ -47,9 +47,11 @@ pub mod library;
 pub mod media;
 pub mod packs;
 pub mod pictures;
+pub mod playlists;
 pub mod radio;
 pub mod recorder;
 pub mod seq;
+pub mod soundcard;
 pub mod speech;
 pub mod steps;
 pub mod system;
@@ -129,6 +131,9 @@ pub trait Host: System + Default + Sized {
     fn timeouts(&self) -> Timeouts {
         Timeouts::HELD
     }
+    /// After each frame: the panel shows (or not) that a computer records
+    /// the microphone (`Shell::mic_shown`).
+    fn mic_shown(&mut self, _shown: bool) {}
     /// The key mapper's hold and repeat timing (Settings › Accessibility,
     /// A11Y-2); `None`: the host has no such settings (the mapper's timing
     /// is left as a test set it).
@@ -167,6 +172,12 @@ pub trait Host: System + Default + Sized {
     /// After each time step with the reader on: `speaking` (speech sounds
     /// or waits) for Music while speaking › Paused (TTS-3).
     fn speech_step(&mut self, _speaking: bool, _now_ms: u64) {}
+    /// After each time step and each key (once the screen reader has
+    /// looked): read aloud's step (BOOK-3) with the voice. `home`: the
+    /// root screen shows; `key`: a key is held. True: it made a step.
+    fn read_aloud(&mut self, _v: &mut speech::SimSpeech, _home: bool, _key: bool, _now_ms: u64) -> bool {
+        false
+    }
 }
 
 /// The screen reader in the simulator (A11Y-1): the chords, the reader and
@@ -390,6 +401,7 @@ impl<H: Host> Sim<H> {
             let mut g = Gfx::new(&mut self.fb, &mut dirty, pal, Some(fb));
             self.shell.draw(&mut self.sys, &mut g);
         }
+        self.sys.mic_shown(self.shell.mic_shown());
         if !dirty.is_empty() {
             self.frames += 1;
             self.dirty_pixels +=
@@ -466,6 +478,17 @@ impl<H: Host> Sim<H> {
             self.handle_requests(r);
             self.settle();
             self.observe(Cause::Key(k, p));
+            self.read_aloud();
+        }
+    }
+
+    /// Read aloud's step (BOOK-3), and the events it makes.
+    fn read_aloud(&mut self) {
+        let home = self.shell.top_id() == H::Screens::HOME;
+        let key = self.mapper.any_down();
+        let Some(a) = self.a11y.as_mut() else { return };
+        if self.sys.read_aloud(&mut a.speech, home, key, self.now.0) {
+            self.settle();
         }
     }
 
@@ -487,8 +510,7 @@ impl<H: Host> Sim<H> {
             if let Some(a) = self.a11y.as_mut() {
                 a.speech.music = self.sys.music_playing();
                 a.speech.advance(dt);
-                let speaking = a.on && a.speech.busy();
-                self.sys.speech_step(speaking, self.now.0);
+                self.sys.speech_step(a.speech.busy(), self.now.0);
                 if let Some(c) = a.chords.poll(self.now, self.mapper.timing.hold) {
                     self.chord(c);
                 }
@@ -498,6 +520,8 @@ impl<H: Host> Sim<H> {
             if let Some(c) = self.sys.reader_config() {
                 t = c.timeouts(t);
             }
+            self.shell.mic_wakes(&self.sys);
+            t = t.keep_on(self.sys.mic_wanted());
             if self.timer.step(&mut self.shell.gate, t, self.now.0) && self.shell.gate.locked {
                 self.shell.invalidate();
             }
@@ -510,6 +534,7 @@ impl<H: Host> Sim<H> {
             }
             self.draw();
             self.observe(Cause::Other);
+            self.read_aloud();
         }
     }
 

@@ -23,6 +23,7 @@ what it does (the open checks are in [USER-CHECKS.md](../USER-CHECKS.md)).
 | App | Page | What it does | State |
 |---|---|---|---|
 | Music | [music.md](music.md) | Folders, library by artist/album/genre, queue, shuffle, resume, bookmarks, MIDI files | Works |
+| Playlists | [playlists.md](playlists.md) | Favourites, playlists on the card, Add to playlist… | Not on the player yet (it works in the simulator) |
 | Now Playing | [now-playing.md](now-playing.md) | The playing track, its cover, views and options | Works |
 | Files | [files.md](files.md) | Browse, sort, play, read text files | Works |
 | Radio | [radio.md](radio.md), [tapes](tapes.md) | FM radio with presets and scanning; taping the radio song by song | Works; stereo and RDS being checked; tapes not yet on the player |
@@ -33,6 +34,7 @@ what it does (the open checks are in [USER-CHECKS.md](../USER-CHECKS.md)).
 | Stopwatch | [stopwatch.md](stopwatch.md) | Stopwatch, timer and alarm | On the player, being checked |
 | Authenticator | [authenticator.md](authenticator.md) | One-time codes behind a PIN, typed over USB | On the player, being checked |
 | USB Drive | [usb-drive.md](usb-drive.md) | Start a computer from an ISO or disk image on the card | Works; starting a real PC being checked |
+| USB sound card | [usb-sound-card.md](usb-sound-card.md) | The player as a computer's headphone output and microphone | Not in the released firmware yet (simulator only) |
 | Games | [games.md](games.md) | Blocks, 4096, Solitaire, Salvo and Bricks | Works |
 | Books | [books.md](books.md) | Read TXT, Markdown, FB2 and EPUB books | Works; known issues on the page |
 | Settings | [settings.md](settings.md) | Sound, playback, display, power, radio, USB, accessibility and more | Works; exceptions on the page |
@@ -61,8 +63,8 @@ the headphone jack (no adapter has been built or checked), and the
 ## Planned
 
 The Bluetooth presenter remote (slide clicker), the player as a USB sound
-card for a computer, reading books aloud, and an infrared remote through
-the headphone jack. They are not on the player yet.
+card for a computer, and an infrared remote through the headphone jack. They
+are not on the player yet.
 
 ## When something goes wrong
 

@@ -40,7 +40,9 @@ fn walk_every_settings_group() {
                         run(&mut s, "ok");
                     }
                 }
-                "Choice" | "Slider" | "Picker" | "Info" | "HomeApps" | "Notice" | "UpdateFirmware" => {
+                // The sound card opens on its jack caution.
+                "Choice" | "Slider" | "Picker" | "Info" | "HomeApps" | "Notice" | "UpdateFirmware"
+                | "SoundCard" => {
                     run(&mut s, "back");
                 }
                 other => panic!("group {g} row {r}: unexpected screen {other}"),
@@ -102,7 +104,7 @@ fn format_and_storage_actions() {
 #[test]
 fn usb_ask_then_always() {
     let mut s = sim("set:usb=host expect-screen:UsbConnect");
-    run(&mut s, "down*4 ok up*3 ok expect-screen:Home");
+    run(&mut s, "down*5 ok up*4 ok expect-screen:Home");
     assert!(s.sys.log.contains(&Logged::Usb(UsbMode::FileTransfer)));
     assert_eq!(s.sys.settings.get(id::USB_WHEN_CONNECTED), 2);
     s.sys.log.clear();

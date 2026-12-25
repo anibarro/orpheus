@@ -112,14 +112,16 @@ pub struct UiRequests {
 }
 
 impl UiRequests {
-    /// Show a one-line toast over the strip for 2 s.
+    /// Show a one-line toast over the strip for 2 s. Never inlined: each
+    /// copy had 52 B of the caller's stack frame, on the UI's deepest chain.
+    #[inline(never)]
     pub fn toast(&mut self, text: &str) {
         self.toast = Some(StrBuf::from(text));
     }
 
     /// Show a toast for `ms` milliseconds instead of 2 s.
     pub fn toast_for(&mut self, text: &str, ms: u16) {
-        self.toast = Some(StrBuf::from(text));
+        self.toast(text);
         self.toast_ms = Some(ms);
     }
 

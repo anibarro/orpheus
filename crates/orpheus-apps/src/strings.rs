@@ -268,7 +268,7 @@ strings! {
     FileTransfer = "File transfer",
     DiskImage = "Present disk image…",
     Keyboard = "Keyboard",
-    UsbAudio = "USB audio",
+    UsbAudio = "Sound card",
     LastImage = "Last disk image",
     ReadOnlyCard = "Read-only card reader",
     DevChannel = "Developer channel",
@@ -1049,6 +1049,12 @@ strings! {
     CodeLoads = "Code loads",
     AudioUnderruns = "Audio underruns",
     StackFree = "Free stack",
+    // Read aloud (BOOK-3).
+    BooksReadingAloud = "Reading aloud",
+    BooksStopReading = "Stop reading",
+    BooksOnlyEnglish = "Reads English only",
+    // Its speed and voice as the screen reader's.
+    BooksAsReader = "Default",
     // SEQ-2: behind the `seq` feature (the firmware, which has no
     // Sequencer yet, cannot spare the read-only data: its stack margin is
     // within one 256-byte step of the budget). They are the last strings:
@@ -1430,8 +1436,6 @@ strings! {
     #[cfg(feature = "ir")]
     IrHint = "Not for headphones",
     #[cfg(feature = "ir")]
-    IrFavourites = "Favourites",
-    #[cfg(feature = "ir")]
     IrFind = "Find a code",
     #[cfg(feature = "ir")]
     IrOnCard = "On the card",
@@ -1495,6 +1499,58 @@ strings! {
     IrLost = "Stopped: the player needed the output. OK: go on",
     #[cfg(feature = "ir")]
     IrPace = "Per code",
+    Favourites = "Favourites",
+    PlayQueue = "Queue",
+    AllSongs = "All songs",
+    AddToPlaylist = "Add to playlist…",
+    NewPlaylist = "New playlist",
+    RemoveFromPlaylist = "Remove from list",
+    AddedToPlaylist = "Added to the playlist",
+    AlreadyFavourite = "Already in Favourites",
+    RemovedFromPlaylist = "Removed from the playlist",
+    EmptyPlaylist = "Empty playlist",
+    NothingToPlay = "Nothing to play in it",
+    CouldNotChange = "Could not be changed",
+    TrackMissing = "missing",
+    MountOnUsb = "Mount on USB…",
+    // M16 USB sound card (UAC-4): behind `sound-card`, last for the same
+    // reason as the Sequencer's.
+    #[cfg(feature = "sound-card")]
+    CardWaiting = "Not connected",
+    #[cfg(feature = "sound-card")]
+    CardReady = "Ready",
+    #[cfg(feature = "sound-card")]
+    CardActive = "In use",
+    #[cfg(feature = "sound-card")]
+    CardAsleep = "Asleep",
+    #[cfg(feature = "sound-card")]
+    CardLoopback = "Playback",
+    #[cfg(feature = "sound-card")]
+    CardVersion = "USB Audio version",
+    #[cfg(feature = "sound-card")]
+    CardNoticeRead = "Jack notice read",
+    #[cfg(feature = "sound-card")]
+    CardMutePc = "Mute computer",
+    #[cfg(feature = "sound-card")]
+    CardMuteOut = "Mute player",
+    #[cfg(feature = "sound-card")]
+    CardMuteIn = "Mute input",
+    #[cfg(feature = "sound-card")]
+    CardGaps = "gaps in the sound",
+    #[cfg(feature = "sound-card")]
+    CardHint = "OK play · ▲▼ volume",
+    #[cfg(feature = "sound-card")]
+    CardStopQ = "Stop sound card?",
+    #[cfg(feature = "sound-card")]
+    CardStopText = "The computer is using it.",
+    #[cfg(feature = "sound-card")]
+    CardNoticeTitle = "Caution",
+    #[cfg(feature = "sound-card")]
+    CardNoticeText = "Plug only headphones into the jack: an amplifier or mixer can damage the player.",
+    #[cfg(feature = "sound-card")]
+    CardNoticeHint = "OK understood",
+    #[cfg(feature = "sound-card")]
+    CardNoInput = "No input",
 }
 
 /// Number of strings.

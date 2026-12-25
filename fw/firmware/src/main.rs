@@ -40,6 +40,8 @@ mod kbd;
 mod library;
 mod media;
 mod pictures;
+#[cfg(feature = "playlists")]
+mod playlists;
 mod rec;
 mod sensor;
 mod services;
@@ -66,6 +68,8 @@ mod speech {
 }
 mod state;
 mod tape;
+#[cfg(feature = "usb-audio")]
+mod uac;
 mod ui;
 mod update;
 mod usbdev;

@@ -180,7 +180,7 @@ impl ListSource for RemotesSrc<'_> {
             None => return Row::Pending,
             Some(Entry::Header(s)) => return Row::Header(self.l.get(s)),
             Some(Entry::Search) => self.l.get(Str::IrFind),
-            Some(Entry::Remote(Source::Favourites)) => self.l.get(Str::IrFavourites),
+            Some(Entry::Remote(Source::Favourites)) => self.l.get(Str::Favourites),
             Some(Entry::Remote(Source::File(k))) => {
                 file_title(self.st.files.get(usize::from(k)).unwrap_or(""))
             }
@@ -667,11 +667,7 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
             return;
         };
         let n = st.deck.remote().buttons().len() as u32;
-        d.title(if self.source == Source::Favourites {
-            self.lang.get(Str::IrFavourites)
-        } else {
-            st.title()
-        });
+        d.title(if self.source == Source::Favourites { self.lang.get(Str::Favourites) } else { st.title() });
         if n == 0 {
             d.say(self.lang.get(self.empty_text()));
             return;

@@ -21,11 +21,15 @@ mod id_tests;
 pub mod ir;
 #[cfg(feature = "jack")]
 pub mod jack;
+#[cfg(feature = "read-aloud")]
+pub mod read_aloud;
 pub mod screens;
 #[cfg(feature = "seq")]
 pub mod seq;
 pub mod services;
 pub mod settings;
+#[cfg(feature = "sound-card")]
+pub mod soundcard;
 pub mod strings;
 pub mod tools;
 

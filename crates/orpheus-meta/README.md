@@ -23,6 +23,7 @@ ring with bounded memory and `NeedData` restarts is the requirement here.
 | FLAC metadata | `VORBIS_COMMENT` (all keys below, `LYRICS`/`UNSYNCEDLYRICS` as a location), `PICTURE` (location) |
 | RIFF `LIST/INFO` | `INAM IART IPRD IGNR ICRD ITRK/IPRT` |
 | AIFF | `NAME`, `AUTH` |
+| MP4 `ilst` | `©nam ©ART aART ©alb ©gen gnre ©day trkn disk`, `covr` and `©lyr` (locations), free-form `----` items by their name (ReplayGain, `iTunSMPB`); playing time from `mvhd` |
 
 Keys understood everywhere (case-insensitive): `TITLE ARTIST ALBUM
 ALBUMARTIST GENRE DATE/YEAR TRACKNUMBER TRACKTOTAL DISCNUMBER DISCTOTAL
@@ -35,9 +36,8 @@ Lyrics readers: `lrc::LrcReader` (`[mm:ss.xx]` tags, several per line,
 `[offset:±ms]`, UTF-8 or the code page per line) and `sylt::SyltReader`
 (ID3 `SYLT` bodies, millisecond or MPEG-frame stamps).
 
-Not here yet: MP4 `ilst` (with the MP4 container, AU-10) and Ogg comment
-headers (with the Ogg layer, AU-7); the Vorbis comment parser is ready for
-the latter.
+Not here yet: Ogg comment headers (with the Ogg layer, AU-7); the Vorbis
+comment parser is ready for them.
 
 ## Memory and restarts
 

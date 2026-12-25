@@ -33,6 +33,8 @@ mod salvo;
 mod seq;
 #[cfg(feature = "games")]
 mod solitaire;
+#[cfg(feature = "sound-card")]
+mod soundcard;
 mod steps;
 mod system;
 mod text;
@@ -67,6 +69,8 @@ pub use recorder::RecorderScreen;
 pub use rows::{MAX_ROWS, RowData, Rows};
 #[cfg(feature = "seq")]
 pub use seq::{GridScreen, KeysScreen, LiveScreen, SeqEdit, SeqEditScreen, SeqListScreen, SongScreen};
+#[cfg(feature = "sound-card")]
+pub use soundcard::SoundCardScreen;
 pub use steps::{DAY_SHORT, StepsScreen, push_distance, push_energy, push_grouped, steps_hint};
 pub use system::{BootScreen, ChargingScreen, GoodbyeScreen, LockScreen, Notice, NoticeScreen};
 pub use text::TextScreen;
@@ -77,7 +81,9 @@ use orpheus_ui::gfx::Gfx;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, ScreenId, ScreenSet, Wants};
 
-use crate::services::{Services, UsbMode, bt_event, other, player_event, radio_event, tools_event};
+use crate::services::{
+    Services, UsbMode, bt_event, other, player_event, playlist_event, radio_event, tools_event,
+};
 use crate::settings::id;
 use crate::strings::Str;
 
@@ -265,6 +271,8 @@ pub const IR_REMOTE: ScreenId = ScreenId(81);
 /// The search for a device's power code.
 #[cfg(feature = "ir")]
 pub const IR_SEARCH: ScreenId = ScreenId(82);
+#[cfg(feature = "sound-card")]
+pub const SOUND_CARD: ScreenId = ScreenId(90);
 
 /// One variant per screen. Only the top screen exists, so the enum's size
 /// (its largest variant, the list screen) is the UI's screen RAM.
@@ -333,6 +341,8 @@ pub enum AppScreen {
     IrRemote(IrRemoteScreen),
     #[cfg(feature = "ir")]
     IrSearch(IrSearchScreen),
+    #[cfg(feature = "sound-card")]
+    SoundCard(SoundCardScreen),
 }
 
 macro_rules! each {
@@ -401,6 +411,8 @@ macro_rules! each {
             AppScreen::IrRemote($s) => $e,
             #[cfg(feature = "ir")]
             AppScreen::IrSearch($s) => $e,
+            #[cfg(feature = "sound-card")]
+            AppScreen::SoundCard($s) => $e,
         }
     };
 }
@@ -454,6 +466,21 @@ impl<S: Services + ?Sized> Screen<S> for AppScreen {
         {
             d.say(h);
         }
+    }
+}
+
+/// What a finished playlist action says. Not in the shell's frame (56 B
+/// there, on the UI's deepest stack).
+#[inline(never)]
+fn playlist_toast(event: u32) -> Str {
+    match event {
+        playlist_event::ADDED => Str::AddedToPlaylist,
+        playlist_event::FAVOURITE => Str::AddedFavourites,
+        playlist_event::ALREADY => Str::AlreadyFavourite,
+        playlist_event::REMOVED => Str::RemovedFromPlaylist,
+        playlist_event::DELETED => Str::Deleted,
+        playlist_event::NOTHING => Str::NothingToPlay,
+        _ => Str::CouldNotChange,
     }
 }
 
@@ -584,6 +611,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             IR_REMOTE => AppScreen::IrRemote(IrRemoteScreen::default()),
             #[cfg(feature = "ir")]
             IR_SEARCH => AppScreen::IrSearch(IrSearchScreen::default()),
+            #[cfg(feature = "sound-card")]
+            SOUND_CARD => AppScreen::SoundCard(SoundCardScreen::default()),
             _ => AppScreen::Home(HomeScreen::default()),
         }
     }
@@ -661,6 +690,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::IrRemote(_) => IR_REMOTE,
             #[cfg(feature = "ir")]
             AppScreen::IrSearch(_) => IR_SEARCH,
+            #[cfg(feature = "sound-card")]
+            AppScreen::SoundCard(_) => SOUND_CARD,
         }
     }
 
@@ -737,6 +768,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::IrRemote(_) => "IrRemote",
             #[cfg(feature = "ir")]
             AppScreen::IrSearch(_) => "IrSearch",
+            #[cfg(feature = "sound-card")]
+            AppScreen::SoundCard(_) => "SoundCard",
         }
     }
 
@@ -759,10 +792,16 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                 5 => Nav::Push(NOTICE, Arg(Notice::BatteryLow.arg())),
                 _ => Nav::Stay,
             },
+            // Offered from its own screen before the cable was plugged in:
+            // the computer has what it is to have.
+            #[cfg(feature = "sound-card")]
+            ServiceEvent::Usb { host: true } if cx.svc.sound_card().phase.is_on() => Nav::Stay,
             ServiceEvent::Usb { host: true } => match cx.svc.setting(id::USB_WHEN_CONNECTED) {
                 0 => Nav::Push(USB_CONNECT, Arg(0)),
                 // Present disk image…: the USB Drive app chooses the image.
                 4 => Nav::Push(USB_DRIVE, Arg(0)),
+                #[cfg(feature = "sound-card")]
+                5 if cx.svc.usb_audio_built() => Nav::Push(SOUND_CARD, Arg(0)),
                 n => {
                     let mode = match n {
                         2 => UsbMode::FileTransfer,
@@ -804,6 +843,12 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                     b.push_str(lang.get(Str::StationsFound));
                     cx.ui.toast(b.as_str());
                 }
+                Nav::Stay
+            }
+            // The card task answers a while after the menu (it finds the
+            // file's folder first): the user may be anywhere by then.
+            ServiceEvent::Other { kind: other::PLAYLIST, value } => {
+                cx.ui.toast(lang.get(playlist_toast(value)));
                 Nav::Stay
             }
             // The timer or an alarm rings: the alert goes over whatever

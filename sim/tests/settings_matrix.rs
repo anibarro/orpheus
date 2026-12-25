@@ -41,6 +41,11 @@ const BOOKS: &str = "set:books=on goto:Books wait:50 expect-screen:Books";
 const JACK: &str = "set:jack=on set:0x121D=1 goto:JackTools wait:50 expect-screen:JackTools";
 const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen:Sequencer";
 
+/// The sound card offered from its screen (OK: the notice, or play), then a
+/// computer that plays and records.
+const CARD: &str =
+    "set:uachost=both goto:SoundCard wait:50 ok wait:50 set:usb=host wait:200 expect-screen:SoundCard";
+
 /// Screen context → journey from a fresh simulator at Home.
 fn context_scripts() -> Vec<(&'static str, String)> {
     let mut v: Vec<(&'static str, String)> = vec![
@@ -54,7 +59,7 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("Charging", "set:charge=charging set:battery=64 goto:Charging expect-screen:Charging".into()),
         ("UsbConnect", "set:usb=host wait:100".into()),
         ("Music", "ok wait:100 expect-screen:Music".into()),
-        ("Folders", "ok down*8 ok wait:100 expect-screen:Folders".into()),
+        ("Folders", "ok down*7 ok wait:100 expect-screen:Folders".into()),
         ("MusicLibrary", "set:library=ready ok down ok wait:100 expect-screen:MusicLibrary".into()),
         ("NowPlaying", format!("{PLAY} goto:NowPlaying wait:100")),
         ("NowPlaying.Menu", format!("{PLAY} goto:NowPlaying wait:100 menu")),
@@ -104,6 +109,7 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("IrRemote", format!("{IR} down*8 ok wait:50 expect-screen:IrRemote")),
         ("IrRemote.List", format!("{IR} down*3 ok wait:50 expect-screen:IrRemote")),
         ("IrSearch", format!("{IR} down ok wait:50 expect-screen:IrSearch")),
+        ("SoundCard", CARD.into()),
     ];
     for (g, name) in [
         "Settings.Sound",
@@ -215,6 +221,12 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
                 s.sys.speech_pauses, st.source
             )
         }),
+        // BOOK-3: a book read aloud, a sentence on: the words with their
+        // times, the audio's hash.
+        ("read-aloud", READ_ALOUD, |s| {
+            let a = &s.a11y.as_ref().expect("the apps have speech").speech;
+            format!("{:?} {:016x}", a.read_words, a.audio_hash())
+        }),
         // SEQ-2: the Sequencer — a new project (its kit, length, swing),
         // then the demo beat played 2.5 s from the grid (the notes only:
         // `seqdry`) and two keys pressed while it plays (with Key click
@@ -248,6 +260,12 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
             let v: Vec<String> = s.sys.ir.frames().iter().map(|f| format!("{f:?}")).collect();
             format!("{} {}", s.sys.ir.peak, v.join(" "))
         }),
+        // UAC-4: the sound card as the computer has it: what it was shown,
+        // the streams, the keys it got, and what the input carries.
+        ("sound-card", CARD, |s| {
+            let c = &s.sys.sound_card;
+            format!("{:?} {:?} {} {:?} {:?}", c.card(), c.options, c.enumerations, c.keys, c.info(true))
+        }),
     ]
 }
 
@@ -269,6 +287,12 @@ const SPEECH: &str = "set:0x1004=1 wait:1500 next wait:1500 down wait:1500 chord
 /// The `speech-music` journey (see `service_scripts`): an album playing,
 /// the reader on over it, two moves on Home.
 const SPEECH_MUSIC: &str = "set:queue=takk wait:300 set:0x1004=1 wait:1500 next wait:1500 down wait:1500";
+
+/// The `read-aloud` journey (see `service_scripts`): the Tale's second
+/// sentence on. (Down, not Up, to the menu's last row: List roll-around may be
+/// off.)
+const READ_ALOUD: &str = "set:books=on goto:Books wait:50 down ok wait:100 expect-screen:Reader menu down*4 ok wait:100 \
+     next wait:5000";
 
 /// The `seq-play` journey (see `service_scripts`).
 const SEQ_PLAY: &str = "set:0x0108=1 set:seq=on set:seqdry=on set:seqdemo=1 goto:Sequencer wait:50 ok wait:50 \
@@ -1824,6 +1848,14 @@ mod matrix {
         row(0x0F07);
     }
     #[test]
+    fn s0f08() {
+        row(0x0F08);
+    }
+    #[test]
+    fn s0f09() {
+        row(0x0F09);
+    }
+    #[test]
     fn s1001() {
         row(0x1001);
     }
@@ -2030,5 +2062,25 @@ mod matrix {
     #[test]
     fn s1303() {
         row(0x1303);
+    }
+    #[test]
+    fn s1401() {
+        row(0x1401);
+    }
+    #[test]
+    fn s1402() {
+        row(0x1402);
+    }
+    #[test]
+    fn s1403() {
+        row(0x1403);
+    }
+    #[test]
+    fn s1404() {
+        row(0x1404);
+    }
+    #[test]
+    fn s1405() {
+        row(0x1405);
     }
 }

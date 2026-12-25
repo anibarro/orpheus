@@ -49,10 +49,18 @@ player.
 | Room for code | ≥ 16,384 B | 43,571 | 42,199 | **16,560** |
 | Stack margin | ≥ 4,096 B | 4,112 | 4,112 | 4,112 |
 
-**The room for code is nearly gone with it (176 B left).** The next package
-that adds paged code needs room made first, or takes `playlists` out of
-`default` in `fw/firmware/Cargo.toml`: its rows then go from the menus. The
-feature costs 25.6 KB: 22.5 KB in `orpheus-playlist` and its glue, the rest
+After the merge with integration-2026-12 (659b652b: read aloud on, WavPack
+and APE off):
+
+| | Limit | Feature off (shipped) | Feature on |
+|---|---|---|---|
+| Resident | ≤ 61,440 B | 61,412 | 61,436 |
+| `.bss` | ≤ 147,456 B | 146,584 | 146,584 |
+| Room for code | ≥ 16,384 B | 28,142 | **2,726: 13,658 B short** |
+| Stack margin | ≥ 4,096 B | 4,368 | 4,368 |
+
+With WavPack and APE on as well it does not link (129 pages of 128).
+The feature costs 25.6 KB: 22.5 KB in `orpheus-playlist` and its glue, the rest
 in the screens and in instances of the file system. The card work first was
 futures; as plain calls (`orpheus_playlist::card`) it left 7.5 KB more room
 (4,354 → 11,908 B) and 1.3 KB more stack margin (2,196 → 3,468 B).
@@ -118,6 +126,12 @@ clean-up while the gate ran. By themselves afterwards, on e3956fc6: all
 2,484 workspace tests with the goldens, the settings matrix, `mount_walk`
 (13,263 runs) and `playlist_scan` (81,467 runs). Not run: the fuzz targets
 after `mount_walk` in the gate's order that are not this package's.
+
+After the merge (no full gate, the lead runs it): workspace tests with the
+goldens (2,703 passed), settings matrix, `site --check`, both clippies
+(firmware also with `playlists`), `playlist_scan` for 60 s (112,127 runs),
+firmware build, size, stack and check-resident as shipped: passed. With
+`playlists` on, `size --check` fails as in the table.
 
 ## Not run
 

@@ -3480,7 +3480,8 @@ async fn request_flow(
     srv: &mut Server,
     r: PlayReq,
 ) -> Option<Flow> {
-    let fl = match r {
+    // The request's new queue: where it starts, shuffled or not.
+    let (start, shuffle) = match r {
         PlayReq::Shutdown => {
             // The resume record with the position, then the volume: before
             // `SHUT_DOWN` lets the power go.
@@ -3495,42 +3496,35 @@ async fn request_flow(
             media::SHUT_DOWN.store(true, Ordering::Release);
             return None;
         }
-        PlayReq::PlayDir { entry, start, shuffle } => {
-            let s = srv.build_queue(vol, entry, start).await;
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
-            srv.start_queue(s, shuffle, time::now_us() as u32)
-        }
+        PlayReq::PlayDir { entry, start, shuffle } => (srv.build_queue(vol, entry, start).await, shuffle),
         PlayReq::ShuffleAll => {
             let seed = time::now_us() as u32;
             // A sample of the library; without one, a walk of the card.
             if !crate::library::sample(vol, srv, seed).await {
                 srv.build_all_queue(vol, seed).await;
             }
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
-            srv.start_queue(None, true, seed)
+            (None, true)
         }
         #[cfg(feature = "playlists")]
         PlayReq::PlayLib { list: orpheus_apps::services::LibList::Playlist(id), start, shuffle } => {
             // Nothing in it that is on the card: the old queue stays.
             let (at, ms) = crate::playlists::queue(vol, srv, arena, id, start).await?;
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
             if ms > 0 {
                 // A CUE sheet's track: a place in its file.
                 media::play(PlayReq::Cmd(Command::SeekMs(ms)));
             }
-            srv.start_queue(start.map(|_| at), shuffle, time::now_us() as u32)
+            (start.map(|_| at), shuffle)
         }
         // Without a library (gone with the card) the old queue stays.
-        PlayReq::PlayLib { .. } if srv.lib.lib.is_none() => Flow::default(),
+        PlayReq::PlayLib { .. } if srv.lib.lib.is_none() => return Some(Flow::default()),
         PlayReq::PlayLib { list, start, shuffle } => {
-            let s = crate::library::queue(vol, srv, list, start).await;
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
-            srv.start_queue(s, shuffle, time::now_us() as u32)
+            (crate::library::queue(vol, srv, list, start).await, shuffle)
         }
-        PlayReq::Edit(e) => srv.edit(e, vol.serial()),
-        r => srv.play_req(r),
+        PlayReq::Edit(e) => return Some(srv.edit(e, vol.serial())),
+        r => return Some(srv.play_req(r)),
     };
-    Some(fl)
+    srv.queue_dirty = !save_queue(vol, arena, srv).await;
+    Some(srv.start_queue(start, shuffle, time::now_us() as u32))
 }
 
 // ------------------------------------------------------------ upload

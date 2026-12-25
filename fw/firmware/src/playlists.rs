@@ -128,6 +128,8 @@ pub enum Ask {
         row: u32,
     },
     Open(FileRef),
+    /// [`placed`].
+    Folder(FileRef),
     /// [`set_test`].
     Test(bool),
 }
@@ -215,6 +217,14 @@ pub fn find(dir: orpheus_apps::browse::DirId, filter: orpheus_apps::services::Br
     }
 }
 
+/// Go to folder, found: `f` is the folder's entry. `None` if another
+/// listing was asked for meanwhile ([`hide`]).
+pub fn placed(f: FileRef) -> Option<media::Req> {
+    let Some(Some(s)) = state() else { return None };
+    let (dir, filter) = s.place.take()?;
+    Some(media::Req::Browse { dir, entry: Some(f), filter })
+}
+
 /// Delete a file (its question was answered).
 pub fn delete(f: FileRef) {
     act(From::File(loc(f)), To::Bin);
@@ -264,7 +274,7 @@ pub fn ask(vol: &Vol, a: Ask) {
             s.desk.opened(loc(f));
             return;
         }
-        Ask::Test(_) => return,
+        Ask::Test(_) | Ask::Folder(_) => return,
         _ if s.desk.acting() => {
             s.tell = playlist_event::FAILED as u8;
             return;
@@ -431,9 +441,18 @@ async fn step_as(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], mine: bool) ->
             s.desk.feed(t);
         }
         Did::Place(r) => {
-            if let Some((dir, filter)) = s.place.take() {
-                let entry = r.map(|l| l.map(|l| FileRef { dir: l.dir, index: l.index }));
-                srv.placed(vol, dir, filter, entry).await;
+            // A request of its own, not a listing made from here (the
+            // card task's deepest chain): `placed`.
+            let l = r.ok().flatten().map(|l| FileRef { dir: l.dir, index: l.index });
+            match (s.place, l) {
+                (Some((dir, _)), Some(f)) if !media::try_request(media::Req::Lists(Ask::Folder(f))) => {
+                    s.desk.find(dir.0);
+                }
+                (Some(_), None) => {
+                    s.place = None;
+                    srv.no_folder();
+                }
+                _ => {}
             }
         }
         Did::Done(o) => {

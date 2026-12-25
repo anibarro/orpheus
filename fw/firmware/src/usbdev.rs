@@ -416,8 +416,8 @@ impl Target for Fw {
         }
         // Playlists (UI-4b): `lists test on|off` (CLAUDE.md rule 5).
         #[cfg(feature = "playlists")]
-        if data == b"lists test on" || data == b"lists test off" {
-            crate::playlists::set_test(data.ends_with(b"on"));
+        if let Some(on) = data.strip_prefix(b"lists test ") {
+            crate::playlists::set_test(on == b"on");
             return true;
         }
         // Books (BOOK-1/2 wiring): `books status` (RAM), `books test on|off`.

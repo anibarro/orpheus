@@ -1139,10 +1139,20 @@ impl Server {
     /// bytes): free decoder-arena memory for file reads; `idle`: it is the
     /// whole idle arena (no playback), so small folders are indexed at once.
     pub async fn serve(&mut self, vol: &mut Vol, r: Req, scratch: &mut [u8], idle: bool) -> bool {
+        #[cfg(feature = "playlists")]
+        let r = match r {
+            Req::Lists(ListAsk::Folder(f)) => match crate::playlists::placed(f) {
+                Some(r) => r,
+                None => return true,
+            },
+            r => r,
+        };
         match r {
             // Go to folder: a folder no listing led to.
             #[cfg(feature = "playlists")]
-            Req::Browse { dir, entry: None, filter } if dir != DirId::ROOT => {
+            Req::Browse { dir, entry: None, filter }
+                if dir != DirId::ROOT && dir.0 != vol.root().dir_cluster() =>
+            {
                 crate::playlists::hide();
                 self.start_listing(dir);
                 self.lib.list = None;
@@ -1445,29 +1455,10 @@ impl Server {
         self.queue.get(p.item_at(i) as usize).copied()
     }
 
-    /// Go to folder: the folder's own entry was found (or not).
+    /// Go to folder: there is no such folder (any more).
     #[cfg(feature = "playlists")]
-    pub async fn placed(
-        &mut self,
-        vol: &mut Vol,
-        dir: DirId,
-        filter: BrowseFilter,
-        entry: Result<Option<FileRef>, ()>,
-    ) {
-        if self.dir != dir {
-            return;
-        }
-        if let Ok(entry) = entry
-            && let Some(cur) = Self::cursor(vol, entry).await
-        {
-            // As a listing asked for while a track plays: in pieces.
-            self.entry = entry;
-            self.filter = filter;
-            self.dircl = cur.dir_cluster();
-            self.job = Some(Job::Count { cur, sig: Signature::default(), n: 0 });
-            return;
-        }
-        let lgen = self.lgen;
+    pub fn no_folder(&self) {
+        let (dir, lgen) = (self.dir, self.lgen);
         critical_section::with(|cs| {
             let mut w = BROWSE.borrow(cs).borrow_mut();
             w.listing = Listing { dir, count: 0, sorted: true, complete: true };

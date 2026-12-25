@@ -74,6 +74,11 @@ pub enum Command {
     Prev,
     /// Go to queue item `item`.
     JumpTo(u32),
+    /// The track being opened starts at this time (right after a
+    /// [`Command::PlayQueue`]: a track of a CUE sheet, a place in a longer
+    /// file), whatever place was kept for its file. Of no effect on the
+    /// next one if it does not open.
+    StartAt(u32),
     /// Seek to an absolute time in the current track.
     SeekMs(u32),
     /// Seek relative to the current position.
@@ -276,6 +281,8 @@ pub struct Player {
     /// Play position whose file is being read ahead.
     prefetch: Option<u32>,
     open_paused: bool,
+    /// [`Command::StartAt`] for the track being opened.
+    start_at: Option<u32>,
     failures: u32,
     ab: (Option<u64>, Option<u64>),
     sleep_ms: Option<u32>,
@@ -327,6 +334,7 @@ impl Player {
             cur: None,
             prefetch: None,
             open_paused: false,
+            start_at: None,
             failures: 0,
             ab: (None, None),
             sleep_ms: None,
@@ -564,6 +572,7 @@ impl Player {
         self.cur = Some(Current { pos, item, track: None, rate: 0, frames: None, frame });
         self.state = State::Opening;
         self.open_paused = paused;
+        self.start_at = None;
         self.ab = (None, None);
         out.push(Action::Open { item, start_frame: frame, gapless, paused });
     }
@@ -663,12 +672,18 @@ impl Player {
                 }
                 self.failures = 0;
                 self.state = if self.open_paused { State::Paused } else { State::Playing };
-                // A long file opened at its start continues where it was
-                // left.
-                if self.cur.is_some_and(|c| self.auto_bm && c.frame == 0 && Self::long(&c))
-                    && let Some(f) = self.auto.get(track)
-                {
-                    self.seek_to(u64::from(f), out);
+                match self.start_at.take() {
+                    Some(0) => {}
+                    Some(ms) => self.seek_to(self.ms_to_frames(u64::from(ms)), out),
+                    // A long file opened at its start continues where it
+                    // was left.
+                    None => {
+                        if self.cur.is_some_and(|c| self.auto_bm && c.frame == 0 && Self::long(&c))
+                            && let Some(f) = self.auto.get(track)
+                        {
+                            self.seek_to(u64::from(f), out);
+                        }
+                    }
                 }
                 self.save(store);
             }
@@ -840,6 +855,11 @@ impl Player {
                     self.cancel_prefetch(out);
                     let pos = self.pos_of(item);
                     self.open(pos, 0, false, false, out);
+                }
+            }
+            Command::StartAt(ms) => {
+                if self.state == State::Opening {
+                    self.start_at = Some(ms);
                 }
             }
             Command::SeekMs(ms) => {

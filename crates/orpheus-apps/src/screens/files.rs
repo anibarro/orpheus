@@ -4,7 +4,7 @@
 //! you came from. Rows not loaded yet draw as placeholders; the service
 //! answers `want` with `Event::Data(BROWSE)`.
 
-use orpheus_ui::event::{Event, Key, KeyPhase, UiEvent};
+use orpheus_ui::event::{Event, Key, KeyPhase, ServiceEvent, UiEvent};
 use orpheus_ui::font::FontId;
 use orpheus_ui::gfx::{Align, Gfx};
 use orpheus_ui::icons::{self as ui_icons, Icon};
@@ -16,12 +16,14 @@ use orpheus_ui::widgets::dialog::DialogSpec;
 use orpheus_ui::widgets::list::{Accessory, Item, ListAction, ListSource, ListView, Row};
 
 use super::{
-    DRIVE_FILES, DRIVE_OPTIONS, FILES, INFO, MUSIC_FOLDERS, NOTICE, NOW_PLAYING, Notice, PICTURE_VIEW,
-    PICTURES, PROPERTIES, PictureScreen, RECORDINGS, TEXT_VIEW,
+    DRIVE_FILES, DRIVE_OPTIONS, FILES, INFO, LIBRARY, LibraryScreen, MUSIC_FOLDERS, NOTICE, NOW_PLAYING,
+    Notice, PICTURE_VIEW, PICTURES, PROPERTIES, PictureScreen, RECORDINGS, TEXT_VIEW,
 };
-use crate::App;
 use crate::browse::{DirId, EntryKind, FileRef};
-use crate::services::{BrowseFilter, BrowseService, PlayerCmd, QUEUE_MAX, Services, SortBy, data};
+use crate::services::{
+    BrowseFilter, BrowseService, LibList, Pick, PlayerCmd, QUEUE_MAX, Services, SortBy, data, other,
+    playlist, playlist_event,
+};
 use crate::settings::id;
 use crate::strings::{Lang, Str};
 use orpheus_ui::nav::ScreenId;
@@ -168,6 +170,9 @@ pub struct FilesScreen {
     sorted: bool,
     complete: bool,
     focus_file: Option<FileRef>,
+    /// The file Delete…'s question is about: the listing may change before
+    /// the answer.
+    asked: FileRef,
 }
 
 // Menu ids.
@@ -182,6 +187,8 @@ const M_SORT_BY: u16 = 70;
 const M_HIDDEN: u16 = 8;
 const M_CARD: u16 = 9;
 const M_SLIDESHOW: u16 = 10;
+const M_PLAYLIST: u16 = 11;
+const M_MOUNT: u16 = 12;
 const DLG_DELETE: u16 = 6;
 
 impl FilesScreen {
@@ -274,7 +281,12 @@ impl FilesScreen {
                 Nav::Push(NOW_PLAYING, Arg(0))
             }
             EntryKind::Text => Nav::Push(TEXT_VIEW, Arg(i)),
-            EntryKind::Playlist => notice(Notice::NotYet(App::Music)),
+            EntryKind::Playlist if !playlist::ON => notice(Notice::NotYet(crate::App::Music)),
+            EntryKind::Playlist => {
+                let file = e.file;
+                cx.svc.command(PlayerCmd::OpenList(file));
+                Nav::Push(LIBRARY, LibraryScreen::arg(LibList::Playlist(playlist::OPENED)))
+            }
             EntryKind::Image => Nav::Push(PICTURE_VIEW, Arg(PictureScreen::arg(i, false))),
             EntryKind::OtpImport => Nav::Push(super::AUTHENTICATOR, Arg(0)),
             // An update file opens Update firmware (UPD-1); a bare slot image
@@ -301,24 +313,34 @@ impl FilesScreen {
             M_NEXT | M_QUEUE => {
                 if focused.is_some() && cx.svc.player().queue_len >= QUEUE_MAX {
                     cx.ui.toast(lang.get(Str::QueueFull));
-                } else if let Some((f, _)) = focused {
-                    let (c, t) = if mid == M_NEXT {
-                        (PlayerCmd::PlayNext(f), Str::PlayingNext)
-                    } else {
-                        (PlayerCmd::AddToQueue(f), Str::AddedToQueue)
+                } else if let Some((f, k)) = focused {
+                    let next = mid == M_NEXT;
+                    let c = match Self::pick(cx, f, k) {
+                        Pick::File(f) if next => PlayerCmd::PlayNext(f),
+                        Pick::File(f) => PlayerCmd::AddToQueue(f),
+                        pick => PlayerCmd::Enqueue { pick, next },
                     };
                     cx.svc.command(c);
-                    cx.ui.toast(lang.get(t));
+                    cx.ui.toast(lang.get(if next { Str::PlayingNext } else { Str::AddedToQueue }));
                 }
                 Nav::Stay
             }
+            M_PLAYLIST => {
+                let Some((f, k)) = focused else { return Nav::Stay };
+                let pick = Self::pick(cx, f, k);
+                cx.svc.command(PlayerCmd::Hold(pick));
+                Nav::Push(LIBRARY, LibraryScreen::CHOOSE)
+            }
+            M_MOUNT => Nav::Push(DRIVE_OPTIONS, Arg(self.list.focus)),
             M_SLIDESHOW => Nav::Push(PICTURE_VIEW, Arg(PictureScreen::arg(self.list.focus, true))),
             M_PROPS => Nav::Push(PROPERTIES, Arg(self.list.focus)),
             M_DELETE => {
+                let Some(e) = cx.svc.entry(self.list.focus) else { return Nav::Stay };
+                self.asked = e.file;
                 cx.ui.dialog(DialogSpec::destructive(
                     DLG_DELETE,
                     lang.get(Str::DeleteQ),
-                    cx.svc.entry(self.list.focus).map_or("", |e| e.name),
+                    e.name,
                     lang.get(Str::Cancel),
                     lang.get(Str::DeleteBtn),
                 ));
@@ -337,6 +359,18 @@ impl FilesScreen {
             }
             M_CARD => Nav::Push(INFO, Arg(1)),
             _ => Nav::Stay,
+        }
+    }
+
+    /// What the queue and playlist entries of the menu take.
+    fn pick<S: Services + ?Sized>(cx: &mut Cx<'_, S>, f: FileRef, kind: EntryKind) -> Pick {
+        match kind {
+            EntryKind::Dir => Pick::Folder(f),
+            EntryKind::Playlist => {
+                cx.svc.command(PlayerCmd::OpenList(f));
+                Pick::List(LibList::Playlist(playlist::OPENED))
+            }
+            _ => Pick::File(f),
         }
     }
 
@@ -378,16 +412,19 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             }
             Event::Ui(UiEvent::Menu { id, .. }) => return self.menu_pick(cx, id),
             Event::Ui(UiEvent::Dialog { id: DLG_DELETE, button: 1 }) => {
-                if let Some(e) = cx.svc.entry(self.list.focus) {
-                    let f = e.file;
-                    if cx.svc.file_op(crate::services::FileOp::Delete(f)) {
-                        cx.ui.toast(self.lang.get(Str::Deleted));
-                    }
+                // `other::PLAYLIST` says when it is gone.
+                if !cx.svc.file_op(crate::services::FileOp::Delete(self.asked)) {
+                    cx.ui.toast(self.lang.get(Str::CouldNotChange));
                 }
                 self.rebrowse(cx);
                 return Nav::Stay;
             }
-            Event::Service(orpheus_ui::event::ServiceEvent::CardRemoved) => return Nav::Home,
+            // The card task has deleted a file: it may have been listed here.
+            Event::Service(ServiceEvent::Other { kind: other::PLAYLIST, value: playlist_event::DELETED }) => {
+                self.rebrowse(cx);
+                return Nav::Stay;
+            }
+            Event::Service(ServiceEvent::CardRemoved) => return Nav::Home,
             _ => {}
         }
         let act = {
@@ -464,9 +501,17 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                     out.action(M_PLAY, l.get(Str::PlayFolder));
                     out.action(M_SHUFFLE, l.get(Str::ShuffleFolder));
                 }
-                if focused == Some(EntryKind::Audio) {
+                let music = self.mode != BrowseMode::Pictures;
+                let more = playlist::ON && matches!(focused, Some(EntryKind::Dir | EntryKind::Playlist));
+                if music && (more || focused == Some(EntryKind::Audio)) {
                     out.action(M_NEXT, l.get(Str::PlayNext));
                     out.action(M_QUEUE, l.get(Str::AddToQueue));
+                    if playlist::ON {
+                        out.action(M_PLAYLIST, l.get(Str::AddToPlaylist));
+                    }
+                }
+                if focused == Some(EntryKind::DiskImage) {
+                    out.action(M_MOUNT, l.get(Str::MountOnUsb));
                 }
                 if focused.is_some() {
                     out.action(M_PROPS, l.get(Str::Properties));

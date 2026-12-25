@@ -45,6 +45,7 @@ pub mod library;
 pub mod media;
 pub mod packs;
 pub mod pictures;
+pub mod playlists;
 pub mod radio;
 pub mod recorder;
 pub mod seq;

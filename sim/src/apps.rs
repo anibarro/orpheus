@@ -1320,6 +1320,7 @@ impl Host for HostServices {
                     value: services::player_event::APE_LEVEL,
                 }));
             }
+            "playlists" => self.media.add_playlist_demo(),
             "queue" => {
                 // Start an album: takk, kino, yoasobi, podcast; midi writes
                 // the MIDI demo songs to /Music/MIDI first (MIDI-1).
@@ -1799,7 +1800,13 @@ impl BrowseService for HostServices {
     }
     fn file_op(&mut self, op: FileOp) -> bool {
         match op {
-            FileOp::Delete(f) => self.media.delete(f),
+            FileOp::Delete(f) => {
+                // As the firmware: the track that plays gives way first.
+                if self.track().is_some_and(|t| t.file == f) {
+                    PlayerService::command(self, PlayerCmd::Next);
+                }
+                self.media.delete(f)
+            }
         }
     }
 }

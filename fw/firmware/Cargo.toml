@@ -24,6 +24,7 @@ orpheus-codecs = { path = "../../crates/codecs", default-features = false, featu
 orpheus-dsp = { path = "../../crates/orpheus-dsp" }
 orpheus-fs = { path = "../../crates/orpheus-fs" }
 orpheus-player = { path = "../../crates/orpheus-player" }
+orpheus-playlist = { path = "../../crates/orpheus-playlist", optional = true }
 orpheus-index = { path = "../../crates/orpheus-index" }
 orpheus-library = { path = "../../crates/orpheus-library" }
 orpheus-bt = { path = "../../crates/orpheus-bt" }
@@ -64,6 +65,11 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
+# Playlists (UI-4b, 05 §7.1): their card work in the card task
+# (`src/playlists.rs`). Off until there is room for code again (PG-4): it
+# needs 25.6 KB of it. Without it the rows are not in the menus
+# (docs/status-inbox/AU-12b.md).
+playlists = ["orpheus-apps/playlists", "dep:orpheus-playlist"]
 # The Jack tools (M18: signal generator, peripheral control; `src/jack.rs`).
 # Off: they do not fit beside the rest (docs/status-inbox/JACK-0-1-3.md:
 # what they need of each budget), and they have not run on a player.

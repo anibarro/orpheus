@@ -48,8 +48,12 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use orpheus_apps::services::{FileRef, RecEnd, RecPhase, RecSettings, TapeInfo, TapeNote, TapePhase};
-use orpheus_fs::{DirEntry, File, Locator, OpenMode, Volume};
+#[cfg(not(feature = "playlists"))]
+use orpheus_apps::services::FileRef;
+use orpheus_apps::services::{RecEnd, RecPhase, RecSettings, TapeInfo, TapeNote, TapePhase};
+#[cfg(not(feature = "playlists"))]
+use orpheus_fs::Locator;
+use orpheus_fs::{DirEntry, File, OpenMode, Volume};
 use orpheus_rec::chain::Chain;
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_HEADER};
 use orpheus_rec::name::{self, Path, Stamp};
@@ -1162,6 +1166,7 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
 
 /// Delete a recording (Recorder › Recordings…, 05 §7.5): only a file in
 /// `/Recordings`, with the write prefix moved there for the one remove.
+#[cfg(not(feature = "playlists"))]
 pub async fn delete(vol: &mut Vol, f: FileRef) -> bool {
     // Run to completion in a frame of its own (`spin`, as the library's
     // sessions): the card task's future, which is `.bss`, does not hold
@@ -1169,6 +1174,7 @@ pub async fn delete(vol: &mut Vol, f: FileRef) -> bool {
     core::future::poll_fn(|cx| core::task::Poll::Ready(delete_now(vol, cx, f))).await
 }
 
+#[cfg(not(feature = "playlists"))]
 #[inline(never)]
 fn delete_now(vol: &mut Vol, cx: &mut core::task::Context<'_>, f: FileRef) -> bool {
     use orpheus_index::card::spin;

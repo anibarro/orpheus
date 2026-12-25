@@ -419,6 +419,12 @@ impl Target for Fw {
             crate::ui::request_screen_off();
             return true;
         }
+        // Playlists (UI-4b): `lists test on|off` (CLAUDE.md rule 5).
+        #[cfg(feature = "playlists")]
+        if let Some(on) = data.strip_prefix(b"lists test ") {
+            crate::playlists::set_test(on == b"on");
+            return true;
+        }
         // Books (BOOK-1/2 wiring): `books status` (RAM), `books test on|off`.
         if let Some(rest) = data.strip_prefix(b"books ") {
             return crate::books::test_command(rest);

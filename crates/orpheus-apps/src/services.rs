@@ -1966,6 +1966,9 @@ pub mod other {
     /// Read aloud (BOOK-3): the reader or its sentence changed (0), or a
     /// note (`read_aloud::note_text`).
     pub const ALOUD: u16 = 15;
+    /// A playlist was changed, a file deleted: `value` is one of
+    /// [`super::playlist_event`].
+    pub const PLAYLIST: u16 = 16;
 }
 
 /// Values of [`other::PLAYER`].
@@ -1973,6 +1976,49 @@ pub mod player_event {
     /// A Monkey's Audio file of a level the player has neither the memory
     /// nor the time for was skipped.
     pub const APE_LEVEL: u32 = 1;
+}
+
+/// `ServiceEvent::Other { kind: other::PLAYLIST, value }` values.
+pub mod playlist_event {
+    pub const ADDED: u32 = 1;
+    pub const FAVOURITE: u32 = 2;
+    /// It is one of the Favourites already.
+    pub const ALREADY: u32 = 3;
+    pub const REMOVED: u32 = 4;
+    /// A file is gone (listings that showed it are read again).
+    pub const DELETED: u32 = 5;
+    /// Nothing the player can play in what was chosen.
+    pub const NOTHING: u32 = 6;
+    /// The card refused.
+    pub const FAILED: u32 = 7;
+}
+
+/// Numbers of playlists in [`LibList::Playlist`] and [`PlayerCmd::AddTo`]
+/// (`orpheus_playlist::desk` counts the same way).
+pub mod playlist {
+    /// Whether this build has the card work behind it.
+    pub const ON: bool = cfg!(feature = "playlists");
+    /// The player's own list; empty until its first entry.
+    pub const FAVOURITES: u32 = 0;
+    /// The file [`super::PlayerCmd::OpenList`] named.
+    pub const OPENED: u32 = 1;
+    /// A list that is made with its first entry.
+    pub const NEW: u32 = 0xFF_FFFF;
+}
+
+/// What Play next, Add to queue and Add to playlist… take (05 §7.1:
+/// tracks and containers alike).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick {
+    File(FileRef),
+    /// A folder's music files; its own entry.
+    Folder(FileRef),
+    /// Every track of a track list ([`LibList::is_tracks`]).
+    List(LibList),
+    /// One row of a track list.
+    Row(LibList, u32),
+    /// The play queue.
+    Queue,
 }
 
 /// Browser order (Files menu › Sort).
@@ -2226,11 +2272,29 @@ pub enum PlayerCmd {
     },
     PlayNext(FileRef),
     AddToQueue(FileRef),
+    /// Play next / Add to queue on a container or a list's row (05 §7.1):
+    /// its tracks after the current one, or at the end.
+    Enqueue {
+        pick: Pick,
+        next: bool,
+    },
+    /// Keep in mind what the next [`PlayerCmd::AddTo`] adds (the chooser
+    /// of "Add to playlist…" is a screen of its own).
+    Hold(Pick),
+    /// Add what is held to this list (`playlist::FAVOURITES`,
+    /// `playlist::NEW`, a found list's row id). `other::PLAYLIST` follows.
+    AddTo(u32),
+    /// Take row `row` off the list `list`. `other::PLAYLIST` follows.
+    Unlist {
+        list: u32,
+        row: u32,
+    },
+    /// `LibList::Playlist(playlist::OPENED)` is this file from now on.
+    OpenList(FileRef),
     SetA,
     SetB,
     ClearAb,
     Bookmark,
-    Favourite,
     PlayBookmark(u32),
     Resume,
 }
@@ -2280,6 +2344,11 @@ pub enum LibList {
     GenreArtistTracks(u32),
     /// Newest first.
     Recent,
+    /// The playlist files found on the card, by name. This and the next
+    /// need no library.
+    Playlists,
+    /// The entries of a playlist ([`playlist`]).
+    Playlist(u32),
 }
 
 /// Rows of Recently added the services show (the newest).
@@ -2294,6 +2363,7 @@ pub enum LibKind {
     GenreArtist,
     GenreAlbum,
     Track,
+    Playlist,
 }
 
 /// Bits of a table row in [`LibList::code`] (16 M rows).
@@ -2319,6 +2389,8 @@ impl LibList {
             LibList::GenreTracks(i) => (10, i),
             LibList::GenreArtistTracks(i) => (11, i),
             LibList::Recent => (12, 0),
+            LibList::Playlists => (13, 0),
+            LibList::Playlist(i) => (14, i),
         };
         (k << LIB_ID_BITS) | (id & LIB_ID_MASK)
     }
@@ -2341,6 +2413,8 @@ impl LibList {
             10 => LibList::GenreTracks(id),
             11 => LibList::GenreArtistTracks(id),
             12 => LibList::Recent,
+            13 => LibList::Playlists,
+            14 => LibList::Playlist(id),
             _ => return None,
         })
     }
@@ -2355,6 +2429,7 @@ impl LibList {
             LibKind::Genre => LibList::GenreArtists(id),
             LibKind::GenreArtist => LibList::GenreArtistAlbums(id),
             LibKind::GenreAlbum => LibList::GenreAlbumTracks(id),
+            LibKind::Playlist => LibList::Playlist(id),
             LibKind::Track => return None,
         })
     }
@@ -2368,6 +2443,7 @@ impl LibList {
             LibKind::Genre => LibList::GenreTracks(id),
             LibKind::GenreArtist => LibList::GenreArtistTracks(id),
             LibKind::GenreAlbum => LibList::GenreAlbumTracks(id),
+            LibKind::Playlist => LibList::Playlist(id),
             LibKind::Track => return None,
         })
     }
@@ -2397,7 +2473,14 @@ impl LibList {
                 | LibList::GenreTracks(_)
                 | LibList::GenreArtistTracks(_)
                 | LibList::Recent
+                | LibList::Playlist(_)
         )
+    }
+
+    /// Answered from the library (else from playlist files).
+    #[must_use]
+    pub const fn in_library(self) -> bool {
+        !matches!(self, LibList::Playlists | LibList::Playlist(_))
     }
 }
 
@@ -2412,6 +2495,9 @@ pub struct LibRow<'a> {
     pub name: &'a str,
     /// Tracks: playing time in ms (0 = unknown).
     pub duration_ms: u32,
+    /// A playlist's entry whose file is not on the card: shown, passed over
+    /// when the list plays.
+    pub missing: bool,
 }
 
 /// The library list the service holds.
@@ -2434,7 +2520,8 @@ pub struct LibNow {
 /// The music library (04 §6.4, 05 §7.1) through a window of rows, like
 /// [`BrowseService`]: `lib_row` answers from the rows the service keeps,
 /// `lib_want` moves the window (`Event::Data(data::LIBRARY)` follows).
-/// Only while `PlayerService::library` is `Ready`.
+/// Lists of the library ([`LibList::in_library`]) only while
+/// `PlayerService::library` is `Ready`.
 pub trait LibraryService {
     /// Make `list` the current library list (cheap if it already is).
     fn lib_open(&mut self, list: LibList) -> LibListing;

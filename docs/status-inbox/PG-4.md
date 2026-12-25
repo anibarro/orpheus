@@ -78,6 +78,14 @@ headers and seek tables have a deadline too. `alac-frame` now lies on the
 lines of `mp3-frame` (before, it shared 5 with `play-pcm`). AAC's 20 lines do
 not fit beside the playback clusters.
 
+## Checks run
+
+Passed: host tests of the workspace with golden images, `settings-matrix
+--check`, `site --check`, fmt and clippy of both workspaces, the firmware
+build with `size --check`, `stack --check` and `check-resident`, and
+`proto_records` fuzzed for 60 s (3.4 million runs). Not run: the full gate,
+the other fuzz targets, ASan, coverage, the browser build.
+
 ## Not covered
 
 * The firmware with banks has not run on a player. Only `bankjump` has.

@@ -102,6 +102,14 @@ pub struct ContextCfg {
     /// entry that never returns).
     #[serde(default)]
     pub under: Vec<String>,
+    /// Whether code of this context may call into a code bank (PG-4, 02
+    /// §3.7). An interrupt handler may not: `--check` fails.
+    #[serde(default)]
+    pub banks: bool,
+    /// In a context that may: functions with an audio deadline, which must
+    /// not reach a bank with anything they call (`?`: may be absent).
+    #[serde(default)]
+    pub bank_free: Vec<String>,
     /// Indirect call targets valid in this context only (the executors'
     /// task polls, the dispatcher's handlers). Their targets are the
     /// context's reported roots.
@@ -364,6 +372,23 @@ impl<'a> BankWalk<'a> {
             path: Vec::new(),
             endless: Vec::new(),
         }
+    }
+
+    /// The first call chain from `n` that ends in a bank, for a message.
+    pub fn way(&mut self, n: usize, names: &[String]) -> String {
+        let (mut at, mut out) = (n, vec![names[n].clone()]);
+        while self.bank[at].is_none() && out.len() < 32 {
+            let mut next: Vec<usize> = self.cg.calls[at].iter().map(|c| c.0).collect();
+            for r in self.res.get(&at).into_iter().flatten() {
+                if let Resolve::Targets(t) = r {
+                    next.extend(t);
+                }
+            }
+            let Some(m) = next.into_iter().find(|&m| m != at && self.enter(m, None) > 0) else { break };
+            out.push(names[m].clone());
+            at = m;
+        }
+        out.join(" -> ")
     }
 
     /// Changes of bank on the worst chain from the call of `n` on, with
@@ -749,6 +774,8 @@ fn print_chain(a: &Analysis, w: &mut Walk<'_>, n: usize) {
 
 struct CtxResult {
     name: String,
+    banks: bool,
+    bank_free: Vec<usize>,
     priority: u8,
     emergency: Option<u32>,
     phase: Option<String>,
@@ -870,7 +897,18 @@ fn analyse(an: &mut Analysis, cfg: &Config) -> Report {
             }
         }
         let emergency = (c.stack.as_deref() == Some("emergency")).then(|| c.stack_bytes.unwrap_or(0));
+        let mut bank_free = Vec::new();
+        for p in &c.bank_free {
+            let (may_be_absent, pat) = crate::rules::optional_pattern(p);
+            let v = an.find(pat);
+            if v.is_empty() && !may_be_absent {
+                missing.push(format!("bank_free `{p}` matches nothing"));
+            }
+            bank_free.extend(v);
+        }
         results.push(CtxResult {
+            banks: c.banks,
+            bank_free,
             name: c.name.clone(),
             priority: c.priority,
             emergency,
@@ -963,7 +1001,23 @@ fn analyse(an: &mut Analysis, cfg: &Config) -> Report {
                 }
                 let mut w = BankWalk::new(&an.cg, res, &an.bank, &r.stop);
                 let n = w.enter(r.entry, None);
-                for e in w.endless {
+                if n > 0 && !r.banks {
+                    errors.push(format!(
+                        "{}: reaches a code bank through {}; interrupt handlers must not",
+                        r.name,
+                        w.way(r.entry, &an.cg.names)
+                    ));
+                }
+                for &f in &r.bank_free {
+                    if w.enter(f, None) > 0 {
+                        errors.push(format!(
+                            "{} has an audio deadline (stack.toml bank_free) and reaches a code bank through {}",
+                            an.cg.names[f],
+                            w.way(f, &an.cg.names)
+                        ));
+                    }
+                }
+                for e in std::mem::take(&mut w.endless) {
                     errors.push(format!(
                         "{}: recursion that changes the code bank through {}",
                         r.name, an.cg.names[e]
@@ -1270,6 +1324,7 @@ mod bank_tests {
         assert_eq!(w.enter(0, None), 2);
         let mut w = BankWalk::new(&g, &res, &[None, A, B], &[1]);
         assert_eq!(w.enter(0, None), 1);
+        assert_eq!(w.way(0, &g.names), "f0 -> f2");
     }
 }
 

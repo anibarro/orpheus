@@ -63,10 +63,10 @@ pub const WARNINGS: [u16; 4] = [1, 2, 5, 10];
 
 const PROFILES: &[Choice] = &[
     Choice::Lit("PowerPoint"),
-    Choice::Lit("PowerPoint, Mac"),
+    Choice::Lit("Mac PowerPoint"),
     Choice::Lit("Keynote"),
     Choice::Lit("Google Slides"),
-    Choice::Lit("Slides, Mac"),
+    Choice::Lit("Mac Slides"),
     Choice::Lit("Impress"),
     Choice::S(Str::RemBrowser),
     Choice::S(Str::RemGeneric),

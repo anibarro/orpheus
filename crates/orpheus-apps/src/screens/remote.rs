@@ -2,9 +2,9 @@
 //!
 //! ```text
 //!  Connect                     Present
-//!  USB cable     connected >   ● USB       PowerPoint
+//!  USB           connected >   ● USB       PowerPoint
 //!  Bluetooth       not yet         12:34
-//!  Program    PowerPoint >     ▬▬▬▬▬▬▬▬▬▬▬▬──────
+//!  App        PowerPoint >     ▬▬▬▬▬▬▬▬▬▬▬▬──────
 //!  Timer       Countdown >           Black screen
 //!  …                           Slide 7        14:05
 //! ```
@@ -22,7 +22,6 @@ use orpheus_ui::event::{Event, Key, KeyPhase, ServiceEvent, UiEvent};
 use orpheus_ui::font::FontId;
 use orpheus_ui::geom::Rect;
 use orpheus_ui::gfx::{Align, Gfx};
-use orpheus_ui::icons as ui_icons;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, ScreenId, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
@@ -174,13 +173,11 @@ impl RemoteListScreen {
         match self.view {
             RemoteView::Connect => {
                 let link = svc.remote_link();
-                if let Some(r) = rows.push(l.get(Str::RemCable), T_CABLE) {
-                    r.icon = Some(&ui_icons::COMPUTER);
+                if let Some(r) = rows.push(l.get(Str::GUsb), T_CABLE) {
                     r.value.push_str(l.get(link_label(link)));
                     r.acc = Accessory::Chevron;
                 }
                 if let Some(r) = rows.push(l.get(Str::AppBluetooth), T_BLUETOOTH) {
-                    r.icon = Some(&ui_icons::BT_ON);
                     r.value.push_str(l.get(Str::RemNotYet));
                     r.dim = true;
                 }
@@ -540,10 +537,14 @@ impl<S: Services + ?Sized> Screen<S> for PresentScreen {
                 g.text_in(4, 70, w - 8, l.get(n), FontId::UiBold, c, Align::Center);
             }
             if let Some(n) = s.slide {
-                let x = g.text(4, 90, l.get(Str::RemSlide), FontId::Ui, dim);
                 let mut b = StrBuf::<8>::new();
                 b.push_u32(u32::from(n));
-                g.text(x + 4, 90, b.as_str(), FontId::Num16, text);
+                // The word gives way to the number, that to nothing.
+                let room = w - 56 - 12 - g.measure(b.as_str(), FontId::Num16);
+                let word = l.get(Str::RemSlide);
+                let used = g.measure(word, FontId::Ui).min(room);
+                g.text_in(4, 90, room, word, FontId::Ui, dim, Align::Left);
+                g.text(used + 8, 90, b.as_str(), FontId::Num16, text);
             }
             if let Some((hour, m)) = s.time {
                 let mut b = StrBuf::<8>::new();

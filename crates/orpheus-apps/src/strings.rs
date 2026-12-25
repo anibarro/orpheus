@@ -1555,7 +1555,7 @@ strings! {
     #[cfg(feature = "remote")]
     Remote = "Remote",
     #[cfg(feature = "remote")]
-    RemProgram = "Program",
+    RemProgram = "App",
     #[cfg(feature = "remote")]
     RemTimer = "Timer",
     #[cfg(feature = "remote")]
@@ -1563,11 +1563,11 @@ strings! {
     #[cfg(feature = "remote")]
     RemDown = "Countdown",
     #[cfg(feature = "remote")]
-    RemLength = "Countdown from",
+    RemLength = "Length",
     #[cfg(feature = "remote")]
-    RemWarning = "Warning before",
+    RemWarning = "Warn at",
     #[cfg(feature = "remote")]
-    RemScreen = "Screen in a show",
+    RemScreen = "Screen",
     #[cfg(feature = "remote")]
     RemStaysOn = "Stays on",
     #[cfg(feature = "remote")]
@@ -1599,8 +1599,6 @@ strings! {
     #[cfg(feature = "remote")]
     RemKeyVolDown = "Volume −",
     #[cfg(feature = "remote")]
-    RemCable = "USB cable",
-    #[cfg(feature = "remote")]
     RemConnect = "connect",
     #[cfg(feature = "remote")]
     RemWaiting = "waiting",
@@ -1615,7 +1613,7 @@ strings! {
     #[cfg(feature = "remote")]
     RemNoBtTitle = "Not available yet",
     #[cfg(feature = "remote")]
-    RemNoBtText = "The player cannot send keys over Bluetooth yet. Use a USB cable.",
+    RemNoBtText = "Keys go only over the USB cable for now.",
     #[cfg(feature = "remote")]
     RemBusy = "The computer uses the card",
     #[cfg(feature = "remote")]

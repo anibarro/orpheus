@@ -568,6 +568,9 @@ pub fn read_keys(path: &Path) -> Result<Vec<Step>> {
 }
 
 pub struct Config {
+    /// The firmware under test, read at the start (a crash may start the
+    /// other slot).
+    pub image: player::RunImage,
     pub seed: u64,
     pub minutes: f64,
     /// Stop after this many steps (tests; the player runs by time).
@@ -631,6 +634,7 @@ pub fn session(p: &mut dyn Player, c: &Config) -> Result<Outcome> {
             let mut header = vec![
                 format!("fuzz-ui seed={} oracle={}: {}", c.seed, f.kind.name(), f.detail),
                 format!("{} steps sent before the finding", history.len()),
+                format!("found on: {}", c.image),
                 "replay: cargo xtask dev fuzz-ui --replay <this file>".into(),
             ];
             let mut steps = history.clone();
@@ -704,7 +708,10 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             None => Ok(format!("{file}: {} steps, no finding", steps.len())),
         };
     }
+    let image = player::image(&mut p);
+    log(&format!("   {image}"));
     let c = Config {
+        image,
         seed: u64::from(num(&args.value("seed").context("--seed N")?)?),
         minutes: args.value("minutes").context("--minutes M")?.parse().context("--minutes")?,
         max_steps: None,
@@ -752,7 +759,13 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let o = r?;
     std::fs::write(
         dir.join(format!("session-seed{}.keys", c.seed)),
-        keys_text(&[format!("fuzz-ui session seed={} ({} steps)", c.seed, o.session.len())], &o.session),
+        keys_text(
+            &[
+                format!("fuzz-ui session seed={} ({} steps)", c.seed, o.session.len()),
+                format!("image: {}", c.image),
+            ],
+            &o.session,
+        ),
     )?;
     reboot?;
     let mut fails = Vec::new();
@@ -987,6 +1000,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orpheus-fuzz-{}", std::process::id()));
         let mut p = Buggy { seq: Vec::new(), uptime: 1000, faults: 0, crashed: false, reply: String::new() };
         let c = Config {
+            image: player::RunImage::default(),
             seed: 3,
             minutes: 1.0,
             max_steps: Some(2000),
@@ -1022,6 +1036,7 @@ mod tests {
         for seed in 1..=3 {
             let mut p = SimPlayer::one_session();
             let c = Config {
+                image: player::RunImage::default(),
                 seed,
                 minutes: 10.0,
                 max_steps: Some(400),

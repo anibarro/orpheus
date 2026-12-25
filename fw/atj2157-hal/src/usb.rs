@@ -50,6 +50,9 @@ use embassy_usb_driver as drv;
 
 use crate::interrupt::{self, Level};
 
+#[cfg(feature = "usb-iso")]
+pub mod iso;
+
 const BASE: usize = 0xC014_0000;
 const fn r(off: usize) -> Reg {
     Reg::at(BASE + off)
@@ -174,6 +177,7 @@ struct Bounce;
 impl Bounce {
     async fn take() -> Self {
         while BOUNCE_HELD.swap(true, Ordering::Acquire) {
+            // WAITS: same executor (the bounce buffer's holder)
             Timer::after_micros(50).await;
         }
         Bounce
@@ -225,6 +229,8 @@ fn on_irq() {
     }
     if g & 2 != 0 {
         let s = GISR1.read() & !GIMR1.read();
+        #[cfg(feature = "usb-iso")]
+        let s = iso::service(s);
         for (k, waker) in FIFO_WAKERS.iter().enumerate() {
             let bits = 3u32 << (2 * k);
             if s & bits != 0 {
@@ -259,6 +265,8 @@ fn hw_bus_reset() {
     GIMR1.write(0x000F_00FF);
     CONFIGURED.store(false, Ordering::Relaxed);
     FIFO_OUT_READY.store(0, Ordering::Relaxed);
+    #[cfg(feature = "usb-iso")]
+    iso::on_reset();
     DMA_EN.write(1);
     // EP0 starts clean: a SETUP latched before the reset is stale, and the
     // SETUP interrupt is unmasked whatever became of an earlier read (it is
@@ -319,6 +327,7 @@ async fn dma_wait(done: u32, err: u32, watch_setup: bool, limit_ms: u16) -> Resu
                 return Err(Fail::Timeout);
             }
             if waited.as_micros() >= u64::from(SPIN_US.load(Ordering::Relaxed)) {
+                // WAITS: hardware (the DMA)
                 Timer::after_micros(20).await;
             }
         }
@@ -857,6 +866,7 @@ impl drv::ControlPipe for ControlPipe {
             drop(read);
             // Never retry without yielding: a SETUP whose read keeps failing
             // would spin here and starve the executor.
+            // WAITS: rest
             Timer::after_micros(100).await;
         }
     }
@@ -953,6 +963,7 @@ impl Drop for SetupRead {
 
 async fn wait_configured() {
     while !CONFIGURED.load(Ordering::Acquire) {
+        // WAITS: same executor (the bus events)
         Timer::after_millis(5).await;
     }
 }
@@ -1191,20 +1202,15 @@ impl EndpointOut {
             }
             return Ok(got);
         }
-        let k = self.k;
         for piece in buf.chunks_mut(65536) {
-            if !CONFIGURED.load(Ordering::Acquire) {
-                return Err(EndpointError::Disabled);
-            }
-            dmak_ctl(k).write((piece.len() as u32) << 8);
-            dmak_addr(k).write(piece.as_mut_ptr() as u32);
-            DMA_EN.write(1);
-            dmak_ctl(k).set_bits(UDMA_START);
-            if dma_wait(1 << (1 + k), 1 << (17 + k), false, OUT_DATA_MS).await.is_err() {
-                let e = bulk_fail(k);
-                fibc(k).set_bits(FIBC_FFRST);
-                return Err(e);
-            }
+            // Through the guard (RAM-1): this future dropped in the middle
+            // (a personality switch, an upload that ended) stops the DMA;
+            // without it the controller went on writing into a buffer that
+            // was somebody else's by then.
+            // SAFETY: the guard lives in this future, which holds the
+            // borrow of `buf`, and is never forgotten.
+            let Some(dma) = (unsafe { self.start(piece) }) else { return Err(EndpointError::Disabled) };
+            dma.wait().await?;
         }
         Ok(buf.len())
     }

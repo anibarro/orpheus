@@ -22,6 +22,8 @@
 //!   long (the headroom's budget, the chores' measured needs).
 //! * [`synth`]: a synthesiser source beside the codecs: which files it
 //!   plays, how an item starts, where its memory goes in the pool (SYN-3).
+//! * [`pool`]: [`pool::Loan`], the mode pool lent to another task and back
+//!   (RAM-1).
 //! * [`ring`]: [`StreamRing`], the stream ring with gapless read-ahead into
 //!   the next file (04 §2.2).
 //! * [`bits`], [`crc`]: bit reader over a ring view, the CRCs the formats use.
@@ -41,6 +43,7 @@ pub mod crc;
 pub mod decoder;
 pub mod ledger;
 pub mod pcm;
+pub mod pool;
 pub mod probe;
 pub mod rate;
 pub mod ring;

@@ -101,6 +101,24 @@ fn text_viewer_pages_and_remembers() {
     run(&mut s, "prev wait:200 prev wait:200");
 }
 
+/// 2026-12-25, on the player: the profiler was on while the text viewer
+/// paged, so a window of text was lost. After it was off, Next and Down did
+/// nothing and the page stayed blank until Prev.
+#[test]
+fn regress_text_viewer_stayed_blank_after_a_lost_window() {
+    let mut s = sim("next ok ok wait:100");
+    s.sys.media.text_lost = true;
+    run(&mut s, "ok wait:200 expect-screen:TextViewer next wait:200 down wait:200");
+    assert!(s.sys.text_window().1.is_empty(), "no window came");
+    s.sys.media.text_lost = false;
+    run(&mut s, "next wait:300");
+    assert!(!s.sys.text_window().1.is_empty(), "Next asks for the page again");
+    // And with the page there it turns it.
+    run(&mut s, "next wait:200 back wait:200");
+    let f = s.sys.entry(0).unwrap().file;
+    assert!(s.sys.text_position(f) > 0);
+}
+
 #[test]
 fn playing_a_file_queues_its_folder() {
     let s = sim("next ok down*2 ok down*2 ok ok wait:100 down*2 ok wait:100 expect-screen:NowPlaying");
@@ -204,4 +222,28 @@ fn root_dir_id() {
     let mut s = AppSim::new();
     let l = s.sys.browse(DirId::ROOT, Default::default());
     assert!(l.count >= 5);
+}
+
+/// Regression: an empty folder in Files, and an empty list in Music, stayed
+/// a blank screen on the player (2026-12-25, a freshly formatted card):
+/// "Empty folder" was drawn only with a full repaint, and the card's
+/// answer, which comes after the first draw, asked for none. The simulator
+/// answered at once, so no golden image showed it.
+#[test]
+fn regress_empty_folder_stayed_blank() {
+    for (script, screen) in
+        [("goto:Files", "Files"), ("set:library=ready goto:Music wait:100 down*2 ok", "MusicLibrary")]
+    {
+        let mut s = AppSim::new();
+        s.sys.media.empty_after_ms = Some(300);
+        run(&mut s, &format!("{script} wait:100"));
+        assert_eq!(s.screen(), screen, "{script}");
+        let waiting = s.fb.clone();
+        run(&mut s, "wait:400");
+        let told = s.fb.clone();
+        assert!(told != waiting, "{script}: nothing said once the list is known to be empty");
+        s.shell.invalidate();
+        run(&mut s, "wait:20");
+        assert!(told == s.fb, "{script}: a full repaint shows something else");
+    }
 }

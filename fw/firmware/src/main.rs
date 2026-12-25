@@ -36,6 +36,7 @@ mod kbd;
 mod library;
 mod media;
 mod pictures;
+mod pool;
 mod rec;
 mod sensor;
 mod services;

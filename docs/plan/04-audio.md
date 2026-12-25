@@ -1485,7 +1485,7 @@ play from Files and Music.** Firmware module `audio::synth` (a child of
   is on in the firmware: Files and the directory indexes list MIDI files
   as audio.
 * **Memory: the pool.** The stream ring (16 KiB) and the decoder arena
-  (64 KiB) are one `repr(C)` static (`audio::POOL`, same bytes as before:
+  (64 KiB) are one `repr(C)` static (`firmware::pool`, 02 §1.3; same bytes as before:
   .bss unchanged). A synth source borrows the ring's memory
   (`StreamRing::lend`: the ring is emptied, nothing is read as stream data)
   and the arena as one 80,816-byte region (less the library's build state,

@@ -734,6 +734,10 @@ impl Run<'_> {
 
     // ------------------------------------------------------------ start
 
+    // Each stage in a frame of its own (RAM-1): inlined into `step`, their
+    // buffers lay together (2,112 B on the player) under the deepest card
+    // chain of all, a sort's.
+    #[inline(never)]
     fn start<S: Storage>(&mut self, store: &mut S) -> Result<(), Error<S::Error>> {
         let st = &mut self.st;
         let prev = Library::open(store)?;
@@ -777,6 +781,7 @@ impl Run<'_> {
 
     // ------------------------------------------------------------- scan
 
+    #[inline(never)]
     fn scan<S, C, E>(&mut self, store: &mut S, src: &mut C, budget: u32) -> Result<Progress, Error<E>>
     where
         S: Storage<Error = E>,
@@ -1022,6 +1027,7 @@ impl Run<'_> {
         Ok(false)
     }
 
+    #[inline(never)]
     fn copy<S: Storage>(
         &mut self,
         store: &mut S,
@@ -1056,6 +1062,7 @@ impl Run<'_> {
         Ok(false)
     }
 
+    #[inline(never)]
     fn finish<S: Storage>(&mut self, store: &mut S) -> Result<Progress, Error<S::Error>> {
         let file = self.file();
         let st = &mut self.st;

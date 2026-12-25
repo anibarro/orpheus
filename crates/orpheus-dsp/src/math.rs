@@ -5,6 +5,11 @@
 //! per sample. Accuracy (checked against `f64` in the tests): `sin`/`cos`
 //! within 2·10⁻⁷ absolute on [0, π]; `exp2` within 3·10⁻⁷ relative;
 //! `log2` within 2·10⁻⁵ absolute.
+//!
+//! The `*_inline` forms are for loops: the player pages code through a
+//! direct-mapped cache of 32 lines, and a loop whose caller shares a line
+//! with the function it calls loads both again on every pass (see
+//! [`crate::eq::peak_boost_mb`]).
 
 use core::f32::consts::{FRAC_PI_2, LN_2, LOG2_10, PI};
 
@@ -17,6 +22,7 @@ pub fn abs(x: f32) -> f32 {
 
 /// sin(x) for x in [−π/2, π/2]: Taylor series to x¹¹ (truncation error
 /// < 6·10⁻⁸ at the interval ends).
+#[inline(always)]
 #[must_use]
 fn sin_core(x: f32) -> f32 {
     let x2 = x * x;
@@ -33,6 +39,13 @@ fn sin_core(x: f32) -> f32 {
 /// Values outside are clamped.
 #[must_use]
 pub fn sin(x: f32) -> f32 {
+    sin_inline(x)
+}
+
+/// [`sin`], compiled into the caller.
+#[inline(always)]
+#[must_use]
+pub(crate) fn sin_inline(x: f32) -> f32 {
     let x = x.clamp(0.0, PI);
     if x > FRAC_PI_2 { sin_core(PI - x) } else { sin_core(x) }
 }
@@ -40,6 +53,13 @@ pub fn sin(x: f32) -> f32 {
 /// cos(x) for x in [0, π]. Values outside are clamped.
 #[must_use]
 pub fn cos(x: f32) -> f32 {
+    cos_inline(x)
+}
+
+/// [`cos`], compiled into the caller.
+#[inline(always)]
+#[must_use]
+pub(crate) fn cos_inline(x: f32) -> f32 {
     let x = x.clamp(0.0, PI);
     sin_core(FRAC_PI_2 - x)
 }
@@ -47,6 +67,13 @@ pub fn cos(x: f32) -> f32 {
 /// 2^x. Saturates to 0 below 2^−126 and to 2^127 above.
 #[must_use]
 pub fn exp2(x: f32) -> f32 {
+    exp2_inline(x)
+}
+
+/// [`exp2`], compiled into the caller.
+#[inline(always)]
+#[must_use]
+pub(crate) fn exp2_inline(x: f32) -> f32 {
     if x.is_nan() {
         return 1.0;
     }

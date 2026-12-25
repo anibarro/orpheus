@@ -252,7 +252,8 @@ impl FilesScreen {
         self.list.invalidate();
         #[cfg(feature = "photos")]
         {
-            let on = self.mode == BrowseMode::Pictures && svc.setting(id::PICTURE_GRID) != 0;
+            let on =
+                self.mode == BrowseMode::Pictures && svc.setting(id::PICTURE_GRID) != 0 && svc.photos_built();
             self.grid = on.then(Grid::default);
         }
     }
@@ -568,7 +569,9 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 if self.mode == BrowseMode::Pictures {
                     out.action(M_SLIDESHOW, l.get(Str::Slideshow));
                     #[cfg(feature = "photos")]
-                    out.toggle(M_GRID, l.get(Str::PicGrid), self.grid.is_some());
+                    if cx.svc.photos_built() {
+                        out.toggle(M_GRID, l.get(Str::PicGrid), self.grid.is_some());
+                    }
                 } else {
                     out.action(M_PLAY, l.get(Str::PlayFolder));
                     out.action(M_SHUFFLE, l.get(Str::ShuffleFolder));

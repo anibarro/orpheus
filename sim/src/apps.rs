@@ -1323,6 +1323,8 @@ impl Host for HostServices {
             // wallpaper leaves it (the setting stays as it is).
             "wallpaper" => self.media.store_wallpaper(v)?,
             "picio" => self.media.picio = v == "on",
+            // The folder screens of a firmware without `photos`.
+            "photosbuilt" => self.media.photos_built = v != "0",
             "picdrop" => self.media.picdrop = v.parse()?,
             // Firmware update (UPD-1): which files the card holds.
             "upd" => {
@@ -2026,6 +2028,9 @@ impl PictureService for HostServices {
         let st = self.media.show_picture(g, r, req);
         self.picture.set(st);
         st
+    }
+    fn photos_built(&self) -> bool {
+        self.media.photos_built
     }
     fn picture_state(&self) -> PicState {
         self.picture.get()

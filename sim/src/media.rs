@@ -226,6 +226,8 @@ pub struct Media {
     /// them, as on the player (else at once, but for one that is to become
     /// the wallpaper).
     pub picio: bool,
+    /// `PictureService::photos_built` (`set:photosbuilt=0`: no).
+    pub photos_built: bool,
     /// `set:picdrop=n`: the next n pictures end in the middle, as when a key
     /// comes (`picio`).
     pub picdrop: u32,
@@ -331,6 +333,7 @@ impl Media {
             played_ms: 0,
             photos: RefCell::new(photos),
             picio: false,
+            photos_built: true,
             picdrop: 0,
             waiting: Cell::new(None),
             pic_held: false,

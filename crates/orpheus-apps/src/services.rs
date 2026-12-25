@@ -2717,6 +2717,12 @@ pub trait PictureService {
     /// The outcome of the last `show_picture` (after `Event::Data(PICTURE)`;
     /// `Pending` before).
     fn picture_state(&self) -> PicState;
+    /// Pictures has its grid. The simulator can say no: the player's suite
+    /// compares its screens with a firmware built without `photos`.
+    #[cfg(feature = "photos")]
+    fn photos_built(&self) -> bool {
+        true
+    }
     /// The folder Pictures opens at (05 §7.6): the first of
     /// [`crate::browse::PICTURE_DIRS`] on the card, [`DirId::ROOT`] when
     /// there is none. The firmware looks them up when the card mounts and

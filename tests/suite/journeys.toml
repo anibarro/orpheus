@@ -36,9 +36,10 @@
 # `ui test-look on` gives the look; `appearance` gives the simulator the
 # player's fixed facts: the full-flash layout (D-2, no "Start original
 # firmware" in Settings › System), and no USB sound card (`usb-audio` is
-# off in the firmware, M16; drop `uacbuilt` when it is on).
+# off in the firmware, M16; drop `uacbuilt` when it is on), and Pictures
+# without its grid (`photos` is off, AU-14b; drop `photosbuilt` likewise).
 
-appearance = "set:dual=0 set:uacbuilt=0"
+appearance = "set:dual=0 set:uacbuilt=0 set:photosbuilt=0"
 
 [[journey]]
 name = "home"

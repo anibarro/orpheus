@@ -389,6 +389,28 @@ proptest! {
     }
 }
 
+/// 2026-12-25, found by `accepted_signals_pass_the_guard`: a sawtooth or a
+/// triangle of 1 Hz near −70 dBFS stood 50 ms on each of its few sample
+/// steps, and the guard took that for a constant level: a signal the checks
+/// had let through went silent. Only the sines were dithered.
+#[test]
+fn regress_a_slow_quiet_slope_is_no_constant_level() {
+    for wave in [Wave::Sine, Wave::Triangle, Wave::Saw] {
+        for db10 in [-900, -800, -704, -600, -500] {
+            let tone = Tone { wave, chz: 100, db10 };
+            let cfg = Config { left: tone, right: tone, ..Config::DEFAULT };
+            assert_eq!(cfg.check(&L), Ok(()));
+            let mut g = Gen::new(cfg);
+            let mut guard = Guard::new(cfg.rate, true);
+            let mut b = vec![SILENCE; 48_000];
+            for s in 0..3 {
+                g.render(&mut b);
+                assert!(guard.pass(&b), "{wave:?} {db10} second {s}");
+            }
+        }
+    }
+}
+
 /// The drawing stays in its box for every wave, side and position, and
 /// differs between waves.
 #[test]

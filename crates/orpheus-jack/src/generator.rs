@@ -5,9 +5,10 @@
 //! exceeds it. Frequencies are in hundredths of a hertz.
 //!
 //! Every wave has no constant part (a pulse's is taken out, pink noise
-//! goes through a 10 Hz high-pass). Sines, sweeps, steps and multi-tones
-//! are dithered (one step of triangular noise), so a low level has a noise
-//! floor and no distortion lines.
+//! goes through a 10 Hz high-pass). Sines, triangles, saws, sweeps, steps
+//! and multi-tones are dithered (one step of triangular noise), so a low
+//! level has a noise floor and no distortion lines, and a slow quiet slope
+//! does not stand still on a step.
 
 use orpheus_dsp::math::{exp2, log2};
 use orpheus_synth::math::{Rng, sin_phase};
@@ -527,8 +528,10 @@ impl Gen {
             for (i, f) in piece.iter_mut().enumerate() {
                 for c in 0..2 {
                     let mut x = buf[c][i];
-                    if matches!(self.v[c].wave, Wave::Sine | Wave::Sweep | Wave::Steps | Wave::Multi)
-                        && x != 0.0
+                    if matches!(
+                        self.v[c].wave,
+                        Wave::Sine | Wave::Triangle | Wave::Saw | Wave::Sweep | Wave::Steps | Wave::Multi
+                    ) && x != 0.0
                     {
                         let r = self.dither.next_u32();
                         let tri = (r & 0xFFFF) as f32 - (r >> 16) as f32;

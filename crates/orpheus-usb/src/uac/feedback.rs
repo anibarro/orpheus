@@ -49,6 +49,13 @@ pub struct Feedback {
     rejected: u32,
 }
 
+/// `x` kept within `limit` of `mid`. `i64::clamp` would panic on bounds the
+/// wrong way round, and the interrupt's panics have to be resident.
+#[allow(clippy::manual_clamp)]
+fn near(x: i64, mid: i64, limit: i64) -> i64 {
+    x.max(mid - limit).min(mid + limit)
+}
+
 impl Feedback {
     /// For a stream of `rate` Hz whose ring should hold `target` frames.
     #[must_use]
@@ -87,8 +94,8 @@ impl Feedback {
         }
         let error = i64::from(self.target.saturating_sub(fill));
         let limit = self.nominal / 100;
-        let v = self.measured.unwrap_or(self.nominal) + (error * GAIN).clamp(-limit, limit);
-        self.value = v.clamp(self.nominal - limit, self.nominal + limit);
+        let v = self.measured.unwrap_or(self.nominal) + near(error * GAIN, 0, limit);
+        self.value = near(v, self.nominal, limit);
     }
 
     fn point(&mut self, ms: u32, played: u32) {

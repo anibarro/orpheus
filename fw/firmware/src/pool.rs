@@ -14,7 +14,7 @@
 //! How a feature claims memory: 02 §1.3 "Claiming memory".
 
 use core::cell::RefCell;
-use core::mem::{MaybeUninit, align_of, size_of};
+use core::mem::{MaybeUninit, size_of};
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -144,12 +144,7 @@ impl Lease {
 /// `xtask build` stop with its message; `cargo check` and clippy do not see
 /// it.
 pub async fn placed<F: Future>(room: &mut [u8], make: impl FnOnce() -> F) -> Option<F::Output> {
-    const {
-        assert!(
-            size_of::<F>() <= FUTURE_MAX && align_of::<F>() <= FUTURE_ALIGN,
-            "a future does not fit the pool's room for it (fw/firmware/src/pool.rs FUTURE_MAX)"
-        );
-    }
+    const { orpheus_audio::pool::assert_fits::<F, FUTURE_MAX, FUTURE_ALIGN>() }
     let at = room.as_ptr().align_offset(FUTURE_ALIGN);
     let bytes = room.get_mut(at..)?.get_mut(..size_of::<F>())?;
     // SAFETY: `size_of::<F>()` bytes, aligned for `F` (both checked above),

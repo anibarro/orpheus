@@ -206,7 +206,7 @@ For a new feature, in this order:
    future may have 7,064 bytes at most (`pool::FUTURE_MAX`: the pool less
    the largest `Use` and 8 bytes of alignment); a larger one fails
    `cargo build` and `xtask build` with an assertion that names the
-   constant (`cargo check` and clippy
+   constant (`orpheus_audio::pool::assert_fits`; `cargo check` and clippy
    do not notice). The lease ends
    before the card goes back.
    A **USB sound card** is this case if the card is unmounted for it, as

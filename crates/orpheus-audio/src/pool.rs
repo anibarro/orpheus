@@ -288,6 +288,34 @@ impl<'a> Spare<'a> {
     }
 }
 
+/// Asserts, when it is evaluated in a constant, that an `F` has at most
+/// `SIZE` bytes and an alignment of at most `ALIGN`: the firmware's
+/// `pool::placed` runs a future only in the room the pool has for it.
+///
+/// In a generic function the constant exists once per `F`, when code is
+/// generated: `cargo build` fails, `cargo check` and clippy do not. The two
+/// examples are that situation, built by `cargo test` (the gate's `test
+/// all`): the first must build, the second must not.
+///
+/// ```
+/// fn placed<F>(_: F) {
+///     const { orpheus_audio::pool::assert_fits::<F, 8, 8>() }
+/// }
+/// placed([0u8; 8]);
+/// ```
+/// ```compile_fail,E0080
+/// fn placed<F>(_: F) {
+///     const { orpheus_audio::pool::assert_fits::<F, 8, 8>() }
+/// }
+/// placed([0u8; 9]);
+/// ```
+pub const fn assert_fits<F, const SIZE: usize, const ALIGN: usize>() {
+    assert!(
+        size_of::<F>() <= SIZE && align_of::<F>() <= ALIGN,
+        "too large for its room in the mode pool (firmware: pool::FUTURE_MAX, 02 1.3)"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use std::vec::Vec;

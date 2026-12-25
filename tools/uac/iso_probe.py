@@ -24,6 +24,15 @@ OUT, FB, IN, INT_A, INT_B = 0x01, 0x81, 0x82, 0x83, 0x84
 IF_PLAY, IF_CAPTURE, IF_VENDOR = 1, 2, 3
 PACKETS = 16  # per transfer: 16 ms
 TRANSFERS = 4
+# Set before the transfers are cancelled: one that completes in the meantime
+# must not be submitted again, or the clean-up waits for it for ever (seen on
+# the player, 2026-12-25: the probe hung after its 20 s).
+stopping = False
+
+
+def submit(t):
+    if not stopping:
+        t.submit()
 
 
 class Out:
@@ -63,7 +72,7 @@ class Out:
                 self.errors[f"packet {st}"] += 1
         data, sizes = self.packets()
         t.setIsochronous(OUT, data, callback=self.done, iso_transfer_length_list=sizes)
-        t.submit()
+        submit(t)
 
     def feedback(self, t):
         if t.getStatus() != usb1.TRANSFER_COMPLETED:
@@ -79,7 +88,7 @@ class Out:
                 # As the Linux driver: ignore what is far off.
                 if abs(v - self.nominal) < self.nominal // 8:
                     self.value = v
-        t.submit()
+        submit(t)
 
 
 class In:
@@ -109,10 +118,20 @@ class In:
                 if self.expect is not None and v != self.expect:
                     self.bad += 1
                 self.expect = (v + 1) & 0xFFFF
-        t.submit()
+        submit(t)
+
+
+def cancel(t):
+    """Cancel a transfer; one that has just completed is not an error."""
+    if t.isSubmitted():
+        try:
+            t.cancel()
+        except usb1.USBErrorNotFound:
+            pass
 
 
 def share(h, seconds):
+    global stopping
     got = {INT_A: [], INT_B: []}
     wrong = 0
     end = time.monotonic() + seconds
@@ -127,7 +146,7 @@ def share(h, seconds):
                 wrong += 1
                 print(f"  EP {ep:#04x} got {b.hex()}")
             got[ep].append(b[1] if len(b) > 1 else None)
-            t.submit()
+            submit(t)
 
     h.claimInterface(IF_VENDOR)
     for ep in got:
@@ -139,13 +158,15 @@ def share(h, seconds):
         h.ctx.handleEventsTimeout(0.1)
     gaps = sum((b - a) % 256 != 1 for v in got.values() for a, b in zip(v, v[1:]))
     print(f"share: {len(got[INT_A])} on 0x83, {len(got[INT_B])} on 0x84, wrong {wrong}, gaps {gaps}")
+    stopping = True
     for t in pending:
-        t.cancel()
+        cancel(t)
     h.ctx.handleEventsTimeout(0.1)
     return bool(got[INT_A] and got[INT_B]) and wrong == 0 and gaps == 0
 
 
 def stream(h, what, seconds, rate, feedback):
+    global stopping
     ok = True
     transfers = []
     out = inp = None
@@ -190,9 +211,9 @@ def stream(h, what, seconds, rate, feedback):
             f"errors {dict(inp.errors)}, ramp breaks {inp.bad} (only with `in ramp`)"
         )
         ok &= not inp.errors and inp.samples > 0
+    stopping = True
     for t in transfers:
-        if t.isSubmitted():
-            t.cancel()
+        cancel(t)
     while any(t.isSubmitted() for t in transfers):
         h.ctx.handleEventsTimeout(0.1)
     if out:

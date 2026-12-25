@@ -290,3 +290,18 @@ proptest! {
         let _ = p.parse(s.as_bytes(), 48_000, &L);
     }
 }
+
+/// 2026-12-25, found beside `regress_a_very_long_plain_pulse_is_refused`: a
+/// duration of many hours overflowed (a panic here, a wrong time in a
+/// release build).
+#[test]
+fn regress_a_duration_of_many_hours_is_refused() {
+    let file = |w: &str| {
+        std::format!("button \"A\" left pulse 10ms tone 1kHz\nsequence \"B\"\npress \"A\"\nwait {w}\nend\n")
+    };
+    for w in ["999999999h", "999999999.999min", "6000000h"] {
+        let e = Profile::EMPTY.clone().parse(file(w).as_bytes(), 48_000, &Limits::UNMEASURED);
+        assert_eq!(e.map_err(|e| e.line), Err(4), "{w}");
+    }
+    assert!(Profile::EMPTY.clone().parse(file("1h").as_bytes(), 48_000, &Limits::UNMEASURED).is_ok());
+}

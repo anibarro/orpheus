@@ -258,3 +258,17 @@ proptest! {
         }
     }
 }
+
+/// 2026-12-25, found by the fuzz target `jack_profile` (`pulse 250s`, kept
+/// in `tests/regress/jack_profile/`): the check of a plain pulse against
+/// the longest constant level overflowed from 43 s on: a panic here, a
+/// wrong answer in a release build.
+#[test]
+fn regress_a_very_long_plain_pulse_is_refused() {
+    for s in [42, 43, 250, 3_599] {
+        let us = s * 1_000_000;
+        assert_eq!(pulses(us, us + 1_000_000, 1, 0).check(48_000, &L), Err(Refused::Dc), "{s} s");
+    }
+    // Just past the overflow: the wrapped product is small.
+    assert_eq!(pulses(42_949_673, 3_600_000_000, 1, 0).check(48_000, &L), Err(Refused::Dc));
+}

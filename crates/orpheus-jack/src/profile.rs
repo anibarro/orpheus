@@ -429,7 +429,8 @@ impl Iterator for Unquote<'_> {
 fn number(w: &[u8]) -> Result<(u64, &[u8]), Wrong> {
     let digits = |s: &[u8]| s.iter().take_while(|b| b.is_ascii_digit()).count();
     let n = digits(w);
-    // Nine digits: a day in µs has eleven, but no unit needs that many.
+    // Nine digits are enough with every unit (hours may still not fit:
+    // `micros`).
     if n == 0 || n > 9 {
         return Err(Wrong::Number);
     }
@@ -458,7 +459,7 @@ fn micros(w: &[u8]) -> Result<u64, Wrong> {
         b"h" => 3_600_000_000,
         _ => return Err(Wrong::Number),
     };
-    Ok(v * us / 1000)
+    v.checked_mul(us).map(|x| x / 1000).ok_or(Wrong::Number)
 }
 
 /// A duration in µs that fits 32 bits.

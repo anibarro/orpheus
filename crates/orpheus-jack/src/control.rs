@@ -121,7 +121,7 @@ impl Signal {
                 // at most a pulse's worth above it.
                 let (w, t) = (p.width_us as f32, p.period_us as f32);
                 let mean = gain(p.db10) * (w / t + w / (TAU_MS * 1000) as f32);
-                if p.width_us * 100 > HOLD_US * 98 || p.width_us == p.period_us || mean > MEAN_MAX * 0.95 {
+                if p.width_us > HOLD_US / 100 * 98 || p.width_us == p.period_us || mean > MEAN_MAX * 0.95 {
                     return Err(Refused::Dc);
                 }
                 Ok(())

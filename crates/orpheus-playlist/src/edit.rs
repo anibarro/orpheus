@@ -9,7 +9,7 @@
 
 use orpheus_fs::{BlockDevice, DirEntry, Error, File, OpenMode, SeekFrom, Volume};
 
-use crate::path::Path;
+use crate::path::{Path, relative_to};
 use crate::scan::{Entry, Scan, Span, Step, WINDOW};
 
 /// The largest list read: a longer file with a playlist's name is not one.
@@ -70,27 +70,16 @@ pub async fn bytes<'b, D: BlockDevice>(
     Ok(&buf[..n])
 }
 
-/// Bytes of an entry to append.
-#[derive(Debug, Clone)]
-pub struct Record {
-    b: [u8; WINDOW],
-    len: u16,
+/// Entries to append, put together in a borrowed buffer.
+#[derive(Debug)]
+pub struct Record<'b> {
+    b: &'b mut [u8],
+    len: usize,
 }
 
-impl Default for Record {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Record {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { b: [0; WINDOW], len: 0 }
-    }
-
-    pub fn clear(&mut self) {
-        self.len = 0;
+impl<'b> Record<'b> {
+    pub fn new(b: &'b mut [u8]) -> Self {
+        Self { b, len: 0 }
     }
 
     #[must_use]
@@ -100,34 +89,32 @@ impl Record {
 
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.b[..usize::from(self.len)]
+        self.b.get(..self.len).unwrap_or(&[])
     }
 
     fn put(&mut self, s: &[u8]) -> bool {
-        let a = usize::from(self.len);
-        let Some(to) = self.b.get_mut(a..a + s.len()) else { return false };
+        let Some(to) = self.b.get_mut(self.len..self.len + s.len()) else { return false };
         to.copy_from_slice(s);
-        self.len += s.len() as u16;
+        self.len += s.len();
         true
     }
 
-    /// Add an entry; `false`, and nothing added, if there is no room (or
-    /// the path cannot be written on a line). An empty title writes no
-    /// `#EXTINF` line.
-    pub fn push(&mut self, title: &str, seconds: u32, path: &str) -> bool {
+    /// Add an entry of a list in `folder` for the file `target`; `false`,
+    /// and nothing added, if there is no room (or the path cannot be
+    /// written on a line). An empty title writes no `#EXTINF` line.
+    pub fn push_from(&mut self, title: &str, seconds: u32, folder: &str, target: &str) -> bool {
         let keep = self.len;
         let line = |s: &str| !s.bytes().any(|b| b == b'\n' || b == b'\r' || b == 0);
         let mut d = [0u8; 10];
         let title = if line(title) { title } else { "" };
-        let ok = !path.is_empty()
-            && line(path)
+        let ok = line(target)
             && (title.is_empty()
                 || (self.put(b"#EXTINF:")
                     && self.put(digits(seconds, &mut d))
                     && self.put(b",")
                     && self.put(title.as_bytes())
                     && self.put(b"\n")))
-            && self.put(path.as_bytes())
+            && relative_to(folder, target, |s| self.put(s.as_bytes()))
             && self.put(b"\n");
         if !ok {
             self.len = keep;
@@ -175,15 +162,14 @@ async fn make_dir<D: BlockDevice>(vol: &mut Volume<'_, D>, dir: &str) -> Result<
     }
 }
 
-/// Append the records and flush. A last line without its end gets one.
+/// Write the records behind the end of the list; a last line without its
+/// end gets one first. The list on the card grows with the next flush
+/// (`Volume::flush_file`): until then a power cut leaves the old one.
 pub async fn append<D: BlockDevice>(
     vol: &mut Volume<'_, D>,
     f: &mut File,
-    r: &Record,
+    r: &Record<'_>,
 ) -> Result<(), Error<D::Error>> {
-    if r.is_empty() {
-        return Ok(());
-    }
     if f.size() == 0 {
         vol.write(f, HEADER).await?;
     } else {
@@ -196,7 +182,7 @@ pub async fn append<D: BlockDevice>(
         }
     }
     vol.write(f, r.as_bytes()).await?;
-    vol.flush_file(f).await
+    Ok(())
 }
 
 /// Take the entry `e` (from a scan of this very file) out of the M3U `f`:

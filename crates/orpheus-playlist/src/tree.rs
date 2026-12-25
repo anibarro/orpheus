@@ -7,7 +7,7 @@ use orpheus_fs::{BlockDevice, DirCursor, DirEntry, Error, Locator, Volume};
 
 use crate::path::Path;
 
-/// Folder levels looked into.
+/// Folder levels looked into, the root's included.
 pub const DEPTH: usize = 10;
 /// Entries read before a walk gives up: a damaged card whose folders
 /// contain each other must not keep it busy for ever. A full 512 GB card of
@@ -27,11 +27,11 @@ pub enum Visit {
     End,
 }
 
-/// A walk (about 530 bytes; keep it between steps).
+/// A walk (about 500 bytes; keep it between steps).
 #[derive(Debug, Clone)]
 pub struct Tree {
     /// The place in each open folder, the root's first.
-    cur: [DirCursor; DEPTH + 1],
+    cur: [DirCursor; DEPTH],
     /// The entries of the open folders below the root.
     chain: [Locator; DEPTH],
     depth: u8,
@@ -46,19 +46,19 @@ pub struct Tree {
 impl Tree {
     /// Every file.
     pub fn files<D: BlockDevice>(vol: &Volume<'_, D>) -> Self {
-        Self::start(vol, None, DEPTH as u8)
+        Self::start(vol, None, DEPTH as u8 - 1)
     }
 
     /// The way to the folder whose first cluster is `dir`. Goes through the
-    /// card level by level: folders of music and playlists lie near the
-    /// root, and the many files of the deepest level are read last.
+    /// card level by level, and knows the folder when it reads its parent:
+    /// the many files of the level below are never read.
     pub fn to<D: BlockDevice>(vol: &Volume<'_, D>, dir: u32) -> Self {
-        Self::start(vol, Some(dir), 1)
+        Self::start(vol, Some(dir), 0)
     }
 
     fn start<D: BlockDevice>(vol: &Volume<'_, D>, goal: Option<u32>, limit: u8) -> Self {
         Self {
-            cur: [vol.root(); DEPTH + 1],
+            cur: [vol.root(); DEPTH],
             chain: [Locator { dir: 0, index: 0 }; DEPTH],
             depth: 0,
             limit,
@@ -99,7 +99,7 @@ impl Tree {
             if !more {
                 if d > 0 {
                     self.depth -= 1;
-                } else if self.goal.is_some() && self.cut && usize::from(self.limit) < DEPTH {
+                } else if self.goal.is_some() && self.cut && usize::from(self.limit) + 1 < DEPTH {
                     self.limit += 1;
                     self.cut = false;
                     self.cur[0] = vol.root();
@@ -117,17 +117,19 @@ impl Tree {
                 }
                 continue;
             }
-            if d == usize::from(self.limit) {
+            let there = self.goal == Some(e.first_cluster());
+            if d == usize::from(self.limit) && !there {
                 self.cut = true;
                 continue;
             }
             let Ok(c) = vol.dir_cursor(e) else { continue };
+            // (`limit` stays below `DEPTH`.)
             self.chain[d] = e.locator();
-            self.cur[d + 1] = c;
             self.depth += 1;
-            if self.goal == Some(c.dir_cluster()) {
+            if there {
                 return Ok(Visit::Found);
             }
+            self.cur[d + 1] = c;
         }
         Ok(Visit::More)
     }

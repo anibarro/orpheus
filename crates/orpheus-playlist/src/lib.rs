@@ -12,6 +12,7 @@
 //! * [`tree`]: the card's folders walked in bounded steps, to find the
 //!   playlists and to turn a file's locator into its path.
 //! * [`edit`]: append, remove, create.
+//! * [`desk`]: all of it in bounded pieces of work, for the screens.
 //!
 //! No allocation, no formatting machinery, no `unsafe`. The formats come
 //! from their public descriptions: M3U and its `#EXTINF` lines and PLS from
@@ -21,6 +22,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod desk;
 pub mod edit;
 pub mod path;
 pub mod scan;

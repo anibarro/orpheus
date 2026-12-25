@@ -10,7 +10,7 @@ use orpheus_fs::{BlockDevice, CacheSlot, DirEntry, Error, File, MountOptions, Op
 use orpheus_meta::text::CodePage;
 use orpheus_playlist::edit::{self, Piece, Record};
 use orpheus_playlist::scan::text;
-use orpheus_playlist::{Entry, Format, Path, Scan, Tree, Visit, WINDOW, relative, resolve, tree};
+use orpheus_playlist::{Entry, Format, Path, Scan, Tree, Visit, WINDOW, resolve, tree};
 
 const FORMATS: [Fmt; 4] =
     [Fmt::Fat(16, 1, 16), Fmt::Fat(32, 1, 64), Fmt::ExFat(4096, 32), Fmt::ExFat(512, 8)];
@@ -176,16 +176,14 @@ trait LenOk {
 impl LenOk for Path {
     /// Files at most [`tree::DEPTH`] folders down are found.
     fn len_ok(n: &str) -> bool {
-        n.matches('/').count() <= tree::DEPTH + 1
+        n.matches('/').count() <= tree::DEPTH
     }
 }
 
-fn record(items: &[(&str, &str)], folder: &str) -> Record {
-    let mut r = Record::new();
-    let mut p = Path::new();
+fn record<'b>(b: &'b mut [u8], items: &[(&str, &str)], folder: &str) -> Record<'b> {
+    let mut r = Record::new(b);
     for (t, target) in items {
-        assert!(relative(folder, target, &mut p));
-        assert!(r.push(t, 61, p.as_str()));
+        assert!(r.push_from(t, 61, folder, target));
     }
     r
 }
@@ -201,7 +199,9 @@ async fn add<D: BlockDevice>(
     items: &[(&str, &str)],
 ) -> Result<(), Error<D::Error>> {
     let mut f = edit::open_append(vol, path).await?;
-    edit::append(vol, &mut f, &record(items, path.rsplit_once('/').unwrap().0)).await
+    let mut b = [0; WINDOW];
+    edit::append(vol, &mut f, &record(&mut b, items, path.rsplit_once('/').unwrap().0)).await?;
+    vol.flush_file(&mut f).await
 }
 
 async fn take<D: BlockDevice>(vol: &mut Volume<'_, D>, path: &str, e: &Entry) -> Result<(), Error<D::Error>> {
@@ -254,14 +254,17 @@ fn new_lists_get_free_names() {
 
 #[test]
 fn a_record_takes_whole_entries_only() {
-    let mut r = Record::new();
+    let mut b = [0; WINDOW];
+    let mut r = Record::new(&mut b);
     let long = "x".repeat(300);
-    assert!(r.push("t", 0, &long) && r.push("t", 0, &long) && r.push("t", 0, &long));
+    assert!(
+        r.push_from("t", 0, "", &long) && r.push_from("t", 0, "", &long) && r.push_from("t", 0, "", &long)
+    );
     let full = r.as_bytes().to_vec();
-    assert!(!r.push("t", 0, &long));
+    assert!(!r.push_from("t", 0, "", &long));
     assert_eq!(r.as_bytes(), full);
-    assert!(!r.push("t", 0, "a\nb"));
-    assert!(r.push("a\nb", 7, "c"), "a title that breaks the line is left out");
+    assert!(!r.push_from("t", 0, "", "a\nb"));
+    assert!(r.push_from("a\nb", 7, "", "c"), "a title that breaks the line is left out");
     assert!(r.as_bytes().ends_with(b"\nc\n"));
 }
 

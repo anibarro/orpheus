@@ -76,6 +76,18 @@ pub struct Entry {
     pub clipped: bool,
 }
 
+impl Entry {
+    pub const NONE: Entry = Entry {
+        from: 0,
+        path: Span { off: 0, len: 0 },
+        title: Span { off: 0, len: 0 },
+        info: Span { off: 0, len: 0 },
+        seconds: 0,
+        start_ms: 0,
+        clipped: false,
+    };
+}
+
 /// What a step found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -108,6 +120,10 @@ pub struct Scan {
 }
 
 impl Scan {
+    /// The start of an M3U.
+    pub const START: Scan =
+        Scan { fmt: Format::M3u, at: 0, skipping: false, cur: Entry::NONE, open: false, number: 0 };
+
     #[must_use]
     pub fn new(fmt: Format) -> Self {
         Self::from(fmt, 0)

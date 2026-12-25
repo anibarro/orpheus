@@ -4,7 +4,7 @@ use orpheus_meta::text::CodePage;
 
 /// Longest path handled, in UTF-8 bytes. FAT and exFAT allow 255
 /// characters a name; music trees stay far below this.
-pub const MAX: usize = 512;
+pub const MAX: usize = 508;
 
 /// An absolute path of the card: `""` is the root, `/Music/a.mp3` a file.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -240,10 +240,10 @@ fn next_utf8(it: &mut Percent<'_>) -> Option<char> {
 }
 
 /// How a playlist in `folder` names the file `target` (both absolute):
-/// `../Music/a.mp3`. Other players and computers resolve it wherever the
+/// `../Music/a.mp3`, handed to `put` in parts; `false` if `put` refuses or
+/// there is no name. Other players and computers resolve it wherever the
 /// card is mounted.
-pub fn relative(folder: &str, target: &str, out: &mut Path) -> bool {
-    out.clear();
+pub fn relative_to(folder: &str, target: &str, mut put: impl FnMut(&str) -> bool) -> bool {
     let mut f = folder.split('/').filter(|s| !s.is_empty()).peekable();
     let mut t = target.split('/').filter(|s| !s.is_empty()).peekable();
     while let (Some(a), Some(b)) = (f.peek(), t.peek()) {
@@ -254,19 +254,24 @@ pub fn relative(folder: &str, target: &str, out: &mut Path) -> bool {
         f.next();
         t.next();
     }
-    let mut first = true;
-    for part in f.map(|_| "..").chain(t) {
-        if !(core::mem::take(&mut first) || out.push_str("/")) || !out.push_str(part) {
-            return false;
-        }
+    if t.peek().is_none() {
+        return false;
     }
     // A name that starts like a comment or an address stays a path.
-    if out.as_str().starts_with(['#', ' ']) || (folder.is_empty() && out.as_str().contains(':')) {
-        let keep = *out;
-        out.clear();
-        return out.push_str("./") && out.push_str(keep.as_str());
+    if f.peek().is_none()
+        && t.peek().is_some_and(|n| n.starts_with(['#', ' ']) || n.contains(':'))
+        && !put("./")
+    {
+        return false;
     }
-    !out.is_empty()
+    let mut first = true;
+    f.map(|_| "..").chain(t).all(|p| (core::mem::take(&mut first) || put("/")) && put(p))
+}
+
+/// [`relative_to`] into a [`Path`].
+pub fn relative(folder: &str, target: &str, out: &mut Path) -> bool {
+    out.clear();
+    relative_to(folder, target, |s| out.push_str(s))
 }
 
 #[cfg(test)]
@@ -325,7 +330,7 @@ mod tests {
         no("/L", b"C:", Unusable::Malformed);
         no("/L", b"", Unusable::Malformed);
         no("/L", b"a\0b", Unusable::Malformed);
-        no("/L", &[b'a'; 512], Unusable::Long);
+        no("/L", &[b'a'; 508], Unusable::Long);
     }
 
     #[test]

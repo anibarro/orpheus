@@ -1,0 +1,622 @@
+//! The card work of the playlist screens on FAT and exFAT images: the same
+//! jobs in the smallest pieces and in one go, the reads and writes of a
+//! piece counted, and every job that writes cut at every sector.
+
+#[path = "../../orpheus-fs/tests/common/mod.rs"]
+mod common;
+
+use common::{Fmt, make_image, scratch};
+use orpheus_fs::host::{FaultyDisk, HostError, RamDisk, block_on};
+use orpheus_fs::{BlockDevice, CacheSlot, DirEntry, Error, Locator, MountOptions, OpenMode, Sector, Volume};
+use orpheus_meta::text::CodePage;
+use orpheus_playlist::Path;
+use orpheus_playlist::desk::{
+    Config, Desk, Did, FAVOURITES, FOUND_FROM, From, NEW, OPENED, Outcome, Shelf, Show, To, Work,
+};
+
+const FORMATS: [Fmt; 3] = [Fmt::Fat(32, 1, 64), Fmt::ExFat(4096, 32), Fmt::ExFat(512, 8)];
+
+/// Counts the sectors of a piece.
+struct Counted<D> {
+    inner: D,
+    read: u32,
+    written: u32,
+}
+
+impl<D: BlockDevice<Error = HostError>> BlockDevice for Counted<D> {
+    type Error = HostError;
+    async fn read(&mut self, lba: u32, buf: &mut [Sector]) -> Result<(), HostError> {
+        self.read += buf.len() as u32;
+        self.inner.read(lba, buf).await
+    }
+    async fn write(&mut self, lba: u32, buf: &[Sector]) -> Result<(), HostError> {
+        self.written += buf.len() as u32;
+        self.inner.write(lba, buf).await
+    }
+    async fn sync(&mut self) -> Result<(), HostError> {
+        self.inner.sync().await
+    }
+    fn sector_count(&self) -> u32 {
+        self.inner.sector_count()
+    }
+}
+
+type Disk = Counted<FaultyDisk<RamDisk>>;
+type Vol<'c> = Volume<'c, Disk>;
+
+fn natural(a: &str, b: &str) -> core::cmp::Ordering {
+    a.to_lowercase().cmp(&b.to_lowercase())
+}
+fn audio(n: &str) -> bool {
+    n.to_lowercase().ends_with(".mp3") || n.to_lowercase().ends_with(".flac")
+}
+fn one() -> bool {
+    false
+}
+fn all() -> bool {
+    true
+}
+
+const HOME: &str = "/Playlists";
+const FAV: &str = "/Playlists/Favourites.m3u8";
+
+fn config(left: fn() -> bool) -> Config {
+    Config {
+        home: HOME,
+        favourites: "Favourites.m3u8",
+        new_name: "Playlist",
+        guard: Some("/.orpheus"),
+        free: true,
+        code_page: CodePage::Windows1252,
+        audio,
+        order: natural,
+        left,
+    }
+}
+
+const FILES: [(&str, &[u8]); 11] = [
+    ("/Music/Ann/First/1 One.mp3", b"1"),
+    ("/Music/Ann/First/2 Two.mp3", b"2"),
+    ("/Music/Ann/First/cover.jpg", b"-"),
+    ("/Music/Ann/First/3 Three.flac", b"3"),
+    ("/Music/Bob/Café.mp3", b"4"),
+    ("/Music/Bob/bob.m3u", b"#EXTM3U\r\n#EXTINF:61,Bob - Coffee\r\nCaf\xE9.mp3\r\n..\\Ann\\First\\2 Two.mp3\r\nD:\\Music\\none.mp3\r\n/music/ann/first/1 ONE.MP3\r\ncover.jpg\r\nhttp://x/y.mp3\r\n"),
+    ("/zebra.pls", b"[playlist]\nFile1=Music/Bob/Caf\xC3\xA9.mp3\nTitle1=Tasse\nLength1=9\n"),
+    ("/Playlists/Alpha.m3u8", b""),
+    ("/top.mp3", b"5"),
+    ("/disc.cue", b"FILE \"top.mp3\" MP3\nTRACK 01 AUDIO\nTITLE \"A\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"B\"\nINDEX 01 01:00:00\n"),
+    ("/.orpheus/hidden.m3u", b"x"),
+];
+
+async fn put<D: BlockDevice>(
+    vol: &mut Volume<'_, D>,
+    path: &str,
+    data: &[u8],
+) -> Result<(), Error<D::Error>> {
+    let mut at = 0;
+    while let Some(i) = path[at + 1..].find('/') {
+        at += 1 + i;
+        match vol.create_dir(&path[..at]).await {
+            Ok(()) | Err(Error::AlreadyExists) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut f = vol.open(path, OpenMode::Truncate).await?;
+    vol.write(&mut f, data).await?;
+    vol.close(f).await
+}
+
+fn image(name: &str, fmt: Fmt) -> RamDisk {
+    let p = scratch(&format!("desk-{name}-{}", fmt.label())).join("fs.img");
+    make_image(&p, fmt);
+    let d = RamDisk::load(&p).unwrap();
+    std::fs::remove_file(&p).unwrap();
+    let mut c = vec![CacheSlot::EMPTY; 8];
+    let mut vol = block_on(Volume::mount(d, &mut c, MountOptions::default())).unwrap();
+    for (p, d) in FILES {
+        block_on(put(&mut vol, p, d)).unwrap();
+    }
+    block_on(vol.flush()).unwrap();
+    vol.into_device()
+}
+
+fn mount(d: RamDisk, cut: Option<u64>, c: &mut [CacheSlot]) -> Vol<'_> {
+    let d = Counted { inner: FaultyDisk::new(d, cut), read: 0, written: 0 };
+    let mut v = block_on(Volume::mount(d, c, MountOptions::default())).unwrap();
+    v.set_write_prefix(Some("/.orpheus"));
+    v
+}
+
+fn read(vol: &mut Vol<'_>, path: &str) -> Option<String> {
+    block_on(async {
+        let mut f = vol.open(path, OpenMode::Read).await.ok()?;
+        let mut b = vec![0; f.size() as usize];
+        vol.read_exact_or_eof(&mut f, &mut b).await.unwrap();
+        Some(String::from_utf8_lossy(&b).into_owned())
+    })
+}
+
+fn locate(vol: &mut Vol<'_>, path: &str) -> Locator {
+    let mut e = DirEntry::new();
+    block_on(vol.stat(path, &mut e)).unwrap();
+    e.locator()
+}
+
+fn name_of(vol: &mut Vol<'_>, l: Locator) -> String {
+    let mut e = DirEntry::new();
+    block_on(vol.open_locator(l, &mut e)).unwrap();
+    e.name().to_string()
+}
+
+#[derive(Default, Debug, Clone, PartialEq)]
+struct Rows {
+    count: u32,
+    whole: bool,
+    rows: std::collections::BTreeMap<u32, (u32, String, u32, bool)>,
+}
+
+impl Shelf for Rows {
+    fn list(&mut self, count: u32, whole: bool) {
+        (self.count, self.whole) = (count, whole);
+    }
+    fn row(&mut self, i: u32, id: u32, name: &str, seconds: u32) {
+        self.rows.insert(i, (id, name.to_string(), seconds, false));
+    }
+    fn missing(&mut self, i: u32) {
+        self.rows.get_mut(&i).expect("a named row").3 = true;
+    }
+}
+
+struct Driver<'v, 'c> {
+    vol: &'v mut Vol<'c>,
+    desk: Desk,
+    cfg: Config,
+    e: DirEntry,
+    w: Work,
+    rows: Rows,
+    tracks: Vec<Locator>,
+    feed: Vec<Locator>,
+    cap: usize,
+    /// `Work::b` when an action ended.
+    last: Path,
+    /// Most sectors read and written by a piece.
+    most: (u32, u32),
+}
+
+impl<'v, 'c> Driver<'v, 'c> {
+    fn new(vol: &'v mut Vol<'c>, left: fn() -> bool) -> Self {
+        let desk = Desk::new(vol);
+        Driver {
+            vol,
+            desk,
+            cfg: config(left),
+            e: DirEntry::new(),
+            w: Work::new(),
+            rows: Rows::default(),
+            tracks: Vec::new(),
+            feed: Vec::new(),
+            cap: 256,
+            last: Path::new(),
+            most: (0, 0),
+        }
+    }
+
+    /// Work until nothing is left; what the actions came to.
+    fn run(&mut self) -> Vec<Did> {
+        let mut out = Vec::new();
+        for _ in 0..200_000 {
+            // Nothing of the lent memory is kept between calls.
+            self.w = Work::new();
+            self.e = DirEntry::new();
+            let d = self.vol.device();
+            (d.read, d.written) = (0, 0);
+            let did = block_on(self.desk.step(self.vol, &mut self.e, &mut self.w, &self.cfg, &mut self.rows));
+            let d = self.vol.device();
+            self.most = (self.most.0.max(d.read), self.most.1.max(d.written));
+            match did {
+                Did::Idle => {
+                    assert!(!self.desk.busy());
+                    return out;
+                }
+                Did::More | Did::Rows => {}
+                Did::Track(l) if self.tracks.len() < self.cap => self.tracks.push(l),
+                Did::Track(_) => self.desk.full(),
+                Did::Feed(t) => {
+                    assert_eq!(t, 7);
+                    let l = (!self.feed.is_empty()).then(|| self.feed.remove(0));
+                    self.desk.feed(l);
+                }
+                d => {
+                    self.last = self.w.b;
+                    out.push(d);
+                }
+            }
+        }
+        panic!("no end: {out:?}");
+    }
+
+    fn act(&mut self, from: From, to: To) -> Outcome {
+        assert!(self.desk.act(from, to));
+        match self.run()[..] {
+            [Did::Done(o)] => o,
+            ref x => panic!("{from:?} {to:?}: {x:?}"),
+        }
+    }
+
+    fn show(&mut self, what: Show, first: u32, size: u32) -> Rows {
+        self.rows = Rows::default();
+        self.desk.show(what, first, size);
+        assert!(self.run().is_empty());
+        self.rows.clone()
+    }
+
+    fn names(&mut self) -> Vec<String> {
+        let t = core::mem::take(&mut self.tracks);
+        t.iter().map(|l| name_of(self.vol, *l)).collect()
+    }
+}
+
+/// Run on every format, with pieces of one operation and without limit.
+fn everywhere(name: &str, f: impl Fn(&mut Driver<'_, '_>)) {
+    for fmt in FORMATS {
+        let d = image(name, fmt);
+        for left in [one as fn() -> bool, all] {
+            let mut c = vec![CacheSlot::EMPTY; 8];
+            let mut vol = mount(d.clone(), None, &mut c);
+            let mut dr = Driver::new(&mut vol, left);
+            f(&mut dr);
+            if !left() {
+                assert!(dr.most.0 <= 40, "{} {name}: a piece read {} sectors", fmt.label(), dr.most.0);
+                assert!(dr.most.1 <= 40, "{} {name}: a piece wrote {} sectors", fmt.label(), dr.most.1);
+                eprintln!("{name} {}: at most {:?} sectors a piece", fmt.label(), dr.most);
+            }
+        }
+    }
+}
+
+/// A found list's number, by its name.
+fn found(d: &mut Driver<'_, '_>, name: &str) -> u32 {
+    let r = d.show(Show::Found, 0, 32);
+    r.rows.values().find(|r| r.1 == name).unwrap_or_else(|| panic!("{name}: {r:?}")).0
+}
+
+#[test]
+fn lists_are_found_and_shown() {
+    everywhere("show", |d| {
+        let r = d.show(Show::Found, 0, 32);
+        let names: Vec<_> = r.rows.values().map(|r| r.1.as_str()).collect();
+        assert_eq!((names, r.count, r.whole), (vec!["Alpha", "bob", "zebra"], 3, true));
+        assert_eq!(d.show(Show::Found, 2, 1).rows[&2].1, "zebra");
+        let bob = found(d, "bob");
+        let r = d.show(Show::List(bob), 0, 32);
+        let rows: Vec<_> = r.rows.values().map(|r| (r.1.as_str(), r.2, r.3)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("Bob - Coffee", 61, false),
+                ("2 Two", 0, false),
+                ("none", 0, true),
+                ("1 ONE", 0, false),
+                ("cover", 0, true),
+                ("y", 0, true),
+            ]
+        );
+        // A window in the middle.
+        let r = d.show(Show::List(bob), 2, 2);
+        assert_eq!(r.count, 6);
+        assert_eq!(r.rows.keys().copied().collect::<Vec<_>>(), [2, 3]);
+        // The Favourites there are not yet.
+        let r = d.show(Show::List(FAVOURITES), 0, 8);
+        assert_eq!((r.count, r.whole, r.rows.len()), (0, true, 0));
+        // A CUE from Files.
+        let cue = locate(d.vol, "/disc.cue");
+        d.desk.opened(cue);
+        let r = d.show(Show::List(OPENED), 0, 8);
+        assert_eq!(
+            r.rows.values().map(|r| (r.1.as_str(), r.3)).collect::<Vec<_>>(),
+            [("A", false), ("B", false)]
+        );
+    });
+}
+
+#[test]
+fn tracks_go_to_the_queue() {
+    everywhere("queue", |d| {
+        let bob = found(d, "bob");
+        assert_eq!(d.act(From::List(bob), To::Queue), Outcome::Taken { n: 3, at: 0 });
+        assert_eq!(d.names(), ["Café.mp3", "2 Two.mp3", "1 One.mp3"]);
+        // Played from the last row: the third track of those there are.
+        assert_eq!(d.act(From::Around(bob, 3), To::Queue), Outcome::Taken { n: 3, at: 2 });
+        d.tracks.clear();
+        // From a missing row: the next one there is.
+        assert_eq!(d.act(From::Around(bob, 2), To::Queue), Outcome::Taken { n: 3, at: 2 });
+        d.tracks.clear();
+        assert_eq!(d.act(From::Around(bob, 5), To::Queue), Outcome::Taken { n: 3, at: 2 });
+        d.tracks.clear();
+        assert_eq!(d.act(From::Row(bob, 1), To::Queue), Outcome::Taken { n: 1, at: 0 });
+        assert_eq!(d.names(), ["2 Two.mp3"]);
+        assert_eq!(d.act(From::Row(bob, 2), To::Queue), Outcome::Nothing);
+        assert_eq!(d.act(From::Row(bob, 99), To::Queue), Outcome::Nothing);
+        assert_eq!(d.act(From::List(FOUND_FROM + 60), To::Queue), Outcome::Nothing);
+        let f = locate(d.vol, "/Music/Ann/First");
+        assert_eq!(d.act(From::Folder(f), To::Queue), Outcome::Taken { n: 3, at: 0 });
+        assert_eq!(d.names(), ["1 One.mp3", "2 Two.mp3", "3 Three.flac"]);
+        let f = locate(d.vol, "/Music");
+        assert_eq!(d.act(From::Folder(f), To::Queue), Outcome::Nothing);
+        // The queue is full after two.
+        d.cap = 2;
+        assert!(matches!(d.act(From::List(bob), To::Queue), Outcome::Taken { .. }));
+        assert_eq!(d.names().len(), 2);
+        d.cap = 256;
+        d.feed = vec![locate(d.vol, "/top.mp3"), locate(d.vol, "/Music/Bob/Café.mp3")];
+        assert_eq!(d.act(From::Driver(7), To::Queue), Outcome::Taken { n: 2, at: 0 });
+        assert_eq!(d.names(), ["top.mp3", "Café.mp3"]);
+    });
+}
+
+#[test]
+fn favourites_are_made_and_kept_once() {
+    everywhere("fav", |d| {
+        // The lists are on show meanwhile.
+        d.show(Show::Found, 0, 32);
+        let one = locate(d.vol, "/Music/Ann/First/1 One.mp3");
+        let top = locate(d.vol, "/top.mp3");
+        assert_eq!(d.act(From::File(one), To::List(FAVOURITES)), Outcome::Added { list: 0, n: 1 });
+        assert_eq!(d.act(From::File(top), To::List(FAVOURITES)), Outcome::Added { list: 0, n: 1 });
+        assert_eq!(d.act(From::File(one), To::List(FAVOURITES)), Outcome::Already);
+        let bob = found(d, "bob");
+        assert_eq!(d.act(From::Row(bob, 3), To::List(FAVOURITES)), Outcome::Added { list: 0, n: 1 });
+        assert_eq!(d.act(From::Row(bob, 0), To::List(FAVOURITES)), Outcome::Added { list: 0, n: 1 });
+        assert_eq!(d.act(From::Row(bob, 0), To::List(FAVOURITES)), Outcome::Already);
+        assert_eq!(d.act(From::Row(bob, 2), To::List(FAVOURITES)), Outcome::Nothing);
+        assert_eq!(
+            read(d.vol, FAV).unwrap(),
+            "#EXTM3U\n../Music/Ann/First/1 One.mp3\n../top.mp3\n../music/ann/first/1 ONE.MP3\n\
+             #EXTINF:61,Bob - Coffee\n../Music/Bob/Café.mp3\n"
+        );
+        // Not among the lists found.
+        assert_eq!(d.show(Show::Found, 0, 32).count, 3);
+        assert_eq!(d.act(From::Row(FAVOURITES, 1), To::Out), Outcome::Removed);
+        let r = d.show(Show::List(FAVOURITES), 0, 32);
+        assert_eq!(
+            r.rows.values().map(|r| (r.1.as_str(), r.3)).collect::<Vec<_>>(),
+            [("1 One", false), ("1 ONE", false), ("Bob - Coffee", false)]
+        );
+        assert_eq!(d.act(From::File(top), To::List(FAVOURITES)), Outcome::Added { list: 0, n: 1 });
+    });
+}
+
+#[test]
+fn lists_are_made_filled_and_deleted() {
+    everywhere("lists", |d| {
+        let bob = found(d, "bob");
+        assert_eq!(d.act(From::List(bob), To::List(NEW)), Outcome::Added { list: NEW, n: 3 });
+        // It is there at once, in its place, and the others keep theirs.
+        let r = d.show(Show::Found, 0, 32);
+        let names: Vec<_> = r.rows.values().map(|r| r.1.as_str()).collect();
+        assert_eq!(names, ["Alpha", "bob", "Playlist 1", "zebra"]);
+        assert_eq!(found(d, "bob"), bob);
+        let made = found(d, "Playlist 1");
+        let f = locate(d.vol, "/Music/Ann/First");
+        assert_eq!(d.act(From::Folder(f), To::List(made)), Outcome::Added { list: made, n: 3 });
+        assert_eq!(d.show(Show::List(made), 0, 32).count, 6);
+        // Into a list someone else made, in its own folder.
+        d.feed = vec![locate(d.vol, "/Music/Bob/Café.mp3"), locate(d.vol, "/top.mp3")];
+        assert_eq!(d.act(From::Driver(7), To::List(bob)), Outcome::Added { list: bob, n: 2 });
+        assert!(read(d.vol, "/Music/Bob/bob.m3u").unwrap().ends_with("y.mp3\r\nCafé.mp3\n../../top.mp3\n"));
+        // A PLS is read only.
+        let pls = found(d, "zebra");
+        assert_eq!(d.act(From::List(bob), To::List(pls)), Outcome::Failed);
+        assert_eq!(d.act(From::Row(pls, 0), To::Out), Outcome::Failed);
+        // Nothing to add makes no list.
+        assert_eq!(d.act(From::Row(bob, 2), To::List(NEW)), Outcome::Nothing);
+        assert_eq!(read(d.vol, "/Playlists/Playlist 2.m3u8"), None);
+        let l = locate(d.vol, "/Playlists/Playlist 1.m3u8");
+        assert_eq!(d.act(From::File(l), To::Bin), Outcome::Deleted(l));
+        assert_eq!(d.last.name(), "Playlist 1.m3u8");
+        assert_eq!(d.show(Show::Found, 0, 32).count, 3);
+        assert_eq!(found(d, "bob"), bob);
+    });
+}
+
+#[test]
+fn a_file_is_deleted_and_a_test_may_not() {
+    everywhere("bin", |d| {
+        let l = locate(d.vol, "/Music/Ann/First/2 Two.mp3");
+        d.cfg.free = false;
+        assert_eq!(d.act(From::File(l), To::Bin), Outcome::Failed);
+        assert_eq!(d.act(From::File(l), To::List(FAVOURITES)), Outcome::Failed);
+        assert_eq!(read(d.vol, FAV), None);
+        d.cfg.home = "/.orpheus/test/Playlists";
+        assert_eq!(d.act(From::File(l), To::List(FAVOURITES)), Outcome::Failed, "its parent is missing");
+        block_on(d.vol.create_dir("/.orpheus/test")).unwrap();
+        assert_eq!(d.act(From::File(l), To::List(FAVOURITES)), Outcome::Added { list: 0, n: 1 });
+        assert_eq!(
+            read(d.vol, "/.orpheus/test/Playlists/Favourites.m3u8").unwrap(),
+            "#EXTM3U\n../../../Music/Ann/First/2 Two.mp3\n"
+        );
+        d.cfg.free = true;
+        assert_eq!(d.act(From::File(l), To::Bin), Outcome::Deleted(l));
+        assert_eq!(d.last.as_str(), "/Music/Ann/First/2 Two.mp3");
+        assert_eq!(read(d.vol, "/Music/Ann/First/2 Two.mp3"), None);
+        assert_eq!(read(d.vol, "/Music/Ann/First/1 One.mp3").unwrap(), "1");
+        // The guard stands again.
+        assert!(block_on(d.vol.open("/x", OpenMode::Create)).is_err());
+    });
+}
+
+#[test]
+fn a_folder_is_found_from_a_file() {
+    everywhere("place", |d| {
+        let l = locate(d.vol, "/Music/Ann/First/1 One.mp3");
+        let own = locate(d.vol, "/Music/Ann/First");
+        d.desk.find(l.dir);
+        assert_eq!(d.run(), [Did::Place(Ok(Some(own)))]);
+        let l = locate(d.vol, "/top.mp3");
+        d.desk.find(l.dir);
+        assert_eq!(d.run(), [Did::Place(Ok(None))]);
+        let l = locate(d.vol, "/Playlists/Alpha.m3u8");
+        let own = locate(d.vol, "/Playlists");
+        d.desk.find(l.dir);
+        assert_eq!(d.run(), [Did::Place(Ok(Some(own)))]);
+        d.desk.find(0x00FF_FF00);
+        assert_eq!(d.run(), [Did::Place(Err(()))]);
+    });
+}
+
+/// Actions asked for while the lists are still being looked for, and rows
+/// of one list wanted while another goes to the queue: both come right.
+#[test]
+fn work_that_overlaps() {
+    everywhere("overlap", |d| {
+        let bob = found(d, "bob");
+        let whole = d.show(Show::List(bob), 0, 32);
+        for steps in 0..40 {
+            let (mut e, mut w) = (DirEntry::new(), Work::new());
+            d.desk = Desk::new(d.vol);
+            found(d, "bob");
+            d.rows = Rows::default();
+            d.desk.show(Show::List(bob), 0, 32);
+            for _ in 0..steps {
+                let _ = block_on(d.desk.step(d.vol, &mut e, &mut w, &d.cfg, &mut d.rows));
+            }
+            assert!(d.desk.act(From::Row(bob, 1), To::Queue));
+            d.desk.find(0x00FF_FF00);
+            assert!(d.desk.act(From::List(FAVOURITES), To::Queue));
+            let out = d.run();
+            assert_eq!(
+                out,
+                [Did::Place(Err(())), Did::Done(Outcome::Taken { n: 1, at: 0 }), Did::Done(Outcome::Nothing)]
+            );
+            assert_eq!(d.names(), ["2 Two.mp3"]);
+            assert_eq!(d.rows, whole, "after {steps} steps");
+        }
+        for steps in 0..40 {
+            let (mut e, mut w) = (DirEntry::new(), Work::new());
+            d.desk = Desk::new(d.vol);
+            d.rows = Rows::default();
+            d.desk.show(Show::Found, 0, 32);
+            for _ in 0..steps {
+                let _ = block_on(d.desk.step(d.vol, &mut e, &mut w, &d.cfg, &mut d.rows));
+            }
+            let l = locate(d.vol, "/Music/Ann/First/1 One.mp3");
+            d.desk.find(l.dir);
+            assert_eq!(d.run().len(), 1);
+            assert_eq!((d.rows.count, d.rows.whole, d.rows.rows.len()), (3, true, 3), "after {steps} steps");
+        }
+    });
+}
+
+/// The entries of a list as a reader of the card finds them.
+fn entries(d: RamDisk, path: &str) -> Vec<String> {
+    let mut c = vec![CacheSlot::EMPTY; 4];
+    let mut vol = mount(d, None, &mut c);
+    let s = read(&mut vol, path).unwrap_or_default();
+    s.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(ToString::to_string).collect()
+}
+
+/// `job` with the power gone after every number of sector writes: the list
+/// `path` holds a state `good` accepts, and no other file changed.
+fn cut(
+    name: &str,
+    path: &str,
+    job: impl Fn(&mut Driver<'_, '_>),
+    good: impl Fn(&[String]) -> bool,
+    end: usize,
+) {
+    for fmt in FORMATS {
+        let base = image(name, fmt);
+        for cuts in 0..2000 {
+            let mut c = vec![CacheSlot::EMPTY; 4];
+            let mut vol = mount(base.clone(), Some(cuts), &mut c);
+            let mut d = Driver::new(&mut vol, all);
+            job(&mut d);
+            let dev = vol.into_device().inner;
+            let whole = !dev.is_cut();
+            let e = entries(dev.inner.clone(), path);
+            assert!(good(&e), "{name} {}: cut after {cuts}: {e:?}", fmt.label());
+            let mut c = vec![CacheSlot::EMPTY; 4];
+            let mut vol = mount(dev.inner, None, &mut c);
+            for (p, data) in FILES.iter().filter(|(p, _)| *p != path) {
+                assert_eq!(read(&mut vol, p), Some(String::from_utf8_lossy(data).into_owned()), "{p}");
+            }
+            if whole {
+                assert_eq!(e.len(), end, "{name}: finished");
+                assert!(cuts > 0);
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn power_cut_in_every_write() {
+    let folder = ["1 One.mp3", "2 Two.mp3", "3 Three.flac"].map(|n| format!("../Music/Ann/First/{n}"));
+    // A folder into a new list: none, or its first tracks in order.
+    cut(
+        "cut-new",
+        "/Playlists/Playlist 1.m3u8",
+        |d| {
+            let f = locate(d.vol, "/Music/Ann/First");
+            let _ = d.act(From::Folder(f), To::List(NEW));
+        },
+        |e| folder.starts_with(e),
+        3,
+    );
+    cut(
+        "cut-fav",
+        FAV,
+        |d| {
+            let f = locate(d.vol, "/Music/Ann/First/1 One.mp3");
+            let _ = d.act(From::File(f), To::List(FAVOURITES));
+        },
+        |e| folder[..1].starts_with(e),
+        1,
+    );
+    // An entry leaves someone else's list; the others stay as they were.
+    let bob = [
+        "Caf\u{FFFD}.mp3",
+        "..\\Ann\\First\\2 Two.mp3",
+        "D:\\Music\\none.mp3",
+        "/music/ann/first/1 ONE.MP3",
+        "cover.jpg",
+        "http://x/y.mp3",
+    ];
+    cut(
+        "cut-out",
+        "/Music/Bob/bob.m3u",
+        |d| {
+            let bob = locate(d.vol, "/Music/Bob/bob.m3u");
+            d.desk.opened(bob);
+            let _ = d.act(From::Row(OPENED, 1), To::Out);
+        },
+        |e| e == bob || (e[0] == bob[0] && e[1..] == bob[2..]),
+        5,
+    );
+}
+
+#[test]
+fn power_cut_while_deleting() {
+    for fmt in FORMATS {
+        let base = image("cut-bin", fmt);
+        for cuts in 0..100 {
+            let mut c = vec![CacheSlot::EMPTY; 4];
+            let mut vol = mount(base.clone(), Some(cuts), &mut c);
+            let l = locate(&mut vol, "/top.mp3");
+            let mut d = Driver::new(&mut vol, all);
+            let o = d.act(From::File(l), To::Bin);
+            let dev = vol.into_device().inner;
+            let whole = !dev.is_cut();
+            let mut c = vec![CacheSlot::EMPTY; 4];
+            let mut vol = mount(dev.inner, None, &mut c);
+            for (p, data) in FILES.iter().filter(|(p, _)| *p != "/top.mp3") {
+                assert_eq!(read(&mut vol, p), Some(String::from_utf8_lossy(data).into_owned()), "{p}");
+            }
+            if whole {
+                assert_eq!(o, Outcome::Deleted(l));
+                assert_eq!(read(&mut vol, "/top.mp3"), None);
+                break;
+            }
+        }
+    }
+}

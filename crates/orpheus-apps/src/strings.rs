@@ -101,6 +101,18 @@ macro_rules! tr {
     };
 }
 
+/// A text of the table. One of exactly 4, 8, 16 or 32 bytes would go into a
+/// section of mergeable constants (`.rodata.cst16`), and those cannot be
+/// paged: 140 texts, 1,132 bytes, sat in the player's RAM (AU-14b,
+/// 2026-12-25). Such a text gets one byte more, which is not part of it.
+macro_rules! text {
+    ($en:literal) => {{
+        const T: &str = $en;
+        const LONGER: &str = concat!($en, "\0");
+        const { if matches!(T.len(), 4 | 8 | 16 | 32) { LONGER.split_at(T.len()).0 } else { T } }
+    }};
+}
+
 macro_rules! strings {
     ($($(#[$m:meta])* $id:ident = $en:literal,)*) => {
         /// String ids. Append only: packs index by number.
@@ -109,7 +121,7 @@ macro_rules! strings {
         pub enum Str { $($(#[$m])* $id,)* }
 
         /// English, indexed by `Str as usize`.
-        pub static EN: &[&str] = &[$($(#[$m])* $en,)*];
+        pub static EN: &[&str] = &[$($(#[$m])* text!($en),)*];
 
         impl Str {
             /// All ids in order (pack builders, tests).
@@ -1507,6 +1519,16 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    /// Texts of 4, 8, 16 and 32 bytes get a byte more in memory (`text!`),
+    /// which must never be seen.
+    #[test]
+    fn texts_are_what_is_written() {
+        assert!(EN.iter().all(|t| !t.contains('\0')));
+        for t in ["Size", "Duration", "The tape is full", "Only test images may be written.", "Music"] {
+            assert!(EN.contains(&t), "{t}");
+        }
+    }
 
     fn build(code: &str, name: &str, entries: &[(Str, &str)]) -> Vec<u8> {
         let mut v = Vec::from(&MAGIC[..]);

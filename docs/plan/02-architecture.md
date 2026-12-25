@@ -551,7 +551,9 @@ were resident only because pagelink could not place them:
   `resident.toml` rule: the per-frame decoders read them and one merged
   section cannot be placed per user (paged, it would compete with the
   Opus tables and the wavetable for the 16-line rodata cache); `main`
-  reads `cst32` before the pager runs.
+  reads `cst32` before the pager runs. A text or array of exactly 4, 8, 16
+  or 32 bytes ends up there too: `orpheus-apps`' string table gives such
+  texts one byte more (AU-14b, 2026-12-25: 1,132 B of UI texts were resident).
 
 What is left: the MP3 decoder (13.9 KB, by rule for its per-frame path),
 compiler builtins (5.0 KB, the whole archive by rule), the DSP stages'

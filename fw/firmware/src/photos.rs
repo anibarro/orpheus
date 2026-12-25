@@ -387,7 +387,7 @@ pub async fn delete(vol: &mut Vol, f: FileRef) -> bool {
         vol.set_write_prefix(Some("/.orpheus"));
     }
     let mut l = atj2157_hal::log::LineBuf::new();
-    l.push_str("photos: delete ").push_str(if ok { "ok, " } else { "failed, " });
+    l.push_str(if ok { "photos: deleted, " } else { "photos: not deleted, " });
     l.push_u32(((atj2157_hal::time::now_us() - t0) / 1000) as u32).push_str(" ms");
     l.emit();
     ok

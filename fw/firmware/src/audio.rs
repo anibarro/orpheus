@@ -2404,29 +2404,37 @@ async fn play_block(
 }
 
 /// The container stage of an MP4 file (AU-10): walk to its audio track,
-/// reading at the few places its boxes are.
+/// reading at the few places its boxes are. The track lies at the start of
+/// the arena while the file plays (in the playback future it would be
+/// static RAM for every format; in `play_file`'s frame, stack under all it
+/// calls); returns it and the rest of the arena.
 #[cfg(feature = "mp4")]
-async fn locate(
+async fn locate<'a>(
     vol: &mut Volume<'static, Card>,
     ring: &mut Ring,
-    h: &mut orpheus_codecs::mp4::Head,
-) -> Option<orpheus_audio::mp4::Mp4Track> {
-    use orpheus_codecs::mp4::HeadStep;
+    arena: &'a mut [u8],
+) -> Result<(&'a orpheus_audio::mp4::Mp4Track, &'a mut [u8]), &'static [u8]> {
+    use crate::pictures::place;
+    use orpheus_codecs::mp4::{Head, HeadStep};
+    const FULL: &[u8] = b"arena too small";
+    const BAD: &[u8] = b"unsupported stream";
+    let (h, _) = place(&mut *arena, Head::new).ok_or(FULL)?;
     // A few steps per box; damaged files end long before.
     for _ in 0..4096 {
-        match h.step(ring).ok()? {
+        match h.step(ring).map_err(|_| BAD)? {
             HeadStep::Done(t) => {
                 // The next file is read ahead after the media data.
                 ring.s.limit(t.media_end);
-                return Some(t);
+                let (t, rest) = place(arena, || t).ok_or(FULL)?;
+                return Ok((t, rest));
             }
             HeadStep::Goto(p) => ring.s.skip_to(p),
-            HeadStep::NeedData(_) if ring.eof() => return None,
+            HeadStep::NeedData(_) if ring.eof() => break,
             HeadStep::NeedData(_) => {}
         }
         ring.fill(vol, None).await;
     }
-    None
+    Err(BAD)
 }
 
 /// Play the ring's file (`Ring::file`).
@@ -2483,17 +2491,10 @@ async fn play_file(
             }
         }
     };
-    // The track of an MP4 file lies at the start of the arena while it
-    // plays (its size in this future would be static RAM for every format).
     #[cfg(feature = "mp4")]
     let (mp4, arena) = if format == orpheus_audio::Format::Mp4 {
-        const FULL: &[u8] = b"arena too small";
-        let found = {
-            let (h, _) = crate::pictures::place(arena, orpheus_codecs::mp4::Head::new).ok_or(FULL)?;
-            Apart(locate(vol, ring, h)).await.ok_or(&b"unsupported stream"[..])?
-        };
-        let (t, rest) = crate::pictures::place(arena, || found).ok_or(FULL)?;
-        (Some(&*t), rest)
+        let (t, rest) = Apart(locate(vol, ring, arena)).await?;
+        (Some(t), rest)
     } else {
         (None, arena)
     };

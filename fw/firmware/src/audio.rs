@@ -2161,7 +2161,7 @@ async fn pause(
         alert_tone(out).await;
     }
     while srv.has_job() && media::REQS.is_empty() && media::PLAY.is_empty() {
-        srv.step(vol, spare).await;
+        job_piece(vol, srv, spare, false).await;
         speech::alone();
         if srv.long_job() && (crate::books::wants() || ALERT.load(Ordering::Relaxed)) {
             // The rest in the loop's next passes.
@@ -4197,7 +4197,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         } else {
             // A listing left in pieces by playback: finished now.
             while srv.has_job() && !work_waiting() {
-                Apart(srv.step(vol, arena)).await;
+                Apart(job_piece(vol, srv, arena, false)).await;
                 speech::alone();
                 if srv.long_job() && (crate::books::wants_idle() || ALERT.load(Ordering::Relaxed)) {
                     // A playlist's work goes on below, after those.

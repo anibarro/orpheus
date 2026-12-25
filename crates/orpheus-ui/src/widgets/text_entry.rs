@@ -418,6 +418,9 @@ impl TextEntry {
             }
             (Key::Ok, KeyPhase::Hold) => {
                 if self.cap(spec.charset, self.cell) == Cap::Delete {
+                    if text.is_empty() {
+                        return EntryResult::None;
+                    }
                     text.clear();
                     self.caret = 0;
                     EntryResult::Edited
@@ -1001,6 +1004,21 @@ mod tests {
         let mut t = T::<16>::new(TEXT, "");
         t.typ("a");
         assert!(t.e.reveal.is_none());
+    }
+
+    /// 2026-12-25, found by `any_keys`: holding OK on the delete key said
+    /// `Edited` on an empty field, where nothing had changed.
+    #[test]
+    fn regress_text_entry_clear_of_nothing_is_no_edit() {
+        let mut t = T::<16>::new(TEXT, "");
+        while t.e.cap(Charset::Text, t.e.cell) != Cap::Delete {
+            t.e.cell += 1;
+        }
+        assert_eq!(t.hold(Key::Ok), EntryResult::None);
+        t.b.set("ab");
+        assert_eq!(t.hold(Key::Ok), EntryResult::Edited);
+        assert!(t.b.is_empty());
+        assert_eq!(t.hold(Key::Ok), EntryResult::None);
     }
 
     #[test]

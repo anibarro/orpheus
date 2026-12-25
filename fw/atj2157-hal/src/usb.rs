@@ -1198,20 +1198,15 @@ impl EndpointOut {
             }
             return Ok(got);
         }
-        let k = self.k;
         for piece in buf.chunks_mut(65536) {
-            if !CONFIGURED.load(Ordering::Acquire) {
-                return Err(EndpointError::Disabled);
-            }
-            dmak_ctl(k).write((piece.len() as u32) << 8);
-            dmak_addr(k).write(piece.as_mut_ptr() as u32);
-            DMA_EN.write(1);
-            dmak_ctl(k).set_bits(UDMA_START);
-            if dma_wait(1 << (1 + k), 1 << (17 + k), false, OUT_DATA_MS).await.is_err() {
-                let e = bulk_fail(k);
-                fibc(k).set_bits(FIBC_FFRST);
-                return Err(e);
-            }
+            // Through the guard (RAM-1): this future dropped in the middle
+            // (a personality switch, an upload that ended) stops the DMA;
+            // without it the controller went on writing into a buffer that
+            // was somebody else's by then.
+            // SAFETY: the guard lives in this future, which holds the
+            // borrow of `buf`, and is never forgotten.
+            let Some(dma) = (unsafe { self.start(piece) }) else { return Err(EndpointError::Disabled) };
+            dma.wait().await?;
         }
         Ok(buf.len())
     }

@@ -2,7 +2,7 @@
 
 use crate::block::BlockDevice;
 use crate::cache::Kind;
-use crate::dir::{ATTR_ARCHIVE, ATTR_RO, DirEntry, EntryInfo, EntryLoc, Locator, NewEntry};
+use crate::dir::{ATTR_ARCHIVE, ATTR_RO, DirEntry, DirSpec, EntryInfo, EntryLoc, Locator, NewEntry};
 use crate::volume::{Link, Volume, ZERO};
 use crate::{Error, Result};
 
@@ -188,23 +188,25 @@ impl<D: BlockDevice> Volume<'_, D> {
                 Ok(f)
             }
             (None, OpenMode::Read | OpenMode::ReadWrite) => Err(Error::NotFound),
-            (None, _) => {
-                self.begin_write().await?;
-                let mut parent = w.parent;
-                let now = self.now;
-                let ne = NewEntry {
-                    attr: ATTR_ARCHIVE,
-                    first: 0,
-                    size: 0,
-                    valid: 0,
-                    contig: false,
-                    created: now,
-                    modified: now,
-                };
-                let info = self.create_entry(&mut parent, w.name, ne).await?;
-                Ok(File::from_info(&info, cbits, exfat, true))
-            }
+            (None, _) => self.create_file(w.parent, w.name).await,
         }
+    }
+
+    /// An empty file `name` in `parent`.
+    async fn create_file(&mut self, mut parent: DirSpec, name: &str) -> Result<File, D::Error> {
+        self.begin_write().await?;
+        let now = self.now;
+        let ne = NewEntry {
+            attr: ATTR_ARCHIVE,
+            first: 0,
+            size: 0,
+            valid: 0,
+            contig: false,
+            created: now,
+            modified: now,
+        };
+        let info = self.create_entry(&mut parent, name, ne).await?;
+        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true))
     }
 
     /// Open a file by path, read-only, and say where its entry is: a

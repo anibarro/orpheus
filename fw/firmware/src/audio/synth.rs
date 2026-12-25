@@ -1,7 +1,7 @@
 //! Synth sources on the player (SYN-3, 04 §9): the synthesis engine in the
 //! pool, MIDI files played like other tracks, and the bench.
 //!
-//! **Memory.** A synth source takes the pool (`POOL`): the stream ring,
+//! **Memory.** A synth source takes the pool (`crate::pool`): the stream ring,
 //! lent by `StreamRing::lend` (it is idle: a synth source reads its file
 //! through a block cache, not the ring), and the decoder arena after it,
 //! less the library's build state — 80 KiB less ≈ 1.5 KiB, one contiguous
@@ -74,6 +74,7 @@ use super::{
 };
 use super::{drain_flush_rows, sensor_flush_rows};
 use crate::media::{self, PlayReq, Req, Server};
+use crate::pool;
 
 /// The rate the synthesiser renders at (the DAC's; 44.1 kHz costs 8 %
 /// less than 48 kHz).
@@ -157,8 +158,8 @@ struct MidiState {
 }
 
 /// The pool a synth source gets: the ring and the arena less the library
-/// state (`region`).
-const POOL_BYTES: usize = super::RING + super::ARENA - crate::library::STATE;
+/// state (`pool::join`).
+const POOL_BYTES: usize = pool::BYTES;
 /// A MIDI file's state, the fewest cache blocks and the spare bytes fit
 /// the pool (with 8 bytes of alignment); the bench's engine too.
 const _: () = assert!(
@@ -254,20 +255,6 @@ fn gov_log(what: &str, g: &Governor) {
         .push_str(" vlim=")
         .push_u32(u32::from(g.limit()));
     s.emit();
-}
-
-/// The ring's memory and the arena as one region (they are adjacent in
-/// `POOL`). `None` if they are not (never: `repr(C)`).
-fn region<'a>(ring: &'a mut [u8], arena: &'a mut [u8]) -> Option<&'a mut [u8]> {
-    let (r, a) = (ring.as_mut_ptr(), arena.as_mut_ptr());
-    if r.wrapping_add(ring.len()) != a {
-        return None;
-    }
-    let len = ring.len() + arena.len();
-    // SAFETY: the two slices are adjacent (checked) and both borrowed
-    // exclusively for 'a, so the joined slice is one exclusive borrow of
-    // the same bytes for 'a.
-    Some(unsafe { core::slice::from_raw_parts_mut(r, len) })
 }
 
 /// A zeroed `T` at the start of `mem` (which must be aligned for it).
@@ -754,7 +741,7 @@ pub(super) async fn play_midi(
     let file = file.as_mut().ok_or(t!(b"no file"))?;
     let size = file.size();
     let len = u32::try_from(size).map_err(|_| t!(b"MIDI file too large"))?;
-    let mem = region(s.lend(), arena).ok_or(t!(b"pool not contiguous"))?;
+    let mem = pool::join(s.lend(), arena).ok_or(t!(b"pool not contiguous"))?;
     let (state, blocks, spare, n_blocks) =
         split::<MidiState>(mem, MIN_BLOCKS, cache::SLOTS, SPARE).ok_or(t!(b"pool too small for MIDI"))?;
     state.player.init(Options { kar, ..Options::new(RATE_HZ) });
@@ -888,7 +875,8 @@ pub(super) async fn play_midi(
     let end = 'play: loop {
         // A request: waited for while paused, else one per block.
         let got = if b.paused && !b.fading {
-            match select3(media::PLAY.receive(), media::REQS.receive(), super::paused_wait(vol)).await {
+            match select3(media::PLAY.receive(), media::REQS.receive(), super::paused_wait(vol, spare)).await
+            {
                 Either3::First(r) => Some(Ok(r)),
                 Either3::Second(r) => Some(Err(r)),
                 Either3::Third(()) => None,
@@ -1135,7 +1123,7 @@ pub(super) async fn command(arg: &str, ring: &mut Ring, arena: &mut [u8]) {
         return;
     }
     ring.cancel_next();
-    let Some(mem) = region(ring.s.lend(), arena) else { return };
+    let Some(mem) = pool::join(ring.s.lend(), arena) else { return };
     // The High clock, held, for comparable numbers.
     CODEC_FLOOR.store(2, Ordering::Relaxed);
     dsp_clock_floor(false);

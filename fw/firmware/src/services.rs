@@ -414,7 +414,13 @@ impl Fw {
                 self.wanted.filter(|_| changed)
             }
             media::tag::TEXT => {
-                *self.text = *media::TEXT.borrow(cs).borrow();
+                if let Some([dir, index, offset, len]) =
+                    atj2157_hal::prof::parcel_take(cs, &mut self.text.buf)
+                {
+                    self.text.file = FileRef { dir, index };
+                    self.text.offset = offset;
+                    self.text.len = len;
+                }
                 None
             }
             media::tag::QUEUE => {

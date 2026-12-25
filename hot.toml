@@ -804,6 +804,9 @@ symbols = [
 name = "usb-msc"
 bins = ["firmware"]
 symbols = [
+    # The card reader's and USB Drive's loops (in the pool since RAM-1;
+    # before, part of the USB task's poll).
+    "firmware::pool::poll_placed::<firmware::usbdev::serve_*",
     "orpheus_usb::msc::bot::Bot<*>::serve_one::*",
     "orpheus_usb::msc::bot::Bot<*>::write_blocks::*",
     "core::ptr::drop_glue::<<orpheus_usb::msc::bot::Bot<*",

@@ -162,13 +162,34 @@ impl Chain<SoftCascade<MAX_BANDS>> {
     pub fn new(out_width: OutWidth, direct_high: bool) -> Self {
         Self::with_cascade(SoftCascade::new(), out_width, direct_high)
     }
+
+    /// [`new`](Self::new) for a chain that is written to its place first:
+    /// call [`start`](Self::start) on it there, before anything else. A
+    /// chain is 4 KiB, and `new` holds it more than once while it sets the
+    /// rate (RAM-1: 11 KiB of the player's stack at start-up).
+    #[must_use]
+    #[inline(never)]
+    pub fn parts(out_width: OutWidth, direct_high: bool) -> Self {
+        Self::unrated(SoftCascade::new(), out_width, direct_high)
+    }
 }
 
 impl<E: BiquadCascade> Chain<E> {
     /// A chain whose equaliser runs on `cascade`.
     #[must_use]
     pub fn with_cascade(cascade: E, out_width: OutWidth, direct_high: bool) -> Self {
-        let mut c = Self {
+        let mut c = Self::unrated(cascade, out_width, direct_high);
+        c.start();
+        c
+    }
+
+    /// The filters set for the default rate ([`parts`](Chain::parts)).
+    pub fn start(&mut self) {
+        self.apply_rate();
+    }
+
+    fn unrated(cascade: E, out_width: OutWidth, direct_high: bool) -> Self {
+        Self {
             fmt: Format { rate: 44100, channels: 2, kind: SampleKind::I16, bits: 16 },
             out_rate: 44100,
             out_width,
@@ -189,9 +210,7 @@ impl<E: BiquadCascade> Chain<E> {
             tags: RgTags::default(),
             preamp: EqPreamp::Auto,
             settled: None,
-        };
-        c.apply_rate();
-        c
+        }
     }
 
     // ------------------------------------------------------------ stream

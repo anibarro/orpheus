@@ -18,7 +18,6 @@
 //!   not touched. The user confirmed it in a destructive dialog.
 
 use core::cell::Cell;
-use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::frame::Own;
@@ -134,20 +133,12 @@ pub async fn format(slot: &mut Option<Volume<'static, Card>>, arena: &mut [u8]) 
 }
 
 /// Format card without a volume, and mount the result into `slot`. The card
-/// is opened afresh (a write that was given up leaves the host controller
-/// stuck until it is reset) and lies in the arena meanwhile: its 608 B in
-/// this future cost 320 B of `.bss` and with it 256 B of the stack.
+/// is opened afresh: a write that was given up leaves the host controller
+/// stuck until it is reset.
 async fn format_unmounted(slot: &mut Option<Volume<'static, Card>>, arena: &mut [u8]) {
-    let (place, zeros) = arena.split_at_mut(2 * size_of::<Card>());
-    // SAFETY: `MaybeUninit<Card>` is valid for any bytes; `align_to_mut`
-    // gives only aligned, non-overlapping places.
-    let (_, place, _) = unsafe { place.align_to_mut::<MaybeUninit<Card>>() };
-    let Some(place) = place.first_mut() else { return };
-    let Ok(card) = Own(Card::open()).await else { return };
-    if Own(format_card(place.write(card), zeros)).await {
-        // SAFETY: written just above; `Card` has no `Drop` and the copy in
-        // the arena is not used again.
-        *slot = Own(crate::audio::mount(unsafe { place.assume_init_read() })).await;
+    let Ok(mut card) = Own(Card::open()).await else { return };
+    if Own(format_card(&mut card, arena)).await {
+        *slot = Own(crate::audio::mount(card)).await;
     }
 }
 

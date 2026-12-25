@@ -60,6 +60,7 @@ use embassy_time::Timer;
 use orpheus_apps::services::StorageRequest;
 use orpheus_audio::chore::{self, Ask, Costs, DecPeak, Piece, Spent, Verdict};
 use orpheus_audio::pcm::{self, Book, Fed, Feeder, Look, Reading, Sink};
+use orpheus_audio::pool::{USB_BUFFER, USB_EXTENTS, Use};
 use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
 use orpheus_audio::{
@@ -71,12 +72,14 @@ use orpheus_index::Progress;
 use orpheus_index::card::{CardIo, Handles, Mode};
 use orpheus_player::image::{IMAGE_LEN, decode_queue, encode_queue, queue_file_len};
 use orpheus_player::{Command, Event, TrackRef};
+use orpheus_proto::devchan::upload::STAGE_HALF;
 use orpheus_proto::hash::crc32_update;
 use orpheus_ui::event::Source;
 use static_cell::ConstStaticCell;
 use yoton_bsp::card::Card;
 
 use crate::media::{self, Flow, OpenReq, PlayReq, Req, Server, Target};
+use crate::pool;
 
 // ---------------------------------------------------------------- commands
 
@@ -723,7 +726,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// 16 KiB: RAM does not allow `orpheus_audio::MAX_PEEK` (28 KiB) plus a
 /// refill unit next to the resident audio path. Ogg pages up to ~15.5 KiB
 /// play; a stream that needs more ends with an error (open, STATUS).
-const RING: usize = 16 * 1024;
+const RING: usize = pool::RING;
 
 /// The stream ring over the current file, and the next file read ahead
 /// after it (gapless); also the picture decoders' source while no track is
@@ -1182,9 +1185,7 @@ impl PcmOut {
 
 // ------------------------------------------------------------------ player
 
-/// Largest measured need: Opus stereo 60,008 B (59,488 B + the 520-B PVQ
-/// row, AU-8), Vorbis q10 55,140 B.
-const ARENA: usize = 64 * 1024;
+const ARENA: usize = pool::ARENA;
 /// Arena bytes kept free of the decoder for file I/O while it plays (the
 /// text window, the player state image).
 const SPARE: usize = 2048;
@@ -1192,68 +1193,27 @@ const SPARE: usize = 2048;
 /// state (the arena's last bytes, `crate::library::STATE`) fit.
 const _: () = assert!(60_008 + SPARE + crate::library::STATE <= ARENA);
 
-/// The pool (02 §1.3): the stream ring, then the decoder arena, one
-/// contiguous region (`repr(C)`: the ring's last byte is followed by the
-/// arena's first). A codec uses the two apart; a synth source
-/// (`synth`, SYN-3) borrows both together, less the library state at the
-/// arena's end, while the ring is idle (`StreamRing::lend`).
-#[repr(C, align(8))]
-struct Pool {
-    ring: [u8; RING],
-    arena: [u8; ARENA],
-}
-static mut POOL: Pool = Pool { ring: [0; RING], arena: [0; ARENA] };
-
-/// The card reader's transfer buffer, two 32 KiB halves (PERF-SD; 06
-/// §2.4): the stream ring and the first 48 KiB of the decoder arena, one
-/// contiguous 64 KiB (`Pool` is `repr(C)`). Only while the card is with
-/// the USB task, when this task is parked in `CARD_BACK.receive()` and
-/// touches neither (the speech it serves meanwhile uses the PCM ring in
-/// SRAM3; the ring's file state is dropped with the volume).
-///
-/// # Safety
-/// Call only between receiving the card from `CARD_OUT` and sending it
-/// back on `CARD_BACK`, and drop the borrow before sending it back.
-pub unsafe fn usb_buffer() -> &'static mut [u8; USB_BUFFER] {
-    // SAFETY: see above; the pool is 8-byte aligned and longer than
-    // `USB_BUFFER` (assertion below).
-    unsafe { &mut *((&raw mut POOL).cast::<[u8; USB_BUFFER]>()) }
-}
-/// Bytes of [`usb_buffer`].
-pub const USB_BUFFER: usize = 64 * 1024;
-const _: () = assert!(USB_BUFFER <= RING + EXTENTS_AT);
-/// USB Drive's extent table (USB-6): the 8 KiB of the arena after the
-/// transfer buffer.
-const EXTENTS_AT: usize = 48 * 1024;
-const EXTENTS_LEN: usize = 8192;
-const _: () = assert!(EXTENTS_AT + EXTENTS_LEN + crate::library::STATE <= ARENA);
+/// USB Drive's extent table (USB-6) in the card task's arena: right after
+/// the part the USB transfer buffer takes of it (`orpheus_audio::pool::Use::
+/// Drive`; filled before the pool is lent).
+const EXTENTS_AT: usize = USB_BUFFER - RING;
+const _: () = assert!(EXTENTS_AT + USB_EXTENTS + crate::library::STATE <= ARENA);
 
 /// The extent area of the arena (the card task's view: inside its arena
 /// slice, before the library state).
 fn extent_area(arena: &mut [u8]) -> &mut [u8] {
-    &mut arena[EXTENTS_AT..EXTENTS_AT + EXTENTS_LEN]
+    &mut arena[EXTENTS_AT..EXTENTS_AT + USB_EXTENTS]
 }
 
-/// The extent table the card task filled for USB Drive. Only while the
-/// card is with the USB task, as [`usb_buffer`].
-///
-/// # Safety
-/// As [`usb_buffer`]; the borrow ends before the card goes back.
-pub unsafe fn usb_extents() -> &'static mut [u8] {
-    // SAFETY: see above; the bytes lie after `usb_buffer`'s 64 KiB (the
-    // ring and 48 KiB of the arena) and before the library state, inside
-    // the 8-byte aligned arena.
-    unsafe {
-        core::slice::from_raw_parts_mut((&raw mut POOL.arena).cast::<u8>().add(EXTENTS_AT), EXTENTS_LEN)
-    }
-}
 static mut CACHE: [CacheSlot; 8] = [CacheSlot::EMPTY; 8];
 /// The path walk's directory cache (`/.orpheus/library`, the art cache…:
 /// a walk from the root of a large card takes tens of sector reads).
 static mut WALKS: orpheus_fs::WalkCache = orpheus_fs::WalkCache::EMPTY;
 
 /// The card travels between this task (mounted) and the USB task (card
-/// reader): released on request, handed back when the host lets go.
+/// reader): released on request, handed back when the host lets go. The
+/// pool is lent for the same time (`crate::pool::lend`, taken by the USB
+/// task as a lease).
 pub static CARD_OUT: Channel<CriticalSectionRawMutex, Card, 1> = Channel::new();
 pub static CARD_BACK: Channel<CriticalSectionRawMutex, Card, 1> = Channel::new();
 
@@ -2159,12 +2119,12 @@ async fn pause(
 /// The paused loops' wait (codecs, synth): 200 ms, or speech to take (the
 /// screen reader alone while paused, TTS-3), or an `ls` to answer
 /// ([`PAUSED_CMDS`]).
-pub(super) async fn paused_wait(vol: &mut Volume<'static, Card>) {
+pub(super) async fn paused_wait(vol: &mut Volume<'static, Card>, spare: &mut [u8]) {
     if let Either3::Third(c) = select3(Timer::after_millis(200), speech::wait(), PAUSED_CMDS.receive()).await
     {
         let text = core::str::from_utf8(&c.text[..c.len]).unwrap_or("");
         if let Some(p) = text.strip_prefix("ls ") {
-            Apart(ls(vol, p.trim())).await;
+            Apart(ls(vol, p.trim(), spare)).await;
         }
     }
 }
@@ -2599,11 +2559,12 @@ async fn play_file(
     let end = 'play: loop {
         // While paused, wait for a request (one per pass).
         let polled = if b.paused && !b.fading {
-            let got = match select3(media::PLAY.receive(), media::REQS.receive(), paused_wait(vol)).await {
-                Either3::First(r) => Some(Ok(r)),
-                Either3::Second(r) => Some(Err(r)),
-                Either3::Third(()) => None,
-            };
+            let got =
+                match select3(media::PLAY.receive(), media::REQS.receive(), paused_wait(vol, spare)).await {
+                    Either3::First(r) => Some(Ok(r)),
+                    Either3::Second(r) => Some(Err(r)),
+                    Either3::Third(()) => None,
+                };
             if let Some(e) = Apart(head(&mut b, got, dec, ring, vol, srv, out, spare)).await {
                 break 'play e;
             }
@@ -2761,7 +2722,9 @@ async fn resolve_dir(
     Some((entry, start))
 }
 
-async fn ls(vol: &mut Volume<'static, Card>, path: &str) {
+/// `buf`: a reply's worth of the arena (RAM-1: not in the future, which
+/// lies in the player's while a track is paused).
+async fn ls(vol: &mut Volume<'static, Card>, path: &str, buf: &mut [u8]) {
     let Ok(mut cur) = vol.open_dir(path).await else {
         reply(|w| {
             w.s(b"no such directory");
@@ -2770,7 +2733,7 @@ async fn ls(vol: &mut Volume<'static, Card>, path: &str) {
     };
     let mut e = DirEntry::new();
     use orpheus_proto::devchan::{LS_FOOTER, REPLY_LEN, ls_fits};
-    let mut out = [0u8; REPLY_LEN - LS_FOOTER];
+    let Some(out) = buf.get_mut(..REPLY_LEN - LS_FOOTER) else { return };
     let mut n = 0;
     let mut count = 0;
     while let Ok(true) = vol.read_dir(&mut cur, &mut e).await {
@@ -2807,23 +2770,41 @@ async fn fsize(vol: &mut Volume<'static, Card>, path: &str) {
 
 /// Hand the card (the volume in `slot`) to the USB task and wait for it to
 /// come back, remounted into `slot` (`None` there if the remount failed).
-async fn release(slot: &mut Option<Volume<'static, Card>>, care: Option<StorageRequest>, arena: &mut [u8]) {
+async fn release(
+    slot: &mut Option<Volume<'static, Card>>,
+    care: Option<StorageRequest>,
+    lend: Use,
+    ring: &mut Ring,
+    arena: &mut &'static mut [u8],
+) {
     // Settings › Storage's card work: the card stays here (a format takes
     // the volume out of the slot and mounts it again). Each path polled in
     // a frame of its own: the worst stack chain is the larger, not both.
     match care {
         Some(StorageRequest::Format) => Apart(crate::care::format(slot, arena)).await,
         Some(op) => Apart(crate::care::run(slot, op)).await,
-        None => Apart(to_usb(slot)).await,
+        None => Apart(to_usb(slot, lend, ring, arena)).await,
     }
 }
 
-/// The card to the USB task and back (`release`).
-async fn to_usb(slot: &mut Option<Volume<'static, Card>>) {
+/// The card and the pool to the USB task (`lend`: what it takes the pool
+/// for) and back (`release`).
+async fn to_usb(
+    slot: &mut Option<Volume<'static, Card>>,
+    lend: Use,
+    ring: &mut Ring,
+    arena: &mut &'static mut [u8],
+) {
     let Some(vol) = slot.take() else { return };
     crate::state::CARD_READY.store(false, Ordering::Relaxed);
     media::player_update(|p| p.source = Source::Idle);
     let (card, _) = vol.unmount().await;
+    // The pool goes first: the USB task takes it once it has the card.
+    // From here to `reclaim` this task has no pool: the ring and the arena
+    // are empty.
+    if let Some(mem) = pool::join(ring.s.take_buf(), core::mem::take(arena)) {
+        pool::lend(lend, mem);
+    }
     CARD_OUT.send(card).await;
     // The USB task re-initialised the card before handing it back; the
     // screen reader speaks meanwhile (TTS-3).
@@ -2831,6 +2812,13 @@ async fn to_usb(slot: &mut Option<Volume<'static, Card>>) {
         Either::First(c) => c,
         Either::Second(never) => match never {},
     };
+    // The USB task gave it back before the card (its lease ended with its
+    // personality); if not, this waits for it.
+    if let Some(mem) = pool::reclaim().await {
+        let (r, a) = pool::split(mem);
+        ring.s = StreamRing::new(r);
+        *arena = a;
+    }
     *slot = Apart(mount(card)).await;
     if slot.is_some() {
         crate::state::CARD_READY.store(true, Ordering::Relaxed);
@@ -2873,7 +2861,8 @@ static mut CHAIN: core::mem::MaybeUninit<orpheus_dsp::Chain> = core::mem::MaybeU
 #[inline(never)]
 pub fn init_chain() {
     // SAFETY: before any task runs; afterwards only the audio task uses it.
-    unsafe { (*(&raw mut CHAIN)).write(orpheus_dsp::Chain::new(orpheus_dsp::OutWidth::Bits16, false)) };
+    unsafe { (*(&raw mut CHAIN)).write(orpheus_dsp::Chain::parts(orpheus_dsp::OutWidth::Bits16, false)) }
+        .start();
     // The battery logger's, the step counter's and the radio's state in
     // SRAM3, one after the other, before any task runs (here, not in the
     // resident `main`).
@@ -3518,9 +3507,32 @@ async fn request_flow(
 /// A staging half handed to the card task (`devchan::upload`, PERF-SD):
 /// its bytes << 1 | which half; 0 = none. The two halves are the first
 /// 32 KiB of the decoder arena, idle while the card task runs the upload
-/// loop (and only then is `UPLOADING` set).
+/// loop (and only then is [`GATE`] open).
 static PUT_LEN: AtomicU32 = AtomicU32::new(0);
-static UPLOADING: AtomicBool = AtomicBool::new(false);
+/// Who may touch the halves (`devchan::upload::Gate`, RAM-1): the USB task
+/// enters it to write one; the upload loop closes it and waits until the
+/// USB task has left before the arena is anybody else's.
+static GATE: orpheus_proto::devchan::upload::Gate = orpheus_proto::devchan::upload::Gate::new();
+/// The halves of the open upload (`upload`'s arena); valid inside the gate.
+static STAGING: core::sync::atomic::AtomicPtr<u8> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+/// The upload is closing: a bulk transfer in progress is given up.
+static UPLOAD_ENDS: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
+
+/// Bytes `at..at + n` of the staging halves.
+///
+/// # Safety
+/// The caller is inside [`GATE`] and writes a half that is not handed over
+/// (`PUT_LEN`), or is the upload loop: with a half handed over to it, or
+/// after closing the gate and seeing nobody inside.
+unsafe fn staged(at: usize, n: usize) -> &'static mut [u8] {
+    let at = at.min(2 * STAGE_HALF);
+    let n = n.min(2 * STAGE_HALF - at);
+    // SAFETY: the loop published its arena's first `2 * STAGE_HALF` bytes
+    // (length checked there) for as long as the upload runs; the caller's
+    // promise makes these bytes its own.
+    unsafe { core::slice::from_raw_parts_mut(STAGING.load(Ordering::Acquire).add(at), n) }
+}
 static PUT_SIGNAL: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
     embassy_sync::signal::Signal::new();
 /// The staging state (the USB task's; the card task reads it at the end).
@@ -3535,9 +3547,7 @@ static STAGE: critical_section::Mutex<core::cell::Cell<orpheus_proto::devchan::u
 /// staging half being filled; a full half goes to the card task.
 pub fn put_chunk(seq: u16, data: &[u8]) -> bool {
     use orpheus_proto::devchan::upload::Put;
-    if !UPLOADING.load(Ordering::Acquire) {
-        return false;
-    }
+    let Some(_inside) = GATE.enter() else { return false };
     let busy = PUT_LEN.load(Ordering::Acquire) != 0;
     let d = critical_section::with(|cs| {
         let c = STAGE.borrow(cs);
@@ -3555,17 +3565,18 @@ pub fn put_chunk(seq: u16, data: &[u8]) -> bool {
             at
         }
     };
-    // SAFETY: while UPLOADING is set the card task reads the arena's
-    // staging halves only from a half handed over in PUT_LEN, which
-    // `Stage::put` never fills until the card task cleared PUT_LEN.
-    unsafe { (&mut (*(&raw mut POOL)).arena)[at..at + data.len()].copy_from_slice(data) };
+    // SAFETY: inside the gate; the card task reads a half only once it is
+    // handed over in PUT_LEN, and `Stage::put` never fills that one until
+    // the card task cleared PUT_LEN.
+    let to = unsafe { staged(at, data.len()) };
+    to.copy_from_slice(&data[..to.len()]);
     PUT_SIGNAL.signal(());
     true
 }
 
 /// An upload is open (`fcreate`): chunks or a bulk upload are taken.
 pub fn uploading() -> bool {
-    UPLOADING.load(Ordering::Acquire)
+    GATE.is_open()
 }
 
 /// A bulk upload (PERF-SD round 2, `fput N`): `total` bytes from the
@@ -3575,20 +3586,26 @@ pub fn uploading() -> bool {
 /// handed over as a half of chunks is. `false`: the upload closed, or the
 /// endpoint failed (the host's transfer timed out).
 pub async fn bulk_feed(ep: &mut atj2157_hal::usb::EndpointOut, total: u32) -> bool {
-    use orpheus_proto::devchan::upload::{STAGE_HALF, pieces};
+    use orpheus_proto::devchan::upload::pieces;
+    // Inside for the whole transfer: left when this future ends or is
+    // dropped, after the DMA (the read's guard) has stopped.
+    let Some(_inside) = GATE.enter() else { return false };
     for (half, n) in pieces(u64::from(total)) {
         if !uploading() {
             return false;
         }
         let at = usize::from(half) * STAGE_HALF;
-        // SAFETY: while UPLOADING is set the card task reads a staging half
-        // only after it is handed over in PUT_LEN; this half was handed
-        // over two pieces ago and written before the last piece was handed
-        // over (the wait below), and no chunk fills a half meanwhile (the
-        // host sends either chunks or a bulk upload).
-        let buf = unsafe { &mut (&mut (*(&raw mut POOL)).arena)[at..at + n] };
-        if ep.read_exact(buf).await.is_err() {
-            return false;
+        // SAFETY: inside the gate; the card task reads a half only once it
+        // is handed over in PUT_LEN; this half was handed over two pieces
+        // ago and written before the last piece was handed over (the wait
+        // below), and no chunk fills a half meanwhile (one at a time
+        // inside).
+        let buf = unsafe { staged(at, n) };
+        // The upload can end while the host still sends (another command,
+        // a failed card write): the read is dropped, its DMA with it.
+        match select(ep.read_exact(buf), UPLOAD_ENDS.wait()).await {
+            Either::First(Ok(_)) => {}
+            _ => return false,
         }
         // The other half's card write first.
         while PUT_LEN.load(Ordering::Acquire) != 0 {
@@ -3601,6 +3618,17 @@ pub async fn bulk_feed(ep: &mut atj2157_hal::usb::EndpointOut, total: u32) -> bo
         PUT_SIGNAL.signal(());
     }
     true
+}
+
+/// The upload ends: no more writes into the halves, and the one in progress
+/// (a chunk's copy, a bulk transfer's DMA) over. Only then is the arena
+/// this task's alone again.
+async fn end_staging() {
+    GATE.close();
+    UPLOAD_ENDS.signal(());
+    while GATE.busy() {
+        Timer::after_micros(500).await;
+    }
 }
 
 /// Upload loop (`fcreate PATH`): appends chunks until `fclose` arrives as
@@ -3618,11 +3646,16 @@ async fn upload(vol: &mut Volume<'static, Card>, arena: &mut [u8], path: &str) {
             return;
         }
     };
-    use orpheus_proto::devchan::upload::{STAGE_HALF, Stage};
+    use orpheus_proto::devchan::upload::Stage;
     let mut total = 0u64;
     PUT_LEN.store(0, Ordering::Release);
     critical_section::with(|cs| STAGE.borrow(cs).set(Stage::default()));
-    UPLOADING.store(true, Ordering::Release);
+    // The halves are lent to the USB task until `end_staging`; this loop
+    // reaches them only through `staged` meanwhile.
+    let Some(halves) = arena.get_mut(..2 * STAGE_HALF) else { return };
+    STAGING.store(halves.as_mut_ptr(), Ordering::Release);
+    UPLOAD_ENDS.reset();
+    GATE.open();
     reply(|w| {
         w.s(b"put 0");
     });
@@ -3633,11 +3666,13 @@ async fn upload(vol: &mut Volume<'static, Card>, arena: &mut [u8], path: &str) {
                 let p = PUT_LEN.load(Ordering::Acquire) as usize;
                 if p > 0 {
                     let at = (p & 1) * STAGE_HALF;
-                    let r = vol.write(&mut f, &arena[at..at + (p >> 1)]).await;
+                    // SAFETY: this half was handed over (PUT_LEN) and is not
+                    // written again until PUT_LEN is cleared below.
+                    let r = vol.write(&mut f, unsafe { staged(at, p >> 1) }).await;
                     PUT_LEN.store(0, Ordering::Release);
                     let n = p >> 1;
                     if r.is_err() {
-                        UPLOADING.store(false, Ordering::Release);
+                        end_staging().await;
                         reply(|w| {
                             w.s(b"put write failed");
                         });
@@ -3653,14 +3688,15 @@ async fn upload(vol: &mut Volume<'static, Card>, arena: &mut [u8], path: &str) {
             Either3::Second(c) => Some(c),
             Either3::Third(()) => None,
         };
-        UPLOADING.store(false, Ordering::Release);
+        end_staging().await;
         // What is still staged: a half handed over, then the one filling.
         let st = critical_section::with(|cs| STAGE.borrow(cs).get());
         let p = PUT_LEN.swap(0, Ordering::AcqRel) as usize;
         let mut ok = true;
         for (at, n) in [((p & 1) * STAGE_HALF, p >> 1), (usize::from(st.half) * STAGE_HALF, st.fill)] {
             if n > 0 {
-                ok &= vol.write(&mut f, &arena[at..at + n]).await.is_ok();
+                // SAFETY: the gate is closed and nobody is inside.
+                ok &= vol.write(&mut f, unsafe { staged(at, n) }).await.is_ok();
                 total += n as u64;
             }
         }
@@ -3828,7 +3864,8 @@ enum Idle {
     /// With `care`, Settings › Storage's card work instead of USB
     /// (`care::run` in `release`; one arm, so the task's poll function,
     /// in the `play-pcm` cluster, does not grow).
-    Release { find_dirs: bool, care: Option<StorageRequest> },
+    /// `lend`: what the USB task borrows the pool for.
+    Release { find_dirs: bool, care: Option<StorageRequest>, lend: Use },
     /// The radio's tape (UI-5e), its future polled from the task's poll
     /// function and not through the idle loop's (7 KB, which every one of
     /// the tape's wake-ups loaded again: 2026-11-28, the fault profile's
@@ -3847,12 +3884,10 @@ pub async fn audio() {
     // `release`) its copies made this poll function's frame 2,328 B, under
     // every chain of the card task (VER-10).
     let mut vol: Option<Volume<'static, Card>> = None;
-    let Some((arena, srv)) = Apart(start(&mut vol)).await else { return };
+    let Some((mem, srv)) = Apart(start(&mut vol)).await else { return };
     // Built here, not in `start`: held across its awaits it would take room
     // in that future as well as in this one.
-    // SAFETY: the ring's half of the pool is taken once, here; only this
-    // task uses it (through `ring`; a synth source borrows it from `ring`).
-    let ring_mem: &'static mut [u8] = unsafe { &mut (*(&raw mut POOL)).ring };
+    let (ring_mem, mut arena) = pool::split(mem);
     let mut ring = Ring {
         s: StreamRing::new(ring_mem),
         file: None,
@@ -3866,10 +3901,10 @@ pub async fn audio() {
         match Apart(idle(v, &mut ring, arena, srv)).await {
             Idle::Play(p) => Apart(player_request(v, &mut ring, arena, srv, p)).await,
             Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
-            Idle::Release { find_dirs, care } => {
+            Idle::Release { find_dirs, care, lend } => {
                 // The volume leaves its slot for `release` and comes back
                 // to it (`None` there: the remount failed).
-                Apart(release(&mut vol, care, arena)).await;
+                Apart(release(&mut vol, care, lend, &mut ring, &mut arena)).await;
                 Apart(crate::care::rescue(&mut vol, arena)).await;
                 let Some(v) = vol.as_mut() else { return };
                 Apart(card_back(v, srv, find_dirs)).await;
@@ -3912,29 +3947,28 @@ async fn open_card(slot: &mut Option<Volume<'static, Card>>) -> bool {
     true
 }
 
-/// DAC up, the card opened and mounted into `slot`, the state loaded.
+/// DAC up, the card opened and mounted into `slot`, the state loaded. The
+/// pool (`crate::pool`) and the server are this task's from here on.
 async fn start(slot: &mut Option<Volume<'static, Card>>) -> Option<(&'static mut [u8], &'static mut Server)> {
     // SAFETY: DMA channel 5 is the DAC's.
     unsafe { DmaCh::steal(DAC_CH) }.enable_irq_with(on_dac_dma, Level::Deadline);
     dac::power_up(44100, dac::VOL_0DB - 40);
     atj2157_hal::log::line(b"audio: dac up");
-    // SAFETY: this task is the arena's owner; the USB task borrows it only
-    // while this task waits for the card (`usb_buffer`).
-    let full: &'static mut [u8] = unsafe { &mut (*(&raw mut POOL)).arena };
+    // The arena's last bytes hold the music library's build state (never
+    // lent out). Taken before the card: a format needs a buffer.
+    let (mem, lib_state) = pool::take()?;
     if !Apart(open_card(slot)).await {
-        Apart(crate::care::rescue(slot, full)).await;
+        Apart(crate::care::rescue(slot, mem)).await;
     }
     let vol = slot.as_mut()?;
     crate::state::CARD_READY.store(true, Ordering::Relaxed);
     reply(|w| {
         w.s(b"card: mounted");
     });
-    // The arena's last bytes hold the music library's build state (never lent out).
-    let (arena, lib_state) = full.split_at_mut(ARENA - crate::library::STATE);
     crate::library::init(lib_state);
     let srv = SERVER.take();
     atj2157_hal::log::line(b"audio: mounted, loading state");
-    Apart(load_state(vol, arena, srv)).await;
+    Apart(load_state(vol, mem, srv)).await;
     // The listings' index folder into the walk cache while nothing plays:
     // otherwise the first listing searches the card's root for it during
     // playback (59 ms on the owner's card, 2026-11-25).
@@ -3947,7 +3981,7 @@ async fn start(slot: &mut Option<Volume<'static, Card>>) -> Option<(&'static mut
     Apart(crate::drive::find_dirs(vol)).await;
     atj2157_hal::log::line(b"audio: state loaded");
     Apart(resume_at_start(srv)).await;
-    Some((arena, srv))
+    Some((mem, srv))
 }
 
 /// Settings › Playback › Resume at start-up (VER-13, 05 §6.1): once the UI
@@ -4067,11 +4101,11 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 match srv.pending.take() {
                     Some(Req::Release) => {
                         Apart(hand_over(vol, srv, arena)).await;
-                        return Idle::Release { find_dirs: true, care: None };
+                        return Idle::Release { find_dirs: true, care: None, lend: Use::CardReader };
                     }
                     Some(Req::Care(op)) => {
                         Apart(hand_over(vol, srv, arena)).await;
-                        return Idle::Release { find_dirs: true, care: Some(op) };
+                        return Idle::Release { find_dirs: true, care: Some(op), lend: Use::CardReader };
                     }
                     Some(Req::Image) => {
                         // USB Drive: the file's runs into the arena's
@@ -4083,7 +4117,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                         let ok = m.is_ok();
                         crate::drive::MAPPED.signal(m);
                         if ok {
-                            return Idle::Release { find_dirs: true, care: None };
+                            return Idle::Release { find_dirs: true, care: None, lend: Use::Drive };
                         }
                     }
                     _ => {}
@@ -4110,7 +4144,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         let text = core::str::from_utf8(&cmd.text[..cmd.len]).unwrap_or("");
         if text == "release" {
             Apart(hand_over(vol, srv, arena)).await;
-            return Idle::Release { find_dirs: false, care: None };
+            return Idle::Release { find_dirs: false, care: None, lend: Use::CardReader };
         } else if let Some(arg) = text.strip_prefix("playdir ") {
             // The player's queue on a folder, as Files → OK (in folder
             // order: shuffle off, for repeatable tests).
@@ -4126,7 +4160,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 }),
             }
         } else if let Some(p) = text.strip_prefix("ls ") {
-            Apart(ls(vol, p.trim())).await;
+            Apart(ls(vol, p.trim(), arena)).await;
         } else if let Some(a) = text.strip_prefix("synth") {
             Apart(synth::command(a.trim(), ring, arena)).await;
         } else if let Some(p) = text.strip_prefix("play ") {

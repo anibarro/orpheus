@@ -3,6 +3,7 @@
 use atj2157_hal::dma;
 use atj2157_hal::sd::{self, Error, Sd};
 pub use orpheus_fs::BlockDevice;
+use static_cell::ConstStaticCell;
 
 /// Card read and write operations (wrapping; only differences mean
 /// anything: the word is not cleared at boot): the battery logger's
@@ -49,10 +50,19 @@ use crate::pins;
 #[repr(C, align(4))]
 struct Bounce([u8; 512]);
 
+/// The one card's bounce block (SRAM0, where the SD DMA reaches). A static
+/// of its own and not part of [`Card`] (RAM-1, 2026-12-25): the card moves
+/// by value between the card task's volume, `CARD_OUT`, the USB task and
+/// `CARD_BACK`, and each of those places (and the futures in between) kept
+/// 512 B of static RAM for a block only one of them ever holds.
+static BOUNCE: ConstStaticCell<Bounce> = ConstStaticCell::new(Bounce([0; 512]));
+
+/// The microSD card. There is one: [`Card::open`] takes [`BOUNCE`], so a
+/// second call fails; whoever holds the `Card` holds the block.
 pub struct Card {
     sd: Sd,
     blocks: u32,
-    bounce: Bounce,
+    bounce: &'static mut Bounce,
     pub bounced: u32,
 }
 
@@ -62,15 +72,17 @@ fn dma_ok(p: *const u8, len: usize) -> bool {
 }
 
 impl Card {
-    /// Power the host up and initialise the card.
+    /// Power the host up and initialise the card. Once: a second call (also
+    /// after a failed first one) is [`Error::Unsupported`].
     pub async fn open() -> Result<Self, Error> {
+        let bounce = BOUNCE.try_take().ok_or(Error::Unsupported)?;
         // SAFETY: channel 4 is the SD channel (01-hardware §6).
         let mut sd = Sd::new(&sd::Pins { pads: &pins::SD_PADS, func: pins::SD_FUNC }, unsafe {
             dma::Channel::steal(4)
         });
         sd.init_card().await?;
         let blocks = sd.blocks().min(u64::from(u32::MAX)) as u32;
-        Ok(Self { sd, blocks, bounce: Bounce([0; 512]), bounced: 0 })
+        Ok(Self { sd, blocks, bounce, bounced: 0 })
     }
 
     /// Reset the host controller and initialise the card again (after the

@@ -165,6 +165,66 @@ pub mod upload {
         })
     }
 
+    /// Who may touch the staging halves (RAM-1): they are the decoder
+    /// arena, lent for one upload. The card task opens the gate, the USB
+    /// side enters it for as long as it writes a half (a chunk's copy, a
+    /// bulk transfer with its DMA), and the card task closes it and waits
+    /// until nobody is inside ([`Gate::busy`]) before the arena is used
+    /// for anything else.
+    ///
+    /// Two bits in one atomic, so that "is it open" and "I am inside" are
+    /// one step: an entry either comes before the close, which then sees
+    /// it, or finds the gate closed.
+    #[derive(Debug, Default)]
+    pub struct Gate(core::sync::atomic::AtomicU8);
+
+    const OPEN: u8 = 1;
+    const INSIDE: u8 = 2;
+
+    /// Inside the gate; leaves when dropped.
+    #[derive(Debug)]
+    pub struct Inside<'a>(&'a Gate);
+
+    impl Gate {
+        #[must_use]
+        pub const fn new() -> Self {
+            Self(core::sync::atomic::AtomicU8::new(0))
+        }
+
+        /// The card task: an upload starts. Not while somebody is inside.
+        pub fn open(&self) {
+            self.0.fetch_or(OPEN, core::sync::atomic::Ordering::AcqRel);
+        }
+
+        /// The card task: no more entries.
+        pub fn close(&self) {
+            self.0.fetch_and(!OPEN, core::sync::atomic::Ordering::AcqRel);
+        }
+
+        #[must_use]
+        pub fn is_open(&self) -> bool {
+            self.0.load(core::sync::atomic::Ordering::Acquire) & OPEN != 0
+        }
+
+        /// Somebody is inside: the halves are not the card task's yet.
+        #[must_use]
+        pub fn busy(&self) -> bool {
+            self.0.load(core::sync::atomic::Ordering::Acquire) & INSIDE != 0
+        }
+
+        /// The USB side: enter, if the gate is open and nobody is inside.
+        pub fn enter(&self) -> Option<Inside<'_>> {
+            use core::sync::atomic::Ordering::{AcqRel, Acquire};
+            self.0.compare_exchange(OPEN, OPEN | INSIDE, AcqRel, Acquire).ok().map(|_| Inside(self))
+        }
+    }
+
+    impl Drop for Inside<'_> {
+        fn drop(&mut self) {
+            self.0.0.fetch_and(!INSIDE, core::sync::atomic::Ordering::AcqRel);
+        }
+    }
+
     /// What to do with one chunk.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Put {
@@ -566,6 +626,33 @@ mod tests {
 
     /// A bulk upload's pieces cover the file exactly, half 0 first, the
     /// halves in turn, none longer than a half.
+    /// RAM-1, 2026-12-25 (found reading the code, not seen on a player): an
+    /// upload ended by another command only cleared its "uploading" flag;
+    /// the bulk transfer in progress kept its DMA on the staging half (up
+    /// to its 2 s limit) while the arena already belonged to the next user,
+    /// a decoder. The upload now closes the gate and waits until the USB
+    /// side is out.
+    #[test]
+    fn regress_upload_ended_under_a_transfer() {
+        use super::upload::Gate;
+        let g = Gate::new();
+        assert!(!g.is_open() && g.enter().is_none(), "closed until an upload opens it");
+        g.open();
+        let dma = g.enter().expect("open");
+        // One writer at a time.
+        assert!(g.enter().is_none());
+        // The upload ends in the middle of the transfer: nobody enters any
+        // more, and the arena is not free before the transfer has stopped.
+        g.close();
+        assert!(!g.is_open() && g.busy());
+        drop(dma);
+        assert!(!g.busy() && g.enter().is_none());
+        // The next upload.
+        g.open();
+        drop(g.enter().expect("open again"));
+        assert!(g.is_open() && !g.busy());
+    }
+
     #[test]
     fn bulk_upload_pieces() {
         use upload::{STAGE_HALF, pieces};

@@ -165,6 +165,21 @@ pub enum Status {
     Locked { kind: SecretKind, failures: u32 },
 }
 
+/// The nonce of generation `generation` under `key` with fresh entropy
+/// `random`. In a frame of its own: its HMAC state stayed on the stack
+/// under the entropy pool's own hashing (RAM-1, the UI task's deepest path).
+#[inline(never)]
+fn nonce_for(key: &[u8; 32], generation: u32, random: &[u8; 32]) -> Option<[u8; 24]> {
+    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(key).ok()?;
+    m.update(b"orpheus-otp/nonce");
+    m.update(&generation.to_le_bytes());
+    m.update(random);
+    let n = m.finalize().into_bytes();
+    let mut out = [0u8; 24];
+    out.copy_from_slice(&n[..24]);
+    Some(out)
+}
+
 /// The vault sector and the attempt bookkeeping. Holds no secrets.
 pub struct Vault<S: Storage> {
     storage: S,
@@ -455,17 +470,13 @@ impl<S: Storage> Vault<S> {
         let generation = le32(&self.hdr, O_GEN).wrapping_add(1);
         let mut random = [0u8; 32];
         rng.fill(&mut random);
-        let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(key).map_err(|_| VaultError::Corrupt)?;
-        m.update(b"orpheus-otp/nonce");
-        m.update(&generation.to_le_bytes());
-        m.update(&random);
-        let n = m.finalize().into_bytes();
+        let n = nonce_for(key, generation, &random).ok_or(VaultError::Corrupt)?;
         let mut h = self.hdr;
         h[O_GEN..O_GEN + 4].copy_from_slice(&generation.to_le_bytes());
         h[O_LEN..O_LEN + 2].copy_from_slice(&(plain.len() as u16).to_le_bytes());
         h[O_LEN + 2] = 0;
         h[O_LEN + 3] = 0;
-        h[O_NONCE..O_NONCE + 24].copy_from_slice(&n[..24]);
+        h[O_NONCE..O_NONCE + 24].copy_from_slice(&n);
         let nonce = XNonce::try_from(&h[O_NONCE..O_NONCE + 24]).map_err(|_| VaultError::Corrupt)?;
         let c = cipher(key);
         let tag = c

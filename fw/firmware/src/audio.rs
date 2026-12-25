@@ -1122,7 +1122,8 @@ impl PcmOut {
             self.waited = now;
             self.chored = false;
         }
-        self.share.waited(t0, now);
+        let slept = pace::slept(now.wrapping_sub(t0), atj2157_hal::wake::thread_asleep());
+        self.share.waited(t0, now, slept);
         self.after_half();
     }
 
@@ -1222,12 +1223,9 @@ impl PcmOut {
         TURNS.fetch_add(1, Ordering::Relaxed);
         atj2157_hal::wdt::note_turn();
         let now = now32();
-        if now.wrapping_sub(t0) < pace::TURN_US {
-            self.rested();
-        } else {
-            (self.waited, self.chored) = (now, false);
-            self.share.waited(t0, now);
-        }
+        (self.waited, self.chored) = (now, false);
+        // The turn cleared the mark at its start: it is no older.
+        self.share.waited(t0, now, atj2157_hal::wake::thread_asleep());
     }
 
     /// Thread mode had all the time it wanted until now (it slept, or the

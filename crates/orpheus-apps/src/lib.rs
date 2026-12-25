@@ -210,10 +210,11 @@ impl App {
             // Not in the firmware yet (SEQ-1: no synth on the player).
             #[cfg(feature = "seq")]
             App::Sequencer => false,
-            // Only in a firmware built with its feature `jack` (off: the RAM
-            // budget; the output is not measured either, U-AUD-15).
+            // Not in the firmware yet (its feature `jack` is off: no room; an
+            // image built with it shows the app all the same,
+            // `app_available`).
             #[cfg(feature = "jack")]
-            App::JackTools => true,
+            App::JackTools => false,
         }
     }
 
@@ -241,6 +242,11 @@ mod tests {
         for a in App::ALL {
             #[cfg(feature = "seq")]
             if a == App::Sequencer {
+                continue;
+            }
+            // Not in the shipped firmware (its feature `jack` is off).
+            #[cfg(feature = "jack")]
+            if a == App::JackTools {
                 continue;
             }
             assert!(a.on_player(), "{a:?} missing from the player's Home");

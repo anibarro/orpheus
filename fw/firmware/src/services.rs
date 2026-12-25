@@ -2072,6 +2072,10 @@ impl SystemService for Fw {
         // The list itself: `App::on_player` (host-tested). Books is in it
         // when the image has it (the feature `books`, on by default since
         // BOOK-1/2, 2026-11-27; without it `App::Books` does not exist).
+        #[cfg(feature = "jack")]
+        if app == App::JackTools {
+            return true;
+        }
         app.on_player()
     }
     fn dual_boot(&self) -> bool {

@@ -6,8 +6,8 @@
 
 A new firmware for the **Yoton YM03** MP3 player, written from scratch in
 Rust on [Embassy](https://embassy.dev). It plays MP3, FLAC, Ogg Vorbis,
-Opus, Speex, WavPack, Monkey's Audio and WAV with gapless joins and an
-equaliser, and MIDI files through its own synthesiser; sorts folders of thousands of files, builds a
+Opus, Speex and WAV with gapless joins and an equaliser, and MIDI files
+through its own synthesiser; sorts folders of thousands of files, builds a
 music library, tunes FM radio, records, shows pictures, reads books, plays
 five games, counts steps and sends music to Bluetooth headphones, on a
 128 × 128 screen with 320 KiB of RAM. A screen reader with its own speech

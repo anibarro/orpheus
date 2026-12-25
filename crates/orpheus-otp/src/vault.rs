@@ -66,7 +66,8 @@
 //! happen only when entries change, an HOTP counter advances, the PIN or
 //! passphrase changes, or (rarely) for bitmap compaction.
 //!
-//! With a **journal sector** ([`Storage::has_journal`], OTP-2b) no cut loses
+//! With a **journal sector** ([`Storage::has_journal`], OTP-2b; feature
+//! `otp-entry`, without which the journal is not looked at) no cut loses
 //! anything. The journal holds the same format; every write is
 //!
 //! 1. the new sector into the journal, read back, then its commit word;
@@ -127,8 +128,10 @@ const O_PAYLOAD: usize = 256;
 pub const PAYLOAD_MAX: usize = SECTOR - O_PAYLOAD;
 const REC_FIXED: usize = 16;
 /// Where the journal sector starts ([`Storage::has_journal`]).
+#[cfg(feature = "otp-entry")]
 const JOURNAL: u32 = SECTOR as u32;
 /// Bytes compared or copied at a time between the sectors (on the stack).
+#[cfg(feature = "otp-entry")]
 const STEP: usize = 64;
 
 /// The vault sector. Offsets are relative to the sector start.
@@ -301,6 +304,7 @@ impl<S: Storage> Vault<S> {
     /// a reboot does not shorten it.
     pub async fn load(&mut self, now_ms: u64) -> Result<Status, VaultError<S::Error>> {
         self.valid = false;
+        #[cfg(feature = "otp-entry")]
         if self.storage.has_journal() {
             self.recover().await?;
         }
@@ -356,7 +360,7 @@ impl<S: Storage> Vault<S> {
     /// Every write survives a power cut (a journal sector is there).
     #[must_use]
     pub fn has_journal(&self) -> bool {
-        self.storage.has_journal()
+        cfg!(feature = "otp-entry") && self.storage.has_journal()
     }
 
     /// Record an attempt (persisted before anything else) and start the key
@@ -555,6 +559,7 @@ impl<S: Storage> Vault<S> {
         self.hdr = [0xFF; HDR];
         // The journal first: a cut between the two leaves the vault, which
         // can be wiped again; the other way round it would come back.
+        #[cfg(feature = "otp-entry")]
         if self.storage.has_journal() {
             self.retire().await?;
         }
@@ -578,12 +583,38 @@ impl<S: Storage> Vault<S> {
 
     /// Write a sealed sector (module docs, "Power cuts"). `h`'s commit
     /// word is not looked at: it is programmed last.
+    #[cfg(feature = "otp-entry")]
     async fn write_sector(&mut self, h: &[u8; HDR], payload: &[u8]) -> Result<(), VaultError<S::Error>> {
-        if !self.storage.has_journal() {
-            self.storage.erase().await.map_err(VaultError::Storage)?;
-            self.program_body(0, h, payload).await?;
-            return self.commit(0).await;
+        if self.storage.has_journal() {
+            return self.write_journalled(h, payload).await;
         }
+        self.storage.erase().await.map_err(VaultError::Storage)?;
+        self.program_body(0, h, payload).await?;
+        self.commit(0).await
+    }
+
+    /// The same without the journal's code, in one future: split like the
+    /// one above it cost the firmware 0.4 KB of code and 96 B of stack
+    /// under the sealing, and it has neither to spare.
+    #[cfg(not(feature = "otp-entry"))]
+    async fn write_sector(&mut self, h: &[u8; HDR], payload: &[u8]) -> Result<(), VaultError<S::Error>> {
+        let st = &mut self.storage;
+        st.erase().await.map_err(VaultError::Storage)?;
+        st.program(0, &h[..O_COMMIT]).await.map_err(VaultError::Storage)?;
+        let whole = payload.len() / 4 * 4;
+        if whole > 0 {
+            st.program(O_PAYLOAD as u32, &payload[..whole]).await.map_err(VaultError::Storage)?;
+        }
+        if whole < payload.len() {
+            let mut tail = [0xFFu8; 4];
+            tail[..payload.len() - whole].copy_from_slice(&payload[whole..]);
+            st.program((O_PAYLOAD + whole) as u32, &tail).await.map_err(VaultError::Storage)?;
+        }
+        st.program(O_COMMIT as u32, &[0; 4]).await.map_err(VaultError::Storage)
+    }
+
+    #[cfg(feature = "otp-entry")]
+    async fn write_journalled(&mut self, h: &[u8; HDR], payload: &[u8]) -> Result<(), VaultError<S::Error>> {
         self.retire().await?;
         self.program_body(JOURNAL, h, payload).await?;
         if !self.holds(JOURNAL, h, payload).await? {
@@ -608,6 +639,7 @@ impl<S: Storage> Vault<S> {
     }
 
     /// Header (without the commit word) and payload into an erased sector.
+    #[cfg(feature = "otp-entry")]
     async fn program_body(
         &mut self,
         base: u32,
@@ -628,6 +660,7 @@ impl<S: Storage> Vault<S> {
         Ok(())
     }
 
+    #[cfg(feature = "otp-entry")]
     async fn commit(&mut self, base: u32) -> Result<(), VaultError<S::Error>> {
         self.storage.program(base + O_COMMIT as u32, &[0; 4]).await.map_err(VaultError::Storage)
     }
@@ -636,6 +669,7 @@ impl<S: Storage> Vault<S> {
 
     /// The sector at `base` holds this header (without its commit word) and
     /// this payload.
+    #[cfg(feature = "otp-entry")]
     async fn holds(
         &mut self,
         base: u32,
@@ -659,12 +693,14 @@ impl<S: Storage> Vault<S> {
 
     /// Make the journal sector blank. The magic goes first: a cut while it
     /// is being erased must not leave something that reads as a journal.
+    #[cfg(feature = "otp-entry")]
     async fn retire(&mut self) -> Result<(), VaultError<S::Error>> {
         self.storage.program(JOURNAL, &[0; 4]).await.map_err(VaultError::Storage)?;
         self.storage.erase_journal().await.map_err(VaultError::Storage)
     }
 
     /// Finish the write a power cut interrupted.
+    #[cfg(feature = "otp-entry")]
     async fn recover(&mut self) -> Result<(), VaultError<S::Error>> {
         let mut h = [0u8; HDR];
         self.storage.read(JOURNAL, &mut h).await.map_err(VaultError::Storage)?;
@@ -704,6 +740,7 @@ impl<S: Storage> Vault<S> {
 
     /// The vault sector is committed and equals the journal: header,
     /// commit word and `len` payload bytes.
+    #[cfg(feature = "otp-entry")]
     async fn sectors_agree(&mut self, len: usize) -> Result<bool, VaultError<S::Error>> {
         let (mut a, mut b) = ([0u8; STEP], [0u8; STEP]);
         for (from, to) in [(0, HDR), (O_PAYLOAD, O_PAYLOAD + len)] {
@@ -722,6 +759,7 @@ impl<S: Storage> Vault<S> {
     }
 
     /// Copy the journal over the vault sector, the commit word last.
+    #[cfg(feature = "otp-entry")]
     async fn copy_journal(&mut self, len: usize) -> Result<(), VaultError<S::Error>> {
         self.storage.erase().await.map_err(VaultError::Storage)?;
         for (from, to) in [(0, O_COMMIT), (O_PAYLOAD, O_PAYLOAD + len.next_multiple_of(4))] {

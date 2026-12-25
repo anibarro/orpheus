@@ -270,3 +270,29 @@ fn a_masked_field_is_never_described() {
         assert_eq!(d.focus.unwrap().value.as_str(), count);
     }
 }
+
+/// With the display turned by 180° the arrows follow it.
+#[test]
+fn turned_round_it_types_the_same() {
+    let typed = type_text("Az 9~");
+    let upright = sim(&format!("set:vault=unlocked {APP} menu down ok wait:50 {typed} wait:50"));
+    let swap = |s: &str| {
+        s.split(' ')
+            .map(|w| match w.split_once('*').map_or((w, ""), |(k, n)| (k, n)) {
+                ("up", n) => format!("down*{n}"),
+                ("down", n) => format!("up*{n}"),
+                ("prev", n) => format!("next*{n}"),
+                ("next", n) => format!("prev*{n}"),
+                _ => w.to_string(),
+            })
+            .map(|w| w.trim_end_matches('*').to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let script = format!("set:vault=unlocked {APP} menu down ok wait:50 {typed} wait:50");
+    let turned = sim(&format!("set:0x0309=1 {}", swap(&script)));
+    assert_eq!(turned.sys.draft().text(), "Az 9~");
+    let mut p = turned.panel();
+    p.reverse();
+    assert!(p == upright.panel(), "the same picture, turned");
+}

@@ -85,6 +85,12 @@ const GRID: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 down ok wait
 const DRIVE: &str = "down*2 next ok wait:100 expect-screen:UsbDrive";
 const GAMES: &str = "set:games=on set:gameseed=7 prev*3 ok wait:100 expect-screen:Games";
 
+/// The Authenticator with its typed parts (OTP-2b).
+const TYPED: &str = "set:otpentry=on goto:Authenticator wait:100";
+/// Up to a new account's secret.
+const TO_SECRET: &str = "set:vault=unlocked set:otpentry=on goto:Authenticator wait:100 menu down ok wait:50 \
+     ok hold:ok wait:50 ok hold:ok wait:50";
+
 /// (what, journey from a fresh simulator): together every screen.
 fn lint_journeys() -> Vec<(&'static str, String)> {
     let mut v: Vec<(&'static str, String)> = vec![
@@ -138,6 +144,16 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("authenticator", "set:vault=unlocked goto:Authenticator wait:100".into()),
         ("authenticator code", "set:vault=unlocked goto:Authenticator wait:100 ok wait:50".into()),
         ("authenticator pad", "goto:Authenticator wait:100".into()),
+        ("authenticator set-up", format!("{TYPED} wait:50")),
+        ("passphrase", format!("set:vault=phrase-locked {TYPED}")),
+        ("passphrase typed", format!("set:vault=phrase-locked {TYPED} ok*3 next")),
+        ("new passphrase", format!("{TYPED} next ok wait:50 ok hold:ok wait:50")),
+        ("account by hand", format!("set:vault=unlocked {TYPED} menu down ok wait:50")),
+        ("account symbols", format!("set:vault=unlocked {TYPED} menu down ok wait:50 menu down*2")),
+        ("account secret", format!("{TO_SECRET} ok*2")),
+        ("account form", format!("{TO_SECRET} ok*8 hold:ok wait:50 down*3")),
+        ("account check", format!("{TO_SECRET} ok*8 hold:ok wait:50 up ok wait:50")),
+        ("rename", format!("set:vault=unlocked {TYPED} menu down*3 ok wait:50")),
         ("usb drive", DRIVE.into()),
         ("drive files", format!("{DRIVE} ok wait:100 expect-screen:DriveFiles")),
         ("drive options", format!("{DRIVE} ok wait:100 expect-screen:DriveFiles down ok expect-screen:DriveOptions")),

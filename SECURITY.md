@@ -38,8 +38,13 @@ limits:
 * **A 4–8 digit PIN only stops casual access through the menus.** Someone
   who has the player and a cable can copy the flash and try every PIN
   offline. Only a **long passphrase** would protect the secrets against
-  that, and passphrases are **not built yet**. The app says that a PIN
+  that. Passphrases are built and tested in the simulator but **not in the
+  player's firmware yet** (feature `otp-entry`). The app says that a PIN
   stops casual use, not someone with a cable.
+* A passphrase protects a copied flash as well as it resists guessing: each
+  guess costs an attacker 6,000 rounds of HMAC-SHA-256, which a graphics
+  card does very roughly a million times a second. Use several random words,
+  not a sentence from a book.
 * There is no secure element. The feature must never be described as
   hardware-backed.
 * Wrong-PIN delays (1 s doubling to 5 min) only slow down guessing on the

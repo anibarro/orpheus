@@ -22,6 +22,7 @@ const HEAD_OTP_URI: usize = 64;
 const HEAD_OTP_VAULT: usize = 64;
 /// Head bytes swept for `otp_journal`: the flags, the operations and the
 /// first fields of the journal's header (magic, version, parameters).
+#[cfg(feature = "otp-entry")]
 const HEAD_OTP_JOURNAL: usize = 36;
 
 #[test]
@@ -40,6 +41,7 @@ fn otp_vault_seeds_swept() {
     }
 }
 
+#[cfg(feature = "otp-entry")]
 #[test]
 fn otp_journal_seeds_swept() {
     // The fourteen `cut-*` seeds differ in one byte: one of them is enough

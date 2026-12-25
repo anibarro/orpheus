@@ -253,6 +253,7 @@ scrambled resource; the NOR driver reads it with the hardware descrambler on.
 | `0x200000–0x3FFFFF` | slot B (2 MiB; the updater writes the inactive slot) |
 | `0x400000–0x63FFFF` | resources: font pack generated from an open font (GNU Unifont, same 33-byte record format), language packs, wallpapers |
 | `0x640000–0x7CFFFF` | reserved |
+| `0x7D9000–0x7D9FFF` | the vault's journal (OTP-2b, 06 §5.2; only a firmware with `otp-entry` writes it) |
 | `0x7D0000–0x7DEFFF` | settings, vault, step history |
 | `0x7DF000–0x7DFFFF` | stage 2 |
 | `0x7E0000–0x7FFFFF` | spare |

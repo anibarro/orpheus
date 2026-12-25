@@ -217,6 +217,38 @@ pub trait Screen {
 | `Tabs` | Up to 4 labelled tabs under the status bar; Prev/Next switch |
 | `BigValue` | Large-numeral field with unit and caption (clock, steps, frequency) |
 
+**As built (OTP-2b, 2026-12-25): `TextEntry`** (`orpheus_ui::widgets::
+text_entry`). The caller owns the text (`TextBuf<N>`, wiped when dropped,
+cleared or shortened) and passes it with each key and each draw; the widget
+holds only the cursor. It knows nothing of its caller, so playlist names and
+renamed files can use it (`Charset::FileName`; strings `Type…`, `Discard…`
+behind `orpheus-apps`' feature `text-entry`).
+
+* 4 × 10 keys. Letters (`a`–`z . - _ @`), numbers, symbols: every printable
+  ASCII character can be typed. Bottom row: shift (one letter; twice: lock;
+  on the other layers: back to letters), the other layer, space, caret left
+  and right, delete, cancel, done. Base32: one layer, `A`–`Z 2`–`7`.
+* Up/Down/Prev/Next move and go round the edges, also held; OK presses the
+  key; **hold OK = done** (on the delete key: delete everything); Back
+  deletes before the caret, on an empty field it cancels; Menu switches the
+  layer (`Wants::menu_key`). Hold Back and hold Menu stay the shell's.
+* Limits: bytes (the buffer), fewest characters (`min`). `FileName` dims and
+  refuses `" * / : < > ? \ |` and control characters, and at the end a name
+  that is empty or ends with a dot or a space (what `orpheus-fs` refuses;
+  a test compares the two).
+* Cancel tells the caller, which typed into a copy and keeps the old value;
+  changed text is asked about ("Discard the text?").
+* **Masked**: dots; the character just typed is shown for 1 s or until the
+  next key.
+* **Screen reader**: the prompt, the text (a masked one only as "5
+  characters", the revealed one included) and the key under the cursor. The
+  focused key **is** spoken in a masked field, as on the PIN pad: without it
+  the field cannot be used blind. Whoever listens hears where the cursor
+  goes, not which key is pressed; use earphones.
+* Large text: the 16 px face (both sizes: ten keys a row leave no more).
+* Not built: accented letters and other scripts (a text that has them keeps
+  them and is edited by the character).
+
 **As built (UI-8, 2026-11-24): list roll-around.** The setting is
 Settings › Display › List roll-around (`0x030C`, toggle, **on by default**,
 between Clock in status bar and Home screen). `orpheus_ui::shell::System::
@@ -1164,6 +1196,23 @@ threat model in 06-connectivity §"Authenticator".
   the Time zone setting), labelled "UTC" (it showed the local time with
   that label until 2026-11-27, `regress_auth_time_check_shows_utc`);
   offset, synchronisation and drift are not shown.
+* *As built (OTP-2b, 2026-12-25), behind the feature `otp-entry`: off in the
+  firmware (no room for code), in the simulator with `set:otpentry=on`.*
+  Menu › **Add by hand…**: site, name, secret (masked; its characters are
+  counted; spaces and case do not matter), then a form with type, digits,
+  period and algorithm, then **the code, before anything is saved**, to
+  compare with another device or the site. Without a clock a time-based
+  account can be saved unchecked. A counter-based one shows the code of
+  counter 0 and is saved at 1 (a code is never shown twice); another start
+  is only possible by import. **Rename…** changes site and name. A twin or a
+  full vault is refused with the text kept.
+  **Passphrase**: set-up asks "PIN or passphrase?" (PIN focused); Menu › Use
+  passphrase… / New passphrase… / Use a PIN…. 12–64 ASCII characters, at
+  least 5 different ones, not digits only; typed twice. Same back-off and
+  relock as the PIN; the text typed is gone after a wrong one. What is typed
+  lives in the service (`orpheus_apps::auth_draft`), survives the quick
+  panel and Home, and is wiped when the vault locks, when the screen goes
+  off, after 60 s without a key and before a reboot into ADFU.
 * Codes depend on correct UTC. The clock can be set from the host tool, from
   RDS clock time, or by hand; the app shows a warning strip if the RTC lost
   power since the last set.

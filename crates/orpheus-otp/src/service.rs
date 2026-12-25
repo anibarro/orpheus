@@ -212,6 +212,18 @@ pub struct Authenticator<S: Storage> {
     hotp: Option<(u8, Code)>,
 }
 
+/// A write's result: `?`, and with the journal first
+/// [`Authenticator::settle`]. A macro, not a function, because without the
+/// journal it must cost the firmware nothing.
+macro_rules! saved {
+    ($s:ident, $now:expr, $f:expr) => {{
+        let r = $f.await;
+        #[cfg(feature = "otp-entry")]
+        let r = $s.saved(r, $now).await;
+        r?
+    }};
+}
+
 type R<T, S> = Result<T, VaultError<<S as Storage>::Error>>;
 
 impl<S: Storage> Authenticator<S> {
@@ -488,6 +500,7 @@ impl<S: Storage> Authenticator<S> {
                 // The old key still opens the vault unless the
                 // write was torn.
                 self.key = Some(old);
+                #[cfg(feature = "otp-entry")]
                 self.settle(now_ms).await;
                 Event::Failed
             }
@@ -497,6 +510,7 @@ impl<S: Storage> Authenticator<S> {
     /// After a write that failed: if it was past its point of no return
     /// (the journal holds the new vault), lock and read the vault again,
     /// which finishes it. The key held may not be the vault's any more.
+    #[cfg(feature = "otp-entry")]
     async fn settle(&mut self, now_ms: u64) {
         if self.vault.has_journal() && !self.vault.is_valid() {
             self.lock();
@@ -551,8 +565,7 @@ impl<S: Storage> Authenticator<S> {
         self.mix(&now_ms.to_le_bytes());
         let k = self.key.as_ref().ok_or(VaultError::NoVault)?;
         let mut p = self.vault.open(k, scratch).await?;
-        let r = self.vault.hotp_next_payload(k, &mut p, i, &mut self.pool).await;
-        let c = self.saved(r, now_ms).await?;
+        let c = saved!(self, now_ms, self.vault.hotp_next_payload(k, &mut p, i, &mut self.pool));
         self.hotp = Some((u8::try_from(i).unwrap_or(0), c));
         Ok(c)
     }
@@ -563,8 +576,7 @@ impl<S: Storage> Authenticator<S> {
         let k = self.key.as_ref().ok_or(VaultError::NoVault)?;
         let mut p = self.vault.open(k, scratch).await?;
         p.remove(i)?;
-        let r = self.vault.save_payload(k, &mut p, &mut self.pool).await;
-        self.saved(r, now_ms).await?;
+        saved!(self, now_ms, self.vault.save_payload(k, &mut p, &mut self.pool));
         self.count = u8::try_from(p.len()).unwrap_or(0);
         self.hotp = match self.hotp {
             Some((h, _)) if usize::from(h) == i => None,
@@ -580,8 +592,7 @@ impl<S: Storage> Authenticator<S> {
         let k = self.key.as_ref().ok_or(VaultError::NoVault)?;
         let mut p = self.vault.open(k, scratch).await?;
         p.swap_next(i)?;
-        let r = self.vault.save_payload(k, &mut p, &mut self.pool).await;
-        self.saved(r, now_ms).await?;
+        saved!(self, now_ms, self.vault.save_payload(k, &mut p, &mut self.pool));
         self.hotp = match self.hotp {
             Some((h, c)) if usize::from(h) == i => Some((h + 1, c)),
             Some((h, c)) if usize::from(h) == i + 1 => Some((h - 1, c)),
@@ -620,8 +631,7 @@ impl<S: Storage> Authenticator<S> {
             }
         }
         if rep.added > 0 {
-            let r = self.vault.save_payload(k, &mut p, &mut self.pool).await;
-            self.saved(r, now_ms).await?;
+            saved!(self, now_ms, self.vault.save_payload(k, &mut p, &mut self.pool));
             self.count = u8::try_from(p.len()).unwrap_or(0);
         }
         Ok(rep)
@@ -637,8 +647,7 @@ impl<S: Storage> Authenticator<S> {
             return Ok(false);
         }
         p.push(e)?;
-        let r = self.vault.save_payload(k, &mut p, &mut self.pool).await;
-        self.saved(r, now_ms).await?;
+        saved!(self, now_ms, self.vault.save_payload(k, &mut p, &mut self.pool));
         self.count = u8::try_from(p.len()).unwrap_or(0);
         Ok(true)
     }
@@ -662,12 +671,12 @@ impl<S: Storage> Authenticator<S> {
         if p.twin(i) {
             return Ok(false);
         }
-        let r = self.vault.save_payload(k, &mut p, &mut self.pool).await;
-        self.saved(r, now_ms).await?;
+        saved!(self, now_ms, self.vault.save_payload(k, &mut p, &mut self.pool));
         Ok(true)
     }
 
     /// The result of a write, after [`settle`](Self::settle).
+    #[cfg(feature = "otp-entry")]
     async fn saved<T>(&mut self, r: R<T, S>, now_ms: u64) -> R<T, S> {
         if r.is_err() {
             self.settle(now_ms).await;

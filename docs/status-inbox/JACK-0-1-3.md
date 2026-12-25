@@ -59,6 +59,10 @@ Without the feature every section keeps its size to the byte.
   8,944 B, 3,032 B more than the image's worst); written in place now. Found
   by `xtask stack`; that check is its regression test, with the feature on.
 
+`App::on_player` says no for Jack tools (as for the Sequencer) until the
+feature is on in the shipped image; turning it on changes Home's positions
+that `xtask`'s soak and suite tests expect.
+
 **Decisions made here, to confirm**
 
 * Until U-AUD-15/16 are measured: no constant level, no 96 kHz, nothing above

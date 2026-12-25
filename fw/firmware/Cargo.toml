@@ -63,6 +63,11 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
+# Now Playing › Speed (AU-6, 04 §5.1): the time stretch between the DSP
+# chain and the PCM ring (`src/audio/tempo.rs`). Off: not enough stack
+# margin yet (docs/status-inbox/AU-6.md has the numbers); the menus do not
+# offer Speed then. Fades and the Levels view are in either way.
+speed = ["orpheus-apps/speed"]
 
 [lints]
 workspace = true

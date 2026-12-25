@@ -340,6 +340,8 @@ symbols = [
     # The busy wait after a CMD12 (PERF-SD round 2: DAT0, U-SD-4); every
     # multi-block read ends with one.
     "atj2157_hal::sd::Sd>::wait_dat0::*",
+    # Once a block (AU-6), here because `play-block` has no line free.
+    "<firmware::audio::PcmOut>::tail",
 ]
 
 # A games card operation while music plays (`serve:games`, `job:games`:
@@ -550,6 +552,8 @@ stop = [
     "*firmware::audio::head_log",
     "*firmware::audio::click_mix::*",
     "*firmware::media::apply_sound",
+    # The 10 ms after a seek, the 5 ms after an underrun (AU-6).
+    "*orpheus_audio::pcm::Edge>::risen",
     # A change of the clock step (`synth_floor`'s raise, once in a while).
     "*firmware::audio::dsp_clock_floor",
     "*firmware::audio::sound_active",
@@ -959,4 +963,20 @@ symbols = [
     "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::write::{closure#0}",
     "orpheus_tape::io::Card<&mut [i16]>>::work::<*",
     "embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::NoopRawMutex, ()>>::wait::*",
+]
+
+# Playback at another speed than 1× (AU-6): the feeder and the time stretch
+# (`orpheus_dsp::stretch`), run for every block then and never at 1×.
+# Packed so that it is a few lines; with the four playback clusters (32
+# lines) it shares physical lines with some of them.
+[[cluster]]
+name = "play-tempo"
+bins = ["firmware"]
+symbols = [
+    "firmware::audio::Apart<firmware::audio::tempo::block::*>::poll",
+    "firmware::audio::tempo::run::*",
+    "firmware::audio::tempo::ready",
+    "<orpheus_dsp::stretch::Stretch>::*",
+    "orpheus_dsp::stretch::dot::*",
+    "<orpheus_dsp::chain::Chain>::process_to16",
 ]

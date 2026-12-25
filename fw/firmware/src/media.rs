@@ -545,6 +545,8 @@ pub struct PlayerSnap {
     pub rate: u32,
     pub channels: u8,
     pub bits: u8,
+    /// The time stretch has no room beside this decoder (`audio::tempo`).
+    pub fixed_speed: bool,
     /// Average bit rate, kbit/s (`orpheus_apps::services::average_kbps`).
     pub kbps: u16,
     pub a_ms: Option<u32>,
@@ -587,6 +589,7 @@ impl PlayerSnap {
         rate: 0,
         channels: 0,
         bits: 0,
+        fixed_speed: false,
         kbps: 0,
         a_ms: None,
         b_ms: None,
@@ -2562,6 +2565,8 @@ pub struct Sound {
 pub mod opt {
     pub const FADE: u8 = 1;
     pub const RESUME: u8 = 2;
+    /// Now Playing › Speed (0x0206): the choice in three bits from here.
+    pub const SPEED_SHIFT: u8 = 2;
     pub const VALID: u8 = 0x80;
 }
 
@@ -2588,6 +2593,17 @@ pub static SOUND: Mutex<RefCell<Sound>> = Mutex::new(RefCell::new(Sound {
 pub fn opts() -> u8 {
     critical_section::with(|cs| SOUND.borrow(cs).borrow().opts)
 }
+
+/// Now Playing › Speed (0x0206), percent (100 until the UI has published
+/// it).
+#[must_use]
+pub fn speed() -> u16 {
+    if cfg!(feature = "speed") { u16::from(SPEED.load(core::sync::atomic::Ordering::Relaxed)) } else { 100 }
+}
+
+/// [`speed`], taken out of [`Sound::opts`] when they are published: read
+/// several times a block.
+static SPEED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(100);
 pub static SOUND_GEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Publish new Sound settings (no-op when unchanged).
@@ -2599,6 +2615,11 @@ pub fn publish_sound(s: Sound) {
         c
     });
     if changed {
+        let speed = orpheus_apps::settings::SPEEDS.get(usize::from(s.opts >> opt::SPEED_SHIFT & 7));
+        let speed = speed.and_then(|&p| u8::try_from(p).ok()).unwrap_or(100);
+        if cfg!(feature = "speed") {
+            SPEED.store(speed, core::sync::atomic::Ordering::Relaxed);
+        }
         SOUND_GEN.fetch_add(1, core::sync::atomic::Ordering::Release);
     }
 }

@@ -421,7 +421,10 @@ impl Ui {
                 channels: g(0x0105) as u8,
                 replaygain: g(0x0106) as u8,
                 // Fade on pause, Resume at start-up (VER-13).
-                opts: opt::VALID | bit(0x0109, opt::FADE) | bit(0x0204, opt::RESUME),
+                opts: opt::VALID
+                    | bit(0x0109, opt::FADE)
+                    | bit(0x0204, opt::RESUME)
+                    | (g(0x0206) as u8 & 7) << opt::SPEED_SHIFT,
             };
             if self.sound != Some(snd) {
                 self.sound = Some(snd);

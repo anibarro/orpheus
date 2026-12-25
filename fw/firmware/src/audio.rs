@@ -1260,6 +1260,7 @@ impl PcmOut {
                 if self.book.headroom(Self::reading()) <= 0 {
                     break;
                 }
+                // WAITS: hardware (the DAC's DMA)
                 Timer::after_millis(2).await;
             }
         }

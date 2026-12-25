@@ -59,6 +59,31 @@ adds RAM needs wp/ram first, or `speed` taken out of the defaults. An
 earlier build of this package was short by 264 B; 56 B of the audio task's
 future (`plan` kept over a wait, the stretch's lag in `Blk`) were the cause.
 
+## Gate
+
+`cargo xtask gate --no-dev` passed at `2b7ba0b6`: fmt, clippy, `test all`
+(2,481 host tests, 48 fuzz targets, settings matrix), brand, site, build,
+size, check-resident, stack. **Not run: `dev hil smoke`.** `ui_keys` met
+inputs that take 30 s of CPU; the time is in `orpheus_fs` (a simulated card's
+directory search), none in this package's code.
+
+## With wp/ram and wp/device
+
+Tried in a scratch copy with wp/ram `139318d1` and wp/device `ac54926e`
+(built and the static checks run, never on a player): resident 59,900 B,
+`.bss` 139,512 B, stack depth 13,300 B, margin 13,324 B, code 128/128 and
+rodata 64/64 pages, room for code 20,917 B.
+
+* `Beside::claim` cuts from the front, so its address follows the decoder's
+  size. The stretch's state has to lie at the same bytes for every file (it
+  outlives a gapless join): cut it off the arena's end first
+  (`tempo::state`), then call `beside_decoder` on the rest.
+* The DSP's piece buffer is `Spare::piece16` there; `tempo::run` takes it.
+* `63fcc99a` (sound change): `begin_block` first stores
+  `CODEC_FLOOR` from `tempo_floor`, then calls `sound_change`. A change of
+  Speed counts as a sound change (`SOUND_GEN`), so without that fix it has
+  the same dropout; with an underrun left over, `Edge` fades to silence.
+
 ## Open
 
 * The small state at 2× on stereo music is estimated at 18.1 % of 48 MHz,

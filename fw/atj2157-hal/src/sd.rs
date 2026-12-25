@@ -316,6 +316,11 @@ impl Sd {
         Ok(())
     }
 
+    /// The card's status word (CMD13), for diagnostics.
+    pub async fn card_status(&mut self) -> Result<Status, Error> {
+        self.command(cmd::SEND_STATUS, self.rca, Resp::R1).await.map(Status)
+    }
+
     /// Poll CMD13 until the card is in `tran` and ready for data.
     async fn wait_ready(&mut self) -> Result<(), Error> {
         let end = Instant::now() + Duration::from_secs(1);
@@ -366,7 +371,8 @@ impl Sd {
         let tm = if write { sd::ctl::TM_WRITE } else { sd::ctl::TM_READ };
         sd::CTL.write(sd::VENDOR_CTL_DATA | timing() | tm);
         sd::CTL.set_bits(sd::ctl::TS);
-        if !self.wait_ts(Duration::from_millis(1000)).await {
+        let limit = orpheus_sdcard::data_limit_ms(write, self.flags & NO_SLEEP != 0);
+        if !self.wait_ts(Duration::from_millis(u64::from(limit))).await {
             self.dma.abort();
             self.stats.timeouts += 1;
             return Err(Error::Timeout);

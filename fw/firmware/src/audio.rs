@@ -92,9 +92,9 @@ macro_rules! t {
 
 /// Speech over music and alone (TTS-3): feature `speech`.
 #[cfg(feature = "speech")]
-mod speech;
+pub(crate) mod speech;
 #[cfg(not(feature = "speech"))]
-mod speech {
+pub(crate) mod speech {
     //! Without feature `speech`: no speech to mix or to sound alone.
 
     #[inline(always)]
@@ -116,7 +116,7 @@ mod speech {
     pub(super) async fn wait() {
         core::future::pending::<()>().await;
     }
-    pub(super) async fn serve() -> core::convert::Infallible {
+    pub(crate) async fn serve() -> core::convert::Infallible {
         core::future::pending().await
     }
 }
@@ -3870,6 +3870,7 @@ pub async fn audio() {
                 // The volume leaves its slot for `release` and comes back
                 // to it (`None` there: the remount failed).
                 Apart(release(&mut vol, care, arena)).await;
+                Apart(crate::care::rescue(&mut vol, arena)).await;
                 let Some(v) = vol.as_mut() else { return };
                 Apart(card_back(v, srv, find_dirs)).await;
             }
@@ -3917,18 +3918,18 @@ async fn start(slot: &mut Option<Volume<'static, Card>>) -> Option<(&'static mut
     unsafe { DmaCh::steal(DAC_CH) }.enable_irq_with(on_dac_dma, Level::Deadline);
     dac::power_up(44100, dac::VOL_0DB - 40);
     atj2157_hal::log::line(b"audio: dac up");
+    // SAFETY: this task is the arena's owner; the USB task borrows it only
+    // while this task waits for the card (`usb_buffer`).
+    let full: &'static mut [u8] = unsafe { &mut (*(&raw mut POOL)).arena };
     if !Apart(open_card(slot)).await {
-        return None;
+        Apart(crate::care::rescue(slot, full)).await;
     }
     let vol = slot.as_mut()?;
     crate::state::CARD_READY.store(true, Ordering::Relaxed);
     reply(|w| {
         w.s(b"card: mounted");
     });
-    // SAFETY: this task is the arena's owner; the USB task borrows it only
-    // while this task waits for the card (`usb_buffer`).
-    let full: &'static mut [u8] = unsafe { &mut (*(&raw mut POOL)).arena };
-    // Its last bytes hold the music library's build state (never lent out).
+    // The arena's last bytes hold the music library's build state (never lent out).
     let (arena, lib_state) = full.split_at_mut(ARENA - crate::library::STATE);
     crate::library::init(lib_state);
     let srv = SERVER.take();

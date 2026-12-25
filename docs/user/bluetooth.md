@@ -32,6 +32,11 @@ can also be switched on and off from Quick settings (hold Menu).
 
 ![Paired devices](../shots/bt_paired_dark_latin.png)
 
+## Remote
+
+The last row opens the [presentation remote](remote.md). It needs a USB
+cable for now, and is not in the released firmware yet.
+
 ## Volume
 
 The volume keys set the player's own volume, and the headphones get that

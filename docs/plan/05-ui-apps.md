@@ -1380,6 +1380,33 @@ state; the simulator back end shows what the computer receives (key
 names, pointer trail) so the app is testable without hardware; behaviour
 tests for each profile's key sequences; **[HIL]** as 06 §4.3.3.
 
+**As built (UI-6b, 2026-12-25; feature `remote`, off in the firmware until
+PG-4).** `orpheus_apps::remote`, `screens::remote`; screens 95–98, settings
+0x1501–0x1505 and 0x1510–0x1517 in four words from 0x1580, `services::other`
+17.
+
+* **Entry**: the last row of the Bluetooth app. D-10 makes this a Bluetooth
+  remote, the row costs no bit of the full hidden-app mask, and it works over
+  the cable with Bluetooth off.
+* **Connect** offers "USB", and "Bluetooth: not yet", which explains
+  itself and points to the cable (BT-3 is open). Nothing is offered to a
+  computer before OK on the cable's row, so there is **no automatic
+  reconnect**; the list of paired computers and pairing come with BT-3.
+* **Present** as above, without the pointer. Up is the white screen. The
+  connection and what is wrong with it are in words on the first line. The
+  timer's colours have words beside them ("Nearly over", "Over time").
+* **What may send** (`remote::may_send`): Present in front, the link live,
+  keys not locked, the screen lit or a show running. So never from the lock
+  screen, a menu's choice or another app. The shell asks
+  `System::key_rules` before its key gate: with the screen dark in a show
+  every key but Back, Menu and Power passes and the screen stays dark.
+* **Not built**: reduced brightness while presenting (the screen stays on at
+  the set level, or goes dark: 0x1505), the tone in the headphones, copies of
+  profiles (one Custom profile with eight keys and 32 actions instead).
+* OK during a show sends nothing: F5 or F11 again would restart or end it.
+* The profiles' sources are named in `orpheus-hid/src/remote.rs` and the
+  manual (`docs/user/remote.md`), with where macOS differs.
+
 ### 7.13 Games (M14; owner's requirement 2026-11-25)
 
 One **Games** app on Home lists five games. They are original

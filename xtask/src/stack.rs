@@ -331,6 +331,94 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// Longest chain of calls that change the code bank (02 §3.7): what the
+/// pager must remember at once (`orpheus_pager::BANK_DEPTH`). Follows the
+/// calls as [`Walk`] does, with the bank in the window as part of the
+/// state; common code keeps the bank it was called with.
+pub struct BankWalk<'a> {
+    cg: &'a CallGraph,
+    res: &'a BTreeMap<usize, Vec<Resolve>>,
+    /// The bank each function is in.
+    bank: &'a [Option<u8>],
+    stop: Vec<usize>,
+    done: BTreeMap<(usize, Option<u8>), Option<u32>>,
+    path: Vec<(usize, Option<u8>, bool)>,
+    /// Functions on a recursion that changes the bank and is not known to
+    /// be bounded.
+    pub endless: Vec<usize>,
+}
+
+impl<'a> BankWalk<'a> {
+    pub fn new(
+        cg: &'a CallGraph,
+        res: &'a BTreeMap<usize, Vec<Resolve>>,
+        bank: &'a [Option<u8>],
+        stop: &[usize],
+    ) -> Self {
+        Self {
+            cg,
+            res,
+            bank,
+            stop: stop.to_vec(),
+            done: BTreeMap::new(),
+            path: Vec::new(),
+            endless: Vec::new(),
+        }
+    }
+
+    /// Changes of bank on the worst chain from the call of `n` on, with
+    /// `cur` in the window. A tail call counts as a call: it needs no entry
+    /// of its own only when its caller was entered by a change.
+    pub fn enter(&mut self, n: usize, cur: Option<u8>) -> u32 {
+        if self.stop.contains(&n) {
+            return 0;
+        }
+        let bank = self.bank[n];
+        let change = bank.is_some() && bank != cur;
+        let cur = if change { bank } else { cur };
+        let key = (n, cur);
+        match self.done.get(&key) {
+            Some(Some(d)) => return u32::from(change) + d,
+            Some(None) => {
+                // On the path already: a recursion.
+                let at = self.path.iter().position(|&(m, c, _)| (m, c) == key).unwrap_or(0);
+                let round = &self.path[at..];
+                let changes = round.iter().skip(1).filter(|p| p.2).count() as u32 + u32::from(change);
+                let bounded =
+                    round.iter().any(|&(m, ..)| self.cg.bounded_cycle.get(m).copied().unwrap_or(false));
+                if changes > 0 && !bounded {
+                    self.endless.push(n);
+                }
+                return changes;
+            }
+            None => {}
+        }
+        self.done.insert(key, None);
+        self.path.push((n, cur, change));
+        let (cg, res) = (self.cg, self.res);
+        let mut worst = 0;
+        for &(c, _) in &cg.calls[n] {
+            worst = worst.max(self.enter(c, cur));
+        }
+        if !cg.sites[n].is_empty() {
+            for r in res.get(&n).into_iter().flatten() {
+                match r {
+                    Resolve::Targets(ts) => {
+                        for &t in ts {
+                            worst = worst.max(self.enter(t, cur));
+                        }
+                    }
+                    // Callees nobody listed: one of them may be in a bank.
+                    Resolve::Bound(_) => worst = worst.max(1),
+                }
+            }
+        }
+        self.path.pop();
+        self.done.insert(key, Some(worst));
+        u32::from(change) + worst
+    }
+}
+
 /// Stack the contexts: the deepest of each priority on the one below,
 /// thread mode (priority ≥ 4) without an exception frame, every exception
 /// level with `frame`, plus `faults` frames for contexts that run on their
@@ -368,6 +456,8 @@ pub(crate) struct Analysis {
     /// The input sections (`xtask hot`: sizes, placement, cluster owners).
     pub secs: Vec<InputSection>,
     pub kinds: Vec<Kind>,
+    /// The code bank each function is in.
+    pub bank: Vec<Option<u8>>,
 }
 
 pub(crate) fn load(elf: &Path, map: &Path) -> Result<Analysis> {
@@ -444,7 +534,13 @@ pub(crate) fn load(elf: &Path, map: &Path) -> Result<Analysis> {
         _ => bail!("{}: no __stack_bottom/__stack_top", elf.display()),
     };
     let cg = CallGraph { names, frame, calls, sites, bounded_cycle: vec![false; n] };
-    Ok(Analysis { cg, labels, insn, stack, secs: g.nodes, kinds: g.kinds })
+    let bank = (0..n)
+        .map(|i| match orpheus_pager::Page::of(g.nodes[i].addr) {
+            Some(orpheus_pager::Page::Bank(b, _)) => Some(b),
+            _ => None,
+        })
+        .collect();
+    Ok(Analysis { cg, labels, insn, stack, secs: g.nodes, kinds: g.kinds, bank })
 }
 
 /// `mov pc, rN` with `rN` = `adr rN, …` plus an index (`add rN, rN, rM,
@@ -687,6 +783,8 @@ struct Report {
     /// The deepest phase's total.
     total: u32,
     lower: bool,
+    /// Nested changes of the code bank, per phase: contexts and total.
+    bank_nesting: Vec<(Option<String>, String, u32)>,
     /// What `--check` fails on besides the margin.
     errors: Vec<String>,
 }
@@ -824,6 +922,8 @@ fn analyse(an: &mut Analysis, cfg: &Config) -> Report {
         phases.push(None);
     }
     let mut nesting = Vec::new();
+    let mut bank_nesting = Vec::new();
+    let has_banks = an.bank.iter().any(Option::is_some);
     for ph in &phases {
         let here: Vec<&CtxResult> = results
             .iter()
@@ -853,6 +953,38 @@ fn analyse(an: &mut Analysis, cfg: &Config) -> Report {
             lower: here.iter().any(|r| r.worst.lower),
             sum: sum.join(" + "),
         });
+        if has_banks {
+            // An interrupt may come with any bank in the window: every
+            // context starts with none.
+            let mut by_prio: BTreeMap<std::cmp::Reverse<u8>, (u32, &str)> = BTreeMap::new();
+            for (r, res) in results.iter().zip(&resolvers) {
+                if !here.iter().any(|h| h.entry == r.entry && h.name == r.name) {
+                    continue;
+                }
+                let mut w = BankWalk::new(&an.cg, res, &an.bank, &r.stop);
+                let n = w.enter(r.entry, None);
+                for e in w.endless {
+                    errors.push(format!(
+                        "{}: recursion that changes the code bank through {}",
+                        r.name, an.cg.names[e]
+                    ));
+                }
+                let e = by_prio.entry(std::cmp::Reverse(r.priority)).or_insert((0, &r.name));
+                if n > e.0 {
+                    *e = (n, &r.name);
+                }
+            }
+            let total: u32 = by_prio.values().map(|x| x.0).sum();
+            let parts: Vec<String> = by_prio.values().map(|(n, name)| format!("{name} {n}")).collect();
+            if total as usize > orpheus_pager::BANK_DEPTH {
+                errors.push(format!(
+                    "{total} nested changes of the code bank ({}), the pager holds {}",
+                    parts.join(" + "),
+                    orpheus_pager::BANK_DEPTH
+                ));
+            }
+            bank_nesting.push((ph.map(str::to_string), parts.join(" + "), total));
+        }
     }
     let total = nesting.iter().map(|n| n.total).max().unwrap_or(0);
     let lower = results.iter().any(|r| r.worst.lower);
@@ -866,6 +998,7 @@ fn analyse(an: &mut Analysis, cfg: &Config) -> Report {
         nesting,
         total,
         lower,
+        bank_nesting,
         errors,
     }
 }
@@ -1029,6 +1162,13 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             r.usable
         ));
     }
+    for (ph, sum, total) in &r.bank_nesting {
+        let ph = ph.as_ref().map_or(String::new(), |p| format!(" ({p})"));
+        log(&format!(
+            "  nested changes of the code bank{ph}: {sum} = {total} of {}",
+            orpheus_pager::BANK_DEPTH
+        ));
+    }
     let margin = r.margin();
     let verdict =
         format!("{}{} B nested worst case of {} B usable, margin {margin} B", ge(r.lower), r.total, r.usable);
@@ -1062,6 +1202,75 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     } else {
         format!("{verdict}; {} problems (--check fails)", errors.len())
     })
+}
+
+#[cfg(test)]
+mod bank_tests {
+    use super::*;
+
+    const A: Option<u8> = Some(0);
+    const B: Option<u8> = Some(1);
+
+    fn cg(calls: &[&[usize]], bounded: &[usize]) -> CallGraph {
+        let n = calls.len();
+        CallGraph {
+            names: (0..n).map(|i| format!("f{i}")).collect(),
+            frame: vec![8; n],
+            calls: calls.iter().map(|c| c.iter().map(|&t| (t, false)).collect()).collect(),
+            sites: vec![Vec::new(); n],
+            bounded_cycle: (0..n).map(|i| bounded.contains(&i)).collect(),
+        }
+    }
+
+    fn run(cg: &CallGraph, bank: &[Option<u8>]) -> (u32, Vec<usize>) {
+        let res = BTreeMap::new();
+        let mut w = BankWalk::new(cg, &res, bank, &[]);
+        let n = w.enter(0, None);
+        (n, w.endless)
+    }
+
+    /// 0 common -> 1 A -> 2 common -> 3 A (no change) and 4 B -> 5 A.
+    #[test]
+    fn changes_are_counted_along_the_calls() {
+        let g = cg(&[&[1], &[2], &[3, 4], &[], &[5], &[]], &[]);
+        assert_eq!(run(&g, &[None, A, None, A, B, A]), (3, vec![]));
+        assert_eq!(run(&g, &[None, A, None, A, A, A]), (1, vec![]));
+        assert_eq!(run(&g, &[None; 6]), (0, vec![]));
+    }
+
+    /// The same common function below two banks: the bank it was called with
+    /// decides, not the first visit.
+    #[test]
+    fn common_code_keeps_the_callers_bank() {
+        // 0 -> 1 A -> 3 common -> 4 A; 0 -> 2 B -> 3.
+        let g = cg(&[&[1, 2], &[3], &[3], &[4], &[]], &[]);
+        assert_eq!(run(&g, &[None, A, B, None, A]).0, 2);
+    }
+
+    #[test]
+    fn a_recursion_through_two_banks_is_an_error_unless_bounded() {
+        // 0 -> 1 A -> 2 B -> 1.
+        let calls: &[&[usize]] = &[&[1], &[2], &[1]];
+        let bank = [None, A, B];
+        assert_eq!(run(&cg(calls, &[]), &bank).1, vec![1]);
+        let (n, endless) = run(&cg(calls, &[2]), &bank);
+        assert!(endless.is_empty());
+        assert_eq!(n, 4);
+        // In one bank it needs nothing.
+        assert_eq!(run(&cg(calls, &[]), &[None, A, A]), (1, vec![]));
+    }
+
+    #[test]
+    fn indirect_calls_count() {
+        let mut g = cg(&[&[], &[], &[]], &[]);
+        g.sites[0] = vec![(0, "blx r1".into())];
+        g.sites[1] = vec![(0, "blx r1".into())];
+        let res = BTreeMap::from([(0, vec![Resolve::Targets(vec![1, 2])]), (1, vec![Resolve::Bound(40)])]);
+        let mut w = BankWalk::new(&g, &res, &[None, A, B], &[]);
+        assert_eq!(w.enter(0, None), 2);
+        let mut w = BankWalk::new(&g, &res, &[None, A, B], &[1]);
+        assert_eq!(w.enter(0, None), 1);
+    }
 }
 
 #[cfg(test)]
@@ -1251,6 +1460,7 @@ mod tests {
             stack: (0, 0),
             secs: Vec::new(),
             kinds: Vec::new(),
+            bank: Vec::new(),
         };
         let entry = |callers: &str, optional: bool| IndirectCfg {
             callers: vec![callers.into()],

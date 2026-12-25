@@ -6,9 +6,10 @@
 use orpheus_audio::probe::Probe;
 use orpheus_audio::{
     ByteSource, ContainerInfo, DecodeError, Format, MAX_PEEK, OpenError, PcmBlock, SeekSource, SeekStep,
-    SliceSource, Step, StreamInfo,
+    SliceSource, Step, StreamInfo, Unsupported,
 };
 use orpheus_codecs::AnyDecoder;
+use orpheus_mp4::{Head, HeadStep};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Cfg {
@@ -82,11 +83,11 @@ pub fn probe(
     ext: Option<&str>,
 ) -> Result<(Format, ContainerInfo), Fail> {
     if let Some(f) = cfg.force {
-        return Ok((f, ContainerInfo { format: f, ..ContainerInfo::default() }));
+        return container(src, cfg, f);
     }
     for _ in 0..10_000 {
         match orpheus_audio::probe(src, ext.map(str::as_bytes)) {
-            Probe::Found(f) => return Ok((f, ContainerInfo { format: f, ..ContainerInfo::default() })),
+            Probe::Found(f) => return container(src, cfg, f),
             Probe::Skip(n) => {
                 let to = src.position().saturating_add(n);
                 if src.seek(to).is_err() {
@@ -99,6 +100,39 @@ pub fn probe(
         }
     }
     Err(Fail::Probe)
+}
+
+/// The container stage: an MP4 file's audio track.
+fn container(src: &mut SliceSource<'_>, cfg: &Cfg, format: Format) -> Result<(Format, ContainerInfo), Fail> {
+    let mut hint = ContainerInfo { format, ..ContainerInfo::default() };
+    if format != Format::Mp4 {
+        return Ok((format, hint));
+    }
+    let mut h = Head::new();
+    for _ in 0..budget(src.data().len()) {
+        match h.step(src).map_err(Fail::Open)? {
+            HeadStep::Done(t) => {
+                hint.mp4 = Some(t);
+                return Ok((format, hint));
+            }
+            HeadStep::NeedData(n) => {
+                if n <= src.available() || n > MAX_PEEK || src.at_end() {
+                    return Err(Fail::Contract("container NeedData out of range"));
+                }
+                refill(src, cfg);
+            }
+            HeadStep::Goto(p) => {
+                if p == src.position() {
+                    return Err(Fail::Contract("container Goto to where the source is"));
+                }
+                if src.seek(p).is_err() {
+                    return Err(Fail::Open(OpenError::Unsupported(Unsupported::BadHeader)));
+                }
+                refill(src, cfg);
+            }
+        }
+    }
+    Err(Fail::Contract("the container stage does not end"))
 }
 
 /// Inspect and open; returns the decoder and plan size.
@@ -179,6 +213,14 @@ pub fn step(
             if src.at_end() {
                 return Err(Fail::Contract("NeedData at the end of the stream"));
             }
+            refill(src, cfg);
+            Ok(None)
+        }
+        Ok(Step::Goto(p)) => {
+            if p == src.position() {
+                return Err(Fail::Contract("Goto to where the source is"));
+            }
+            src.seek(p).map_err(|e| Fail::Decode(DecodeError::Source(e)))?;
             refill(src, cfg);
             Ok(None)
         }

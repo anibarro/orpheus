@@ -11,6 +11,8 @@ their notices travel with the code.
 | `crates/codecs/speex/` | Rust port of the Speex decoder (libspeex 1.2.1) | BSD-3-Clause (Xiph.Org, Jean-Marc Valin and contributors) | `crates/codecs/speex/LICENSE-XIPH-SPEEX` |
 | `crates/codecs/mp3/` | MP3 decoder crate (vendored, adapted) | MIT OR Apache-2.0 | `crates/codecs/mp3/LICENSE-MIT`, `LICENSE-APACHE` |
 | `crates/codecs/vorbis/` | Written from the Vorbis I specification; the floor1 inverse-dB table as copied by `lewton` | MIT OR Apache-2.0 (`lewton`) | see the crate's README |
+| `crates/codecs/aac/src/tables.rs` | AAC code books and band tables, rearranged from the VisualOn AAC encoder (`aac_rom.c`) | Apache-2.0 (Copyright 2003-2010, VisualOn, Inc.) | `crates/codecs/aac/LICENSE-VISUALON` |
+| `crates/codecs/alac/` | Rust port of Apple's ALAC reference decoder, changed as its header says | Apache-2.0 (Copyright 2011 Apple Inc.) | `crates/codecs/alac/LICENSE-APPLE-ALAC` |
 | `crates/orpheus-ui/fonts/` | DejaVu and Fira glyph data | DejaVu (Bitstream Vera) licence; SIL OFL 1.1 | `LICENSE-DejaVu.txt`, `LICENSE-Fira.txt` |
 | `sim/assets/unifont-subset.hex` | GNU Unifont glyph subset | SIL OFL 1.1 | `sim/assets/OFL-unifont.txt` |
 | `crates/orpheus-tts/src/lexicon.bin`, `crates/orpheus-tts/data/eval.tsv` | Pronunciations from the CMU Pronouncing Dictionary (cmudict, commit `74790861`), selected and re-encoded by `cargo xtask tts-lexicon` (30 entries for words cmudict lacks are the project's own, `lexgen::EXTRA`) | BSD-2-Clause-style (Carnegie Mellon University) | `crates/orpheus-tts/data/LICENSE-CMUDICT` |

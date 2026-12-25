@@ -117,6 +117,21 @@ pub fn speex(data: &[u8]) {
     decode_with(data, Some(Format::Ogg(orpheus_audio::OggCodec::Speex)));
 }
 
+/// Raw AAC (ADTS).
+pub fn aac(data: &[u8]) {
+    decode_with(data, Some(Format::Adts));
+}
+
+/// MP4: the container, the codec in it (AAC or ALAC), its tags.
+pub fn mp4(data: &[u8]) {
+    decode_with(data, Some(Format::Mp4));
+    if let Some((&sel, file)) = data.split_first()
+        && file.len() > 2
+    {
+        meta_of(Format::Mp4, sel, &file[2..]);
+    }
+}
+
 /// The Ogg packet readers alone (zero-copy and reassembling), over a
 /// simulated ring.
 pub fn ogg(data: &[u8]) {
@@ -183,11 +198,15 @@ pub type Target = (&'static str, fn(&[u8]));
 /// refill size. It must finish without breaking the `NeedData` contract
 /// and with a bounded number of `Continue`s.
 pub fn meta(data: &[u8]) {
-    use orpheus_audio::{ByteSource, SliceSource};
-    use orpheus_meta::{MetaStep, Opts, TagReader, Tags};
     let Some((&sel, file)) = data.split_first() else { return };
     let format = [Format::Mpeg, Format::Flac, Format::Wav, Format::Aiff][usize::from(sel & 3)];
-    let chunk = CHUNKS[usize::from(sel >> 2) % CHUNKS.len()];
+    meta_of(format, sel >> 2, file);
+}
+
+fn meta_of(format: Format, sel: u8, file: &[u8]) {
+    use orpheus_audio::{ByteSource, SliceSource};
+    use orpheus_meta::{MetaStep, Opts, TagReader, Tags};
+    let chunk = CHUNKS[usize::from(sel) % CHUNKS.len()];
     let mut src = SliceSource::ring(file, 32 * 1024);
     let mut r = TagReader::new(format, Opts::default());
     let mut tags = Tags::default();
@@ -241,6 +260,8 @@ pub const TARGETS: &[Target] = &[
     ("vorbis", vorbis),
     ("opus", opus),
     ("speex", speex),
+    ("aac", aac),
+    ("mp4", mp4),
     ("ogg", ogg),
     ("probe", probe),
     ("meta", meta),

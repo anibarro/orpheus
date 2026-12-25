@@ -12,10 +12,13 @@
 
 use std::path::{Path, PathBuf};
 
+use orpheus_audio::mp4::Mp4Track;
 use orpheus_audio::ring::Target;
 use orpheus_audio::{
-    ByteSource, ContainerInfo, DecodeError, OpenError, PcmBlock, Probe, SliceSource, Step, StreamRing,
+    ByteSource, ContainerInfo, DecodeError, Format, OpenError, PcmBlock, Probe, SliceSource, Step, StreamRing,
 };
+
+use orpheus_mp4::{Head, HeadStep};
 
 use crate::compare;
 use crate::drive::{self, Cfg, Next};
@@ -119,6 +122,25 @@ impl Reader<'_> {
     }
 }
 
+/// The container stage of an MP4 file over the ring.
+fn locate(ring: &mut StreamRing<'_>, rd: &mut Reader<'_>) -> Result<Mp4Track, String> {
+    let mut h = Head::new();
+    for _ in 0..100_000 {
+        match h.step(ring).map_err(|e| format!("{e:?}"))? {
+            HeadStep::Done(t) => return Ok(t),
+            HeadStep::Goto(p) => {
+                ring.skip_to(p);
+                rd.fill(ring);
+            }
+            HeadStep::NeedData(_) if !ring.eof() => {
+                rd.fill(ring);
+            }
+            HeadStep::NeedData(_) => break,
+        }
+    }
+    Err("the container does not end".into())
+}
+
 /// Decode `files` (with their extensions) as the firmware plays them
 /// gapless: see the module documentation. Returns the samples (widened to
 /// `i32`) and the corrupt-frame count.
@@ -166,7 +188,13 @@ pub fn decode_gapless(
                 _ => return Err(format!("part {i}: unknown format")),
             }
         };
-        let hint = ContainerInfo { format, gapless: None, stream_len: None };
+        let mp4 = match format {
+            Format::Mp4 => Some(locate(&mut ring, &mut rd).map_err(|e| format!("part {i}: {e}"))?),
+            _ => None,
+        };
+        // The media's end is the stream's: the next file follows it.
+        ring.limit(mp4.and_then(|t| t.media_end));
+        let hint = ContainerInfo { format, mp4, ..ContainerInfo::default() };
         let plan = loop {
             match orpheus_codecs::inspect(format, &ring, &hint) {
                 Ok(p) => break p,
@@ -204,6 +232,10 @@ pub fn decode_gapless(
                     if !rd.fill(&mut ring) {
                         return Err(format!("part {i}: stream needs a larger ring"));
                     }
+                }
+                Ok(Step::Goto(p)) => {
+                    ring.skip_to(p);
+                    rd.fill(&mut ring);
                 }
                 Ok(Step::EndOfStream) => break,
                 Err(DecodeError::Corrupt) => corrupt += 1,

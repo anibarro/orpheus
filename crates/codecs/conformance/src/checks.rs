@@ -16,6 +16,8 @@ pub struct Entry {
     pub reference: Option<PathBuf>,
     /// Reference is `s32le` (else `s16le`).
     pub wide: bool,
+    /// The stream has noise bands (`s16~`): compare spectra, not samples.
+    pub noise: bool,
     /// The decoder must refuse the file (`Unsupported`).
     pub expect_unsupported: bool,
     /// Frames of the source signal, when the decode must reproduce its
@@ -40,6 +42,7 @@ pub fn manifest(dir: &Path) -> Result<Vec<Entry>, String> {
             file: dir.join(f[0]),
             reference: (f[1] != "-").then(|| dir.join(f[1])),
             wide: f[2] == "s32",
+            noise: f[2].ends_with('~'),
             expect_unsupported: f[3] == "unsupported",
             src_frames: f[4].parse().ok(),
         });
@@ -60,6 +63,7 @@ pub fn budget_for(file: &[u8], name: &str) -> usize {
         },
         "opus" => 64 * 1024,
         "spx" => 12 * 1024,
+        "m4a" | "mp4" | "aac" => 40 * 1024,
         _ => 4 * 1024,
     }
 }
@@ -165,7 +169,10 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
     // samples as the whole file at once. The Ogg codecs also through the
     // firmware's 16 KiB ring (one-second pages of 10–28 KB do not fit in
     // it: they are read packet by packet).
-    let ogg = matches!(a.info.codec, CodecId::Opus | CodecId::Speex | CodecId::Vorbis);
+    let ogg = matches!(
+        a.info.codec,
+        CodecId::Opus | CodecId::Speex | CodecId::Vorbis | CodecId::Aac | CodecId::Alac
+    );
     let firmware = Cfg { ring: 16 * 1024, ..Cfg::device(row.budget) };
     for (label, cfg) in [
         ("device ring", Cfg::device(row.budget)),
@@ -228,6 +235,17 @@ fn compare_reference(e: &Entry, a: &Decoded, full: f64, row: &mut Row) {
         return;
     }
     let r = compare::load_raw(&rb, e.wide);
+    if e.noise {
+        let worst = compare::spectra(&a.pcm, &r, usize::from(a.info.channels.max(1)));
+        row.reference = format!("noise: band levels within {worst:.2} dB");
+        if a.pcm.len() != r.len() {
+            row.failures.push(format!("length {} vs reference {}", a.pcm.len(), r.len()));
+        }
+        if worst > NOISE_DB {
+            row.failures.push(format!("band levels {worst:.2} dB apart > {NOISE_DB}"));
+        }
+        return;
+    }
     let d: Diff = compare::diff(&a.pcm, &r, full);
     if d.exact() {
         row.reference = "bit-exact".into();
@@ -311,6 +329,10 @@ fn seek_check(e: &Entry, file: &[u8], a: &Decoded, n: usize, row: &mut Row) {
         }
     );
 }
+
+/// Largest difference of a band's long-term level where the samples are
+/// noise of each decoder's own.
+const NOISE_DB: f64 = 1.0;
 
 /// Seek tolerance for Opus after the pre-roll (see `seek_check`).
 const OPUS_SEEK_DB: f64 = -50.0;

@@ -13,21 +13,28 @@ rust-version.workspace = true
 path = "lib.rs"
 
 [features]
-default = ["wav", "mp3", "flac", "vorbis", "opus", "speex"]
+default = ["wav", "mp3", "flac", "vorbis", "opus", "speex", "aac", "alac"]
 wav = ["dep:orpheus-codec-wav"]
 mp3 = ["dep:orpheus-codec-mp3"]
 flac = ["dep:orpheus-codec-flac"]
 vorbis = ["dep:orpheus-codec-vorbis"]
 opus = ["dep:orpheus-codec-opus"]
 speex = ["dep:orpheus-codec-speex"]
+# The MP4 container; the codecs in it switch it on.
+mp4 = ["dep:orpheus-mp4"]
+aac = ["mp4", "dep:orpheus-codec-aac"]
+alac = ["mp4", "dep:orpheus-codec-alac"]
 
 [dependencies]
 orpheus-audio = { path = "../orpheus-audio" }
+orpheus-mp4 = { path = "mp4", optional = true }
 orpheus-codec-wav = { path = "wav", optional = true }
 orpheus-codec-mp3 = { path = "mp3", optional = true }
 orpheus-codec-flac = { path = "flac", optional = true }
 orpheus-codec-vorbis = { path = "vorbis", optional = true }
 orpheus-codec-opus = { path = "opus", optional = true }
+orpheus-codec-aac = { path = "aac", optional = true }
+orpheus-codec-alac = { path = "alac", optional = true }
 orpheus-codec-speex = { path = "speex", optional = true }
 
 [lints]

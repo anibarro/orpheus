@@ -85,3 +85,40 @@ pub fn flac_max_block(file: &[u8]) -> Option<u16> {
     }
     Some(u16::from_be_bytes([*file.get(10)?, *file.get(11)?]))
 }
+
+/// The largest difference in dB between the long-term levels of two
+/// signals in any of 32 equal bands of any channel. Bands 80 dB below the
+/// channel's loudest are left out.
+#[must_use]
+pub fn spectra(a: &[i32], b: &[i32], channels: usize) -> f64 {
+    const N: usize = 512;
+    let levels = |x: &[i32], c: usize| -> Vec<f64> {
+        let x: Vec<f64> = x.iter().skip(c).step_by(channels).map(|&v| f64::from(v)).collect();
+        let mut out = vec![0.0; 32];
+        // Eight Hann-windowed Goertzel filters per band.
+        for (band, out) in out.iter_mut().enumerate() {
+            for line in [0, 1, 2, 3, 4, 5, 6, 7].map(|k| 8 * band + k) {
+                let w = 2.0 * std::f64::consts::PI * (line as f64 + 0.5) / N as f64;
+                for s in x.windows(N).step_by(N / 2) {
+                    let (mut p, mut q) = (0.0, 0.0);
+                    for (i, &v) in s.iter().enumerate() {
+                        let h = (std::f64::consts::PI * (i as f64 + 0.5) / N as f64).sin().powi(2);
+                        let y = v * h + 2.0 * w.cos() * p - q;
+                        (q, p) = (p, y);
+                    }
+                    *out += p * p + q * q - 2.0 * w.cos() * p * q;
+                }
+            }
+        }
+        out
+    };
+    let mut worst = 0.0f64;
+    for c in 0..channels {
+        let (a, b) = (levels(a, c), levels(b, c));
+        let top = b.iter().copied().fold(0.0, f64::max);
+        for (a, b) in a.iter().zip(&b).filter(|(_, b)| **b > top * 1e-8) {
+            worst = worst.max((10.0 * (a / b).log10()).abs());
+        }
+    }
+    worst
+}

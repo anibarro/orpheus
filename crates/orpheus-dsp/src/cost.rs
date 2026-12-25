@@ -144,10 +144,12 @@ pub const fn output(mode: DitherMode, ch: u32) -> u32 {
 /// changes the number of frames), cycles: the coarse pass, the fine one and
 /// the cross-fade. A compared frame is, as compiled (`dot`), two loads, an
 /// `smlalbb`, a count and a branch (≈ 8), stereo two loads and an `smlalbb`
-/// more (≈ 11); ≈ 60 per place around it.
+/// more (≈ 11); ≈ 60 per place around it. `bytes`: the state's size (packed
+/// stereo compares one channel).
 #[must_use]
-pub const fn stretch_cut(rate: u32, ch: u32, speed: u16) -> u32 {
-    let p = crate::stretch::Plan::new(rate, ch as usize, speed);
+pub const fn stretch_cut(bytes: usize, rate: u32, ch: u32, speed: u16) -> u32 {
+    let (p, packed) = crate::stretch::Plan::in_bytes(bytes, rate, ch as usize, speed);
+    let ch = if packed { 1 } else { ch };
     let (overlap, seek) = (p.overlap as u32, p.seek as u32);
     let step = crate::stretch::coarse(rate) as u32;
     let frame = 5 + 3 * ch;
@@ -155,15 +157,17 @@ pub const fn stretch_cut(rate: u32, ch: u32, speed: u16) -> u32 {
     let first = places * (overlap / step * frame + 60);
     let second = if step > 1 { (2 * step - 1) * (2 * (overlap / (step / 2)) * frame + 60) } else { 0 };
     // The cross-fade: two loads, two products, a store per sample.
-    first + second + overlap * 8 * ch
+    first + second + overlap * if packed { 36 } else { 8 * ch }
 }
 
 /// The time stretch between cuts, per **output** frame: into the buffer,
 /// down in it and out, ≈ 3 per frame each, and the onset detector, ≈ 6 (the
-/// source side `speed` times).
+/// source side `speed` times). Packed: ≈ 25 more in (the mean, the side's
+/// logarithm and every second time its inverse) and ≈ 20 out.
 #[must_use]
-pub const fn stretch(speed: u16) -> u32 {
-    4 + 12 * speed as u32 / 100
+pub const fn stretch(speed: u16, packed: bool) -> u32 {
+    let (into, out) = if packed { (37, 24) } else { (12, 4) };
+    out + into * speed as u32 / 100
 }
 
 /// The limiter below its knee: per sample `abs`/max (≈ 9), per frame the

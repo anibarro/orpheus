@@ -882,14 +882,14 @@ fn list_of(id: SettingId) -> Option<usize> {
 }
 
 /// Settings kept (stored, with their key and value) but offered in no
-/// menu: Output (0x0604)
-/// because the YM03 has no route to choose: the Bluetooth module takes
-/// its audio after the headphone amplifier (U-BT-2), so the jack and a
-/// connected sink always carry the same sound and neither can be muted
-/// alone (VER-13, 2026-11-27).
+/// menu: Output (0x0604), because the YM03 has no route to choose: the
+/// Bluetooth module takes its audio after the headphone amplifier (U-BT-2),
+/// so the jack and a connected sink always carry the same sound and neither
+/// can be muted alone (VER-13, 2026-11-27); Speed (0x0206) in a build
+/// without the time stretch (feature `speed`, AU-6).
 #[must_use]
 pub const fn hidden(id: SettingId) -> bool {
-    id.0 == 0x0604
+    id.0 == 0x0604 || (id.0 == 0x0206 && !cfg!(feature = "speed"))
 }
 
 /// Look an item up by key.
@@ -1726,7 +1726,7 @@ mod tests {
             assert!(matches!(c, Choice::Speed(v) if *v == s));
         }
         assert_eq!(SPEEDS[def(id::SPEED).unwrap().default as usize], 100);
-        assert!(!hidden(id::SPEED));
+        assert_eq!(hidden(id::SPEED), !cfg!(feature = "speed"));
     }
 
     #[test]

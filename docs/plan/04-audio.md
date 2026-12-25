@@ -323,13 +323,35 @@ speed, the other fades and the Levels tap are new.
   The cost is a cycle model (`orpheus_dsp::cost`), not a measurement on the
   M4. Decoding at 2× also costs twice as much a second; the governor's floor
   is one level higher above 1× (`governor::tempo_floor`).
-* **Where the 4 KiB live**: at the end of the decoder arena's spare part
-  (fw `audio/tempo.rs`), beside any decoder that leaves room for them; no
-  static RAM.
-  **Refused** (the track plays at 1×, the menu shows 1.0×) when the decoder
-  and file I/O's 2,048 B leave less than 4,096 B of the 64,432 B arena:
-  **Opus in stereo** (60,008 B, 1,720 B too many) and **MIDI** (the synth
-  takes the whole pool).
+* **Where the state lives**: at the end of the decoder arena's spare part
+  (`stretch::room`, fw `audio/tempo.rs` `state`), no static RAM. It takes
+  what is free up to 4,096 B, aligned to 4, and works from **2,344 B** up.
+  Needs of the decoders on the player, of an arena of 64,432 B of which file
+  I/O keeps 2,048 B:
+
+  | Decoder | Needs | State |
+  |---|---|---|
+  | MP3 | 21,102 B | 4,096 B |
+  | FLAC, stereo, blocks of 4,608 | 38,413 B | 4,096 B |
+  | Vorbis q10 | 55,140 B | 4,096 B |
+  | Opus, stereo | 60,032 B | 2,352 B, packed |
+  | FLAC, stereo, blocks of 7,312 to 7,604 | 60,045 to 62,381 B | refused |
+  | A Vorbis file whose set-up needs 60,041 to 62,384 B | | refused |
+  | MIDI | the whole pool | refused |
+
+  (FLAC or Vorbis files that need more do not open at all.) Refused: the
+  track plays at 1× and the menu shows 1.0×.
+* **The small state** keeps stereo as the mean of the channels in 16 bits and
+  their difference in 8 (logarithmic), once for two frames; 48 kHz then has
+  12.8 ms to search. Host figures against the full state, 0.75× to 2×:
+  voices of 75 to 250 Hz join as well within 1.1 dB; equal channels are
+  exact; the difference of others has an error of −52 dB of the music and
+  loses its treble above about 10 kHz; at most 18.1 % of 48 MHz (2×, above the
+  15 % aimed at; Opus runs at 144 MHz or more). Keeping whole samples left
+  9.9 ms (voices below 100 Hz up to 8 dB rougher), half the side again gained
+  1 dB at 75 Hz for half the stereo bandwidth.
+* **Feature `speed`** of the firmware is off: the image lacks stack margin
+  (docs/status-inbox/AU-6.md). Without it the menus do not offer Speed.
 * **Fades** (`orpheus_audio::pcm::Edge`): a seek and a skip fade what the
   ring still holds out over 10 ms and the new sound in over 10 ms. An
   underrun decays over 5 ms to silence and fades back in; the DMA interrupt

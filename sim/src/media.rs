@@ -243,7 +243,7 @@ pub struct Media {
     speed: u16,
     pos_frac: u64,
     /// The current track plays at 1× only: what the audio output found (the
-    /// browser build), else by the file's name (`fixed_speed`).
+    /// browser build), else as far as its kind says (`fixed_speed`).
     pub fixed: Option<bool>,
     /// The sound at the position (stereo, 64 ms), from the audio output.
     pub heard: Option<Vec<i16>>,
@@ -437,14 +437,12 @@ impl Media {
     }
 
     /// Whether the current track plays at 1× whatever the setting, as on the
-    /// player: a MIDI file, or Opus in stereo (which a simulator that does
-    /// not decode takes every Opus file for).
+    /// player: a MIDI file, or one whose decoder leaves the time stretch no
+    /// memory (which only the browser build, that decodes, finds out).
     #[must_use]
     pub fn fixed_speed(&self) -> bool {
-        self.current().is_some_and(|q| {
-            orpheus_midi::extension(&q.path).is_some()
-                || self.fixed.unwrap_or_else(|| q.path.to_ascii_lowercase().ends_with(".opus"))
-        })
+        self.current()
+            .is_some_and(|q| orpheus_midi::extension(&q.path).is_some() || self.fixed.unwrap_or(false))
     }
 
     /// The speed the current track plays at, percent.

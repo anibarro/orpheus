@@ -2070,7 +2070,7 @@ pub struct PlayerState {
     pub buffer_pct: u8,
     pub cpu_pct: u8,
     /// The current track plays at 1× whatever Now Playing › Speed says: its
-    /// decoder leaves the time stretch no memory (AU-6: Opus stereo, MIDI).
+    /// decoder leaves the time stretch no memory (AU-6: MIDI, FLAC with very large blocks).
     pub fixed_speed: bool,
     /// Album art of the current track: 0 while there is none (yet), else
     /// a value that changes when it does (Now Playing redraws then and

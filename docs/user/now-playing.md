@@ -53,8 +53,8 @@ dropout at the start of a track (known issue).
 * **Go to album / artist** (songs from the library), **Go to folder**
 * On a track in Up next: **Remove from queue**, **Move up**, **Move down**
 * **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a
-  piece. Very low notes can warble. MIDI files and stereo Opus files always
-  play at 1.0×, and the menu shows that
+  piece. Very low notes can warble. MIDI files always play at 1.0×, and the
+  menu shows that. In the simulator; **in progress** on the player
 
 **Add to Favourites** and **Delete file** are listed but **in progress**.
 

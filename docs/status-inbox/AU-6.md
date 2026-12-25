@@ -5,12 +5,20 @@ Host-tested and built for the player; **nothing here has run on a player**.
 ## Done
 
 * **Speed 0.5× to 2×, pitch kept** (setting 0x0206, Now Playing's menu and
-  Settings › Playback): `orpheus_dsp::stretch`, WSOLA, 4,096 B of state at
-  the end of the decoder arena's spare part, no static RAM of its own. The
-  place, A–B, seek, time left and gapless joins follow the track's own time.
-  Refused, playing at 1× with the menu showing 1.0×: **Opus stereo** (its
-  60,008 B leave the stretch 1,720 B too little) and **MIDI** (the synth
-  takes the whole pool). Speech and key clicks keep their own speed.
+  Settings › Playback): `orpheus_dsp::stretch`, WSOLA. Its state takes what
+  the decoder leaves free at the arena's end, up to 4,096 B, and works from
+  2,344 B up; no static RAM of its own. The place, A–B, seek, time left and
+  gapless joins follow the track's own time. Speech and key clicks keep their
+  own speed.
+* **Opus in stereo** leaves 2,352 B and gets a small state (stereo packed,
+  04 §5.1): voices of 75 to 250 Hz join as well as with 4 KiB within 1.1 dB,
+  equal channels are exact.
+* **Refused** (1×, the menu shows 1.0×): MIDI; FLAC in stereo with blocks of
+  7,312 to 7,604 frames (common encoders use 4,096 or 4,608); a Vorbis file
+  whose set-up needs 60,041 to 62,384 B (q10 needs 55,140). Tests:
+  `speed_is_refused_without_room`, `place_in_borrowed_memory`.
+* In the firmware Speed is behind the **cargo feature `speed`, off**: see
+  "Sizes".
 * **Fades** at the PCM ring (`orpheus_audio::pcm::Edge`): 10 ms out and in
   around a seek, 10 ms out at a skip, 5 ms around an underrun. Bug found on
   the way: a decoder that came late made the DAC repeat the ring's last lap
@@ -35,7 +43,13 @@ does not notice when a renamed function drops out of a pattern.**
 
 ## Open
 
-* 1.0× for Opus stereo: a mono stretch would fit; not built.
+* The small state at 2× on stereo music is estimated at 18.1 % of 48 MHz,
+  above the 15 % of 04 §5.1.
+* wp/ram (RAM-1): `audio/tempo.rs` `state(free)` is the only place that takes
+  the memory; `Beside::claim(n)` goes in there. It asks for 4,096 B, takes
+  2,344 B or more, aligned to 4, and treats an empty slice as a refusal. The
+  state must stay at the same end address from one track to the next, or
+  `keeps` has to say no.
 * Decoding at 2× needs twice the decoder's speed: the governor's floor goes
   up one level (`tempo_floor`), chosen by estimate.
 

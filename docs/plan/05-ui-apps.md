@@ -469,9 +469,10 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
 
 * **Speed** is back in Now Playing's menu: 0.5× to 2× at the same pitch
   (04 §5.1). The place, the A–B section, seeks and the time left are the
-  track's own time; a gapless join stays gapless. A MIDI file and Opus in
-  stereo play at 1× and the row then shows 1.0×
-  (`PlayerState::fixed_speed`): their decoders leave the stretch no memory.
+  track's own time; a gapless join stays gapless. A MIDI file, and one
+  whose decoder leaves the stretch no memory (04 §5.1 lists them), play at 1×
+  and the row then shows 1.0× (`PlayerState::fixed_speed`). In the firmware
+  Speed is behind its feature `speed`, off for now.
   The setting is kept and applies to the next track that can be stretched.
 * **Skips and seeks** fade out and in over 10 ms.
 * **Levels** shows the sound being played, on the player and in the

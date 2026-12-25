@@ -156,11 +156,16 @@ impl Default for Engine {
 const LEAD_MS: i64 = 4000;
 const SLACK_MS: i64 = 700;
 
-/// The player's decoder arena, and what file I/O and the time stretch need
-/// of it beside the decoder (fw `audio.rs`, `audio/tempo.rs`): a decoder
-/// that leaves less plays at 1× there, so here too.
+/// The player's decoder arena, and what file I/O keeps of it beside the
+/// decoder (fw `audio.rs`): the time stretch gets the rest
+/// (`stretch::room`), or the track plays at 1× there, so here too.
 const PLAYER_ARENA: usize = 64 * 1024 - 1104;
-const PLAYER_SPARE: usize = 2048 + stretch::STATE_BYTES;
+const PLAYER_SPARE: usize = 2048;
+
+/// The bytes of a time stretch beside a decoder of `arena` bytes.
+fn stretch_room(arena: usize) -> Option<usize> {
+    stretch::room(PLAYER_ARENA.saturating_sub(arena), PLAYER_SPARE)
+}
 
 impl Engine {
     #[must_use]
@@ -433,15 +438,19 @@ async fn decode(
     // decoder that leaves it no room there.
     let mut tempo = {
         let mut s = sh.borrow_mut();
-        s.fixed = plan.arena + PLAYER_SPARE > PLAYER_ARENA;
+        let room = stretch_room(plan.arena);
+        s.fixed = room.is_none();
         if s.fixed {
             s.speed = stretch::SPEED_ONE;
         }
-        (s.speed != stretch::SPEED_ONE).then(|| {
-            let mut t = Box::new(Stretch::new());
-            t.set_format(rate, ch);
-            t.set_speed(s.speed);
-            t
+        room.filter(|_| s.speed != stretch::SPEED_ONE).map(|n| {
+            // As many bytes as on the player; a `u64` more for alignment.
+            let mut mem = vec![0u8; n + 8];
+            if let Some(mut t) = Stretch::new_in(&mut mem) {
+                t.set_format(rate, ch);
+                t.set_speed(s.speed);
+            }
+            mem
         })
     };
     let mut corrupt = 0;
@@ -497,11 +506,11 @@ async fn decode(
 /// `sh.pcm`; no block: what the stretch still holds.
 fn stretched(
     sh: &Rc<RefCell<Shared>>,
-    tempo: &mut Option<Box<Stretch>>,
+    tempo: &mut Option<Vec<u8>>,
     b: Option<(&PcmBlock<'_>, usize)>,
     ch: usize,
 ) {
-    let Some(t) = tempo.as_mut() else { return };
+    let Some(mut t) = tempo.as_mut().and_then(|m| Stretch::find(m)) else { return };
     let src: Vec<i16> = match b {
         Some((PcmBlock::I16(s), n)) => s[..n].to_vec(),
         Some((PcmBlock::I32(s), n)) => s[..n].iter().map(|&x| (x >> 16) as i16).collect(),
@@ -961,7 +970,7 @@ mod tests {
 
     /// Now Playing › Speed (0x0206; AU-6): the track's sound lasts its length
     /// over the speed, the position follows the track, 1× is untouched; a
-    /// change goes on from the player's place; MIDI and stereo Opus stay at
+    /// change goes on from the player's place; MIDI stays at
     /// 1× as on the player.
     #[test]
     fn speed_stretches_the_sound() {
@@ -1004,6 +1013,24 @@ mod tests {
         m.sync(now(demo::PRELUDE_MIDI, 0, true).map(|n| NowAudio { speed: 200, ..n }), |_| midi.clone());
         let _ = m.pull(48_000);
         assert_eq!((m.fixed_speed(), m.decoded_ms()), (Some(true), 1000));
+    }
+
+    /// Which files the player stretches (AU-6): by what their decoder leaves
+    /// free. Opus in stereo gets the small state; a decoder that leaves less
+    /// is refused and plays at 1×, as MIDI does.
+    #[test]
+    fn speed_is_refused_without_room() {
+        // The decoders' needs on the player (32 bits), bytes.
+        assert_eq!(stretch_room(21_102), Some(stretch::STATE_BYTES), "MP3");
+        assert_eq!(stretch_room(38_413), Some(stretch::STATE_BYTES), "FLAC, blocks of 4,608, stereo");
+        assert_eq!(stretch_room(55_140), Some(stretch::STATE_BYTES), "Vorbis q10");
+        assert_eq!(stretch_room(60_032), Some(2352), "Opus, stereo");
+        // FLAC in stereo takes 8 bytes a frame of its largest block.
+        let flac = |block: usize| 38_413 + (block - 4608) * 8;
+        assert!(stretch_room(flac(7311)).is_some());
+        assert_eq!(stretch_room(flac(7312)), None);
+        assert_eq!(stretch_room(PLAYER_ARENA), None);
+        assert_eq!(stretch_room(usize::MAX), None);
     }
 
     /// The Levels view shows what is heard at the position, not what was

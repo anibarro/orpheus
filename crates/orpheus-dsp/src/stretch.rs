@@ -28,7 +28,7 @@
 //! A hop and its overlap are a 20 ms window. A cross-fade is a weighted
 //! mean, so the output never exceeds the source's peak.
 //!
-//! What it cannot do in 4 KiB: a tone whose period is longer than the
+//! What it cannot do: a tone whose period is longer than the
 //! search range has no matching place in it. The range is 18 ms, 16.9 ms at
 //! 44.1 kHz stereo and 15.0 ms at 48 kHz stereo, so steady tones below 56,
 //! 60 and 67 Hz warble (`tests/stretch.rs` prints how much). A short overlap
@@ -47,18 +47,46 @@
 //!
 //! # Memory
 //!
-//! [`Stretch`] is [`STATE_BYTES`] (4 KiB) with everything in it, plain
-//! integers without padding ([`bytemuck::Pod`]): the owner places it in
-//! borrowed memory ([`Stretch::place`]) without building it on the stack.
+//! A [`Stretch`] is a view of borrowed bytes, aligned to 4: [`STATE_BYTES`]
+//! (4 KiB) where there are as many, down to [`STATE_MIN`] ([`room`] says how
+//! many of what is free). Nothing of it is on the stack.
+//!
+//! In less than about 4 KiB, stereo is kept packed ([`Stretch::packed`]): the
+//! mean of the channels in 16 bits and their difference in 8, once for two
+//! frames. At 48 kHz [`STATE_MIN`] then still searches 12.8 ms (steady tones
+//! down to 78 Hz). Measured against the full state, voices of 75 to 250 Hz
+//! are joined as well within 1.1 dB (`small_state_against_the_full_one`);
+//! with whole pairs of samples the range would be 5.9 ms. Equal channels
+//! stay exact, the difference of others has an error of about −52 dB of the
+//! music and loses its treble above some 10 kHz.
 
 use orpheus_audio::pcm::Fed;
 
 /// Size of a [`Stretch`] (04 §5.1: "4 KiB of state").
 pub const STATE_BYTES: usize = 4096;
-/// Bytes of [`Stretch`] that are not samples.
+/// The least a [`Stretch`] works in: what is free beside the Opus decoder in
+/// stereo.
+pub const STATE_MIN: usize = 2344;
+/// The bytes a stretch gets of `free` ones, `io` of which are somebody
+/// else's: up to [`STATE_BYTES`]. `None`: fewer than [`STATE_MIN`] are left,
+/// the speed stays 1×.
+#[must_use]
+pub const fn room(free: usize, io: usize) -> Option<usize> {
+    match free.checked_sub(io) {
+        Some(n) if n >= STATE_MIN => Some(if n < STATE_BYTES { n } else { STATE_BYTES }),
+        _ => None,
+    }
+}
+
+/// Bytes of the state that are not samples.
 const CTL_BYTES: usize = 60;
-/// `i16` samples of source kept.
+/// `i16` samples of source kept, at most and at least.
 const SAMPLES: usize = (STATE_BYTES - CTL_BYTES) / 2;
+const SAMPLES_MIN: usize = (STATE_MIN - CTL_BYTES) / 2;
+/// See [`packs`].
+const PACK_BELOW: u32 = 14;
+/// Frames that share a side when packed.
+const PAIR: usize = 2;
 
 /// Output between two decisions, ms (shorter below 0.82×, [`Plan::new`]).
 pub const HOP_MS: u32 = 17;
@@ -102,6 +130,9 @@ pub struct Plan {
     pub overlap: usize,
     /// Offsets searched: 0 ..= seek.
     pub seek: usize,
+    /// Frames after the continuation in which an onset is looked for before
+    /// a cut skips them (a hop and an overlap, or what the buffer holds).
+    pub look: usize,
 }
 
 impl Plan {
@@ -109,7 +140,26 @@ impl Plan {
     /// `speed` percent.
     #[must_use]
     pub const fn new(rate: u32, channels: usize, speed: u16) -> Self {
-        let cap = if channels == 2 { SAMPLES / 2 } else { SAMPLES };
+        Self::within(SAMPLES, rate, channels, speed)
+    }
+
+    /// The plan in a state of `bytes`, and whether stereo is packed in it.
+    #[must_use]
+    pub const fn in_bytes(bytes: usize, rate: u32, channels: usize, speed: u16) -> (Self, bool) {
+        let samples =
+            (if bytes < STATE_BYTES { bytes } else { STATE_BYTES }).saturating_sub(CTL_BYTES) / 4 * 2;
+        (Self::within(samples, rate, channels, speed), packs(samples, rate, channels))
+    }
+
+    const fn within(samples: usize, rate: u32, channels: usize, speed: u16) -> Self {
+        let packed = packs(samples, rate, channels);
+        let cap = if packed {
+            cap_packed(samples)
+        } else if channels == 2 {
+            samples / 2
+        } else {
+            samples
+        };
         let overlap = (rate * OVERLAP_MS / 1000) as usize;
         // Slower than ¾, a shorter hop: what is played again (`back`) stays
         // within an overlap.
@@ -127,10 +177,27 @@ impl Plan {
         let back = hop.saturating_sub(advance);
         let behind = if back > overlap { back } else { overlap };
         // One frame for the carried remainder of the advance.
-        let room = cap.saturating_sub(overlap + behind + 1);
+        let slack = if packed { 1 + 3 * PAIR } else { 1 };
+        let room = cap.saturating_sub(overlap + behind + slack);
         let most = (rate * SEEK_MS / 1000) as usize;
-        Self { cap, hop, overlap, seek: if room < most { room } else { most } }
+        let held = cap.saturating_sub(slack);
+        let look = if hop + overlap < held { hop + overlap } else { held };
+        Self { cap, hop, overlap, seek: if room < most { room } else { most }, look }
     }
+}
+
+/// Stereo in a buffer of `samples` is kept packed ([`Stretch::packed`]): as
+/// it is, less than [`PACK_BELOW`] ms would be left to search.
+const fn packs(samples: usize, rate: u32, channels: usize) -> bool {
+    let kept = 2 * (rate * OVERLAP_MS / 1000) as usize + 1;
+    channels == 2 && samples / 2 < kept + (rate * PACK_BELOW / 1000) as usize
+}
+
+/// Frames a packed buffer holds: two bytes of mid each, one of side for
+/// every [`PAIR`].
+const fn cap_packed(samples: usize) -> usize {
+    let bytes = samples * 2;
+    bytes * PAIR / (2 * PAIR + 1) / 2 * 2
 }
 
 /// Every how many frames the first search looks (offsets and samples).
@@ -154,10 +221,21 @@ const PLAY: u8 = 2;
 /// Playing what is left ([`Stretch::end`]).
 const DRAIN: u8 = 3;
 
-/// The time stretch. See the module documentation.
+/// The time stretch, a view of its state in borrowed memory
+/// ([`Stretch::new_in`], [`Stretch::find`]). See the module documentation.
+#[derive(Debug)]
+pub struct Stretch<'m> {
+    c: &'m mut Ctl,
+    /// The source held ([`Ctl::samples`] long): interleaved, or the mids
+    /// and behind them the sides ([`Stretch::packed`]).
+    buf: &'m mut [i16],
+}
+
+/// What a [`Stretch`] keeps besides the source: the state's last bytes, so
+/// that it is found whatever the state's size.
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
-pub struct Stretch {
+struct Ctl {
     rate: u32,
     /// Percent of a source frame the nominal place is past `at`.
     frac: u32,
@@ -189,27 +267,29 @@ pub struct Stretch {
     slot: u8,
     /// Places in `buf` where the level rose suddenly.
     onsets: [i16; ONSETS],
-    _pad: [u8; 2],
+    /// The length of the buffer before it.
+    samples: u16,
     /// The level lately, and the peak and the frames of the block so far.
     env: u32,
     block: u16,
     blk_n: u16,
-    buf: [i16; SAMPLES],
 }
 
-const _: () = assert!(core::mem::size_of::<Stretch>() == STATE_BYTES);
+const _: () = assert!(core::mem::size_of::<Ctl>() == CTL_BYTES);
 // The offsets above fit `u16`, and every plan leaves a search range of at
 // least 8 ms.
 const _: () = {
     assert!(SAMPLES < u16::MAX as usize);
     let rates = [8_000u32, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000];
     let mut r = 0;
+    assert!(SAMPLES_MIN.is_multiple_of(2) && PAIR.is_power_of_two());
     while r < rates.len() {
         let mut ch = 1;
         while ch <= 2 {
             let mut s = SPEED_MIN;
             while s <= SPEED_MAX {
                 assert!(Plan::new(rates[r], ch, s).seek >= (rates[r] * 8 / 1000) as usize);
+                assert!(Plan::within(SAMPLES_MIN, rates[r], ch, s).seek >= (rates[r] * 8 / 1000) as usize);
                 s += 1;
             }
             ch += 1;
@@ -218,41 +298,38 @@ const _: () = {
     }
 };
 
-impl Default for Stretch {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Stretch {
-    /// Idle ([`Stretch::set_format`] before use). All bytes zero will do as
-    /// well.
+impl<'m> Stretch<'m> {
+    /// A new state at the end of `mem`, idle ([`Stretch::set_format`] before
+    /// use): [`STATE_BYTES`], or all of `mem` if that is less. `None`:
+    /// `mem` is shorter than [`STATE_MIN`].
     #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            rate: 0,
-            frac: 0,
-            skip: 0,
-            cuts: 0,
-            at: 0,
-            piece: 0,
-            from: 0,
-            len: 0,
-            i: 0,
-            fade: 0,
-            speed: 0,
-            want: 0,
-            ch: 0,
-            state: IDLE,
-            ending: 0,
-            slot: 0,
-            onsets: [NO_ONSET; ONSETS],
-            _pad: [0; 2],
-            env: 0,
-            block: 0,
-            blk_n: 0,
-            buf: [0; SAMPLES],
+    pub fn new_in(mem: &'m mut [u8]) -> Option<Self> {
+        let (c, before) = split(mem)?;
+        let samples = (before.len() / 2).min(SAMPLES);
+        if samples < SAMPLES_MIN {
+            return None;
         }
+        c.samples = samples as u16;
+        let mut s = Self::over(c, before)?;
+        s.clear();
+        Some(s)
+    }
+
+    /// The state that [`Stretch::new_in`] made in memory with the same end
+    /// as `mem`'s, with what it holds.
+    #[must_use]
+    pub fn find(mem: &'m mut [u8]) -> Option<Self> {
+        let (c, before) = split(mem)?;
+        if !(SAMPLES_MIN..=SAMPLES).contains(&usize::from(c.samples)) {
+            return None;
+        }
+        Self::over(c, before)
+    }
+
+    fn over(c: &'m mut Ctl, before: &'m mut [u8]) -> Option<Self> {
+        let at = before.len().checked_sub(usize::from(c.samples) * 2)?;
+        let buf = bytemuck::try_cast_slice_mut(before.get_mut(at..)?).ok()?;
+        Some(Self { c, buf })
     }
 
     /// Whether this can stretch `rate` and `channels`.
@@ -266,72 +343,62 @@ impl Stretch {
     /// take.
     pub fn set_format(&mut self, rate: u32, channels: usize) -> bool {
         if !Self::takes(rate, channels) {
-            self.ch = 0;
+            self.c.ch = 0;
             self.reset();
             return false;
         }
-        if self.rate != rate || usize::from(self.ch) != channels {
-            self.rate = rate;
-            self.ch = channels as u8;
+        if self.c.rate != rate || usize::from(self.c.ch) != channels {
+            self.c.rate = rate;
+            self.c.ch = channels as u8;
             self.reset();
         }
         true
     }
 
-    /// The state in `mem` (its last [`STATE_BYTES`] at a multiple of 4), as
-    /// it is there: a new one needs [`Stretch::clear`] first. `None`: `mem`
-    /// is too short.
-    #[must_use]
-    pub fn place(mem: &mut [u8]) -> Option<&mut Stretch> {
-        let at = mem.len().checked_sub(STATE_BYTES)?;
-        let off = (mem.as_ptr() as usize + at) % 4;
-        bytemuck::try_from_bytes_mut(mem.get_mut(at.checked_sub(off)?..)?.get_mut(..STATE_BYTES)?).ok()
-    }
-
-    /// As [`Stretch::new`], in place.
+    /// As new.
     pub fn clear(&mut self) {
-        self.rate = 0;
-        self.ch = 0;
-        self.want = SPEED_ONE;
-        self.speed = SPEED_ONE;
+        self.c.rate = 0;
+        self.c.ch = 0;
+        self.c.want = SPEED_ONE;
+        self.c.speed = SPEED_ONE;
         self.reset();
     }
 
     /// The speed in percent of the source's ([`SPEED_MIN`] …
     /// [`SPEED_MAX`]), from the next hop on.
     pub fn set_speed(&mut self, percent: u16) {
-        self.want = percent.clamp(SPEED_MIN, SPEED_MAX);
+        self.c.want = percent.clamp(SPEED_MIN, SPEED_MAX);
     }
 
     /// The speed asked for.
     #[must_use]
     #[allow(clippy::misnamed_getters)] // `speed` is the one of the piece now playing.
     pub fn speed(&self) -> u16 {
-        self.want
+        self.c.want
     }
 
     /// Forget the source held (a seek, a new track that is not gapless).
     pub fn reset(&mut self) {
-        self.frac = 0;
-        self.skip = 0;
-        self.len = 0;
-        self.at = 0;
-        self.piece = 0;
-        self.from = 0;
-        self.i = 0;
-        self.fade = 0;
-        self.state = IDLE;
-        self.ending = 0;
-        self.onsets = [NO_ONSET; ONSETS];
-        self.env = 0;
-        self.block = 0;
-        self.blk_n = 0;
+        self.c.frac = 0;
+        self.c.skip = 0;
+        self.c.len = 0;
+        self.c.at = 0;
+        self.c.piece = 0;
+        self.c.from = 0;
+        self.c.i = 0;
+        self.c.fade = 0;
+        self.c.state = IDLE;
+        self.c.ending = 0;
+        self.c.onsets = [NO_ONSET; ONSETS];
+        self.c.env = 0;
+        self.c.block = 0;
+        self.c.blk_n = 0;
     }
 
     /// The channels set last (0: none).
     #[must_use]
     pub fn channels(&self) -> u8 {
-        self.ch
+        self.c.ch
     }
 
     /// At 1× and past the last cut: what is held is the source as it is, so
@@ -339,22 +406,25 @@ impl Stretch {
     /// without a seam.
     #[must_use]
     pub fn is_plain(&self) -> bool {
-        self.state == PLAY && self.want == SPEED_ONE && self.speed == SPEED_ONE && self.i >= self.fade
+        self.c.state == PLAY
+            && self.c.want == SPEED_ONE
+            && self.c.speed == SPEED_ONE
+            && self.c.i >= self.c.fade
     }
 
     /// No source is held: nothing would come out.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.state == IDLE && self.len == 0
+        self.c.state == IDLE && self.c.len == 0
     }
 
     /// Hops joined with a cross-fade since the last call.
     pub fn take_cuts(&mut self) -> u32 {
-        core::mem::take(&mut self.cuts)
+        core::mem::take(&mut self.c.cuts)
     }
 
     fn plan(&self) -> Plan {
-        Plan::new(self.rate, usize::from(self.ch.max(1)), self.speed)
+        Plan::within(self.buf.len(), self.c.rate, usize::from(self.c.ch.max(1)), self.c.speed)
     }
 
     /// Source frames taken and not played yet, on the exact time line (the
@@ -362,61 +432,60 @@ impl Stretch {
     /// that has not been pushed.
     #[must_use]
     pub fn pending(&self) -> i32 {
-        let (len, skip) = (i32::from(self.len), self.skip as i32);
-        match self.state {
+        let (len, skip) = (i32::from(self.c.len), self.c.skip as i32);
+        match self.c.state {
             PLAY => {
-                let played = (u32::from(self.i) * u32::from(self.speed) + self.frac) / 100;
-                len - skip - self.at - played as i32
+                let played = (u32::from(self.c.i) * u32::from(self.c.speed) + self.c.frac) / 100;
+                len - skip - self.c.at - played as i32
             }
-            DRAIN => len - self.piece,
-            _ => len - skip - self.at,
+            DRAIN => len - self.c.piece,
+            _ => len - skip - self.c.at,
         }
     }
 
     /// No more source follows: [`Stretch::pull`] plays what is held to its
     /// end. A later [`Stretch::push`] starts afresh once it is empty.
     pub fn end(&mut self) {
-        self.ending = 1;
+        self.c.ending = 1;
     }
 
     /// Take source samples (interleaved); returns how many were taken (whole
     /// frames). Fewer than given: pull first.
     pub fn push(&mut self, s: &[i16]) -> usize {
-        let ch = usize::from(self.ch);
-        if ch == 0 || self.ending != 0 {
+        let ch = usize::from(self.c.ch);
+        if ch == 0 || self.c.ending != 0 {
             return 0;
         }
         let frames = s.len() / ch;
-        let cap = SAMPLES / ch;
+        let cap = self.cap();
         // Room first: it may open a gap to drop.
-        if frames > cap - usize::from(self.len) {
+        if frames > cap - usize::from(self.c.len) {
             self.compact();
         }
-        let drop = frames.min(self.skip as usize);
-        self.skip -= drop as u32;
-        let n = (frames - drop).min(cap - usize::from(self.len));
-        let (a, b) = (usize::from(self.len) * ch, drop * ch);
-        if let (Some(d), Some(s)) = (self.buf.get_mut(a..a + n * ch), s.get(b..b + n * ch)) {
-            d.copy_from_slice(s);
+        let drop = frames.min(self.c.skip as usize);
+        self.c.skip -= drop as u32;
+        let n = (frames - drop).min(cap - usize::from(self.c.len));
+        if let Some(s) = s.get(drop * ch..(drop + n) * ch) {
+            self.put(usize::from(self.c.len), s);
         }
         if let Some(s) = s.get(..(drop + n) * ch) {
-            self.listen(s, ch, i32::from(self.len) - drop as i32);
+            self.listen(s, ch, i32::from(self.c.len) - drop as i32);
         }
-        self.len += n as u16;
+        self.c.len += n as u16;
         (drop + n) * ch
     }
 
     /// Note the onsets in source frames that go to `buf[at..]` (below
     /// `buf[len]`: to be dropped).
     fn listen(&mut self, s: &[i16], ch: usize, at: i32) {
-        let block = (self.rate * ONSET_MS / 1000).max(1) as u16;
+        let block = (self.c.rate * ONSET_MS / 1000).max(1) as u16;
         let frames = s.len() / ch;
         let mut i = 0;
         while i < frames {
-            let n = frames.min(i + usize::from(block - self.blk_n)) - i;
+            let n = frames.min(i + usize::from(block - self.c.blk_n)) - i;
             // Every other sample is enough for a peak over 1 ms.
             let part = s.get(i * ch..(i + n) * ch).unwrap_or(&[]);
-            let mut peak = u32::from(self.block);
+            let mut peak = u32::from(self.c.block);
             if ch == 2 {
                 for f in part.as_chunks::<2>().0.iter().step_by(2) {
                     peak = peak.max((u32::from(f[0].unsigned_abs()) + u32::from(f[1].unsigned_abs())) / 2);
@@ -427,27 +496,27 @@ impl Stretch {
                 }
             }
             i += n;
-            self.blk_n += n as u16;
-            if self.blk_n < block {
-                self.block = peak as u16;
+            self.c.blk_n += n as u16;
+            if self.c.blk_n < block {
+                self.c.block = peak as u16;
                 break;
             }
             let start = at + i as i32 - i32::from(block);
-            if peak > ONSET_FLOOR && peak > self.env * ONSET_RISE && start >= i32::from(self.len) {
-                if let Some(o) = self.onsets.get_mut(usize::from(self.slot) % ONSETS) {
+            if peak > ONSET_FLOOR && peak > self.c.env * ONSET_RISE && start >= i32::from(self.c.len) {
+                if let Some(o) = self.c.onsets.get_mut(usize::from(self.c.slot) % ONSETS) {
                     *o = start as i16;
                 }
-                self.slot = (self.slot + 1) % ONSETS as u8;
+                self.c.slot = (self.c.slot + 1) % ONSETS as u8;
             }
-            self.env = peak.max(self.env - self.env.div_ceil(16));
-            self.block = 0;
-            self.blk_n = 0;
+            self.c.env = peak.max(self.c.env - self.c.env.div_ceil(16));
+            self.c.block = 0;
+            self.c.blk_n = 0;
         }
     }
 
     /// An onset in `buf[from..to]`: the first.
     fn onset(&self, from: i32, to: i32) -> Option<i32> {
-        self.onsets.iter().map(|&o| i32::from(o)).filter(|o| (from..to).contains(o)).min()
+        self.c.onsets.iter().map(|&o| i32::from(o)).filter(|o| (from..to).contains(o)).min()
     }
 
     /// Whether the cut due now waits for an onset it would skip (`from`
@@ -455,13 +524,13 @@ impl Stretch {
     /// time owed is not too much yet.
     fn guards(&self, p: &Plan) -> bool {
         let (hop, seek, o) = (p.hop as i32, p.seek as i32, p.overlap as i32);
-        if self.ending != 0 {
+        if self.c.ending != 0 {
             false
-        } else if self.from < self.at {
-            let to = (self.at + seek).min(self.from + hop + o - o / 2);
-            self.at - self.from <= 2 * hop && self.onset(self.from - o, to).is_some()
+        } else if self.c.from < self.c.at {
+            let to = (self.c.at + seek).min(self.c.from + p.look as i32 - o / 2);
+            self.c.at - self.c.from <= 2 * hop && self.onset(self.c.from - o, to).is_some()
         } else {
-            self.from - self.at <= 2 * seek && self.onset(self.from - seek - o, self.from).is_some()
+            self.c.from - self.c.at <= 2 * seek && self.onset(self.c.from - seek - o, self.c.from).is_some()
         }
     }
 
@@ -469,14 +538,14 @@ impl Stretch {
     /// `out` holds: it needs more source ([`Stretch::push`]), or it is at
     /// its end ([`Stretch::end`]).
     pub fn pull(&mut self, out: &mut [i16]) -> usize {
-        let ch = usize::from(self.ch);
+        let ch = usize::from(self.c.ch);
         if ch == 0 {
             return 0;
         }
         let want = out.len() / ch;
         let mut done = 0;
         while done < want {
-            match self.state {
+            match self.c.state {
                 IDLE | CHOOSE => {
                     if !self.choose() {
                         break;
@@ -496,33 +565,33 @@ impl Stretch {
 
     /// The next piece. False: more source is needed.
     fn choose(&mut self) -> bool {
-        self.speed = self.want.clamp(SPEED_MIN, SPEED_MAX);
+        self.c.speed = self.c.want.clamp(SPEED_MIN, SPEED_MAX);
         let p = self.plan();
-        let len = usize::from(self.len);
-        if self.state == IDLE {
+        let len = self.ready();
+        if self.c.state == IDLE {
             // The first piece: from the start, nothing to join it to.
             if len == 0 {
-                self.ending = 0;
+                self.c.ending = 0;
                 return false;
             }
-            self.piece = self.at;
-            self.fade = 0;
-            self.i = 0;
-            self.state = PLAY;
+            self.c.piece = self.c.at;
+            self.c.fade = 0;
+            self.c.i = 0;
+            self.c.state = PLAY;
             return true;
         }
         // The continuation of the piece before, which ended at `from`.
-        self.i = 0;
+        self.c.i = 0;
         let seek = p.seek as i32;
-        if self.from >= self.at && self.from <= self.at + seek {
+        if self.c.from >= self.c.at && self.c.from <= self.c.at + seek {
             self.go_on();
             return true;
         }
-        let from = self.from.max(0) as usize;
-        let skipping = self.from < self.at;
+        let from = self.c.from.max(0) as usize;
+        let skipping = self.c.from < self.c.at;
         // What a cut would skip or repeat must have come to be judged.
-        let judged = len >= from + if skipping { p.hop } else { 0 } + p.overlap;
-        if self.skip == 0 && judged && self.guards(&p) {
+        let judged = len >= from + if skipping { p.look } else { p.overlap };
+        if self.c.skip == 0 && judged && self.guards(&p) {
             self.go_on();
             return true;
         }
@@ -531,40 +600,43 @@ impl Stretch {
         // the buffer holds (what was owed for an onset may lie further).
         let o = p.overlap as i32;
         let (at, lo, hi) = if skipping {
-            (self.at.max(0) as usize, self.at.max(self.from + o), self.at + seek)
+            (self.c.at.max(0) as usize, self.c.at.max(self.c.from + o), self.c.at + seek)
         } else {
-            (0, self.at.max(self.from - seek - o), (self.at + seek).max(self.from - seek).min(self.from - o))
+            (
+                0,
+                self.c.at.max(self.c.from - seek - o),
+                (self.c.at + seek).max(self.c.from - seek).min(self.c.from - o),
+            )
         };
-        if self.skip == 0 && len as i32 >= hi.max(self.from) + o {
-            self.piece = self.search(from, lo.max(0) as usize, hi.max(0) as usize, &p) as i32;
-        } else if self.ending == 0 {
+        if self.c.skip == 0 && len as i32 >= hi.max(self.c.from) + o {
+            self.c.piece = self.search(from, lo.max(0) as usize, hi.max(0) as usize, &p) as i32;
+        } else if self.c.ending == 0 {
             return false;
         } else if !skipping {
             // The end is near: the rest goes on from where the output is.
-            self.piece = self.from;
-            self.state = DRAIN;
+            self.c.piece = self.c.from;
+            self.c.state = DRAIN;
             return true;
         } else {
             // The end is near and the gap may be gone already: over to the
             // nominal place, or to silence where the source has ended.
-            self.skip = 0;
-            let ch = usize::from(self.ch);
+            self.c.skip = 0;
             let to = (at + p.overlap).min(p.cap).max(len);
-            self.buf[len * ch..to * ch].fill(0);
-            self.len = to as u16;
-            self.piece = at as i32;
+            self.zero(len, to);
+            self.c.len = to as u16;
+            self.c.piece = at as i32;
         }
-        self.fade = p.overlap as u16;
-        self.cuts = self.cuts.wrapping_add(1);
-        self.state = PLAY;
+        self.c.fade = p.overlap as u16;
+        self.c.cuts = self.c.cuts.wrapping_add(1);
+        self.c.state = PLAY;
         true
     }
 
     /// The piece before goes on for another hop.
     fn go_on(&mut self) {
-        self.piece = self.from;
-        self.fade = 0;
-        self.state = PLAY;
+        self.c.piece = self.c.from;
+        self.c.fade = 0;
+        self.c.state = PLAY;
     }
 
     /// The place in `lo ..= hi` whose overlap looks most like the one at
@@ -579,7 +651,7 @@ impl Stretch {
         if down && let Some(t) = self.onset((lo + p.overlap) as i32, hi as i32) {
             hi = t as usize - p.overlap;
         }
-        let step = coarse(self.rate);
+        let step = coarse(self.c.rate);
         let c = self.scan(from, (lo, hi), p.overlap, step, step, down);
         if step == 1 {
             return c;
@@ -606,7 +678,7 @@ impl Stretch {
         stride: usize,
         down: bool,
     ) -> usize {
-        let ch = usize::from(self.ch);
+        let ch = self.width();
         // Whole strides only.
         let n = o / stride;
         let piece = |at: usize| self.buf.get(at * ch..(at + n * stride) * ch).unwrap_or(&[]);
@@ -659,7 +731,7 @@ impl Stretch {
 
     /// The energy of frame `i`.
     fn energy(&self, i: usize) -> i64 {
-        let ch = usize::from(self.ch);
+        let ch = self.width();
         let f = self.buf.get(i * ch..(i + 1) * ch).unwrap_or(&[]);
         f.iter().map(|&v| i64::from(i32::from(v) * i32::from(v))).sum()
     }
@@ -667,51 +739,53 @@ impl Stretch {
     /// Play on; returns the frames written (0: more source is needed, or
     /// the hop or the rest is over and nothing was left of it).
     fn play(&mut self, out: &mut [i16]) -> usize {
-        let ch = usize::from(self.ch);
+        let ch = usize::from(self.c.ch);
         let room = out.len() / ch;
-        let len = usize::from(self.len);
-        if self.state == DRAIN {
-            let at = self.piece.max(0) as usize;
+        let len = self.ready();
+        if self.c.state == DRAIN {
+            let at = self.c.piece.max(0) as usize;
             let n = room.min(len.saturating_sub(at));
-            out[..n * ch].copy_from_slice(&self.buf[at * ch..(at + n) * ch]);
-            self.piece += n as i32;
+            self.get(at, &mut out[..n * ch]);
+            self.c.piece += n as i32;
             if at + n >= len {
                 self.reset();
             }
             return n;
         }
         let hop = self.plan().hop;
-        let i = usize::from(self.i);
-        let fade = usize::from(self.fade);
-        let src = (self.piece + i as i32).max(0) as usize;
+        let i = usize::from(self.c.i);
+        let fade = usize::from(self.c.fade);
+        let src = (self.c.piece + i as i32).max(0) as usize;
         let mut n = room.min(hop - i).min(len.saturating_sub(src));
         if n == 0 {
-            if self.ending == 0 {
+            if self.c.ending == 0 {
                 return 0;
             }
             // The end is inside this hop.
             self.reset();
             return 0;
         }
-        let new = &self.buf[src * ch..(src + n) * ch];
         if i < fade {
             n = n.min(fade - i);
-            let a = (self.from + i as i32).max(0) as usize;
-            let old = &self.buf[a * ch..(a + n) * ch];
+        }
+        let out = &mut out[..n * ch];
+        self.get(src, out);
+        if i < fade {
+            let a = (self.c.from + i as i32).max(0) as usize;
             let step = 32768 / fade as i32;
             let mut w = i as i32 * step + step / 2;
-            for ((o, a), b) in out.chunks_exact_mut(ch).zip(old.chunks_exact(ch)).zip(new.chunks_exact(ch)) {
-                for ((o, &a), &b) in o.iter_mut().zip(a).zip(b) {
-                    let (a, b) = (i32::from(a), i32::from(b));
+            for (k, o) in out.chunks_exact_mut(ch).enumerate() {
+                let mut old = [0i16; 2];
+                self.get(a + k, &mut old[..ch]);
+                for (o, &a) in o.iter_mut().zip(&old) {
+                    let (a, b) = (i32::from(a), i32::from(*o));
                     *o = ((a * (32768 - w) + b * w + 16384) >> 15) as i16;
                 }
                 w += step;
             }
-        } else {
-            out[..n * ch].copy_from_slice(new);
         }
-        self.i += n as u16;
-        if usize::from(self.i) == hop {
+        self.c.i += n as u16;
+        if usize::from(self.c.i) == hop {
             self.next_hop(hop);
         }
         n
@@ -719,79 +793,219 @@ impl Stretch {
 
     /// The hop is played: the nominal place moves on.
     fn next_hop(&mut self, hop: usize) {
-        self.from = self.piece + hop as i32;
-        let adv = hop as u32 * u32::from(self.speed) + self.frac;
-        self.frac = adv % 100;
-        self.at += (adv / 100) as i32;
-        self.i = 0;
-        self.state = CHOOSE;
+        self.c.from = self.c.piece + hop as i32;
+        let adv = hop as u32 * u32::from(self.c.speed) + self.c.frac;
+        self.c.frac = adv % 100;
+        self.c.at += (adv / 100) as i32;
+        self.c.i = 0;
+        self.c.state = CHOOSE;
     }
 
     /// Drop the source nothing needs any more, moving the rest down.
     fn compact(&mut self) {
-        let ch = usize::from(self.ch);
-        let len = usize::from(self.len);
-        match self.state {
+        let len = usize::from(self.c.len);
+        match self.c.state {
             CHOOSE => {
                 let p = self.plan();
                 let o = p.overlap;
-                let (from, at) = (self.from.max(0) as usize, self.at.max(0) as usize);
-                if self.from >= self.at {
+                let (from, at) = (self.c.from.max(0) as usize, self.c.at.max(0) as usize);
+                // Whole pairs move.
+                let m = self.pair() - 1;
+                let front = from & !m..(from + o + m) & !m;
+                let next = at & !m;
+                if self.c.from >= self.c.at {
                     // As far back as `choose` looks.
                     self.shift(from.saturating_sub(p.seek + o).max(at).min(from).min(len));
-                } else if from + o < at && len >= from + p.hop + o && !self.guards(&p) {
+                } else if front.end < next && len >= from + p.look && !self.guards(&p) {
                     // The continuation to the front, the search range right
                     // after it, the gap between them dropped (what of it
                     // has not come yet, as it comes).
-                    self.buf.copy_within(from * ch..(from + o) * ch, 0);
-                    if len > at {
-                        self.buf.copy_within(at * ch..len * ch, o * ch);
-                        self.len = (o + len - at) as u16;
+                    let kept = front.len();
+                    self.move_down(front.clone(), 0);
+                    if len > next {
+                        self.move_down(next..len, kept);
+                        self.c.len = (kept + len - next) as u16;
                     } else {
-                        self.skip += (at - len) as u32;
-                        self.len = o as u16;
+                        self.c.skip += (next - len) as u32;
+                        self.c.len = kept as u16;
                     }
-                    for x in &mut self.onsets {
-                        *x = if i32::from(*x) >= self.at { *x - (at - o) as i16 } else { NO_ONSET };
+                    for x in &mut self.c.onsets {
+                        *x = if i32::from(*x) >= self.c.at { *x - (next - kept) as i16 } else { NO_ONSET };
                     }
-                    self.from = 0;
-                    self.at = o as i32;
+                    self.c.from = (from - front.start) as i32;
+                    self.c.at = (kept + at - next) as i32;
                 } else {
                     self.shift(from.min(at).min(len));
                 }
             }
             PLAY => {
-                let i = i32::from(self.i);
-                let mut keep = self.piece + i;
-                if self.i < self.fade {
-                    keep = keep.min(self.from + i);
+                let i = i32::from(self.c.i);
+                let mut keep = self.c.piece + i;
+                if self.c.i < self.c.fade {
+                    keep = keep.min(self.c.from + i);
                 }
                 // Where the next hop's search starts, if behind.
                 let p = self.plan();
-                let next = self.at + (p.hop as u32 * u32::from(self.speed) / 100) as i32;
-                let next = next.max(self.piece + p.hop as i32 - (p.seek + p.overlap) as i32);
+                let next = self.c.at + (p.hop as u32 * u32::from(self.c.speed) / 100) as i32;
+                let next = next.max(self.c.piece + p.hop as i32 - (p.seek + p.overlap) as i32);
                 self.shift((keep.min(next).max(0) as usize).min(len));
             }
-            DRAIN => self.shift((self.piece.max(0) as usize).min(len)),
+            DRAIN => self.shift((self.c.piece.max(0) as usize).min(len)),
             _ => {}
+        }
+    }
+
+    /// Stereo kept in less memory: the mids `(l + r) / 2` as they are, the
+    /// sides `l - r` in 8 bits ([`pack_side`]), one for [`PAIR`] frames. The
+    /// search compares mids. Equal channels (most speech) stay exact.
+    #[must_use]
+    pub fn packed(&self) -> bool {
+        packs(self.buf.len(), self.c.rate, usize::from(self.c.ch))
+    }
+
+    /// Frames that must stay together: a buffer place's parity is its source
+    /// frame's.
+    fn pair(&self) -> usize {
+        if self.packed() { PAIR } else { 1 }
+    }
+
+    /// `i16`s a frame takes at the front of the buffer.
+    fn width(&self) -> usize {
+        if self.packed() { 1 } else { usize::from(self.c.ch) }
+    }
+
+    fn cap(&self) -> usize {
+        if self.packed() {
+            cap_packed(self.buf.len())
+        } else {
+            self.buf.len() / usize::from(self.c.ch.max(1))
+        }
+    }
+
+    /// Frames that will not change any more: not the first of a pair whose
+    /// side is still to come.
+    fn ready(&self) -> usize {
+        let len = usize::from(self.c.len);
+        if self.c.ending == 0 { len & !(self.pair() - 1) } else { len }
+    }
+
+    /// The mids and the sides of a packed buffer.
+    fn halves(&mut self) -> (&mut [i16], &mut [u8]) {
+        let (mid, side) = self.buf.split_at_mut(cap_packed(self.buf.len()));
+        (mid, bytemuck::cast_slice_mut(side))
+    }
+
+    /// Source frames into the buffer.
+    fn put(&mut self, at: usize, s: &[i16]) {
+        if !self.packed() {
+            let a = at * usize::from(self.c.ch);
+            if let Some(d) = self.buf.get_mut(a..a + s.len()) {
+                d.copy_from_slice(s);
+            }
+            return;
+        }
+        let (mid, side) = self.halves();
+        for ((i, f), m) in (at..).zip(s.as_chunks::<2>().0).zip(mid.iter_mut().skip(at)) {
+            let (l, r) = (i32::from(f[0]), i32::from(f[1]));
+            *m = ((l + r) >> 1) as i16;
+            if let Some(x) = side.get_mut(i / PAIR) {
+                let k = (i % PAIR) as i32;
+                // The mean of the pair, whatever the blocks it came in.
+                let s = if k == 0 { l - r } else { (unpack_side(*x) * k + l - r) / (k + 1) };
+                *x = pack_side(s);
+            }
+        }
+    }
+
+    /// Frames from the buffer.
+    fn get(&self, at: usize, out: &mut [i16]) {
+        if !self.packed() {
+            let a = at * usize::from(self.c.ch);
+            if let Some(s) = self.buf.get(a..a + out.len()) {
+                out.copy_from_slice(s);
+            }
+            return;
+        }
+        let (mid, side) = self.buf.split_at(cap_packed(self.buf.len()));
+        let side: &[u8] = bytemuck::cast_slice(side);
+        for ((i, f), &m) in (at..).zip(out.as_chunks_mut::<2>().0).zip(mid.iter().skip(at)) {
+            let s = side.get(i / PAIR).map_or(0, |&x| unpack_side(x));
+            let l = i32::from(m) + ((s + 1) >> 1);
+            let lim = |v: i32| v.clamp(-32768, 32767) as i16;
+            *f = [lim(l), lim(l - s)];
+        }
+    }
+
+    /// Silence in `from..to`.
+    fn zero(&mut self, from: usize, to: usize) {
+        let w = self.width();
+        if let Some(b) = self.buf.get_mut(from * w..to * w) {
+            b.fill(0);
+        }
+        if self.packed()
+            && let Some(b) = self.halves().1.get_mut(from.div_ceil(PAIR)..to.div_ceil(PAIR))
+        {
+            b.fill(0);
+        }
+    }
+
+    /// Frames `r` (whole pairs from its start) to `to`, which is one too.
+    fn move_down(&mut self, r: core::ops::Range<usize>, to: usize) {
+        let w = self.width();
+        if r.end * w <= self.buf.len() && r.start <= r.end {
+            self.buf.copy_within(r.start * w..r.end * w, to * w);
+        }
+        if self.packed() {
+            let side = self.halves().1;
+            let (a, b) = (r.start / PAIR, r.end.div_ceil(PAIR));
+            if b <= side.len() && a <= b {
+                side.copy_within(a..b, to / PAIR);
+            }
         }
     }
 
     /// Move the buffer down by `n` frames.
     fn shift(&mut self, n: usize) {
+        // Whole pairs.
+        let n = n & !(self.pair() - 1);
         if n == 0 {
             return;
         }
-        let ch = usize::from(self.ch);
-        self.buf.copy_within(n * ch..usize::from(self.len) * ch, 0);
-        self.len -= n as u16;
-        self.at -= n as i32;
-        self.piece -= n as i32;
-        self.from -= n as i32;
-        for x in &mut self.onsets {
+        self.move_down(n..usize::from(self.c.len), 0);
+        self.c.len -= n as u16;
+        self.c.at -= n as i32;
+        self.c.piece -= n as i32;
+        self.c.from -= n as i32;
+        for x in &mut self.c.onsets {
             *x = x.saturating_sub(n as i16);
         }
     }
+}
+
+/// The control words at the end of `mem` (at a multiple of 4) and what is
+/// before them.
+fn split(mem: &mut [u8]) -> Option<(&mut Ctl, &mut [u8])> {
+    let end = mem.len();
+    let end = end - (mem.as_ptr() as usize + end) % 4;
+    let (before, c) = mem.get_mut(..end)?.split_at_mut_checked(end.checked_sub(CTL_BYTES)?)?;
+    // Whole words of samples.
+    let odd = before.len() % 4;
+    Some((bytemuck::try_from_bytes_mut(c).ok()?, before.get_mut(odd..)?))
+}
+
+/// A side in 8 bits, logarithmic (a sign, 3 bits of exponent, 4 of mantissa;
+/// the error is ≤ 1/32 of it or 8 of 65,536; 0 is 0).
+fn pack_side(s: i32) -> u8 {
+    let x = s.unsigned_abs().min(65_271) + 264;
+    let e = x.ilog2() - 8;
+    let v = (e << 4 | (x >> (e + 4) & 15)) as u8;
+    if s < 0 { v | 0x80 } else { v }
+}
+
+fn unpack_side(v: u8) -> i32 {
+    let e = u32::from(v >> 4 & 7);
+    let x = ((16 + i32::from(v & 15)) << (e + 4)) + (8 << e) - 264;
+    if v & 0x80 != 0 { -x } else { x }
 }
 
 /// The preference of the search, as a fraction of the overlap's energy.
@@ -860,8 +1074,8 @@ impl Tempo {
 
     /// Go on until the block is over ([`Fed::Done`]) or the sink wants to
     /// wait ([`Fed::Wait`]: call again after it).
-    pub fn run(&mut self, s: &mut Stretch, scratch: &mut [i16], sink: &mut impl TempoSink) -> Fed {
-        let ch = usize::from(s.ch.max(1));
+    pub fn run(&mut self, s: &mut Stretch<'_>, scratch: &mut [i16], sink: &mut impl TempoSink) -> Fed {
+        let ch = usize::from(s.c.ch.max(1));
         let (src, out) = scratch.split_at_mut(scratch.len() / 3 / 2 * 2);
         loop {
             while let Some(f) = out.get(self.at..self.at + ch).filter(|_| self.at + ch <= self.have) {

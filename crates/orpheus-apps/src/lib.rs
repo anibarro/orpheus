@@ -23,6 +23,8 @@ pub mod ir;
 pub mod jack;
 #[cfg(feature = "read-aloud")]
 pub mod read_aloud;
+#[cfg(feature = "remote")]
+pub mod remote;
 pub mod screens;
 #[cfg(feature = "seq")]
 pub mod seq;

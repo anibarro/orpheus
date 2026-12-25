@@ -302,6 +302,17 @@ pub enum Gate {
     Transport(Key, KeyPhase),
 }
 
+/// What an app asks of the keys (`System::key_rules`, UI-6b).
+#[cfg(feature = "key-rules")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyRules {
+    /// [`KeyGate::dark_keys`].
+    pub dark_keys: bool,
+    /// The volume keys go to a screen that wants them
+    /// (`Wants::volume_keys`); else they are the player's volume.
+    pub volume_to_screen: bool,
+}
+
 /// Screen-off and key-lock rules (05 §3 "Rules", §6.3).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KeyGate {
@@ -319,6 +330,11 @@ pub struct KeyGate {
     /// and the screen stays dark. Locked keys stay locked.
     #[cfg(feature = "screen-reader")]
     pub reader_keys: bool,
+    /// With the screen dark and the keys not locked, Next, Prev, OK, Up,
+    /// Down and the volume keys go to the UI and the screen stays dark (a
+    /// show runs on the presenter remote, UI-6b); the others wake it.
+    #[cfg(feature = "key-rules")]
+    pub dark_keys: bool,
     swallowed: u16,
 }
 
@@ -332,6 +348,8 @@ impl KeyGate {
             saver: false,
             #[cfg(feature = "screen-reader")]
             reader_keys: false,
+            #[cfg(feature = "key-rules")]
+            dark_keys: false,
             swallowed: 0,
         }
     }
@@ -387,6 +405,10 @@ impl KeyGate {
         }
         #[cfg(feature = "screen-reader")]
         if self.reader_keys && !self.locked {
+            return Gate::Pass(k, p);
+        }
+        #[cfg(feature = "key-rules")]
+        if self.dark_keys && !self.locked && !matches!(k, Key::Back | Key::Menu | Key::Power) {
             return Gate::Pass(k, p);
         }
         if self.allowed_locked(k) {

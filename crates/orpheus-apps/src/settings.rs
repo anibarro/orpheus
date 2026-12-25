@@ -845,16 +845,20 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
     let books: &'static [Setting] = &[];
     #[cfg(feature = "seq")]
     let seq: &'static [Setting] = &crate::seq::SETTINGS;
-    #[cfg(all(not(feature = "seq"), any(feature = "jack", feature = "sound-card")))]
+    #[cfg(all(not(feature = "seq"), any(feature = "jack", feature = "sound-card", feature = "remote")))]
     let seq: &'static [Setting] = &[];
     #[cfg(feature = "jack")]
     let jack: &'static [Setting] = &crate::jack::SETTINGS;
-    #[cfg(all(not(feature = "jack"), feature = "sound-card"))]
+    #[cfg(all(not(feature = "jack"), any(feature = "sound-card", feature = "remote")))]
     let jack: &'static [Setting] = &[];
     #[cfg(feature = "ir")]
     let ir: &'static [Setting] = &crate::ir::SETTINGS;
-    #[cfg(all(not(feature = "ir"), feature = "sound-card"))]
+    #[cfg(all(not(feature = "ir"), any(feature = "sound-card", feature = "remote")))]
     let ir: &'static [Setting] = &[];
+    #[cfg(feature = "sound-card")]
+    let card: &'static [Setting] = &crate::soundcard::SETTINGS;
+    #[cfg(all(not(feature = "sound-card"), feature = "remote"))]
+    let card: &'static [Setting] = &[];
     [
         SOUND,
         PLAYBACK,
@@ -872,19 +876,23 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
         games,
         books,
         ACCESSIBILITY,
-        #[cfg(any(feature = "seq", feature = "jack", feature = "sound-card"))]
+        #[cfg(any(feature = "seq", feature = "jack", feature = "sound-card", feature = "remote"))]
         seq,
-        #[cfg(any(feature = "jack", feature = "sound-card"))]
+        #[cfg(any(feature = "jack", feature = "sound-card", feature = "remote"))]
         jack,
-        #[cfg(any(feature = "ir", feature = "sound-card"))]
+        #[cfg(any(feature = "ir", feature = "sound-card", feature = "remote"))]
         ir,
-        #[cfg(feature = "sound-card")]
-        &crate::soundcard::SETTINGS,
+        #[cfg(any(feature = "sound-card", feature = "remote"))]
+        card,
+        #[cfg(feature = "remote")]
+        &crate::remote::SETTINGS,
     ]
 };
 
 /// Number of lists (high bytes `0x01..=LIST_COUNT`).
-const LIST_COUNT: usize = if cfg!(feature = "sound-card") {
+const LIST_COUNT: usize = if cfg!(feature = "remote") {
+    21
+} else if cfg!(feature = "sound-card") {
     20
 } else if cfg!(feature = "ir") {
     19
@@ -961,9 +969,21 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 /// the reading settings' word with `books`, the Sequencer's word with
 /// `seq`, the screen reader's speech rate and word with `screen-reader`,
 /// the signal generator's with `jack`, the IR remote's with `ir`, the USB
-/// sound card's word with `sound-card`).
-pub const STORED: usize =
-    99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED + JACK_STORED + IR_STORED + CARD_STORED;
+/// sound card's word with `sound-card`, the presenter remote's four with
+/// `remote`).
+pub const STORED: usize = 99
+    + GAMES_STORED
+    + BOOKS_STORED
+    + SEQ_STORED
+    + READER_STORED
+    + JACK_STORED
+    + IR_STORED
+    + CARD_STORED
+    + REMOTE_STORED;
+#[cfg(feature = "remote")]
+const REMOTE_STORED: usize = crate::remote::STORED_SETTINGS;
+#[cfg(not(feature = "remote"))]
+const REMOTE_STORED: usize = 0;
 #[cfg(feature = "jack")]
 const JACK_STORED: usize = crate::jack::STORED_SETTINGS;
 #[cfg(not(feature = "jack"))]

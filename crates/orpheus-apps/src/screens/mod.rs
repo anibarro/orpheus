@@ -33,6 +33,8 @@ mod salvo;
 mod seq;
 #[cfg(feature = "games")]
 mod solitaire;
+#[cfg(feature = "remote")]
+mod remote;
 #[cfg(feature = "sound-card")]
 mod soundcard;
 mod steps;
@@ -69,6 +71,8 @@ pub use recorder::RecorderScreen;
 pub use rows::{MAX_ROWS, RowData, Rows};
 #[cfg(feature = "seq")]
 pub use seq::{GridScreen, KeysScreen, LiveScreen, SeqEdit, SeqEditScreen, SeqListScreen, SongScreen};
+#[cfg(feature = "remote")]
+pub use remote::{PresentScreen, RemoteListScreen, RemoteView};
 #[cfg(feature = "sound-card")]
 pub use soundcard::SoundCardScreen;
 pub use steps::{DAY_SHORT, StepsScreen, push_distance, push_energy, push_grouped, steps_hint};
@@ -273,6 +277,19 @@ pub const IR_REMOTE: ScreenId = ScreenId(81);
 pub const IR_SEARCH: ScreenId = ScreenId(82);
 #[cfg(feature = "sound-card")]
 pub const SOUND_CARD: ScreenId = ScreenId(90);
+/// The presenter remote (05 §7.12, UI-6b; feature `remote`): the ways to a
+/// computer and the settings. A row of the Bluetooth app opens it.
+#[cfg(feature = "remote")]
+pub const REMOTE: ScreenId = ScreenId(95);
+/// Presenting: the only screen whose keys go to the computer.
+#[cfg(feature = "remote")]
+pub const REMOTE_PRESENT: ScreenId = ScreenId(96);
+/// The Custom profile's keys.
+#[cfg(feature = "remote")]
+pub const REMOTE_KEYS: ScreenId = ScreenId(97);
+/// What one of them presses. Arg: its number.
+#[cfg(feature = "remote")]
+pub const REMOTE_KEY: ScreenId = ScreenId(98);
 
 /// One variant per screen. Only the top screen exists, so the enum's size
 /// (its largest variant, the list screen) is the UI's screen RAM.
@@ -343,6 +360,10 @@ pub enum AppScreen {
     IrSearch(IrSearchScreen),
     #[cfg(feature = "sound-card")]
     SoundCard(SoundCardScreen),
+    #[cfg(feature = "remote")]
+    RemoteList(RemoteListScreen),
+    #[cfg(feature = "remote")]
+    Present(PresentScreen),
 }
 
 macro_rules! each {
@@ -413,6 +434,10 @@ macro_rules! each {
             AppScreen::IrSearch($s) => $e,
             #[cfg(feature = "sound-card")]
             AppScreen::SoundCard($s) => $e,
+            #[cfg(feature = "remote")]
+            AppScreen::RemoteList($s) => $e,
+            #[cfg(feature = "remote")]
+            AppScreen::Present($s) => $e,
         }
     };
 }
@@ -436,6 +461,8 @@ impl<S: Services + ?Sized> Screen<S> for AppScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, arg: Arg) {
         #[cfg(feature = "ir")]
         crate::ir::on_enter(cx.svc, ScreenSet::<S>::id(self));
+        #[cfg(feature = "remote")]
+        crate::remote::on_enter(cx.svc, ScreenSet::<S>::id(self));
         each!(self, s => enter_of(s, cx, arg));
     }
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
@@ -613,6 +640,14 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             IR_SEARCH => AppScreen::IrSearch(IrSearchScreen::default()),
             #[cfg(feature = "sound-card")]
             SOUND_CARD => AppScreen::SoundCard(SoundCardScreen::default()),
+            #[cfg(feature = "remote")]
+            REMOTE => AppScreen::RemoteList(RemoteListScreen::new(RemoteView::Connect)),
+            #[cfg(feature = "remote")]
+            REMOTE_KEYS => AppScreen::RemoteList(RemoteListScreen::new(RemoteView::Keys)),
+            #[cfg(feature = "remote")]
+            REMOTE_KEY => AppScreen::RemoteList(RemoteListScreen::new(RemoteView::Key(0))),
+            #[cfg(feature = "remote")]
+            REMOTE_PRESENT => AppScreen::Present(PresentScreen::default()),
             _ => AppScreen::Home(HomeScreen::default()),
         }
     }
@@ -692,6 +727,10 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::IrSearch(_) => IR_SEARCH,
             #[cfg(feature = "sound-card")]
             AppScreen::SoundCard(_) => SOUND_CARD,
+            #[cfg(feature = "remote")]
+            AppScreen::RemoteList(l) => l.screen_id(),
+            #[cfg(feature = "remote")]
+            AppScreen::Present(_) => REMOTE_PRESENT,
         }
     }
 
@@ -770,6 +809,10 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::IrSearch(_) => "IrSearch",
             #[cfg(feature = "sound-card")]
             AppScreen::SoundCard(_) => "SoundCard",
+            #[cfg(feature = "remote")]
+            AppScreen::RemoteList(l) => l.name(),
+            #[cfg(feature = "remote")]
+            AppScreen::Present(_) => "Present",
         }
     }
 
@@ -796,6 +839,13 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             // the computer has what it is to have.
             #[cfg(feature = "sound-card")]
             ServiceEvent::Usb { host: true } if cx.svc.sound_card().phase.is_on() => Nav::Stay,
+            #[cfg(feature = "remote")]
+            ServiceEvent::Usb { host: true } if cx.svc.remote_link().is_on() => Nav::Stay,
+            #[cfg(feature = "remote")]
+            ServiceEvent::Other { kind: other::REMOTE, .. } => {
+                crate::remote::link_changed(cx.svc);
+                Nav::Stay
+            }
             ServiceEvent::Usb { host: true } => match cx.svc.setting(id::USB_WHEN_CONNECTED) {
                 0 => Nav::Push(USB_CONNECT, Arg(0)),
                 // Present disk image…: the USB Drive app chooses the image.

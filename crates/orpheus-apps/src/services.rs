@@ -1398,6 +1398,15 @@ pub trait IrPart {}
 #[cfg(not(feature = "ir"))]
 impl<T: ?Sized> IrPart for T {}
 
+/// The presenter remote's service (UI-6b) with the `remote` feature;
+/// without it, a part every type has.
+#[cfg(feature = "remote")]
+pub use crate::remote::RemoteService as RemotePart;
+#[cfg(not(feature = "remote"))]
+pub trait RemotePart {}
+#[cfg(not(feature = "remote"))]
+impl<T: ?Sized> RemotePart for T {}
+
 /// Everything the apps need. Implemented automatically for any type with
 /// all the parts; the toolkit's `System` (status bar, volume, mini-player)
 /// can be implemented with [`status`], [`mini_player`] and
@@ -1430,6 +1439,7 @@ pub trait Services:
     + JackPart
     + IrPart
     + SoundCardPart
+    + RemotePart
 {
 }
 
@@ -1461,6 +1471,7 @@ impl<T> Services for T where
         + JackPart
         + IrPart
         + SoundCardPart
+        + RemotePart
 {
 }
 
@@ -1993,6 +2004,8 @@ pub mod other {
     /// A playlist was changed, a file deleted: `value` is one of
     /// [`super::playlist_event`].
     pub const PLAYLIST: u16 = 16;
+    /// Presenter remote: the way to the computer changed.
+    pub const REMOTE: u16 = 17;
 }
 
 /// Values of [`other::PLAYER`].

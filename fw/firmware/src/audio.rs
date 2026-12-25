@@ -1024,11 +1024,13 @@ struct PcmOut {
     /// When the loop last waited for room (`now32`): thread mode ran then
     /// (`chore::Ask::busy_us`).
     waited: u32,
+    /// A chore ran since (`governor::stuck`).
+    chored: bool,
 }
 
 impl PcmOut {
     fn new() -> Self {
-        Self { book: Book::new(HALF as u32), running: false, crc: 0xFFFF_FFFF, waited: 0 }
+        Self { book: Book::new(HALF as u32), running: false, crc: 0xFFFF_FFFF, waited: 0, chored: false }
     }
 
     fn slot(&self) -> *mut u32 {
@@ -1102,6 +1104,7 @@ impl PcmOut {
         // A wait too short to let the UI do anything does not count.
         if now.wrapping_sub(t0) >= 1_000 {
             self.waited = now;
+            self.chored = false;
         }
         self.after_half();
     }
@@ -1175,6 +1178,15 @@ impl PcmOut {
     /// How long the loop has run since it last waited (µs).
     fn busy_us(&self) -> u32 {
         now32().wrapping_sub(self.waited)
+    }
+
+    /// A stream the clock level cannot carry: raised here, since the
+    /// governor gets no time to do it (`governor::stuck`; not in Battery
+    /// saver, nor with the governor off).
+    fn keep_up(&self) {
+        if self.running && orpheus_power::governor::stuck(self.busy_us(), self.chored) {
+            crate::raise_to_floor(4);
+        }
     }
 
     /// Pad the current half with silence, let everything play out, stop.
@@ -1959,6 +1971,7 @@ fn chore_due(b: &mut Blk, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Option
     DUE_WAIT_MS.store(a.waited_us / 1000, Ordering::Relaxed);
     let budget = v.budget()?;
     b.chore_since = 0;
+    out.chored = true;
     Some(Due { what, kind, budget, starved: matches!(v, Verdict::Starved { .. }) })
 }
 
@@ -2301,6 +2314,7 @@ async fn play_block(
                     s.len()
                 }
             };
+            out.keep_up();
             if after_block(b, ring, srv, samples) {
                 let (a, head) = (now32(), out.headroom());
                 mark(1);

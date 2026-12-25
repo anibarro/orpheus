@@ -42,6 +42,8 @@ use crate::text::StrBuf;
 use crate::widgets::bars::Status;
 use crate::widgets::list::{Accessory, Item, ListSource, ListView, Row};
 
+pub mod mic;
+
 /// What a focusable element is (spoken after its label and value).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Role {
@@ -1129,9 +1131,9 @@ impl Reader {
             self.flush(cfg, sp);
             return;
         }
-        if key.is_none() {
+        if matches!(key, None | Some((Key::VolUp | Key::VolDown, _))) {
             // Values that move by themselves (clocks, levels) are said on
-            // request only.
+            // request only; the volume was said (`observe`).
             return;
         }
         if p.state != s.state || p.value != s.value || p.dim != s.dim {
@@ -1165,18 +1167,21 @@ impl Reader {
     }
 
     /// "Where am I": the screen's title (and what it is over), its
-    /// summary, the focus with its position, at Detailed verbosity.
-    pub fn where_am_i(&mut self, d: &Desc, cfg: &Config, sp: &mut dyn SpeechService) {
+    /// summary, the focus with its position, at Detailed verbosity. `mic`:
+    /// a computer records the microphone (`System::mic_wanted`), which is
+    /// said on every screen.
+    pub fn where_am_i(&mut self, d: &Desc, mic: bool, cfg: &Config, sp: &mut dyn SpeechService) {
         sp.stop();
+        if mic {
+            sp.configure(cfg);
+            sp.say(mic::BEGAN);
+        }
         self.context_line(d, Verbosity::Detailed);
         if d.layer != Layer::Screen && !d.under.is_empty() {
             let mut b = StrBuf::<64>::new();
             b.push_str("over ");
             b.push_str(d.under.as_str());
             sentence(&mut self.line, b.as_str());
-        }
-        if d.focus.is_some() && d.layer == Layer::Screen {
-            sentence(&mut self.line, d.summary.as_str());
         }
         self.flush(cfg, sp);
         self.prev = Some(Snap::of(d));
@@ -1405,6 +1410,45 @@ mod tests {
         assert_eq!(say(&f, Verbosity::Detailed), "Shuffle, switch, on, unavailable, 2 of 9");
         f.dim = false;
         assert_eq!(say(&f, Verbosity::Detailed), "Shuffle, switch, on, 2 of 9, OK to change");
+    }
+
+    /// Regression (2026-12-25, found on the sound card's screen): "where am
+    /// I" said a screen's summary before the focus and again after it.
+    #[test]
+    fn regress_where_am_i_said_the_summary_twice() {
+        let cfg = Config { on: true, ..Config::DEFAULT };
+        let mut d = Desc::new();
+        d.title("Sound card");
+        d.say("24 bit");
+        d.focus(Role::Text, "In use");
+        let mut sp = Log::default();
+        Reader::new().where_am_i(&d, false, &cfg, &mut sp);
+        assert_eq!(said(&sp), ["Sound card. 24 bit. In use"]);
+        sp.0.clear();
+        Reader::new().where_am_i(&d, true, &cfg, &mut sp);
+        assert_eq!(said(&sp), [mic::BEGAN, "Sound card. 24 bit. In use"]);
+    }
+
+    /// A volume key says the volume, not also the value on the screen that
+    /// moved with it.
+    #[test]
+    fn a_volume_key_says_one_volume() {
+        let cfg = Config { on: true, ..Config::DEFAULT };
+        let (mut r, mut sp) = (Reader::new(), Log::default());
+        let desc = |v: u8, value: &str| {
+            let mut d = Desc::new();
+            d.title("Sound card");
+            d.focus(Role::Text, "In use").value(value);
+            d.volume = Some((v, 30));
+            d
+        };
+        r.observe(&desc(30, "0 dB"), Cause::Other, &cfg, &mut sp);
+        sp.0.clear();
+        r.observe(&desc(29, "minus 2 dB"), Cause::Key(Key::VolDown, KeyPhase::Down), &cfg, &mut sp);
+        assert_eq!(said(&sp), ["Volume 29"]);
+        sp.0.clear();
+        r.observe(&desc(28, "minus 4 dB"), Cause::Key(Key::Down, KeyPhase::Down), &cfg, &mut sp);
+        assert_eq!(said(&sp), ["minus 4 dB"]);
     }
 
     #[test]

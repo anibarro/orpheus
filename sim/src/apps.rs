@@ -1749,6 +1749,10 @@ impl Host for HostServices {
         self.media.state().source == Source::Playing
     }
 
+    fn computer_plays(&self) -> bool {
+        self.sound_card.info(self.usb == UsbState::Host).play.is_some()
+    }
+
     fn speech_step(&mut self, speaking: bool, now_ms: u64) {
         let c = services::reader_config(self);
         let src = self.playing().map(|p| p.source);

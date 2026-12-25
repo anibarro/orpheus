@@ -95,6 +95,27 @@ pub(super) fn mix_i32(s: &mut [i32], n: usize, ch: usize) {
     DUCK.store(rt.mix.music_gain(), Ordering::Relaxed);
 }
 
+/// The next samples over a computer's sound (the USB sound card, 06 §2.7):
+/// speech at `rate` mixed into `s`, one channel of the player's own sounds.
+/// Returns the gain of the computer's sound under it (Q16).
+#[cfg(feature = "usb-audio")]
+#[inline(never)]
+pub(super) fn over_computer(s: &mut [i16], rate: u32) -> u32 {
+    let rt = rt();
+    rt.mix.set_rate(rate);
+    rt.src.paced = true;
+    rt.mix.mix_i16(s, 1, crate::speech::computer_gains(), &mut rt.src);
+    let duck = rt.mix.music_gain();
+    DUCK.store(duck, Ordering::Relaxed);
+    duck
+}
+
+/// The computer's sound is gone: what is left of the speech goes on alone.
+#[cfg(feature = "usb-audio")]
+pub(super) fn end_over_computer() {
+    DUCK.store(mix::Q16_ONE, Ordering::Relaxed);
+}
+
 fn ring_at(a: u32) -> *mut u32 {
     (PCM_ADDR as *mut u32).wrapping_add(a as usize % PCM_FRAMES)
 }

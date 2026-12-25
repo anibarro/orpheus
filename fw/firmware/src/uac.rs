@@ -11,7 +11,9 @@
 //! * the **card task** lends the memory and keeps the converters ([`run`]):
 //!   the DAC's DMA round the ring, the ADC while something wants it, and
 //!   every 2 ms a look at the ring, so that it fades out when the computer
-//!   stops sending.
+//!   stops sending. It lays the player's own voices over the computer's
+//!   sound (the screen reader, an alarm: `orpheus_usb::uac::desk`) and sets
+//!   the DAC's volume.
 //!
 //! **Memory.** Nothing here is static but flags. While no music plays the
 //! decoder's arena is idle: [`run`] cuts a [`Block`] off it, hands it to
@@ -40,9 +42,10 @@ use orpheus_fs::Volume;
 use orpheus_rec::meter::Meter as Peaks;
 use orpheus_usb::uac::class::{Host, SoundCard};
 use orpheus_usb::uac::desc::Map;
+use orpheus_usb::uac::desk::{Desk, Voice};
 use orpheus_usb::uac::feedback::Feedback;
 use orpheus_usb::uac::recorder::Recorder;
-use orpheus_usb::uac::ring::Player;
+use orpheus_usb::uac::ring::{FULL, Player};
 use orpheus_usb::uac::{
     Card, Change, Controls, Dir, MAX_FRAMES, Version, Width, adc_step, convert, dac_code, ep,
 };
@@ -76,6 +79,7 @@ struct Block {
     /// The configuration descriptor (the duplex card's is 300-odd bytes).
     config: [u8; 512],
     class: Option<SoundCard<Port>>,
+    desk: Desk,
     engine: Engine,
 }
 
@@ -130,10 +134,8 @@ static ON: AtomicBool = AtomicBool::new(false);
 static OPTIONS: AtomicU8 = AtomicU8::new(0);
 /// The controls outlive a reconnection.
 static CONTROLS: Mutex<Cell<Controls>> = Mutex::new(Cell::new(Controls::DEFAULT));
-/// The player's own volume as a DAC code: an alarm sounds at it.
+/// The player's own volume as a DAC code: its voices sound at it.
 static USER_VOLUME: AtomicU8 = AtomicU8::new(0);
-/// An alarm sounds instead of the computer.
-static ALARM: AtomicBool = AtomicBool::new(false);
 static KEYS: Channel<CriticalSectionRawMutex, MediaKey, 4> = Channel::new();
 
 fn pack(o: Options) -> u8 {
@@ -425,10 +427,8 @@ impl Engine {
 /// Carry a control's new value out.
 fn apply(what: Change) {
     match what {
-        Change::PlayVolume | Change::PlayMute => {
-            let v = dac_code_now();
-            dac::set_volume(v, v);
-        }
+        // The card task's desk sets the DAC (`converters`).
+        Change::PlayVolume | Change::PlayMute => {}
         Change::CaptureVolume => {
             with(|e| {
                 if let Some((i, _)) = e.adc {
@@ -452,11 +452,9 @@ fn apply(what: Change) {
     }
 }
 
-fn dac_code_now() -> u8 {
-    if ALARM.load(Relaxed) {
-        return USER_VOLUME.load(Relaxed);
-    }
-    controls(|c| dac_code(c.play.volume, c.play.mute))
+/// The computer's volume as a DAC code.
+fn computer_code(c: &Controls) -> u8 {
+    dac_code(c.play.volume, c.play.mute)
 }
 
 /// The input's gain for the feature unit's (dB / 256).
@@ -537,8 +535,8 @@ pub async fn keys_pump(ep: &mut usb::EndpointIn) -> ! {
 // ------------------------------------------ memory, converters (card task)
 
 /// The sound card, from the USB task's [`borrow`] to its [`give_back`].
-/// Requests of the screens for the card are served meanwhile, without the
-/// arena, as during music. The music player, a recording, the tape or the
+/// Requests of the screens for the card are served meanwhile, as during
+/// music. The music player, a recording, the tape or the
 /// Jack tools started meanwhile end the sound card and come after it.
 pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Server, arena: &mut [u8]) {
     let pad = arena.as_ptr().align_offset(core::mem::align_of::<Block>());
@@ -567,7 +565,6 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
     );
     // SAFETY: initialised above.
     ENGINE.store(unsafe { &raw mut (*block).engine }, Relaxed);
-    apply(Change::PlayVolume);
     crate::audio::uac_floor(true);
     log::line(b"uac: on");
     LENT.signal(());
@@ -584,6 +581,7 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
         }
     });
     ch.abort();
+    crate::audio::speech_end_over_computer();
     crate::audio::dac_irq();
     stop_adc();
     crate::audio::uac_floor(false);
@@ -601,16 +599,19 @@ async fn requests(
     spare: &mut [u8],
 ) -> Option<Cmd> {
     use crate::media::{PLAY, PlayReq, REQS};
+    use crate::rec::REQ;
     use orpheus_player::Command;
     loop {
-        match select3(REQS.receive(), PLAY.receive(), crate::rec::REQ.receive()).await {
+        match select3(REQS.receive(), PLAY.receive(), REQ.receive()).await {
             Either3::First(r) => {
                 // (The card to a computer, a format: the personality that
                 // follows ends this one.)
                 if !srv.serve(vol, r, &mut [], false).await {
                     return None;
                 }
-                while srv.has_job() {
+                // (A playlist's work may take minutes; the next request
+                // comes in between, and the work goes on after it.)
+                while srv.has_job() && REQS.is_empty() && PLAY.is_empty() && REQ.is_empty() {
                     srv.step(vol, spare).await;
                 }
             }
@@ -661,6 +662,10 @@ unsafe fn init(b: *mut Block) {
     unsafe {
         b.cast::<u8>().write_bytes(0, core::mem::offset_of!(Block, class));
         (&raw mut (*b).class).write(None);
+        // (The DAC gets the computer's volume with the ring's silence.)
+        let code = computer_code(&controls);
+        dac::set_volume(code, code);
+        (&raw mut (*b).desk).write(Desk::new(code));
         let ring = core::slice::from_raw_parts(orpheus_proto::mem::SRAM3_PCM_RING as *const Cell<u32>, RING);
         (&raw mut (*b).engine).write(Engine {
             mem: b,
@@ -689,29 +694,52 @@ unsafe fn init(b: *mut Block) {
 async fn converters(b: *mut Block) {
     // SAFETY: only the address is taken.
     let ring = unsafe { &raw mut (*b).adc };
+    // SAFETY: written by `init`, used by this function alone.
+    let desk = unsafe { &mut (*b).desk };
     let mut ms = 0;
     let mut beeps: Option<Beeps> = None;
+    let mut dac_at = None;
+    let mut under = FULL;
     while WANTED.load(Relaxed) {
-        // An alarm: its beeps instead of the computer's sound, at the
-        // player's own volume.
+        // The player's own voices, at its own volume: an alarm's beeps
+        // instead of the computer's sound, the screen reader over it.
         let alarm = crate::audio::ALERT.load(Relaxed);
+        let speech = crate::audio::speech_wanted();
+        let rate = controls(|c| c.play_rate);
         if alarm != beeps.is_some() {
-            beeps = alarm.then(|| Beeps::new(controls(|c| c.play_rate)));
-            ALARM.store(alarm, Relaxed);
-            apply(Change::PlayVolume);
+            beeps = alarm.then(|| Beeps::new(rate));
         }
-        let (wanted, busy) = with(|e| {
-            e.track();
-            match beeps.as_mut() {
-                Some(b) => e.player.over(|| b.next()),
-                None => e.monitor(),
+        // (Resampled here, not in the critical section.)
+        if let Some(more) = desk.wants() {
+            if let Some(b) = beeps.as_mut() {
+                more.iter_mut().for_each(|x| *x = b.next());
             }
+            if speech {
+                under = crate::audio::speech_over_computer(more, rate);
+            }
+        }
+        let voice = match (alarm, speech) {
+            (true, _) => Voice::Over(0),
+            (false, true) => Voice::Over(under),
+            _ => Voice::Quiet,
+        };
+        if voice == Voice::Quiet {
+            under = FULL;
+        }
+        let (wanted, busy, code) = with(|e| {
+            e.track();
+            let code = desk.step(computer_code(&e.controls), USER_VOLUME.load(Relaxed), voice, &mut e.player);
+            e.lay(desk);
             if ms >= 32 {
                 e.meters(ms);
             }
-            (e.adc_wanted(), e.play.is_some() || e.capture.is_some() || e.options.monitor)
+            (e.adc_wanted(), e.play.is_some() || e.capture.is_some() || e.options.monitor, Some(code))
         })
         .unwrap_or_default();
+        if let Some(code) = code.filter(|_| code != dac_at) {
+            dac::set_volume(code, code);
+            dac_at = Some(code);
+        }
         if ms >= 32 {
             ms = 0;
         }
@@ -727,11 +755,10 @@ async fn converters(b: *mut Block) {
             }
         }
         // Often enough to see the ring run low (3.5 ms before it is dry).
-        let step = if busy || alarm { 2 } else { 20 };
+        let step = if busy || voice != Voice::Quiet { 2 } else { 20 };
         Timer::after_millis(step).await;
         ms += step as u32;
     }
-    ALARM.store(false, Relaxed);
 }
 
 async fn start_adc(i: adc::Input, rate: u32, ring: *mut u32) {
@@ -756,18 +783,20 @@ fn stop_adc() {
 }
 
 impl Engine {
-    /// The microphone into the headphones, while it runs at the DAC's rate
-    /// (the computer recording at another rate has it for itself).
-    fn monitor(&mut self) {
-        let Some((i, rate)) = self.adc else { return };
-        if !self.options.monitor || rate != self.controls.play_rate || self.controls.capture.mute {
-            return;
-        }
+    /// The player's voices over the next frames, and the microphone into
+    /// the headphones, while it runs at the DAC's rate (the computer
+    /// recording at another rate has it for itself).
+    fn lay(&mut self, desk: &mut Desk) {
+        let rate = self.controls.play_rate;
+        let on = self.options.monitor && !self.controls.capture.mute;
+        let Some((i, _)) = self.adc.filter(|a| on && a.1 == rate) else {
+            return desk.lay(&mut self.player, None::<fn() -> i16>);
+        };
         let (pos, len) = Self::adc_at(i);
         // SAFETY: the lent block's ring; only read here.
         let adc = unsafe { (&raw const (*self.mem).adc).cast::<u32>() };
         let at = &mut self.monitor_at;
-        self.player.monitor(|| {
+        let next = || {
             // 4 ms behind the ADC; when it slips out of that, back to it.
             let behind = (pos + len - *at) % len;
             if behind == 0 || behind > len / 2 {
@@ -776,7 +805,8 @@ impl Engine {
             let x = Self::heard(adc, false, *at);
             *at = (*at + 1) % len;
             (x >> 16) as i16
-        });
+        };
+        desk.lay(&mut self.player, Some(next));
     }
 
     fn meters(&mut self, ms: u32) {
@@ -794,8 +824,8 @@ pub fn is_on() -> bool {
 }
 
 /// The player's volume changed (a DAC code). True: the computer's volume
-/// is the DAC's now, this one comes after the sound card (and is an
-/// alarm's meanwhile).
+/// is the DAC's now, this one comes after the sound card (and is the
+/// player's own voices' meanwhile).
 pub fn user_volume(code: u8) -> bool {
     USER_VOLUME.store(code, Relaxed);
     is_on()
@@ -810,7 +840,7 @@ pub fn mic_wanted() -> bool {
 }
 
 /// Every UI loop, after its frame: the panel shows (or not) that the
-/// microphone is recorded.
+/// microphone is recorded, and the screen reader said so if it is on.
 pub fn mic_shown(shown: bool) {
     with(|e| e.hidden = e.options.source == Source::Microphone && !shown);
 }
@@ -870,7 +900,6 @@ pub fn request(r: Request, o: Options) {
         }
         Request::Volume(d) => {
             controls(|c| soundcard::volume_step(c, d));
-            apply(Change::PlayVolume);
         }
         Request::Gain(db) => {
             controls(|c| soundcard::set_gain(c, db));
@@ -878,7 +907,6 @@ pub fn request(r: Request, o: Options) {
         }
         Request::MuteOutput(m) => {
             controls(|c| c.play.mute = m);
-            apply(Change::PlayMute);
         }
         Request::MuteInput(m) => controls(|c| c.capture.mute = m),
         Request::Apply => {

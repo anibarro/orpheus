@@ -96,6 +96,25 @@ macro_rules! t {
     }};
 }
 
+/// The screen reader's speech over the USB sound card (`uac.rs`): whether
+/// it sounds or the computer is still lowered for it.
+#[cfg(feature = "usb-audio")]
+pub(crate) fn speech_wanted() -> bool {
+    speech::wanted()
+}
+
+/// Its next samples; see `speech::over_computer`.
+#[cfg(feature = "usb-audio")]
+pub(crate) fn speech_over_computer(s: &mut [i16], rate: u32) -> u32 {
+    speech::over_computer(s, rate)
+}
+
+/// The sound card ends.
+#[cfg(feature = "usb-audio")]
+pub(crate) fn speech_end_over_computer() {
+    speech::end_over_computer();
+}
+
 /// Speech over music and alone (TTS-3): feature `speech`.
 #[cfg(feature = "speech")]
 mod speech;
@@ -109,6 +128,12 @@ mod speech {
     }
     pub(super) fn mix_i16(_s: &mut [i16], _n: usize, _ch: usize) {}
     pub(super) fn mix_i32(_s: &mut [i32], _n: usize, _ch: usize) {}
+    #[cfg(feature = "usb-audio")]
+    pub(super) fn over_computer(_s: &mut [i16], _rate: u32) -> u32 {
+        orpheus_usb::uac::ring::FULL
+    }
+    #[cfg(feature = "usb-audio")]
+    pub(super) fn end_over_computer() {}
     #[inline(always)]
     pub(super) fn alone() -> bool {
         false

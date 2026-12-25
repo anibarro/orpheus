@@ -2166,6 +2166,7 @@ impl Fw {
 
 impl Fw {
     /// The open book is read aloud (BOOK-3), or paused in it.
+    #[cfg(feature = "speech")]
     pub fn read_aloud_on(&self) -> bool {
         #[cfg(feature = "read-aloud")]
         let on = self.reading.aloud.is_on();

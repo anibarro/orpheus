@@ -63,8 +63,8 @@ use orpheus_audio::pcm::{self, Book, Fed, Feeder, Look, Reading, Sink};
 use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
 use orpheus_audio::{
-    ByteSource, ContainerInfo, OpenError, PcmBlock, Probe, SeekSource, SeekStep, SourceError, Step, Unsupported,
-    StreamRing, probe,
+    ByteSource, ContainerInfo, OpenError, PcmBlock, Probe, SeekSource, SeekStep, SourceError, Step,
+    StreamRing, Unsupported, probe,
 };
 use orpheus_fs::{CacheSlot, DirEntry, File, MountOptions, OpenMode, Volume};
 use orpheus_index::Progress;

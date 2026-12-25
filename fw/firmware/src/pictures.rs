@@ -190,6 +190,8 @@ async fn show_art(vol: &mut Vol, srv: &Server, j: &PicJob, size: ArtSize) -> Pic
     }
 }
 
+// (The rest is the fields of `photos`.)
+#[cfg_attr(not(feature = "photos"), expect(clippy::needless_update))]
 fn art_info(m: ThumbMeta) -> PicInfo {
     PicInfo {
         width: u32::from(m.orig_w),
@@ -200,6 +202,8 @@ fn art_info(m: ThumbMeta) -> PicInfo {
     }
 }
 
+// (The rest is the fields of `photos`.)
+#[cfg_attr(not(feature = "photos"), expect(clippy::needless_update))]
 pub(crate) fn pic_info(i: Info) -> PicInfo {
     let format = match i.format {
         Format::Jpeg => PicFormat::Jpeg,

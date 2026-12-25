@@ -1154,7 +1154,7 @@ fn photos_cases(add: &mut dyn FnMut(String, String)) {
         ("grid_menu", format!("{grid} next*2 menu")),
         ("grid_folder", format!("{grid} ok wait:300")),
         ("grid_text_large", format!("set:0x1001=1 {grid} next*2")),
-        ("grid_busy", format!("set:photocard=1 set:queue=podcast next*5 ok wait:1200")),
+        ("grid_busy", "set:photocard=1 set:queue=podcast next*5 ok wait:1200".into()),
         ("full_size", format!("{corot} ok*2 wait:100")),
         ("full_size_corner", format!("{corot} ok*2 down*3 next*3 wait:100")),
         ("full_size_png", format!("{grid} prev*3 wait:300 ok wait:100 ok*2 wait:100")),
@@ -1174,7 +1174,7 @@ fn photos_cases(add: &mut dyn FnMut(String, String)) {
         ("wallpaper_home_playing", format!("{wall} set:playing=1 next wait:1100")),
         ("wallpaper_home_menu", format!("{wall} menu")),
         ("wallpaper_lock", format!("{wall} set:playing=1 power down expect-screen:Lock")),
-        ("wallpaper_setting", format!("prev ok down*2 ok expect-screen:SettingsGroup down*5 ok wait:100")),
+        ("wallpaper_setting", "prev ok down*2 ok expect-screen:SettingsGroup down*5 ok wait:100".into()),
     ];
     for (t, l) in [("dark", "latin"), ("light", "cjk")] {
         for (name, script) in journeys {

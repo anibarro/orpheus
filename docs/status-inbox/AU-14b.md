@@ -42,7 +42,32 @@ and 100 MP for progressive. Both are 268 MP: phones with 200 MP cameras
 exist, and progressive reads only its first DC scan, less work per pixel
 than baseline.
 
-@@NUM@@
+**Measured** (`xtask build`, `size`, `stack`, `check-resident`; on the
+merge with integration-2026-12 at 028e134e, whose own image has the same
+`.bss`, resident size and stack margin)
+
+| | Budget | Feature off (default) | `photos` on |
+|---|---|---|---|
+| Resident | ≤ 61,440 B | 61,428 | **61,500: 60 over** |
+| `.bss` | ≤ 147,456 B | 146,576 | 146,704 |
+| Stack margin | ≥ 4,096 B | 4,360 | **4,072: 24 short** |
+| Room for code | ≥ 16,384 B | 21,341 | **2,571: 13,813 short** |
+
+The feature takes 18,770 B of the room for code. The default image has about
+1.4 KB more code than integration's (sum over symbols), nearly all of it the
+fix for damaged pictures. The image with the feature links; it was not
+started anywhere. `check-resident` passes for both.
+
+*Trap in `xtask build`, not changed here*: after `--features photos`, a plain
+`xtask build --release` whose compile step finds nothing to do links the
+saved objects of the **last** link again, so the image still has the
+feature. `touch fw/firmware/src/main.rs` first.
+
+Host: thumbnails, wallpaper and the regions of a JPEG are compared pixel by
+pixel or by PSNR in `orpheus-img/tests/{region,exif_wall,steps}.rs`; the
+12 tests of `sim/tests/photos.rs` run the screens; a power cut at every
+write of a delete leaves the file whole or gone on FAT16, FAT32 and exFAT
+(`orpheus-fs/tests/powercut.rs::powercut_delete_a_picture`).
 
 **Not built.** Animated GIF; a slideshow while music plays; art in the
 mini-player; embedded art in unsynchronised ID3 tags and in Vorbis/Opus.

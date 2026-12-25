@@ -337,6 +337,16 @@ impl Converter {
         used
     }
 
+    /// The language tag the file names (FB2's `<lang>`), its first bytes
+    /// (zeros: none).
+    #[must_use]
+    pub fn lang(&self) -> [u8; 4] {
+        match &self.parser {
+            Parser::Fb2(p) => p.lang(),
+            _ => [0; 4],
+        }
+    }
+
     /// A finished contents entry, if one waits.
     pub fn take_toc(&mut self) -> Option<TocEntry> {
         self.w.done.take()

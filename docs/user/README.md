@@ -60,8 +60,8 @@ the headphone jack (no adapter has been built or checked).
 ## Planned
 
 The Bluetooth presenter remote (slide clicker), the player as a USB sound
-card for a computer, reading books aloud, and an infrared remote through
-the headphone jack. They are not on the player yet.
+card for a computer, and an infrared remote through the headphone jack. They
+are not on the player yet.
 
 ## When something goes wrong
 

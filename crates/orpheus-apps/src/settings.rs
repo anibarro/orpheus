@@ -56,6 +56,9 @@ pub enum Unit {
     /// The signal generator's units (JACK-1).
     #[cfg(feature = "jack")]
     Jack(crate::jack::JackUnit),
+    /// The same, 0 shown as the screen reader's (BOOK-3).
+    #[cfg(feature = "read-aloud")]
+    QuartersOrReader,
 }
 
 /// Things a row does instead of holding a value.
@@ -1055,6 +1058,14 @@ pub fn format_value<const N: usize>(s: &Setting, v: i16, lang: Lang, out: &mut S
             }
             #[cfg(feature = "jack")]
             Unit::Jack(u) => crate::jack::push_unit(out, v, u),
+            #[cfg(feature = "read-aloud")]
+            Unit::QuartersOrReader if v <= 0 => {
+                out.push_str(lang.get(Str::BooksAsReader));
+            }
+            #[cfg(feature = "read-aloud")]
+            Unit::QuartersOrReader => {
+                format_choice(Choice::Speed(v.unsigned_abs().saturating_mul(25)), lang, out);
+            }
             #[cfg(feature = "screen-reader")]
             // Saturating: any i16 may be shown (VER-3, 2026-11-27).
             Unit::Quarters => format_choice(Choice::Speed(v.unsigned_abs().saturating_mul(25)), lang, out),

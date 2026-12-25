@@ -1017,6 +1017,18 @@ ring, neither visible to its counters:
   goes through the resampler and mixer into the music's blocks; that path
   had no clearing and is not tapped (its joins are TTS-3b's open item).
 
+**As built (BOOK-3, 2026-12-25, not yet on the player): a book as one
+utterance.** Read aloud (05 §7.15) feeds the text in pieces through the
+same `UtteranceQueue<1024>` (`Utterance::Read(place)`, then text pieces and
+an end), the speech task 64 bytes at a time into the converter as it has
+room, so a batch converts two words ahead as before and nothing starts new
+at a page's or a chapter's end. The first batch of a text (205 ms over
+music) comes only at a start, a skip and after another voice. The
+converter takes three control bytes in its text: 0x00 skipped (keeps the
+positions), 0x0B a line's end, 0x0C a paragraph's. `speech-render` reaches
+21 lines of its 22 with it (19 without; `Dsp::new` and `Resampler::new`,
+once at an utterance's end, are no longer followed).
+
 ## 9. Synthesis and MIDI (M17; owner's requirement 2026-11-25)
 
 One synthesis crate, `orpheus-synth` (no_std, no alloc, host-tested, in

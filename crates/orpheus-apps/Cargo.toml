@@ -68,6 +68,10 @@ jack = ["dep:orpheus-jack"]
 # the browser build and the firmware (its default feature `speech`, with the
 # speech voice, since PG-2, 2026-11-27).
 screen-reader = ["orpheus-ui/screen-reader"]
+# BOOK-3 (05 §7.15): the Books app reads the open book aloud with the
+# speech voice (`read_aloud`): its keys, menu rows, settings (the word
+# 0x0F81) and the marked sentence.
+read-aloud = ["books", "screen-reader"]
 
 [lints]
 workspace = true

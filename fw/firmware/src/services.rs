@@ -151,6 +151,9 @@ pub struct Fw {
     /// The Games app (`crate::games`): the hub and its card queue, in
     /// their static.
     pub games: &'static mut crate::games::GamesRam,
+    /// Read aloud (BOOK-3; stepped by the UI loop, [`Fw::read_step`]).
+    #[cfg(feature = "read-aloud")]
+    pub reading: orpheus_apps::read_aloud::Reading,
     /// Seeds handed out (two new games in the same microsecond differ).
     game_seeds: u32,
 }
@@ -313,6 +316,8 @@ impl Fw {
             otp_seq: 0,
             kbd_seen: None,
             games: crate::games::ram(),
+            #[cfg(feature = "read-aloud")]
+            reading: orpheus_apps::read_aloud::Reading::new(),
             game_seeds: 0,
             rec: RecInfo::default(),
             rec_seq: 0,
@@ -1913,9 +1918,84 @@ impl orpheus_apps::books::BooksService for Fw {
     fn books_request(&mut self, r: orpheus_books::shelf::Req) {
         crate::books::request(r);
     }
+
+    #[cfg(feature = "read-aloud")]
+    fn reading(&self) -> &orpheus_books::aloud::Aloud {
+        &self.reading.aloud
+    }
+
+    #[cfg(feature = "read-aloud")]
+    fn read_aloud(&mut self, c: orpheus_apps::read_aloud::Cmd) {
+        self.reading.ask(c);
+    }
+}
+
+#[cfg(feature = "read-aloud")]
+impl Fw {
+    /// Read aloud's step (each UI loop, after the screen reader looked;
+    /// the simulator's `HostServices::read_aloud` is the reference).
+    /// `home`: the root screen shows; `key`: a key is held.
+    #[inline(never)]
+    pub fn read_step(&mut self, home: bool, key: bool) {
+        use orpheus_apps::read_aloud::{Around, voice_config};
+        if !self.reading.awake() {
+            return;
+        }
+        if self.reading.starts() && self.radio_on() {
+            // As music does: the radio stops for it.
+            RadioService::radio_request(self, services::RadioRequest::Stop);
+        }
+        #[cfg(feature = "jack")]
+        if self.reading.starts() {
+            // The Jack tools too: they have the output for themselves.
+            crate::jack::interrupt();
+        }
+        let hold = self.tools.ringing().is_some()
+            || crate::rec::active()
+            || self.radio_on()
+            || self.jack_on()
+            || (key && services::reader_config(self).on);
+        crate::speech::read::configure(&voice_config(self));
+        let around =
+            Around { sleep: self.settings.get(id::SLEEP_TIMER), hold, left: home, now_ms: now_ms() as u32 };
+        let face = orpheus_apps::books::Face::of(self);
+        let sh = crate::books::ui_shelf();
+        let out = self.reading.step(sh, &mut crate::speech::FwSpeech, &face, &around);
+        // What the reader asked of the book.
+        if core::mem::take(&mut sh.asked) {
+            crate::books::work();
+        }
+        if let Some(value) = out.event {
+            self.pending.push(Event::Service(ServiceEvent::Other { kind: services::other::ALOUD, value }));
+        }
+        if out.slept {
+            self.set_setting(id::SLEEP_TIMER, 0);
+            if self.player.source == orpheus_ui::event::Source::Playing {
+                self.command(PlayerCmd::PlayPause);
+            }
+        }
+    }
 }
 
 impl Fw {
+    /// The open book is read aloud (BOOK-3), or paused in it.
+    pub fn read_aloud_on(&self) -> bool {
+        #[cfg(feature = "read-aloud")]
+        let on = self.reading.aloud.is_on();
+        #[cfg(not(feature = "read-aloud"))]
+        let on = false;
+        on
+    }
+
+    /// It is being read.
+    pub fn read_aloud_speaks(&self) -> bool {
+        #[cfg(feature = "read-aloud")]
+        let on = self.reading.speaks();
+        #[cfg(not(feature = "read-aloud"))]
+        let on = false;
+        on
+    }
+
     /// Card work changed the Books model: the screens look again (every
     /// UI loop).
     pub fn books_poll(&mut self) {
@@ -2160,6 +2240,10 @@ impl System for Fw {
     // Not inlined: a player command's frame in the UI task's poll frame.
     #[inline(never)]
     fn transport(&mut self, k: orpheus_ui::event::Key, p: orpheus_ui::event::KeyPhase) {
+        #[cfg(feature = "read-aloud")]
+        if orpheus_apps::read_aloud::locked_key(self, k, p) {
+            return;
+        }
         services::locked_transport(self, k, p);
     }
     fn saver_clock(&self) -> Option<(u8, u8)> {

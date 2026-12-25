@@ -954,6 +954,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "orpheus-fs",
+ "orpheus-tts",
  "proptest",
 ]
 

@@ -211,6 +211,12 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
                 s.sys.speech_pauses, st.source
             )
         }),
+        // BOOK-3: a book read aloud, a sentence on: the words with their
+        // times, the audio's hash.
+        ("read-aloud", READ_ALOUD, |s| {
+            let a = &s.a11y.as_ref().expect("the apps have speech").speech;
+            format!("{:?} {:016x}", a.read_words, a.audio_hash())
+        }),
         // SEQ-2: the Sequencer — a new project (its kit, length, swing),
         // then the demo beat played 2.5 s from the grid (the notes only:
         // `seqdry`) and two keys pressed while it plays (with Key click
@@ -251,6 +257,12 @@ const SPEECH: &str = "set:0x1004=1 wait:1500 next wait:1500 down wait:1500 chord
 /// The `speech-music` journey (see `service_scripts`): an album playing,
 /// the reader on over it, two moves on Home.
 const SPEECH_MUSIC: &str = "set:queue=takk wait:300 set:0x1004=1 wait:1500 next wait:1500 down wait:1500";
+
+/// The `read-aloud` journey (see `service_scripts`): the Tale's second
+/// sentence on. (Down, not Up, to the menu's last row: List roll-around may be
+/// off.)
+const READ_ALOUD: &str = "set:books=on goto:Books wait:50 down ok wait:100 expect-screen:Reader menu down*4 ok wait:100 \
+     next wait:5000";
 
 /// The `seq-play` journey (see `service_scripts`).
 const SEQ_PLAY: &str = "set:0x0108=1 set:seq=on set:seqdry=on set:seqdemo=1 goto:Sequencer wait:50 ok wait:50 \
@@ -1804,6 +1816,14 @@ mod matrix {
     #[test]
     fn s0f07() {
         row(0x0F07);
+    }
+    #[test]
+    fn s0f08() {
+        row(0x0F08);
+    }
+    #[test]
+    fn s0f09() {
+        row(0x0F09);
     }
     #[test]
     fn s1001() {

@@ -1963,6 +1963,9 @@ pub mod other {
     pub const PLAYER: u16 = 13;
     /// Jack tools: the engine changed (started, ended, a profile opened).
     pub const JACK: u16 = 14;
+    /// Read aloud (BOOK-3): the reader or its sentence changed (0), or a
+    /// note (`read_aloud::note_text`).
+    pub const ALOUD: u16 = 15;
 }
 
 /// Values of [`other::PLAYER`].

@@ -129,6 +129,13 @@ pub struct HostServices {
     pub games_on_home: bool,
     /// The Books app (M15, BOOK-1): the model and its card work.
     pub books: SimBooks,
+    /// Read aloud (BOOK-3).
+    pub reading: orpheus_apps::read_aloud::Reading,
+    /// When read aloud looked last (ms), and whether it was held silent;
+    /// it is to look again (as the firmware's UI loop runs: when woken by
+    /// the voice or the card, on a key, each second).
+    read_seen: (u64, bool),
+    read_due: bool,
     /// Books on Home (the cell before Settings): on, as on the player since
     /// BOOK-1/2 (2026-11-27, firmware feature `books` on by default);
     /// `set:books=off` takes it off.
@@ -231,6 +238,9 @@ impl HostServices {
             games: SimGames::default(),
             games_on_home: true,
             books: SimBooks::default(),
+            reading: orpheus_apps::read_aloud::Reading::new(),
+            read_seen: (0, false),
+            read_due: false,
             books_on_home: true,
             seq: SimSeq::default(),
             seq_on_home: false,
@@ -277,6 +287,15 @@ impl orpheus_apps::books::BooksService for HostServices {
     fn books_request(&mut self, r: orpheus_books::shelf::Req) {
         let r = self.books.test_scope(r);
         self.books.shelf.request(r);
+    }
+
+    fn reading(&self) -> &orpheus_books::aloud::Aloud {
+        &self.reading.aloud
+    }
+
+    fn read_aloud(&mut self, c: orpheus_apps::read_aloud::Cmd) {
+        self.reading.ask(c);
+        self.read_due = true;
     }
 }
 
@@ -1028,7 +1047,9 @@ impl System for HostServices {
     }
 
     fn transport(&mut self, k: orpheus_ui::Key, p: orpheus_ui::event::KeyPhase) {
-        services::locked_transport(self, k, p);
+        if !orpheus_apps::read_aloud::locked_key(self, k, p) {
+            services::locked_transport(self, k, p);
+        }
     }
 
     fn saver_clock(&self) -> Option<(u8, u8)> {
@@ -1547,6 +1568,7 @@ impl Host for HostServices {
         // Books: card work in steps, as the firmware's card task would.
         let face = orpheus_apps::books::Face::of(self);
         if self.books.pump(&mut self.media, &face) {
+            self.read_due = true;
             self.events.push(Event::Service(ServiceEvent::Other {
                 kind: orpheus_apps::services::other::BOOKS,
                 value: 0,
@@ -1600,10 +1622,57 @@ impl Host for HostServices {
     fn speech_step(&mut self, speaking: bool, now_ms: u64) {
         let c = services::reader_config(self);
         let src = self.playing().map(|p| p.source);
-        if let Some(cmd) = self.speech_pause.step(c.on && c.music == 1, speaking, src, now_ms) {
+        let on = c.on || self.reading.aloud.is_on();
+        if let Some(cmd) = self.speech_pause.step(on && c.music == 1, on && speaking, src, now_ms) {
             self.speech_pauses += 1;
             self.command(cmd);
         }
+    }
+
+    fn read_aloud(&mut self, v: &mut crate::speech::SimSpeech, home: bool, key: bool, now_ms: u64) -> bool {
+        use orpheus_apps::read_aloud::{Around, voice_config};
+        self.read_due |= v.take_poke();
+        if !self.reading.awake() {
+            return false;
+        }
+        if self.reading.starts() && self.radio.info().phase.is_on() {
+            // As music does: the radio stops for it.
+            self.radio.request(RadioRequest::Stop);
+        }
+        if self.reading.starts() && self.jack.on() {
+            // The Jack tools too: they have the output for themselves.
+            self.jack.interrupt();
+            self.jack_events();
+        }
+        let hold = self.tools.ringing().is_some()
+            || self.recorder().phase != services::RecPhase::Off
+            || self.radio.info().phase.is_on()
+            || self.jack.on()
+            || (key && services::reader_config(self).on);
+        let due = core::mem::take(&mut self.read_due) | key | home;
+        if !due && self.read_seen.1 == hold && now_ms - self.read_seen.0 < 1000 {
+            return false;
+        }
+        self.read_seen = (now_ms, hold);
+        v.configure_read(&voice_config(self));
+        let around = Around {
+            sleep: self.settings.get(id::SLEEP_TIMER),
+            hold,
+            left: home,
+            now_ms: u32::try_from(now_ms & 0xFFFF_FFFF).unwrap_or(0),
+        };
+        let face = orpheus_apps::books::Face::of(self);
+        let out = self.reading.step(&mut self.books.shelf.shelf, v, &face, &around);
+        if let Some(value) = out.event {
+            self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::ALOUD, value }));
+        }
+        if out.slept {
+            self.set_setting(id::SLEEP_TIMER, 0);
+            if self.media.state().source == Source::Playing {
+                self.command(PlayerCmd::PlayPause);
+            }
+        }
+        true
     }
 
     fn backlight(&self, lit: bool, now_ms: u64) -> Option<u8> {

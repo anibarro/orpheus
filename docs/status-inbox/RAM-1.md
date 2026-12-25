@@ -83,11 +83,27 @@ committed.
 
 The run before it, on 5c45e62e, failed in the fuzz target `bt_tx` only (above).
 
-For a bisect: 305fa203 and 5dca3650 were built and measured one by one,
-850cbf13, b9001214, 7be4c700 and 5c45e62e as tips. The other commits were
-**not built individually** when this was written. Known: 850cbf13 fails
-`clippy (fw)` (fixed in 88c491f9); 70fd3a96 and 7be4c700 build but fail
-`stack --check` (an indirect call; fixed in 1e594bab without an exemption).
+For a bisect. Built and measured alone: 305fa203, 5dca3650, 850cbf13 (just
+before it was formatted), b9001214, 7be4c700, 5c45e62e, 139318d1.
+**Never built alone** (the lead's decision, round one on the player found no
+regression that needs it): 2f9c4273, 3821d2e9, fbcf639e, 56167330, 12b31f5f,
+2fb3f87e, 72f5f4ad, 70fd3a96, 1e594bab, a745d9d8, 2b1fb892, 88c491f9,
+3e57b004, f6d4de04, 2cbd0ae8, af128dbf, 5805d9eb; of these 2cbd0ae8, af128dbf
+and 5805d9eb passed `clippy (fw)`. Known: 850cbf13 fails `clippy (fw)` (fixed
+in 88c491f9); 7be4c700 builds but fails `stack --check`, by an indirect call
+that came with 70fd3a96 (fixed in 1e594bab without an exemption).
+
+Slow units of that gate run, tried again alone. `ui_keys`: 30 s of CPU time
+at the base and at the tip alike (sanitizer build), so not from here.
+`orpheus-img` `decode`, unchanged by this package: **a truncated 4 KiB
+progressive JPEG whose header says 26,982 x 29,039 pixels costs 19 s of CPU
+time** on the workstation (sanitizer build); `MAX_DIM` allows it. Open: how
+long the player works on such a file, and whether a limit on the pixel count
+is wanted.
+
+Creating files costs what it did (2fb3f87e): 1,600 files in 4 folders on
+FAT16 take 108,295 sector reads and 14,928 writes before and after, the card
+image is identical, instructions within 0.03 %.
 
 **The device step was not run by this package.** The device worker reported,
 on the player:

@@ -2570,8 +2570,8 @@ off in the firmware, never run on a player).**
 * `orpheus-jack` (no_std, no `unsafe`, host-tested): `engine` (one source at
   a time, 10 ms ramps, `stop` with the ramp, `kill` at once), `generator`,
   `guard` (a contact that stands still for 50 ms, or whose average leaves a
-  quarter of full scale, ends the output), `limits`. Own oscillators, not
-  `orpheus-synth`'s: the level and the phase had to be exact.
+  quarter of full scale, ends the output), `limits`. The waveforms come
+  from `orpheus-synth`'s `Osc`.
 * One app, **Jack tools** (Home, before Settings), a list of tools
   (`screens::jack::TOOLS`; the IR remote adds a row). Screens 73–78,
   settings `0x1201–0x121D` in the words `0x1280–0x1286` and four keys.

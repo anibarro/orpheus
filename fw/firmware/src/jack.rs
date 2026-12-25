@@ -398,17 +398,17 @@ async fn quiet() {
     }
 }
 
-/// Written where it lives (never on the stack; as `tape::place`).
+/// Written where it lives, the engine apart ([`place_engine`]): the whole
+/// `Shared` made on the stack first took a frame of 8.9 KB (`xtask stack`).
 #[inline(never)]
 fn place(p: *mut Shared) {
-    // SAFETY: `run`'s: aligned, room for a `Shared`, nothing refers to it.
+    place_engine(p, RATE, Limits::UNMEASURED);
+    // SAFETY: `run`'s: aligned, room for a `Shared`, nothing refers to it;
+    // every field is written (the engine above).
     unsafe {
-        p.write(Shared {
-            engine: Engine::new(RATE, Limits::UNMEASURED),
-            code: None,
-            last: JackState::OFF,
-            buf: [SILENCE; BLOCK],
-        });
+        (&raw mut (*p).code).write(None);
+        (&raw mut (*p).last).write(JackState::OFF);
+        (&raw mut (*p).buf).write([SILENCE; BLOCK]);
     }
 }
 

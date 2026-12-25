@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use orpheus_sim::keyboard::{type_base32, type_text};
 use orpheus_sim::{AppSim, DemoSim, Shot, png_bytes};
 
 const THEMES: [&str; 2] = ["dark", "light"];
@@ -690,6 +691,7 @@ fn auth_cases(add: &mut dyn FnMut(String, String)) {
             }
         }
     }
+    auth_entry_cases(add);
     // Time check at Time zone +01:00: UTC is an hour behind the clock (DOC-2).
     add(
         "auth_time_check_tz_dark_latin".into(),
@@ -700,6 +702,108 @@ fn auth_cases(add: &mut dyn FnMut(String, String)) {
     add("auth_locked_amber".into(), format!("@apps theme:amber {locked}"));
     // Settings › USB with the keyboard rows (group 9).
     add("auth_usb_settings_dark_latin".into(), "@apps prev ok down*8 ok down*5".into());
+}
+
+/// OTP-2b: the typed parts of the Authenticator (`set:otpentry=on`): the
+/// on-screen keyboard in its layers, a masked field with and without the
+/// last character, the form, the code before saving, passphrases, the
+/// messages. Only RFC 6238's test secret and a made-up passphrase.
+fn auth_entry_cases(add: &mut dyn FnMut(String, String)) {
+    let app = "set:otpentry=on goto:Authenticator wait:100 expect-screen:Authenticator";
+    let secret = type_base32("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+    let open = format!("set:vault=unlocked {app}");
+    let add_ = format!("{open} menu down ok wait:50");
+    let site = format!("{add_} {}", type_text("Example"));
+    let account = format!("{site} hold:ok wait:50 {}", type_text("alice@example.org"));
+    let to_secret = format!("{account} hold:ok wait:50");
+    let form = format!("{to_secret} {secret} hold:ok wait:50");
+    let locked = format!("set:vault=phrase-locked {app}");
+    let phrase = type_text("correct horse battery");
+    let journeys: &[(&str, String)] = &[
+        ("setup", app.into()),
+        ("menu", format!("{open} down menu")),
+        ("menu_end", format!("{open} down menu down*9")),
+        ("site_empty", add_.clone()),
+        ("site", format!("{site} wait:1100")),
+        ("account_long", account.clone()),
+        ("shift", format!("{add_} down*3 ok up*3")),
+        ("shift_lock", format!("{add_} down*3 ok ok")),
+        ("caret", format!("{site} down*3 next*3 ok ok")),
+        ("numbers", format!("{add_} menu down next*3")),
+        ("symbols", format!("{add_} menu menu down*2")),
+        ("full", format!("{add_} {} ok", type_text(&"m".repeat(32)))),
+        ("no_name", format!("{add_} hold:ok wait:50 hold:ok wait:50")),
+        ("secret_empty", to_secret.clone()),
+        ("secret_shown", format!("{to_secret} {} down next*3 press:ok release:ok", type_base32("GEZD"))),
+        ("secret_masked", format!("{to_secret} {} wait:1100", type_base32("GEZDGNBV"))),
+        ("secret_partial", format!("{to_secret} {} hold:ok wait:50", type_base32("GEZ"))),
+        ("form", form.clone()),
+        ("form_end", format!("{form} up")),
+        ("form_hotp", format!("{form} down*3 ok wait:50")),
+        ("form_part", format!("{site} hold:ok wait:50 back wait:50 up")),
+        ("check", format!("{form} up ok wait:50")),
+        ("check_hotp", format!("{form} down*3 ok up*4 ok wait:50")),
+        ("check_no_clock", format!("set:clockvalid=0 {form} up ok wait:50")),
+        ("saved", format!("{form} up ok wait:50 ok wait:100")),
+        ("rename", format!("{open} down*3 menu down*4 ok wait:50")),
+        ("discard", format!("{site} down*3 prev*2 ok wait:50")),
+        ("phrase_locked", locked.clone()),
+        ("phrase_typed", format!("{locked} {phrase} wait:1100")),
+        ("phrase_wrong", format!("{locked} ok hold:ok wait:200")),
+        ("phrase_backoff", format!("{locked} set:wrongpin=4 wait:50")),
+        ("phrase_unlocking", format!("{locked} {phrase} press:ok wait:510")),
+        ("phrase_new", format!("{app} next ok wait:50")),
+        ("phrase_short", format!("{app} next ok wait:50 ok*3 hold:ok wait:50")),
+        ("phrase_simple", format!("{app} next ok wait:50 ok*12 hold:ok wait:50")),
+        ("phrase_again", format!("{app} next ok wait:50 {phrase} hold:ok wait:50")),
+        ("phrase_differ", format!("{app} next ok wait:50 {phrase} hold:ok wait:50 ok hold:ok wait:50")),
+        ("phrase_menu_end", format!("set:vault=phrase {app} down menu down*9")),
+        ("use_pin", format!("set:vault=phrase {app} menu down*7 ok wait:50")),
+    ];
+    let mut one = |style: &str, tag: &str, names: Option<&[&str]>| {
+        for (name, script) in journeys {
+            if names.is_none_or(|n| n.contains(name)) {
+                add(format!("auth_type_{name}_{tag}"), format!("@apps {style} {script}"));
+            }
+        }
+    };
+    let some =
+        ["site", "symbols", "secret_shown", "secret_partial", "form", "check", "phrase_typed", "setup"];
+    one("theme:dark lang:latin", "dark_latin", None);
+    one("theme:light lang:latin", "light_latin", Some(&some));
+    one("theme:amber lang:latin", "amber", Some(&some));
+    one("theme:contrast-dark lang:latin", "contrast_dark", Some(&some));
+    one("theme:contrast-light lang:latin", "contrast_light", Some(&some));
+    let texts = [
+        "setup",
+        "menu",
+        "menu_end",
+        "site",
+        "form",
+        "form_end",
+        "check",
+        "phrase_short",
+        "phrase_locked",
+        "discard",
+    ];
+    one("theme:dark lang:cyrillic", "dark_cyrillic", Some(&texts));
+    one("theme:dark lang:cjk", "dark_cjk", Some(&texts));
+    let large = [
+        "setup",
+        "menu",
+        "site",
+        "symbols",
+        "secret_shown",
+        "secret_partial",
+        "form",
+        "form_end",
+        "check",
+        "phrase_locked",
+        "phrase_backoff",
+        "discard",
+    ];
+    one("theme:dark lang:latin set:0x1001=1", "large", Some(&large));
+    one("theme:light lang:latin set:0x1001=2", "xlarge", Some(&large));
 }
 
 /// UI-5b: the Recorder over the recording session and the fake ADC

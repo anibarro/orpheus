@@ -109,7 +109,14 @@ impl<const N: usize> TextBuf<N> {
 
     /// The text for [`TextEntry::handle`] to work on.
     pub fn edit(&mut self) -> Edit<'_> {
-        Edit { b: &mut self.b, n: &mut self.n }
+        self.edit_max(N)
+    }
+
+    /// [`edit`](Self::edit) with room for at most `max` bytes (a text that
+    /// is longer already keeps its length).
+    pub fn edit_max(&mut self, max: usize) -> Edit<'_> {
+        let max = max.max(self.len()).min(N);
+        Edit { b: self.b.get_mut(..max).unwrap_or_default(), n: &mut self.n }
     }
 }
 
@@ -440,6 +447,12 @@ impl TextEntry {
                 };
                 EntryResult::Moved
             }
+            // Off the letters there is a key for them already: symbols and
+            // numbers take turns.
+            Cap::Layer if self.layer == Layer::Symbols => {
+                self.layer = Layer::Numbers;
+                EntryResult::Moved
+            }
             Cap::Layer => self.next_layer(spec.charset),
             Cap::Left => {
                 let at = self.caret_in(text.as_str());
@@ -480,8 +493,11 @@ impl TextEntry {
         let (face, bold) =
             if large { (FontId::Large, FontId::LargeBold) } else { (FontId::Ui, FontId::UiBold) };
         let dim = g.c(Role::TextDim);
-        g.text_in(4, if large { 13 } else { 11 }, w - 8, title, face, dim, Align::Left);
-        self.draw_text(g, spec, text, Rect::new(3, 16, w - 6, 19), face);
+        // A line too long for the larger face is worth more whole.
+        let fit = |g: &mut Gfx<'_>, s: &str, w: i16| if g.measure(s, face) <= w { face } else { FontId::Ui };
+        let f = fit(g, title, w - 8);
+        g.text_in(4, 13, w - 8, title, f, dim, Align::Left);
+        self.draw_text(g, spec, text, Rect::new(3, 17, w - 6, 18), face);
         let (cw, ch, y0) = (12i16, 15i16, 37i16);
         let x0 = (w - cw * i16::from(COLS)) / 2;
         let mut cell = 0;
@@ -495,7 +511,8 @@ impl TextEntry {
             cell += n;
         }
         let c = if warn { g.c(Role::Warning) } else { dim };
-        g.text_in(2, h - 4, w - 4, hint, face, c, Align::Center);
+        let f = fit(g, hint, w - 4);
+        g.text_in(2, h - 4, w - 4, hint, f, c, Align::Center);
     }
 
     /// The text box, scrolled so that the caret is in it.
@@ -591,9 +608,8 @@ impl TextEntry {
             Cap::Char(c) => c,
             Cap::Shift if self.layer != Layer::Letters => 'a',
             Cap::Layer => match self.layer {
-                Layer::Letters => '1',
+                Layer::Letters | Layer::Symbols => '1',
                 Layer::Numbers => '#',
-                Layer::Symbols => 'a',
             },
             Cap::Shift => {
                 // An arrow up; on for one letter: filled; locked: a bar too.
@@ -659,7 +675,7 @@ impl TextEntry {
             .find(|&f| g.measure(s, f) <= key.w)
             .unwrap_or(FontId::Ui);
         let x = key.x + (key.w - g.measure(s, font)) / 2;
-        g.text(x, key.y + 11, s, font, fg);
+        g.text(x, key.y + if face == FontId::Ui { 11 } else { 12 }, s, font, fg);
     }
 
     // ------------------------------------------------------ screen reader
@@ -700,9 +716,8 @@ impl TextEntry {
                     Cap::Shift if self.layer != Layer::Letters => "Letters",
                     Cap::Shift => "Shift",
                     Cap::Layer => match self.layer {
-                        Layer::Letters => "Numbers",
+                        Layer::Letters | Layer::Symbols => "Numbers",
                         Layer::Numbers => "Symbols",
-                        Layer::Symbols => "Letters",
                     },
                     Cap::Space => "Space",
                     Cap::Left => "Caret left",
@@ -891,7 +906,11 @@ mod tests {
         t.press(Cap::Char('e'));
         assert_eq!(t.b.as_str(), "AbCDe");
         // In the other layers the key leads back to the letters.
-        t.tap(Key::Menu);
+        t.press(Cap::Layer);
+        t.press(Cap::Layer);
+        assert_eq!(t.e.layer, Layer::Symbols);
+        t.press(Cap::Layer);
+        assert_eq!(t.e.layer, Layer::Numbers);
         t.press(Cap::Shift);
         assert_eq!(t.e.layer, Layer::Letters);
         assert_eq!(t.e.shift, Shift::Off);

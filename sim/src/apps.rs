@@ -1369,6 +1369,7 @@ impl Host for HostServices {
             "dual" => self.dual_boot = on,
             "vault" => self.auth.set_vault(v)?,
             "otpfile" => self.auth.set_file(v),
+            "otpentry" => self.auth.entry_on = v == "on",
             "provision" => self.auth.set_provision(),
             "wrongpin" => self.auth.wrong_pins(v.parse()?),
             "volume" => self.volume = v.parse()?,
@@ -1769,6 +1770,25 @@ impl AuthService for HostServices {
     }
     fn provision_pending(&self) -> Option<AuthEntry> {
         self.auth.provision_pending()
+    }
+    fn auth_typing(&self) -> bool {
+        self.auth.entry_on
+    }
+    fn auth_kind(&self) -> orpheus_apps::services::SecretKind {
+        self.auth.core.kind()
+    }
+    fn auth_can_switch(&self) -> bool {
+        self.auth.core.can_switch()
+    }
+    fn draft(&self) -> &orpheus_apps::services::AuthDraft {
+        &self.auth.draft
+    }
+    fn draft_mut(&mut self) -> &mut orpheus_apps::services::AuthDraft {
+        &mut self.auth.draft
+    }
+    fn draft_code(&mut self) -> Option<Code> {
+        let t = self.unix_time();
+        self.auth.draft.code(t)
     }
 }
 

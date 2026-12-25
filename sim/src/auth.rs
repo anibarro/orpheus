@@ -4,24 +4,28 @@
 //! the scripts check (`expect-typed:287082↵`).
 //!
 //! `set:vault=absent|locked|unlocked|damaged` (locked/unlocked: the demo
-//! accounts, PIN 1234), `set:otpfile=demo|bad|none` (the card's
+//! accounts, PIN 1234), `set:vault=phrase-locked|phrase` (the same with the
+//! passphrase [`PHRASE`]), `set:vault=full` (32 accounts), `set:otpfile=demo|bad|none` (the card's
 //! `/.orpheus/otp-import.txt`), `set:provision=demo` (a developer-channel
 //! request), `set:wrongpin=N` (N failed attempts).
 
 use embassy_futures::block_on;
+use orpheus_apps::auth_draft::{self, Purpose, Ran};
 use orpheus_apps::services::{
-    AuthEntry, AuthOutcome, AuthRequest, Code, UsbState, VaultState, auth_event, other,
+    AuthDraft, AuthEntry, AuthOutcome, AuthRequest, Code, UsbState, VaultState, auth_event, other,
 };
 use orpheus_hid::host::FakeHost;
 use orpheus_hid::typist::{self, Transport, TypistConfig};
 use orpheus_hid::{KeyboardReport, Layout};
 use orpheus_otp::service::{Authenticator, Event as AuthEvent, Job, SCRATCH};
 use orpheus_otp::vault::SECTOR;
-use orpheus_otp::{Storage, service};
+use orpheus_otp::{SecretKind, Storage, service};
 use orpheus_ui::event::{Event, ServiceEvent};
 
 /// The demo vault's PIN.
 pub const PIN: &[u8] = b"1234";
+/// The demo passphrase.
+pub const PHRASE: &[u8] = b"correct horse battery";
 /// Iterations of the simulated vault (the minimum: scripts stay fast) and
 /// those run per simulated millisecond (a full derivation in 50 ms).
 const ITERATIONS: u32 = 1000;
@@ -38,12 +42,12 @@ pub const DEMO: &[&str] = &[
     "otpauth://totp/%E6%97%A5%E6%9C%AC:alice?secret=MZXW6YTBOI======&issuer=%E6%97%A5%E6%9C%AC",
 ];
 
-/// The vault sector in RAM (NOR semantics: program only clears bits).
+/// The vault sector and its journal in RAM (NOR semantics: program only clears bits).
 pub struct RamSector(pub Vec<u8>);
 
 impl Default for RamSector {
     fn default() -> Self {
-        RamSector(vec![0xFF; SECTOR])
+        RamSector(vec![0xFF; 2 * SECTOR])
     }
 }
 
@@ -62,7 +66,14 @@ impl Storage for RamSector {
         Ok(())
     }
     async fn erase(&mut self) -> Result<(), ()> {
-        self.0.fill(0xFF);
+        self.0[..SECTOR].fill(0xFF);
+        Ok(())
+    }
+    fn has_journal(&self) -> bool {
+        true
+    }
+    async fn erase_journal(&mut self) -> Result<(), ()> {
+        self.0[SECTOR..].fill(0xFF);
         Ok(())
     }
 }
@@ -91,6 +102,11 @@ pub struct SimAuth {
     pending: Option<orpheus_otp::Entry>,
     /// A key derivation in progress (shown with its progress).
     job: Option<Job>,
+    /// `set:otpentry=on`: offer accounts by hand, rename and passphrases
+    /// (OTP-2b; off, as in the shipped firmware).
+    pub entry_on: bool,
+    /// What is being typed (OTP-2b).
+    pub draft: AuthDraft,
     pub now_ms: u64,
 }
 
@@ -105,6 +121,8 @@ impl Default for SimAuth {
             host: FakeHost::new(Layout::Us),
             pending: None,
             job: None,
+            entry_on: false,
+            draft: AuthDraft::new(),
             now_ms: 0,
         };
         let _ = block_on(a.core.load(0));
@@ -135,6 +153,7 @@ impl SimAuth {
     pub fn set_vault(&mut self, v: &str) -> anyhow::Result<()> {
         self.core = Authenticator::new(RamSector::default(), b"sim", ITERATIONS);
         let _ = block_on(self.core.load(self.now_ms));
+        self.draft.clear();
         match v {
             "absent" => {}
             "damaged" => {
@@ -143,20 +162,33 @@ impl SimAuth {
                 self.core = Authenticator::new(s, b"sim", ITERATIONS);
                 let _ = block_on(self.core.load(self.now_ms));
             }
-            "locked" | "unlocked" | "empty" => {
-                if let Ok(job) = self.core.create(PIN, self.now_ms) {
+            "locked" | "unlocked" | "empty" | "full" | "phrase" | "phrase-locked" => {
+                let (kind, secret) = if v.starts_with("phrase") {
+                    (SecretKind::Passphrase, PHRASE)
+                } else {
+                    (SecretKind::Pin, PIN)
+                };
+                if let Ok(job) = self.core.begin_create(kind, secret, self.now_ms) {
                     self.finish(job);
                 }
                 if v != "empty" {
                     let f = demo_file();
                     let _ = block_on(self.core.import(&f, &mut self.scratch, self.now_ms));
                 }
+                if v == "full" {
+                    for i in DEMO.len()..orpheus_otp::vault::MAX_ENTRIES {
+                        let l = format!("otpauth://totp/Site {i}?secret=JBSWY3DPEHPK3PXP");
+                        let _ = block_on(self.core.import(l.as_bytes(), &mut self.scratch, self.now_ms));
+                    }
+                }
                 self.core.touch(self.now_ms);
-                if v == "locked" {
+                if v.ends_with("locked") && v != "unlocked" {
                     self.core.lock();
                 }
             }
-            _ => anyhow::bail!("vault: absent, locked, unlocked, empty, damaged"),
+            _ => {
+                anyhow::bail!("vault: absent, locked, unlocked, empty, full, damaged, phrase, phrase-locked")
+            }
         }
         self.events.push(auth_event::STATE);
         Ok(())
@@ -210,9 +242,17 @@ impl SimAuth {
         if let Some(e) = self.core.poll(self.now_ms) {
             self.event(e);
         }
+        // Nothing typed waits for longer than the vault stays open.
+        if self.core.idle(self.now_ms) && self.draft.purpose() != Purpose::None {
+            self.draft.clear();
+            self.events.push(auth_event::STATE);
+        }
     }
 
     fn event(&mut self, e: AuthEvent) {
+        if e == AuthEvent::AutoLocked {
+            self.draft.clear();
+        }
         match e {
             AuthEvent::WrongPin => self.events.push(auth_event::WRONG_PIN),
             AuthEvent::PinChanged => self.out(AuthOutcome::PinChanged),
@@ -236,6 +276,10 @@ impl SimAuth {
 
     /// The screen went off: lock (05 §7.9).
     pub fn screen_off(&mut self) {
+        if self.draft.purpose() != Purpose::None {
+            self.draft.clear();
+            self.events.push(auth_event::STATE);
+        }
         if self.core.is_unlocked() {
             self.core.lock();
             self.pending = None;
@@ -287,8 +331,23 @@ impl SimAuth {
                     self.events.push(auth_event::STATE);
                 }
             }
+            AuthRequest::Draft => {
+                match block_on(auth_draft::run(&mut self.core, &mut self.draft, &mut self.scratch, now)) {
+                    Ran::Job(job) => {
+                        self.job = Some(job);
+                        self.events.push(auth_event::STATE);
+                    }
+                    Ran::Refused => self.events.push(auth_event::WRONG_PIN),
+                    Ran::Saved(o) => {
+                        self.events.push(auth_event::ENTRIES);
+                        self.out(o);
+                    }
+                    Ran::Kept(o) => self.out(o),
+                }
+            }
             AuthRequest::Lock => {
                 self.core.lock();
+                self.draft.clear();
                 self.pending = None;
                 self.events.push(auth_event::STATE);
             }

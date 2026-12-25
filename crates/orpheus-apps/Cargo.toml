@@ -68,6 +68,13 @@ jack = ["dep:orpheus-jack"]
 # the browser build and the firmware (its default feature `speech`, with the
 # speech voice, since PG-2, 2026-11-27).
 screen-reader = ["orpheus-ui/screen-reader"]
+# OTP-2b: the messages that go with `orpheus_ui::widgets::text_entry` (05
+# §5.2), for every app that lets the user type.
+text-entry = ["orpheus-ui/menu-key"]
+# OTP-2b (05 §7.9): accounts typed on the player, rename, a passphrase in
+# place of the PIN. On in the simulator and the browser build; off in the
+# firmware (its feature `otp-entry`) until it has the room for the code.
+otp-entry = ["text-entry", "orpheus-otp/otp-entry"]
 # BOOK-3 (05 §7.15): the Books app reads the open book aloud with the
 # speech voice (`read_aloud`): its keys, menu rows, settings (the word
 # 0x0F81) and the marked sentence.

@@ -35,6 +35,9 @@ pub use strings::{Lang, Str};
 
 use orpheus_ui::icons::Icon2;
 
+#[cfg(feature = "otp-entry")]
+pub mod auth_draft;
+
 /// True if `word` fits in `w` pixels, or is CJK (which breaks anywhere).
 #[doc(hidden)]
 pub fn strings_fit(g: &mut orpheus_ui::Gfx<'_>, word: &str, font: orpheus_ui::FontId, w: i16) -> bool {

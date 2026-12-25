@@ -68,6 +68,10 @@ books = ["orpheus-apps/books"]
 # Off: they do not fit beside the rest (docs/status-inbox/JACK-0-1-3.md:
 # what they need of each budget), and they have not run on a player.
 jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
+# Accounts typed on the player, rename and passphrases in the Authenticator
+# (OTP-2b, 05 §7.9), with the vault's journal sector (full layout only). Off:
+# no room for its code (docs/status-inbox/OTP-2b.md).
+otp-entry = ["orpheus-apps/otp-entry"]
 # Read aloud (M15, 05 §7.15; BOOK-3): the open book's text through the
 # speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
 read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]

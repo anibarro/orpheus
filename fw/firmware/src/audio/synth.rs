@@ -300,6 +300,7 @@ fn split<T: bytemuck::Zeroable>(
 async fn breathe(since: &mut u64) {
     let now = time::now_us();
     if now - *since >= 4_000 {
+        // WAITS: rest
         Timer::after_micros(1_500).await;
         *since = time::now_us();
     }

@@ -244,6 +244,7 @@ async fn pace() {
         atj2157_hal::time::now_us() as u32,
         LAST_REST.load(Relaxed),
     ) {
+        // WAITS: rest
         embassy_time::Timer::after_micros(u64::from(orpheus_power::pace::REST_US)).await;
         LAST_REST.store(atj2157_hal::time::now_us() as u32, Relaxed);
     }

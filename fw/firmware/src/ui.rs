@@ -1293,6 +1293,7 @@ pub async fn ui() {
             deadline = deadline.min(t.0 + 2);
         }
         let wait = Duration::from_millis(deadline.saturating_sub(t.0).max(1));
+        // WAITS: rest (until the next deadline of the UI itself)
         match select4(KEYS.receive(), BATTERY.receive(), Timer::after(wait), crate::media::READY.receive())
             .await
         {

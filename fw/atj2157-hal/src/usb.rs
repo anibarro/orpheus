@@ -174,6 +174,7 @@ struct Bounce;
 impl Bounce {
     async fn take() -> Self {
         while BOUNCE_HELD.swap(true, Ordering::Acquire) {
+            // WAITS: same executor (the bounce buffer's holder)
             Timer::after_micros(50).await;
         }
         Bounce
@@ -319,6 +320,7 @@ async fn dma_wait(done: u32, err: u32, watch_setup: bool, limit_ms: u16) -> Resu
                 return Err(Fail::Timeout);
             }
             if waited.as_micros() >= u64::from(SPIN_US.load(Ordering::Relaxed)) {
+                // WAITS: hardware (the DMA)
                 Timer::after_micros(20).await;
             }
         }
@@ -857,6 +859,7 @@ impl drv::ControlPipe for ControlPipe {
             drop(read);
             // Never retry without yielding: a SETUP whose read keeps failing
             // would spin here and starve the executor.
+            // WAITS: rest
             Timer::after_micros(100).await;
         }
     }
@@ -953,6 +956,7 @@ impl Drop for SetupRead {
 
 async fn wait_configured() {
     while !CONFIGURED.load(Ordering::Acquire) {
+        // WAITS: same executor (the bus events)
         Timer::after_millis(5).await;
     }
 }

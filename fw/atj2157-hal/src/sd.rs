@@ -21,6 +21,7 @@ macro_rules! nap {
         if $self.flags & NO_SLEEP != 0 {
             crate::delay::wait_us_gently($us);
         } else {
+            // WAITS: hardware (the card)
             Timer::after_micros($us).await;
         }
     };
@@ -165,6 +166,7 @@ impl Sd {
             if self.flags & NO_SLEEP != 0 {
                 crate::delay::pause();
             } else {
+                // WAITS: hardware (the card)
                 Timer::after_micros(50).await;
             }
         }

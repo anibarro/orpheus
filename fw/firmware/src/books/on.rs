@@ -402,6 +402,7 @@ pub async fn run_idle(vol: &mut Volume<'static, Card>, arena: &mut [u8]) {
 /// Sleep as long as the step took (2–100 ms), or until a request comes.
 async fn rest(dt_us: u64) {
     let _ = select(
+        // WAITS: rest
         Timer::after_micros(dt_us.clamp(2_000, 100_000)),
         select3(
             crate::audio::CMDS.ready_to_receive(),

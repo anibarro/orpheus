@@ -280,6 +280,7 @@ async fn run(
         let el = time::now_us() - t0;
         if el >= 8_000 {
             longest = longest.max(el);
+            // WAITS: rest
             Timer::after_micros(1_500).await;
             t0 = time::now_us();
         }
@@ -652,6 +653,7 @@ async fn embedded(
             break;
         }
         if time::now_us() - t0 >= 8_000 {
+            // WAITS: rest
             Timer::after_micros(1_500).await;
             t0 = time::now_us();
         }

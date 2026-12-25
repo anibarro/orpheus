@@ -608,6 +608,11 @@ exactly, with host tests replaying recorded traces, 07 §3.1).
    Allowed: waiting for hardware (the card, a DMA), which goes on by itself;
    sleeping between pieces of work to give thread mode the CPU; thread mode
    polling for the RT executor, which preempts it.
+   Which executor a future runs on is not in the ELF file, so the check is
+   of the source (`xtask/src/waits.rs`, part of `test all`): every timer
+   wait below 10 ms or of a computed length says `// WAITS:` and one of
+   *hardware*, *rest*, *from thread for rt*, *same executor*. It makes the
+   author say it; it does not prove that what is said is true.
 
 ### 3.3 Implementation plan (`orpheus-pager`, with `xtask pagelink`)
 

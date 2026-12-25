@@ -2153,6 +2153,7 @@ impl Server {
             // the UI into the watchdog (2,061 entries read by then).
             if steps.is_multiple_of(8) {
                 let took = embassy_time::Instant::now().saturating_duration_since(chunk_start);
+                // WAITS: rest
                 embassy_time::Timer::after(took.max(embassy_time::Duration::from_millis(2))).await;
                 chunk_start = embassy_time::Instant::now();
             }

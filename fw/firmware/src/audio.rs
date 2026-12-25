@@ -3408,6 +3408,7 @@ async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &m
         }
         let dt = time::now_us() - t0;
         let _ = select(
+            // WAITS: rest
             Timer::after_micros(dt.clamp(2_000, 100_000)),
             select3(CMDS.ready_to_receive(), media::REQS.ready_to_receive(), media::PLAY.ready_to_receive()),
         )
@@ -3607,6 +3608,7 @@ pub async fn bulk_feed(ep: &mut atj2157_hal::usb::EndpointOut, total: u32) -> bo
             if !uploading() {
                 return false;
             }
+            // WAITS: from thread for rt (the card task writes the other half)
             Timer::after_micros(500).await;
         }
         PUT_LEN.store((n as u32) << 1 | u32::from(half), Ordering::Release);

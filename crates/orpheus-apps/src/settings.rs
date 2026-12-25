@@ -53,6 +53,9 @@ pub enum Unit {
     /// rate (A11Y-1).
     #[cfg(feature = "screen-reader")]
     Quarters,
+    /// The same, 0 shown as the screen reader's (BOOK-3).
+    #[cfg(feature = "read-aloud")]
+    QuartersOrReader,
 }
 
 /// Things a row does instead of holding a value.
@@ -1039,6 +1042,14 @@ pub fn format_value<const N: usize>(s: &Setting, v: i16, lang: Lang, out: &mut S
             Unit::MetresPerSecond => {
                 out.push_i32(i32::from(v));
                 out.push_str(" m/s");
+            }
+            #[cfg(feature = "read-aloud")]
+            Unit::QuartersOrReader if v <= 0 => {
+                out.push_str(lang.get(Str::ScreenReader));
+            }
+            #[cfg(feature = "read-aloud")]
+            Unit::QuartersOrReader => {
+                format_choice(Choice::Speed(v.unsigned_abs().saturating_mul(25)), lang, out);
             }
             #[cfg(feature = "screen-reader")]
             // Saturating: any i16 may be shown (VER-3, 2026-11-27).

@@ -88,6 +88,13 @@ fn big_parts(v: i16, unit: Unit, lang: Lang) -> (StrBuf<12>, &'static str) {
             b.push_i32(i32::from(v));
             "m/s"
         }
+        #[cfg(feature = "read-aloud")]
+        Unit::QuartersOrReader if v <= 0 => {
+            b.push('-');
+            lang.get(Str::ScreenReader)
+        }
+        #[cfg(feature = "read-aloud")]
+        Unit::QuartersOrReader => return big_parts(v, Unit::Quarters, lang),
         #[cfg(feature = "screen-reader")]
         Unit::Quarters => {
             let mut t = StrBuf::<12>::new();

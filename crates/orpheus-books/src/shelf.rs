@@ -782,6 +782,9 @@ pub struct Shelf {
     drop_book: bool,
     /// The layout job is given up (a new layout key).
     drop_layout: bool,
+    /// Something was requested (the firmware's UI takes it back to false
+    /// and wakes the card task).
+    pub asked: bool,
     /// Step count (tests).
     pub steps: u32,
 }
@@ -930,6 +933,7 @@ impl Shelf {
             close: false,
             drop_book: false,
             drop_layout: false,
+            asked: false,
             steps: 0,
         }
     }
@@ -937,6 +941,7 @@ impl Shelf {
     /// A screen's request. Cheap, and only the model: the card work
     /// happens in [`Desk::step_with`].
     pub fn request(&mut self, r: Req) {
+        self.asked = true;
         let b = &mut self.book;
         match r {
             Req::Library(scope) => {

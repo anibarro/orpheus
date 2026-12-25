@@ -1948,6 +1948,9 @@ pub mod other {
     pub const SEQ: u16 = 11;
     /// Settings › Storage: card work ended (`StorageService::storage_outcome`).
     pub const STORAGE: u16 = 12;
+    /// Read aloud (BOOK-3): the reader or its sentence changed (0), or a
+    /// note (`read_aloud::note_text`).
+    pub const ALOUD: u16 = 13;
 }
 
 /// Browser order (Files menu › Sort).

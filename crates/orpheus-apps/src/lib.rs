@@ -17,6 +17,8 @@ pub mod games;
 pub mod icons;
 #[cfg(test)]
 mod id_tests;
+#[cfg(feature = "read-aloud")]
+pub mod read_aloud;
 pub mod screens;
 #[cfg(feature = "seq")]
 pub mod seq;

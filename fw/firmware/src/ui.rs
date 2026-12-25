@@ -209,13 +209,22 @@ mod reader {
         }
         let cfg = reader_cfg(ui.fw);
         let src = orpheus_apps::services::PlaybackService::playing(&*ui.fw).map(|p| p.source);
-        let speaking = cfg.on && crate::speech::speaking();
-        if let Some(cmd) = ui.a11y.pause.step(cfg.on && cfg.music == 1, speaking, src, t.0) {
+        // (Read aloud, BOOK-3, speaks with the reader off, too.)
+        let on = cfg.on || ui.fw.read_aloud_on();
+        let speaking = on && crate::speech::speaking();
+        if let Some(cmd) = ui.a11y.pause.step(on && cfg.music == 1, speaking, src, t.0) {
             orpheus_apps::services::PlayerService::command(&mut *ui.fw, cmd);
             ui.settle();
         }
         if cfg.on || ui.a11y.on {
             observe(ui, Cause::Other);
+        }
+        #[cfg(feature = "read-aloud")]
+        {
+            let home = ui.shell.top_id() == screens::HOME;
+            let key = ui.mapper.any_down();
+            ui.fw.read_step(home, key);
+            ui.settle();
         }
     }
 
@@ -228,7 +237,12 @@ mod reader {
     /// speech render's lines).
     pub(super) fn deadline(ui: &Ui, t: u64) -> Option<u64> {
         let mut d = ui.a11y.chords.next_deadline(ui.mapper.timing.hold).map(|d| d.0.max(t + 1));
-        if ui.a11y.on && crate::speech::speaking() && ui.a11y.pause.needs_ticks(reader_cfg(ui.fw).music == 1)
+        // (Not while a book is read aloud over music it holds: that lasts,
+        // and its end runs the loop.)
+        if (ui.a11y.on || ui.a11y.pause.holding())
+            && !(ui.fw.read_aloud_speaks() && ui.a11y.pause.holding())
+            && crate::speech::speaking()
+            && ui.a11y.pause.needs_ticks(reader_cfg(ui.fw).music == 1)
         {
             d = Some(d.map_or(t + 100, |d| d.min(t + 100)));
         }
@@ -1394,6 +1408,7 @@ pub async fn ui() {
                 orpheus_ui::event::Source::Idle | orpheus_ui::event::Source::Paused
             ) && !ui.fw.radio_on()
                 && !crate::rec::active()
+                && !ui.fw.read_aloud_speaks()
                 && !ui.fw.tools.stopwatch.running()
                 && !ui.fw.tools.timer.running()
                 && ui.fw.tools.ringing().is_none();

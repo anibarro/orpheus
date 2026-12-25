@@ -163,6 +163,10 @@ pub trait Host: System + Default + Sized {
     /// After each time step with the reader on: `speaking` (speech sounds
     /// or waits) for Music while speaking › Paused (TTS-3).
     fn speech_step(&mut self, _speaking: bool, _now_ms: u64) {}
+    /// After each time step and each key (once the screen reader has
+    /// looked): read aloud's step (BOOK-3) with the voice. `home`: the
+    /// root screen shows; `key`: a key is held.
+    fn read_aloud(&mut self, _v: &mut speech::SimSpeech, _home: bool, _key: bool, _now_ms: u64) {}
 }
 
 /// The screen reader in the simulator (A11Y-1): the chords, the reader and
@@ -462,7 +466,17 @@ impl<H: Host> Sim<H> {
             self.handle_requests(r);
             self.settle();
             self.observe(Cause::Key(k, p));
+            self.read_aloud();
         }
+    }
+
+    /// Read aloud's step (BOOK-3), and the events it makes.
+    fn read_aloud(&mut self) {
+        let home = self.shell.top_id() == H::Screens::HOME;
+        let key = self.mapper.any_down();
+        let Some(a) = self.a11y.as_mut() else { return };
+        self.sys.read_aloud(&mut a.speech, home, key, self.now.0);
+        self.settle();
     }
 
     /// Let `ms` milliseconds pass: key timers, ticks (every 33 ms while
@@ -483,8 +497,7 @@ impl<H: Host> Sim<H> {
             if let Some(a) = self.a11y.as_mut() {
                 a.speech.music = self.sys.music_playing();
                 a.speech.advance(dt);
-                let speaking = a.on && a.speech.busy();
-                self.sys.speech_step(speaking, self.now.0);
+                self.sys.speech_step(a.speech.busy(), self.now.0);
                 if let Some(c) = a.chords.poll(self.now, self.mapper.timing.hold) {
                     self.chord(c);
                 }
@@ -506,6 +519,7 @@ impl<H: Host> Sim<H> {
             }
             self.draw();
             self.observe(Cause::Other);
+            self.read_aloud();
         }
     }
 

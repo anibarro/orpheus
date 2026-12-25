@@ -63,6 +63,9 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
+# Read aloud (M15, 05 §7.15; BOOK-3): the open book's text through the
+# speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
+read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
 
 [lints]
 workspace = true

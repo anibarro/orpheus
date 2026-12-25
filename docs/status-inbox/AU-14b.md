@@ -69,6 +69,16 @@ pixel or by PSNR in `orpheus-img/tests/{region,exif_wall,steps}.rs`; the
 write of a delete leaves the file whole or gone on FAT16, FAT32 and exFAT
 (`orpheus-fs/tests/powercut.rs::powercut_delete_a_picture`).
 
+**Checks** (on the merged branch): passed: `test host`, `test golden`,
+`settings-matrix --check`, fmt and clippy of both workspaces (the firmware
+also with `photos`), firmware build, `size --check`, `stack --check`,
+`check-resident` (default features), tests of `sim/web`. `site --check`
+fails on `docs/user/music.md` (617 of 600 words, not this package's page); it
+passes with integration's 79f91600 of that page. Fuzz, 150 s each, no
+finding: thumb 249,823 runs, exif_thumb 6,136,342, wallpaper 50,149, region
+2,388, decode 27,419 (the machine was heavily loaded; region and decode ran
+300 s each on the same decoder before the merge: 15,760 and 119,272).
+
 **Not built.** Animated GIF; a slideshow while music plays; art in the
 mini-player; embedded art in unsynchronised ID3 tags and in Vorbis/Opus.
 

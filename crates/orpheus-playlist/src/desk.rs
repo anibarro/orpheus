@@ -1257,10 +1257,9 @@ impl Desk {
             To::Queue => return Ok(Did::Track(l)),
             To::Bin => {
                 let list = Format::of(cx.w.b.name()).is_some();
-                let r = self.unguarded(cx, |vol, w| {
-                    vol.remove(w.b.as_str())?;
-                    vol.flush()
-                });
+                Self::guard(cx, false);
+                let r = cx.vol.remove(cx.w.b.as_str()).and_then(|()| cx.vol.flush());
+                Self::guard(cx, true);
                 if r.is_err() {
                     return Ok(self.end(Outcome::Failed));
                 }
@@ -1279,20 +1278,53 @@ impl Desk {
         Ok(Did::More)
     }
 
-    /// Run a change of the card outside the write prefix, if that is
-    /// allowed.
-    #[inline(never)]
-    fn unguarded<'c, D: BlockDevice, R>(
-        &self,
-        cx: &mut Cx<'_, 'c, D>,
-        f: impl FnOnce(&mut Card<'_, 'c, '_, D>, &mut Work) -> Result<R, Error<D::Error>>,
-    ) -> Result<R, Error<D::Error>> {
-        if cx.cfg.free {
-            cx.vol.set_write_prefix(None);
+    /// Writes outside `Config::guard` from here (`false`) or no longer
+    /// (`true`).
+    fn guard<D: BlockDevice>(cx: &mut Cx<'_, '_, D>, on: bool) {
+        if on || cx.cfg.free {
+            cx.vol.set_write_prefix(if on { cx.cfg.guard } else { None });
         }
-        let r = f(&mut cx.vol, cx.w);
-        cx.vol.set_write_prefix(cx.cfg.guard);
-        r
+    }
+
+    /// The path of the list `id` (the target, or the open one) to `Work::a`;
+    /// `false` if it is gone or too long.
+    #[inline(never)]
+    fn list_path<D: BlockDevice>(
+        &mut self,
+        cx: &mut Cx<'_, '_, D>,
+        target: bool,
+        id: u32,
+    ) -> Result<bool, Error<D::Error>> {
+        let way = if target { &self.into } else { &self.list.way };
+        // Its name last (the way is read into `cx.e` too).
+        Ok(way.path(cx, false)? && self.locate(cx, id)?.is_some() && cx.w.a.push(cx.e.name()))
+    }
+
+    /// Open the list `id` for new entries; made if it is [`NEW`] or the
+    /// Favourites.
+    #[inline(never)]
+    fn open_target<D: BlockDevice>(
+        &mut self,
+        cx: &mut Cx<'_, '_, D>,
+        id: u32,
+    ) -> Result<File, Error<D::Error>> {
+        match id {
+            NEW => {
+                edit::create(&mut cx.vol, cx.cfg.home, cx.cfg.new_name, cx.e, &mut cx.w.a)?;
+                cx.vol.stat(cx.w.a.as_str(), cx.e)?;
+                self.made = cx.e.locator();
+            }
+            FAVOURITES => {
+                cx.w.a.clear();
+                let _ = cx.w.a.push_str(cx.cfg.home) && cx.w.a.push(cx.cfg.favourites);
+            }
+            _ => {
+                if !self.list_path(cx, true, id)? {
+                    return Err(Error::NotFound);
+                }
+            }
+        }
+        edit::open_append(&mut cx.vol, cx.w.a.as_str())
     }
 
     /// Append the track in `Work::b` to the target.
@@ -1307,32 +1339,10 @@ impl Desk {
             title = text(edit::bytes(&mut cx.vol, f, e.title, &mut cx.w.win)?, cx.cfg.code_page);
         }
         if self.target.is_none() {
-            match id {
-                NEW => {
-                    if cx.cfg.free {
-                        cx.vol.set_write_prefix(None);
-                    }
-                    let r = edit::create(&mut cx.vol, cx.cfg.home, cx.cfg.new_name, cx.e, &mut cx.w.a);
-                    cx.vol.set_write_prefix(cx.cfg.guard);
-                    r?;
-                    cx.vol.stat(cx.w.a.as_str(), cx.e)?;
-                    self.made = cx.e.locator();
-                }
-                FAVOURITES => {
-                    cx.w.a.clear();
-                    let _ = cx.w.a.push_str(cx.cfg.home) && cx.w.a.push(cx.cfg.favourites);
-                }
-                _ => {
-                    if !self.into.path(cx, false)? {
-                        return Err(Error::NameTooLong);
-                    }
-                    // Its name (the way was read into `cx.e` too).
-                    if self.locate(cx, id)?.is_none() || !cx.w.a.push(cx.e.name()) {
-                        return Err(Error::NotFound);
-                    }
-                }
-            }
-            let f = self.unguarded(cx, |vol, w| edit::open_append(vol, w.a.as_str()))?;
+            Self::guard(cx, false);
+            let f = self.open_target(cx, id);
+            Self::guard(cx, true);
+            let f = f?;
             if self.home == 0 {
                 // Its folder was made for it.
                 self.look_home(cx)?;
@@ -1365,18 +1375,13 @@ impl Desk {
         let mut rows = Rows::of(&self.list, row, row.saturating_add(1));
         let e = rows.entry(&mut self.list, cx)?;
         let Some(e) = e else { return Ok(self.end(Outcome::Failed)) };
-        if self.list.fmt != Format::M3u || !self.list.way.path(cx, false)? {
+        if self.list.fmt != Format::M3u || !self.list_path(cx, false, id)? {
             return Ok(self.end(Outcome::Failed));
         }
-        // Its name (the way was read into `cx.e` too).
-        if self.locate(cx, id)?.is_none() || !cx.w.a.push(cx.e.name()) {
-            return Ok(self.end(Outcome::Failed));
-        }
-        let r = self.unguarded(cx, |vol, w| {
-            let mut f = vol.open(w.a.as_str(), OpenMode::ReadWrite)?;
-            edit::remove(vol, &mut f, &e)
-        });
-        let ok = r.is_ok();
+        Self::guard(cx, false);
+        let f = cx.vol.open(cx.w.a.as_str(), OpenMode::ReadWrite);
+        let ok = f.and_then(|mut f| edit::remove(&mut cx.vol, &mut f, &e)).is_ok();
+        Self::guard(cx, true);
         // Its rows are counted again.
         self.close();
         Ok(self.end(if ok { Outcome::Removed } else { Outcome::Failed }))

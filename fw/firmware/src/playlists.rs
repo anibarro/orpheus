@@ -54,7 +54,14 @@ const FINISH_US: u32 = 2_000_000;
 /// `lists test on` (developer channel): lists live in
 /// `/.orpheus/test/Playlists`, and nothing outside `/.orpheus` is changed
 /// or deleted (CLAUDE.md rule 5).
-pub static TEST: AtomicBool = AtomicBool::new(false);
+static TEST: AtomicBool = AtomicBool::new(false);
+
+/// `lists test on|off`, RAM only: a request like the others, so the card
+/// task changes the folder between two of them and looks for lists anew.
+pub fn set_test(on: bool) {
+    let ok = media::try_request(media::Req::Lists(Ask::Test(on)));
+    crate::audio::reply(|w| w.s(if ok { b"lists: ok" } else { b"lists: busy" }));
+}
 /// When the step began, outside chores.
 static SINCE: AtomicU32 = AtomicU32::new(0);
 
@@ -113,6 +120,8 @@ pub enum Ask {
     AddTo(u32),
     Unlist { list: u32, row: u32 },
     Open(FileRef),
+    /// [`set_test`].
+    Test(bool),
 }
 
 fn loc(f: FileRef) -> Locator {
@@ -231,7 +240,12 @@ impl State {
 
 /// Serve [`media::Req::Lists`]. One action at a time (they share the
 /// driver's place): another one meanwhile is refused, and the UI says so.
-pub fn ask(a: Ask) {
+pub fn ask(vol: &Vol, a: Ask) {
+    if let Ask::Test(on) = a {
+        TEST.store(on, Ordering::Relaxed);
+        mounted(vol);
+        return;
+    }
     let Some(Some(s)) = state() else { return };
     let (from, to) = match a {
         Ask::Hold(p) => {
@@ -242,6 +256,7 @@ pub fn ask(a: Ask) {
             s.desk.opened(loc(f));
             return;
         }
+        Ask::Test(_) => return,
         _ if s.desk.acting() => {
             s.tell = playlist_event::FAILED as u8;
             return;

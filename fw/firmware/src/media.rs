@@ -1151,7 +1151,7 @@ impl Server {
             }
             #[cfg(feature = "playlists")]
             Req::Lists(a) => {
-                crate::playlists::ask(a);
+                crate::playlists::ask(vol, a);
                 true
             }
             #[cfg(not(feature = "playlists"))]

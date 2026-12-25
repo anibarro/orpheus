@@ -89,8 +89,11 @@ const LOOPS: u32 = 20_000;
 const STRESS_US: u32 = 3_000_000;
 const NVIC_ISPR: usize = 0xE000_E200;
 /// Lines the datasheet prints "NC": one per level.
-const LINES: [(u16, Level); 3] =
-    [(pac::irq::UNUSED[4], Level::Normal), (pac::irq::UNUSED[5], Level::Rt), (pac::irq::UNUSED[6], Level::Deadline)];
+const LINES: [(u16, Level); 3] = [
+    (pac::irq::UNUSED[4], Level::Normal),
+    (pac::irq::UNUSED[5], Level::Rt),
+    (pac::irq::UNUSED[6], Level::Deadline),
+];
 
 /// The function linked at `link`.
 fn at(link: u32) -> F {
@@ -189,7 +192,9 @@ fn probe() -> [u32; 6] {
 /// ns per call of `f` from the loop in bank A.
 fn time_loop(f: u32) -> u32 {
     // SAFETY: `a_loop(n, f)`; `f` is a function of `store.s` or `ram_leaf`.
-    let l = unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32) -> u32>((A_LOOP | 1) as usize) };
+    let l = unsafe {
+        core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32) -> u32>((A_LOOP | 1) as usize)
+    };
     // SAFETY: as above. Once to load the lines, then timed.
     unsafe { l(4, f | 1) };
     let t0 = time::now_us_raw();

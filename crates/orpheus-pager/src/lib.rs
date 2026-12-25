@@ -100,7 +100,9 @@ pub const FAR: u32 = 0x0040_0000;
 pub const FAR_END: u32 = 0x0080_0000;
 /// Link address space of one bank: the largest bank window.
 pub const BANK_STRIDE: u32 = 0x4_0000;
-pub const MAX_BANK_PAGES: u32 = BANK_STRIDE / PAGE_SIZE;
+/// Largest window (128 KiB): the profiler's fault entry has 16 bits of a
+/// bank's halfword (`orpheus_proto::prof`).
+pub const MAX_BANK_PAGES: u32 = 16;
 /// The last stride holds the return gates ([`GATE`]).
 pub const MAX_BANKS: usize = ((FAR_END - FAR) / BANK_STRIDE) as usize - 1;
 /// Return gates: a call that changed the bank returns to `GATE + 4 * n`,
@@ -670,10 +672,11 @@ impl PagerCore {
     /// * a call into the current bank only continues at the run address.
     pub fn jump(&mut self, pc: u32, lr: u32) -> Result<Jump, Fatal> {
         let top = usize::from(self.depth);
-        let gate = GATE + 4 * self.depth.wrapping_sub(1) as u32;
+        let gate = GATE + 4 * u32::from(self.depth.wrapping_sub(1));
         if pc >= GATE {
             // The return of the last call that changed the bank.
-            let (Some(&ret), Some(&left)) = (self.ret.get(top.wrapping_sub(1)), self.left.get(top.wrapping_sub(1)))
+            let (Some(&ret), Some(&left)) =
+                (self.ret.get(top.wrapping_sub(1)), self.left.get(top.wrapping_sub(1)))
             else {
                 return Err(self.refuse(Fatal::BankReturn));
             };

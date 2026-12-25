@@ -40,8 +40,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use object::{Object, ObjectSection, SectionKind};
 use orpheus_pager::{
-    ALIAS_BLOCK, Banks, CODE_WIN, LINE_SIZE, MAX_CODE_PAGES, MAX_RO_PAGES, PAGE_SIZE, RO_GROUP_SIZE, code_page_va,
-    ro_page_va,
+    ALIAS_BLOCK, Banks, CODE_WIN, LINE_SIZE, MAX_CODE_PAGES, MAX_RO_PAGES, PAGE_SIZE, RO_GROUP_SIZE,
+    code_page_va, ro_page_va,
 };
 use orpheus_proto::hash::{crc32, sum32};
 use orpheus_proto::slot::{LAYOUT_DUAL, LAYOUT_FULL, SlotHeader};
@@ -1439,8 +1439,14 @@ pub fn run(o: &Options) -> Result<Layout> {
     // Images.
     let x = extract(&a.elf)?;
     let store = page_store(&x, plan.ncode, plan.nro)?;
-    let (slot, header) =
-        slot_image(&x.resident, x.entry, &store, (plan.ncode, plan.nro, plan.nro_code), &plan.banks, o.layout);
+    let (slot, header) = slot_image(
+        &x.resident,
+        x.entry,
+        &store,
+        (plan.ncode, plan.nro, plan.nro_code),
+        &plan.banks,
+        o.layout,
+    );
     std::fs::write(&a.resident, &x.resident)?;
     std::fs::write(&a.pages, &store)?;
     std::fs::write(&a.yfw, &slot)?;
@@ -1479,9 +1485,8 @@ pub fn run(o: &Options) -> Result<Layout> {
                 b @ orpheus_pager::Page::Bank(..) => b.store_index(0, 0, &plan.banks),
             };
             let page = at.map(number);
-            let store_offset = at.map(|p| {
-                p.store_index(plan.ncode, plan.nro, &plan.banks) * PAGE_SIZE + (s.addr - p.va())
-            });
+            let store_offset =
+                at.map(|p| p.store_index(plan.ncode, plan.nro, &plan.banks) * PAGE_SIZE + (s.addr - p.va()));
             SectionInfo {
                 section: s.name.clone(),
                 symbol: g2.label(m),

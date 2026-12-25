@@ -26,9 +26,7 @@ struct Rights {
 fn covers((rbar, rasr): (u32, u32), addr: u64) -> bool {
     let size = 1u64 << (((rasr >> 1) & 31) + 1);
     let base = u64::from(rbar & !31) & !(size - 1);
-    rasr & 1 != 0
-        && (base..base + size).contains(&addr)
-        && rasr >> (8 + (addr - base) / (size / 8)) & 1 == 0
+    rasr & 1 != 0 && (base..base + size).contains(&addr) && rasr >> (8 + (addr - base) / (size / 8)) & 1 == 0
 }
 
 fn rights(map: &Map, addr: u64) -> Rights {
@@ -136,7 +134,8 @@ fn memory_and_peripherals_by_name() {
     }
     let ram3 = rights(&new, 0x0030_4000);
     assert!(ram3.read && ram3.write && !ram3.exec);
-    for addr in [0x0020_0000u64, 0x002F_FFFC, 0x0030_0000, 0x0030_8000, 0x003F_FFFC, 0x0040_0000, 0x007F_FFFC] {
+    for addr in [0x0020_0000u64, 0x002F_FFFC, 0x0030_0000, 0x0030_8000, 0x003F_FFFC, 0x0040_0000, 0x007F_FFFC]
+    {
         let r = rights(&new, addr);
         assert!(!r.read && !r.write && !r.exec, "{addr:#x}");
     }

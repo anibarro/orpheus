@@ -7,20 +7,29 @@
 //! fault inside a critical section or an interrupt handler is served too
 //! (it stalls everything for one line read, ~175 µs).
 
+#[cfg(feature = "paging")]
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[cfg(feature = "cold-code")]
 use orpheus_pager::bounce::{self, FETCH_HALFWORDS, SLOT_HALFWORDS};
-use orpheus_pager::{Action, Banks, FIRST_POOL_REGION, LinkMap, PagerCore, POOL_REGIONS, RegionMap, mpu};
+#[cfg(feature = "paging")]
+use orpheus_pager::{Action, Banks, PagerCore, RegionMap};
+#[cfg(feature = "code-banks")]
+use orpheus_pager::{FIRST_POOL_REGION, POOL_REGIONS};
+use orpheus_pager::{LinkMap, mpu};
 
+#[cfg(feature = "paging")]
 struct Shared(UnsafeCell<PagerCore>);
 // SAFETY: touched only from the MemManage handler (priority 0, never
 // preempted by anything that uses it) and from `init` before the MPU is on.
+#[cfg(feature = "paging")]
 unsafe impl Sync for Shared {}
 
+#[cfg(feature = "paging")]
 static CORE: Shared = Shared(UnsafeCell::new(PagerCore::new()));
 /// NOR address of the page store (slot base + `pages_off`).
+#[cfg(feature = "paging")]
 static STORE: AtomicU32 = AtomicU32::new(0);
 pub static LOAD_ERRORS: AtomicU32 = AtomicU32::new(0);
 /// Cycles of T0 (µs) spent loading lines, and the worst single load.
@@ -71,6 +80,7 @@ pub static PROBE: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
 ///
 /// # Safety
 /// As [`crate::nor::read_dma`]: `phys` is a line nobody uses, the MPU off.
+#[cfg(feature = "paging")]
 #[inline(always)]
 unsafe fn read_line(from: u32, phys: u32) -> bool {
     #[cfg(not(feature = "bank-probe"))]
@@ -80,7 +90,11 @@ unsafe fn read_line(from: u32, phys: u32) -> bool {
     let ok = {
         // SAFETY: the caller's; `from` is the image's own store in SRAM0.
         unsafe {
-            core::ptr::copy_nonoverlapping(from as *const u32, phys as *mut u32, orpheus_pager::LINE_SIZE as usize / 4);
+            core::ptr::copy_nonoverlapping(
+                from as *const u32,
+                phys as *mut u32,
+                orpheus_pager::LINE_SIZE as usize / 4,
+            );
         }
         true
     };
@@ -126,6 +140,7 @@ fn set_region(n: u8, rbar: u32, rasr: u32) {
     w(MPU_RASR, rasr);
 }
 
+#[cfg(feature = "paging")]
 fn map(m: RegionMap) {
     set_region(m.region, m.rbar(), m.rasr());
 }
@@ -160,6 +175,7 @@ pub fn armed() -> bool {
 /// and `nro` rodata pages, the last `ro_code` of which hold cold code, then
 /// the code banks. Call before anything paged runs (from `main`, which is
 /// resident).
+#[cfg(feature = "paging")]
 pub fn init(store: u32, ncode: u32, nro: u32, ro_code: u32, banks: Banks) {
     STORE.store(store, Ordering::Relaxed);
     ARMED.store(true, Ordering::Relaxed);
@@ -181,11 +197,21 @@ pub fn init(store: u32, ncode: u32, nro: u32, ro_code: u32, banks: Banks) {
 }
 
 /// Statistics of the core (faults, loads, remaps…).
+#[cfg(feature = "paging")]
 #[must_use]
 pub fn stats() -> orpheus_pager::Stats {
     // SAFETY: a plain read of counters; a torn read only skews statistics.
     unsafe { (*CORE.0.get()).stats() }
 }
+
+/// The fault log keeps link addresses in 22 bits: it must mean the same
+/// banks as the pager.
+const _: () = {
+    use orpheus_pager::{BANK_STRIDE, FAR, MAX_BANK_PAGES, MAX_BANKS, PAGE_SIZE};
+    use orpheus_proto::prof;
+    assert!(prof::BANK_FAR == FAR && prof::BANK_STRIDE == BANK_STRIDE && prof::BANKS as usize == MAX_BANKS);
+    assert!(prof::BANK_BYTES == MAX_BANK_PAGES * PAGE_SIZE);
+};
 
 /// The bank window and what runs in it (`orpheus_pager::LinkMap`): a word of
 /// its own, so that the fault record does not keep the pager's tables in
@@ -197,10 +223,11 @@ static LINK: AtomicU32 = AtomicU32::new(0);
 #[inline]
 #[must_use]
 pub fn link_addr(addr: u32) -> u32 {
-    LinkMap(LINK.load(Ordering::Relaxed)).link(addr)
+    if cfg!(feature = "code-banks") { LinkMap(LINK.load(Ordering::Relaxed)).link(addr) } else { addr }
 }
 
 /// The bank in the window (statistics; `bankjump`).
+#[cfg(feature = "paging")]
 #[must_use]
 pub fn bank() -> Option<u8> {
     // SAFETY: a plain read of one byte.
@@ -217,7 +244,7 @@ fn depth() -> usize {
 }
 
 /// Without the feature: no trampoline (a bounce is fatal, as before PG-2).
-#[cfg(not(feature = "cold-code"))]
+#[cfg(all(feature = "paging", not(feature = "cold-code")))]
 fn prepare_bounce(_core: &PagerCore, _pc: u32, _xpsr: u32) -> Option<(u32, u32)> {
     None
 }
@@ -248,11 +275,21 @@ fn prepare_bounce(core: &PagerCore, pc: u32, xpsr: u32) -> Option<(u32, u32)> {
     Some((buf.as_ptr() as u32, xpsr))
 }
 
+/// MemManage in an image that pages nothing: a crash (`paging`).
+#[cfg(not(feature = "paging"))]
+pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, ipsr: u32) {
+    let (cfsr, mmfar) = (r(SCB_CFSR), r(SCB_MMFAR));
+    // SAFETY: word 6 of the stacked frame is the PC.
+    let pc = unsafe { core::ptr::read_volatile(frame.add(6)) };
+    fatal(frame, exc_return, ipsr, mpu::fault_address(cfsr, mmfar, pc))
+}
+
 /// Called from the MemManage entry with the stacked frame. Returns normally
 /// when the fault was served (the instruction is retried, or for a bounce
 /// runs from its trampoline); diverges into the crash path otherwise.
 // Not `no_mangle`: the MemManage shim names it with `sym`, so an image
 // without the shim (a payload) drops it with its statics.
+#[cfg(feature = "paging")]
 #[unsafe(link_section = ".text.resident.pager")]
 pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, ipsr: u32) {
     let cfsr = r(SCB_CFSR);
@@ -265,6 +302,7 @@ pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, i
     w(SCB_CFSR, cfsr & 0xFF);
     // SAFETY: only this handler mutates the core after `init`.
     let core = unsafe { &mut *CORE.0.get() };
+    #[cfg(feature = "code-banks")]
     if cfsr & mpu::CFSR_MMARVALID == 0 && PagerCore::is_far(pc) {
         // A call into a code bank, or the return from one (02 §3.7): no
         // data moves, the window's own fault follows if its line is not in.
@@ -379,6 +417,10 @@ pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, i
 #[cold]
 fn fatal(frame: *mut u32, exc_return: u32, ipsr: u32, addr: u32) -> ! {
     crate::persist::record_fault(frame as usize, exc_return, ipsr);
-    crate::persist::note_pager(link_addr(addr), stats().loads);
+    #[cfg(feature = "paging")]
+    let loads = stats().loads;
+    #[cfg(not(feature = "paging"))]
+    let loads = 0;
+    crate::persist::note_pager(link_addr(addr), loads);
     crate::wdt::reboot_after_fault()
 }

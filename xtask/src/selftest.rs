@@ -75,7 +75,11 @@ pub fn run() -> Result<String> {
         }
         let page = Page::of(s.addr).context("page")?;
         ensure!(
-            s.store_offset == Some(page.store_index(l.pages.code, l.pages.rodata, &Default::default()) * PAGE_SIZE + (s.addr - page.va())),
+            s.store_offset
+                == Some(
+                    page.store_index(l.pages.code, l.pages.rodata, &Default::default()) * PAGE_SIZE
+                        + (s.addr - page.va())
+                ),
             "{}: store offset",
             s.symbol
         );

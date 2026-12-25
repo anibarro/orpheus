@@ -168,10 +168,7 @@ pub fn check(ofw: &[u8], slot_hdr: &[u8]) -> Result<(Header, SlotHeader), Error>
         return Err(Error::BuildId);
     }
     let end = |off: u32, len: u32| off.checked_add(len).filter(|&e| e <= h.image_len);
-    let pages = s
-        .store_pages()
-        .and_then(|n| n.checked_mul(slot::PAGE_SIZE))
-        .ok_or(Error::Bounds)?;
+    let pages = s.store_pages().and_then(|n| n.checked_mul(slot::PAGE_SIZE)).ok_or(Error::Bounds)?;
     let ok = s.load_addr == LOAD_ADDR
         && s.resident_len > 0
         && s.resident_len <= RESIDENT_MAX

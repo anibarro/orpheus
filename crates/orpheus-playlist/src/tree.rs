@@ -1,0 +1,161 @@
+//! The card's folders, walked in bounded steps: every file of the card in
+//! turn (to find the playlists), or the way down to one folder (a file's
+//! [`Locator`] names its folder by cluster only, and exFAT folders hold no
+//! link to their parent).
+
+use orpheus_fs::{BlockDevice, DirCursor, DirEntry, Error, Locator, Volume};
+
+use crate::path::Path;
+
+/// Folder levels looked into.
+pub const DEPTH: usize = 10;
+/// Entries read before a walk gives up: a damaged card whose folders
+/// contain each other must not keep it busy for ever. A full 512 GB card of
+/// music has some 50,000.
+pub const MAX_SETS: u32 = 400_000;
+
+/// What a step came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visit {
+    /// Nothing yet.
+    More,
+    /// A file, in the entry buffer.
+    File,
+    /// The folder looked for: [`Tree::chain`] leads to it.
+    Found,
+    /// Every folder was seen.
+    End,
+}
+
+/// A walk (about 530 bytes; keep it between steps).
+#[derive(Debug, Clone)]
+pub struct Tree {
+    /// The place in each open folder, the root's first.
+    cur: [DirCursor; DEPTH + 1],
+    /// The entries of the open folders below the root.
+    chain: [Locator; DEPTH],
+    depth: u8,
+    /// Levels looked into this time round.
+    limit: u8,
+    /// A folder below `limit` was left out.
+    cut: bool,
+    goal: Option<u32>,
+    sets: u32,
+}
+
+impl Tree {
+    /// Every file.
+    pub fn files<D: BlockDevice>(vol: &Volume<'_, D>) -> Self {
+        Self::start(vol, None, DEPTH as u8)
+    }
+
+    /// The way to the folder whose first cluster is `dir`. Goes through the
+    /// card level by level: folders of music and playlists lie near the
+    /// root, and the many files of the deepest level are read last.
+    pub fn to<D: BlockDevice>(vol: &Volume<'_, D>, dir: u32) -> Self {
+        Self::start(vol, Some(dir), 1)
+    }
+
+    fn start<D: BlockDevice>(vol: &Volume<'_, D>, goal: Option<u32>, limit: u8) -> Self {
+        Self {
+            cur: [vol.root(); DEPTH + 1],
+            chain: [Locator { dir: 0, index: 0 }; DEPTH],
+            depth: 0,
+            limit,
+            cut: false,
+            goal,
+            sets: 0,
+        }
+    }
+
+    /// The entries of the folders on the way to where the walk is.
+    #[must_use]
+    pub fn chain(&self) -> &[Locator] {
+        &self.chain[..usize::from(self.depth)]
+    }
+
+    /// Read at most `sets` entries on.
+    pub async fn step<D: BlockDevice>(
+        &mut self,
+        vol: &mut Volume<'_, D>,
+        e: &mut DirEntry,
+        sets: u32,
+    ) -> Result<Visit, Error<D::Error>> {
+        if self.depth == 0 && self.goal == Some(self.cur[0].dir_cluster()) {
+            return Ok(Visit::Found);
+        }
+        for _ in 0..sets {
+            if self.sets >= MAX_SETS {
+                return Ok(Visit::End);
+            }
+            self.sets += 1;
+            let d = usize::from(self.depth);
+            let more = match vol.read_dir(&mut self.cur[d], e).await {
+                Ok(m) => m,
+                Err(x @ Error::Io(_)) => return Err(x),
+                // A damaged folder: the others are still good.
+                Err(_) => false,
+            };
+            if !more {
+                if d > 0 {
+                    self.depth -= 1;
+                } else if self.goal.is_some() && self.cut && usize::from(self.limit) < DEPTH {
+                    self.limit += 1;
+                    self.cut = false;
+                    self.cur[0] = vol.root();
+                } else {
+                    return Ok(Visit::End);
+                }
+                continue;
+            }
+            if hidden(e.name()) {
+                continue;
+            }
+            if !e.is_dir() {
+                if self.goal.is_none() {
+                    return Ok(Visit::File);
+                }
+                continue;
+            }
+            if d == usize::from(self.limit) {
+                self.cut = true;
+                continue;
+            }
+            let Ok(c) = vol.dir_cursor(e) else { continue };
+            self.chain[d] = e.locator();
+            self.cur[d + 1] = c;
+            self.depth += 1;
+            if self.goal == Some(c.dir_cluster()) {
+                return Ok(Visit::Found);
+            }
+        }
+        Ok(Visit::More)
+    }
+}
+
+/// Folders and files that are no one's music (the names the file browser
+/// hides).
+fn hidden(name: &str) -> bool {
+    name.starts_with('.')
+        || ["System Volume Information", "$RECYCLE.BIN", "RECYCLER", "FOUND.000", "LOST.DIR"]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// The path a chain of folder entries (and, last, perhaps a file) spells.
+/// One entry read each. `Ok(false)`: longer than a [`Path`].
+pub async fn spell<D: BlockDevice>(
+    vol: &mut Volume<'_, D>,
+    chain: &[Locator],
+    e: &mut DirEntry,
+    out: &mut Path,
+) -> Result<bool, Error<D::Error>> {
+    out.clear();
+    for l in chain {
+        vol.open_locator(*l, e).await?;
+        if !out.push(e.name()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}

@@ -1198,6 +1198,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-playlist"
+version = "0.1.0"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-meta",
+ "proptest",
+]
+
+[[package]]
 name = "orpheus-power"
 version = "0.1.0"
 dependencies = [

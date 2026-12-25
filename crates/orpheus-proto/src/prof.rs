@@ -85,9 +85,9 @@ pub const FULL: u32 = 1 << 6;
 /// (`atj2157_hal::prof`), which calls these inside a critical section.
 ///
 /// A capture always gets the block: a parcel that nobody took yet is lost
-/// (the viewer shows its placeholder and asks
-/// again at the next key). While one runs no parcel is
-/// accepted.
+/// (the viewer shows its placeholder and asks again at the next key). From
+/// [`begin`](Self::begin) to [`end`](Self::end), however long that is, no
+/// parcel is accepted and none is there to take.
 #[derive(Debug, Default)]
 pub struct Share(AtomicU8);
 
@@ -107,11 +107,14 @@ impl Share {
     }
 
     /// The capture's writers have stopped (the block keeps it for the host
-    /// until the next parcel).
-    pub fn end(&self) {
-        if self.0.load(Ordering::Acquire) == CAPTURE {
-            self.0.store(FREE, Ordering::Release);
+    /// until the next parcel). True if a capture had the block: only then
+    /// may the caller finish its header, in the same critical section.
+    pub fn end(&self) -> bool {
+        if self.0.load(Ordering::Acquire) != CAPTURE {
+            return false;
         }
+        self.0.store(FREE, Ordering::Release);
+        true
     }
 
     /// Before a parcel is written: false while a capture has the block. A
@@ -424,7 +427,7 @@ mod tests {
                         (capture, parcel) = (true, false);
                     }
                     1 => {
-                        s.end();
+                        assert_eq!(s.end(), capture);
                         capture = false;
                     }
                     2 => {
@@ -439,6 +442,21 @@ mod tests {
                 code /= 4;
             }
         }
+    }
+
+    /// 2026-12-25 (RAM-1, found by reading): a second `prof off` found the
+    /// last capture's magic word in the block and wrote its stop time; a
+    /// text window put there between the two (the card task runs above the
+    /// developer channel) got four wrong bytes. The stop writes only if
+    /// the block is a capture's.
+    #[test]
+    fn regress_prof_off_twice_over_a_parcel() {
+        let s = Share::new();
+        assert!(s.begin());
+        assert!(s.end(), "the capture's own stop writes its time");
+        assert!(s.put());
+        assert!(!s.end(), "a stop without a capture must not write");
+        assert!(s.take(), "the parcel is still there");
     }
 
     #[test]

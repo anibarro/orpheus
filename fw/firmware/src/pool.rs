@@ -1,5 +1,5 @@
 //! The mode pool on the player (02 §1.3, RAM-1): the stream ring and the
-//! decoder arena, one region of nearly 80 KiB of SRAM0, and its loan to another task.
+//! decoder arena, one 80 KiB region of SRAM0, and its loan to another task.
 //!
 //! * The card task takes the region once ([`take`]) and owns it from then
 //!   on: `&'static mut` slices, lent on by ordinary borrows to whatever it
@@ -14,7 +14,7 @@
 //! How a feature claims memory: 02 §1.3 "Claiming memory".
 
 use core::cell::RefCell;
-use core::mem::{MaybeUninit, align_of, size_of};
+use core::mem::{MaybeUninit, size_of};
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -36,11 +36,18 @@ pub const KEPT: usize = crate::library::STATE;
 /// What the card task owns and lends: the ring, then the arena less
 /// [`KEPT`].
 pub const BYTES: usize = RING + ARENA - KEPT;
+/// The arena's end is aligned, so that the DSP's piece fits the last
+/// `audio::SPARE` bytes (`orpheus_audio::pool::Spare`).
+const _: () = assert!(BYTES.is_multiple_of(8));
 
 /// What is left after the borrower's bytes, for its future ([`placed`]).
 const ROOM: usize = BYTES - Use::max_bytes();
 /// The alignment [`placed`] gives a future.
 const FUTURE_ALIGN: usize = 8;
+/// The largest future [`placed`] takes: 7,064 bytes. It shrinks when a
+/// [`Use`] needs more bytes for data or the arena gets shorter.
+pub const FUTURE_MAX: usize = ROOM - FUTURE_ALIGN;
+const _: () = assert!(FUTURE_MAX == 7_064, "say so in docs/plan/02-architecture.md §1.3 too");
 
 /// The region: the ring's last byte is followed by the arena's first, so
 /// that a synth source (SYN-3) or the USB buffer can use both as one.
@@ -128,16 +135,16 @@ impl Lease {
 
 /// Run the future `make` builds inside `room` instead of in the caller's
 /// own state, which for a task is `.bss` for good: what a mode needs only
-/// while it has the pool lives in the pool. That it fits is checked when
-/// the firmware is built. `None`: `room` is shorter than a lease's is
-/// (never).
+/// while it has the pool lives in the pool. `None`: `room` is shorter than
+/// a lease's is (never).
+///
+/// A future larger than [`FUTURE_MAX`] (or aligned to more than 8 bytes)
+/// does not build: the assertion below is evaluated for every `F` this is
+/// called with. That happens when code is generated, so `cargo build` and
+/// `xtask build` stop with its message; `cargo check` and clippy do not see
+/// it.
 pub async fn placed<F: Future>(room: &mut [u8], make: impl FnOnce() -> F) -> Option<F::Output> {
-    const {
-        assert!(
-            size_of::<F>() + FUTURE_ALIGN <= ROOM && align_of::<F>() <= FUTURE_ALIGN,
-            "a future does not fit the pool's room for it (fw/firmware/src/pool.rs ROOM)"
-        );
-    }
+    const { orpheus_audio::pool::assert_fits::<F, FUTURE_MAX, FUTURE_ALIGN>() }
     let at = room.as_ptr().align_offset(FUTURE_ALIGN);
     let bytes = room.get_mut(at..)?.get_mut(..size_of::<F>())?;
     // SAFETY: `size_of::<F>()` bytes, aligned for `F` (both checked above),

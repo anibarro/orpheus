@@ -430,6 +430,7 @@ async fn details(vol: &mut Vol, i: u8, buf: &mut [u8]) {
 /// interrupt executor, and the long hash and NOR loops must not starve the
 /// UI and the watchdog's task.
 async fn breathe() {
+    // WAITS: rest
     embassy_time::Timer::after_millis(1).await;
 }
 

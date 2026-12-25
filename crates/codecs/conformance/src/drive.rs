@@ -71,7 +71,7 @@ pub fn refill(src: &mut SliceSource<'_>, cfg: &Cfg) {
     if cfg.chunk == 0 { src.refill() } else { src.trickle(cfg.chunk) }
 }
 
-fn source<'d>(file: &'d [u8], cfg: &Cfg) -> SliceSource<'d> {
+pub fn source<'d>(file: &'d [u8], cfg: &Cfg) -> SliceSource<'d> {
     if cfg.ring == 0 { SliceSource::new(file) } else { SliceSource::ring(file, cfg.ring) }
 }
 

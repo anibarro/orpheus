@@ -1889,10 +1889,10 @@ impl Server {
 
     /// Before the card goes to the USB host: no index is trusted after it
     /// comes back; a build in progress is given up and its files removed.
-    pub async fn card_leaving(&mut self, vol: &mut Vol) {
+    pub async fn card_leaving(&mut self, vol: &mut Vol, scratch: &mut [u8]) {
         // Books: the reading state and the files its jobs left, written
         // before the card goes.
-        Own(crate::books::card_leaving(vol)).await;
+        Own(crate::books::card_leaving(vol, scratch)).await;
         crate::library::card_leaving(self);
         // The host may rename or replace queued files: no Up next title is
         // kept across the hand-over.
@@ -2153,6 +2153,7 @@ impl Server {
             // the UI into the watchdog (2,061 entries read by then).
             if steps.is_multiple_of(8) {
                 let took = embassy_time::Instant::now().saturating_duration_since(chunk_start);
+                // WAITS: rest
                 embassy_time::Timer::after(took.max(embassy_time::Duration::from_millis(2))).await;
                 chunk_start = embassy_time::Instant::now();
             }

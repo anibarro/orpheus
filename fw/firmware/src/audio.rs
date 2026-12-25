@@ -1033,11 +1033,14 @@ pub(crate) struct PcmOut {
     book: Book,
     running: bool,
     crc: u32,
+    /// When the loop last waited for room (`now32`): thread mode ran then
+    /// (`chore::Ask::busy_us`).
+    waited: u32,
 }
 
 impl PcmOut {
     pub(crate) fn new() -> Self {
-        Self { book: Book::new(HALF as u32), running: false, crc: 0xFFFF_FFFF }
+        Self { book: Book::new(HALF as u32), running: false, crc: 0xFFFF_FFFF, waited: 0 }
     }
 
     fn slot(&self) -> *mut u32 {
@@ -1105,7 +1108,13 @@ impl PcmOut {
     /// look ([`PcmOut::after_half`]).
     pub(crate) async fn half(&mut self) {
         mark(3);
+        let t0 = now32();
         Room(&self.book).await;
+        let now = now32();
+        // A wait too short to let the UI do anything does not count.
+        if now.wrapping_sub(t0) >= 1_000 {
+            self.waited = now;
+        }
         self.after_half();
     }
 
@@ -1172,6 +1181,12 @@ impl PcmOut {
         let ch = unsafe { DmaCh::steal(DAC_CH) };
         ch.start(dac::DMA_MODE_S16 | dma::mode::RELOAD, PCM_ADDR, dac::FIFO0_ADDR, (PCM_FRAMES * 4) as u32);
         self.running = true;
+        self.waited = now32();
+    }
+
+    /// How long the loop has run since it last waited (µs).
+    fn busy_us(&self) -> u32 {
+        now32().wrapping_sub(self.waited)
     }
 
     /// Pad the current half with silence, let everything play out, stop.
@@ -1939,6 +1954,8 @@ fn chore_due(b: &mut Blk, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Option
         need_us: need_of(kind),
         waited_us: (now - b.chore_since).min(u64::from(u32::MAX)) as u32,
         dec_us: b.dec.0,
+        // The next file is read ahead before this one ends, whatever.
+        busy_us: if matches!(what, Chore::Prefetch | Chore::Prepare) { 0 } else { out.busy_us() },
     };
     let v = chore::decide(&a);
     // `status`'s `due=`: the chore waiting, its need (ms), the headroom
@@ -1980,6 +1997,7 @@ fn log_due(b: &Blk, out: &mut PcmOut, kind: usize) -> Option<u32> {
         need_us: need_of(kind),
         waited_us: 0,
         dec_us: b.dec.0,
+        busy_us: out.busy_us(),
     };
     chore::decide(&a).budget()
 }

@@ -37,6 +37,21 @@
 //!    music played, its need 34 ms); after twice [`STARVE_US`] it runs
 //!    at [`NEARLY_ROOMY`] eighths of roomy.
 //!
+//! **Thread mode's share** (2026-12-25, found on the player: a track
+//! started with a long book open reset it). The loop runs on the RT
+//! executor and does not wait anywhere but for room in the PCM ring, so
+//! the UI, USB and the watchdog's feeder run only then:
+//!
+//! 4. While the DAC is stopped (a track's first two blocks) nothing has a
+//!    deadline, but a piece still ends: it may spend [`STOPPED_US`], or its
+//!    need when that is longer (one that cannot be split runs whole, as at
+//!    any time). Before, a splittable chore had no bound there: a book's
+//!    layout ran to its end, seconds, in one piece.
+//! 5. While it runs, a loop that has not waited for [`HOG_US`]
+//!    ([`Ask::busy_us`]) runs no chore until it has: chores that fit their
+//!    budgets can otherwise keep the ring just short of full for as long as
+//!    there is work.
+//!
 //! **Pieces** ([`Piece`]): a splittable chore asks [`Piece::left`] before
 //! each card operation and stops (to resume in its next chore) when the
 //! next one might not fit the budget. The largest gap between two asks is
@@ -70,6 +85,16 @@ pub const WAIT_US: u32 = 300_000;
 /// A chore whose need no headroom covered for this long (µs) runs at the
 /// next roomy moment anyway (it cannot fit: it must be split).
 pub const STARVE_US: u32 = 2_000_000;
+/// What a chore may spend while the DAC is stopped (µs), if its need is not
+/// longer: with two or three blocks before the DAC starts, the first sound
+/// comes at most that many pieces later.
+pub const STOPPED_US: u32 = 20_000;
+/// A loop that has run this long (µs) without waiting for the DAC runs no
+/// chore until it has waited ([`Ask::busy_us`]). Far below the watchdog
+/// (5.6 s) and a USB request's timeout, and above what the loop needs to
+/// fill the ring under load: 100 ms held chores back so often that the
+/// model's heaviest load answered late and ran dry once.
+pub const HOG_US: u32 = 500_000;
 /// Eighths of [`Ask::roomy`] a chore starved for twice [`STARVE_US`] runs
 /// at (the stream may never be roomy when it is decided).
 pub const NEARLY_ROOMY: i32 = 7;
@@ -130,6 +155,10 @@ pub struct Ask {
     pub waited_us: u32,
     /// The longest recent decoder call (µs; [`margin_us`]).
     pub dec_us: u32,
+    /// How long the loop has run since it last waited for the DAC (µs):
+    /// thread mode had no time since. 0 for a chore that must not be held
+    /// back for it (the read-ahead of the next file, which has a deadline).
+    pub busy_us: u32,
 }
 
 /// Whether books card work goes before the piece of a job (a listing, an
@@ -178,6 +207,12 @@ impl Verdict {
 /// The rule (module docs).
 #[must_use]
 pub fn decide(a: &Ask) -> Verdict {
+    if a.head == i32::MAX {
+        return Verdict::Run { budget_us: STOPPED_US.max(a.need_us) };
+    }
+    if a.busy_us >= HOG_US {
+        return Verdict::Wait;
+    }
     let budget = budget_us(a.head, a.rate, a.dec_us);
     let roomy = a.head >= a.roomy;
     let nearly = a.head >= a.roomy / 8 * NEARLY_ROOMY;
@@ -398,7 +433,7 @@ mod tests {
     const ROOMY: i32 = HALF + HALF / 2;
 
     fn ask(head: i32, need_us: u32, waited_us: u32) -> Ask {
-        Ask { head, rate: RATE, roomy: ROOMY, need_us, waited_us, dec_us: 4_000 }
+        Ask { head, rate: RATE, roomy: ROOMY, need_us, waited_us, dec_us: 4_000, busy_us: 0 }
     }
 
     #[test]
@@ -437,8 +472,14 @@ mod tests {
         }
         // Starved only at a roomy moment, never at low headroom.
         assert_eq!(decide(&ask(HALF, 80_000, 10 * STARVE_US)), Verdict::Wait);
-        // The DAC is not running: anything goes.
-        assert_eq!(decide(&ask(i32::MAX, 500_000, 0)), Verdict::Run { budget_us: u32::MAX });
+        // The DAC is not running: any chore runs, one piece of it.
+        assert_eq!(decide(&ask(i32::MAX, 500_000, 0)), Verdict::Run { budget_us: 500_000 });
+        assert_eq!(decide(&ask(i32::MAX, 4_000, 0)), Verdict::Run { budget_us: STOPPED_US });
+        // The loop has not waited for long: no chore, however roomy; one
+        // that has a deadline of its own says 0.
+        let hog = Ask { busy_us: HOG_US, ..ask(2 * HALF, 4_000, 10 * STARVE_US) };
+        assert_eq!(decide(&hog), Verdict::Wait);
+        assert!(decide(&Ask { busy_us: HOG_US - 1, ..hog }).budget().is_some());
     }
 
     #[test]
@@ -495,7 +536,15 @@ mod tests {
         c.observe(0, s.unit, 8_000);
         let need = c.need(0, 8_000);
         assert_eq!(need, 36_000);
-        let a = Ask { head: 2_784, rate: RATE, roomy: ROOMY, need_us: need, waited_us: 0, dec_us: 4_000 };
+        let a = Ask {
+            head: 2_784,
+            rate: RATE,
+            roomy: ROOMY,
+            need_us: need,
+            waited_us: 0,
+            dec_us: 4_000,
+            busy_us: 0,
+        };
         assert_eq!(budget_us(a.head, RATE, a.dec_us), 36_000);
         assert_eq!(decide(&Ask { head: a.head - 48, ..a }), Verdict::Wait);
         // One ask only (the piece ended after its first operation): all of
@@ -601,6 +650,11 @@ mod tests {
         roomy_checks: u32,
         /// Pieces run after the wait (not roomy).
         forced: u32,
+        /// The longest the loop ran without waiting (µs): thread mode, and
+        /// with it the watchdog's feeder, had no time for that long.
+        longest_run: u64,
+        /// When the DAC started (µs).
+        first_sound: u64,
     }
 
     struct Rng(u32);
@@ -624,6 +678,9 @@ mod tests {
         t: u64,
         written: u64,
         start: Option<u64>,
+        /// When the loop last waited for room, and its longest run without.
+        waited: u64,
+        longest: u64,
     }
 
     impl Dac {
@@ -664,8 +721,10 @@ mod tests {
                 let room = (self.played() / half + 2) * half - self.written;
                 if room == 0 {
                     // Until the DMA finishes its half.
+                    self.longest = self.longest.max(self.t - self.waited);
                     let next = (self.played() / half + 1) * half;
                     self.t = s + (next * 1_000_000).div_ceil(u64::from(RATE));
+                    self.waited = self.t;
                     continue;
                 }
                 let k = room.min(frames);
@@ -706,7 +765,7 @@ mod tests {
     /// (unsplittable: the whole chore) and learn from the pieces; the
     /// margin follows the decoder's calls ([`DecPeak`]).
     fn model(rule: &dyn Fn(&Ask) -> Verdict, c: Case<'_>, seed: u32) -> Found {
-        let mut dac = Dac { t: 0, written: 0, start: None };
+        let mut dac = Dac { t: 0, written: 0, start: None, waited: 0, longest: 0 };
         let mut rng = Rng(seed);
         let mut costs = Costs::<8>::new();
         let seed = |i: usize| c.kinds.get(i).map_or(0, |k: &Kind| if k.split { k.ops.1 } else { k.total });
@@ -775,6 +834,7 @@ mod tests {
                 need_us: costs.need(w.kind, seed(w.kind)),
                 waited_us: (dac.t - s).min(u64::from(u32::MAX)) as u32,
                 dec_us: dec_peak,
+                busy_us: (dac.t - dac.waited).min(u64::from(u32::MAX)) as u32,
             };
             let v = rule(&a);
             let Some(budget) = v.budget() else { continue };
@@ -827,6 +887,8 @@ mod tests {
                 }
             }
         }
+        f.longest_run = dac.longest.max(dac.t - dac.waited);
+        f.first_sound = dac.start.unwrap_or(u64::MAX);
         f
     }
 
@@ -1125,6 +1187,7 @@ mod tests {
                     need_us: need,
                     waited_us: (t - since) as u32,
                     dec_us: us as u32,
+                    busy_us: 0,
                 };
                 if let Some(budget) = decide_beside_synth(&a, (FULL_US + PIECE_US) as u32, at_top).budget() {
                     ran += 1;
@@ -1139,9 +1202,17 @@ mod tests {
             assert!(ran >= least && (least > 0 || ran == 0), "{what}");
             assert!(lowest > if under { 22_000 } else { FULL_US }, "{what}");
         }
-        // The DAC not running: no deadline.
-        let idle = Ask { head: i32::MAX, rate: RATE, roomy: 2304, need_us: 40_000, waited_us: 0, dec_us: 0 };
-        assert_eq!(decide_beside_synth(&idle, 34_000, true), Verdict::Run { budget_us: u32::MAX });
+        // The DAC not running: one piece, no longer than its need.
+        let idle = Ask {
+            head: i32::MAX,
+            rate: RATE,
+            roomy: 2304,
+            need_us: 40_000,
+            waited_us: 0,
+            dec_us: 0,
+            busy_us: 0,
+        };
+        assert_eq!(decide_beside_synth(&idle, 34_000, true), Verdict::Run { budget_us: 40_000 });
     }
 
     /// Thread mode keeps half of the CPU beside a job of thousands of
@@ -1153,5 +1224,49 @@ mod tests {
             assert!(rest >= took && rest >= 2_000, "{took}: {rest}");
         }
         assert_eq!(rest_us(3_000_000), 100_000);
+    }
+
+    /// A book's layout as a background chore from the start of the track:
+    /// 10 s of card operations and text metrics, 4–6 ms each.
+    const LAYOUT: [Kind; 1] = [Kind { ops: (4_000, 6_000), total: 10_000_000, split: true }];
+    fn book(dec: (u32, u32)) -> Case<'static> {
+        Case {
+            kinds: &LAYOUT,
+            ui: &[],
+            bg: Some((0, 0)),
+            load: Load { dec, fill: (3_000, 8_000), fill_every: 2, reload: 5_000 },
+            until_us: 60_000_000,
+            ..SOAK
+        }
+    }
+
+    /// Regression (2026-12-25): a track started while a long book was open
+    /// and not laid out yet reset the player (the watchdog, 5.6 s, no fault
+    /// record; `target` 6be0834a and the image before it). The DAC stopped,
+    /// the book's chore had no bound: its whole layout ran in one piece,
+    /// and nothing else on the player ran meanwhile.
+    #[test]
+    fn regress_a_chore_before_the_dac_starts_ends() {
+        for seed in SEEDS {
+            let f = model(&decide, book((4_000, 9_000)), seed);
+            assert!(f.first_sound < 150_000, "seed {seed}: {f:?}");
+            assert_eq!(f.chore_underruns + f.loop_underruns, 0, "seed {seed}: {f:?}");
+        }
+    }
+
+    /// The other half of the same day's finding: with the DAC running, a
+    /// chore that fits its budget each time must still leave the loop its
+    /// waits, whatever the decoder's load, and gets its work done.
+    #[test]
+    fn regress_chores_leave_thread_mode_its_time() {
+        for dec in [(1_000, 2_000), (4_000, 9_000), (8_000, 12_000), (14_000, 17_000)] {
+            for seed in SEEDS {
+                let f = model(&decide, book(dec), seed);
+                assert!(f.longest_run < 2 * u64::from(HOG_US), "decoder {dec:?} seed {seed}: {f:?}");
+                // The last load leaves 4 ms of a block's 24: a minute is
+                // not enough for ten seconds of work.
+                assert!(f.answered >= 1 || dec.1 > 14_000, "decoder {dec:?} seed {seed}: {f:?}");
+            }
+        }
     }
 }

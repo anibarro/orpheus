@@ -356,7 +356,7 @@ fn unmovable(g: &Graph, n: usize, unique: &BTreeMap<&str, usize>) -> Option<&'st
 /// literals, `.rodata.str*`; constant pools, `.rodata.cst*`): one
 /// linker-generated section per name, which a pass-2 script rule places
 /// whole like any other input section.
-fn merged(s: &crate::linkmap::InputSection) -> bool {
+pub fn merged(s: &crate::linkmap::InputSection) -> bool {
     s.file == "<internal>" && (s.name.starts_with(".rodata.str") || s.name.starts_with(".rodata.cst"))
 }
 
@@ -1419,7 +1419,12 @@ pub fn run(o: &Options) -> Result<Layout> {
     let g1 = Graph::load(&a.flat_elf, map1)?;
     let mut rules = Rules::load(&root().join("resident.toml"), &o.bin)?;
     rules.paged.symbols.extend(o.force_paged.iter().cloned());
-    let hot = rules::load_hot(&root().join("hot.toml"), &o.bin)?;
+    let mut hot = rules::load_hot(&root().join("hot.toml"), &o.bin)?;
+    for (c, n, bytes) in rules::resolve_constants(&g1, &mut hot) {
+        log(&format!(
+            "  cluster {c}: {n} constants of its code and tables ({bytes} B, hot.toml constants_of)"
+        ));
+    }
     let roots = resolve_roots(&g1, &rules);
     let (mut places, mut warnings) = classify(&g1, &rules, &roots);
     let (nc, nc_bytes) = cluster_constants(&g1, &mut places, &hot);

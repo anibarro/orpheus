@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::banks::BankRules;
-use crate::linkgraph::demangle;
+use crate::linkgraph::{Graph, Kind, demangle};
 use crate::linkmap::InputSection;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -193,18 +193,90 @@ pub struct Cluster {
     /// would be reloaded on every call.
     #[serde(default)]
     pub resident_constants: Option<u32>,
+    /// Symbol patterns of functions and tables: the paged constants they
+    /// refer to directly are packed with the cluster
+    /// ([`resolve_constants`]). For anonymous constants, whose own names
+    /// (`.Lanon.<hash>.<n>`) are other ones after every change of the
+    /// crate that holds them.
+    #[serde(default)]
+    pub constants_of: Vec<String>,
+}
+
+/// Put the constants of each cluster's `constants_of` into its `sections`,
+/// by their names in this link. Not merged sections (they hold everybody's
+/// strings). Returns `(cluster, sections, bytes)` where there are any.
+pub fn resolve_constants(g: &Graph, hot: &mut [Cluster]) -> Vec<(String, usize, u32)> {
+    let mut out = Vec::new();
+    for c in hot.iter_mut().filter(|c| !c.constants_of.is_empty()) {
+        let (mut n, mut bytes) = (0, 0);
+        let pats: Vec<String> = c.constants_of.iter().map(|p| optional_pattern(p).1.to_string()).collect();
+        for p in &pats {
+            for from in (0..g.nodes.len()).filter(|&i| named(&g.nodes[i], p)) {
+                for &m in &g.edges[from] {
+                    let s = &g.nodes[m];
+                    if g.kinds[m] == Kind::Rodata
+                        && !crate::pagelink::merged(s)
+                        && !c.sections.contains(&s.name)
+                    {
+                        c.sections.push(s.name.clone());
+                        n += 1;
+                        bytes += s.size;
+                    }
+                }
+            }
+        }
+        if n > 0 {
+            out.push((c.name.clone(), n, bytes));
+        }
+    }
+    out
+}
+
+fn named(s: &InputSection, pat: &str) -> bool {
+    s.symbols.iter().any(|y| symbol_matches(pat, &demangle(&y.name)))
+}
+
+/// Whether a pattern names an anonymous constant: `.Lanon.<hash>.<n>` is
+/// another constant, or none, after the next change of its crate.
+#[must_use]
+pub fn anonymous(p: &str) -> bool {
+    p.contains(".Lanon.")
+}
+
+/// The patterns of `hot.toml` that nothing in the image matches and that do
+/// not say so with a leading `?` (as `resident.toml`'s): what a cluster
+/// kept together under that name is somewhere else. Also those that name an
+/// [`anonymous`] constant, whatever they match. As `cluster: list pattern`.
+pub fn stale_hot(g: &Graph, hot: &[Cluster]) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in hot {
+        let mut add = |list: &str, pats: &[String], hit: &dyn Fn(&InputSection, &str) -> bool| {
+            for p in pats {
+                let (optional, pat) = optional_pattern(p);
+                if anonymous(p) || (!optional && !g.nodes.iter().any(|s| hit(s, pat))) {
+                    out.push(format!("{}: {list} `{p}`", c.name));
+                }
+            }
+        };
+        add("symbols", &c.symbols, &named);
+        add("sections", &c.sections, &|s, p| glob(p, &s.name));
+        add("constants_of", &c.constants_of, &named);
+        add("from", &c.from, &named);
+        add("stop", &c.stop, &named);
+    }
+    out
 }
 
 impl Cluster {
     /// Position of the first pattern selecting `s` (packing order).
     pub fn rank(&self, s: &InputSection) -> Option<usize> {
-        let by_section = self.sections.iter().position(|p| glob(p, &s.name));
+        let by_section = self.sections.iter().position(|p| glob(optional_pattern(p).1, &s.name));
         let by_symbol = s
             .symbols
             .iter()
             .filter_map(|y| {
                 let n = demangle(&y.name);
-                self.symbols.iter().position(|p| symbol_matches(p, &n))
+                self.symbols.iter().position(|p| symbol_matches(optional_pattern(p).1, &n))
             })
             .min()
             .map(|i| i + self.sections.len());
@@ -278,6 +350,65 @@ pub fn glob(pat: &str, s: &str) -> bool {
 mod tests {
     use super::*;
     use crate::linkmap::MapSymbol;
+
+    /// Regression (2026-12-25, PG-4): `idle-home` named the settings' tables
+    /// by their anonymous names (`.Lanon.<hash>.<n>`), of two builds of
+    /// November. None matched any more, or an unrelated constant that had
+    /// the number by now; the tables lay on each other's physical lines
+    /// again, and nothing said so. They are named by what refers to them,
+    /// and `check-resident` refuses a pattern that matches nothing or
+    /// names an anonymous constant.
+    #[test]
+    fn regress_idle_home_lost_its_constants_with_every_build() {
+        let node = |out: &str, name: &str, addr: u32, sym: Option<&str>| InputSection {
+            out: out.into(),
+            file: "a.o".into(),
+            name: name.into(),
+            addr,
+            size: 100,
+            align: 4,
+            symbols: sym.map(|s| MapSymbol { addr, size: 100, name: s.into() }).into_iter().collect(),
+        };
+        // The numbers are another build's; `strs` is everybody's.
+        let build = |a: &str, b: &str| {
+            let mut strs = node(".rodata", ".rodata.str1.1", 0x5000, None);
+            strs.file = "<internal>".into();
+            Graph::from_parts(
+                vec![
+                    node(".text", ".text.ui", 0x1000, Some("fw::ui")),
+                    node(".rodata", ".rodata.LISTS", 0x2000, Some("app::LISTS")),
+                    node(".rodata", a, 0x3000, None),
+                    node(".rodata", b, 0x4000, None),
+                    strs,
+                ],
+                &[(0, 1), (1, 2), (0, 4)],
+            )
+        };
+        let old =
+            "[[cluster]]\nname = \"idle\"\nsections = [\".rodata..Lanon.aa.7\"]\nsymbols = [\"fw::ui\"]\n";
+        let new = "[[cluster]]\nname = \"idle\"\nconstants_of = [\"app::LISTS\", \"?app::absent\"]\nsymbols = [\"fw::ui\", \"app::LISTS\"]\n";
+        for (table, other) in
+            [(".rodata..Lanon.aa.7", ".rodata..Lanon.aa.9"), (".rodata..Lanon.aa.9", ".rodata..Lanon.aa.7")]
+        {
+            let g = build(table, other);
+            let mut hot = parse_hot(new).unwrap();
+            assert!(stale_hot(&g, &hot).is_empty());
+            assert_eq!(resolve_constants(&g, &mut hot), vec![("idle".to_string(), 1, 100)]);
+            assert_eq!(hot[0].sections, vec![table.to_string()]);
+            // By number: the table in one build, another constant in the next.
+            let hot = parse_hot(old).unwrap();
+            assert_eq!(stale_hot(&g, &hot), vec!["idle: sections `.rodata..Lanon.aa.7`"]);
+        }
+        let gone = parse_hot(&new.replace("fw::ui", "fw::gone").replace('?', "")).unwrap();
+        assert_eq!(
+            stale_hot(&build("x", "y"), &gone),
+            vec!["idle: symbols `fw::gone`", "idle: constants_of `app::absent`"]
+        );
+        let real = load_hot(&crate::util::root().join("hot.toml"), "firmware").unwrap();
+        assert!(real.iter().all(|c| !c.sections.iter().any(|p| anonymous(p))));
+        let idle = real.iter().find(|c| c.name == "idle-home").unwrap();
+        assert!(idle.constants_of.iter().any(|p| p == "orpheus_apps::settings::LISTS"));
+    }
 
     fn sec(name: &str, file: &str, syms: &[&str]) -> InputSection {
         InputSection {

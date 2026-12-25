@@ -905,6 +905,10 @@ pub fn generate(name: &str, p: &FaultProfile, t: &SymTab, b: Budget) -> Generate
         }
         let by_section = s.label == s.name || s.label.starts_with('.');
         let key = if by_section { s.name.clone() } else { s.label.clone() };
+        if rules::anonymous(&key) {
+            g.skipped.push((key, "an anonymous constant: name what refers to it in `constants_of`".into()));
+            continue;
+        }
         if !seen.insert(key.clone()) {
             // Another section with this label was considered already.
             continue;
@@ -1048,6 +1052,16 @@ pub fn update_hot(text: &str, name: &str, block: &str) -> Result<String> {
             break;
         }
     }
+    // What names the anonymous constants is written by hand and stays.
+    let kept = rules::parse_hot(text)?.into_iter().find(|c| c.name == name).map(|c| c.constants_of);
+    let block = &match kept.filter(|v| !v.is_empty()) {
+        Some(v) => {
+            let list: Vec<String> = v.iter().map(|p| format!("    {},\n", toml_str(p))).collect();
+            let line = format!("name = {}\n", toml_str(name));
+            block.replacen(&line, &format!("{line}constants_of = [\n{}]\n", list.concat()), 1)
+        }
+        None => block.to_string(),
+    };
     let mut out = String::new();
     match found {
         Some((s, e)) => {
@@ -1358,6 +1372,10 @@ mod tests {
         assert!(b.sections.is_empty() || b.sections.iter().all(|s| s.starts_with('.')));
         // Again: idempotent.
         assert_eq!(update_hot(&out, "b", &block).unwrap(), out);
+        // `constants_of` is kept.
+        let with = out.replace("name = \"b\"\n", "name = \"b\"\nconstants_of = [\n    \"app::LISTS\",\n]\n");
+        assert_ne!(with, out);
+        assert_eq!(update_hot(&with, "b", &block).unwrap(), with);
         // A new name goes at the end.
         let out2 =
             update_hot(HOT, "pictures", &generate("pictures", &p, &t, Budget::default()).block("t")).unwrap();

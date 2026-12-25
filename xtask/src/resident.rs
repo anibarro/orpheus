@@ -28,7 +28,7 @@ use crate::args::Args;
 use crate::linkgraph::{Graph, Kind};
 use crate::linkmap;
 use crate::pagelink::{Layout, SRAM0, artefacts, resolve_roots};
-use crate::rules::Rules;
+use crate::rules::{self, Rules};
 use crate::util::{log, root};
 
 pub struct Report {
@@ -41,6 +41,8 @@ pub struct Report {
     /// Reachable panic entry points.
     pub panics: Vec<String>,
     pub unresolved: usize,
+    /// Patterns of `hot.toml` that match nothing ([`rules::stale_hot`]).
+    pub stale_hot: Vec<String>,
 }
 
 /// The roots that match no symbol (each one is an error).
@@ -74,6 +76,7 @@ pub fn check(elf: &Path, map: &Path, bin: &str) -> Result<Report> {
         indirect: Vec::new(),
         panics: Vec::new(),
         unresolved: g.unresolved.len(),
+        stale_hot: rules::stale_hot(&g, &rules::load_hot(&root().join("hot.toml"), bin)?),
     };
     for n in 0..g.nodes.len() {
         if parent[n].is_none() {
@@ -118,6 +121,12 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         // The placeholder firmware has no vector table yet.
         return Ok("no root resolves in this image (no vector table?): nothing to check".into());
     }
+    if !r.stale_hot.is_empty() {
+        bail!(
+            "{} pattern(s) of hot.toml match nothing or name an anonymous constant (renamed? inlined? else delete them, or write `?` before one a build may lack, with the reason; constants: `constants_of`)",
+            r.stale_hot.len()
+        );
+    }
     if r.violations.is_empty() {
         Ok(format!(
             "ok, {} sections reachable from {} roots, none paged; {} indirect branches listed",
@@ -133,6 +142,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
 pub fn print(r: &Report) {
     for v in &r.violations {
         log(&format!("  PAGED: {}", v.join(" -> ")));
+    }
+    for p in &r.stale_hot {
+        log(&format!("  MATCHES NOTHING: hot.toml {p}"));
     }
     if !r.indirect.is_empty() {
         log("  indirect branches reachable from the roots (their targets must be roots):");

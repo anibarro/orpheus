@@ -39,6 +39,7 @@ has run on a player.
   (at most 600) since the merges up to 028e134e.
 * Clippy of the firmware with `--no-default-features --features usb-audio` (not
   in the gate) fails: `Fw::read_aloud_on` is unused without `speech` (BOOK-3).
+* `usb_uac` fuzzed for 61 s: 1,198,830 runs, no crash.
 * Not run: the complete gate, asan, miri, other packages' fuzz targets, the
   player (`UAC-2-device.md`, step 15).
 

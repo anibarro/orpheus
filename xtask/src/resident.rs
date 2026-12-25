@@ -28,7 +28,7 @@ use crate::args::Args;
 use crate::linkgraph::{Graph, Kind};
 use crate::linkmap;
 use crate::pagelink::{Layout, SRAM0, artefacts, resolve_roots};
-use crate::rules::Rules;
+use crate::rules::{self, Border, Cluster, Listed, Rules};
 use crate::util::{log, root};
 
 pub struct Report {
@@ -41,6 +41,86 @@ pub struct Report {
     /// Reachable panic entry points.
     pub panics: Vec<String>,
     pub unresolved: usize,
+    /// Patterns of `resident.toml` that match nothing.
+    pub stale: Vec<Listed>,
+    /// Crossings of the border ([`border`]).
+    pub crossings: Vec<Crossing>,
+    /// Functions in the border's set.
+    pub inside: usize,
+}
+
+/// A call over the border of the resident set that nothing allows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crossing {
+    /// Out of the set: the callee is the paged one; else the caller is.
+    pub out: bool,
+    pub from: String,
+    pub to: String,
+    /// Bytes of the paged function.
+    pub bytes: u32,
+}
+
+/// The patterns that nothing in the image matches and that do not say so
+/// with a leading `?`: a function was renamed, inlined or removed, and what
+/// the pattern kept resident (or out of the code window) may not be any
+/// more. The lists above the `[bin.…]` tables are for every image and are
+/// checked on the shipped one only.
+fn stale(g: &Graph, rules: &Rules, bin: &str) -> Vec<Listed> {
+    let own = format!("bin.{bin}.");
+    rules
+        .listed
+        .iter()
+        .filter(|l| bin == "firmware" || l.list.starts_with(&own))
+        .filter(|l| !rules::optional_pattern(&l.pattern).0 && !g.nodes.iter().any(|s| l.matches(s)))
+        .cloned()
+        .collect()
+}
+
+/// The calls over the border of the set `b.of` (the per-block audio code
+/// that is resident): out of it into paged code, and from paged code into
+/// it. The paged side must be in a `hot.toml` cluster (its place is
+/// thought about) or named in `b.calls` / `b.callers`; the panic paths are
+/// left out. So a piece split off a resident function under a name no
+/// pattern has is found at the call to it (2026-12-24: 5,916 B of the DSP
+/// chain's per-sample stages were paged, and every check passed because
+/// `run` and `process*` still matched), and a renamed entry at the calls
+/// it makes into the rest. Returns the crossings and the size of the set.
+///
+/// Not seen: a function inlined into a paged one, calls through a pointer
+/// that is not taken in the caller, and a paged function called only from
+/// a cluster (`xtask stack --check` counts those for clusters with `from`).
+pub fn border(g: &Graph, b: &Border, hot: &[Cluster]) -> (Vec<Crossing>, usize) {
+    let name = |n: usize, pats: &[String]| {
+        g.nodes[n].symbols.iter().any(|s| {
+            let d = crate::linkgraph::demangle(&s.name);
+            pats.iter().any(|p| rules::symbol_matches(p, &d))
+        })
+    };
+    let cold: Vec<String> = crate::hot::COLD.iter().map(|p| (*p).to_string()).collect();
+    let code = |n: usize| g.kinds[n] == Kind::Code;
+    let paged = |n: usize| code(n) && orpheus_pager::Page::of(g.nodes[n].addr).is_some();
+    let placed = |n: usize| hot.iter().any(|c| c.rank(&g.nodes[n]).is_some());
+    let set: Vec<bool> = (0..g.nodes.len()).map(|n| code(n) && !paged(n) && name(n, &b.of)).collect();
+    let mut found = Vec::new();
+    for n in 0..g.nodes.len() {
+        let mut add = |out: bool, t: usize, far: usize| {
+            found.push(Crossing { out, from: g.label(n), to: g.label(t), bytes: g.nodes[far].size });
+        };
+        if set[n] {
+            for &t in &g.edges[n] {
+                if paged(t) && !placed(t) && !name(t, &b.calls) && !name(t, &cold) {
+                    add(true, t, t);
+                }
+            }
+        } else if paged(n)
+            && let Some(&t) = g.edges[n].iter().find(|&&t| set[t])
+            && !placed(n)
+            && !name(n, &b.callers)
+        {
+            add(false, t, n);
+        }
+    }
+    (found, set.iter().filter(|&&x| x).count())
 }
 
 /// The roots that match no symbol (each one is an error).
@@ -74,7 +154,17 @@ pub fn check(elf: &Path, map: &Path, bin: &str) -> Result<Report> {
         indirect: Vec::new(),
         panics: Vec::new(),
         unresolved: g.unresolved.len(),
+        stale: stale(&g, &rules, bin),
+        crossings: Vec::new(),
+        inside: 0,
     };
+    if let Some(b) = &rules.border {
+        let hot = rules::load_hot(&root().join("hot.toml"), bin)?;
+        (r.crossings, r.inside) = border(&g, b, &hot);
+        if r.inside == 0 {
+            bail!("resident.toml bin.{bin}.border.of selects no resident function");
+        }
+    }
     for n in 0..g.nodes.len() {
         if parent[n].is_none() {
             continue;
@@ -118,21 +208,45 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         // The placeholder firmware has no vector table yet.
         return Ok("no root resolves in this image (no vector table?): nothing to check".into());
     }
-    if r.violations.is_empty() {
+    let mut wrong = Vec::new();
+    if !r.violations.is_empty() {
+        wrong.push(format!("{} paged sections reachable from the roots", r.violations.len()));
+    }
+    if !r.stale.is_empty() {
+        wrong.push(format!(
+            "{} pattern(s) of resident.toml match nothing (renamed? inlined? else delete them, or write `?` before one a build may lack, with the reason)",
+            r.stale.len()
+        ));
+    }
+    if !r.crossings.is_empty() {
+        wrong.push(format!(
+            "{} call(s) over the border of the resident per-block code (make the paged side resident, put it in a hot.toml cluster, or name it in [bin.{bin}.border] with the reason)",
+            r.crossings.len()
+        ));
+    }
+    if wrong.is_empty() {
         Ok(format!(
-            "ok, {} sections reachable from {} roots, none paged; {} indirect branches listed",
+            "ok, {} sections reachable from {} roots, none paged; {} indirect branches listed; {} per-block functions resident, their border as listed",
             r.reached,
             r.roots,
-            r.indirect.len()
+            r.indirect.len(),
+            r.inside
         ))
     } else {
-        bail!("{} paged sections reachable from the roots", r.violations.len())
+        bail!("{}", wrong.join("; "))
     }
 }
 
 pub fn print(r: &Report) {
     for v in &r.violations {
         log(&format!("  PAGED: {}", v.join(" -> ")));
+    }
+    for l in &r.stale {
+        log(&format!("  MATCHES NOTHING: `{}` in {}", l.pattern, l.list));
+    }
+    for c in &r.crossings {
+        let way = if c.out { "resident per-block code calls paged" } else { "paged code calls per-block code" };
+        log(&format!("  BORDER: {way}: {} -> {} ({} B paged)", c.from, c.to, c.bytes));
     }
     if !r.indirect.is_empty() {
         log("  indirect branches reachable from the roots (their targets must be roots):");
@@ -151,6 +265,132 @@ pub fn print(r: &Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Functions (name, address, bytes) and the calls between them.
+    fn image(f: &[(&str, u32, u32)], calls: &[(usize, usize)]) -> Graph {
+        let nodes = f.iter().map(|&(name, addr, size)| crate::linkmap::InputSection {
+            out: ".text".into(),
+            file: "a.o".into(),
+            name: format!(".text.{name}"),
+            addr,
+            size,
+            align: 2,
+            symbols: vec![crate::linkmap::MapSymbol { addr: addr | 1, size, name: name.into() }],
+        });
+        Graph::from_parts(nodes.collect(), calls)
+    }
+
+    const RULES: &str = r#"
+        roots = []
+        [bin.firmware.resident]
+        symbols = ["dsp::chain::*process*", "dsp::chain::*run*", "dsp::eq::*process*"]
+        [bin.firmware.border]
+        of = ["dsp::*"]
+        calls = ["dsp::chain::refresh"]
+        callers = ["fw::seek"]
+    "#;
+
+    /// Regression (2026-12-24, AU-6): the DSP chain's per-sample stages were
+    /// moved out of `Chain::run` into a function of another name. The
+    /// patterns of `resident.toml` still matched `run` and `process`, so
+    /// nothing noticed that the 5,916 B of the stages were paged.
+    #[test]
+    fn regress_stages_split_off_the_resident_chain_were_paged() {
+        const RAM: u32 = 0x10_0000;
+        const PAGED: u32 = 0x20_0000;
+        let r = Rules::parse(RULES, "firmware").unwrap();
+        let b = r.border.as_ref().unwrap();
+        let hot = rules::parse_hot("[[cluster]]\nname = \"play\"\nsymbols = [\"fw::play\"]\n").unwrap();
+        let split = |stages: u32| {
+            image(
+                &[
+                    ("fw::play", PAGED, 100),
+                    ("dsp::chain::process", RAM, 300),
+                    ("dsp::chain::run", RAM + 0x1000, 200),
+                    ("dsp::chain::stages", stages, 5916),
+                    ("dsp::chain::refresh", PAGED + 0x4000, 600),
+                    ("dsp::eq::process", RAM + 0x5000, 900),
+                    ("fw::seek", PAGED + 0x5000, 80),
+                    ("core::panicking::panic_fmt", PAGED + 0x6000, 40),
+                ],
+                &[(0, 1), (1, 2), (1, 4), (1, 7), (2, 3), (3, 5), (6, 1)],
+            )
+        };
+        // Resident by name: the callers are in a cluster or listed.
+        assert_eq!(border(&split(RAM + 0x2000), b, &hot), (vec![], 4));
+        // Paged: every pattern matches, but the calls to and from it cross.
+        let g = split(PAGED + 0x2000);
+        assert!(stale(&g, &r, "firmware").is_empty());
+        let cross = |out, from: &str, to: &str| Crossing { out, from: from.into(), to: to.into(), bytes: 5916 };
+        assert_eq!(
+            border(&g, b, &hot).0,
+            vec![
+                cross(true, "dsp::chain::run", "dsp::chain::stages"),
+                cross(false, "dsp::chain::stages", "dsp::eq::process"),
+            ]
+        );
+        // In a cluster its place is thought about: no error.
+        let hot = rules::parse_hot(
+            "[[cluster]]\nname = \"play\"\nsymbols = [\"fw::play\", \"dsp::chain::stages\"]\n",
+        );
+        assert!(border(&g, b, &hot.unwrap()).0.is_empty());
+    }
+
+    /// Regression (2026-12-25): 44 patterns of `resident.toml` matched
+    /// nothing in the image and only roots were checked. A pattern that
+    /// matches nothing is an error in every list, unless it starts with `?`.
+    #[test]
+    fn regress_patterns_that_match_nothing_were_not_reported() {
+        let g = image(&[("dsp::chain::process", 0x10_0000, 300)], &[]);
+        let r = Rules::parse(
+            r#"
+            roots = []
+            [resident]
+            symbols = ["?hal::cs::*", "hal::time::*"]
+            sections = [".text.dsp*", ".rodata.resident.*"]
+            files = ["a.o", "?b.o"]
+            [bin.firmware.cold]
+            symbols = ["fw::settings"]
+            exclude = ["dsp::*", "dsp::fade::*"]
+            [bin.firmware.border]
+            of = ["dsp::*"]
+            calls = ["dsp::design"]
+            "#,
+            "firmware",
+        )
+        .unwrap();
+        let named = |bin| stale(&g, &r, bin).iter().map(|l| format!("{} {}", l.list, l.pattern)).collect::<Vec<_>>();
+        assert_eq!(
+            named("firmware"),
+            [
+                "resident.symbols hal::time::*",
+                "resident.sections .rodata.resident.*",
+                "bin.firmware.cold.symbols fw::settings",
+                "bin.firmware.cold.exclude dsp::fade::*",
+                "bin.firmware.border.calls dsp::design",
+            ]
+        );
+        // The mark is not part of the pattern where it is used.
+        assert_eq!(r.resident.symbols[0], "hal::cs::*");
+        // The lists for every image are not checked on the small ones.
+        assert!(named("bringup-pagetoy").is_empty());
+    }
+
+    /// Every optional pattern of the real file says why it is one: beside
+    /// it or in the comment above.
+    #[test]
+    fn optional_patterns_have_a_reason() {
+        let t = std::fs::read_to_string(root().join("resident.toml")).unwrap();
+        let mut above = "";
+        for l in t.lines().map(str::trim) {
+            assert!(
+                !l.starts_with("\"?") || l.contains("\", # ") || above.starts_with('#'),
+                "resident.toml: {l} has no reason"
+            );
+            above = l;
+        }
+        Rules::parse(&t, "firmware").unwrap();
+    }
 
     /// Regression (2026-11-25): `atj2157_hal::log::init` was inlined into
     /// `main`, its root matched nothing, `check-resident` only warned, and

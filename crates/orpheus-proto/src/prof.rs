@@ -254,6 +254,17 @@ pub const fn encode_pc(pc: u32, handler: bool) -> u32 {
     (pc & !1) | handler as u32
 }
 
+/// An address in 22 bits: bit 0 stands for bit 22 (`0x400000`, the link
+/// addresses of code banks, 02 §3.7). PCs have no bit 0; of an odd data
+/// address it is lost.
+const fn fold(a: u32) -> u32 {
+    (a & ADDR_MASK & !1) | ((a >> 22) & 1)
+}
+
+const fn unfold(w: u32) -> u32 {
+    (w & ADDR_MASK & !1) | ((w & 1) << 22)
+}
+
 /// A fault entry: fault address, faulting PC, NOR read or re-map only,
 /// data access or instruction fetch, µs since the capture started.
 #[inline(always)]
@@ -261,11 +272,11 @@ pub const fn encode_pc(pc: u32, handler: bool) -> u32 {
 pub const fn encode_fault(addr: u32, pc: u32, loaded: bool, data: bool, since_us: u32) -> [u32; 2] {
     let t = since_us >> TIME_SHIFT;
     [
-        (addr & ADDR_MASK)
+        fold(addr)
             | if loaded { F_LOADED } else { 0 }
             | if data { F_DATA } else { 0 }
             | ((t & 0xFF) << 24),
-        (pc & ADDR_MASK) | (((t >> 8) & 0x3FF) << 22),
+        fold(pc) | (((t >> 8) & 0x3FF) << 22),
     ]
 }
 
@@ -286,8 +297,8 @@ pub struct Fault {
 #[must_use]
 pub const fn decode_fault(w0: u32, w1: u32) -> Fault {
     Fault {
-        addr: w0 & ADDR_MASK,
-        pc: w1 & ADDR_MASK,
+        addr: unfold(w0),
+        pc: unfold(w1),
         loaded: w0 & F_LOADED != 0,
         data: w0 & F_DATA != 0,
         t: (w0 >> 24) | ((w1 >> 22) << 8),

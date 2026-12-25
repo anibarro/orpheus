@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[cfg(feature = "cold-code")]
 use orpheus_pager::bounce::{self, FETCH_HALFWORDS, SLOT_HALFWORDS};
-use orpheus_pager::{Action, PagerCore, RegionMap, mpu};
+use orpheus_pager::{Action, Banks, FIRST_POOL_REGION, LinkMap, PagerCore, POOL_REGIONS, RegionMap, mpu};
 
 struct Shared(UnsafeCell<PagerCore>);
 // SAFETY: touched only from the MemManage handler (priority 0, never
@@ -132,14 +132,20 @@ pub fn armed() -> bool {
 }
 
 /// Start paging: `store` is the NOR address of page 0, with `ncode` code
-/// and `nro` rodata pages, the last `ro_code` of which hold cold code. Call
-/// before anything paged runs (from `main`, which is resident).
-pub fn init(store: u32, ncode: u32, nro: u32, ro_code: u32) {
+/// and `nro` rodata pages, the last `ro_code` of which hold cold code, then
+/// the code banks. Call before anything paged runs (from `main`, which is
+/// resident).
+pub fn init(store: u32, ncode: u32, nro: u32, ro_code: u32, banks: Banks) {
     STORE.store(store, Ordering::Relaxed);
     ARMED.store(true, Ordering::Relaxed);
     // SAFETY: the MPU is about to be reprogrammed; no fault can use the
     // core concurrently (nothing paged has run yet).
-    unsafe { (*CORE.0.get()).init_with(ncode, nro, ro_code) };
+    unsafe {
+        (*CORE.0.get()).init_with(ncode, nro, ro_code);
+        // A map the pager cannot use leaves no banks: the first call into
+        // one is then a fatal fault with its address.
+        (*CORE.0.get()).set_banks(banks);
+    }
     w(MPU_CTRL, mpu::CTRL_OFF);
     barrier();
     for (n, rbar, rasr) in mpu::INITIAL {
@@ -154,6 +160,19 @@ pub fn init(store: u32, ncode: u32, nro: u32, ro_code: u32) {
 pub fn stats() -> orpheus_pager::Stats {
     // SAFETY: a plain read of counters; a torn read only skews statistics.
     unsafe { (*CORE.0.get()).stats() }
+}
+
+/// The bank window and what runs in it (`orpheus_pager::LinkMap`): a word of
+/// its own, so that the fault record does not keep the pager's tables in
+/// an image without the pager. Written by MemManage when the bank changes.
+static LINK: AtomicU32 = AtomicU32::new(0);
+
+/// The link address of a run address: a function in the bank window is
+/// named by the bank that runs there now, other addresses are what they are.
+#[inline]
+#[must_use]
+pub fn link_addr(addr: u32) -> u32 {
+    LinkMap(LINK.load(Ordering::Relaxed)).link(addr)
 }
 
 /// Exceptions active below this MemManage: the nesting depth of the
@@ -214,12 +233,43 @@ pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, i
     w(SCB_CFSR, cfsr & 0xFF);
     // SAFETY: only this handler mutates the core after `init`.
     let core = unsafe { &mut *CORE.0.get() };
+    if cfsr & mpu::CFSR_MMARVALID == 0 && PagerCore::is_far(pc) {
+        // A call into a code bank, or the return from one (02 §3.7): no
+        // data moves, the window's own fault follows if its line is not in.
+        // SAFETY: word 5 of the stacked frame is LR.
+        let lr = unsafe { core::ptr::read_volatile(frame.add(5)) };
+        match core.jump(pc, lr) {
+            Ok(j) => {
+                // SAFETY: words 5 and 6 of the stacked frame: LR and PC.
+                // The xPSR stays: a function's entry is outside any IT
+                // block, and the branch here had the Thumb bit.
+                unsafe {
+                    core::ptr::write_volatile(frame.add(5), j.lr);
+                    core::ptr::write_volatile(frame.add(6), j.pc);
+                }
+                LINK.store(core.link_map().0, Ordering::Relaxed);
+                if j.off != 0 {
+                    w(MPU_CTRL, mpu::CTRL_OFF);
+                    barrier();
+                    for i in (0..POOL_REGIONS as u8).filter(|i| j.off & (1 << i) != 0) {
+                        set_region(FIRST_POOL_REGION + i, 0, 0);
+                    }
+                    w(MPU_CTRL, mpu::CTRL_ON);
+                    barrier();
+                }
+                return;
+            }
+            Err(_) => fatal(frame, exc_return, ipsr, addr),
+        }
+    }
     let action = core.fault(addr, pc);
     #[cfg(feature = "prof")]
     if crate::prof::faults_on() {
         // WP-T-8: off by default; one load and one branch here when off.
         if !matches!(action, Action::Fatal(_)) {
             let loaded = matches!(action, Action::Load { .. });
+            // A fault in the window leaves the bank as it is.
+            let (addr, pc) = (link_addr(addr), link_addr(pc));
             crate::prof::log_fault(addr, pc, cfsr & mpu::CFSR_MMARVALID != 0, loaded);
         }
     }
@@ -289,6 +339,6 @@ pub(crate) extern "C" fn orpheus_pager_fault(frame: *mut u32, exc_return: u32, i
 #[cold]
 fn fatal(frame: *mut u32, exc_return: u32, ipsr: u32, addr: u32) -> ! {
     crate::persist::record_fault(frame as usize, exc_return, ipsr);
-    crate::persist::note_pager(addr, stats().loads);
+    crate::persist::note_pager(link_addr(addr), stats().loads);
     crate::wdt::reboot_after_fault()
 }

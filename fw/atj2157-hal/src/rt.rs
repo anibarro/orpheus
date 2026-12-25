@@ -406,7 +406,7 @@ unsafe extern "C" fn irq_dispatch(frame: *const u32) {
     if xpsr & 0x1FF != 0 {
         // SAFETY: two persistent-area words owned by this sampler.
         unsafe {
-            (SAMPLE_PC as *mut u32).write_volatile(pc);
+            (SAMPLE_PC as *mut u32).write_volatile(crate::pager::link_addr(pc));
             (SAMPLE_EXC as *mut u32).write_volatile(xpsr & 0x1FF);
         }
     }

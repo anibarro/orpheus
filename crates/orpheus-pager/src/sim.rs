@@ -16,8 +16,8 @@
 //! core.
 
 use crate::{
-    Action, CODE_SLOTS, CODE_WIN, CODE_WIN_END, Fatal, LINE_SIZE, LINES_PER_PAGE, PAGE_SIZE, Page, PagerCore,
-    RO_SLOTS, RegionMap, SRAM2_BASE, SRAM3_BASE, mpu,
+    Action, Banks, CODE_SLOTS, CODE_WIN, CODE_WIN_END, FIRST_POOL_REGION, Fatal, LINE_SIZE, LINES_PER_PAGE,
+    PAGE_SIZE, POOL_REGIONS, Page, PagerCore, RO_SLOTS, RegionMap, SRAM2_BASE, SRAM3_BASE, mpu,
 };
 
 const SLOTS: usize = (CODE_SLOTS + RO_SLOTS) as usize;
@@ -92,6 +92,8 @@ pub struct Machine<'a> {
     pub core: PagerCore,
     store: &'a [u8],
     ncode: u32,
+    nro: u32,
+    banks: Banks,
     regions: [Region; 8],
     mpu_on: bool,
     sram2: [u8; 0x8000],
@@ -116,12 +118,24 @@ impl<'a> Machine<'a> {
     /// code in the rodata window).
     #[must_use]
     pub fn with_cold(store: &'a [u8], ncode: u32, nro: u32, ro_code: u32) -> Self {
+        Self::with_banks(store, ncode, nro, ro_code, Banks::default())
+    }
+
+    /// As [`Self::with_cold`], with code banks after the rodata pages.
+    ///
+    /// # Panics
+    /// When the pager refuses the bank map.
+    #[must_use]
+    pub fn with_banks(store: &'a [u8], ncode: u32, nro: u32, ro_code: u32, banks: Banks) -> Self {
         let mut core = PagerCore::new();
         core.init_with(ncode, nro, ro_code);
+        assert!(core.set_banks(banks), "bank map refused");
         let mut m = Self {
             core,
             store,
             ncode,
+            nro,
+            banks,
             regions: [Region::default(); 8],
             mpu_on: false,
             // Garbage, as after power-up.
@@ -153,16 +167,43 @@ impl<'a> Machine<'a> {
         match addr {
             0x0020_0000..0x0030_0000 => Some(self.sram2[(addr & 0x7FFF) as usize]),
             0x0030_0000..0x0040_0000 => Some(self.sram3[(addr & 0x7FFF) as usize]),
+            // Everything else, the banks' link addresses too: no memory.
             _ => None,
         }
     }
 
-    /// The byte the page store holds for virtual address `addr`.
+    /// The byte the page store holds for run address `addr` (in the bank
+    /// window: of the current bank).
     #[must_use]
     pub fn expected(&self, addr: u32) -> Option<u8> {
+        self.linked(self.core.link_map().link(addr))
+    }
+
+    /// The byte the page store holds for link address `addr`.
+    #[must_use]
+    pub fn linked(&self, addr: u32) -> Option<u8> {
         let page = Page::of(addr)?;
-        let off = page.store_index(self.ncode) * PAGE_SIZE + (addr - page.va());
+        let off = page.store_index(self.ncode, self.nro, &self.banks) * PAGE_SIZE + (addr - page.va());
         self.store.get(off as usize).copied()
+    }
+
+    /// A branch to `target` with `lr`, as the CPU and the MemManage handler
+    /// do it: the PC and LR it goes on with. A branch to a link address or a
+    /// gate faults on the fetch, which must be denied.
+    pub fn branch(&mut self, target: u32, lr: u32) -> Result<(u32, u32), SimError> {
+        let pc = target & !1;
+        if !PagerCore::is_far(pc) {
+            return Ok((pc, lr));
+        }
+        if self.permitted(pc, Kind::Fetch) {
+            return Err(SimError::Unmapped { addr: pc });
+        }
+        self.faults += 1;
+        let j = self.core.jump(pc, lr).map_err(SimError::Fatal)?;
+        for i in (0..POOL_REGIONS).filter(|i| j.off & (1 << i) != 0) {
+            self.regions[usize::from(FIRST_POOL_REGION) + i] = Region::default();
+        }
+        Ok((j.pc, j.lr))
     }
 
     fn apply_region(&mut self, m: RegionMap) {
@@ -202,8 +243,18 @@ impl<'a> Machine<'a> {
                 let store_page = nor_offset / PAGE_SIZE;
                 let page = if store_page < self.ncode {
                     Page::Code(store_page as u16)
-                } else {
+                } else if store_page < self.ncode + self.nro {
                     Page::Rodata((store_page - self.ncode) as u16)
+                } else {
+                    let mut k = store_page - self.ncode - self.nro;
+                    let mut b = 0;
+                    while let Some(&n) = self.banks.size.get(b)
+                        && k >= u32::from(n)
+                    {
+                        k -= u32::from(n);
+                        b += 1;
+                    }
+                    Page::Bank(b as u8, k as u8)
                 };
                 let slot = if phys >= SRAM3_BASE {
                     CODE_SLOTS + (phys - SRAM3_BASE) / PAGE_SIZE
@@ -234,7 +285,7 @@ impl<'a> Machine<'a> {
                 for i in 0..len {
                     let a = addr + i;
                     let b = self.phys_byte(a).ok_or(SimError::Unmapped { addr: a })?;
-                    if Page::of(a).is_some() {
+                    if self.core.page_at(a).is_some() {
                         if self.expected(a) != Some(b) {
                             return Err(SimError::WrongData { addr: a });
                         }
@@ -271,8 +322,8 @@ impl<'a> Machine<'a> {
             if r.size() != PAGE_SIZE {
                 return Err("pool region is not one page");
             }
-            let page = Page::of(r.rbar).ok_or("pool region outside the windows")?;
-            if page.va() != r.rbar {
+            let page = self.core.page_at(r.rbar).ok_or("pool region outside the windows")?;
+            if self.core.run_va(page) != r.rbar {
                 return Err("pool region base is not a page VA");
             }
             match self.core.region(i - 1) {

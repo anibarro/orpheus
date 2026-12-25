@@ -377,7 +377,12 @@ fn start_pager() -> bool {
             if hdr.layout == LAYOUT_FULL {
                 nor::allow_full_layout();
             }
-            pager::init(base + hdr.pages_off, hdr.code_pages, hdr.rodata_pages, hdr.rodata_code_pages);
+            let banks = orpheus_pager::Banks {
+                first: hdr.bank_first,
+                pages: hdr.bank_window,
+                size: hdr.bank_pages,
+            };
+            pager::init(base + hdr.pages_off, hdr.code_pages, hdr.rodata_pages, hdr.rodata_code_pages, banks);
             true
         }
         _ => false,

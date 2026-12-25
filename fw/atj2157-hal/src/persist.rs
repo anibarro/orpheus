@@ -189,8 +189,10 @@ pub fn record_fault(frame: usize, exc_return: u32, ipsr: u32) {
     let count =
         if rd(b + fault::OFF_MAGIC as u32) == fault::MAGIC { rd(b + fault::OFF_COUNT as u32) } else { 0 };
     wr(b + fault::OFF_KIND as u32, kind as u32);
-    wr(b + fault::OFF_PC as u32, f(6));
-    wr(b + fault::OFF_LR as u32, f(5));
+    // Link addresses: what runs in the bank window has the name its bank
+    // gives it (02 §3.7).
+    wr(b + fault::OFF_PC as u32, crate::pager::link_addr(f(6)));
+    wr(b + fault::OFF_LR as u32, crate::pager::link_addr(f(5)));
     wr(b + fault::OFF_XPSR as u32, f(7));
     wr(b + fault::OFF_SP as u32, frame as u32);
     wr(b + fault::OFF_CFSR as u32, scb(0x28));

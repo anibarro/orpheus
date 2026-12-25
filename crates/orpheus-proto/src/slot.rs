@@ -23,7 +23,9 @@
 //! | `+0x3C` | verified: `0xFFFF_FFFF` until the firmware checked the pages, then 0 |
 //! | `+0x40` | build id (16 bytes) |
 //! | `+0x50` | pages: how many of the rodata pages (the last ones) hold code (PG-2; 0 before) |
-//! | `+0x54..0x7C` | reserved (0) |
+//! | `+0x54` | code banks (PG-4; 0: none): first code page of the window, its pages (one byte each) |
+//! | `+0x58..0x67` | pages of each code bank (15 bytes); in the page store they follow the rodata pages |
+//! | `+0x56, 0x57, 0x67..0x7C` | reserved (0) |
 //! | `+0x7C` | header crc32 over `0x00..0x7C` with `verified` (+0x3C) read as `0xFFFF_FFFF` |
 
 use crate::hash::crc32_update;
@@ -62,7 +64,15 @@ pub struct SlotHeader {
     /// The last `rodata_code_pages` of the rodata pages hold cold code
     /// (executable; PG-2). 0 in headers written before.
     pub rodata_code_pages: u32,
+    /// Code banks (02 §3.7; PG-4): the window's first code page, its pages,
+    /// and the pages of each bank. All 0 in headers written before.
+    pub bank_first: u8,
+    pub bank_window: u8,
+    pub bank_pages: [u8; BANKS],
 }
+
+/// Code banks a header can describe.
+pub const BANKS: usize = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderError {
@@ -105,6 +115,9 @@ impl SlotHeader {
             wr32(&mut b, o, v);
         }
         b[0x40..0x50].copy_from_slice(&self.build_id);
+        b[0x54] = self.bank_first;
+        b[0x55] = self.bank_window;
+        b[0x58..0x58 + BANKS].copy_from_slice(&self.bank_pages);
         let crc = header_crc(&b);
         wr32(&mut b, HEADER_CRC_SPAN, crc);
         b
@@ -139,6 +152,8 @@ impl SlotHeader {
         }
         let mut build_id = [0u8; 16];
         build_id.copy_from_slice(&b[0x40..0x50]);
+        let mut bank_pages = [0u8; BANKS];
+        bank_pages.copy_from_slice(&b[0x58..0x58 + BANKS]);
         Ok(Self {
             layout: r(0x08),
             resident_off: r(0x10),
@@ -155,7 +170,18 @@ impl SlotHeader {
             verified: r(0x3C),
             build_id,
             rodata_code_pages: r(0x50),
+            bank_first: b[0x54],
+            bank_window: b[0x55],
+            bank_pages,
         })
+    }
+
+    /// Pages of the page store: code, rodata, then the banks. `None`: more
+    /// than a `u32` can count.
+    #[must_use]
+    pub fn store_pages(&self) -> Option<u32> {
+        let banks: u32 = self.bank_pages.iter().map(|&p| u32::from(p)).sum();
+        self.code_pages.checked_add(self.rodata_pages)?.checked_add(banks)
     }
 }
 
@@ -173,10 +199,15 @@ mod tests {
             entry: 0x100001,
             verified: 0xFFFF_FFFF,
             rodata_code_pages: 5,
+            bank_first: 112,
+            bank_window: 16,
+            bank_pages: [16, 3, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
             ..Default::default()
         };
         let mut b = h.to_bytes();
         assert_eq!(SlotHeader::from_bytes(&b), Ok(h));
+        assert_eq!(h.store_pages(), Some(29));
+        assert_eq!(SlotHeader { code_pages: u32::MAX, ..h }.store_pages(), None);
         // The firmware clears `verified` in place without rewriting the CRC.
         wr32(&mut b, 0x3C, 0);
         assert_eq!(SlotHeader::from_bytes(&b).map(|x| x.verified), Ok(0));

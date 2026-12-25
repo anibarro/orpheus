@@ -169,8 +169,7 @@ pub fn check(ofw: &[u8], slot_hdr: &[u8]) -> Result<(Header, SlotHeader), Error>
     }
     let end = |off: u32, len: u32| off.checked_add(len).filter(|&e| e <= h.image_len);
     let pages = s
-        .code_pages
-        .checked_add(s.rodata_pages)
+        .store_pages()
         .and_then(|n| n.checked_mul(slot::PAGE_SIZE))
         .ok_or(Error::Bounds)?;
     let ok = s.load_addr == LOAD_ADDR

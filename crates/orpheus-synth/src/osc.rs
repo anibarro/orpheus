@@ -168,6 +168,9 @@ impl Osc {
 
     /// Set the frequency in cycles per sample. At or above [`MAX_DT`] (and
     /// for NaN or negative values) the oscillator is muted.
+    // Always: a second user (the signal generator) must not move it out of
+    // the synth's render path (`hot.toml`, cluster synth-render).
+    #[inline(always)]
     pub fn set_dt(&mut self, dt: f32) {
         if (0.0..MAX_DT).contains(&dt) {
             self.dt = dt;
@@ -216,6 +219,8 @@ impl Osc {
     }
 
     /// Add `gain` × the next `out.len()` samples to `out`.
+    // Always: as `set_dt`.
+    #[inline(always)]
     pub fn add_to(&mut self, out: &mut [f32], gain: f32) {
         if self.mute {
             return;

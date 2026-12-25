@@ -50,11 +50,16 @@ misreading shared by both is possible; the captures are the outside check.
   is the jack mode's own `place_engine`). Built whole it took 23.5 KB. The
   margin with the features on is not known: `xtask stack` needs the paged
   image.
-* Code: 38,744 B and 5,568 B of constants over `jack` alone. The paged code
-  needs 135 of 128 pages (54,230 B too much); with `jack` alone 130 pages
-  (16,302 B too much). That is why it does not build to an image yet.
-* Features off: unchanged (resident 61,356 B, .bss 146,944 B, stack margin
-  4,112 B of 4,096 B).
+* Code, on the merge with 028e134e: 37,840 B of paged code over `jack`
+  alone. The paged code needs 134 of 128 pages (1,092,238 B, 43,662 B too
+  much); with `jack` alone 129 pages (1,054,398 B, 5,822 B too much). That
+  is why it does not build to an image yet.
+* Features off, same tree: resident 61,428 B, .bss 146,576 B, stack margin
+  4,360 B (budget 4,096 B), 127 code and 64 constant pages.
+
+**One user of the output** (06 §2.7): opened, the app ends the USB sound
+card; the card, started, takes the output, the screen says so and OK takes it
+back (`sim/tests/soundcard.rs`, `one_output::the_ir_remote_and_the_card`).
 
 **Behaviour to know**
 * Opening the app stops the music, also a paused track: they share the
@@ -92,4 +97,20 @@ misreading shared by both is possible; the captures are the outside check.
 * Stack margin and RAM with the feature on; card throughput unchanged (no
   card work except listing `/IR`, opening a file and writing favourites).
 
-**Checks**: see the last commit of the package.
+**Checks** on the merge with 028e134e:
+* Pass: host suite (2,877 tests, 14 ignored), golden, `settings-matrix
+  --check` (0 errors), brand, fmt (host, `fw/`), clippy (workspace; `fw/`
+  workspace, `jack`, `jack,ir`); firmware with the features off: build, size,
+  stack, check-resident; fuzz `ir_file` (87,413 runs in 61 s);
+  `ui_keys` replayed its 808 stored inputs without a finding (1,477 s on a
+  loaded machine), which used up its time: no new inputs were tried.
+  `orpheus-apps` in 11 combinations of `seq`, `jack`, `ir`,
+  `sound-card`.
+* Fail, both also in 028e134e and not touched here: `site --check`
+  (docs/user/music.md: 617 words, at most 600); clippy with `usb-audio`
+  (`uac.rs:603` calls `srv.step(vol)`, which has a second argument since
+  UI-4b). With `&mut []` there, not committed, `jack,ir,usb-audio` passes.
+* Does not build to an image: `jack,ir` (and `jack`), see the bytes above.
+* `ui_keys` does not open the Jack tools; `sim/tests/ir.rs::random_walks`
+  walks the IR screens instead.
+* Not run: the full gate (the lead's), anything on a player.

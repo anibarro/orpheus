@@ -10,7 +10,7 @@ The room for code is the limit (floor 16,384 B, `size --check`) until PG-4
 | `mp4`, `aac`, `alac` | AU-10 | as delivered (`aac` also resident and stack) |
 | `usb-audio` | M16 (UAC-1/2/4) | as delivered: resident 4,068 B over, stack margin negative, 11,790 B of code room short. **Do not install an image with it.** |
 | `jack` | JACK-0/1/3 | as delivered (also resident and stack) |
-| `ir` | JACK-2 | as delivered: needs `jack`, and more room for code than there is |
+| `ir` | JACK-2 | as delivered: needs `jack`; with both the paged code has 1,092,238 B of the 1,048,576 B window (43,662 B over; `jack` alone 5,822 B over) |
 
 **Before a release**: switch them on, or change what promises them for the
 player: README.md, docs/user/{music,faq,troubleshooting}.md,

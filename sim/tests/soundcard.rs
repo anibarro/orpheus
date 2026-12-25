@@ -30,6 +30,22 @@ fn info(s: &AppSim) -> Info {
 const OPEN: &str = "set:0x1405=1 set:uachost=both set:usb=host wait:100 expect-screen:UsbConnect down*4 ok \
                     wait:200 expect-screen:SoundCard";
 
+/// Now Playing › Levels shows the player's music (AU-6, merged with UAC-4):
+/// it stops for the sound card, and the bars are at rest while the computer
+/// plays (the card's own screen has its meters).
+#[test]
+fn levels_of_the_music_rest_under_the_sound_card() {
+    let bars = |s: &AppSim| {
+        let l = s.sys.levels();
+        l.peak.iter().chain(&l.bands).map(|&x| u32::from(x)).sum::<u32>()
+    };
+    let mut s = sim("set:queue=takk set:track=1 wait:500");
+    assert!(bars(&s) > 0);
+    run(&mut s, OPEN);
+    assert!(info(&s).phase != Phase::Off);
+    assert_eq!((bars(&s), s.sys.media.state().source == Source::Playing), (0, false));
+}
+
 /// The first time, nothing is offered to the computer before the notice
 /// about the jack is read; Back leaves it at that; read once, it does not
 /// come again.

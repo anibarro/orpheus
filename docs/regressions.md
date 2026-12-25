@@ -142,6 +142,11 @@ then passed with it).
 | BOOK-3: "CHAPTER I." was spoken "chapter I" (the letter): an initial's rule came before the Roman numerals | 12-25 | BOOK-3 | `orpheus-tts` `convert::tests::regress_chapter_one_was_a_letter` | new |
 | UAC-4: the computer stopped sending while an alarm sounded: the stream's fade-out cut 2 ms of the beep | 12-25 | UAC-4 | `orpheus-usb` `uac::ring::tests::regress_a_streams_end_cut_into_the_alarm` | new, R |
 | A11Y-1: "where am I" said a screen's summary before the focus and again after it | 12-25 | UAC-4 | `orpheus-ui` `a11y::tests::regress_where_am_i_said_the_summary_twice` | new, R |
+| AU-6: a decoder that came late made the DAC repeat the ring's last 64 ms | 12-25 | AU-6 | `orpheus-audio` `pcm::tests::regress_underrun_replayed_the_last_lap` | new |
+| AU-6 with AU-11: at a faster speed a track whose decoder keeps up at 1× was given up as too slow | 12-25 | AU-6 | `orpheus-audio` `pcm::tests::regress_fast_speed_gave_the_track_up` | new |
+| AU-6 with M16: the DAC's half interrupt would have wiped the USB sound card's ring, played or not (found by reading, before it ran) | 12-25 | AU-6 | `xtask` `resident::tests::regress_dac_interrupt_wiped_the_sound_cards_ring` (the source); `UAC-2-device.md` step 4 | new |
+| AU-6: 5,916 B of the DSP chain's per-sample code were paged after a function was split; no check saw it | 12-24 | AU-6 | `xtask` `resident::tests::regress_stages_split_off_the_resident_chain_were_paged`, `check-resident` | new |
+| AU-6: 44 patterns of `resident.toml` matched nothing and nothing said so | 12-25 | AU-6 | `xtask` `resident::tests::regress_patterns_that_match_nothing_were_not_reported`, `check-resident` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

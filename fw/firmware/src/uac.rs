@@ -543,15 +543,19 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
     if arena.len() < pad + core::mem::size_of::<Block>() {
         return log::line(b"uac: no room");
     }
-    // (What the block leaves of it, for a playlist's work.)
-    let (arena, rest) = arena.split_at_mut(pad + core::mem::size_of::<Block>());
-    let block = arena[pad..].as_mut_ptr().cast::<Block>();
-    // SAFETY: aligned, inside the arena, which this function has borrowed
-    // to its end; written before it is read.
-    unsafe { init(block) };
     // SAFETY: channel 5 is the card task's, which plays nothing now; the
     // ring is inside its PCM ring.
     let ch = unsafe { dma::Channel::steal(DAC_CH) };
+    // The card task's half interrupt counts and clears halves of the whole
+    // PCM ring: it would wipe this shorter ring, played or not. Nothing
+    // here waits for it (`Engine::track` asks the DMA).
+    ch.disable_irq();
+    // The rest is the scratch of the requests' card work.
+    let (lent, spare) = arena.split_at_mut(pad + core::mem::size_of::<Block>());
+    let block = lent[pad..].as_mut_ptr().cast::<Block>();
+    // SAFETY: aligned, inside the arena, which this function has borrowed
+    // to its end (`lent`); written before it is read.
+    unsafe { init(block) };
     dac::set_rate(controls(|c| c.play_rate));
     ch.start(
         dac::DMA_MODE_S16 | dma::mode::RELOAD,
@@ -566,7 +570,7 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
     LENT.signal(());
     let mut after = None;
     select(converters(block), async {
-        after = requests(vol, srv, rest).await;
+        after = requests(vol, srv, spare).await;
         core::future::pending::<()>().await;
     })
     .await;
@@ -578,6 +582,7 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
     });
     ch.abort();
     crate::audio::speech_end_over_computer();
+    crate::audio::dac_irq();
     stop_adc();
     crate::audio::uac_floor(false);
     log::line(b"uac: off");
@@ -591,7 +596,7 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
 async fn requests(
     vol: &mut Volume<'static, SdCard>,
     srv: &mut crate::media::Server,
-    rest: &mut [u8],
+    spare: &mut [u8],
 ) -> Option<Cmd> {
     use crate::media::{PLAY, PlayReq, REQS};
     use crate::rec::REQ;
@@ -607,7 +612,7 @@ async fn requests(
                 // (A playlist's work may take minutes; the next request
                 // comes in between, and the work goes on after it.)
                 while srv.has_job() && REQS.is_empty() && PLAY.is_empty() && REQ.is_empty() {
-                    srv.step(vol, rest).await;
+                    srv.step(vol, spare).await;
                 }
             }
             // The player is stopped already.

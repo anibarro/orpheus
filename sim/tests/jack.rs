@@ -245,6 +245,28 @@ fn music_pauses_and_bluetooth_audio_is_off() {
     assert_eq!(s.sys.media.state().source, Source::Paused, "music waits for a key");
 }
 
+/// Now Playing › Levels (AU-6, merged with JACK-1) shows music, not the jack
+/// tools' signal: at rest from the moment the generator takes the output,
+/// and moving again when the music goes on.
+#[test]
+fn levels_rest_while_a_tool_has_the_output() {
+    let bars = |s: &AppSim| {
+        let l = s.sys.levels();
+        l.peak.iter().chain(&l.bands).map(|&x| u32::from(x)).sum::<u32>()
+    };
+    let mut s = sim("set:queue=takk set:track=1 wait:500");
+    assert!(bars(&s) > 0);
+    run(&mut s, &format!("{GEN} ok wait:100"));
+    assert!(s.sys.jack.on());
+    assert!(peak(&heard(&mut s, "wait:100"), 0) > 0, "the tone is out");
+    assert_eq!(bars(&s), 0);
+    run(&mut s, "ok wait:100");
+    assert!(!s.sys.jack.on());
+    PlayerService::command(&mut s.sys, PlayerCmd::PlayPause);
+    run(&mut s, "wait:200");
+    assert!(bars(&s) > 0, "the music again");
+}
+
 /// Everything that ends the mode ends it at once: held Back from the
 /// generator and from a profile's running sequence, Back, a computer on
 /// USB, music, the radio, an alarm, the power menu's off.

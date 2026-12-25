@@ -48,7 +48,10 @@ direction are late: report it), `dry=0 full=0`.
 
 **4. Loopback.** `dev cmd 'usb audio loop'`, then `alsa_test.py loop` and
 `alsa_test.py loop --rate 44100` → peak 0.5, no clicks. (In RAM: proves USB
-both ways and the ring, not the analogue output.)
+both ways and the ring, not the analogue output.) Since AU-6 the DAC's half
+interrupt clears what was played; it is off while the card runs. Were it on,
+this step would show holes of 10 ms and more. Then leave the card and play a
+song: it starts, and `status` counts no underrun (the interrupt is back).
 
 **5. Volume.** `alsa_test.py volume` → `passed`. Listen: no zipper or click.
 

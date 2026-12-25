@@ -427,10 +427,13 @@ name = "Now Playing › menu › Speed"
 scope = "local"
 values = ["0.5×", "0.75×", "0.9×", "1.0×", "1.1×", "1.25×", "1.5×", "2.0×"]
 default = 3
-contexts = []
-oracle = "None yet."
-tests = ["sim/tests/settings_matrix.rs::matrix::s0206", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
-gap = "not built, and offered in no menu (owner 2026-11-26: \"take speed off the menu for now\"; `settings::hidden`): 04 §5.1 defines Speed as a pitch-kept time stretch (WSOLA, 4 KiB of state, < 15 % CPU), the last step of WP-AU-6; no time stretch exists and its RAM has no home yet. The key and its stored value are kept for when it is built"
+contexts = ["NowPlaying", "NowPlaying.Menu", "playback", "audio", "audio-player"]
+unaffected = ["@screens", "@services"]
+oracle = "Speed (AU-6, 04 §5.1): music plays 0.5 to 2 times as fast at its own pitch (orpheus_dsp::stretch, WSOLA). NowPlaying.Menu: the row's value. NowPlaying and playback: the place in the track moves by the speed, and the A–B section, a track's end and the next track follow it. audio: the track's sound lasts its length over the speed at the same level, 1× is the same samples; pitch, tempo, transients and level in orpheus-dsp's tests. A MIDI file, and a file whose decoder leaves the stretch no memory on the player, play at 1× whatever the value and the menu then shows 1.0× (sim/web audio.rs tests::speed_is_refused_without_room). The firmware offers it with its feature speed, off by default until PG-4: the player then plays at 1× and shows no row."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0206", "sim/tests/settings_matrix.rs::effects::speed_shows_in_the_menu", "sim/tests/settings_matrix.rs::effects::speed_moves_the_place_in_the_track", "sim/web/src/audio.rs::tests::speed_stretches_the_sound", "crates/orpheus-dsp/tests/stretch.rs::tones_keep_pitch_and_level", "crates/orpheus-dsp/tests/stretch.rs::tempo_over_a_minute", "crates/orpheus-apps/src/settings.rs::tests::speeds_are_the_choices"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0206"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0206"], "NowPlaying" = ["sim/tests/settings_matrix.rs::effects::speed_moves_the_place_in_the_track"], "NowPlaying.Menu" = ["sim/tests/settings_matrix.rs::effects::speed_shows_in_the_menu"], "playback" = ["sim/tests/settings_matrix.rs::effects::speed_moves_the_place_in_the_track"], "audio" = ["sim/web/src/audio.rs::tests::speed_stretches_the_sound", "crates/orpheus-dsp/tests/stretch.rs::tones_keep_pitch_and_level", "crates/orpheus-dsp/tests/stretch.rs::tempo_over_a_minute"] }
+device = true
+uncovered = { "audio-player" = "the firmware's own path (fw audio/tempo.rs over the same orpheus-dsp code) has not run on a player yet: AU-6 was built without one (docs/status-inbox/AU-6.md lists the lead's checks)" }
 
 [[setting]]
 id = "0x0207"

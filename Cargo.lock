@@ -1087,6 +1087,7 @@ dependencies = [
 name = "orpheus-dsp"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "orpheus-audio",
 ]
 
@@ -1329,6 +1330,7 @@ dependencies = [
  "orpheus-books",
  "orpheus-codec-flac",
  "orpheus-codec-wav",
+ "orpheus-dsp",
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",

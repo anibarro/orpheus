@@ -32,7 +32,7 @@ Up and Down cycle through the views; the player remembers your choice.
 | Up next | The queue. OK jumps to a track; Menu removes or moves it |
 | Details | Codec, bit rate, sample rate, channels, file |
 | Lyrics | The words in time, from an `.lrc` file beside the song or a `.kar` file: in the simulator and the browser; **in progress** on the player (empty there) |
-| Levels | **In progress** (empty on the player) |
+| Levels | How loud the left and right sound is, and its bass to treble in 16 bars |
 
 ![Big art](../shots/media_np_bigart_dark_latin.png)
 ![Up next](../shots/media_np_upnext_dark_latin.png)
@@ -57,8 +57,10 @@ dropout at the start of a track (known issue).
   player only a recording in `/Recordings`, for now)
 * **Details**: the file's format, size and place
 * On a track in Up next: **Remove from queue**, **Move up**, **Move down**
-
-Speed is hidden until it is built.
+* **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a
+  piece. Very low notes can warble. MIDI files always play at 1.0×, and the
+  menu shows that. In the simulator; not on the player yet (**in progress**:
+  it has no room there)
 
 ## Sound
 

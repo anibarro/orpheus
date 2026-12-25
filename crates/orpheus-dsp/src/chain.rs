@@ -594,6 +594,44 @@ impl<E: BiquadCascade> Chain<E> {
         self.run(s)
     }
 
+    /// [`Chain::process`] from `src` to 16-bit samples in `dst` (the time
+    /// stretch, [`crate::stretch::Tempo`]): the decoder's block is read, not
+    /// written. Returns the samples of `src` used (whole frames, as many as
+    /// fit `dst` before the chain; wider samples take two places there) and
+    /// those written.
+    ///
+    /// It works in `dst` through [`Chain::process`], so that the stages exist
+    /// once in the program: the firmware keeps them resident.
+    pub fn process_to16(&mut self, src: &PcmBlock<'_>, from: usize, dst: &mut [i16]) -> (usize, usize) {
+        let ch = usize::from(self.fmt.channels.clamp(1, 2));
+        match src {
+            PcmBlock::I16(s) => {
+                let s = s.get(from..).unwrap_or(&[]);
+                let n = s.len().min(dst.len()) / ch * ch;
+                let (Some(s), Some(d)) = (s.get(..n), dst.get_mut(..n)) else { return (0, 0) };
+                d.copy_from_slice(s);
+                (n, self.process(&mut PcmBlock::I16(d)))
+            }
+            PcmBlock::I32(s) => {
+                let s = s.get(from..).unwrap_or(&[]);
+                let (head, wide, _) = bytemuck::pod_align_to_mut::<i16, i32>(dst);
+                let (skip, n) = (head.len(), s.len().min(wide.len()) / ch * ch);
+                let (Some(s), Some(d)) = (s.get(..n), wide.get_mut(..n)) else { return (0, 0) };
+                d.copy_from_slice(s);
+                let made = self.process(&mut PcmBlock::I32(d));
+                // The upper halves (the 16-bit word, `OutWidth::Bits16`) to
+                // the front: a sample's place is never after its own.
+                let half = usize::from(cfg!(target_endian = "little"));
+                for i in 0..made {
+                    if let Some(&x) = dst.get(skip + 2 * i + half) {
+                        dst[i] = x;
+                    }
+                }
+                (n, made)
+            }
+        }
+    }
+
     /// The stages that run on this block: the settled mask, else computed
     /// (and kept when it cannot change by itself).
     #[inline(never)]

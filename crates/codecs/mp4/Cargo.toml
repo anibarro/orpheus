@@ -1,0 +1,16 @@
+[package]
+name = "orpheus-mp4"
+description = "MP4/M4A container reader in bounded memory: finds the audio track, walks its sample tables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+orpheus-audio = { path = "../../orpheus-audio" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+orpheus-codec-conformance = { path = "../conformance" }

@@ -54,7 +54,7 @@ use embassy_futures::select::{Either3, select3};
 use embassy_time::Timer;
 use orpheus_audio::chore::{self, Ask, DecPeak, Verdict};
 use orpheus_audio::pcm::{Fed, Feeder};
-use orpheus_audio::pool::Spare;
+use orpheus_audio::pool::{Spare, beside_decoder};
 use orpheus_audio::synth::{SynthOp, carve};
 use orpheus_fs::{File, Volume};
 use orpheus_midi::cache::{self, BlockCache, Miss};
@@ -746,7 +746,8 @@ pub(super) async fn play_midi(
     let mem = pool::join(s.lend(), arena).ok_or(t!(b"pool not contiguous"))?;
     let (state, blocks, spare, n_blocks) =
         split::<MidiState>(mem, MIN_BLOCKS, cache::SLOTS, SPARE).ok_or(t!(b"pool too small for MIDI"))?;
-    let mut spare = Spare::new(spare).ok_or(t!(b"pool too small for MIDI"))?;
+    let (_, beside) = beside_decoder(spare, 0).ok_or(t!(b"pool too small for MIDI"))?;
+    let mut spare = beside.spare().ok_or(t!(b"pool too small for MIDI"))?;
     let spare = &mut spare;
     state.player.init(Options { kar, ..Options::new(RATE_HZ) });
     state.cache.reset(n_blocks);
@@ -1150,9 +1151,9 @@ pub(super) async fn command(arg: &str, ring: &mut Ring, arena: &mut [u8]) {
 /// mode outside the measurement.
 async fn bench_load(mem: &mut [u8], i: usize, n: u8, blocks: u32, cyc_ok: bool) {
     // The rendered block at the end, the engine before it.
-    let Some(at) = mem.len().checked_sub(SPARE) else { return };
-    let (mem, tail) = mem.split_at_mut(at);
-    let (Some(e), Some(mut tail)) = (place::<Engine>(mem), Spare::new(tail)) else { return };
+    let Some(need) = mem.len().checked_sub(SPARE) else { return };
+    let Some((mem, beside)) = beside_decoder(mem, need) else { return };
+    let (Some(e), Some(mut tail)) = (place::<Engine>(mem), beside.spare()) else { return };
     let Some(&load) = bench::LOADS.get(i).filter(|_| bench::setup(i, n, e)) else {
         reply(|w| {
             w.s(t!(b"synth bench: no load ")).u(i as u64);

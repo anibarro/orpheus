@@ -60,7 +60,7 @@ use embassy_time::Timer;
 use orpheus_apps::services::StorageRequest;
 use orpheus_audio::chore::{self, Ask, Costs, DecPeak, Piece, Spent, Verdict};
 use orpheus_audio::pcm::{self, Book, Fed, Feeder, Look, Reading, Sink};
-use orpheus_audio::pool::{PIECE_WORDS, Spare, USB_BUFFER, USB_EXTENTS, Use};
+use orpheus_audio::pool::{PIECE_WORDS, SPARE, Spare, USB_BUFFER, USB_EXTENTS, Use, beside_decoder};
 use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
 use orpheus_audio::{
@@ -1186,9 +1186,6 @@ impl PcmOut {
 // ------------------------------------------------------------------ player
 
 const ARENA: usize = pool::ARENA;
-/// Arena bytes kept free of the decoder for file I/O while it plays (the
-/// text window, the player state image).
-const SPARE: usize = 2048;
 /// The largest decoder, the spare bytes and the music library's build
 /// state (the arena's last bytes, `crate::library::STATE`) fit.
 const _: () = assert!(60_008 + SPARE + crate::library::STATE <= ARENA);
@@ -2418,9 +2415,11 @@ async fn play_file(
             }
         }
     };
-    if plan.arena + SPARE > arena.len() {
+    // The decoder's part of the arena and what lies beside it. A feature
+    // that needs memory while the file plays claims it from `beside`.
+    let Some((dec_mem, beside)) = beside_decoder(arena, plan.arena) else {
         return Err(b"arena too small");
-    }
+    };
     // SAFETY: initialised at the start of the audio task, which is the only
     // user.
     let chain = unsafe { (*(&raw mut CHAIN)).assume_init_mut() };
@@ -2429,10 +2428,9 @@ async fn play_file(
         // opens again, fresh (`play_item`).
         return Ok(End::Again);
     }
-    // The decoder's part of the arena, and the rest for file reads and
-    // writes while it plays (text window, player state).
-    let (dec_mem, spare) = arena.split_at_mut(plan.arena);
-    let Some(mut spare) = Spare::new(spare) else { return Err(b"arena too small") };
+    // The rest is for the DSP's pieces, and for file reads and writes while
+    // it plays (text window, player state).
+    let Some(mut spare) = beside.spare() else { return Err(b"arena too small") };
     let spare = &mut spare;
     // The decoder stays where `open` returned it, in this future, and is
     // used by reference: moved out of the `Result` by value it took two
@@ -2836,7 +2834,7 @@ async fn to_usb(
 /// Frames the DSP processes per piece. The piece lies in the arena's spare
 /// bytes (`orpheus_audio::pool::Spare`), as `i16` or `i32` samples.
 const SCRATCH_FRAMES: usize = 256;
-const _: () = assert!(4 * PIECE_WORDS == 8 * SCRATCH_FRAMES && 4 * PIECE_WORDS <= SPARE);
+const _: () = assert!(4 * PIECE_WORDS == 8 * SCRATCH_FRAMES);
 
 /// DSP chain between decoder and DAC (AU-6), ~4 KiB; written once at the
 /// start of the audio task, used only by it.

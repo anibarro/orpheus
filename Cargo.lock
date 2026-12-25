@@ -967,6 +967,7 @@ dependencies = [
 name = "orpheus-codec-conformance"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "md-5",
  "orpheus-audio",
  "orpheus-codecs",

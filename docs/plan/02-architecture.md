@@ -161,13 +161,41 @@ For a new feature, in this order:
 1. **It makes the sound, or runs only while nothing sounds** (a codec, a
    synthesiser, a sequencer, a signal generator, an IR carrier): it runs in
    the card task and takes `&mut` ring and arena. No static. It states its
-   need at open and refuses if the slice is shorter. A codec's need includes
-   the 2 KiB `SPARE` kept free while playing.
+   need at open and refuses if the slice is shorter. A codec states only
+   its own need (`Plan::arena`): 62,368 bytes at most, which is the arena
+   less the 2 KiB kept free beside every decoder (`pool::SPARE`).
 2. **It runs in the card task beside a decoder** (a time stretch, a
-   playlist job): only the 2 KiB `SPARE` is free then
-   (`orpheus_audio::pool::Spare`), and nothing in it lasts: the DSP's pieces
-   and the chores take turns in it within one pass of the playback loop.
-   State that must live as long as the track is a static, and is counted.
+   playlist job): it asks for bytes the open file's decoder does not need.
+   `orpheus_audio::pool::beside_decoder(arena, need)` splits the arena when
+   a file opens and is the only way to that memory; it returns the decoder's
+   part and a `Beside`. The feature calls `Beside::claim(n)` in `play_file`,
+   before `Beside::spare` ends the claims, and gets `n` bytes, aligned to 8,
+   for as long as the file plays, or `None`. **It must work without them**,
+   or say that it is not available with this file: how much there is depends
+   on the file, and no claim makes a file unplayable.
+
+   Claims are cut off one after the other, so two features never get the
+   same bytes; the one that asks second is refused if there is not enough
+   for both. The order of the calls in `play_file` is therefore the
+   priority. What there is to claim is 62,368 bytes less the decoder's need
+   (and up to 7 for alignment):
+
+   | Stream | Need | To claim |
+   |---|---|---|
+   | Opus stereo | 60,008 | 2,360 |
+   | Vorbis, the largest of 264 made with libvorbis (8-192 kHz, mono and stereo, every quality) | 55,169 | 7,199 |
+   | FLAC stereo, blocks of 4,608 | 38,413 | 23,955 |
+   | FLAC stereo, blocks of 7,602 (the longest that plays) | 62,365 | 3 |
+
+   So 4 KiB is there for every Vorbis file libvorbis makes and for ordinary
+   FLAC, and **not** for Opus stereo.
+
+   The last 2 KiB (`pool::SPARE`) cannot be claimed. They are the `Spare`:
+   the DSP's pieces and the chores take turns in it within one pass of the
+   playback loop, and nothing in it lasts. The largest need that plays is
+   what it was before the DSP's pieces moved there
+   (`crates/codecs/conformance/tests/arena_limit.rs` plays FLAC and Vorbis
+   at the limit while every spare byte is overwritten).
 3. **It runs in another task and nothing sounds meanwhile** (a USB
    personality): add a variant to `Use` with its need in `Use::bytes` (the
    build fails if it does not fit), and a request that makes the card task's
@@ -178,7 +206,8 @@ For a new feature, in this order:
    future may have 7,064 bytes at most (`pool::FUTURE_MAX`: the pool less
    the largest `Use` and 8 bytes of alignment); a larger one fails
    `cargo build` and `xtask build` with an assertion that names the
-   constant (`cargo check` and clippy do not notice). The lease ends
+   constant (`cargo check` and clippy
+   do not notice). The lease ends
    before the card goes back.
    A **USB sound card** is this case if the card is unmounted for it, as
    the card reader does. If the card stays mounted, only the pool is lent:

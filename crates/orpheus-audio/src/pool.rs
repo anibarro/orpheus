@@ -184,26 +184,84 @@ impl<M> Loan<M> {
     }
 }
 
+/// Bytes of the arena no decoder gets: [`Spare`]. A stream may need the
+/// rest and no more ([`beside_decoder`]); in the firmware's arena that is
+/// 62,368 bytes.
+pub const SPARE: usize = 2048;
+
 /// Words of the DSP's piece buffer: 256 stereo frames of `i32`.
 pub const PIECE_WORDS: usize = 512;
+const _: () = assert!(4 * PIECE_WORDS <= SPARE);
 
-/// The arena's bytes after the decoder's while a file plays. They have two
-/// uses that take turns within one pass of the playback loop: the block
-/// just decoded goes through the DSP in pieces that lie here
+/// The arena split for a stream whose decoder needs `need` bytes: the
+/// decoder's part, and what lies beside it. `None`: the file cannot be
+/// played, because fewer than [`SPARE`] bytes would be left.
+///
+/// This is the only way to memory beside a decoder. A codec does not see it
+/// (its `Plan::arena` says what it needs), and a feature that wants some
+/// asks [`Beside::claim`].
+#[must_use]
+pub fn beside_decoder(arena: &mut [u8], need: usize) -> Option<(&mut [u8], Beside<'_>)> {
+    if need.checked_add(SPARE)? > arena.len() {
+        return None;
+    }
+    let (dec, rest) = arena.split_at_mut(need);
+    Some((dec, Beside(rest)))
+}
+
+/// The arena's bytes after the decoder's, while a file opens: features
+/// [`claim`](Self::claim) from the front, then [`spare`](Self::spare) takes
+/// what is left for the playback loop.
+pub struct Beside<'a>(&'a mut [u8]);
+
+impl<'a> Beside<'a> {
+    /// `n` bytes for as long as this file's decoder has its own, aligned to
+    /// 8, with whatever was in them. `None`, and nothing changes, if they
+    /// would eat into the last [`SPARE`] bytes: how much there is depends on
+    /// the file, so the feature must be able to do without (or say that it
+    /// does not work with this file); it never costs a file its playback.
+    ///
+    /// Each claim is cut off what later ones can get: two features cannot
+    /// have the same bytes, and the one that asks second is refused when
+    /// there is not enough for both.
+    pub fn claim(&mut self, n: usize) -> Option<&'a mut [u8]> {
+        let pad = self.0.as_ptr().align_offset(8);
+        let end = pad.checked_add(n)?;
+        if end.checked_add(SPARE)? > self.0.len() {
+            return None;
+        }
+        let (got, rest) = core::mem::take(&mut self.0).split_at_mut(end);
+        self.0 = rest;
+        got.get_mut(pad..)
+    }
+
+    /// No more claims: the rest, for the DSP's pieces and the chores.
+    /// `None` only if the arena's end is not aligned to 4 (the firmware's
+    /// is, checked when it is built).
+    #[must_use]
+    pub fn spare(self) -> Option<Spare<'a>> {
+        Spare::new(self.0)
+    }
+}
+
+/// The arena's last bytes while a file plays, at least [`SPARE`] of them.
+/// They have two uses that take turns within one pass of the playback loop:
+/// the block just decoded goes through the DSP in pieces that lie here
 /// ([`piece16`](Self::piece16), [`piece32`](Self::piece32)), then a chore
 /// reads or writes the card through the same bytes ([`bytes`](Self::bytes):
 /// a text window, the player's state, the next file's head). Each view
 /// borrows the whole, so the two cannot overlap; neither finds anything of
 /// its own again next time.
 ///
-/// The piece buffer was a static of 2 KiB before (RAM-1).
+/// The piece buffer was a static of 2 KiB before (RAM-1). The bytes were
+/// kept free of the decoder before too: the largest file that plays is the
+/// same.
 pub struct Spare<'a>(&'a mut [u32]);
 
 impl<'a> Spare<'a> {
     /// `mem` less at most three bytes at each end (alignment); `None` if a
     /// piece does not fit.
-    #[must_use]
-    pub fn new(mem: &'a mut [u8]) -> Option<Spare<'a>> {
+    fn new(mem: &'a mut [u8]) -> Option<Spare<'a>> {
         let (_, words, _) = bytemuck::pod_align_to_mut::<u8, u32>(mem);
         (words.len() >= PIECE_WORDS).then_some(Spare(words))
     }
@@ -379,22 +437,60 @@ mod tests {
         assert_eq!(Use::max_bytes(), 73_728);
     }
 
-    /// The firmware keeps 2,048 bytes free of the decoder, up to the
-    /// arena's end (a multiple of 8): a whole piece fits wherever the
-    /// decoder's part ends.
+    /// The arena the firmware's decoders share: 64 KiB less the library's
+    /// state. Its end is aligned.
+    const ARENA: usize = 64 * 1024 - 1120;
+
+    /// A file is refused at the same need as before the DSP's piece moved
+    /// here (62,368 bytes are the most), and with every need up to it a
+    /// whole piece and 2,045 bytes for a chore are there.
     #[test]
-    fn a_piece_fits_the_spare_bytes_at_any_split() {
-        let mut arena = std::vec![0u64; 1024];
+    fn the_largest_stream_keeps_its_limit_and_its_piece() {
+        let mut arena = std::vec![0u64; ARENA / 8];
         let all: &mut [u8] = bytemuck::cast_slice_mut(&mut arena);
-        let end = all.len();
-        for split in end - 2048 - 64..=end - 2048 {
-            let mut sp = Spare::new(&mut all[split..]).unwrap();
-            assert_eq!(sp.piece32(512).len(), 512);
-            assert_eq!(sp.piece16(1024).len(), 1024);
+        for need in ARENA - SPARE - 64..=ARENA - SPARE {
+            let (dec, beside) = beside_decoder(all, need).unwrap();
+            assert_eq!(dec.len(), need);
+            let dec_end = dec.as_ptr_range().end;
+            let mut sp = beside.spare().unwrap();
+            assert!(sp.bytes().as_ptr() >= dec_end);
+            assert_eq!((sp.piece32(512).len(), sp.piece16(1024).len()), (512, 1024));
             assert_eq!((sp.piece16(256).len(), sp.piece32(9999).len()), (256, 512));
-            assert!(sp.bytes().len() >= 2048 && sp.bytes().len() + 3 >= end - split);
+            assert!(sp.bytes().len() + 3 >= ARENA - need && sp.bytes().len() >= SPARE);
         }
-        assert!(Spare::new(&mut all[end - 2047..]).is_none());
-        assert!(Spare::new(&mut []).is_none());
+        assert_eq!(ARENA - SPARE, 62_368);
+        assert!(beside_decoder(all, 62_369).is_none());
+        assert!(beside_decoder(all, usize::MAX).is_none());
+    }
+
+    /// Claims never share a byte, never reach the spare bytes or the
+    /// decoder, and are refused, changing nothing, when too little is left.
+    #[test]
+    fn claims_are_disjoint_and_refused_when_the_file_needs_the_arena() {
+        let mut arena = std::vec![0u64; ARENA / 8];
+        let all: &mut [u8] = bytemuck::cast_slice_mut(&mut arena);
+        // The largest stream: nothing to claim, and it still plays.
+        let (_, mut b) = beside_decoder(all, 62_368).unwrap();
+        assert!(b.claim(1).is_none());
+        assert!(b.spare().is_some());
+        // Two features that want 4 KiB each, for every amount left over.
+        for left in 0..=9000 {
+            let need = 62_368 - left;
+            let (dec, mut b) = beside_decoder(all, need).unwrap();
+            let one = b.claim(4096);
+            let two = b.claim(4096);
+            let mut sp = b.spare().unwrap();
+            assert!(sp.piece32(512).len() == 512);
+            // Alignment may cost up to 7 bytes.
+            let pad = need.next_multiple_of(8) - need;
+            assert_eq!(one.is_some(), left >= 4096 + pad, "{left}");
+            assert_eq!(two.is_some(), left >= 8192 + pad, "{left}");
+            let mut at = dec.as_ptr_range().end;
+            for c in [one, two].into_iter().flatten() {
+                assert!(c.len() == 4096 && c.as_ptr().align_offset(8) == 0 && c.as_ptr() >= at);
+                at = c.as_ptr_range().end;
+            }
+            assert!(sp.bytes().as_ptr() >= at);
+        }
     }
 }

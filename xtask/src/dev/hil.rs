@@ -162,6 +162,7 @@ pub fn run_case(c: &Case) -> Result<String> {
         std::time::Duration::from_secs(c.wait_s),
         Some(b.elf.clone()),
         c.test,
+        None,
     );
     match c.expect {
         Expect::Pass => r,

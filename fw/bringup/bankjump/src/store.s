@@ -122,6 +122,11 @@ a_leaf:
     fold 17
     pop {r4, pc}
 
+@ a_apart: as b_apart, in bank A.
+    at 1, 0xc00
+    fold 1
+    bx lr
+
 @ --- bank B, link 0x440000 ------------------------------------------------
 @ b_pop: returns with POP {.., pc}.
     at 2, 0x400
@@ -169,6 +174,12 @@ a_leaf:
     isb
     fold 18
     pop {r4, pc}
+
+@ b_apart: as a_leaf, on a physical line that neither a_loop nor any code
+@ it runs with uses (a_loop is on line 1, b_pop too).
+    at 2, 0xc00
+    fold 1
+    bx lr
 
 @ --- bank C, link 0x480000 ------------------------------------------------
 @ c_popw: returns with POP.W.

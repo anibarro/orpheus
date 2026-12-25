@@ -41,10 +41,12 @@ cargo xtask dev <subcommand>
 
   state                         what runs on the player
   adfu                          bring it to ADFU + ymon
-  ram IMAGE.bin|NAME [--test T] [--wait S] [--arg N]...
+  ram IMAGE.bin|NAME [--test T] [--wait S] [--arg N]... [--expect-fault ADDR]
                                 load a RAM image at 0x100000 and start it;
                                 NAME builds fw/bringup/NAME first; with --test,
-                                arm test mode and collect the results
+                                arm test mode and collect the results;
+                                --expect-fault: the test must end in a
+                                MemManage whose record names ADDR
   hil SUITE                     run an on-device suite (smoke)
   usbtest [--cycles N]          USB-1 acceptance: enumerate, control sizes, re-enumeration
   usb-cancel [--rounds N]       USB-W1: provoke abandoned control transfers (firmware held

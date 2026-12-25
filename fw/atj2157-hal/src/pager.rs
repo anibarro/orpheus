@@ -351,6 +351,11 @@ fn bank_jump(frame: *mut u32, exc_return: u32, ipsr: u32, s: MemStatus, pc: u32)
         w(MPU_CTRL, mpu::CTRL_ON);
         barrier();
     }
+    if PagerCore::is_banked(core.page_at(j.pc)) {
+        // No page of this bank is mapped yet: the fetch at the new PC
+        // faults for certain. Served here, it costs no second exception.
+        page_fault(frame, exc_return, ipsr, MemStatus { cfsr: mpu::CFSR_IACCVIOL, mmfar: 0 });
+    }
 }
 
 /// A fault in the code or the rodata window (or nowhere: a crash).

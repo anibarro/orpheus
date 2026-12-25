@@ -32,10 +32,17 @@
 //!
 //! Times (T0, over [`LOOPS`] calls each, in ns; the loop itself runs in
 //! bank A): counter 1 the clock level (`clock::current`), 2 a near call, 3 a call of the current bank through its link
-//! address, 4 a call into another bank with its return, 5 the calls the RT
+//! address, 4 a call into another bank with its return where both share a
+//! physical line (two line copies from RAM each time), 5 the calls the RT
 //! task made, 6 bank calls, 7 bank changes, 8 line loads, 9–14 what the
 //! probe saw at the first call (PC, LR, xPSR, CFSR) and the first return
-//! (PC, LR).
+//! (PC, LR), 15 the lines loaded while the times without a shared line were
+//! taken (the change of bank alone: must stay under 100 for 200,000 calls).
+//! From 16 on, for 24, 48, 96, 144 and 288 MHz, four words each: the level,
+//! a near call, a call of the current bank through its link address, a
+//! call into another bank with its return (no shared line). Bit 14 of
+//! counter 0: no line was loaded there and each time is below the one
+//! before.
 //!
 //! Tests that must end in a fault record, then the reboot (`--test`):
 //! `bank-data` (a data read at `0x400000`), `bank-gate` (a branch to a gate
@@ -49,7 +56,7 @@ use core::hint::black_box;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use atj2157_hal::interrupt::{self, Level};
-use atj2157_hal::{self as hal, executor, log, pac, pager, persist, time, wdt};
+use atj2157_hal::{self as hal, clock, executor, log, pac, pager, persist, time, wdt};
 use embassy_executor::Spawner;
 use embassy_time::Timer;
 use orpheus_pager::{Banks, GATE, MAX_BANKS, bank_va};
@@ -85,6 +92,12 @@ const B_PEND: u32 = B + 0x7C0;
 const C_POPW: u32 = C + 0x800;
 const C_PEND: u32 = C + 0xA00;
 
+const A_APART: u32 = A + 0xC00;
+const B_APART: u32 = B + 0xC00;
+/// Clock levels timed, from this counter on, four words each.
+const LEVELS: [clock::Level; 5] =
+    [clock::Level::Low, clock::Level::Base, clock::Level::Mid, clock::Level::High, clock::Level::Max];
+const BY_LEVEL: usize = 16;
 const LOOPS: u32 = 20_000;
 const STRESS_US: u32 = 3_000_000;
 const NVIC_ISPR: usize = 0xE000_E200;
@@ -298,6 +311,28 @@ async fn run(test_id: u32) {
     // SAFETY: the address of a function in this image.
     let ram = time_loop(ram_leaf as *const () as usize as u32);
 
+    // The change of bank alone, at the levels the firmware runs at.
+    let before = pager::stats().loads;
+    let mut faster = true;
+    let mut last = [u32::MAX; 3];
+    let was = clock::current();
+    for (i, l) in LEVELS.into_iter().enumerate() {
+        clock::set_level(l);
+        wdt::feed();
+        let t = [near + (A_APART - A_LEAF), A_APART, B_APART].map(time_loop);
+        r.set(BY_LEVEL + 4 * i, l as u32);
+        for (k, (t, last)) in t.into_iter().zip(&mut last).enumerate() {
+            r.set(BY_LEVEL + 4 * i + 1 + k, t);
+            faster &= t < *last;
+            *last = t;
+        }
+    }
+    clock::set_level(was);
+    wdt::feed();
+    let loaded = pager::stats().loads.wrapping_sub(before);
+    r.set(15, loaded);
+    passed.set(14, faster && loaded < 100);
+
     let rt = executor::start_rt();
     if let Ok(t) = rt_calls() {
         rt.spawn(t);
@@ -331,7 +366,7 @@ async fn run(test_id: u32) {
     for (i, v) in into.iter().chain(back.iter().take(2)).enumerate() {
         r.set(9 + i, *v);
     }
-    let ok = passed.0 == 0x3FFF;
+    let ok = passed.0 == 0x7FFF;
     let mut msg = log::LineBuf::new();
     msg.push_str("passed=")
         .push_u32(passed.0)

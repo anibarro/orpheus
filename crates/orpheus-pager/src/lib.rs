@@ -298,6 +298,8 @@ pub mod mpu {
     /// `MPU_CTRL`: enable, default map for privileged accesses.
     pub const CTRL_ON: u32 = 0b101;
     pub const CTRL_OFF: u32 = 0;
+    /// `CFSR.IACCVIOL`: an instruction fetch.
+    pub const CFSR_IACCVIOL: u32 = 1;
     /// `CFSR.MMARVALID`: `MMFAR` holds the data address of the fault.
     pub const CFSR_MMARVALID: u32 = 1 << 7;
     /// Access permission: no access.
@@ -642,6 +644,13 @@ impl PagerCore {
         } else {
             Page::in_window(addr)
         }
+    }
+
+    /// Whether a page is one of the current bank's (after a change of bank
+    /// none of them is mapped).
+    #[must_use]
+    pub const fn is_banked(page: Option<Page>) -> bool {
+        matches!(page, Some(Page::Bank(..)))
     }
 
     /// Whether an instruction fetch at `pc` is for [`jump`](Self::jump)

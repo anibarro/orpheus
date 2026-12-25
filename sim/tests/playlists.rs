@@ -4,7 +4,7 @@
 //! tested in `crates/orpheus-playlist` (every write cut by a power loss).
 
 use orpheus_apps::services::{
-    BrowseService, FileOp, LibraryService, PlayerCmd, PlayerService, playlist_event,
+    BrowseService, FileOp, LibList, LibraryService, Pick, PlayerCmd, PlayerService, playlist, playlist_event,
 };
 use orpheus_sim::AppSim;
 
@@ -222,4 +222,63 @@ fn regress_delete_in_files_takes_the_file_the_question_named() {
     let gone = deleted(&s);
     assert_eq!(gone.len(), 2);
     assert!(gone[1].ends_with(&format!("/{name}")), "{gone:?}, asked about {name}");
+}
+
+/// The formats that came with the merge (WavPack, Monkey's Audio) are music
+/// like the others: in a playlist, under a CUE sheet, for Add to queue and
+/// Delete file….
+#[test]
+fn wavpack_and_ape_files_are_tracks() {
+    let mut s = AppSim::new();
+    let m = &mut s.sys.media;
+    for f in ["01 Wave.wv", "02 Monkey.APE", "disc.ape"] {
+        m.put_file(&format!("/Music/Lossless/{f}"), b"");
+    }
+    m.put_file("/Playlists/Aaa.m3u8", b"../Music/Lossless/02 monkey.ape\n../Music/Lossless/01 Wave.wv\n");
+    m.put_file(
+        "/Music/Lossless/disc.cue",
+        b"FILE \"disc.ape\" WAVE\nTRACK 01 AUDIO\nTITLE \"A\"\nINDEX 01 00:00:00\n\
+          TRACK 02 AUDIO\nTITLE \"B\"\nINDEX 01 01:00:00\n",
+    );
+    let file = |s: &AppSim, p: &str| s.sys.media.file_ref(&format!("/Music/Lossless/{p}")).expect("a file");
+    run(&mut s, "ok down*6 ok wait:100 expect-screen:MusicLibrary down*2 ok wait:100");
+    assert_eq!(rows(&s), ["02 monkey", "01 Wave"]);
+    run(&mut s, "down ok wait:100 expect-screen:NowPlaying");
+    assert_eq!((queue(&s), s.sys.player().queue_pos), (vec!["02 Monkey".into(), "01 Wave".into()], 1));
+    // The folder's three files behind them, one of them alone.
+    let dir = s.sys.media.file_ref("/Music/Lossless").expect("the folder");
+    s.sys.command(PlayerCmd::Enqueue { pick: Pick::Folder(dir), next: false });
+    let wave = file(&s, "01 Wave.wv");
+    s.sys.command(PlayerCmd::Enqueue { pick: Pick::File(wave), next: false });
+    let q = queue(&s);
+    assert_eq!(q.len(), 6);
+    assert_eq!(q[5], "01 Wave");
+    assert_eq!(q[2..5].iter().filter(|t| *t == "02 Monkey" || *t == "disc" || *t == "01 Wave").count(), 3);
+    // The sheet's second track is a place in the image.
+    let sheet = file(&s, "disc.cue");
+    s.sys.command(PlayerCmd::OpenList(sheet));
+    s.sys.command(PlayerCmd::PlayLib {
+        list: LibList::Playlist(playlist::OPENED),
+        start: Some(1),
+        shuffle: false,
+    });
+    assert_eq!((queue(&s), s.sys.player().position_ms), (vec!["disc".into()], 60_000));
+    // Deleted, it is missing in the list.
+    assert!(s.sys.file_op(FileOp::Delete(wave)));
+    assert_eq!(deleted(&s), ["/Music/Lossless/01 Wave.wv"]);
+    s.sys.lib_open(LibList::Playlists);
+    let id = s.sys.lib_row(0).expect("Aaa").id;
+    s.sys.lib_open(LibList::Playlist(id));
+    assert_eq!(rows(&s), ["02 monkey", "[01 Wave]"]);
+}
+
+/// A file the player skips ("APE level too high") does not hide what a
+/// playlist's work says, nor the other way round, and the list plays on.
+#[test]
+fn a_skipped_file_and_a_list_both_have_their_say() {
+    let mut s = sim("set:queue=takk goto:NowPlaying wait:100 menu down*2 ok wait:50");
+    let n = happened(&s, playlist_event::FAVOURITE);
+    run(&mut s, "set:skipped=ape-level wait:50 menu down*2 ok wait:50 expect-screen:NowPlaying");
+    assert_eq!((n, happened(&s, playlist_event::ALREADY)), (1, 1));
+    assert_eq!(queue(&s).len(), 3);
 }

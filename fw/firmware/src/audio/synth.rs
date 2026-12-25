@@ -566,7 +566,12 @@ async fn pieces(
         mark(31);
         let head = head_us(out);
         let (plan, e) = plan_piece(st, gov_on, max, head);
+        let before = *rested;
         super::Apart(pace_rest(rested, &mut deferred, plan.us, plan.frames.min(BLOCK as u32), head)).await;
+        if *rested != before {
+            // The rest gave thread mode its time as a wait for room does.
+            out.waited = super::now32();
+        }
         let want = (plan.frames as usize).clamp(1, BLOCK);
         // Fewer frames when the parser needs file bytes first.
         let (n, dt, pg) = match render_piece(st, b, want) {
@@ -704,6 +709,7 @@ async fn chore_step(
         need_us: need_of(kind),
         waited_us: (now - b.chore_since).min(u64::from(u32::MAX)) as u32,
         dec_us: b.dec.0,
+        busy_us: out.busy_us(),
     };
     let v = chore::decide(&a);
     let budget = v.budget()?;

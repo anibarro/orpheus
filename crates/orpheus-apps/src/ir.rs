@@ -133,7 +133,8 @@ pub struct Files {
 }
 
 impl Files {
-    const EMPTY: Files = Files { names: [StrBuf::new(); MAX_FILES], n: 0, more: 0 };
+    #[doc(hidden)]
+    pub const EMPTY: Files = Files { names: [StrBuf::new(); MAX_FILES], n: 0, more: 0 };
 
     #[must_use]
     pub fn len(&self) -> usize {
@@ -183,7 +184,8 @@ pub struct IrState {
     /// Why a macro or the search stopped (taken by the screen).
     pub error: Option<SendError>,
     /// What [`pump`] last saw.
-    seen: (bool, u16, bool),
+    #[doc(hidden)]
+    pub seen: (bool, u16, bool),
 }
 
 impl Default for IrState {
@@ -548,6 +550,15 @@ mod tests {
     use orpheus_fs::host::{RamDisk, block_on};
     use orpheus_fs::{CacheSlot, MountOptions, OpenMode, SECTOR_SIZE, Volume};
     use std::vec::Vec;
+
+    /// It shares the player's 64 KB arena with the jack's engine and a
+    /// file buffer (some 10 KB). No pointers in it: as large here as there.
+    #[test]
+    fn state_size() {
+        let n = size_of::<IrState>();
+        std::println!("IrState {n} B");
+        assert!(n <= 24 * 1024, "{n} B");
+    }
 
     #[test]
     fn settings_table() {

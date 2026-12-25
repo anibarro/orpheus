@@ -79,12 +79,29 @@ pub struct Search {
     sent: bool,
 }
 
+/// The open remote, the code and what goes on. The fields that make it
+/// large are public only so that the player can build it where it lies
+/// (`fw/firmware/src/ir.rs`): 21 KB, more than its stack.
 pub struct Deck {
-    text: [u8; MAX_TEXT],
+    #[doc(hidden)]
+    pub text: [u8; MAX_TEXT],
+    #[doc(hidden)]
+    pub remote: Remote,
+    #[doc(hidden)]
+    pub signal: Signal,
+    #[doc(hidden)]
+    pub code: JackCode,
+    #[doc(hidden)]
+    pub run: Run,
+    pub search: Search,
+    /// The output's limits; codes are sent at their ceiling.
+    pub limits: Limits,
+}
+
+/// The small rest of a [`Deck`].
+pub struct Run {
+    /// Length of the text.
     len: u16,
-    remote: Remote,
-    signal: Signal,
-    code: JackCode,
     out: Stage,
     /// Orders for the output not given yet.
     up: bool,
@@ -93,10 +110,32 @@ pub struct Deck {
     down: Option<u32>,
     toggle: bool,
     running: Option<Running>,
-    pub search: Search,
-    /// The output's limits; codes are sent at their ceiling.
-    pub limits: Limits,
     last: ([u8; 64], u8),
+}
+
+impl Run {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new() -> Run {
+        Run {
+            len: 0,
+            out: Stage::Idle,
+            up: false,
+            cut: false,
+            down: None,
+            toggle: false,
+            running: None,
+            last: ([0; 64], 0),
+        }
+    }
+}
+
+impl Search {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new() -> Search {
+        Search { set: Set::Known, index: 0, running: false, pause: 1000, at: 0, sent: false }
+    }
 }
 
 impl Default for Deck {
@@ -121,33 +160,26 @@ impl Deck {
     pub const fn new() -> Deck {
         Deck {
             text: [0; MAX_TEXT],
-            len: 0,
             remote: Remote::new(),
             signal: Signal::new(),
             code: JackCode::empty(),
-            out: Stage::Idle,
-            up: false,
-            cut: false,
-            down: None,
-            toggle: false,
-            running: None,
-            search: Search { set: Set::Known, index: 0, running: false, pause: 1000, at: 0, sent: false },
+            run: Run::new(),
+            search: Search::new(),
             limits: Limits::UNMEASURED,
-            last: ([0; 64], 0),
         }
     }
 
     /// The open file's text.
     #[must_use]
     pub fn text(&self) -> &[u8] {
-        self.text.get(..usize::from(self.len)).unwrap_or(&[])
+        self.text.get(..usize::from(self.run.len)).unwrap_or(&[])
     }
 
     /// Where to read a file to, before [`Deck::open`]. Closes the remote.
     pub fn buffer(&mut self) -> &mut [u8; MAX_TEXT] {
         self.stop();
         self.remote.clear();
-        self.len = 0;
+        self.run.len = 0;
         &mut self.text
     }
 
@@ -158,11 +190,11 @@ impl Deck {
     /// [`LoadError`].
     pub fn open(&mut self, len: usize, csv: bool) -> Result<(), LoadError> {
         self.stop();
-        self.last.1 = 0;
-        self.len = 0;
+        self.run.last.1 = 0;
+        self.run.len = 0;
         self.remote.clear();
         let text = self.text.get(..len).ok_or(LoadError::TooBig)?;
-        self.len = u16::try_from(len).map_err(|_| LoadError::TooBig)?;
+        self.run.len = u16::try_from(len).map_err(|_| LoadError::TooBig)?;
         self.remote.parse(text, csv, &mut self.signal)
     }
 
@@ -197,14 +229,14 @@ impl Deck {
     /// The last code sent, as text ("NEC 4 8"); empty before the first.
     #[must_use]
     pub fn last(&self) -> &str {
-        let s = self.last.0.get(..usize::from(self.last.1)).unwrap_or(&[]);
+        let s = self.run.last.0.get(..usize::from(self.run.last.1)).unwrap_or(&[]);
         core::str::from_utf8(s).unwrap_or("")
     }
 
     /// Whether a code goes out, or is about to.
     #[must_use]
     pub fn sending(&self) -> bool {
-        self.out != Stage::Idle
+        self.run.out != Stage::Idle
     }
 
     /// The code to send.
@@ -215,8 +247,8 @@ impl Deck {
 
     /// What the output is to do now, if anything.
     pub fn order(&mut self) -> Option<Order> {
-        let (cut, up) = (core::mem::take(&mut self.cut), core::mem::take(&mut self.up));
-        match self.out {
+        let (cut, up) = (core::mem::take(&mut self.run.cut), core::mem::take(&mut self.run.up));
+        match self.run.out {
             // Takes the place of whatever goes out.
             Stage::Ready(held) => Some(Order::Send { held }),
             _ if cut => Some(Order::Stop),
@@ -226,22 +258,22 @@ impl Deck {
 
     /// The output took the code.
     pub fn sent(&mut self) {
-        if self.out != Stage::Idle {
-            self.out = Stage::Sent;
+        if self.run.out != Stage::Idle {
+            self.run.out = Stage::Sent;
         }
     }
 
     /// The output has a code of ours.
     #[must_use]
     pub fn out(&self) -> bool {
-        self.out == Stage::Sent
+        self.run.out == Stage::Sent
     }
 
     /// The code went out to its end: the pauses count from here.
     pub fn ended(&mut self, now: u32) {
-        self.out = Stage::Idle;
-        self.down = None;
-        if let Some(r) = &mut self.running {
+        self.run.out = Stage::Idle;
+        self.run.down = None;
+        if let Some(r) = &mut self.run.running {
             r.at = now.wrapping_add(STEP_PAUSE);
         }
         self.search.at = now.wrapping_add(self.search.pause);
@@ -250,13 +282,13 @@ impl Deck {
     /// Whether anything goes on: a code, a macro or the search.
     #[must_use]
     pub fn active(&self) -> bool {
-        self.sending() || self.running.is_some() || self.search.running
+        self.sending() || self.run.running.is_some() || self.search.running
     }
 
     /// The macro being sent.
     #[must_use]
     pub fn running(&self) -> Option<u8> {
-        self.running.map(|r| r.button)
+        self.run.running.map(|r| r.button)
     }
 
     /// The key on button `i` went down. A macro starts and goes on by
@@ -268,7 +300,7 @@ impl Deck {
         self.stop();
         let b = self.button(i).ok_or(SendError::Code(LoadError::Code))?;
         if matches!(b.kind, Kind::Macro(_)) {
-            self.running = Some(Running { button: i, step: 0, at: now });
+            self.run.running = Some(Running { button: i, step: 0, at: now });
             self.describe(b.kind);
             self.poll(now)
         } else {
@@ -278,47 +310,47 @@ impl Deck {
 
     /// The key came up: the frame being sent is the last.
     pub fn release(&mut self) {
-        self.down = None;
-        match self.out {
+        self.run.down = None;
+        match self.run.out {
             Stage::Idle => {}
-            Stage::Ready(_) => self.out = Stage::Ready(false),
-            Stage::Sent => self.up = true,
+            Stage::Ready(_) => self.run.out = Stage::Ready(false),
+            Stage::Sent => self.run.up = true,
         }
     }
 
     /// Stop everything at once.
     pub fn stop(&mut self) {
         self.silence();
-        self.running = None;
+        self.run.running = None;
         self.search.running = false;
     }
 
     fn silence(&mut self) {
-        self.cut |= self.out == Stage::Sent;
-        self.out = Stage::Idle;
-        self.down = None;
+        self.run.cut |= self.run.out == Stage::Sent;
+        self.run.out = Stage::Idle;
+        self.run.down = None;
     }
 
     fn describe(&mut self, kind: Kind) {
-        let mut o = Out::new(&mut self.last.0);
-        remote::describe(self.text.get(..usize::from(self.len)).unwrap_or(&[]), kind, &mut o);
-        self.last.1 = o.done().unwrap_or(0) as u8;
+        let mut o = Out::new(&mut self.run.last.0);
+        remote::describe(self.text.get(..usize::from(self.run.len)).unwrap_or(&[]), kind, &mut o);
+        self.run.last.1 = o.done().unwrap_or(0) as u8;
     }
 
     fn send(&mut self, kind: Kind, held: bool, now: u32) -> Result<(), SendError> {
         self.describe(kind);
         self.silence();
-        let text = self.text.get(..usize::from(self.len)).unwrap_or(&[]);
-        remote::encode(text, kind, self.toggle, &mut self.signal).map_err(SendError::Code)?;
-        self.toggle = !self.toggle;
+        let text = self.text.get(..usize::from(self.run.len)).unwrap_or(&[]);
+        remote::encode(text, kind, self.run.toggle, &mut self.signal).map_err(SendError::Code)?;
+        self.run.toggle = !self.run.toggle;
         let level = self.limits.ceiling_db10;
         carrier::fill(&mut self.code, &self.signal, level, &self.limits).map_err(|e| match e {
             Refused::Frequency => SendError::Carrier(self.signal.carrier),
             Refused::TooLong => SendError::Code(LoadError::TooLong),
             _ => SendError::Output,
         })?;
-        self.out = Stage::Ready(held);
-        self.down = held.then_some(now);
+        self.run.out = Stage::Ready(held);
+        self.run.down = held.then_some(now);
         Ok(())
     }
 
@@ -327,13 +359,13 @@ impl Deck {
     /// # Errors
     /// [`SendError`] when a step cannot be sent; the macro or search ends.
     pub fn poll(&mut self, now: u32) -> Result<(), SendError> {
-        if self.down.is_some_and(|d| due(now, d.wrapping_add(MAX_HOLD))) {
+        if self.run.down.is_some_and(|d| due(now, d.wrapping_add(MAX_HOLD))) {
             self.release();
         }
         if self.sending() {
             return Ok(());
         }
-        if let Some(r) = self.running {
+        if let Some(r) = self.run.running {
             if due(now, r.at) {
                 return self.step(r, now);
             }
@@ -351,8 +383,8 @@ impl Deck {
         });
         let next = Running { step: r.step + 1, ..r };
         match step {
-            None => self.running = None,
-            Some(Step::Pause(ms)) => self.running = Some(Running { at: now.wrapping_add(ms), ..next }),
+            None => self.run.running = None,
+            Some(Step::Pause(ms)) => self.run.running = Some(Running { at: now.wrapping_add(ms), ..next }),
             Some(Step::Button(name)) => {
                 let kind = self
                     .remote
@@ -365,10 +397,10 @@ impl Deck {
                     None => Err(SendError::Code(LoadError::Code)),
                 };
                 if sent.is_err() {
-                    self.running = None;
+                    self.run.running = None;
                     return sent;
                 }
-                self.running = Some(next);
+                self.run.running = Some(next);
             }
         }
         Ok(())
@@ -438,7 +470,7 @@ impl Deck {
     /// of its remote.
     pub fn favourite(&mut self, i: u8, of: &str) -> Option<&[u8]> {
         let b = self.button(i)?;
-        let (text, free) = self.text.split_at_mut_checked(usize::from(self.len))?;
+        let (text, free) = self.text.split_at_mut_checked(usize::from(self.run.len))?;
         if matches!(b.kind, Kind::Macro(_)) {
             return None;
         }
@@ -464,7 +496,7 @@ impl Deck {
     /// The favourites line for the search's current code.
     pub fn favourite_found(&mut self, name: &str) -> Option<&[u8]> {
         let code = self.search_code()?;
-        let free = self.text.get_mut(usize::from(self.len)..)?;
+        let free = self.text.get_mut(usize::from(self.run.len)..)?;
         let mut o = Out::new(free);
         favourite_name(name.as_bytes(), "", &mut o);
         code.write(&mut o);
@@ -481,7 +513,7 @@ impl Deck {
     /// [`LoadError::NoButtons`] when it was the last one.
     pub fn remove(&mut self, i: u8) -> Result<(), LoadError> {
         let at = self.button(i).ok_or(LoadError::Code)?.name.start();
-        let len = usize::from(self.len);
+        let len = usize::from(self.run.len);
         let line = Lines::new(self.text(), 0).map(|(s, _)| s).take_while(|&s| s <= at).last();
         let start = line.ok_or(LoadError::Code)?;
         let end = Lines::new(self.text(), start).nth(1).map_or(len, |(s, _)| s);

@@ -146,6 +146,8 @@ pub struct Fw {
     /// The Jack tools' change counter and the cable, as last seen.
     #[cfg(feature = "jack")]
     jack_seen: (u32, bool),
+    #[cfg(feature = "ir")]
+    ir_seen: u32,
     drive_name: StrBuf<{ crate::drive::NAME_LEN }>,
     rec_name: StrBuf<40>,
     /// The Games app (`crate::games`): the hub and its card queue, in
@@ -320,6 +322,8 @@ impl Fw {
             drive_gen: 0,
             #[cfg(feature = "jack")]
             jack_seen: (0, true),
+            #[cfg(feature = "ir")]
+            ir_seen: 0,
             drive_name: StrBuf::new(),
         }
     }
@@ -1694,6 +1698,29 @@ impl Fw {
         false
     }
 
+    /// The Jack tools keep the player on. An output only kept for the IR
+    /// remote, with nothing going on, does not.
+    #[must_use]
+    pub fn jack_busy(&self) -> bool {
+        #[cfg(feature = "ir")]
+        if crate::jack::state().kept {
+            return orpheus_apps::ir::busy(self);
+        }
+        self.jack_on()
+    }
+
+    /// M18, JACK-2: the IR remote's codes to the jack, its changes to the
+    /// screens.
+    #[cfg(feature = "ir")]
+    #[inline(never)]
+    pub fn sync_ir(&mut self, now_ms: u32) {
+        let new = orpheus_apps::ir::pump(self, now_ms);
+        let g = crate::ir::GEN.load(Ordering::Relaxed);
+        if core::mem::replace(&mut self.ir_seen, g) != g || new {
+            self.pending.push(Event::Service(ServiceEvent::Other { kind: services::other::IR, value: 0 }));
+        }
+    }
+
     /// M18: the Jack tools' changes to the screens; a cable plugged in
     /// ends the mode (the computer's ground meets whatever is at the
     /// jack; a charger's cable looks the same).
@@ -1751,7 +1778,7 @@ impl orpheus_apps::jack::JackService for Fw {
     }
     fn jack_request(&mut self, r: orpheus_apps::jack::JackRequest) {
         use orpheus_apps::jack::JackRequest;
-        if matches!(r, JackRequest::Generate(_) | JackRequest::Open(_)) {
+        if matches!(r, JackRequest::Generate(_) | JackRequest::Open(_) | JackRequest::Keep) {
             self.jack_begin();
         }
         crate::jack::request(r, orpheus_apps::jack::limits(self));
@@ -1770,6 +1797,33 @@ impl orpheus_apps::jack::JackService for Fw {
     fn jack_dir(&mut self) -> Option<DirId> {
         let d = crate::jack::dir();
         (d != 0).then_some(DirId(d))
+    }
+}
+
+#[cfg(feature = "ir")]
+impl orpheus_apps::ir::IrService for Fw {
+    fn ir(&self) -> Option<&orpheus_apps::ir::IrState> {
+        crate::ir::state()
+    }
+    fn ir_mut(&mut self) -> Option<&mut orpheus_apps::ir::IrState> {
+        crate::ir::state_mut()
+    }
+    fn ir_lease(&self) -> orpheus_apps::ir::Lease {
+        crate::ir::lease()
+    }
+    fn ir_request(&mut self, r: orpheus_apps::ir::IrRequest) {
+        use orpheus_apps::jack::JackService;
+        if !crate::jack::state().kept {
+            self.jack_request(orpheus_apps::jack::JackRequest::Keep);
+        }
+        crate::ir::request(r);
+    }
+    fn ir_send(&mut self, held: bool) -> bool {
+        use orpheus_apps::jack::JackService;
+        crate::ir::state().is_some_and(|s| self.jack_code(s.deck.code(), held))
+    }
+    fn ir_end(&mut self) {
+        crate::ir::leave();
     }
 }
 
@@ -2125,6 +2179,11 @@ impl System for Fw {
         PlaybackService::volume_step(self, delta)
     }
     fn mini_player(&self) -> Option<MiniPlayer<'_>> {
+        // Kept for the IR remote, whose screens say what goes out.
+        #[cfg(feature = "ir")]
+        if crate::jack::state().kept {
+            return None;
+        }
         services::mini_player(self)
     }
     fn list_roll_around(&self) -> bool {

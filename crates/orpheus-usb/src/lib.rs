@@ -11,4 +11,5 @@ extern crate std;
 pub mod devchan;
 pub mod liveness;
 pub mod msc;
+pub mod uac;
 pub mod webusb;

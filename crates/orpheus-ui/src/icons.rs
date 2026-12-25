@@ -116,6 +116,15 @@ icon!(
 );
 
 icon!(
+    MIC,
+    "A computer hears the microphone (USB sound card).",
+    [
+        "..###..", "..###..", "..###..", "#.###.#", "#.###.#", "#.###.#", ".#...#.", "..###..", "...#...",
+        ".#####.",
+    ]
+);
+
+icon!(
     JACK,
     "The jack gives a signal (Jack tools).",
     [

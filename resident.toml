@@ -118,6 +118,10 @@ roots = [
     "atj2157_hal::log::init",
     # Audio DMA half/complete handler (`enable_irq_with`, level 1).
     "firmware::audio::on_dac_dma",
+    # The USB sound card's packets (feature `usb-audio`, M16; `?`: absent
+    # from a build without it): called from the USB interrupt through
+    # `usb::iso::set_handler`, one a millisecond each way.
+    "?firmware::uac::on_packet",
     # NOR program/erase run with interrupts masked while the chip is busy
     # and cannot be read: everything they reach (code and constants) must
     # be resident, or the pager reads a busy chip (2026-11-24: a settings

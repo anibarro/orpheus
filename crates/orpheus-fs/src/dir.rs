@@ -1992,6 +1992,25 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         self.free_entry_clusters(&info).await
     }
 
+    /// Remove the *file* a [`Locator`] points at, if it is still named
+    /// `name`; `NotFound` otherwise (the folder changed since the locator was
+    /// taken: another file is never removed). For a file whose path is not
+    /// at hand, so only without a write prefix.
+    pub async fn remove_file_at(&mut self, loc: Locator, name: &str) -> Result<(), D::Error> {
+        if self.prefix.is_some() {
+            return Err(Error::OutsidePrefix);
+        }
+        self.begin_write().await?;
+        let info = self.find_at(loc, name).await?;
+        if info.is_dir() {
+            return Err(Error::NotFound);
+        }
+        self.delete_entry(&info).await?;
+        // As in `remove`.
+        self.cache.flush(&mut self.dev).await?;
+        self.free_entry_clusters(&info).await
+    }
+
     pub(crate) async fn free_entry_clusters(&mut self, info: &EntryInfo) -> Result<(), D::Error> {
         if info.first_cluster == 0 {
             return Ok(());

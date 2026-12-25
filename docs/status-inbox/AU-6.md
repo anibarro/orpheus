@@ -61,7 +61,7 @@ adds RAM needs wp/ram first, or `speed` taken out of the defaults. An
 earlier build of this package was short by 264 B; 56 B of the audio task's
 future (`plan` kept over a wait, the stretch's lag in `Blk`) were the cause.
 
-## Gate
+## Gate before the merges
 
 `cargo xtask gate --no-dev` passed at `2b7ba0b6`: fmt, clippy, `test all`
 (2,481 host tests, 48 fuzz targets, settings matrix), brand, site, build,
@@ -118,7 +118,30 @@ the code window. Left so: PG-4 may want the room, and `card bench`'s numbers
 may change with it. With the bug of 2026-12-24 put back both checks fail and
 name the 5,916 B.
 
-SIZES
+**Sizes of the merged image** (release, 2026-12-25; WavPack, Monkey's Audio,
+playlists, MP4 and the sound card are off in the firmware):
+
+| | Budget | Default | With `speed` |
+|---|---|---|---|
+| Resident | 61,440 B | 61,188 B | 61,216 B |
+| `.bss` | 147,456 B | 146,880 B | 146,912 B |
+| Stack margin | ≥ 4,096 B | 4,360 B | 4,360 B |
+| Room for code | ≥ 16,384 B | 19,498 B | **10,331 B: 6,053 B short** |
+| Code / rodata pages | 128 / 64 | 128 / 64 | 127 / 64 |
+
+The merged image was 20 B over the resident budget at first. The state of
+speech alone was in the loaded image: an `Option` whose `None` is not zero.
+It is in `.bss` now (276 B). A stand-in future with a panic message of its
+own had cost 40 B before that. (Cargo keeps the last link when only the
+features change: `touch fw/firmware/src/main.rs` between such builds.)
+
+**Checks on the merged tree**: fmt and clippy of both workspaces, clippy of the
+firmware with `speed` and with `speed,usb-audio,playlists`, `test host`
+(2,849 passed, 14 ignored), `test codecs`, `test golden`,
+`settings-matrix --check` (237 settings, 0 errors), `site --check`, build,
+size, check-resident, stack: passed with the default features. With `speed`
+only the room for code fails. Not run: the full gate, fuzzing, asan, miri,
+anything on a player.
 
 The device suite: its expected frames come from the simulator, which has
 Speed and playlists. On a player without them `nowplaying/np_menu` differs

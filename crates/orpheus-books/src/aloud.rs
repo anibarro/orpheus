@@ -20,8 +20,8 @@ use crate::shelf::{Phase, Req, Shelf};
 pub const PIECE: usize = 64;
 /// Not known (yet).
 const FAR: u32 = u32::MAX;
-/// Back goes to the start of the sentence being read once this much of it
-/// was heard, else to the one before.
+/// Back goes to the start of the sentence (paragraph) being read once this
+/// much of it was heard, else to the one before.
 const GRACE: u32 = 24;
 /// A place this much past the page is looked up, not paged to.
 const LEAP: u32 = 1500;
@@ -291,7 +291,8 @@ impl Aloud {
             };
             match back(self.at + 1) {
                 // Hardly begun: the one before.
-                Ok(here) if self.heard.max(self.at) < here + GRACE => back(here),
+                Ok(here) if here == self.at && self.heard < here + GRACE => back(here),
+                Err(from) if self.heard < self.at + GRACE => Err(from.min(self.at)),
                 r => r,
             }
         };

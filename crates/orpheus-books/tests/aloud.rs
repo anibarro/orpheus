@@ -733,7 +733,7 @@ fn random_reading() {
                     after(&v, at)
                 } else {
                     let here = before(&v, at + 1).unwrap();
-                    if p < here + 24 { before(&v, here) } else { Some(here) }
+                    if here == at && p < here + 24 { before(&v, here) } else { Some(here) }
                 };
                 let (sh, m) = (&mut r.books.shelf, &mut r.mouth);
                 let note = r.aloud.skip(sh, m, unit, next);

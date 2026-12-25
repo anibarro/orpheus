@@ -81,6 +81,7 @@ pub mod limiter;
 pub mod math;
 pub mod matrix;
 pub mod meter;
+pub mod spectrum;
 pub mod stretch;
 
 pub use biquad::{BiquadCascade, Coeffs, Shape, SoftCascade};

@@ -6,9 +6,11 @@
 
 use std::f64::consts::PI;
 
-use orpheus_dsp::Stretch;
+use orpheus_audio::pcm::Fed;
+use orpheus_audio::{PcmBlock, SampleKind};
 use orpheus_dsp::cost;
-use orpheus_dsp::stretch::{Plan, STATE_BYTES};
+use orpheus_dsp::stretch::{Plan, STATE_BYTES, Tempo, TempoSink};
+use orpheus_dsp::{Chain, Format, OutWidth, Stretch};
 
 /// The setting's values (`orpheus_apps::settings`, 0x0206).
 const SPEEDS: [u16; 8] = [50, 75, 90, 100, 110, 125, 150, 200];
@@ -561,4 +563,97 @@ fn random_use() {
         }
         assert!(pushed == 0 || pulled > 0 || pushed < 6000);
     }
+}
+
+/// The firmware's block loop ([`Tempo`] over a [`Chain`]).
+struct Loop<'a> {
+    chain: &'a mut Chain,
+    block: PcmBlock<'a>,
+    out: &'a mut Vec<i16>,
+    pieces: usize,
+    /// Wait after every so many frames.
+    every: usize,
+    n: usize,
+}
+
+impl TempoSink for Loop<'_> {
+    fn source(&mut self, from: usize, dst: &mut [i16]) -> (usize, usize) {
+        self.chain.process_to16(&self.block, from, dst)
+    }
+    fn piece(&mut self, s: &mut [i16]) {
+        assert!(!s.is_empty());
+        self.pieces += s.len();
+    }
+    fn frame(&mut self, f: &[i16]) -> bool {
+        self.out.extend_from_slice(f);
+        self.n += 1;
+        self.n.is_multiple_of(self.every)
+    }
+}
+
+/// The chain and the stretch in the firmware's block loop give what they
+/// give one after the other, whatever the block, the wait and the scratch;
+/// 24-bit and 96 kHz sources come out in 16 bits at the DAC's rate.
+#[test]
+fn tempo_feeds_blocks_through_the_chain() {
+    let x = music(48_000, 1.0);
+    for (rate, wide) in [(48_000u32, false), (48_000, true), (96_000, true)] {
+        let fmt = |c: &mut Chain| {
+            c.set_eq_preset(orpheus_dsp::Preset::Rock);
+            c.set_format(Format {
+                rate,
+                channels: 2,
+                kind: if wide { SampleKind::I32 } else { SampleKind::I16 },
+                bits: if wide { 24 } else { 16 },
+            })
+            .unwrap()
+        };
+        let mut c = Chain::new(OutWidth::Bits16, false);
+        let out_rate = fmt(&mut c);
+        assert_eq!(out_rate, 48_000);
+        // The chain in place, as at 1×.
+        let done: Vec<i16> = if wide {
+            let mut y: Vec<i32> = x.iter().map(|&v| i32::from(v) << 16).collect();
+            let n = c.process_i32(&mut y);
+            y[..n].iter().map(|&v| (v >> 16) as i16).collect()
+        } else {
+            let mut y = x.clone();
+            c.process_i16(&mut y);
+            y
+        };
+        for (sp, block, every, scratch) in
+            [(50, 2304, 1536, 1024), (150, 1152, 7, 1024), (200, 8192, 1536, 1024), (75, 2304, 1, 60)]
+        {
+            let mut c = Chain::new(OutWidth::Bits16, false);
+            fmt(&mut c);
+            let mut s = stretch(out_rate, 2, sp);
+            let mut out = Vec::new();
+            let mut buf = vec![0i16; scratch];
+            for b in x.chunks(block) {
+                let mut b32: Vec<i32> = b.iter().map(|&v| i32::from(v) << 16).collect();
+                let mut b16 = b.to_vec();
+                let block = if wide { PcmBlock::I32(&mut b32) } else { PcmBlock::I16(&mut b16) };
+                let mut l = Loop { chain: &mut c, block, out: &mut out, pieces: 0, every, n: 0 };
+                let mut t = Tempo::new();
+                while t.run(&mut s, &mut buf, &mut l) == Fed::Wait {}
+                assert_eq!(l.pieces, l.n * 2);
+            }
+            out.extend(finish(&mut s, 2));
+            assert!(out == run(&done, out_rate, 2, sp), "{rate} {wide} {sp}");
+        }
+    }
+}
+
+/// A stretch placed in borrowed bytes: at their end, aligned, `None` when
+/// they are too few.
+#[test]
+fn place_in_borrowed_memory() {
+    let mut mem = vec![0xA5u8; 5000];
+    for off in 0..4 {
+        let s = Stretch::place(&mut mem[off..]).unwrap();
+        s.clear();
+        assert!(s.is_empty() && s.speed() == 100);
+        assert!(s.set_format(44_100, 2));
+    }
+    assert!(Stretch::place(&mut mem[..4095]).is_none());
 }

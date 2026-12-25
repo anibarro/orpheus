@@ -47,9 +47,11 @@
 //!
 //! # Memory
 //!
-//! [`Stretch`] is [`STATE_BYTES`] (4 KiB) with everything in it; all zero
-//! bytes are a valid (idle) state, so the owner can place it in borrowed
-//! memory without building it on the stack.
+//! [`Stretch`] is [`STATE_BYTES`] (4 KiB) with everything in it, plain
+//! integers without padding ([`bytemuck::Pod`]): the owner places it in
+//! borrowed memory ([`Stretch::place`]) without building it on the stack.
+
+use orpheus_audio::pcm::Fed;
 
 /// Size of a [`Stretch`] (04 §5.1: "4 KiB of state").
 pub const STATE_BYTES: usize = 4096;
@@ -153,7 +155,7 @@ const PLAY: u8 = 2;
 const DRAIN: u8 = 3;
 
 /// The time stretch. See the module documentation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct Stretch {
     rate: u32,
@@ -187,6 +189,7 @@ pub struct Stretch {
     slot: u8,
     /// Places in `buf` where the level rose suddenly.
     onsets: [i16; ONSETS],
+    _pad: [u8; 2],
     /// The level lately, and the peak and the frames of the block so far.
     env: u32,
     block: u16,
@@ -244,6 +247,7 @@ impl Stretch {
             ending: 0,
             slot: 0,
             onsets: [NO_ONSET; ONSETS],
+            _pad: [0; 2],
             env: 0,
             block: 0,
             blk_n: 0,
@@ -272,6 +276,25 @@ impl Stretch {
             self.reset();
         }
         true
+    }
+
+    /// The state in `mem` (its last [`STATE_BYTES`] at a multiple of 4), as
+    /// it is there: a new one needs [`Stretch::clear`] first. `None`: `mem`
+    /// is too short.
+    #[must_use]
+    pub fn place(mem: &mut [u8]) -> Option<&mut Stretch> {
+        let at = mem.len().checked_sub(STATE_BYTES)?;
+        let off = (mem.as_ptr() as usize + at) % 4;
+        bytemuck::try_from_bytes_mut(mem.get_mut(at.checked_sub(off)?..)?.get_mut(..STATE_BYTES)?).ok()
+    }
+
+    /// As [`Stretch::new`], in place.
+    pub fn clear(&mut self) {
+        self.rate = 0;
+        self.ch = 0;
+        self.want = SPEED_ONE;
+        self.speed = SPEED_ONE;
+        self.reset();
     }
 
     /// The speed in percent of the source's ([`SPEED_MIN`] …
@@ -785,4 +808,84 @@ fn dot<const CH: usize, const N: usize>(a: &[i16], b: &[i16]) -> i64 {
         }
     }
     s
+}
+
+/// What [`Tempo`] feeds from and to (the firmware's block writer, the
+/// simulator's engine).
+pub trait TempoSink {
+    /// The block's samples from `from` on through the DSP chain as 16-bit
+    /// samples at the output rate into `dst`
+    /// ([`crate::Chain::process_to16`]): the samples used (0: the block is
+    /// over) and those written.
+    fn source(&mut self, from: usize, dst: &mut [i16]) -> (usize, usize);
+    /// A piece of output before its frames are written (what is not to be
+    /// stretched is mixed here: speech, the key click).
+    fn piece(&mut self, s: &mut [i16]);
+    /// One frame. True: wait for room before the next one.
+    fn frame(&mut self, f: &[i16]) -> bool;
+}
+
+/// Feeds one decoder block through a [`Stretch`] to the output, in the
+/// manner of `orpheus_audio::pcm::Feeder` (which it stands in for while the
+/// speed is not 1×): the scratch's first third holds processed source, the
+/// rest a piece of output. Slower than 1× a block makes more output than it
+/// has samples, so the scratch bounds the piece, not the block.
+///
+/// The scratch must keep its contents between the calls for one block.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tempo {
+    /// Samples of the block taken so far.
+    next: usize,
+    /// Processed source in the scratch, and how much of it is taken.
+    got: usize,
+    used: usize,
+    /// Output in the scratch, and how much of it is written.
+    have: usize,
+    at: usize,
+}
+
+impl Tempo {
+    /// At the start of a block.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { next: 0, got: 0, used: 0, have: 0, at: 0 }
+    }
+
+    /// Go on until the block is over ([`Fed::Done`]) or the sink wants to
+    /// wait ([`Fed::Wait`]: call again after it).
+    pub fn run(&mut self, s: &mut Stretch, scratch: &mut [i16], sink: &mut impl TempoSink) -> Fed {
+        let ch = usize::from(s.ch.max(1));
+        let (src, out) = scratch.split_at_mut(scratch.len() / 3 / 2 * 2);
+        loop {
+            while let Some(f) = out.get(self.at..self.at + ch).filter(|_| self.at + ch <= self.have) {
+                self.at += ch;
+                if sink.frame(f) {
+                    return Fed::Wait;
+                }
+            }
+            self.have = s.pull(out);
+            self.at = 0;
+            if let Some(o) = out.get_mut(..self.have).filter(|o| !o.is_empty()) {
+                sink.piece(o);
+                continue;
+            }
+            if self.used >= self.got {
+                let (used, made) = sink.source(self.next, src);
+                if used == 0 {
+                    return Fed::Done;
+                }
+                self.next += used;
+                self.got = made.min(src.len());
+                self.used = 0;
+            }
+            let part = src.get(self.used..self.got).unwrap_or(&[]);
+            let took = s.push(part);
+            self.used += took;
+            if took == 0 && !part.is_empty() {
+                // Cannot be (an empty `pull` means there is room): rather
+                // lose a piece than never return.
+                self.used = self.got;
+            }
+        }
+    }
 }

@@ -78,6 +78,7 @@ use orpheus_index::Progress;
 use orpheus_index::card::{CardIo, Handles, Mode};
 use orpheus_player::image::{IMAGE_LEN, decode_queue, encode_queue, queue_file_len};
 use orpheus_player::{Command, Event, TrackRef};
+use orpheus_power::pace;
 use orpheus_proto::devchan::upload::STAGE_HALF;
 use orpheus_proto::hash::crc32_update;
 use orpheus_ui::event::Source;
@@ -1149,6 +1150,10 @@ pub(crate) struct PcmOut {
     /// When the loop last waited for room (`now32`): thread mode ran then
     /// (`chore::Ask::busy_us`).
     waited: u32,
+    /// A chore ran since (`governor::stuck`).
+    chored: bool,
+    /// Thread mode's share of the loop.
+    share: pace::Share,
 }
 
 /// The fade-out before a seek or a skip, the fade-in after a seek or at a
@@ -1184,6 +1189,7 @@ impl Frames for RingMem {
 
 impl PcmOut {
     pub(crate) fn new() -> Self {
+        let now = now32();
         Self {
             book: Book::new(HALF as u32),
             edge: Edge::new(),
@@ -1191,7 +1197,9 @@ impl PcmOut {
             lag: 0,
             running: false,
             crc: 0xFFFF_FFFF,
-            waited: 0,
+            waited: now,
+            chored: false,
+            share: pace::Share::new(now),
         }
     }
 
@@ -1270,7 +1278,9 @@ impl PcmOut {
         // A wait too short to let the UI do anything does not count.
         if now.wrapping_sub(t0) >= 1_000 {
             self.waited = now;
+            self.chored = false;
         }
+        self.share.waited(t0, now);
         self.after_half();
     }
 
@@ -1378,6 +1388,46 @@ impl PcmOut {
     /// How long the loop has run since it last waited (µs).
     fn busy_us(&self) -> u32 {
         now32().wrapping_sub(self.waited)
+    }
+
+    /// A stream the clock level cannot carry: raised here, since the
+    /// governor gets no time to do it (`governor::stuck`; not in Battery
+    /// saver, nor with the governor off).
+    fn keep_up(&self) {
+        if self.running && orpheus_power::governor::stuck(self.busy_us(), self.chored) {
+            crate::raise_to_floor(4);
+        }
+    }
+
+    /// Give thread mode its turn when the loop owes one, whatever the ring
+    /// holds: before each decoder step and seek step, so no file can hold
+    /// the player until the watchdog resets it (`pace::Share`).
+    async fn turn(&mut self) {
+        let t0 = now32();
+        if !self.share.due(t0) {
+            return;
+        }
+        let until = time::now_us() + u64::from(pace::TURN_US);
+        core::future::poll_fn(|cx| {
+            if atj2157_hal::wake::rest_until(until, cx.waker()) { Poll::Ready(()) } else { Poll::Pending }
+        })
+        .await;
+        TURNS.fetch_add(1, Ordering::Relaxed);
+        let now = now32();
+        if now.wrapping_sub(t0) < pace::TURN_US {
+            self.rested();
+        } else {
+            (self.waited, self.chored) = (now, false);
+            self.share.waited(t0, now);
+        }
+    }
+
+    /// Thread mode had all the time it wanted until now (it slept, or the
+    /// track was paused): a new account.
+    fn rested(&mut self) {
+        self.waited = now32();
+        self.chored = false;
+        self.share = pace::Share::new(self.waited);
     }
 
     /// Pad the current half with silence, let everything play out, stop.
@@ -1599,6 +1649,8 @@ pub(crate) async fn serve_one(vol: &mut Volume<'static, Card>, srv: &mut Server,
 static LAST_SERVE_MS: AtomicU32 = AtomicU32::new(0);
 /// Underruns that count towards [`MAX_UNDERRUNS`].
 static SLOW_UNDERRUNS: AtomicU32 = AtomicU32::new(0);
+/// Turns the playback loop had to give thread mode (`PcmOut::turn`).
+pub static TURNS: AtomicU32 = AtomicU32::new(0);
 
 /// [`PcmOut::hush`], then [`seek_to`]: one wait for its caller (two kept 96 B
 /// of `head`'s locals twice in the audio task's future).
@@ -1610,7 +1662,7 @@ async fn hush_seek(
     frame: u64,
 ) -> Option<u64> {
     out.hush().await;
-    seek_to(dec, ring, vol, frame).await
+    seek_to(dec, ring, vol, out, frame).await
 }
 
 /// Seek the decoder to `frame`, refilling the ring (its own file) from the
@@ -1619,11 +1671,13 @@ async fn seek_to(
     dec: &mut orpheus_codecs::AnyDecoder<'_>,
     ring: &mut Ring,
     vol: &mut Volume<'static, Card>,
+    out: &mut PcmOut,
     frame: u64,
 ) -> Option<u64> {
     mark(9);
     // Bisection takes tens of steps; the bound only stops a broken stream.
     for _ in 0..4096 {
+        out.turn().await;
         match dec.seek(ring, frame) {
             Ok(SeekStep::Done(at)) => return Some(at),
             Ok(SeekStep::NeedData(_)) => {
@@ -2203,6 +2257,7 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
     DUE_WAIT_MS.store(a.waited_us / 1000, Ordering::Relaxed);
     let budget = v.budget()?;
     b.chore_since = 0;
+    out.chored = true;
     Some(Due { what, kind, budget, starved: matches!(v, Verdict::Starved { .. }) })
 }
 
@@ -2565,6 +2620,7 @@ async fn play_block(
         // rather than starve the rest of the system.
         return Went::End(failed(srv, b.driven, b"decoder too slow for this player"));
     }
+    out.turn().await;
     let (step, dt) = decode_timed(dec, ring);
     b.decode_us += dt;
     match step {
@@ -2599,6 +2655,7 @@ async fn play_block(
                 }
             };
             out.tail();
+            out.keep_up();
             if after_block(b, ring, srv, samples, out.lag) {
                 let (a, head) = (now32(), out.headroom());
                 mark(1);
@@ -2889,7 +2946,7 @@ async fn play_file(
     // Start inside the track (resume, bookmark): before any output.
     let mut pos = 0u64;
     if st.frame > 0 {
-        match seek_to(dec, ring, vol, st.frame).await {
+        match seek_to(dec, ring, vol, out, st.frame).await {
             Some(at) => {
                 pos = at;
                 out.edge.rise(info.rate.min(48_000) * EDGE_MS / 1000);
@@ -3001,6 +3058,7 @@ async fn play_file(
                 Apart(pause(&mut b, vol, srv, out, spare.bytes())).await;
                 continue;
             }
+            out.rested();
             false
         } else {
             true
@@ -3301,7 +3359,9 @@ async fn run_player(
     let mut out = PcmOut::new();
     let mut next = Some(first);
     while let Some(o) = next.take() {
-        for c in [&FRAMES, &UNDERRUNS, &SLOW_UNDERRUNS, &CORRUPT, &DEC_N, &DEC_US, &DEC_MAX_US, &DEC_LOADS] {
+        for c in
+            [&FRAMES, &UNDERRUNS, &SLOW_UNDERRUNS, &TURNS, &CORRUPT, &DEC_N, &DEC_US, &DEC_MAX_US, &DEC_LOADS]
+        {
             c.store(0, Ordering::Relaxed);
         }
         critical_section::with(|cs| LEDGER.borrow(cs).borrow_mut().reset());
@@ -4283,7 +4343,9 @@ pub fn status_reply() {
             .s(t!(b" max_us="))
             .u(u64::from(DEC_MAX_US.load(Ordering::Relaxed)))
             .s(t!(b" loads="))
-            .u(u64::from(DEC_LOADS.load(Ordering::Relaxed)));
+            .u(u64::from(DEC_LOADS.load(Ordering::Relaxed)))
+            .s(t!(b" turns="))
+            .u(u64::from(TURNS.load(Ordering::Relaxed)));
         // This track's underruns by cause (they add up to `underruns`).
         let ub = critical_section::with(|cs| LEDGER.borrow(cs).borrow().by());
         w.s(t!(b" ub: join="))
@@ -4659,9 +4721,17 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         } else if let Some(a) = text.strip_prefix("synth") {
             Apart(synth::command(a.trim(), ring, arena)).await;
         } else if let Some(p) = text.strip_prefix("play ") {
-            for s in
-                [&FRAMES, &UNDERRUNS, &SLOW_UNDERRUNS, &CORRUPT, &DEC_N, &DEC_US, &DEC_MAX_US, &DEC_LOADS]
-            {
+            for s in [
+                &FRAMES,
+                &UNDERRUNS,
+                &SLOW_UNDERRUNS,
+                &TURNS,
+                &CORRUPT,
+                &DEC_N,
+                &DEC_US,
+                &DEC_MAX_US,
+                &DEC_LOADS,
+            ] {
                 s.store(0, Ordering::Relaxed);
             }
             let r = select(Apart(play_path(vol, ring, arena, p.trim(), srv)), core::future::pending::<()>())

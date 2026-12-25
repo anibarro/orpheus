@@ -149,12 +149,14 @@ impulses, multitone, silence, a 20 s music-like mix) at every supported sample
 rate, channel layout and a spread of bitrates and encoder modes (CBR/VBR/joint
 stereo; FLAC levels 0–8 and block sizes; Vorbis q0–q10; Opus 16–256 kbit/s in
 SILK, CELT and hybrid ranges; ADPCM variants; with and without tags, gapless
-info and seek tables). Reference decodes come from `ffmpeg`.
+info and seek tables). Reference decodes come from `ffmpeg`. AAC and ALAC
+streams that use the syntax ffmpeg's encoder leaves out come from generators
+in the harness (`orpheus-codec-conformance gen DIR`, AU-10).
 
 | Check | Threshold |
 |---|---|
 | Lossless formats (WAV, FLAC, ALAC, APE, WavPack lossless) | Bit-exact; FLAC also verifies the MD5 in STREAMINFO |
-| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample) |
+| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample). AAC (AU-10): ≤ −100 dBFS and 16 LSB; where bands are coded as noise, the level of each band within 1 dB |
 | Seeking | After seeking to 20 random positions, output from the seek point matches the linear decode from the same frame boundary |
 | Robustness | Truncated and bit-flipped files: decoder returns an error or resynchronises; never panics, never loops forever (iteration budget), never reads out of bounds (run under Miri for the small codecs, plain tests + fuzzing for the rest) |
 | Memory | Each decoder runs inside its fixed arena size (04-audio table); the test harness arena fails the test on exhaustion and reports the high-water mark |

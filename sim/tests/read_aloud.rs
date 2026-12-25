@@ -6,6 +6,7 @@
 //! (07 §5.12). The text itself: `crates/orpheus-books/tests/aloud.rs`.
 
 use orpheus_apps::books::BooksService;
+use orpheus_apps::services::PlayerService;
 use orpheus_books::aloud::{Sleep, State};
 use orpheus_books::layout::{self, Mark};
 use orpheus_sim::AppSim;
@@ -226,6 +227,26 @@ fn beside_music() {
     assert_eq!(s2.sys.media.state().source, Source::Playing, "back when it pauses");
     run(&mut s, "ok wait:500");
     assert_eq!((state(&s), s.sys.media.state().source), (State::Paused, Source::Playing));
+}
+
+/// Now Playing › Levels shows the music (AU-6, merged with BOOK-3): the bars
+/// go on under a book that is read over it, and are at rest while the music
+/// waits for the book, although the player speaks.
+#[test]
+fn levels_beside_a_book() {
+    let bars = |s: &AppSim| {
+        let l = PlayerService::levels(&s.sys);
+        l.peak.iter().chain(&l.bands).map(|&x| u32::from(x)).sum::<u32>()
+    };
+    let play = "set:queue=takk set:track=1 set:playing=1";
+    let s = sim(&format!("{play} {} wait:4000", read(1)));
+    assert_eq!((state(&s), s.sys.media.state().source), (State::Reading, Source::Playing));
+    assert!(bars(&s) > 0, "the music under the book");
+    let mut s = sim(&format!("set:0x100D=1 {play} {} wait:4000", read(1)));
+    assert_eq!((state(&s), s.sys.media.state().source), (State::Reading, Source::Paused));
+    assert_eq!(bars(&s), 0, "the music waits");
+    run(&mut s, "ok wait:1500");
+    assert!(bars(&s) > 0, "the music is back");
 }
 
 /// The sleep timer pauses the book and the music, keeps the sentence and

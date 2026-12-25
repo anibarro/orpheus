@@ -1015,6 +1015,50 @@ mod tests {
         assert_eq!((m.fixed_speed(), m.decoded_ms()), (Some(true), 1000));
     }
 
+    /// WavPack and Monkey's Audio at a speed (their decoders came after it,
+    /// AU-11): mono and stereo, 16 and 24 bits, blocks of either kind. The
+    /// sound lasts the track's length over the speed, as loud as at 1×; the
+    /// position ends where the track does.
+    #[test]
+    fn speed_with_wavpack_and_monkeys_audio() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/codecs/");
+        for f in [
+            "wavpack/tests/data/sine_44100_2.wv",
+            "wavpack/tests/data/hybrid_44100_2.wv",
+            "wavpack/tests/data/sine_48000_1_24.wv",
+            "ape/tests/data/normal_44100_2.ape",
+            "ape/tests/data/high_48000_1_24.ape",
+            "ape/tests/data/fast_8000_1.ape",
+        ] {
+            let data = std::fs::read(format!("{dir}{f}")).unwrap();
+            let whole = |speed: u16| {
+                let mut e = Engine::new();
+                e.sync(now(f, 0, true).map(|n| NowAudio { speed, ..n }), |_| data.clone());
+                let mut out = Vec::new();
+                while e.active() {
+                    out.extend(e.pull(4096));
+                }
+                assert_eq!((e.last_error, e.fixed_speed()), (None, Some(false)), "{f}");
+                (out, e.decoded_ms(), e.rate() as usize)
+            };
+            let (plain, ms, rate) = whole(100);
+            assert!(plain.len() / 2 >= rate / 10, "{f}: long enough to say something");
+            let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+            for speed in [50, 125, 200] {
+                let (out, end, _) = whole(speed);
+                let want = plain.len() / 2 * 100 / usize::from(speed);
+                assert!(
+                    (out.len() / 2).abs_diff(want) <= rate / 20,
+                    "{f} at {speed}: {} of {want}",
+                    out.len() / 2
+                );
+                assert!((end - ms).abs() <= 100, "{f} at {speed}: {end} ms of {ms}");
+                let db = 20.0 * (rms(&out) / rms(&plain)).log10();
+                assert!(db.abs() < 1.0, "{f} at {speed}: {db} dB");
+            }
+        }
+    }
+
     /// Which files the player stretches (AU-6): by what their decoder leaves
     /// free. Opus in stereo gets the small state; a decoder that leaves less
     /// is refused and plays at 1×, as MIDI does.
@@ -1025,6 +1069,8 @@ mod tests {
         assert_eq!(stretch_room(38_413), Some(stretch::STATE_BYTES), "FLAC, blocks of 4,608, stereo");
         assert_eq!(stretch_room(55_140), Some(stretch::STATE_BYTES), "Vorbis q10");
         assert_eq!(stretch_room(60_032), Some(2352), "Opus, stereo");
+        assert_eq!(stretch_room(5_444), Some(stretch::STATE_BYTES), "WavPack, any file");
+        assert_eq!(stretch_room(25 * 1024), Some(stretch::STATE_BYTES), "Monkey's Audio, the longest file");
         // FLAC in stereo takes 8 bytes a frame of its largest block.
         let flac = |block: usize| 38_413 + (block - 4608) * 8;
         assert!(stretch_room(flac(7311)).is_some());

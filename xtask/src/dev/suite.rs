@@ -1057,7 +1057,11 @@ mod tests {
         let homes = home_frames("").unwrap();
         // One frame per app on Home: the player's (Games since GAME-2; not
         // Books, which the simulator has but does not show by default).
-        let on_home = orpheus_apps::App::ALL.iter().filter(|a| a.on_player()).count();
+        // Nor the Jack tools: the firmware's feature `jack` is off (M18).
+        let on_home = orpheus_apps::App::ALL
+            .iter()
+            .filter(|a| a.on_player() && **a != orpheus_apps::App::JackTools)
+            .count();
         assert_eq!(homes.len(), on_home, "one frame per app (Games since GAME-2)");
         let mut p = SimPlayer::one_session();
         for _ in 0..7 {

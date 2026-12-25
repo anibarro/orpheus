@@ -326,6 +326,46 @@ rects = [
     { x = 122, y = 12, w = 6, h = 104, why = "scrollbar: the simulator and the firmware list five games (Salvo, Bricks); kept masked while the counts may differ" },
 ]
 
+# Jack tools (M18, 05 §7.17; JACK-0, JACK-1): runs on an image built with
+# the firmware feature `jack` (off; `requires` skips it elsewhere). WRITTEN,
+# NOT RUN ON A PLAYER YET. **Nothing may be plugged into the headphone
+# jack**: this runs over USB and the jack's return is not ground (07 §5.11,
+# §7). It starts the generator's default signal (1 kHz, −20 dBFS) for a few
+# seconds and reads the registers back (`jack status`): the DAC at the code
+# of volume step 30 (183), the amplifier at the music's gain (7), a block
+# of 2,666 µs made in time, no underruns; then held Back ends it. The
+# output itself is measured without USB: `cargo xtask jack-measure`.
+[[journey]]
+name = "jack_tools"
+about = "Jack tools (with the firmware feature `jack`; nothing in the jack): the signal generator starts and stops, the DAC and the amplifier at the drivers' values, no underruns, held Back is all off (USB note 0x121D through the RAM-only test session)"
+requires = "jack status ~ ^jack off"
+script = """
+cmd: settings test-session ~ ^test-session on
+sim: set:jack=on
+sim: set:0x121D=1
+cmd: settings test-set 0x121D 1 ~ ^test-set 4637=1 ok
+prev*2 ok wait:300 expect-screen:JackTools
+shot:tools
+ok wait:300 expect-screen:Generator
+shot:generator
+cmd: jack status ~ ^jack off
+ok
+dev: wait:3000
+sim: wait:100
+cmd: jack status ~ ^jack on mode=1 sounding=1 dac=183 pa=7 .* underruns=0\\b
+ok
+dev: wait:500
+sim: wait:100
+cmd: jack status ~ ^jack off mode=0 sounding=0
+ok
+dev: wait:1000
+sim: wait:100
+hold:back wait:300 expect-screen:Home
+cmd: jack status ~ ^jack off mode=0 sounding=0
+cmd: settings test-set 0x121D 0 ~ ^test-set 4637=0 ok
+sim: set:0x121D=0
+"""
+
 # Books (M15, 05 §7.15; the BOOK-1/2 wiring): runs on an image built with
 # the firmware feature `books` (on by default since 2026-11-27; `requires`
 # skips it on an image without). The library is the suite's two

@@ -1,0 +1,16 @@
+# Messages to a microcontroller through docs/hardware/serial-line.md.
+# NOT BUILT OR TRIED BY ANYONE YET.
+name Microcontroller
+adapter serial-line.md (comparator, or FSK)
+level -6
+
+button "LED on" left serial 9600 "LED 1\r\n"
+button "LED off" left serial 9600 "LED 0\r\n"
+button "Hello by FSK" right fsk "HELLO\n"
+
+sequence "Blink" repeat 10
+  press "LED on"
+  wait 500ms
+  press "LED off"
+  wait 500ms
+end

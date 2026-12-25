@@ -53,6 +53,9 @@ pub enum Unit {
     /// rate (A11Y-1).
     #[cfg(feature = "screen-reader")]
     Quarters,
+    /// The signal generator's units (JACK-1).
+    #[cfg(feature = "jack")]
+    Jack(crate::jack::JackUnit),
 }
 
 /// Things a row does instead of holding a value.
@@ -466,7 +469,7 @@ const PLAYBACK: &[Setting] = &[
 ];
 
 /// The Home-screen mask with every app shown (`App::ALL`'s bits).
-pub const HOME_ALL: i16 = (1 << crate::App::COUNT) - 1;
+pub const HOME_ALL: i16 = ((1i32 << crate::App::COUNT) - 1) as i16;
 
 const DISPLAY: &[Setting] = &[
     // The stock levels (U-PWM-3); 0x0301 (1–16) is retired.
@@ -813,9 +816,9 @@ pub fn all() -> impl Iterator<Item = &'static Setting> {
 /// The item lists by the high byte of their keys: groups `0x01..=0x0C`
 /// in [`GROUPS`]' order, the apps' items `0x0D`, the games' `0x0E`, the
 /// reading settings `0x0F` (Books), Accessibility `0x10`, the Sequencer's
-/// `0x11` (with the `seq` feature only: the firmware's tables stay as
-/// they were), the jack tools' `0x12`, the IR remote's `0x13` (with `ir`)
-/// (a test holds every key to its list's byte). Plain slices,
+/// `0x11`, the Jack tools' `0x12`, the IR remote's `0x13` (each only with
+/// its feature; `jack` alone leaves `0x11` empty) (a test holds every key
+/// to its list's byte). Plain slices,
 /// so a lookup touches one list and no closure.
 static LISTS: [&[Setting]; LIST_COUNT] = {
     #[cfg(feature = "games")]
@@ -826,6 +829,10 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
     let books: &'static [Setting] = &crate::books::SETTINGS;
     #[cfg(not(feature = "books"))]
     let books: &'static [Setting] = &[];
+    #[cfg(feature = "seq")]
+    let seq: &'static [Setting] = &crate::seq::SETTINGS;
+    #[cfg(all(not(feature = "seq"), feature = "jack"))]
+    let seq: &'static [Setting] = &[];
     [
         SOUND,
         PLAYBACK,
@@ -843,22 +850,24 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
         games,
         books,
         ACCESSIBILITY,
-        #[cfg(feature = "seq")]
-        &crate::seq::SETTINGS,
-        // The place of the byte is the key's: `ir` alone fills the ones
-        // before its own.
-        #[cfg(all(feature = "ir", not(feature = "seq")))]
-        &[],
-        // 0x12: the jack tools (JACK-1).
-        #[cfg(feature = "ir")]
-        &[],
+        #[cfg(any(feature = "seq", feature = "jack"))]
+        seq,
+        #[cfg(feature = "jack")]
+        &crate::jack::SETTINGS,
         #[cfg(feature = "ir")]
         &crate::ir::SETTINGS,
     ]
 };
 
 /// Number of lists (high bytes `0x01..=LIST_COUNT`).
-const LIST_COUNT: usize = if cfg!(feature = "ir") { 19 } else { 16 + cfg!(feature = "seq") as usize };
+// `ir` needs `jack`, so no list before the last is missing.
+const LIST_COUNT: usize = if cfg!(feature = "ir") {
+    19
+} else if cfg!(feature = "jack") {
+    18
+} else {
+    16 + cfg!(feature = "seq") as usize
+};
 
 /// Stored items before each list (the cache index of its first stored
 /// item), computed at build time.
@@ -925,8 +934,14 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 
 /// Number of stored items (the games' settings with the `games` feature,
 /// the reading settings' word with `books`, the Sequencer's word with
-/// `seq`, the screen reader's speech rate and word with `screen-reader`).
-pub const STORED: usize = 99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED + IR_STORED;
+/// `seq`, the screen reader's speech rate and word with `screen-reader`,
+/// the signal generator's with `jack`, the IR remote's with `ir`).
+pub const STORED: usize =
+    99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED + JACK_STORED + IR_STORED;
+#[cfg(feature = "jack")]
+const JACK_STORED: usize = crate::jack::STORED_SETTINGS;
+#[cfg(not(feature = "jack"))]
+const JACK_STORED: usize = 0;
 #[cfg(feature = "ir")]
 const IR_STORED: usize = crate::ir::STORED_SETTINGS;
 #[cfg(not(feature = "ir"))]
@@ -1054,6 +1069,8 @@ pub fn format_value<const N: usize>(s: &Setting, v: i16, lang: Lang, out: &mut S
                 out.push_i32(i32::from(v));
                 out.push_str(" m/s");
             }
+            #[cfg(feature = "jack")]
+            Unit::Jack(u) => crate::jack::push_unit(out, v, u),
             #[cfg(feature = "screen-reader")]
             // Saturating: any i16 may be shown (VER-3, 2026-11-27).
             Unit::Quarters => format_choice(Choice::Speed(v.unsigned_abs().saturating_mul(25)), lang, out),
@@ -1893,7 +1910,7 @@ mod persistence {
             let rec: Vec<_> = old.take_dirty().collect();
             let mut c = SettingsCache::new();
             // Keys of no setting (removed items, the old key ranges).
-            for k in [0x0000u16, 0x00FF, 0x0110, 0x0D2F, 0x0EFF, 0x10FF, 0x11FF, 0x1201, 0xFFFF] {
+            for k in [0x0000u16, 0x00FF, 0x0110, 0x0D2F, 0x0EFF, 0x10FF, 0x11FF, 0x12FF, 0x1F01, 0xFFFF] {
                 assert!(def(SettingId(k)).is_none());
                 c.load(k, &encode(1));
             }

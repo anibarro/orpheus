@@ -1,0 +1,24 @@
+# A gate and a control voltage for a modular synthesiser through
+# docs/hardware/gate-cv.md. NOT BUILT OR TRIED BY ANYONE YET.
+name Modular gate/CV
+adapter gate-cv.md (two tone detectors)
+level -6
+
+button "Trigger" left pulse 10ms tone 10kHz
+toggle "Gate" left tone 10kHz
+slider "CV" right level 0% 100% tone 10kHz step 1%
+
+sequence "Four steps" repeat forever
+  set "CV" 0%
+  press "Trigger"
+  wait 250ms
+  set "CV" 25%
+  press "Trigger"
+  wait 250ms
+  set "CV" 50%
+  press "Trigger"
+  wait 250ms
+  set "CV" 75%
+  press "Trigger"
+  wait 250ms
+end

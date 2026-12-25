@@ -526,6 +526,9 @@ pub enum Cmd {
     /// The radio's tape (UI-5e, `crate::tape`): start with these settings
     /// on this station (kHz; Pause, Resume and Stop are the recorder's).
     Tape(orpheus_tape::Config, u32),
+    /// The Jack tools have mail (`crate::jack`).
+    #[cfg(feature = "jack")]
+    Jack,
 }
 
 pub static REQ: Channel<CriticalSectionRawMutex, Cmd, 2> = Channel::new();
@@ -1000,6 +1003,9 @@ async fn record(
                         Cmd::Gain(g) => cap.set_offset(input_of(s.source), g),
                         Cmd::Arm(n) => ss.set_chain(n.chain),
                         Cmd::Start { .. } | Cmd::Tape(..) => {}
+                        // Its UI side asks again while it has mail.
+                        #[cfg(feature = "jack")]
+                        Cmd::Jack => {}
                         Cmd::Stop | Cmd::Disarm => {
                             if matches!(c, Cmd::Disarm) {
                                 pending = Some(Cmd::Disarm);

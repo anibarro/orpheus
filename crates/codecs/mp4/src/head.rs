@@ -60,6 +60,9 @@ const DEPTH: usize = 10;
 const STTS_MAX: u32 = 4096;
 /// Boxes examined at most (a hostile file of empty boxes ends here).
 const BOXES_MAX: u32 = 200_000;
+/// Bytes this near are waited for, not gone to: more than a header and the
+/// longest payload read, less than any ring.
+const NEAR: usize = 512;
 
 /// The walk's state: create it at the start of the file, call
 /// [`Head::step`] until it is done.
@@ -198,8 +201,10 @@ impl Head {
             if src.at_end() {
                 return Err(Wait::End);
             }
-            if off == 0 {
-                return Err(Wait::Need(n));
+            // Going to a payload would lose the header before it, which the
+            // next step looks at first.
+            if off + n <= NEAR {
+                return Err(Wait::Need(off + n));
             }
         } else if src.len().is_some_and(|l| at >= l) {
             return Err(Wait::End);

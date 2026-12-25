@@ -282,3 +282,45 @@ fn samples_any(src: &mut SliceSource<'_>, t: &Mp4Track) {
     }
     panic!("the cursor does not end");
 }
+
+/// `regress_`: 2026-12-25, the walk did not end when a refill brought a
+/// box's header without its payload: it asked in turn for the payload's
+/// place and the header's. Found by the gate's mutation run (`fuzz-smoke`)
+/// in cut files, but whole files with the `moov` behind the media did the
+/// same; the firmware would have refused them after 4,096 card reads. (The
+/// tests before this one started with a full ring.)
+#[test]
+fn regress_header_and_payload_in_different_refills() {
+    for moov_first in [true, false] {
+        let file = Mp4 {
+            samples: vec![vec![1; 9]; 5],
+            moov_first,
+            edits: vec![(100, 0)],
+            smpb: Some((2112, 960, 2048)),
+            ..Mp4::default()
+        }
+        .write();
+        for chunk in [1, 7, 40] {
+            for cut in 16..=file.len() {
+                let mut src = SliceSource::ring(&file[..cut], 32 * 1024);
+                src.seek(0).unwrap();
+                let mut h = Head::new();
+                let mut steps = 0;
+                let done = loop {
+                    src.trickle(chunk);
+                    steps += 1;
+                    assert!(steps < 4 * file.len(), "cut {cut} of {}, {chunk} at a time", file.len());
+                    match h.step(&src) {
+                        Ok(HeadStep::Done(_)) => break true,
+                        Err(_) => break false,
+                        Ok(HeadStep::Goto(p)) => src.seek(p).unwrap(),
+                        Ok(HeadStep::NeedData(n)) => {
+                            assert!(n > src.available() && n <= orpheus_audio::MAX_PEEK && !src.at_end());
+                        }
+                    }
+                };
+                assert!(done || cut < file.len());
+            }
+        }
+    }
+}

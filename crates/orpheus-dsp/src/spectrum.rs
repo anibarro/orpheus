@@ -56,7 +56,9 @@ fn cos(k: usize) -> i32 {
 /// 0 dBFS 255.
 #[must_use]
 pub fn reading(v: u16) -> u8 {
-    let db = i32::from(crate::meter::db10(v)); // 0.1 dB
+    // 0.1 dB, as `meter::db10`, which the firmware would keep resident for
+    // this (resident.toml, `meter::*`).
+    let db = (crate::math::lin_to_db(f32::from(v.max(1)) / 32768.0) * 10.0) as i32;
     ((db + FLOOR_DB * 10).max(0) * 255 / (FLOOR_DB * 10)).min(255) as u8
 }
 

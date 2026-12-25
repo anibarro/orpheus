@@ -596,89 +596,40 @@ impl<E: BiquadCascade> Chain<E> {
 
     /// [`Chain::process`] from `src` to 16-bit samples in `dst` (the time
     /// stretch, [`crate::stretch::Tempo`]): the decoder's block is read, not
-    /// written, so it needs no copy. Returns the samples of `src` used (whole
-    /// frames, as many as surely fit `dst`) and those written.
+    /// written. Returns the samples of `src` used (whole frames, as many as
+    /// fit `dst` before the chain; wider samples take two places there) and
+    /// those written.
+    ///
+    /// It works in `dst` through [`Chain::process`], so that the stages exist
+    /// once in the program: the firmware keeps them resident.
     pub fn process_to16(&mut self, src: &PcmBlock<'_>, from: usize, dst: &mut [i16]) -> (usize, usize) {
-        match src {
-            PcmBlock::I16(s) => self.run_to16(s.get(from..).unwrap_or(&[]), dst),
-            PcmBlock::I32(s) => self.run_to16(s.get(from..).unwrap_or(&[]), dst),
-        }
-    }
-
-    #[inline(never)]
-    fn run_to16<S: Pcm>(&mut self, src: &[S], dst: &mut [i16]) -> (usize, usize) {
         let ch = usize::from(self.fmt.channels.clamp(1, 2));
-        let (mut rd, mut wr) = (0, 0);
-        loop {
-            let n = ((src.len() - rd) / ch).min(CHUNK).min((dst.len() - wr) / ch) * ch;
-            let (Some(from), Some(to)) = (src.get(rd..rd + n), dst.get_mut(wr..wr + n)) else { break };
-            if n == 0 {
-                break;
+        match src {
+            PcmBlock::I16(s) => {
+                let s = s.get(from..).unwrap_or(&[]);
+                let n = s.len().min(dst.len()) / ch * ch;
+                let (Some(s), Some(d)) = (s.get(..n), dst.get_mut(..n)) else { return (0, 0) };
+                d.copy_from_slice(s);
+                (n, self.process(&mut PcmBlock::I16(d)))
             }
-            let act = match self.settled {
-                Some(m) => m,
-                None => self.refresh(),
-            };
-            let made = if act & (1 << StageId::Output as u16) == 0 {
-                // Nothing runs: the samples as they are (sources up to 16
-                // bits, `Chain::active`).
-                for (d, &x) in to.iter_mut().zip(from) {
-                    *d = x.level() as i16;
+            PcmBlock::I32(s) => {
+                let s = s.get(from..).unwrap_or(&[]);
+                let (head, wide, _) = bytemuck::pod_align_to_mut::<i16, i32>(dst);
+                let (skip, n) = (head.len(), s.len().min(wide.len()) / ch * ch);
+                let (Some(s), Some(d)) = (s.get(..n), wide.get_mut(..n)) else { return (0, 0) };
+                d.copy_from_slice(s);
+                let made = self.process(&mut PcmBlock::I32(d));
+                // The upper halves (the 16-bit word, `OutWidth::Bits16`) to
+                // the front: a sample's place is never after its own.
+                let half = usize::from(cfg!(target_endian = "little"));
+                for i in 0..made {
+                    if let Some(&x) = dst.get(skip + 2 * i + half) {
+                        dst[i] = x;
+                    }
                 }
-                n
-            } else {
-                for (w, &x) in self.work.iter_mut().zip(from) {
-                    *w = x.load();
-                }
-                let made = self.stages(act, n, ch);
-                let work = &mut self.work[..made];
-                self.dither.quantize(work, ch);
-                for (d, &q) in to.iter_mut().zip(work.iter()) {
-                    *d = q as i16;
-                }
-                made
-            };
-            if self.meter.is_active() {
-                self.meter.measure(&to[..made], ch, i32::from);
+                (n, made)
             }
-            rd += n;
-            wr += made;
         }
-        (rd, wr)
-    }
-
-    /// The stages of `act` over the first `n` samples of the work buffer, up
-    /// to the output's word length; returns the samples left (fewer after
-    /// decimation).
-    #[inline(never)]
-    fn stages(&mut self, act: u16, n: usize, ch: usize) -> usize {
-        let on = |id: StageId| act & (1 << id as u16) != 0;
-        let stereo = ch == 2;
-        let work = &mut self.work[..n];
-        let n = if on(StageId::Decimator) { self.decim.process(work, ch) * ch } else { n };
-        let work = &mut self.work[..n];
-        if on(StageId::Gain) {
-            self.gain.process(work, ch);
-        }
-        if on(StageId::Eq) {
-            self.eq.process(work, ch);
-        }
-        if on(StageId::Tone) {
-            self.tone.process(work, ch);
-        }
-        if stereo && on(StageId::Crossfeed) {
-            self.xfeed.process(work);
-        }
-        if stereo && on(StageId::Matrix) {
-            self.matrix.process(work);
-        }
-        if on(StageId::Limiter) {
-            self.limiter.process(work, ch);
-        }
-        if on(StageId::Fade) {
-            self.fade.process(work, ch);
-        }
-        n
     }
 
     /// The stages that run on this block: the settled mask, else computed
@@ -721,6 +672,7 @@ impl<E: BiquadCascade> Chain<E> {
             return s.len();
         }
         let wide24 = S::WIDE && self.out_width == OutWidth::Bits24;
+        let stereo = ch == 2;
         let frames = s.len() / ch;
         let (mut rd, mut wr) = (0, 0);
         while rd < frames {
@@ -730,8 +682,29 @@ impl<E: BiquadCascade> Chain<E> {
             for (w, &x) in work.iter_mut().zip(src) {
                 *w = x.load();
             }
-            let n = self.stages(act, n_in * ch, ch) / ch;
+            let n = if on(StageId::Decimator) { self.decim.process(work, ch) } else { n_in };
             let work = &mut self.work[..n * ch];
+            if on(StageId::Gain) {
+                self.gain.process(work, ch);
+            }
+            if on(StageId::Eq) {
+                self.eq.process(work, ch);
+            }
+            if on(StageId::Tone) {
+                self.tone.process(work, ch);
+            }
+            if stereo && on(StageId::Crossfeed) {
+                self.xfeed.process(work);
+            }
+            if stereo && on(StageId::Matrix) {
+                self.matrix.process(work);
+            }
+            if on(StageId::Limiter) {
+                self.limiter.process(work, ch);
+            }
+            if on(StageId::Fade) {
+                self.fade.process(work, ch);
+            }
             let dst = &mut s[wr * ch..(wr + n) * ch];
             if wide24 {
                 for (d, &x) in dst.iter_mut().zip(work.iter()) {

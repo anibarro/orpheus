@@ -328,6 +328,12 @@ impl Stretch {
         self.blk_n = 0;
     }
 
+    /// The channels set last (0: none).
+    #[must_use]
+    pub fn channels(&self) -> u8 {
+        self.ch
+    }
+
     /// At 1× and past the last cut: what is held is the source as it is, so
     /// [`Stretch::end`] now plays it out and the source goes on unstretched
     /// without a seam.
@@ -605,13 +611,14 @@ impl Stretch {
         let n = o / stride;
         let piece = |at: usize| self.buf.get(at * ch..(at + n * stride) * ch).unwrap_or(&[]);
         let old = piece(from);
-        let dot = match (ch, stride) {
-            (1, 1) => dot::<1, 1>,
-            (1, 2) => dot::<1, 2>,
-            (1, _) => dot::<1, 4>,
-            (_, 1) => dot::<2, 2>,
-            (_, 2) => dot::<2, 4>,
-            _ => dot::<2, 8>,
+        // Not a function pointer: `xtask stack` follows direct calls only.
+        let dot = |a: &[i16], b: &[i16]| match (ch, stride) {
+            (1, 1) => dot::<1, 1>(a, b),
+            (1, 2) => dot::<1, 2>(a, b),
+            (1, _) => dot::<1, 4>(a, b),
+            (_, 1) => dot::<2, 2>(a, b),
+            (_, 2) => dot::<2, 4>(a, b),
+            _ => dot::<2, 8>(a, b),
         };
         // A later hill must be this much more alike than an earlier one.
         let margin = dot(old, old) / MARGIN;

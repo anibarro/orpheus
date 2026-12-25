@@ -42,14 +42,11 @@ card is changed.
   files (below). AAC, ALAC, WavPack and Monkey's Audio (APE) are **in
   progress**: their decoders are built, but the player's firmware has no
   room for them yet.
-* **WavPack** (`.wv`, once it is in): lossless and hybrid files, mono and
-  stereo. A `.wvc` correction file next to a hybrid file is not used. DSD
-  and surround files do not play.
-* **Monkey's Audio** (`.ape`, once it is in): the levels Fast, Normal and High, of files
-  made with version 3.99 or later. Extra High and Insane need
-  more memory and processor time than the player has, and are skipped.
-  Seeking takes longer than in other formats: decoding starts up to seven
-  seconds of music before the place asked for.
+* **WavPack** (`.wv`, once it is in): lossless and hybrid, mono and stereo.
+  `.wvc` correction files are not used. DSD and surround do not play.
+* **Monkey's Audio** (`.ape`, once it is in): levels Fast, Normal and High,
+  made with version 3.99 or later. Extra High and Insane need more than the
+  player has and are skipped. Seeking is slower than in other formats.
 * **Gapless**: consecutive tracks join without a gap. MP3 joins are clean;
   the first FLAC join after a queue starts can tick (known issue).
 * **Resume**: the player remembers the queue and the position when it is

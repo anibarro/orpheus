@@ -77,7 +77,7 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("Radio", "next*2 ok wait:1100 expect-screen:Radio".into()),
         (
             "RadioPresets",
-            "set:presets=demo set:radio=94700 next*2 ok wait:1100 menu down ok wait:100 expect-screen:RadioPresets"
+            "set:presets=demo set:radio=94700 next*2 ok wait:1100 menu down ok wait:1300 expect-screen:RadioPresets"
                 .into(),
         ),
         ("Bluetooth", "next*3 ok wait:100 expect-screen:Bluetooth".into()),

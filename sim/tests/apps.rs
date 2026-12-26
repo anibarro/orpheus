@@ -304,3 +304,17 @@ fn regress_now_playing_moved_all_the_time() {
     run(&mut s, "set:queue=podcast goto:NowPlaying wait:3000");
     assert!(s.moves(), "a long title");
 }
+
+/// Regression (2026-12-26, `ui_keys` on the merged tree): since toasts take
+/// two lines, one that came while the volume overlay showed was drawn over
+/// the overlay's bottom edge, which stayed cut off until a full redraw.
+#[test]
+fn regress_toast_cut_the_volume_overlay() {
+    let mut sim = AppSim::new();
+    sim.run_script("goto:BtPaired vol+ ok").unwrap();
+    sim.draw();
+    let shown = sim.fb.clone();
+    sim.shell.invalidate();
+    sim.draw();
+    assert!(shown == sim.fb, "the overlays differ from a full redraw");
+}

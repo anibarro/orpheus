@@ -392,10 +392,12 @@ pub mod id {
     pub const REC_GAIN_MODE: SettingId = SettingId(0x0804);
     pub const REC_VOX: SettingId = SettingId(0x0806);
     pub const REC_SPLIT: SettingId = SettingId(0x0807);
+    #[cfg(feature = "voice-rec")]
     pub const REC_MONITOR: SettingId = SettingId(0x0808);
     pub const REC_LOWCUT: SettingId = SettingId(0x0809);
     pub const REC_GAIN: SettingId = SettingId(0x080A);
     /// The two seconds before the start (AU-13c).
+    #[cfg(feature = "voice-rec")]
     pub const REC_PRE: SettingId = SettingId(0x080B);
     /// Alarm `i` (05 §7.8, UI-5d): `ALARM0 + 3i` minutes after midnight,
     /// `+ 1` repeat days (bit 0 Monday … bit 6 Sunday, 0 once), `+ 2` on.

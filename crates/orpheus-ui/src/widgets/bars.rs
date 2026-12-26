@@ -186,7 +186,7 @@ pub fn mini_player_overflow(g: &mut Gfx<'_>, title: &str) -> i16 {
 }
 
 /// Draw the mini-player into the current area (128 × 18), the title
-/// scrolled left by `scroll` pixels (see `marquee_offset`).
+/// scrolled left by `scroll` pixels (see [`marquee`](super::marquee)).
 pub fn draw_mini_player(g: &mut Gfx<'_>, m: &MiniPlayer<'_>, scroll: i16) {
     let (w, h) = g.size();
     g.fill_role(Rect::new(0, 0, w, h), Role::Surface);

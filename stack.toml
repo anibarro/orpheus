@@ -73,7 +73,8 @@ indirect = [
     ] },
 ]
 
-# Level 3 (Normal): USB.
+# Level 3 (Normal): USB. (With the sound card's handler bound the same
+# interrupt is at level 1, `usb::iso::LEVEL`: counted there.)
 [[context]]
 name = "irq-normal"
 phase = "run"
@@ -81,7 +82,6 @@ priority = 3
 entry = "atj2157_hal::rt::irq_dispatch"
 indirect = [
     { callers = ["atj2157_hal::rt::irq_dispatch"], targets = ["atj2157_hal::usb::on_irq"] },
-    # The sound card's packets (feature `usb-audio`), from `iso::service`.
     { callers = ["atj2157_hal::usb::on_irq"], targets = ["?firmware::uac::on_packet"] },
 ]
 
@@ -144,6 +144,9 @@ indirect = [
         "firmware::audio::on_dac_dma",
         "atj2157_hal::dma::on_ring_irq",
         "<atj2157_hal::dma::HANDLERS::{closure#*}*",
+        # The sound card's packets (feature `usb-audio`), from
+        # `iso::service`; see level 3.
+        "?firmware::uac::on_packet",
     ] },
 ]
 

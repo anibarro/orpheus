@@ -31,6 +31,7 @@ use super::{
     r,
 };
 use super::{EP_RSTG, SOFFNR};
+use crate::interrupt::{CS_BASEPRI, Level};
 use atj2157_pac::Reg;
 
 /// Received zero-length packets, per endpoint, W1C [FOTG210 `RXZBR`].
@@ -64,9 +65,17 @@ pub struct Setup {
     pub transactions: u8,
 }
 
+/// The USB interrupt's level while a packet handler is bound: above the RT
+/// executor. The card task spins on the card for up to 8 ms before it rests
+/// (`orpheus_power::pace`), and packets come every millisecond: below it,
+/// each card access while the sound card plays would cost packets.
+pub const LEVEL: Level = Level::Deadline;
+const _: () = assert!(LEVEL.byte() >= CS_BASEPRI && LEVEL.byte() < Level::Rt.byte());
+
 /// Bind the packet handler. It runs in the USB interrupt with the FIFO's
 /// number each time an open FIFO has a packet (OUT) or room for one (IN),
-/// and must empty or fill it: the interrupt is a level.
+/// and must empty or fill it: the interrupt is a level. Before the driver is
+/// made (`usb::Driver::new` gives the interrupt its [`LEVEL`]).
 ///
 /// # Safety
 /// `h` and all it calls stay in memory, executable and without page faults
@@ -85,6 +94,10 @@ pub fn clear_handler() {
 
 pub(crate) fn bind(h: usize) {
     HANDLER.store(h, Ordering::Release);
+}
+
+pub(super) fn bound() -> bool {
+    HANDLER.load(Ordering::Acquire) != 0
 }
 
 fn out_bits(k: usize) -> u32 {

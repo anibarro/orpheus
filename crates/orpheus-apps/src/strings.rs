@@ -1055,6 +1055,8 @@ strings! {
     BooksOnlyEnglish = "Reads English only",
     // Its speed and voice as the screen reader's.
     BooksAsReader = "Default",
+    // The present PIN before a new one (OTP-2b).
+    AuthCurrentPin = "Current PIN",
     // SEQ-2: behind the `seq` feature (the firmware, which has no
     // Sequencer yet, cannot spare the read-only data: its stack margin is
     // within one 256-byte step of the budget). They are the last strings:
@@ -1655,8 +1657,6 @@ strings! {
     AuthPhraseSet = "Passphrase set",
     #[cfg(feature = "otp-entry")]
     AuthChanging = "Changing…",
-    // The present secret before a new one (OTP-2b).
-    AuthCurrentPin = "Current PIN",
     #[cfg(feature = "otp-entry")]
     AuthCurrentPhrase = "Current passphrase",
 }

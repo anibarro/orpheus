@@ -638,7 +638,7 @@ strings! {
     AuthChangePin = "Change PIN",
     AuthWipe = "Wipe vault…",
     AuthWipeQ = "Wipe the vault?",
-    AuthWipeText = "Every account is deleted.",
+    AuthWipeText = "Every account is gone for good.",
     WipeBtn = "Wipe",
     AuthFileDeleted = "File deleted",
     AuthFileKept = "File kept",

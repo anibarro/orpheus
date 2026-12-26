@@ -119,11 +119,6 @@ impl<'a> Track<'a> {
         self.sample
     }
 
-    #[must_use]
-    pub fn info(&self) -> &Mp4Track {
-        &self.info
-    }
-
     /// Go to sample `n` (the following [`Track::next`] calls find it).
     pub fn seek(&mut self, n: u32) {
         self.run = Run::default();
@@ -317,7 +312,7 @@ impl<'a> Track<'a> {
                         }
                         continue;
                     }
-                    self.chunks[k as usize] = [0, if c >= self.run.start { self.run.per } else { 0 }];
+                    self.chunks[k as usize] = [0, self.run.per];
                     k += 1;
                 }
                 if k == 0 {

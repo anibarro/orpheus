@@ -1,3 +1,5 @@
+mod made;
+
 use std::vec::Vec;
 
 use md5::{Digest, Md5};

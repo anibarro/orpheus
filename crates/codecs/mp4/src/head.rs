@@ -95,13 +95,6 @@ pub struct Head {
 
 impl Default for Head {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Head {
-    #[must_use]
-    pub fn new() -> Self {
         Self {
             pos: 0,
             stack: [(Level::File, u64::MAX); DEPTH],
@@ -121,6 +114,13 @@ impl Head {
             smpb_item: false,
             smpb: None,
         }
+    }
+}
+
+impl Head {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
     fn level(&self) -> (Level, u64) {
@@ -468,8 +468,10 @@ impl Head {
     }
 }
 
-/// The whole walk over a file held completely in `src` (tests, host tools,
-/// the browser build).
+/// The whole walk over a file held completely in `src` (the browser build).
+///
+/// # Errors
+/// As [`Head::step`]; `BadHeader` if `src` has not all of the file.
 pub fn read_all(src: &mut dyn SeekSource) -> Result<Mp4Track, OpenError> {
     let mut h = Head::new();
     loop {

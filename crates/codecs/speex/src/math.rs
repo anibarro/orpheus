@@ -60,13 +60,15 @@ pub fn sqrt(x: f32) -> f32 {
     // sqrt(m << 26) has 25 or 26 bits.
     let big = m << 26;
     let q = isqrt(big);
-    let sticky = q * q != big;
     let nb = 64 - q.leading_zeros() as i32;
     let d = nb - 24;
     let low = q & ((1u64 << d) - 1);
     let half = 1u64 << (d - 1);
     let mut qh = q >> d;
-    if low > half || (low == half && (sticky || qh & 1 == 1)) {
+    // A root in the middle between two floats has 25 bits, the last one set,
+    // and so its square 49 or more: `m` has 24, so that the exact root lies
+    // above the middle.
+    if low >= half {
         qh += 1;
     }
     (qh as f32) * pow2(d + k / 2 - 13)
@@ -138,6 +140,12 @@ pub fn rand(std: f32, seed: &mut u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqrt_of_what_is_no_number() {
+        assert!([-1.0, f32::NAN].map(sqrt).iter().all(|x| x.is_nan()));
+        assert_eq!((sqrt(f32::INFINITY), sqrt(0.0)), (f32::INFINITY, 0.0));
+    }
 
     #[test]
     fn sqrt_is_correctly_rounded() {

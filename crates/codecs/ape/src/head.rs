@@ -1,6 +1,6 @@
 //! The file header: descriptor and stream parameters.
 
-use orpheus_audio::{ByteSource, CodecId, MAX_PEEK, OpenError, SampleKind, StreamInfo, Unsupported, View};
+use orpheus_audio::{ByteSource, CodecId, OpenError, SampleKind, StreamInfo, Unsupported, View};
 
 /// What the header says.
 #[derive(Debug, Clone, Copy)]
@@ -42,7 +42,7 @@ const EXTRA_HIGH: u16 = 4000;
 pub(crate) fn parse(src: &dyn ByteSource) -> Result<Head, OpenError> {
     let v = View::of(src);
     let more = |n: usize| -> OpenError {
-        if src.at_end() || n > MAX_PEEK { Unsupported::BadHeader.into() } else { OpenError::NeedData(n) }
+        if src.at_end() { Unsupported::BadHeader.into() } else { OpenError::NeedData(n) }
     };
     let bad = || OpenError::from(Unsupported::BadHeader);
     let Some(version) = v.u16_le(4) else { return Err(more(DESCRIPTOR + PARAMETERS)) };

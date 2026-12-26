@@ -59,7 +59,7 @@ impl Bits {
         self.bytes
     }
 
-    fn align(&mut self) {
+    pub fn align(&mut self) {
         while !self.n.is_multiple_of(8) {
             self.put(0, 1);
         }

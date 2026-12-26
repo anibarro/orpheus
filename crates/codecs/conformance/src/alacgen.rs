@@ -42,7 +42,7 @@ fn code(b: &mut Bits, n: u32, k: u32, m: u32, bits: u32) {
 }
 
 /// The adaptive Golomb coder, the other way round.
-fn residuals(b: &mut Bits, v: &[i32], pb: u32, bits: u32) {
+pub fn residuals(b: &mut Bits, v: &[i32], pb: u32, bits: u32) {
     let kb = RICE[2];
     let mut mean = RICE[0];
     let mut after = 0;

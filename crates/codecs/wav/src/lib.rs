@@ -80,8 +80,9 @@ pub struct WavDecoder<'a> {
     used: usize,
     phase: Phase,
     data_start: Option<u64>,
-    data_len: Option<u64>,
-    remaining: Option<u64>,
+    data_len: u64,
+    /// Bytes of the audio data not decoded yet.
+    remaining: u64,
     discard: u64,
     blk: Blk,
     ima: [Ima; 8],
@@ -145,10 +146,9 @@ impl WavDecoder<'_> {
 
     fn start_data(&mut self, src: &dyn ByteSource, len: Option<u64>) {
         let start = src.position();
-        let len = match (len, src.len()) {
-            (Some(l), Some(total)) => Some(l.min(total.saturating_sub(start))),
-            (l, _) => l,
-        };
+        // To the file's end if it does not say, or lies.
+        let there = src.len().unwrap_or(u64::MAX).saturating_sub(start);
+        let len = len.unwrap_or(u64::MAX).min(there);
         self.data_start = Some(start);
         self.data_len = len;
         self.remaining = len;
@@ -159,7 +159,7 @@ impl WavDecoder<'_> {
     fn walk(&mut self, src: &mut dyn ByteSource) -> Fill {
         loop {
             let Phase::Walk { skip: mut left, then } = self.phase else {
-                return if self.phase == Phase::End { Fill::End } else { Fill::Range(0, 0) };
+                return Fill::End;
             };
             if left > 0 {
                 left -= skip(src, left);
@@ -209,9 +209,7 @@ impl WavDecoder<'_> {
     }
 
     fn take_remaining(&mut self, n: usize) {
-        if let Some(r) = &mut self.remaining {
-            *r = r.saturating_sub(n as u64);
-        }
+        self.remaining = self.remaining.saturating_sub(n as u64);
     }
 
     /// Drop frames still owed to a seek from the `n` frames just produced;
@@ -229,52 +227,46 @@ impl WavDecoder<'_> {
         let fb = self.lay.block as usize;
         let ss = fb / ch;
         let cap = if enc.wide() { self.out.len() } else { self.out.len() * 2 } / ch;
-        loop {
-            let rem = self.remaining.map(|r| r / fb as u64);
-            if rem == Some(0) {
-                return Fill::End;
-            }
-            let avail = src.available() / fb;
-            if avail == 0 {
-                return if src.at_end() { Fill::End } else { Fill::Need(fb) };
-            }
-            let mut want = avail.min(cap);
-            if let Some(r) = rem {
-                want = want.min(r as usize);
-            }
-            let Some((a, b)) = src.peek(want * fb) else { return Fill::Need(want * fb) };
-            let mut tmp = [0u8; 64];
-            let (n, bytes): (usize, &[u8]) = if a.len() >= fb {
-                let n = (a.len() / fb).min(want);
-                (n, &a[..n * fb])
-            } else {
-                // One frame straddles the wrap point.
-                tmp[..a.len()].copy_from_slice(a);
-                tmp[a.len()..fb].copy_from_slice(&b[..fb - a.len()]);
-                (1, &tmp[..fb])
-            };
-            if enc.wide() {
-                convert_wide(enc, ss, bytes, &mut self.out[..n * ch]);
-            } else {
-                convert_narrow(enc, ss, bytes, &mut arena::as_i16(self.out)[..n * ch]);
-            }
-            src.consume(n * fb);
-            self.take_remaining(n * fb);
-            if let Some((s, e)) = self.after_discard(n) {
-                return Fill::Range(s, e);
-            }
+        let rem = self.remaining / fb as u64;
+        if rem == 0 {
+            return Fill::End;
         }
+        let avail = src.available() / fb;
+        if avail == 0 {
+            return if src.at_end() { Fill::End } else { Fill::Need(fb) };
+        }
+        let want = avail.min(cap).min(usize::try_from(rem).unwrap_or(usize::MAX));
+        let View { a, b } = View::of(src).take(want * fb);
+        let mut tmp = [0u8; 64];
+        let (n, bytes): (usize, &[u8]) = if a.len() >= fb {
+            let n = a.len() / fb;
+            (n, &a[..n * fb])
+        } else {
+            // One frame straddles the wrap point.
+            tmp[..a.len()].copy_from_slice(a);
+            tmp[a.len()..fb].copy_from_slice(&b[..fb - a.len()]);
+            (1, &tmp[..fb])
+        };
+        if enc.wide() {
+            convert_wide(enc, ss, bytes, &mut self.out[..n * ch]);
+        } else {
+            convert_narrow(enc, ss, bytes, &mut arena::as_i16(self.out)[..n * ch]);
+        }
+        src.consume(n * fb);
+        self.take_remaining(n * fb);
+        // (A seek goes to the frame itself: nothing to drop.)
+        Fill::Range(0, n * ch)
     }
 
     fn fill_adpcm(&mut self, src: &mut dyn ByteSource) -> Fill {
         let ch = usize::from(self.lay.channels);
         loop {
             if !self.blk.active {
-                if self.remaining == Some(0) {
+                if self.remaining == 0 {
                     return Fill::End;
                 }
                 let full = u64::from(self.lay.block);
-                let mut len = self.remaining.map_or(full, |r| r.min(full)) as usize;
+                let mut len = self.remaining.min(full) as usize;
                 if src.available() < len {
                     if !src.at_end() {
                         return Fill::Need(len);
@@ -285,14 +277,13 @@ impl WavDecoder<'_> {
                 if frames == 0 {
                     // Trailing bytes too short to hold a block header.
                     src.consume(len);
-                    self.remaining = Some(0);
+                    self.remaining = 0;
                     return Fill::End;
                 }
                 self.blk = Blk { active: true, len: len as u32, pos: 0, frames };
             }
-            let Some(v) = View::peek(src, self.blk.len as usize) else {
-                return Fill::Need(self.blk.len as usize);
-            };
+            // (All of it stays buffered until the last frame is out.)
+            let v = View::of(src).take(self.blk.len as usize);
             let out = arena::as_i16(self.out);
             let cap = out.len() / ch;
             let produced = match self.lay.enc {
@@ -313,9 +304,7 @@ impl WavDecoder<'_> {
                 self.take_remaining(len);
                 self.blk.active = false;
             }
-            if n > 0
-                && let Some((s, e)) = self.after_discard(n)
-            {
+            if let Some((s, e)) = self.after_discard(n) {
                 return Fill::Range(s, e);
             }
         }
@@ -369,8 +358,8 @@ fn ima_wav(v: &View<'_>, blk: &mut Blk, st: &mut [Ima], out: &mut [i16], cap: us
     let mut n = 0usize;
     if blk.pos == 0 {
         for (i, s) in st.iter_mut().enumerate() {
-            s.predictor = i32::from(v.u16_le(4 * i)? as i16);
-            s.index = i32::from(v.u16_le(4 * i + 2)? as i16);
+            s.predictor = i32::from(v.u16_le(4 * i).unwrap_or(0) as i16);
+            s.index = i32::from(v.u16_le(4 * i + 2).unwrap_or(0) as i16);
             if !(0..=88).contains(&s.index) {
                 return None;
             }
@@ -403,12 +392,12 @@ fn ms(v: &View<'_>, blk: &mut Blk, st: &mut [Ms], out: &mut [i16], cap: usize) -
     let mut n = 0usize;
     if blk.pos == 0 {
         for (i, s) in st.iter_mut().enumerate() {
-            if !s.predictor(v.get(i)?) {
+            if !s.predictor(v.byte(i)) {
                 return None;
             }
-            s.idelta = i32::from(v.u16_le(ch + 2 * i)? as i16);
-            s.s1 = i32::from(v.u16_le(3 * ch + 2 * i)? as i16);
-            s.s2 = i32::from(v.u16_le(5 * ch + 2 * i)? as i16);
+            s.idelta = i32::from(v.u16_le(ch + 2 * i).unwrap_or(0) as i16);
+            s.s1 = i32::from(v.u16_le(3 * ch + 2 * i).unwrap_or(0) as i16);
+            s.s2 = i32::from(v.u16_le(5 * ch + 2 * i).unwrap_or(0) as i16);
             out[i] = s.s2 as i16;
             out[ch + i] = s.s1 as i16;
         }
@@ -425,15 +414,13 @@ fn ms(v: &View<'_>, blk: &mut Blk, st: &mut [Ms], out: &mut [i16], cap: usize) -
             blk.pos += 1;
         }
     } else {
-        while blk.pos + 1 < blk.frames && n + 2 <= cap {
+        // (Frames and room are even.)
+        while blk.pos < blk.frames && n + 2 <= cap {
             let byte = v.byte(hdr + (blk.pos as usize - 2) / 2);
             out[n] = st[0].expand(byte >> 4);
             out[n + 1] = st[0].expand(byte & 0x0F);
             n += 2;
             blk.pos += 2;
-        }
-        if blk.pos + 1 == blk.frames {
-            blk.pos = blk.frames;
         }
     }
     Some(n)
@@ -445,7 +432,7 @@ fn ima_qt(v: &View<'_>, blk: &mut Blk, st: &mut [Ima], out: &mut [i16]) -> Optio
     let ch = st.len();
     for (i, s) in st.iter_mut().enumerate() {
         let base = 34 * i;
-        if !s.qt_header(v.u16_be(base)?) {
+        if !s.qt_header(v.u16_be(base).unwrap_or(0)) {
             return None;
         }
         for k in 0..32 {
@@ -481,8 +468,8 @@ impl<'a> Decoder<'a> for WavDecoder<'a> {
             used: ar.used(),
             phase: Phase::Walk { skip: 0, then: None },
             data_start: None,
-            data_len: None,
-            remaining: None,
+            data_len: 0,
+            remaining: 0,
             discard: 0,
             blk: Blk::default(),
             ima: [Ima::default(); 8],
@@ -516,16 +503,17 @@ impl<'a> Decoder<'a> for WavDecoder<'a> {
     }
 
     fn seek(&mut self, src: &mut dyn SeekSource, frame: u64) -> Result<SeekStep, DecodeError> {
-        if self.data_start.is_none() {
+        let start = loop {
+            if let Some(s) = self.data_start {
+                break s;
+            }
             match self.walk(src) {
                 Fill::Need(n) => return Ok(SeekStep::NeedData(n)),
                 Fill::End => return Ok(SeekStep::Done(0)),
                 _ => {}
             }
-        }
-        let Some(start) = self.data_start else { return Ok(SeekStep::Done(0)) };
-        let total = self.data_len.map(|l| frames_in(&self.lay, l));
-        let target = total.map_or(frame, |t| frame.min(t));
+        };
+        let target = frame.min(frames_in(&self.lay, self.data_len));
         let spb = u64::from(self.lay.spb.max(1));
         // QuickTime IMA keeps the full predictor across packets while the
         // packet header holds only its top 9 bits, so a decode that starts
@@ -536,7 +524,7 @@ impl<'a> Decoder<'a> for WavDecoder<'a> {
         let disc = target % spb;
         let off = blk * u64::from(self.lay.block);
         src.seek(start + off)?;
-        self.remaining = self.data_len.map(|l| l.saturating_sub(off));
+        self.remaining = self.data_len.saturating_sub(off);
         self.discard = disc;
         self.blk = Blk::default();
         self.ima = [Ima::default(); 8];

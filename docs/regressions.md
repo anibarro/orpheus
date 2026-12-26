@@ -222,6 +222,19 @@ then passed with it).
 | At 1.5× and 2× with the equaliser 22 to 80 halves were lost, then the track fell to 1×: the equaliser ran before the time stretch, and only lost sound was counted | 12-26 | DSP-96 | `orpheus-power` `trial::tests::regress_the_nearest_speed_that_works`; `orpheus-dsp` `tests/stretch.rs::tempo_feeds_blocks_through_the_chain` | new |
 | FLAC with frames above the 16 KiB ring (96 kHz/24-bit from 3 Mbit/s on, 24-bit ones of unknown frame size) ended at once: "stream needs a larger ring" | 12-26 | DSP-96 | `orpheus-codec-flac` `tests::regress_frames_larger_than_the_ring` | new |
 | A repeated folder of tracks that open and are then given up went round for ever | 12-26 | DSP-96 | `orpheus-player` `tests::regress_refused_tracks_repeated_for_ever` | new |
+| An MP3 whose Info tag counts 0 frames (its encoder wrote to a pipe) ended at once | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_frame_count_of_zero_played_nothing` | new |
+| An MP3 with frame checksums (`lame -p`): the Info tag was not found, its frame played, delay and padding not cut | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_info_tag_of_a_file_with_checksums` | new |
+| MP3 files joined with `cat`: behind an APEv2 tag as much sound was lost as the tag was long; a tag whose header lay across the ring's end was searched for frames | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_tags_in_the_stream_cost_no_sound` | new |
+| After a failed seek the next one landed at the old target (MP3) or did not move (AAC in ADTS) | 12-26 | VER-2 | `orpheus-codec-conformance` `tests/recovery.rs::regress_a_seek_after_a_failed_one_went_elsewhere` | new |
+| A FLAC file whose seek table is wrong (cut without rewriting it): a seek landed where the table said, too late or at the end | 12-26 | VER-2 | `orpheus-codec-flac` `tests::made::regress_a_wrong_seek_table_was_believed` | new |
+| A FLAC seek into a damaged frame cut the start of the next one | 12-26 | VER-2 | `orpheus-codec-flac` `tests::made::regress_a_seek_into_a_damaged_frame_cut_the_next` | new |
+| A damaged ALAC element that puts all 16 bits of a sample among its low ones was decoded with shifts by 32 (noise) | 12-26 | VER-2 | `orpheus-codec-alac` `tests/frames.rs::regress_nonsense_in_an_element_costs_that_frame` | new |
+| A Speex frame of comfort noise with a folded high band: silence to the end of the file (NaN) | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_folded_comfort_noise_silenced_the_rest` | new |
+| A Speex frame behind an empty high layer that is stepped over was lost | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_an_empty_layer_cost_the_frame` | new |
+| Joined Speex streams of one serial number: the second one's headers were played as noise | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_headers_in_the_middle_were_played` | new |
+| A seek behind the end of a cut Monkey's Audio or WavPack file failed (the track was given up) | 12-26 | VER-2 | `orpheus-codec-conformance` `tests/recovery.rs::regress_a_seek_behind_the_cut_failed`, `orpheus-codec-wavpack` `tests::made::regress_seeks_in_a_cut_file_failed` | new |
+| A seek behind the end of a WAV, AIFF or AU file written to a pipe (its length unknown) failed | 12-26 | VER-2 | `orpheus-codec-wav` `tests::made::regress_seeks_behind_the_end_of_an_unknown_length` | new |
+| An MP3 in mono or plain stereo with the intensity bit set in its headers: silence, or one channel written over the other (the bit counts only in joint stereo) | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_the_bits_of_joint_stereo_in_other_modes` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

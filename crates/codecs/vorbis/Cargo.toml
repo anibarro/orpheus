@@ -11,5 +11,8 @@ orpheus-audio = { path = "../../orpheus-audio" }
 orpheus-ogg = { path = "../ogg" }
 bytemuck = { version = "1.25", default-features = false, features = ["derive", "min_const_generics"] }
 
+[dev-dependencies]
+orpheus-codec-conformance = { path = "../conformance" }
+
 [lints]
 workspace = true

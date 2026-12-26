@@ -9,7 +9,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::bits::Bits;
 use crate::dsp;
 use crate::math;
-use crate::modes::{Innov, Ltp, NB_DEFAULT_SUBMODE, NB_SUBMODES, WB_SKIP};
+use crate::modes::{NB_DEFAULT_SUBMODE, NB_SUBMODES, WB_SKIP};
 use crate::stereo::Stereo;
 use crate::tables;
 
@@ -55,8 +55,6 @@ pub struct NbState {
     submode: u32,
     /// DTX flag of the last frame (read by the wideband layer).
     pub dtx: u32,
-    /// Perceptual enhancer on.
-    pub enh: u32,
     /// Part of a wideband decoder (selects the output high-pass).
     pub wideband: u32,
 }
@@ -68,7 +66,6 @@ impl NbState {
         *self = Self::zeroed();
         self.first = 1;
         self.submode = NB_DEFAULT_SUBMODE;
-        self.enh = 1;
         self.seed = 1000;
         self.wideband = u32::from(wideband);
     }
@@ -108,15 +105,15 @@ fn inband(buf: &[u8], bits: &mut Bits, stereo: Option<&mut Stereo>) {
 
 /// `speex_default_user_handler`.
 fn user_inband(buf: &[u8], bits: &mut Bits) {
-    let req = bits.unpack(buf, 4) as i32;
+    let req = bits.unpack(buf, 4);
     bits.advance(5 + 8 * req);
 }
 
-/// Skip one wideband layer header and payload; `Err` on corruption.
-fn skip_wb_layer(buf: &[u8], bits: &mut Bits) {
+/// Skip the rest of a wideband layer; `Err` on corruption.
+fn skip_wb_layer(buf: &[u8], bits: &mut Bits) -> Result<(), Ret> {
     let submode = bits.unpack(buf, 3) as usize;
-    let advance = WB_SKIP[submode & 7] - 4;
-    bits.advance(advance);
+    bits.advance(*WB_SKIP.get(submode).ok_or(-2)?);
+    Ok(())
 }
 
 /// The start of `nb_decode`: find the next narrowband block, handling
@@ -127,12 +124,12 @@ fn read_mode(buf: &[u8], bits: &mut Bits, mut stereo: Option<&mut Stereo>) -> Re
             return Err(-1);
         }
         if bits.unpack(buf, 1) != 0 {
-            skip_wb_layer(buf, bits);
+            skip_wb_layer(buf, bits)?;
             if bits.remaining() < 5 {
                 return Err(-1);
             }
             if bits.unpack(buf, 1) != 0 {
-                skip_wb_layer(buf, bits);
+                skip_wb_layer(buf, bits)?;
                 if bits.unpack(buf, 1) != 0 {
                     // More than two wideband layers.
                     return Err(-2);
@@ -155,7 +152,7 @@ fn read_mode(buf: &[u8], bits: &mut Bits, mut stereo: Option<&mut Stereo>) -> Re
 
 /// Bits of a narrowband frame by sub-mode, header included
 /// (`bits_per_frame` in `modes.c`; null mode: the 5 header bits).
-const BITS_PER_FRAME: [i32; 9] = [5, 43, 119, 160, 220, 300, 364, 492, 79];
+const BITS_PER_FRAME: [u32; 9] = [5, 43, 119, 160, 220, 300, 364, 492, 79];
 
 /// Step over one frame without decoding it, keeping the state that never
 /// converges by itself: the noise generator's seed, the vocoder's
@@ -211,9 +208,8 @@ fn vocoder(
     let amp = math::sqrt((2 * ol_pitch) as f32) * (g * ol_gain);
     let step = ol_pitch.max(1);
     while st.voc_offset < SUBFRAME as i32 {
-        if st.voc_offset >= 0 {
-            exc[st.voc_offset as usize] = amp;
-        }
+        // (Never negative: the loop ends at a sub-frame or more.)
+        exc[st.voc_offset as usize] = amp;
         st.voc_offset += step;
     }
     st.voc_offset -= SUBFRAME as i32;
@@ -255,6 +251,11 @@ pub fn decode(
         for i in 0..FRAME {
             st.exc_buf[EXC + i] = math::rand(innov_gain, &mut st.seed);
         }
+        // Nothing for the high band to fold (the place still holds the last
+        // frame's output).
+        if let Some(save) = innov_save {
+            save.fill(0.0);
+        }
         st.first = 1;
         dsp::iir_mem16_to(&st.exc_buf[EXC..EXC + FRAME], &lpc, &mut out[..FRAME], &mut st.mem_sp);
         return 0;
@@ -267,7 +268,7 @@ pub fn decode(
     }
 
     let mut ol_pitch = 0i32;
-    if sm.lbr_pitch != -1 {
+    if sm.open_pitch {
         ol_pitch = PITCH_START + bits.unpack(buf, 7) as i32;
     }
     let mut ol_pitch_coef = 0.0f32;
@@ -290,21 +291,11 @@ pub fn decode(
         let e = EXC + offset;
         st.exc_buf[e..e + SUBFRAME].fill(0.0);
 
-        let (pit_min, pit_max) = if sm.lbr_pitch != -1 {
-            let margin = sm.lbr_pitch;
-            if margin != 0 {
-                ((ol_pitch - margin + 1).max(PITCH_START), (ol_pitch + margin).min(PITCH_END))
-            } else {
-                (ol_pitch, ol_pitch)
-            }
-        } else {
-            (PITCH_START, PITCH_END)
-        };
-        let _ = pit_max;
+        let pit_min = if sm.open_pitch { ol_pitch } else { PITCH_START };
         let mut exc32 = [0.0f32; SUBFRAME];
         let (pitch, pitch_gain) = match sm.ltp {
-            Ltp::Forced => dsp::forced_pitch_unquant(&mut st.exc_buf, e, &mut exc32, pit_min, ol_pitch_coef),
-            Ltp::ThreeTap(cdbk, gain_bits, pitch_bits) => dsp::pitch_unquant_3tap(
+            None => dsp::forced_pitch_unquant(&mut st.exc_buf, e, &mut exc32, pit_min, ol_pitch_coef),
+            Some((cdbk, gain_bits, pitch_bits)) => dsp::pitch_unquant_3tap(
                 &st.exc_buf,
                 e,
                 &mut exc32,
@@ -315,7 +306,6 @@ pub fn decode(
                 buf,
                 bits,
             ),
-            Ltp::None => (pit_min, [0.0; 3]),
         };
         dsp::sanitize(&mut exc32, -32000.0, 32000.0);
 
@@ -332,10 +322,9 @@ pub fn decode(
                 && (near(best_pitch, 2 * pitch) < 3
                     || near(best_pitch, 3 * pitch) < 4
                     || near(best_pitch, 4 * pitch) < 5))
-            || (0.67 * tmp > best_pitch_gain
-                && (near(2 * best_pitch, pitch) < 3
-                    || near(3 * best_pitch, pitch) < 4
-                    || near(4 * best_pitch, pitch) < 5))
+            // (Then the first condition failed on a multiple, which is the
+            // rest of libspeex's third one.)
+            || 0.67 * tmp > best_pitch_gain
         {
             best_pitch = pitch;
             if tmp > best_pitch_gain {
@@ -351,20 +340,15 @@ pub fn decode(
             _ => ol_gain,
         };
         match sm.innov {
-            Innov::Split(p) => dsp::split_cb_unquant(&mut innov, &p, buf, bits),
-            Innov::Noise => dsp::noise_unquant(&mut innov, &mut st.seed),
-            Innov::None => {}
+            Some(p) => dsp::split_cb_unquant(&mut innov, &p, buf, bits),
+            None => dsp::noise_unquant(&mut innov, &mut st.seed),
         }
         for v in &mut innov {
             *v *= ener;
         }
-        if sm.double_codebook {
+        if let Some(p) = sm.innov.filter(|_| sm.double_codebook) {
             let mut innov2 = [0.0f32; SUBFRAME];
-            match sm.innov {
-                Innov::Split(p) => dsp::split_cb_unquant(&mut innov2, &p, buf, bits),
-                Innov::Noise => dsp::noise_unquant(&mut innov2, &mut st.seed),
-                Innov::None => {}
-            }
+            dsp::split_cb_unquant(&mut innov2, &p, buf, bits);
             let s = 0.454_545 * ener;
             for (a, b) in innov.iter_mut().zip(&innov2) {
                 *a += s * b;
@@ -387,7 +371,7 @@ pub fn decode(
 
     // Enhancer (or plain copy): the output lags the excitation by one
     // sub-frame.
-    if st.enh != 0 && sm.comb_gain > 0.0 {
+    if sm.comb_gain > 0.0 {
         let (o1, o2) = out[..FRAME].split_at_mut(2 * SUBFRAME);
         dsp::multicomb(&st.exc_buf, EXC - SUBFRAME, o1, 2 * SUBFRAME, best_pitch, 40, sm.comb_c1, sm.comb_c2);
         dsp::multicomb(&st.exc_buf, EXC + SUBFRAME, o2, 2 * SUBFRAME, best_pitch, 40, sm.comb_c1, sm.comb_c2);

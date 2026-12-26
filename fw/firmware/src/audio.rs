@@ -425,6 +425,8 @@ static CODEC_FLOOR: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8:
 static LOSSES: critical_section::Mutex<core::cell::Cell<orpheus_power::governor::Losses>> =
     critical_section::Mutex::new(core::cell::Cell::new(orpheus_power::governor::Losses::new()));
 
+/// The track's rate is above 48 kHz (`governor::Input::high_rate`).
+pub static HIGH_RATE: AtomicBool = AtomicBool::new(false);
 /// The DSP chain works (the last [`dsp_clock_floor`]'s argument).
 static DSP_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// A picture decodes (the card task, [`boost`]).
@@ -464,11 +466,12 @@ fn dsp_clock_floor(dsp_active: bool) {
 fn track_clock(floor: u8) {
     critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
     CODEC_FLOOR.store(floor, Ordering::Relaxed);
+    HIGH_RATE.store(false, Ordering::Relaxed);
 }
 
 /// Sound was lost. Unless a request's or a chore's card work was just
-/// before, a second time soon raises the track's floor
-/// (`governor::Losses`).
+/// before, a second time soon raises the track's floor, above 48 kHz the
+/// first time at Turbo (`governor::Losses`).
 #[cold]
 #[inline(never)]
 fn lost_sound() {
@@ -479,7 +482,7 @@ fn lost_sound() {
     let up = critical_section::with(|cs| {
         let c = LOSSES.borrow(cs);
         let mut l = c.get();
-        let up = l.lost(now_ms, atj2157_hal::clock::current());
+        let up = l.lost(now_ms, atj2157_hal::clock::current(), HIGH_RATE.load(Ordering::Relaxed));
         c.set(l);
         up
     });
@@ -2324,6 +2327,7 @@ fn track_starts(
     // A new track, any speed again.
     out.cap = NO_CAP;
     out.keep = Keep::new(info.rate, track_floor(d, info.rate));
+    HIGH_RATE.store(info.rate > 48_000, Ordering::Relaxed);
     media::player_update(|p| p.cap_speed(NO_CAP));
     critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
     out.keep.asked = media::speed();

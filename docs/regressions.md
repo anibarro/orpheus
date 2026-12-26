@@ -241,6 +241,7 @@ then passed with it).
 | Authenticator without its journal sector (dual layout, or the sector taken): after a write that failed it went on as unlocked, then said "wrong PIN" to the right one | 12-26 | VER-2 | `orpheus-otp` `tests/faults.rs::regress_failed_write_without_a_journal_says_damaged` | new |
 | Authenticator: a failed rewrite of the attempt bitmap showed "unlocked" with no code readable, and no PIN was taken until the next start | 12-26 | VER-2 | `orpheus-otp` `tests/faults.rs::regress_failed_compaction_reads_the_vault_again` | new |
 | Authenticator: the service would have set up a new vault over one of newer firmware or one that could not be read (no screen offered it) | 12-26 | VER-2 | `orpheus-otp` `service::tests::regress_set_up_over_a_vault_that_did_not_load` | new |
+| Ogg Vorbis with a page missing: between two pages that both began in the middle of a packet, halves of two packets were decoded as one (noise), and a rest without its beginning was taken for a packet | 12-26 | VER-2 | `orpheus-ogg` `tests::ranges::regress_a_missing_page_costs_its_packets_only`, `orpheus-codec-vorbis` `tests::regress_a_missing_page_is_a_gap_not_noise` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

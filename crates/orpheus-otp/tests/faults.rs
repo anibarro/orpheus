@@ -13,7 +13,7 @@
 
 use embassy_futures::block_on;
 use orpheus_otp::service::{Authenticator, Event, SCRATCH, State};
-use orpheus_otp::vault::SECTOR;
+use orpheus_otp::vault::{SECTOR, Vault};
 use orpheus_otp::{Entry, Storage};
 
 const DEV: &[u8] = b"fault-device";
@@ -350,4 +350,61 @@ fn regress_fault_while_the_journal_is_copied() {
             assert_eq!(r, Some((before.clone(), false)), "call {k}, {fault:?}");
         }
     }
+}
+
+/// A fault can leave the journal of a finished write behind. Wiping takes
+/// it along, or the next start would bring the accounts back; the next
+/// write takes its place, or the next start would undo it.
+#[test]
+fn a_journal_left_behind_does_not_come_back() {
+    let begin = vault(true);
+    let mut n = begin.clone();
+    n.arm(None);
+    let mut a = start(&mut n);
+    enter(&mut a, PIN);
+    assert!((CHANGES[0].1)(&mut a));
+    drop(a);
+    let calls = n.calls;
+    let mut left = 0;
+    for k in 0..calls {
+        for fault in [Fault::Refused, Fault::Late, Fault::Lost] {
+            let at = format!("call {k}, {fault:?}");
+            let mut n = begin.clone();
+            n.arm(Some((k, fault)));
+            let mut a = start(&mut n);
+            enter(&mut a, PIN);
+            (CHANGES[0].1)(&mut a);
+            drop(a);
+            n.arm(None);
+            left += u32::from(n.mem[SECTOR..].iter().any(|&b| b != 0xFF));
+            // What the app has in its hands goes on with it; here without
+            // the start that would tidy up.
+            let mut wiped = n.clone();
+            let mut v = Vault::new(&mut wiped);
+            block_on(v.wipe()).unwrap();
+            drop(v);
+            assert!(wiped.mem[..SECTOR].iter().all(|&b| b == 0xFF), "{at}");
+            let a = start(&mut wiped);
+            assert_eq!(a.state(0), State::Absent, "{at}");
+            drop(a);
+
+            // The same fault, and the session goes on with a deletion.
+            let mut n = begin.clone();
+            n.arm(Some((k, fault)));
+            let mut a = start(&mut n);
+            enter(&mut a, PIN);
+            (CHANGES[0].1)(&mut a);
+            if !matches!(a.state(0), State::Unlocked { .. }) {
+                let _ = block_on(a.load(0));
+                enter(&mut a, PIN);
+            }
+            let before = entries(&mut a);
+            assert!((CHANGES[1].1)(&mut a), "{at}");
+            assert_eq!(entries(&mut a), before[1..], "{at}");
+            drop(a);
+            n.arm(None);
+            assert_eq!(open(&mut start(&mut n)), Some((before[1..].to_vec(), false)), "{at}");
+        }
+    }
+    assert!(left > 0, "no fault leaves a journal");
 }

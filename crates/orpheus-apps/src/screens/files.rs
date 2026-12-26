@@ -337,7 +337,8 @@ impl FilesScreen {
             {
                 Nav::Push(super::UPDATE, Arg(0))
             }
-            EntryKind::Firmware => notice(Notice::NotYetSettings),
+            // The Update screen lists the card's files.
+            EntryKind::Firmware => Nav::Push(super::UPDATE, Arg(0)),
             EntryKind::Other => notice(Notice::Unsupported),
         }
     }

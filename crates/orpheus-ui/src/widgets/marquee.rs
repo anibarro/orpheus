@@ -76,6 +76,10 @@ impl Marquee {
             self.since = now;
         }
         self.over = over;
+        #[cfg(feature = "text-trace")]
+        if over > 0 {
+            crate::trace::moves();
+        }
         self.step(g, now)
     }
 

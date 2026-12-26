@@ -845,7 +845,9 @@ driver exists because it is much faster than reboot cycles.
   and fails above the budget of `tests/per-step/rules.toml`: 60 loads for a
   step, 150 for a join, `[[over]]` with a reason where the code alone is
   more. It names the pairs and proposes the line where the smaller function of
-  the worst pair does least harm. The remedies: `first` of a bank (resident.toml),
+  the worst pair does least harm. A paged function called more than 100 times in a step
+  must lie in a cluster or a bank: elsewhere each link puts it on another
+  line. The remedies: `first` of a bank (resident.toml),
   a cluster with `at_lines` (hot.toml). It also counts the faults that only
   map a page again: code in turns on more than the pager's six regions.
   When the image has lost functions that the traces need, the check says so:

@@ -74,8 +74,7 @@ pub const SHORT: usize = 23;
 /// Bookmarks the player keeps.
 pub const BOOKMARKS: usize = orpheus_player::store::MAX_BOOKMARKS;
 /// Files of the playback state (only `/.orpheus/` is writable).
-pub const QUEUE_FILE: &str = "/.orpheus/queue.bin";
-pub const PLAYER_FILE: &str = "/.orpheus/player.bin";
+pub use orpheus_player::card::{PLAYER_FILE, QUEUE_FILE};
 
 /// Folders up to this many entries are indexed at once when the card task
 /// is idle (one or two scratch runs), instead of in the background.

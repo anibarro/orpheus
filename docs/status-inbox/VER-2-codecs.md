@@ -117,9 +117,6 @@ pair is 0 and the second is not; aac's and opus' remaining arms.
 
 ## Seen, not changed
 
-* Vorbis: page sequence numbers are not looked at. A page missing between two
-  that continue one packet gives one packet of noise.
-* An MP3 joined from two ends where the first one's frame count says.
 * Mono 24-bit FLAC in verbatim blocks of 8,192 samples needs more than a 16 KiB
   ring.
 * `cargo xtask cover --help` still runs everything (`cover.rs` is not this
@@ -127,9 +124,8 @@ pair is 0 and the second is not; aac's and opus' remaining arms.
 
 ## Not done
 
-* dsp, meta, midi, library, index, books, update, otp: the next groups.
-* The notices "Too fast, now …" through `player_changed`: waits for the merge of
-  `integration-2026-12`.
+* dsp, meta, midi, library, index, books: the next groups. The missing Vorbis
+  page, joined MP3s, the notices, update and otp: `VER-2-update-otp.md`.
 
 ## For the player
 

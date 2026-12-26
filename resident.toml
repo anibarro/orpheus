@@ -225,12 +225,6 @@ symbols = [
     "firmware::audio::trace_write::*",
     # USB Drive's CD commands (a computer asks them once per disc).
     "<orpheus_usb::msc::scsi::Scsi>::mmc",
-    # Names in a folder made, changed or deleted: once per file, a card job.
-    # Not in `games-io`'s path either (its `stop`).
-    "*Volume<*>::create_entry::*",
-    "*Volume<*>::create_dir::*",
-    "*Volume<*>::rename::*",
-    "*Volume<*>::remove::*",
     # The playlists' card work (feature `playlists`): entries looked up in
     # steps with the card chores' budget, nothing per audio block.
     "orpheus_playlist::*",
@@ -412,6 +406,16 @@ symbols = [
     # Bulk uploads (`fput N`): one pass per 16 KiB piece, the data by DMA.
     "*firmware::usbdev::upload_pump*",
     "?firmware::audio::bulk_feed*", # inlined into its callers
+    # Names in a folder made, changed or deleted: once per file, a card job.
+    # Not in `games-io`'s path either (its `stop`). Last, so that they are
+    # back in the code window first: they read the file's name letter by
+    # letter, often a constant (`/.orpheus/books/library.bin`), which in
+    # the rodata window may be on their line (145 loads in a step of the
+    # library's search instead of 74, 2026-12-26; `xtask per-step`).
+    "*Volume<*>::create_entry::*",
+    "*Volume<*>::create_dir::*",
+    "*Volume<*>::rename::*",
+    "*Volume<*>::remove::*",
 ]
 # Never cold: an update's data path, which runs once per byte or per
 # 64-byte block over the whole 1.3 MB image (PG-2b, 2026-11-27). Cold, the

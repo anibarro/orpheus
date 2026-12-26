@@ -43,6 +43,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod card;
 pub mod image;
 pub mod queue;
 pub mod shuffle;

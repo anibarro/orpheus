@@ -115,6 +115,9 @@ Performance, key `0x0C07`, was removed and its key retired):
   until M13, U-PWR-6) says carries the measured demand (busy share × MHz)
   for the least power — the current level while it fills ≤ 75 %, another
   only if it fills ≤ 60 % — after two steps in a row asking for less.
+  Above 48 kHz the step `Max` → `Turbo` is taken at ≤ 70 % (the trial starts
+  these tracks at `Max`); one half lost at `Turbo` then takes the track back
+  to `Max` for its rest (2026-12-26, not yet proven on the player).
   Nothing to do → the peripherals' minimum (`Low`, 24 MHz; `Base` with
   USB connected until U-PWR-5 is answered).
 * **Battery saver**: pinned at the peripherals' minimum whatever the load;

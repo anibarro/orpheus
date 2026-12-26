@@ -38,8 +38,8 @@ fn regress_long_titles_ran_for_ever() {
         ("a list with the strip", "set:queue=podcast prev ok"),
         ("a row of Up next", "set:queue=podcast goto:NowPlaying down*3"),
         ("a row of a folder", "goto:Files down*2 ok down ok wait:300"),
-        ("a settings row", "prev ok down*3 ok down*2"),
-        ("a menu's row", "next down ok ok wait:300 menu down"),
+        ("a settings row", "set:0x1001=1 prev ok down*8 ok down"),
+        ("a menu's row", "set:0x1001=2 goto:Files down*2 ok menu down*3"),
         ("a menu over a long title", "set:queue=podcast goto:NowPlaying menu"),
         ("a dialog over a long row", "goto:Files down*2 ok down ok wait:300 menu down*6 ok"),
         ("the quick panel", "set:queue=podcast hold:menu"),
@@ -79,7 +79,7 @@ fn a_resting_title_starts_again() {
     let mut s = sim("set:queue=podcast");
     rest(&mut s);
     assert!(moves(&mut s, "prev ok"), "the strip of another screen");
-    let mut s = sim("prev ok down ok down*3");
+    let mut s = sim("set:0x1001=1 prev ok down*8 ok down");
     rest(&mut s);
     assert!(moves(&mut s, "down up"), "the focus came back");
 }

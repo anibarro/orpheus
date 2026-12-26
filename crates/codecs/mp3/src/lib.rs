@@ -10,7 +10,8 @@
 //!   (a frame is accepted when the next header matches, or once locked),
 //!   ID3v1/ID3v2/APE tags in the stream skipped, Xing/Info/VBRI frames
 //!   parsed and not decoded, gapless trims from the LAME tag applied exactly
-//!   as ffmpeg does (start: encoder delay + 529; end: padding − 529),
+//!   as ffmpeg does (start: encoder delay + 529; end: padding − 529);
+//!   files joined with `cat` play on behind the first one's count,
 //!   sample-exact seeking through a sparse frame index plus header walking,
 //!   with the bit reservoir and overlap primed by decoding (and
 //!   discarding) enough frames before the target: at least a full
@@ -80,6 +81,11 @@ const DECODER_DELAY: u64 = 529;
 const MAX_FRAME: usize = 1536;
 /// The longest header of a tag (APEv2).
 const TAG_HEAD: usize = 32;
+/// A file this much longer than its first frame's tag says may hold another
+/// one behind (parts joined with `cat`): looked at where the count ends.
+const MORE_MIN: u64 = 16 << 10;
+/// Frames in a row that make what lies behind the count sound.
+const MORE_CHAIN: usize = 4;
 /// Larger than any APEv2 tag of sense: a header that says more is damaged.
 const MAX_APE_TAG: u32 = 16 << 20;
 /// Sparse seek index entries (frame number, byte offset).
@@ -175,6 +181,8 @@ struct Head {
     /// known) — both in decoder output samples per channel.
     delay: u64,
     end: Option<u64>,
+    /// The file is much longer than the tag says.
+    more: bool,
 }
 
 fn parse_head(src: &dyn ByteSource, hint: &ContainerInfo) -> Result<Head, OpenError> {
@@ -209,7 +217,14 @@ fn parse_head(src: &dyn ByteSource, hint: &ContainerInfo) -> Result<Head, OpenEr
         }
         (None, None) => (0, tag.frames.map(|f| u64::from(f) * spf)),
     };
-    let frames = end.map(|e| e.saturating_sub(delay));
+    // What the file has from the tag's frame on, against what the tag says.
+    let rest = src.len().unwrap_or(0).saturating_sub(src.position() + off as u64);
+    let bytes = tag.bytes.map_or(u64::MAX, u64::from);
+    let more = end.is_some() && rest > bytes.saturating_add(MORE_MIN);
+    // Twice as long and more is no tag: joined files, whose length is
+    // estimated from the first one's.
+    let scale = if more && rest / 2 >= bytes { (rest, bytes) } else { (1, 1) };
+    let frames = end.map(|e| (e.saturating_sub(delay)).saturating_mul(scale.0) / scale.1);
     let bitrate = match (tag.bytes, tag.frames) {
         (Some(b), Some(f)) => (u64::from(b) * 8 * u64::from(hdr.rate) / (u64::from(f) * spf)) as u32,
         _ => hdr.bitrate * 1000,
@@ -228,7 +243,38 @@ fn parse_head(src: &dyn ByteSource, hint: &ContainerInfo) -> Result<Head, OpenEr
         bitrate,
         codec: CodecId::Mp3,
     };
-    Ok(Head { off, hdr, len, tag, info, delay, end })
+    Ok(Head { off, hdr, len, tag, info, delay, end, more })
+}
+
+/// What lies at the read position, behind the end the tag gives.
+enum Behind {
+    /// Not known before this many bytes are there.
+    Need(usize),
+    /// Several frames of the stream's kind in a row, or some and the end.
+    Sound,
+    Other,
+}
+
+/// At a frame behind the end that the first frame's tag gives, in a file
+/// that is much longer: is there more sound, or was that a chance match?
+//
+// (Once per file; `resident.toml` leaves `parse_head*` in the flash.)
+#[inline(never)]
+fn parse_heads_behind(src: &dyn ByteSource, lock: &MpegHeader) -> Behind {
+    let v = View::peek(src, src.available().min(MAX_PEEK)).unwrap_or_default();
+    let mut at = 0;
+    for _ in 0..MORE_CHAIN {
+        if at == v.len() && src.at_end() {
+            break;
+        }
+        if at + 4 > v.len() && !src.at_end() {
+            return Behind::Need(at + 4);
+        }
+        let h = v.array::<4>(at).and_then(MpegHeader::parse);
+        let Some(h) = h.filter(|h| h.bitrate != 0 && lock.compatible(h)) else { return Behind::Other };
+        at += h.frame_len(0) as usize;
+    }
+    Behind::Sound
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -272,6 +318,8 @@ pub struct Mp3Decoder<'a> {
     pos: u64,
     delay: u64,
     end: Option<u64>,
+    /// There may be more sound behind `end`.
+    more: bool,
     /// After a seek: decoder position from which output is handed out.
     skip_to: u64,
     /// Pending output range in `pcm`.
@@ -450,6 +498,7 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
             pos: 0,
             delay: h.delay,
             end: h.end,
+            more: h.more,
             skip_to: 0,
             out: (0, 0),
             skip: 0,
@@ -470,7 +519,10 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
                 self.out = (0, 0);
                 return Ok(Step::Pcm(PcmBlock::I16(&mut self.pcm[s..e])));
             }
-            if self.ended {
+            let hi = self.end.unwrap_or(u64::MAX);
+            let past = self.pos >= hi;
+            if self.ended || past && !self.more {
+                self.ended = true;
                 return Ok(Step::EndOfStream);
             }
             let (len, h) = match self.find(src) {
@@ -482,6 +534,18 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
                 }
                 Found::Junk => return Err(DecodeError::Corrupt),
             };
+            if past {
+                match parse_heads_behind(src, &self.lock) {
+                    Behind::Need(n) => return Ok(Step::NeedData(n)),
+                    // The tag was only the first of joined files.
+                    Behind::Sound => {
+                        self.end = None;
+                        self.info.frames = None;
+                    }
+                    Behind::Other => self.more = false,
+                }
+                continue;
+            }
             let offset = src.position() - self.audio_start;
             let spf = self.decode_frame(src, len, &h);
             src.consume(len);
@@ -490,11 +554,6 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
             let start = self.pos;
             self.pos += self.spf;
             let lo = self.delay.max(self.skip_to);
-            let hi = self.end.unwrap_or(u64::MAX);
-            if start >= hi {
-                self.ended = true;
-                return Ok(Step::EndOfStream);
-            }
             let s = lo.saturating_sub(start).min(spf as u64) as usize;
             let e = hi.saturating_sub(start).min(spf as u64) as usize;
             if e > s {

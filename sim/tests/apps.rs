@@ -84,7 +84,7 @@ fn toggles_flip_in_place() {
 fn factory_reset_asks_with_safe_focus() {
     let mut s = sim("prev ok down*2 ok ok up*3 back back");
     assert_eq!(s.sys.settings.get(id::BRIGHTNESS), 9);
-    run(&mut s, "down*9 ok down*4 ok");
+    run(&mut s, "down*9 ok down*3 ok");
     assert!(s.shell.dialog_open());
     run(&mut s, "ok");
     assert_eq!(s.sys.settings.get(id::BRIGHTNESS), 9, "OK on the safe button resets nothing");
@@ -136,11 +136,11 @@ fn power_menu_actions() {
     assert!(s.sys.log.contains(&Logged::Power(PowerRequest::PowerOff)));
     let s = sim("hold:power down*2 ok expect-screen:Home");
     assert!(s.shell.gate.locked, "Lock keys");
-    let mut s = sim("hold:power down*4 ok");
+    let mut s = sim("set:dual=1 hold:power down*4 ok");
     assert!(s.shell.dialog_open(), "start original firmware asks first");
     run(&mut s, "next ok");
     assert!(s.sys.log.contains(&Logged::Power(PowerRequest::StartOriginal)));
-    let s = sim("set:dual=0 hold:power down*4 ok next ok");
+    let s = sim("hold:power down*4 ok next ok");
     assert!(s.sys.log.contains(&Logged::Power(PowerRequest::Recovery)), "no dual boot: row 5 is recovery");
 }
 

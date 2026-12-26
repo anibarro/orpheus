@@ -44,7 +44,7 @@ While the image is shown, the card belongs to the computer: music,
 Files, Pictures and the Recorder wait. **Back** disconnects; eject the
 drive on the computer first. Ejecting it on the computer also ends it.
 You can also open USB Drive from **Files** (OK on a disk image) or from
-the "computer connected" question (**Present disk image…**).
+the "computer connected" question (**Disk image…**).
 
 ## Test images
 

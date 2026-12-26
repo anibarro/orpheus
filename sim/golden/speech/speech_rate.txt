@@ -17,14 +17,14 @@
    9900 stop
    9900 say Hold delay, 0.5 s, submenu, 2 of 13
   10000 stop
-  10000 say Key repeat, Normal, submenu, 3 of 13
+  10000 say Key rate, Normal, submenu, 3 of 13
   10100 stop
   10100 say Screen reader, switch, on, 4 of 13
   10200 stop
-  10200 say Speech rate, 1.0 times, submenu, 5 of 13
+  10200 say Speed, 1.0 times, submenu, 5 of 13
   12800 stop
   12860 earcon enter
-  12860 say Speech rate. 1.0 times, adjustable
+  12860 say Speed. 1.0 times, adjustable
   15400 stop
   15400 say 1.25 times
   15500 stop
@@ -34,5 +34,5 @@
   15700 stop
   15700 say 2.0 times
   17360 earcon back
-  17360 say Accessibility. Speech rate, 2.0 times, submenu, 5 of 13
-audio 16000 Hz mono, 326032 samples, fnv64 c4cefc2a9699b840
+  17360 say Accessibility. Speed, 2.0 times, submenu, 5 of 13
+audio 16000 Hz mono, 325872 samples, fnv64 405437fd70285750

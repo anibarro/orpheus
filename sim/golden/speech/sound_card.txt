@@ -6,7 +6,7 @@
    2500 stop
    2500 say File transfer, 2 of 6
    2600 stop
-   2600 say Present disk image, 3 of 6
+   2600 say Disk image, 3 of 6
    2700 stop
    2700 say Keyboard, 4 of 6
    2800 stop
@@ -52,4 +52,4 @@
   48820 earcon back
   48820 say Home. Music, button, 1 of 13
   51731 say The microphone is no longer recorded
-audio 16000 Hz mono, 863952 samples, fnv64 0e5189780b552d92
+audio 16000 Hz mono, 863952 samples, fnv64 08c85e3d0280299b

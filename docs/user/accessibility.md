@@ -13,7 +13,7 @@ page: [screen reader](screen-reader.md).
 |---|---|---|
 | **Text size** | Normal, Large, Extra large | Large uses a 16 px font; Extra large doubles the normal font. Lists show five, four or three rows |
 | **Hold delay** | 0.5 s (at first), 0.75 s, 1 s, 1.5 s, 2 s | How long a key must stay down to count as held |
-| **Key repeat** | Normal, Slow, Slower | How fast a held key repeats: Normal 8 a second rising to 30, Slow 4 rising to 10, Slower a steady 2 a second |
+| **Key rate** | Normal, Slow, Slower | How fast a held key repeats: Normal 8 a second rising to 30, Slow 4 rising to 10, Slower a steady 2 a second |
 
 The rows after these belong to the [screen reader](screen-reader.md).
 
@@ -40,12 +40,12 @@ See [keys](keys.md).
 
 ## High contrast
 
-Settings › Display › Theme has **White on black** and **Black on white**.
+Settings › Display › Theme has **White/black** and **Black/white**.
 All text is drawn at a contrast of at least 7:1; the accent colour setting
 is ignored. In the Dark and Light themes the value in a highlighted row is
 fainter; choose a high-contrast theme if it is hard to read.
 
-![Settings in Black on white](../shots/a11y_settings_contrast_light.png)
+![Settings in Black/white](../shots/a11y_settings_contrast_light.png)
 
 ## Reduced motion
 

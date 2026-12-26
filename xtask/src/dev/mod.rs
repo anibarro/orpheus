@@ -17,6 +17,7 @@ mod script;
 pub(crate) mod soak;
 mod stage;
 mod suite;
+mod usage;
 mod usbimage;
 mod usbtest;
 
@@ -264,6 +265,16 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     if sub == "help" {
         print!("{HELP}");
         return Ok("help".into());
+    }
+    // Before the lock and the port: `slots --help` once ran `slots`, which
+    // restarts the player into USB recovery (2026-12-25).
+    match usage::check(&sub, args.rest()) {
+        usage::Verdict::Run => {}
+        usage::Verdict::Help => {
+            print!("{}", usage::help_of(HELP, &sub));
+            return Ok("help; nothing sent".into());
+        }
+        usage::Verdict::Refuse(why) => bail!("{why}; nothing sent\n{}", usage::help_of(HELP, &sub)),
     }
     let _lock = DeviceLock::take()?;
     dispatch(&sub, args)

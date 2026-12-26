@@ -86,7 +86,17 @@ not fit beside the playback clusters.
 
 ## Checks run
 
-Being run on this commit.
+On the merge `69338ce3`, passed: host tests of the workspace, golden images,
+`settings-matrix --check`, `site --check`, fmt and clippy of both workspaces
+(the firmware also with `ir`), the firmware build with `size --check`,
+`stack --check`, `check-resident` and `bank-run` (static, emulated, other
+slot). `tests/banks/frames.py`: 1.0 to 1.7 changes of bank per UI loop, none
+on Home, Now Playing, Files, Settings and the quick panel. Its Solitaire
+figure (31.5) is too high: it counts calls that the firmware has inlined.
+
+`proto_records` was fuzzed for 60 s before the merge, not again after it.
+Not run: the full gate, the other fuzz targets, ASan, coverage, the browser
+build. Nothing ran on a player.
 
 ## Not covered
 

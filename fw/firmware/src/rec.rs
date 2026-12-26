@@ -1427,8 +1427,7 @@ fn delete_now(vol: &mut Vol, cx: &mut core::task::Context<'_>, f: FileRef) -> bo
         let mut b = [0u8; orpheus_library::journal::FIXED];
         let n = orpheus_library::journal::Row::remove(Locator { dir: f.dir, index: f.index }, hash)
             .encode(&mut b);
-        if let Ok(mut j) = spin(cx, vol.open(orpheus_library::journal::PATH, OpenMode::Create)) {
-            j.set_position(j.size());
+        if let Ok(mut j) = spin(cx, vol.open_append(orpheus_library::journal::PATH)) {
             let _ = spin(cx, vol.write(&mut j, &b[..n]));
             let _ = spin(cx, vol.close(j));
         }

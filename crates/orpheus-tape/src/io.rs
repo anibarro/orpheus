@@ -1228,8 +1228,7 @@ async fn append<D: BlockDevice>(vol: &mut Volume<'_, D>, path: &str, bytes: &[u8
     if let Some(dir) = path.rsplit_once('/').map(|(d, _)| d) {
         make_dirs(vol, dir).await;
     }
-    if let Ok(mut f) = vol.open(path, OpenMode::Create).await {
-        f.set_position(f.size());
+    if let Ok(mut f) = vol.open_append(path).await {
         let _ = vol.write(&mut f, bytes).await;
         let _ = vol.close(f).await;
     }

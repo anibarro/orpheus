@@ -605,6 +605,32 @@ impl<D: BlockDevice> Volume<'_, D> {
     /// those of [`Volume::reserve`] if the length does not change. exFAT extends by allocation only (the new range
     /// reads as zeros through the valid-data length); FAT zero-fills.
     pub async fn set_len(&mut self, f: &mut File, len: u64) -> Result<(), D::Error> {
+        self.resize(f, len, true).await
+    }
+
+    /// Open a file to add to its end, creating it empty if missing.
+    ///
+    /// For the player's own logs. On exFAT a file can be longer than what
+    /// was ever written of it (its valid-data length); the player's logs
+    /// never are, so such an entry is damaged or another system's. The file
+    /// then ends where its content does, and that is where the next write
+    /// goes: filling a gap of gigabytes with zeros would hold the card for
+    /// minutes. The clusters behind are not freed: by a damaged length they
+    /// may be other files' (at worst they stay marked used until a file
+    /// system check). FAT has no such length.
+    pub async fn open_append(&mut self, path: &str) -> Result<File, D::Error> {
+        let mut f = self.open(path, OpenMode::Create).await?;
+        if f.valid < f.size {
+            let end = f.valid;
+            self.resize(&mut f, end, false).await?;
+        }
+        f.pos = f.size;
+        Ok(f)
+    }
+
+    /// [`Volume::set_len`]; without `free` a shorter file's last clusters
+    /// stay marked used.
+    async fn resize(&mut self, f: &mut File, len: u64, free: bool) -> Result<(), D::Error> {
         if f.flags & WRITE == 0 {
             return Err(Error::ReadOnly);
         }
@@ -678,6 +704,9 @@ impl<D: BlockDevice> Volume<'_, D> {
             // The new end on the card before any of the tail is free: the
             // two can be in different FAT sectors, written in either order.
             self.fat_sync(last).await?;
+        }
+        if !free {
+            return Ok(());
         }
         if contig {
             self.free_chain(tail, Some(old - keep)).await?;

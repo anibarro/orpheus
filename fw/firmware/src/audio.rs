@@ -4012,9 +4012,8 @@ pub(crate) async fn drain_flush_rows(vol: &mut Volume<'static, Card>, buf: &mut 
     let mut path = [0u8; 64];
     let Some((n, rows, pl)) = crate::drain::begin_write(buf, &mut path) else { return };
     let ok = match path.get(..pl).map(core::str::from_utf8) {
-        Some(Ok(p)) => match vol.open(p, OpenMode::Create).await {
+        Some(Ok(p)) => match vol.open_append(p).await {
             Ok(mut f) => {
-                f.set_position(f.size());
                 let wrote = vol.write(&mut f, buf.get(..n).unwrap_or(&[])).await.is_ok();
                 vol.close(f).await.is_ok() && wrote && vol.flush().await.is_ok()
             }
@@ -4091,9 +4090,8 @@ async fn trace_write(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
     let mut path = [0u8; 48];
     let Some((n, pl)) = crate::sensor::begin_trace_write(buf, &mut path) else { return };
     if let Some(Ok(p)) = path.get(..pl).map(core::str::from_utf8)
-        && let Ok(mut f) = vol.open(p, OpenMode::Create).await
+        && let Ok(mut f) = vol.open_append(p).await
     {
-        f.set_position(f.size());
         let _ = vol.write(&mut f, buf.get(..n).unwrap_or(&[])).await;
         let _ = vol.close(f).await;
         let _ = vol.flush().await;

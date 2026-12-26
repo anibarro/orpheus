@@ -3,11 +3,15 @@
 //! card (`orpheus-fs`): host-tested here, used by the firmware's card task
 //! and the simulator.
 //!
-//! A file is written under another name (a project's is `SEQnn.NEW`, an
-//! export's [`TMP`]) and takes its own when it is complete: a full card, an
-//! export that is ended or a reset in the middle leaves the file of before.
-//! A reset just between the two names leaves a complete `SEQnn.NEW` alone:
-//! reading the list gives it its name ([`find`]). The open project is written in pieces
+//! **A save never loses the project.** It is written as `SEQnn.NEW` and
+//! synced; the file of before becomes `SEQnn.OLD`, the new one `SEQnn.OSQ`,
+//! and when that is synced the old one goes. Wherever a reset cuts this off,
+//! one of the three is a whole project (its CRC says so): reading the list
+//! or opening it takes the newest whole one and puts the names right
+//! ([`mend`]), which may be cut off anywhere too. An export is written as
+//! [`TMP`] and takes its name when it is complete.
+//!
+//! The open project is written in pieces
 //! ([`orpheus_seq::file::Saver`]) while the screens may edit it and it may
 //! play; between two pieces nothing is borrowed ([`OpenProject`]).
 
@@ -44,48 +48,89 @@ pub fn path(name: &[u8; 9]) -> StrBuf<24> {
     p
 }
 
-/// The name of project `no` while it is written.
-fn new_name(no: u8) -> [u8; 9] {
+/// Project `no` while it is written, and the one of before until the new
+/// one has its name.
+const NEW: &[u8; 3] = b"NEW";
+const OLD: &[u8; 3] = b"OLD";
+
+fn other_name(no: u8, ext: &[u8; 3]) -> [u8; 9] {
     let mut n = file_name(no);
-    n[6..].copy_from_slice(b"NEW");
+    n[6..].copy_from_slice(ext);
     n
 }
 
-/// Every project file's number, in the folder's order; with `new`, of the
-/// ones left half written.
-async fn numbers<D: BlockDevice>(vol: &mut Volume<'_, D>, new: bool, mut f: impl FnMut(u8)) {
+/// The number of every project file, in the folder's order, and of every
+/// one under one of its other names (`true`): a number may come twice.
+async fn numbers<D: BlockDevice>(vol: &mut Volume<'_, D>, mut f: impl FnMut(u8, bool)) {
     let Ok(mut cur) = vol.open_dir(DIR).await else { return };
     let mut e = DirEntry::new();
     while let Ok(true) = vol.read_dir(&mut cur, &mut e).await {
         if e.is_dir() {
             continue;
         }
-        let no = if new {
-            (1..=MAX_FILE_NO).find(|&no| e.name().as_bytes().eq_ignore_ascii_case(&new_name(no)))
-        } else {
-            parse_file_name(e.name())
-        };
-        if let Some(no) = no {
-            f(no);
+        if let Some(no) = parse_file_name(e.name()) {
+            f(no, false);
+        } else if let Some((stem, ext)) = e.name().split_at_checked(6)
+            && (ext.as_bytes().eq_ignore_ascii_case(NEW) || ext.as_bytes().eq_ignore_ascii_case(OLD))
+        {
+            let mut n = StrBuf::<9>::new();
+            n.push_str(stem);
+            n.push_str("OSQ");
+            if let Some(no) = parse_file_name(n.as_str()) {
+                f(no, true);
+            }
         }
     }
 }
 
-/// A save that a reset cut off: complete and without its old file, it gets
-/// its name; else it goes.
-async fn rescue<D: BlockDevice>(vol: &mut Volume<'_, D>, buf: &mut [u8]) {
-    let mut left = None;
-    numbers(vol, true, |no| left = Some(no)).await;
-    let Some(no) = left else { return };
-    let (from, to) = (path(&new_name(no)), path(&file_name(no)));
-    let keep = matches!(vol.exists(to.as_str()).await, Ok(false)) && complete(vol, from.as_str(), buf).await;
-    let done = if keep {
-        vol.rename(from.as_str(), to.as_str()).await.is_ok()
+/// Project `no` under its own name again, after a save that was cut off:
+/// the newest of its files that is whole; the others go. True: no file has
+/// another name of it any more. Nothing is removed before a whole one has
+/// been read, and a cut leaves that one.
+pub async fn mend<D: BlockDevice>(vol: &mut Volume<'_, D>, no: u8, buf: &mut [u8]) -> bool {
+    let (new, own, old) = (path(&other_name(no, NEW)), path(&file_name(no)), path(&other_name(no, OLD)));
+    let mut there = [false; 2];
+    for (is, p) in there.iter_mut().zip([&new, &old]) {
+        match vol.exists(p.as_str()).await {
+            Ok(x) => *is = x,
+            Err(_) => return false,
+        }
+    }
+    if there == [false; 2] {
+        return true;
+    }
+    let mut left = [there[0].then_some(&new), there[1].then_some(&old)];
+    let from = if there[0] && complete(vol, new.as_str(), buf).await {
+        left[0].take()
+    } else if there[1] && !complete(vol, own.as_str(), buf).await && complete(vol, old.as_str(), buf).await {
+        left[1].take()
     } else {
-        vol.remove(from.as_str()).await.is_ok()
+        None
     };
-    if done {
-        let _ = vol.flush().await;
+    let mut ok = match from {
+        Some(p) => vol.rename(p.as_str(), own.as_str()).await.is_ok() && vol.flush().await.is_ok(),
+        None => true,
+    };
+    for p in left.into_iter().flatten() {
+        ok = ok && vol.remove(p.as_str()).await.is_ok();
+    }
+    vol.flush().await.is_ok() && ok
+}
+
+/// [`mend`] for every project that has a file under another name.
+async fn mend_all<D: BlockDevice>(vol: &mut Volume<'_, D>, buf: &mut [u8]) {
+    let mut after = 0;
+    loop {
+        let mut next = None;
+        numbers(vol, |no, other| {
+            if other && no > after && next.is_none_or(|n| no < n) {
+                next = Some(no);
+            }
+        })
+        .await;
+        let Some(no) = next else { return };
+        mend(vol, no, buf).await;
+        after = no;
     }
 }
 
@@ -109,26 +154,26 @@ async fn complete<D: BlockDevice>(vol: &mut Volume<'_, D>, path: &str, buf: &mut
 }
 
 /// The project file with the lowest number above `after`, and its name;
-/// one that is no project file is passed over. From 0, a save that a reset
-/// cut off is put right first. `buf`: [`HEAD`] bytes or more.
+/// one that is no project file is passed over. From 0, saves that were cut
+/// off are put right first ([`mend`]). `buf`: [`HEAD`] bytes or more.
 pub async fn find<D: BlockDevice>(
     vol: &mut Volume<'_, D>,
     mut after: u8,
     buf: &mut [u8],
 ) -> Option<(u8, Name)> {
     if after == 0 {
-        rescue(vol, buf).await;
+        mend_all(vol, buf).await;
     }
     loop {
         let mut next = None;
-        numbers(vol, false, |no| {
-            if no > after && next.is_none_or(|n| no < n) {
+        numbers(vol, |no, other| {
+            if !other && no > after && next.is_none_or(|n| no < n) {
                 next = Some(no);
             }
         })
         .await;
         let no = next?;
-        let n = read(vol, no, buf.get_mut(..HEAD)?).await;
+        let n = start_of(vol, no, buf.get_mut(..HEAD)?).await;
         if let Some(name) = head_name(buf.get(..n)?) {
             return Some((no, name));
         }
@@ -136,30 +181,38 @@ pub async fn find<D: BlockDevice>(
     }
 }
 
-/// Project file `no` into `buf`: its first bytes, as many as fit; 0: not
-/// readable.
+/// Project `no` into `buf`, after a save that was cut off too ([`mend`]):
+/// the file's first bytes, as many as fit; 0: not readable.
 pub async fn read<D: BlockDevice>(vol: &mut Volume<'_, D>, no: u8, buf: &mut [u8]) -> usize {
+    mend(vol, no, buf).await;
+    start_of(vol, no, buf).await
+}
+
+async fn start_of<D: BlockDevice>(vol: &mut Volume<'_, D>, no: u8, buf: &mut [u8]) -> usize {
     let Ok(mut f) = vol.open(path(&file_name(no)).as_str(), OpenMode::Read).await else { return 0 };
     let n = vol.read_exact_or_eof(&mut f, buf).await.unwrap_or(0);
     let _ = vol.close(f).await;
     n
 }
 
-/// Delete project file `no`.
+/// Delete project `no`: what a save left under another name first, or the
+/// next list would bring it back.
 pub async fn remove<D: BlockDevice>(vol: &mut Volume<'_, D>, no: u8) -> bool {
+    for ext in [NEW, OLD] {
+        let p = path(&other_name(no, ext));
+        if !matches!(vol.exists(p.as_str()).await, Ok(false)) && vol.remove(p.as_str()).await.is_err() {
+            return false;
+        }
+    }
     vol.remove(path(&file_name(no)).as_str()).await.is_ok() && vol.flush().await.is_ok()
 }
 
 /// The lowest number no project file has; `None` when there are
 /// [`MAX_PROJECTS`].
 async fn free_no<D: BlockDevice>(vol: &mut Volume<'_, D>) -> Option<u8> {
-    let (mut used, mut n) = (0u128, 0);
-    numbers(vol, false, |no| {
-        used |= 1 << no;
-        n += 1;
-    })
-    .await;
-    (n < MAX_PROJECTS).then(|| (1..=MAX_FILE_NO).find(|no| used & 1 << no == 0))?
+    let mut used = 0u128;
+    numbers(vol, |no, _| used |= 1 << no).await;
+    ((used.count_ones() as usize) < MAX_PROJECTS).then(|| (1..=MAX_FILE_NO).find(|no| used & 1 << no == 0))?
 }
 
 /// The file `tmp`, empty (and the folders).
@@ -187,7 +240,8 @@ async fn put<D: BlockDevice>(vol: &mut Volume<'_, D>, f: &mut File, d: &[u8]) ->
 /// Save the open project: under its number, or the lowest free one if it
 /// is new. The number and the name it has now; `None`: it is not saved (and
 /// stays edited). An edit made meanwhile leaves it edited. `buf`:
-/// `orpheus_seq::file::MAX_PIECE` bytes or more.
+/// `orpheus_seq::file::MAX_PIECE` bytes or more. What is on the card at
+/// every step: the module documentation.
 pub async fn save<D: BlockDevice>(
     vol: &mut Volume<'_, D>,
     s: &mut impl OpenProject,
@@ -198,7 +252,11 @@ pub async fn save<D: BlockDevice>(
         Some(no) => no,
         None => free_no(vol).await?,
     };
-    let tmp = path(&new_name(no));
+    let (own, tmp, old) = (path(&file_name(no)), path(&other_name(no, NEW)), path(&other_name(no, OLD)));
+    // A `NEW` from before may be the only whole one: not written over.
+    if !mend(vol, no, buf).await {
+        return None;
+    }
     let mut f = begin(vol, tmp.as_str()).await?;
     let mut saver = Saver::new();
     let ok = loop {
@@ -212,8 +270,24 @@ pub async fn save<D: BlockDevice>(
             Err(_) => break false,
         }
     };
-    if !end(vol, f, ok, tmp.as_str(), path(&file_name(no)).as_str()).await {
+    // Whole on the card under its first name, or the one of before stays.
+    if !(vol.close(f).await.is_ok() && ok && vol.flush().await.is_ok()) {
+        let _ = vol.remove(tmp.as_str()).await;
+        let _ = vol.flush().await;
         return None;
+    }
+    let kept = match vol.exists(own.as_str()).await {
+        Ok(false) => false,
+        Ok(true) if vol.rename(own.as_str(), old.as_str()).await.is_ok() => true,
+        _ => return None,
+    };
+    if vol.rename(tmp.as_str(), own.as_str()).await.is_err() || vol.flush().await.is_err() {
+        return None;
+    }
+    // It is saved, whether or not the old one goes now.
+    if kept {
+        let _ = vol.remove(old.as_str()).await;
+        let _ = vol.flush().await;
     }
     let name = s
         .with(|st| {
@@ -284,7 +358,7 @@ impl Export {
 mod tests {
     extern crate std;
     use super::*;
-    use orpheus_fs::host::{FaultyDisk, RamDisk, block_on};
+    use orpheus_fs::host::{CowDisk, FaultyDisk, RamDisk, block_on};
     use orpheus_fs::{CacheSlot, FsKind, MountOptions, SECTOR_SIZE};
     use orpheus_seq::export::{MIDI_PIECE, MidiExport, MidiPiece, midi};
     use orpheus_seq::file::{MAX_FILE, MAX_PIECE, load_into};
@@ -293,18 +367,18 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    type Vol<'c> = Volume<'c, FaultyDisk<RamDisk>>;
+    type Vol<'c> = Volume<'c, FaultyDisk<CowDisk>>;
 
     const KINDS: [FsKind; 2] = [FsKind::Fat32, FsKind::ExFat];
 
-    fn card(kind: FsKind) -> RamDisk {
+    fn card(kind: FsKind) -> CowDisk {
         let mut d = RamDisk::new((300 << 20) / SECTOR_SIZE as u32);
         let mut buf = vec![[0u8; SECTOR_SIZE]; 64];
         block_on(orpheus_fs::format::format(&mut d, Some(kind), 7, &mut buf)).expect("format");
-        d
+        CowDisk::new(d)
     }
 
-    fn mounted<R>(d: RamDisk, writes: Option<u64>, f: impl FnOnce(&mut Vol<'_>) -> R) -> (R, RamDisk) {
+    fn mounted<R>(d: CowDisk, writes: Option<u64>, f: impl FnOnce(&mut Vol<'_>) -> R) -> (R, CowDisk) {
         let mut cache = vec![CacheSlot::EMPTY; 8];
         let opts = MountOptions { read_only: false, write_prefix: Some("/.orpheus"), partition: None };
         let mut vol = block_on(Volume::mount(FaultyDisk::new(d, writes), &mut cache, opts)).expect("mount");
@@ -379,7 +453,9 @@ mod tests {
                 assert_eq!(save_it(vol, &mut a).unwrap().0, 1, "its own file again");
                 assert_eq!(open(vol, 1).unwrap().tempo(), 9_000);
                 assert_eq!(list(vol), names(&[(1, "Alpha"), (2, "Delta"), (3, "Gamma")]));
-                assert!(!block_on(vol.exists("/.orpheus/seq/SEQ01.NEW")).unwrap());
+                for ext in [NEW, OLD] {
+                    assert!(!block_on(vol.exists(path(&other_name(1, ext)).as_str())).unwrap());
+                }
             });
         }
     }
@@ -405,42 +481,125 @@ mod tests {
         });
     }
 
-    /// The card stops taking writes at any point of a save (a reset): it
-    /// says so, the project stays edited, and afterwards the list has the
-    /// project of before or the new one, whole. Only between the last two
-    /// changes of the folder (the entry under one name gone, that under the
-    /// other not written: a few sector writes) is there neither.
+    /// The one project of the list, opened: whole, and as the list says.
+    fn the_one(vol: &mut Vol<'_>, what: &str) -> Option<std::string::String> {
+        // Opened without the list first, as after a restart in the project.
+        let direct = open(vol, 1).map(|p| std::string::String::from(p.name()));
+        let l = list(vol);
+        assert_eq!(l.first().map(|x| &x.1), direct.as_ref(), "{what}");
+        assert!(l.len() < 2 && l.first().is_none_or(|x| x.0 == 1), "{what}");
+        for ext in [NEW, OLD] {
+            assert!(!block_on(vol.exists(path(&other_name(1, ext)).as_str())).unwrap(), "{what}: left over");
+        }
+        direct
+    }
+
+    /// Bug (2026-12-26, before the Sequencer was on a player): a save cut
+    /// off between two writes of the folder (2 of 27 places on FAT32, 1 of
+    /// 19 on exFAT) left the project under no name. The card stops taking
+    /// writes at every point of a save (a reset), and at every point of the
+    /// recovery after it, through the list and through opening: a whole
+    /// project is there each time, the old or the new one; new for certain
+    /// once the save has said so.
     #[test]
-    fn a_save_cut_off_anywhere() {
+    fn regress_a_save_cut_off_loses_the_project() {
         for kind in KINDS {
             let (_, base) = mounted(card(kind), None, |vol| save_it(vol, &mut studio("Old")).unwrap());
             for first in [false, true] {
                 let base = if first { card(kind) } else { base.clone() };
-                let (mut gone, mut cut) = (0, 0);
-                loop {
+                let (mut olds, mut news, mut again) = (0, 0, 0);
+                for cut in 0.. {
                     let mut st = studio("New");
                     st.open = Some(1);
-                    let (saved, disk) =
-                        mounted(base.clone(), Some(cut), |vol| save_it(vol, &mut st).is_some());
-                    assert_eq!(st.dirty(), !saved, "cut after {cut}");
-                    mounted(disk, None, |vol| {
-                        let l = list(vol);
-                        assert_eq!(l.len(), usize::from(open(vol, 1).is_some()), "{kind:?} cut {cut}");
-                        match l.first() {
-                            Some((1, n)) => assert!(n == "New" || n == "Old" && !saved && !first),
-                            _ => gone += u32::from(!first),
-                        }
-                        assert!(!block_on(vol.exists("/.orpheus/seq/SEQ01.NEW")).unwrap());
+                    let ((saved, whole_cut), disk) = mounted(base.clone(), Some(cut), |vol| {
+                        let saved = save_it(vol, &mut st).is_some();
+                        (saved, block_on(vol.flush()).is_ok())
                     });
-                    if saved {
+                    assert_eq!(st.dirty(), !saved, "cut after {cut}");
+                    let check = |what: &str, got: Option<std::string::String>| {
+                        match got.as_deref() {
+                            Some("New") => {}
+                            Some("Old") => assert!(!saved && !first, "{what}"),
+                            None => assert!(first && !saved, "{what}: the project is lost"),
+                            Some(n) => panic!("{what}: {n}"),
+                        }
+                        got
+                    };
+                    let what = std::format!("{kind:?}, first save {first}, cut at {cut}");
+                    let want = mounted(disk.clone(), None, |vol| check(&what, the_one(vol, &what))).0;
+                    news += u32::from(want.as_deref() == Some("New"));
+                    olds += u32::from(want.as_deref() == Some("Old"));
+                    // The recovery cut off, by the list and by opening it.
+                    for by_list in [false, true] {
+                        for cut2 in 0.. {
+                            let (done, disk2) = mounted(disk.clone(), Some(cut2), |vol| {
+                                if by_list {
+                                    let _ = list(vol);
+                                } else {
+                                    let _ = open(vol, 1);
+                                }
+                                block_on(vol.flush()).is_ok() && block_on(mend(vol, 1, &mut [0; 64]))
+                            });
+                            let what = std::format!("{what}, recovery (list {by_list}) at {cut2}");
+                            let got = mounted(disk2, None, |vol| check(&what, the_one(vol, &what))).0;
+                            assert_eq!(got, want, "{what}: another one");
+                            again += 1;
+                            if done {
+                                break;
+                            }
+                        }
+                    }
+                    if saved && whole_cut {
+                        assert!(cut > 10, "{cut}");
                         break;
                     }
-                    cut += 1;
                 }
-                std::println!("{kind:?}, first save {first}: {cut} writes, neither file after {gone}");
-                // (The loop did cut a save at many places.)
-                assert!(cut > 10, "{cut}");
-                assert!(gone <= 3, "{kind:?}: {gone} of {cut}");
+                std::println!("{kind:?}, first save {first}: old {olds}, new {news}, recoveries {again}");
+                assert!(news > 0 && (first || olds > 0));
+            }
+        }
+    }
+
+    /// The newest whole file counts, whatever the others are: a project
+    /// whose own file is damaged comes back from the one of before.
+    #[test]
+    fn the_newest_whole_file_counts() {
+        // Per name (NEW, own, OLD): not there, whole (its name), damaged.
+        let files = [None, Some(true), Some(false)];
+        let (_, base) = mounted(card(FsKind::Fat32), None, |vol| {
+            for (no, n) in ["N", "P", "O"].iter().enumerate() {
+                assert_eq!(save_it(vol, &mut studio(n)).unwrap().0, no as u8 + 1);
+            }
+        });
+        for new in files {
+            for own in files {
+                for old in files {
+                    mounted(base.clone(), None, |vol| {
+                        let data: Vec<_> =
+                            (1..4).map(|no| whole(vol, path(&file_name(no)).as_str()).unwrap()).collect();
+                        for no in 1..4 {
+                            assert!(block_on(remove(vol, no)));
+                        }
+                        let names = [other_name(1, NEW), file_name(1), other_name(1, OLD)];
+                        for ((is, d), n) in [new, own, old].iter().zip(&data).zip(names) {
+                            let Some(good) = is else { continue };
+                            let mut d = d.clone();
+                            if !good {
+                                d[100] ^= 1;
+                            }
+                            let mut f = block_on(vol.open(path(&n).as_str(), OpenMode::CreateNew)).unwrap();
+                            block_on(vol.write(&mut f, &d)).unwrap();
+                            block_on(vol.close(f)).unwrap();
+                        }
+                        let want = [(new, "N"), (own, "P"), (old, "O")];
+                        let want = want.iter().find(|x| x.0 == Some(true)).map(|x| x.1);
+                        let got = open(vol, 1).map(|p| std::string::String::from(p.name()));
+                        assert_eq!(got.as_deref(), want, "{new:?} {own:?} {old:?}");
+                        // Deleted, nothing comes back.
+                        assert_eq!(block_on(remove(vol, 1)), want.is_some() || own.is_some());
+                        assert_eq!(list(vol), []);
+                    });
+                }
             }
         }
     }

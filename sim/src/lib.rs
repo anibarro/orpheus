@@ -597,6 +597,12 @@ impl<H: Host> Sim<H> {
         }
     }
 
+    /// The screen on top moves by itself (the UI loop then wakes 30 times
+    /// a second).
+    pub fn moves(&self) -> bool {
+        self.shell.wants_ticks(&self.sys)
+    }
+
     pub fn press(&mut self, k: Key) {
         self.key_edge();
         let wk = self.where_keys();

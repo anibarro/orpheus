@@ -52,7 +52,6 @@ pub const FILE_NAME: usize = 40;
 pub const DIR: &str = "/IR";
 /// The favourites, a remote file like the others.
 pub const FAVOURITES: &str = "/.orpheus/ir/Favourites.txt";
-const FAVOURITES_NEW: &str = "/.orpheus/ir/Favourites.new";
 
 /// Whether a file of [`DIR`] is listed.
 #[must_use]
@@ -350,7 +349,7 @@ pub mod card {
     use orpheus_fs::{BlockDevice, DirEntry, File, OpenMode, SeekFrom, Volume};
     use orpheus_ir::remote::{LoadError, MAX_BUTTONS, MAX_TEXT};
 
-    use super::{DIR, FAVOURITES, FAVOURITES_NEW, IrError, IrRequest, IrState, Source, is_remote_file};
+    use super::{DIR, FAVOURITES, IrError, IrRequest, IrState, Source, is_remote_file};
     use orpheus_ui::text::StrBuf;
 
     /// Do `r` and put its outcome into `st.result`.
@@ -392,7 +391,6 @@ pub mod card {
         match s {
             Source::BuiltIn(i) => return st.deck.open_layout(usize::from(i)).map_err(IrError::Load),
             Source::Favourites => {
-                mend(vol).await;
                 path.push_str(FAVOURITES);
             }
             Source::File(i) => {
@@ -421,18 +419,6 @@ pub mod card {
         st.deck.open(n, csv).map_err(IrError::Load)
     }
 
-    /// The favourites under their name again if a cut in [`remove`] left
-    /// them only under the new file's (then that is whole: it is renamed
-    /// only when it is synced; [`Volume::rename`] says when this happens).
-    async fn mend<D: BlockDevice>(vol: &mut Volume<'_, D>) {
-        if matches!(vol.exists(FAVOURITES).await, Ok(false))
-            && matches!(vol.exists(FAVOURITES_NEW).await, Ok(true))
-        {
-            let _ = vol.rename(FAVOURITES_NEW, FAVOURITES).await;
-            let _ = vol.flush().await;
-        }
-    }
-
     /// Append a favourite unless it is there.
     async fn add<D: BlockDevice>(
         vol: &mut Volume<'_, D>,
@@ -447,7 +433,6 @@ pub mod card {
         .ok_or(IrError::Full)?;
         let _ = vol.create_dir("/.orpheus").await;
         let _ = vol.create_dir("/.orpheus/ir").await;
-        mend(vol).await;
         let mut f = vol.open(FAVOURITES, OpenMode::Create).await.map_err(|_| IrError::Card)?;
         let (there, lines) = look(vol, &mut f, line).await?;
         let r = if there {
@@ -489,20 +474,14 @@ pub mod card {
         }
     }
 
-    /// Write the favourites without button `i`: to a new file first, so
-    /// that a power cut leaves the old or the new one ([`mend`]).
+    /// Write the favourites without button `i`: the old file or the new one
+    /// after a power cut or an error ([`Volume::save`]).
     async fn remove<D: BlockDevice>(vol: &mut Volume<'_, D>, st: &mut IrState, i: u8) -> Result<(), IrError> {
         if st.source != Some(Source::Favourites) {
             return Err(IrError::Card);
         }
         let left = st.deck.remove(i);
-        let bad = |_| IrError::Card;
-        let mut f = vol.open(FAVOURITES_NEW, OpenMode::Truncate).await.map_err(bad)?;
-        vol.write(&mut f, st.deck.text()).await.map_err(bad)?;
-        vol.close(f).await.map_err(bad)?;
-        vol.flush().await.map_err(bad)?;
-        vol.rename(FAVOURITES_NEW, FAVOURITES).await.map_err(bad)?;
-        vol.flush().await.map_err(bad)?;
+        vol.save(FAVOURITES, st.deck.text()).await.map_err(|_| IrError::Card)?;
         left.map_err(IrError::Load)
     }
 }

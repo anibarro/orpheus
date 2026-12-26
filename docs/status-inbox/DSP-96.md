@@ -42,7 +42,7 @@ collide, which decided much on the player. The player's figures decide.
   is not 1×.
 * **Refusal at the start** (`orpheus_power::trial`; fw `measure`): above 48 kHz
   or above 1× a track starts at 288 MHz, and its blocks' work is held against
-  their sound. 16 ms behind: refused ("kHz rate too high") or slowed down to
+  their sound. 16 ms behind: refused ("Sample rate too high") or slowed down to
   the nearest speed that fits in 90 % ("Too fast, now 1.5×"), for the rest of
   the track. In the model of the ring no sound is lost before that, for loads
   from 115 % to 400 %. After a second that keeps up the clock goes to the level

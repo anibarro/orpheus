@@ -48,7 +48,7 @@ card is changed.
   skipped. Seeking is slower than in other formats.
 * **High sample rates**: WAV, FLAC and ALAC are meant to play up to 96 kHz.
   Monkey's Audio and WavPack -hh at 96 kHz and most 192 kHz files are
-  skipped with "kHz rate too high". Not yet checked on the player.
+  skipped with "Sample rate too high". Not yet checked on the player.
 * **Gapless**: consecutive tracks join without a gap. MP3 joins are clean;
   the first FLAC join after a queue starts can tick (known issue).
 * **Resume**: the player remembers the queue and the position when it is

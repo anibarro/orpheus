@@ -1768,12 +1768,71 @@ fn deterministic() {
     assert_eq!(a, b);
 }
 
+/// Regression (UI-7, 2026-12-26): with the text size Extra large the lines of
+/// "Stopped: the player needed the output" were drawn over each other, and
+/// buttons of Infrared ("Power") and the title "Tape settings…" were cut.
+#[test]
+fn regress_large_text_cut_buttons_and_overlapped() {
+    let mut seen = 0;
+    for (name, script) in cases() {
+        let ir = name.starts_with("ir_") && name.ends_with("_dark");
+        if !ir && name != "tape_settings_dark_latin" {
+            continue;
+        }
+        let Some(script) = script.strip_prefix("@apps ") else { continue };
+        // What is too long in the normal size already (a name on the card).
+        let mut long = Vec::new();
+        for size in 0..=2 {
+            let mut sim = AppSim::new();
+            sim.run_script(&format!("set:0x1001={size} {script}")).unwrap();
+            sim.shell.invalidate();
+            orpheus_ui::trace::start();
+            sim.draw();
+            let all = orpheus_ui::trace::take();
+            seen += 1;
+            for d in all.iter().filter(|d| d.cut && !d.list && !d.moves) {
+                if size == 0 {
+                    long.push(d.text.clone());
+                }
+                assert!(long.contains(&d.text), "{name}, size {size}: {:?} is cut", d.text);
+            }
+            if size == 0 || sim.shell.overlay_shown() {
+                continue;
+            }
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    let both = a.rect.intersect(&b.rect);
+                    assert!(
+                        both.is_empty() || both.h <= 3,
+                        "{name}, size {size}: {:?} over {:?}",
+                        b.text,
+                        a.text
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 10, "{seen}");
+}
+
+/// `t` is a part of the joined line `line`: between two " · ", or the words
+/// before a number there.
+fn joined(line: &str, t: &str) -> bool {
+    line.split(" · ").any(|part| {
+        part == t
+            || part.strip_prefix(t).is_some_and(|v| v.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
 /// Regression (UI-7, 2026-12-26): hints, dialogs, menus and the lines of a
 /// screen do not scroll, and in many of them the firmware's own text was cut
 /// ("OK resume · Next m…"). Every screen of the golden images is drawn in the
 /// three scripts, and each text of the string table
-/// that is cut and does not move is a fault, in lists (whose focused row
-/// scrolls) only in English: setting names were cut there ("Clock in sta…").
+/// that is cut and does not move is a fault, also as a part of a joined line
+/// ("WAV · 44.1 kHz · Mono", "Read 1.0 MB") and in lists of the normal text
+/// size, whose focused row alone scrolls ("Clock in sta…"). Lists in Russian
+/// and Japanese and joined lines were let through at first (found by the
+/// coordinator in the golden images, 2026-12-26).
 #[test]
 fn regress_texts_that_never_scroll_were_cut() {
     let mut scripts = std::collections::BTreeMap::<String, String>::new();
@@ -1813,25 +1872,29 @@ fn regress_texts_that_never_scroll_were_cut() {
                     for d in orpheus_ui::trace::take().iter().filter(|d| d.cut && !d.moves) {
                         let normal = orpheus_ui::shell::System::text_size(&sim.sys)
                             == orpheus_ui::font::TextSize::Normal;
-                        if d.list && (*look != "latin" || !normal) {
+                        if d.list && !normal {
                             continue;
                         }
                         // (A dialog's last line is the rest of its text.)
                         let own = orpheus_apps::strings::Str::ALL.iter().find(|s| {
                             let t = lang.get(**s);
-                            t == d.text || d.text.chars().count() > 5 && t.ends_with(&d.text)
+                            t == d.text
+                                || d.text.chars().count() > 5 && t.ends_with(&d.text)
+                                || joined(&d.text, t)
                         });
                         // The radio's line scrolls (it draws itself); the
                         // Sequencer's names are not looked at yet.
                         let own = own.filter(|s| {
                             **s != orpheus_apps::strings::Str::RadioAntenna
+                                // (Before the name of a file, which is what is cut.)
+                                && **s != orpheus_apps::strings::Str::UpdThisOne
                                 && !format!("{s:?}").starts_with("Seq")
                         });
                         if let Some(id) = own {
-                            found
-                                .lock()
-                                .unwrap()
-                                .insert(format!("{look} {id:?} {:?}", d.text), name.to_string());
+                            found.lock().unwrap().insert(
+                                format!("{look} {id:?} {:?} ({} px)", d.text, d.rect.w),
+                                name.to_string(),
+                            );
                         }
                     }
                 }

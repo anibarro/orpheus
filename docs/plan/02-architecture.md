@@ -1033,6 +1033,9 @@ follow the rodata pages, and an installed firmware's update check accepts
 the image (it bounds the pages it knows and compares the whole file's
 SHA-256).
 
+`first` of a bank puts code at its start in the order given, for functions that
+call each other in turns (`xtask per-step`, 07 §5.6).
+
 ### 3.8 Code in lent RAM: the overlay (UAC-B, 2026-12-25)
 
 **State.** Runtime side built and tested on the host against a model of the
@@ -1298,7 +1301,9 @@ Requirements:
 * Write safety: FAT updates in an order that can only leak clusters, never
   cross-link (allocate → write data → update directory entry); a rename has
   two names on one file for a moment, marked so that freeing one cannot harm
-  the other, and never none (since 2026-12-26; `orpheus-fs` README); exFAT
+  the other, and never none (since 2026-12-26; `orpheus-fs` README); a small
+  file that holds something of the user's is replaced whole with
+  `Volume::save` (old or new after a cut, never `OpenMode::Truncate`); exFAT
   allocation bitmap likewise; the dirty flag / volume flags handled per spec;
   everything flushed before USB storage mode hands the card to the host and
   before power-off.

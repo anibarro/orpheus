@@ -551,7 +551,7 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   player does not offer it yet. A track whose decoder does not keep up goes on
   at the nearest lower speed that works, with a notice ("Too fast, now 1.5×"),
   and the row shows that speed (`PlayerState::max_speed`; DSP-96). One whose
-  sample rate asks too much is skipped with "kHz rate too high".
+  sample rate asks too much is skipped with "Sample rate too high".
   The setting is kept and applies to the next track that can be stretched.
 * **Skips and seeks** fade out and in over 10 ms.
 * **Levels** shows the sound being played, on the player and in the
@@ -2545,7 +2545,9 @@ checked in a linked image (see STATUS), not run on the player.
   and a lent step after one is a step without the scratch first (an entry
   half decoded starts again, never from a window someone overwrote).
 * **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`;
-  pausing keeps the decoder in the arena, so it says Stop).
+  pausing keeps the decoder in the arena, so it says Stop). `waiting` is set
+  by the second step in a row without the scratch (the idle loop takes one
+  after it gave the arena away) and that step reports a change.
 * **USB hand-over** (`Desk::suspend`, `Shelf::card_back`): the reading state
   and the files jobs left are written and the cache flushed before the
   card goes; afterwards the desk starts afresh and the open book opens
@@ -2948,13 +2950,11 @@ played.
 * **Card.** `orpheus_apps::seq::desk` (requests one at a time, the list
   project by project) and `seq::card` (the files) are host-tested on FAT32
   and exFAT and used by the simulator too. A project is written in pieces
-  of at most 1,543 B, one each time the PCM ring has been filled, as
-  `SEQnn.NEW`, and synced; the file of before becomes `SEQnn.OLD`, the new one
-  `SEQnn.OSQ`, and once that is synced the old one goes. The list and opening
-  take the newest whole one of the three (CRC) and put the names right. A
-  reset can cost the last change, never the project: tested with the writes
-  ending at every sector of a save and again at every sector of the
-  recovery. The list and Delete work beside music.
+  of at most 1,543 B, one each time the PCM ring has been filled, into free
+  clusters (`Volume::replace`); the last piece gives them the name in one
+  sector write. A reset can cost the last change, never the project: tested
+  with the writes ending at every sector of a save. An export is written as
+  `NEW.TMP` and renamed. The list and Delete work beside music.
 * **Exports** run on the project's own player and engine, so the project is
   silent and cannot be played meanwhile: Play, an edit, music or an alert
   ends the export, without a file. They rest for the UI as often as they

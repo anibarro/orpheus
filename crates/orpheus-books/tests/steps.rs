@@ -383,6 +383,65 @@ fn regress_music_into_a_conversion_began_it_again() {
     }
 }
 
+/// Found on the player, 2026-12-26 (885c9252): an EPUB opened, or being
+/// converted, beside a playing track stood at "Preparing the book 32 %" and
+/// never said that it waits for the music to stop. The step that set
+/// `waiting` said "nothing changed" (the page is drawn again only after a
+/// change), and after one step without the scratch no more work was
+/// reported, so a track started later got no step that could notice.
+#[test]
+fn regress_waiting_epub_did_not_say_so() {
+    let mut cache = vec![CacheSlot::EMPTY; 8];
+    let Some((mut r, img)) = Rig::new(Card::Fat32Big, &mut cache) else { return };
+    let mut scratch = vec![0u8; orpheus_books::inflate::SCRATCH];
+    r.put("/Books/a2.epub", &epub(4, 900));
+    block_on(r.vol.flush()).unwrap();
+    r.vol.set_write_prefix(Some("/.orpheus"));
+    r.sh.request(Req::Library(Scope::BooksFolder));
+    r.sh.request(Req::Params(P));
+    r.idle(None);
+    // Every step that turns `waiting` says that something changed.
+    let told = |r: &mut Rig<'_>, scratch: Option<&mut [u8]>| {
+        let was = r.sh.book.waiting;
+        let changed = r.step(scratch);
+        assert!(changed || r.sh.book.waiting == was, "turned to {} unsaid", !was);
+        assert_eq!(r.desk.left(&r.sh, changed).0, changed);
+        changed
+    };
+    // Opened beside a track.
+    r.sh.request(Req::Open(0));
+    while told(&mut r, None) {}
+    assert!(r.sh.book.waiting);
+    assert!(r.desk.left(&r.sh, false).1, "the idle loop is to go on with it");
+    // The track is stopped.
+    while r.sh.book.permille < 300 {
+        assert!(told(&mut r, Some(&mut scratch)));
+        assert!(!r.sh.book.waiting);
+    }
+    // The idle loop gave the arena away and has it again: one step without
+    // the scratch, no music, nothing to tell.
+    assert!(told(&mut r, None));
+    while r.vol.dirty_sectors() > 0 && !r.sh.book.waiting && r.desk.next_kind(&r.sh) == Some(Kind::Write) {
+        assert!(told(&mut r, Some(&mut scratch)));
+    }
+    assert!(!r.sh.book.waiting, "said for one step of the idle loop");
+    for _ in 0..20 {
+        assert!(told(&mut r, Some(&mut scratch)));
+        assert!(!r.sh.book.waiting);
+    }
+    // A track started into the conversion.
+    let mut n = 0;
+    while told(&mut r, None) {
+        n += 1;
+        assert!(n <= 14);
+    }
+    assert!(r.sh.book.waiting);
+    r.idle(Some(&mut scratch));
+    assert!(r.sh.book.phase == Phase::Ready && r.sh.book.complete);
+    drop(r);
+    let _ = std::fs::remove_file(img);
+}
+
 /// BOOK-GAP (2026-12-26): the kind said after the last step was used for the
 /// next one although the reader had been closed since: a `job:blay` step,
 /// which never writes, wrote the reading state, 13 card writes.

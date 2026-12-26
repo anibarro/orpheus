@@ -44,6 +44,15 @@ pub const PROFILE_DIR: &str = "/Peripherals";
 pub const PRESET_DIR: &str = "/.orpheus/jack";
 pub const PRESET_FILE: &str = "/.orpheus/jack/presets.bin";
 
+/// The presets into [`PRESET_FILE`]: the old file or the new one after a
+/// power cut or an error (`orpheus_fs::Volume::save`). True: written.
+pub async fn save_presets<D: orpheus_fs::BlockDevice>(
+    vol: &mut orpheus_fs::Volume<'_, D>,
+    slots: &orpheus_jack::preset::Slots,
+) -> bool {
+    vol.save(PRESET_FILE, &orpheus_jack::preset::write(slots)).await.is_ok()
+}
+
 /// What the screens ask for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum JackRequest {

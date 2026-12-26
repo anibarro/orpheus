@@ -69,7 +69,7 @@ the player, but not yet tried by a person; the open checks are in
   need about half the work; the equaliser runs after the change of speed;
   loud 96 kHz/24-bit FLAC files, whose frames are larger than the read-ahead,
   play. A file or a speed that is too much for the player is noticed in the
-  first moments: it says "kHz rate too high" and skips the file, or "Too fast,
+  first moments: it says "Sample rate too high" and skips the file, or "Too fast,
   now 1.5×" and goes on at the nearest speed that works.
 - **Code banks** (PG-4): the apps' code shares one 128 KiB window of
   addresses, which made room for the two lines above and playlists. Not yet
@@ -209,6 +209,11 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Fixed
 
+- **Saves are whole or not made**: the queue, bookmarks and the place to
+  resume, the step history, the Jack generator's presets, games and scores,
+  Sequencer projects. They were cut to nothing before they were written, so
+  that a power cut or a full card at that moment lost them. When bookmarks or
+  a game cannot be saved, the player says so.
 - **Files are not lost when the power goes during a rename**: the old name
   went before the new one was written. A song re-recorded from a tape over
   the one before and the IR remote's favourites could vanish that way.

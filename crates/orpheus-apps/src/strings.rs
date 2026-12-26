@@ -353,7 +353,7 @@ strings! {
     RebuildQ = "Rebuild the library?",
     RebuildText = "The card is scanned again in the background.",
     ClearQ = "Clear caches?",
-    ClearText = "Thumbnails and folder indexes are rebuilt when needed.",
+    ClearText = "Thumbnails and indexes are rebuilt later.",
     StartOriginalQ = "Original firmware?",
     StartOriginalText = "The player restarts into the stock firmware.",
     RecoveryQ = "Recovery mode?",
@@ -433,6 +433,8 @@ strings! {
     AddedFavourites = "Added to Favourites",
     BookmarkHere = "Bookmark here",
     BookmarkAdded = "Bookmark added",
+    BookmarksNotSaved = "Bookmarks not saved. Check card.",
+    GameNotSaved = "Game not saved. Check card.",
     AbRepeat = "A–B repeat",
     SetA = "Set A",
     SetB = "Set B",
@@ -1272,7 +1274,7 @@ strings! {
     TapeCardFullShort = "Card full",
     TapeCardErrorShort = "Card error",
     ApeLevelTooHigh = "APE level too high",
-    RateTooHigh = "kHz rate too high",
+    RateTooHigh = "Sample rate too high",
     TooFastNow = "Too fast, now",
     // M18 Jack tools (JACK-1, JACK-3; 05 §7.17, §7.19).
     #[cfg(feature = "jack")]

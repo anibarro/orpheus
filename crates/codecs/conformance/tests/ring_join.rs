@@ -8,6 +8,7 @@ use orpheus_codec_conformance::drive::{Cfg, decode_file};
 use orpheus_codec_conformance::join::{self, DEVICE_RING, decode_gapless, decode_gapless_counted};
 use orpheus_codec_conformance::mp4gen::Mp4;
 use orpheus_codec_conformance::rng::Rng;
+use orpheus_codecs::ahead::Ahead;
 
 const ARENA: usize = 64 * 1024;
 const FLAC: &[u8] = include_bytes!("../../flac/tests/data/sine_44100_2.flac");
@@ -135,6 +136,38 @@ fn regress_m4a_boxes_walked_at_the_join() {
     for f in &files[..4] {
         let a = join::prepared(f, Some("m4a"));
         assert!(a.track().is_some_and(|t| t.samples == 60));
+    }
+}
+
+/// Measured on the player on 2026-12-26: walked in one piece, the boxes of a
+/// file read ahead took 43 ms, more than the DAC had ahead: sound was lost,
+/// and the next pieces waited until the join had come. The walk is taken in
+/// pieces of a few boxes, the plan is one of its own.
+#[test]
+fn regress_m4a_prepared_in_one_piece() {
+    let t = Tools { rate_index: 4, channels: 2, noise: false, long_only: false };
+    let samples = aacgen::blocks(t, 40, &mut Rng::new(15));
+    let items: Vec<_> = (0..24u8).map(|i| ([0xA9, b'a', b'a', b'a' + i], 1, vec![b'x'; 9])).collect();
+    for moov_first in [true, false] {
+        let m = Mp4 {
+            config: aacgen::config(t),
+            samples: samples.clone(),
+            items: items.clone(),
+            moov_first,
+            ..Mp4::default()
+        };
+        let file = m.write();
+        let mut a = Ahead::new();
+        a.begin();
+        let mut windows = 0;
+        while let Some(at) = a.next_read() {
+            let at = at as usize;
+            a.window(&file[at..file.len().min(at + 8192)], file.len() as u64, Some(b"m4a"));
+            windows += 1;
+        }
+        assert!(a.ready().is_some());
+        // Format, 40 boxes and more by eights, the plan.
+        assert!((7..=20).contains(&windows), "{windows} windows");
     }
 }
 

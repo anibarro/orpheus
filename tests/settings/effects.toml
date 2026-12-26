@@ -448,7 +448,7 @@ oracle = "Speed (AU-6, 04 §5.1): music plays 0.5 to 2 times as fast at its own 
 tests = ["sim/tests/settings_matrix.rs::matrix::s0206", "sim/tests/settings_matrix.rs::effects::speed_shows_in_the_menu", "sim/tests/settings_matrix.rs::effects::speed_moves_the_place_in_the_track", "sim/tests/settings_matrix.rs::effects::a_speed_too_fast_for_the_track", "crates/orpheus-power/src/trial.rs::tests::regress_the_nearest_speed_that_works", "sim/web/src/audio.rs::tests::speed_stretches_the_sound", "crates/orpheus-dsp/tests/stretch.rs::tones_keep_pitch_and_level", "crates/orpheus-dsp/tests/stretch.rs::tempo_over_a_minute", "crates/orpheus-apps/src/settings.rs::tests::speeds_are_the_choices"]
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0206"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0206"], "NowPlaying" = ["sim/tests/settings_matrix.rs::effects::speed_moves_the_place_in_the_track"], "NowPlaying.Menu" = ["sim/tests/settings_matrix.rs::effects::speed_shows_in_the_menu"], "playback" = ["sim/tests/settings_matrix.rs::effects::speed_moves_the_place_in_the_track"], "audio" = ["sim/web/src/audio.rs::tests::speed_stretches_the_sound", "crates/orpheus-dsp/tests/stretch.rs::tones_keep_pitch_and_level", "crates/orpheus-dsp/tests/stretch.rs::tempo_over_a_minute"] }
 device = true
-uncovered = { "audio-player" = "the firmware's own path (fw audio/tempo.rs over the same orpheus-dsp code) has not run on a player yet: AU-6 was built without one (docs/status-inbox/AU-6.md lists the lead's checks)" }
+uncovered = { "audio-player" = "the firmware's own path (fw audio/tempo.rs over the same orpheus-dsp code) runs on the player (docs/STATUS.md, AU-6), but no test compares its sound there" }
 
 [[setting]]
 id = "0x0207"

@@ -14,7 +14,7 @@ in the plan.
 | Flash | 8 MiB SPI NOR, not memory-mapped | Firmware, settings, boot stage; code is paged into RAM 1 KiB at a time |
 | Screen | 128 × 128 colour LCD, 16-bit colour, backlight | Every pixel drawn by Orpheus, updated by DMA |
 | Keys | Ten: Up, Down, Prev, Next, OK, Menu, Back, Vol+, Vol−, Power | One meaning per key on every screen |
-| Card | microSD, FAT32 or exFAT | Music, pictures, books, the library index; writes only in `/.orpheus/` and the Recorder's `/Recordings` |
+| Card | microSD, FAT32 or exFAT | Music, pictures, books, the library index; writes only in `/.orpheus/`, `/Playlists` and `/Recordings` |
 | Audio out | DAC with hardware volume and a headphone amplifier | Music fed by DMA; volume in hardware |
 | Bluetooth | A transmitter module on a serial link, fed with the analogue audio | Pairing, connecting, sending audio; a presenter remote is being investigated |
 | USB | USB 2.0 device | Card reader, developer channel, disk and CD images for a computer, a keyboard that types one-time codes, firmware updates |

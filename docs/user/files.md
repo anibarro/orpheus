@@ -55,7 +55,7 @@ player**: Add to playlist…, Play next and Add to queue on a folder
 or a playlist, opening a playlist or a `.cue` sheet, and Delete… on anything
 but your own recordings in `/Recordings`. Apart from the lists
 in `/Playlists` and the files you delete, Orpheus does not change your
-files: it writes only inside `/.orpheus/` on the card, and the
+files: it writes only inside `/.orpheus/` and `/Playlists` on the card, and the
 [Recorder](recorder.md) in `/Recordings`.
 
 ## Cards

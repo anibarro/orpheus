@@ -1,6 +1,6 @@
 # OTP-2b: `TextEntry`, accounts by hand, rename, passphrase (2026-12-25, host only)
 
-Feature `otp-entry`: **off in the firmware** (no room, table below), in the
+Feature `otp-entry`: **off in the firmware** (no room, below), in the
 simulator behind `set:otpentry=on` (as the Jack tools: by default the
 simulator shows what the shipped firmware does, which the device suite
 compares). Nothing was run on a player.
@@ -18,12 +18,24 @@ compares). Nothing was run on a player.
   set-up, Use passphrase… / New passphrase… / Use a PIN…. The typed text
   is in the service (`orpheus_apps::auth_draft`), one implementation for
   simulator and firmware.
-* Vault (06 §5.2 "as built"): a journal sector. **Found on the way: every
-  change of the vault (an import, "Next code", a PIN change) erased its
-  only sector first, so a power cut in that moment lost all accounts.** With
-  the journal no cut does. This is part of the feature: the shipped firmware
-  still has the old behaviour (question 1). The vault sector's format is
-  unchanged; a vault written by the code of 2026-11-24 is a test fixture.
+* **The vault's journal, in every firmware** (06 §5.2 "as built"; lead's
+  decision, 2026-12-25). Every change of the vault (an import, "Next code",
+  a PIN change, delete, move) erased its only sector first, so a power cut
+  in that moment lost all accounts. Now the new contents go to NOR
+  `0x7D9000` first; a cut leaves the old vault or the new one. No migration:
+  the sector is used when a change happens, and a start writes only if a cut
+  left something to finish. It is written only when blank or beginning with
+  our magic; otherwise changes work as before and the log says `vault:
+  0x7D9000 is not ours`. It is blank in both factory dumps, and
+  `install-full` erases it.
+* **An older image in the other slot after a cut** finds the old vault or
+  the new one, except when the cut fell between the vault sector's erase and
+  its commit word: it says "Vault damaged" then, and a start of this
+  firmware brings the accounts back. What the older image changes meanwhile
+  stays. Only a wipe there without a new vault is undone.
+* **Another PIN or passphrase needs the present one first**, also in the
+  shipped firmware (Menu › Change PIN), refused by the service itself. It is
+  an unlock attempt with its counter and delays; a wrong one locks the vault.
 
 **What the screen reader says of a masked field**: the prompt, "5
 characters", and the key under the cursor. Never the text nor the revealed
@@ -35,79 +47,84 @@ into ADFU. No `defmt` or `Debug` output of any. A screenshot of a masked
 field shows at most the one revealed character. Goldens and tests use RFC
 4226/6238 secrets and made-up phrases.
 
-**Firmware, measured** (merged with integration 028e134e, `xtask build`):
+**Firmware, measured** (`xtask build`; base: wp/au12b-device):
 
-| | base 028e134e | this, feature off | this, feature on | budget |
-|---|---|---|---|---|
-| resident | 61,428 B | 61,428 B | 61,524 B (**84 over**) | 61,440 B |
-| `.bss` | 146,576 B | 146,576 B | 146,944 B | 147,456 B |
-| stack margin | 4,360 B | 4,304 B | 3,304 B (**792 short**) | ≥ 4,096 B |
-| room for code | 23,400 B | 23,121 B | 2,423 B (**13,961 short**) | ≥ 16,384 B |
+| | base 2f375752 | this, `otp-entry` off | budget |
+|---|---|---|---|
+| resident | 59,916 B | 59,916 B | 61,440 B |
+| `.bss` | 139,448 B | 139,448 B | 147,456 B |
+| stack margin | 13,316 B | 13,252 B | ≥ 4,096 B |
+| paged code / rodata in sections | 1,035,702 / 331,462 B | 1,042,866 / 332,062 B | |
+| room for code | 10,647 B | 2,669 B | ≥ 16,384 B |
 
-With the feature on `check-resident` passes; `size --check` and
-`stack --check` fail as the table says. The deepest path is saving a typed
-account. The first version had the journal compiled in without the feature:
-5,365 B less room for code and a stack margin of 3,856 B, so it is behind
-the feature too.
+7,978 B less room, nearly all of it the journal (7,648 B when measured alone
+on acb1278d): 7.2 KB of code, more than the 5 KB estimated before, and
+0.6 KB of read-only data. `size --check` fails on the base too, until PG-4.
+With `otp-entry` on, the firmware compiles and passes clippy but **cannot be
+packed** (33 groups of 16 KiB, the window holds 32), so it has no figures.
 
-**Tests** (merged tree, integration 028e134e).
+**Tests** (tree merged with wp/au12b-device 2f375752).
 
-* Vault: 10 power-cut tests (`orpheus-otp/tests/powercut.rs`: a cut at each
-  step of set-up, edits, compaction, wipe, PIN ↔ passphrase and changes of
-  either; the old vault's fixture; a newer journal left alone), run with the
-  feature; `xtask test host` also runs the crate without it, as the
-  firmware has it.
-* Fuzz, 240 s each on a busy machine, no crash: `otp_journal` (new) 16,456
-  runs, `otp_vault` 58,742, `otp_uri` 19,736,771.
-* `TextEntry`: unit tests and the property `any_keys` (4,000 cases). It
-  found a bug in the merged run: holding OK on the delete key of an empty
-  field reported an edit. Fixed, with
-  `regress_text_entry_clear_of_nothing_is_no_edit`.
-* Simulator: 12 journeys (`sim/tests/auth_entry.rs`), one of them with the
-  display turned by 180°; 10 more screens in the screen reader's lint; 115
-  new goldens `auth_type_*`; no existing golden changed.
+* Vault: `orpheus-otp/tests/powercut.rs`, 10 tests as the firmware has it
+  and 13 with `otp-entry`: import, Next code, PIN change, add, delete, move,
+  compaction, set-up and wipe, passphrase changes and rename, each cut at
+  every NOR write in five ways, the recovery cut again; after each cut also
+  an older image that reads, changes or replaces the vault; a foreign sector
+  that must stay byte for byte; a start that must write nothing. Two
+  mutations (always replay the journal; take a foreign sector for ours) are
+  caught. The older-image test found that a half-erased vault sector could
+  pass there for a vault with a wrong PIN: the magic is cleared first now.
+* The present secret: a service test (once per proof, not after a lock, the
+  counter kept over a restart) and journeys for PIN and passphrase.
+* Fuzz, 240 s each on a busy machine, no crash: `otp_journal` 9,581 runs
+  (now also: a sector without our magic is never written), `otp_vault`
+  37,002, `otp_uri` 5,950,022.
+* `TextEntry`: unit tests and the property `any_keys`; simulator journeys
+  (`auth_entry.rs` 13, `auth.rs` 11), one with the display turned by 180°;
+  the screen reader's lint over 12 more screens; 122 new goldens; six
+  existing ones changed (`auth_change_pin_*`: "Current PIN").
 * Gate steps, run singly: fmt, clippy (both, and the firmware's with
-  `otp-entry`), `test host`, `test golden`, `settings-matrix --check`, `brand --check`, `build`,
-  `size --check`, `check-resident`, `stack --check` (feature off): pass.
-  `site --check`: **fails** on `docs/user/music.md` (617 words of 600), which
-  comes from the merge of AU-10, not from here.
-* Not run: anything on a player; `cargo xtask gate` as a whole; coverage,
-  ASan, Miri; the `ui_keys` fuzzer (it cannot reach these
-  screens: they need `set:otpentry=on`).
+  `otp-entry`), `test host`, `test golden`, `settings-matrix --check`,
+  `brand --check`, `site --check`, `build`, `check-resident`,
+  `stack --check`: pass. `size --check`: fails, as the base.
+* Not run: anything on a player; the gate as a whole; coverage, ASan, Miri;
+  `ui_keys` (it cannot reach the typed screens).
+* `cargo test -p orpheus-apps` alone fails in `id_tests` (it needs the
+  feature `screen-reader`, which the workspace run has). Not from here.
 
-**Questions for the owner.** (The conservative answer is what is built.)
+**Questions for the owner or the lead.** (The conservative answer is what is
+built.)
 
-1. The journal sector is planned at NOR `0x7D9000`, unused in the full
-   layout. Nothing has been written there. May it be used, and should the
-   journal alone go into the shipped firmware before the rest, since it
-   closes the power-cut hole for PIN vaults too? (It needs about 5 KB of room
-   for code and about 250 B of stack saved elsewhere.)
-2. Passphrase rule: 12–64 printable ASCII characters, 5 different, not only
-   digits. Stricter or looser?
-3. 6,000 PBKDF2 iterations, not calibrated to one second as 06 §5.2 asks
-   (`set_iterations` is there; it needs the player and the 6 s watchdog).
-   A higher count would help every PIN and passphrase.
-4. Changing or replacing the PIN or passphrase does not ask for the current
-   one (as Change PIN does today; the vault is open at that point).
-5. The secret is masked while typed; a mistake shows only in the check. Offer
-   "show"?
-6. After a wrong passphrase the text is wiped and must be typed again.
-7. Counter-based accounts typed by hand start at 0 (1 after the check).
-8. The device id in the key derivation is still a fixed label (06 §5.4).
+1. A power cut in the journal's own erase (about 50 ms of each change) can
+   leave bytes that do not begin with our magic. By the rule above they are
+   not erased, so that player then works without the journal, with one log
+   line and nothing on screen. The vault itself is whole. A mark in the
+   vault sector ("the journal is being erased") would prove such a sector to
+   be ours. May it be erased then?
+2. Wipe vault… does not ask for the PIN: it is offered on the locked pad
+   too, for a forgotten PIN. Keep?
+3. 6,000 PBKDF2 iterations stay until measured on the player.
 
-**Limits.** No PIN ↔ passphrase in the dual-boot layout (no journal there).
-A firmware without the feature, or an older one, does not finish a journal
-left by a power cut: it reads the vault sector only. No accented letters.
+**Limits.** No journal in the dual-boot layout, so no PIN ↔ passphrase
+there. Firmware from before this package does not finish a journal. No
+accented letters.
 
-**User checks wanted** (only with a firmware that has `otp-entry`, and a
-**test vault**: `Wipe vault…` first, never the owner's accounts):
+**User checks wanted** (a **test vault**: `Wipe vault…` first, never the
+owner's accounts):
 
-* Add by hand… with a test site's key: is the code the same as on another
-  device? How long does typing 32 characters take, and is it bearable?
-* Set a passphrase, leave, unlock; turn the player off and unlock again.
+* Change PIN: does it ask for the present PIN, and does a wrong one lock?
+* Only with a firmware that has `otp-entry`: Add by hand… with a test site's
+  key; is the code the same as on another device, and is typing 32
+  characters bearable? Set a passphrase, leave, unlock; turn the player off
+  and unlock again.
 
-**Lead's device checks** (test vault only; after a NOR backup check):
-vault read, change, reboot in the full layout; that `0x7D9000` is blank before
-and after; a reset (`dev reboot`) during repeated renames leaves the vault
-readable; time of a derivation; stack high-water mark after rename, add and
-the change to a passphrase.
+**Lead's device checks** (test vault only; after `backup-verify`):
+
+* `0x7D9000` is blank before the first change and after it, and the log has
+  no `vault: 0x7D9000 is not ours`.
+* Import, Next code, Change PIN, reboot: the vault opens. A reset during
+  repeated Next code leaves a vault that opens.
+* **Music playing during Next code**: a change now erases two sectors
+  instead of one, and interrupts are masked during an erase.
+* The time of a derivation; the stack's high-water mark after an import and
+  a PIN change.

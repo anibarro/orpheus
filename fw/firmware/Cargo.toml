@@ -88,7 +88,7 @@ jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
 # `jack`, and more room than there is.
 ir = ["jack", "orpheus-apps/ir"]
 # Accounts typed on the player, rename and passphrases in the Authenticator
-# (OTP-2b, 05 §7.9), with the vault's journal sector (full layout only). Off:
+# (OTP-2b, 05 §7.9; the vault's journal sector is always there). Off:
 # no room for its code (docs/status-inbox/OTP-2b.md).
 otp-entry = ["orpheus-apps/otp-entry"]
 # Read aloud (M15, 05 §7.15; BOOK-3): the open book's text through the

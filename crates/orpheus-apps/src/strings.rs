@@ -353,7 +353,7 @@ strings! {
     RebuildQ = "Rebuild the library?",
     RebuildText = "The card is scanned again in the background.",
     ClearQ = "Clear caches?",
-    ClearText = "Thumbnails and folder indexes are rebuilt when needed.",
+    ClearText = "Thumbnails and indexes are rebuilt later.",
     StartOriginalQ = "Original firmware?",
     StartOriginalText = "The player restarts into the stock firmware.",
     RecoveryQ = "Recovery mode?",

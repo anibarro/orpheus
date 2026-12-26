@@ -107,7 +107,7 @@ impl Pass {
         match *term {
             1..=18 => {
                 for (c, (w, h)) in [wa, wb].into_iter().zip(h).enumerate().take(ch) {
-                    let Some(b) = buf.get_mut(c..) else { return };
+                    let b = buf.get_mut(c..).unwrap_or_default();
                     if *term > 8 {
                         extrapolate(b, ch, *term == 18, w, d, h);
                     } else {
@@ -214,4 +214,72 @@ pub(crate) fn read_history(v: &View<'_>, passes: &mut [Pass], ch: usize, skip: u
         }
     }
     (at == v.len()).then_some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec::Vec;
+
+    /// What the encoder does (`pack.c`): the residual is what the
+    /// prediction misses, and moves the weight. Every term, one and two
+    /// channels, in parts of any length.
+    #[test]
+    fn passes_undo_the_encoder() {
+        let mut seed = 7u32;
+        let mut rng = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8
+        };
+        for term in [-3, -2, -1, 1, 2, 3, 4, 5, 6, 7, 8, 17, 18] {
+            for ch in [1usize, 2] {
+                if ch == 1 && term < 0 {
+                    continue;
+                }
+                let n = 700;
+                let x: Vec<i32> = (0..n * ch)
+                    .map(|i| ((i as f64 * 0.03).sin() * 9e3) as i32 + rng() as i32 % 999)
+                    .collect();
+                let at = |i: isize, c: usize| if i < 0 { 0 } else { x[i as usize * ch + c] };
+                let delta = 3;
+                let mut w = [600i32, -500];
+                let mut res = x.clone();
+                for i in 0..n as isize {
+                    // The channels in the order the decoder has them.
+                    for c in
+                        if term == -2 { [1, 0] } else { [0, 1] }.into_iter().take(if ch == 1 { 1 } else { 2 })
+                    {
+                        let s = match term {
+                            17 => 2 * at(i - 1, c) - at(i - 2, c),
+                            18 => at(i - 1, c) + ((at(i - 1, c) - at(i - 2, c)) >> 1),
+                            1..=8 => at(i - term as isize, c),
+                            -1 if c == 0 => at(i - 1, 1),
+                            -1 => at(i, 0),
+                            -2 if c == 1 => at(i - 1, 0),
+                            -2 => at(i, 1),
+                            _ => at(i - 1, 1 - c),
+                        };
+                        let v = at(i, c);
+                        let r = v - ((i64::from(w[c]) * i64::from(s) + 512) >> 10) as i32;
+                        res[i as usize * ch + c] = r;
+                        if s != 0 && r != 0 {
+                            w[c] += if (s < 0) == (r < 0) { delta } else { -delta };
+                            if term < 0 {
+                                w[c] = w[c].clamp(-1024, 1024);
+                            }
+                        }
+                    }
+                }
+                let mut p = Pass { term, delta, w: [600, -500], h: [[0; 8]; 2] };
+                let mut done = 0;
+                while done < n {
+                    let k = (1 + rng() as usize % 90).min(n - done);
+                    p.run(&mut res[done * ch..(done + k) * ch], ch, done);
+                    done += k;
+                }
+                assert!(res == x, "term {term}, {ch} channels");
+                assert_eq!(p.w[..ch], w[..ch], "term {term}, {ch} channels");
+            }
+        }
+    }
 }

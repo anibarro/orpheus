@@ -307,15 +307,11 @@ impl ApeDecoder<'_> {
         self.word = b.w;
         let used = v.len() - b.left();
         src.consume(used);
-        let Some(n) = n.filter(|_| ok) else {
+        // (Never 0: a sample frame's codes fit in the wait above.)
+        let Some(n) = n.filter(|&n| ok && n > 0) else {
             self.spoil();
             return Ok(0);
         };
-        if n == 0 {
-            // Cannot happen (a frame's codes fit in the wait above).
-            self.spoil();
-            return Ok(0);
-        }
         self.predict(n, coded);
         if !self.join(n, ch, coded) {
             self.spoil();
@@ -593,7 +589,8 @@ impl<'a> Decoder<'a> for ApeDecoder<'a> {
             };
             self.frame = k;
             self.jump = true;
-            src.seek(self.word_at(at).0)?;
+            // (In a file that is cut off it may lie behind the end.)
+            src.seek(self.word_at(at).0.min(src.len().unwrap_or(u64::MAX)))?;
         }
         Ok(SeekStep::Done(to))
     }

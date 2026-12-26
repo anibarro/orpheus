@@ -1067,6 +1067,7 @@ dependencies = [
  "bytemuck",
  "md-5",
  "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]
@@ -1251,6 +1252,7 @@ name = "orpheus-ogg"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]

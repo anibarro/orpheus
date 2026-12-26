@@ -122,7 +122,8 @@ pub type Next = crate::Next<Packet>;
 struct Cur {
     page: Page,
     seg: usize,
-    /// Body bytes of the page not consumed yet.
+    /// Body bytes of the page not consumed yet: those of the segments from
+    /// `seg` on.
     left: usize,
 }
 
@@ -167,12 +168,10 @@ fn assemble(v: &View<'_>, c: Cur, mut off: usize, serial: Option<u32>, at_end: b
                 break;
             }
         }
-        if len > left {
-            return Asm::Fail { consume: off.max(1), end: false };
-        }
         if len > 0 {
             if pk.n == MAX_RANGES {
-                return Asm::Fail { consume: off.max(1), end: false };
+                // Its rest starts with the page read last.
+                return Asm::Fail { consume: end_hdr.unwrap_or(off), end: false };
             }
             pk.ranges[pk.n] = (off as u32, len as u32);
             pk.n += 1;
@@ -352,7 +351,7 @@ impl Reader {
                     // page, then (fresh) its continuation on later pages.
                     let mut c = c;
                     let (n, ended) = drop_segments(&mut c);
-                    c.left -= n.min(c.left);
+                    c.left -= n;
                     self.skip = n;
                     self.cur = Some(c);
                     self.fresh = !ended;

@@ -189,6 +189,7 @@ then passed with it).
 | A Speex frame of comfort noise with a folded high band: silence to the end of the file (NaN) | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_folded_comfort_noise_silenced_the_rest` | new |
 | A Speex frame behind an empty high layer that is stepped over was lost | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_an_empty_layer_cost_the_frame` | new |
 | Joined Speex streams of one serial number: the second one's headers were played as noise | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_headers_in_the_middle_were_played` | new |
+| A seek behind the end of a cut Monkey's Audio or WavPack file failed (the track was given up) | 12-26 | VER-2 | `orpheus-codec-conformance` `tests/recovery.rs::regress_a_seek_behind_the_cut_failed`, `orpheus-codec-wavpack` `tests::made::regress_seeks_in_a_cut_file_failed` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

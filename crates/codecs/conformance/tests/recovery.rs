@@ -183,6 +183,42 @@ fn regress_a_seek_after_a_failed_one_went_elsewhere() {
     }
 }
 
+/// A file that was cut off: a seek to where its header says there is sound
+/// is no error (the player would give the track up); it ends there or at
+/// what is left, and back in the part that is there all is as before.
+///
+/// 2026-12-26: Monkey's Audio and WavPack asked the card for a place behind
+/// the end.
+#[test]
+fn regress_a_seek_behind_the_cut_failed() {
+    for (target, format) in CODECS {
+        for (name, file) in seeds(target) {
+            let mut frames = 0;
+            opened(&file, format, &mut |d, src, ch| frames = play(d, src, usize::MAX).0.len() / ch);
+            if frames < 64 || two_ways(&name) {
+                continue;
+            }
+            let back = frames as u64 / 8;
+            let mut want = Vec::new();
+            opened(&file, format, &mut |d, src, ch| {
+                assert_eq!(seek(d, src, back), Ok(back), "{name}");
+                want = play(d, src, 1000.min(frames / 8 * ch)).0;
+            });
+            for to in [frames as u64 + 1, 2 * frames as u64, 10 * frames as u64, 1 << 40, u64::MAX] {
+                opened(&file, format, &mut |d, src, ch| {
+                    let landed = seek(d, src, to);
+                    assert!(landed.is_ok_and(|l| l <= to), "{name}, to {to} of {frames}: {landed:?}");
+                    let rest = play(d, src, usize::MAX).0.len() / ch;
+                    assert!(rest <= frames, "{name}, to {to}: {rest} more");
+                    assert_eq!(seek(d, src, back), Ok(back), "{name}, back from {to}");
+                    let got = play(d, src, want.len()).0;
+                    same(&name, &got, &want, &format!("back from {to}"));
+                });
+            }
+        }
+    }
+}
+
 #[test]
 fn after_damage_a_seek_back_is_exact() {
     for (target, format) in CODECS {

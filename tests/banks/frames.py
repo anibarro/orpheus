@@ -11,7 +11,9 @@ difference of the call counts is that part's.
 
 Which bank a function is in comes from its address in
 target/orpheus/firmware.elf. One the firmware inlined counts where its
-callers are, if they agree. A call from outside a bank into it is one change
+callers are, if they agree. The card task's picture jobs are counted as jobs:
+each is one change into the bank `pictures` (the wallpaper's: none) and one
+after each rest of a long one. A call from outside a bank into it is one change
 there and one back. Not seen: code only the firmware has, and what the host's
 compiler inlines differently. The limit is about 20 changes a frame.
 """
@@ -30,6 +32,10 @@ SIM = os.path.join(ROOT, "target/debug/orpheus-sim")
 ELF = os.path.join(ROOT, "target/orpheus/firmware.elf")
 LAYOUT = os.path.join(ROOT, "target/orpheus/layout.json")
 HOST = "orpheus_sim::"
+# The simulator's stand-ins for the card task's picture jobs, which the
+# firmware has in the bank `pictures`: one change a job, `JOB` counts them.
+CARD = ("orpheus_sim::pictures::", "orpheus_sim::photos::")
+JOB = ">::show_picture"
 
 
 def norm(n):
@@ -88,7 +94,9 @@ def places(calls, fw):
             callers[b].add(a)
     k, unknown = {}, []
     for f in sorted(set(callers) | {a for a, _ in calls}):
-        if norm(f) in fw:
+        if any(c in f for c in CARD):
+            k[f] = "pictures"
+        elif norm(f) in fw:
             k[f] = fw[norm(f)]
         elif HOST in f and norm(f) == f:
             k[f] = "common"
@@ -134,7 +142,9 @@ def main():
         frames = f1 - f0
         loops = sum(v for (_, b), v in diff.items() if b.endswith("orpheus_sim::Host>::after_step"))
         each = " ".join(f"{b} {v / max(frames, 1):.1f}/frame {v / max(loops, 1):.1f}/loop" for b, v in per.items())
-        print(f"{name}: {screen}, {frames} frames, {loops} loops: {each or 'no change of bank'}", flush=True)
+        jobs = sum(v for (_, b), v in diff.items() if b.endswith(JOB))
+        print(f"{name}: {screen}, {frames} frames, {loops} loops: {each or 'no change of bank'}"
+              + (f"; {jobs} picture jobs of the card task" if jobs else ""), flush=True)
         for (y, a, b), v in top.most_common(args.top):
             print(f"    {v:6} {y}: {a[:80]} -> {b[:90]}")
 

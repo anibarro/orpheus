@@ -45,7 +45,7 @@ talk to the player.
 | `xtask pagelink` | The two-pass link and page packing (02 §"Demand paging") |
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
 | `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` and `hot.toml` must match something or start with `?` (with the reason), and none of `hot.toml` may name an anonymous constant (`constants_of` names what refers to it); the resident per-block code has no unlisted paged neighbour (§4.3) |
-| `xtask bank-run [--static] [--unbanked DIR]` | The code banks of the finished slot image (02 §3.7): every long branch against the ELF, then the image run in an emulated Cortex-M4 by `tools/bankrun/bankrun.py`. Needs a Python with Unicorn (`python3 -m venv V && V/bin/pip install unicorn`, then `ORPHEUS_UNICORN_PYTHON=V/bin/python`; GPL-2.0, a tool only, nothing of it is in Orpheus); `--static` does not. `--unbanked`: `target/orpheus` of a build without banks, for the change of slot |
+| `xtask bank-run [--static] [--unbanked DIR]` | The code banks of the finished slot image (02 §3.7): every long branch against the ELF, then the image run in an emulated Cortex-M4 by `tools/bankrun/bankrun.py`. Needs a Python with Unicorn (docs/dev/how-to/bank-run.md; GPL-2.0, a tool only, nothing of it is in Orpheus); `--static` does not. `--unbanked`: `target/orpheus` of a build without banks, for the change of slot |
 | `python3 tests/banks/frames.py` | Changes of code bank per drawn frame, counted in the simulator under valgrind's callgrind (cases in `tests/banks/cases.txt`; first `cargo build -p orpheus-sim` and `cargo xtask build`). Run it for a screen that goes into a bank; limit about 20 a frame |
 | `xtask sim [--script file] [--shot dir]` | Run the desktop simulator, optionally scripted and headless |
 | `xtask test [host\|golden\|codecs\|fuzz-smoke\|all]` | Host test suites (§3) |
@@ -1511,7 +1511,7 @@ xtask size --check
 xtask check-resident
 xtask stack --check            # static worst-case stack depth with nesting (§4.4)
 xtask bank-run --static        # the banks in the slot image against the ELF (02 §3.7)
-xtask bank-run                 # ... and run in an emulator; not run without Unicorn
+xtask bank-run                 # ... and run in an emulator ("not run: no Unicorn" is no pass)
 xtask dev hil smoke            # plus the suites named by the work package
 ```
 

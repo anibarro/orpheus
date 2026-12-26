@@ -9,20 +9,24 @@ Design and as-built description: docs/plan/02-architecture.md §3.7.
   (authenticator, updates, storage care, USB Drive, Bluetooth and clock
   screens, steps) and `dev` (the developer channel's tests).
 * **On in the firmware now**: `playlists`, `wavpack`, `ape`, `alac`, `aac`,
-  `mp4`, `speed`. Still off: `jack` with `ir` (see below) and `usb-audio`.
+  `mp4`, `speed`, `photos`. Still off: `jack` with `ir` (see below), `remote`
+  and `usb-audio`.
 * **Merged**: `wp/au12b-device` at `2f375752` (RAM-1, AU-6, AU-12b with
   `b583aef1`, JACK-2, UAC-4, the player fixes up to `734780fc`, the boot
-  log's line on the last reset).
+  log's line on the last reset), then `wp/photos` at `7544b76c` (AU-14b, UI-6b).
+* **Photos in the bank `pictures`**: screens, thumbnails, decoders. Not the
+  wallpaper's job: Home asks for it twice after a step of the focus, so it
+  is common code (about 1.5 KB) and `stack --check` fails if it reaches a bank.
 * **Checks**: `stack --check` fails when an interrupt handler or a function
   with an audio deadline reaches a bank, or when more than 16 changes can
   nest; `size --check` has floors for the room in the slot and for free common
   code pages. STATS and `dev prof` count bank calls and changes.
 * **The finished slot image is checked before a player sees it** (`cargo xtask
-  bank-run`, two steps of the gate): all 10,017 long branches of the five banks
+  bank-run`, two steps of the gate): all 10,343 long branches of the five banks
   lead where the linker's do. Then the image runs in an emulated Cortex-M4 with
   the NOR, DMA and MPU modelled. All of it passed: the start-up to the
-  executor; all 703 banked functions called from thread mode and back; an
-  interrupt at 507 points inside banked code that calls other banks (the
+  executor; all 720 banked functions called from thread mode and back; an
+  interrupt at 424 points inside banked code that calls other banks (the
   results stay right); 16 changes nested; five wrong jumps, each ending in the
   right fault record; the other slot with an image without banks, and back.
 * **`hot.toml` names constants by what refers to them** (`constants_of`);
@@ -35,14 +39,14 @@ Design and as-built description: docs/plan/02-architecture.md §3.7.
 
 ## Numbers
 
-| | Before banks | Banks, without the merge | **Now** | Trial with `jack` and `ir` |
+| | Before banks | Merge of `2f375752` | **Now, with `photos`** | Trial with `jack` and `ir`, no `photos` |
 |---|---|---|---|---|
-| Room for code (32 KB wanted) | 10,273 B | 77,918 B | **63,698 B** | 29,900 B |
-| Common code pages (112, 4 to stay free) | – | 103 | **105, 7 free** | 109, 3 free |
-| Resident image (budget 61,440 B) | 59,872 B | 60,288 B | **60,304 B** | 61,040 B |
-| `.bss` | 139,464 B | 139,120 B | **139,496 B** | not noted |
-| Slot (2,093,056 B) | 1,630,208 B | 1,769,472 B | **1,785,856 B** | 1,884,160 B |
-| Stack margin (floor 4,096 B) | not noted | 13,252 B | **12,716 B** | not noted |
+| Room for code (32 KB wanted) | 10,273 B | 63,698 B | **57,518 B** | 29,900 B |
+| Common code pages (112, 4 to stay free) | – | 105, 7 free | **105, 7 free** | 109, 3 free |
+| Resident image (budget 61,440 B) | 59,872 B | 60,304 B | **59,296 B** | 61,040 B |
+| `.bss` (budget 147,456 B) | 139,464 B | 139,496 B | **139,712 B** | not noted |
+| Slot (2,093,056 B) | 1,630,208 B | 1,785,856 B | **1,810,432 B** | 1,884,160 B |
+| Stack margin (floor 4,096 B) | not noted | 12,716 B | **13,388 B** | not noted |
 | Changes of bank nested (limit 16) | – | 4 | **4** | not noted |
 
 "Before" is the firmware with speech and Books, without the new features.
@@ -64,12 +68,16 @@ and back, 16 µs at 144 MHz.
 | 4096 | 4.4 |
 | List of games; reader; list of books | 10; 11; 16 |
 | Bluetooth | 2 |
+| Home with a wallpaper, grid of thumbnails | 0 |
+| Picture at full size, moved over | 4 (1 per pass) |
 
 The lists and the reader look high because the simulator passes its loop 8 to 14
 times for each frame that changes something; one pass makes at most 3 changes
 (48 µs at 144 MHz). Stopwatch, Steps and USB Drive drew nothing new in the
 test and made 1 change per pass. The list titles made another 2 to 3 per pass
-until they became common. Calls by link address inside a bank: one per row
+until they became common. A picture job of the card task (a page of
+thumbnails, a picture, a part of one) is one change more, and one after each
+rest of a long job. Calls by link address inside a bank: one per row
 handed to the picture scaler, 160 for the test picture, in the card task.
 
 Limits of the count: the host inlines differently, and code that only the
@@ -86,17 +94,7 @@ not fit beside the playback clusters.
 
 ## Checks run
 
-On the merge `69338ce3`, passed: host tests of the workspace, golden images,
-`settings-matrix --check`, `site --check`, fmt and clippy of both workspaces
-(the firmware also with `ir`), the firmware build with `size --check`,
-`stack --check`, `check-resident` and `bank-run` (static, emulated, other
-slot). `tests/banks/frames.py`: 1.0 to 1.7 changes of bank per UI loop, none
-on Home, Now Playing, Files, Settings and the quick panel. Its Solitaire
-figure (31.5) is too high: it counts calls that the firmware has inlined.
-
-`proto_records` was fuzzed for 60 s before the merge, not again after it.
-Not run: the full gate, the other fuzz targets, ASan, coverage, the browser
-build. Nothing ran on a player.
+Being run on this commit.
 
 ## Not covered
 
@@ -121,6 +119,8 @@ build. Nothing ran on a player.
   places in `hot.toml`: one byte over a line and up to 32 KB per hole stay
   empty. It happened three times in these merges. `cargo xtask build` prints
   "code window left empty before starts_over clusters": 9,216 B is normal.
+* The viewer's key handling (`event_of` of `PictureScreen`, 1,904 B) stays
+  common: the compiler puts an address into it that a bank cannot move.
 * Which physical lines two banks that alternate use was not tuned.
 
 ## Checks wanted on the player (after the lead's review)
@@ -140,7 +140,9 @@ build. Nothing ran on a player.
    without music playing. "Recently added" is by file date afterwards.
 7. Speed at 0.5×, 1.5× and 2× with MP3, FLAC and AAC: underruns. Stereo Opus
    must show 1.0×.
-8. Storage care, authenticator, games (Bricks with music), Books with reading
+8. Photos: docs/status-inbox/AU-14b.md, "Device checks"; and moving the focus
+   on Home with a wallpaper while music plays: no underrun, no change of bank.
+9. Storage care, authenticator, games (Bricks with music), Books with reading
    aloud, pictures with music: no fault, no underrun.
 
 ## Open questions

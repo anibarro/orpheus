@@ -79,7 +79,9 @@ the player, but not yet tried by a person; the open checks are in
 - **Files**: sorted browsing (name, date, size) through an on-card
   directory index, letter jump, hidden files, text viewer.
 - **Pictures**: JPEG, PNG, BMP, GIF and QOI viewer with fit/fill,
-  rotation and slideshow.
+  rotation and slideshow. New, not yet checked on the player: a grid of
+  thumbnails, full size with panning, a remembered rotation, a picture as
+  wallpaper, Delete, shuffle and repeat in the slideshow.
 - **Radio**: FM with presets, scanning, regions and RDS, the clock set
   from RDS if wanted; the audio takes the analogue path. Works on the
   player; stereo and RDS not yet checked by a person.

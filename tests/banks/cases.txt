@@ -10,6 +10,13 @@ gamelist | set:games=on goto:Games wait:100 | down wait:50 down wait:50 up wait:
 booklist | set:books=on goto:Books wait:50 | down wait:50 up wait:50 down wait:50 up wait:50
 reader | set:books=on goto:Books wait:50 down ok wait:50 expect-screen:Reader | next wait:50 next wait:50 next wait:50 next wait:50
 pictures | next*5 ok wait:100 expect-screen:Pictures ok wait:300 | next wait:500 prev wait:500
+# `photos`: the card's pictures are decoded; build the simulator with
+#   --config 'profile.dev.package.orpheus-img.opt-level=3' --config 'profile.dev.package.orpheus-fs.opt-level=3'
+# or these four take very long.
+grid | set:photocard=1 next*5 ok wait:1500 expect-screen:Pictures | next wait:50 down wait:50 down wait:50 down wait:50 up wait:50
+viewer | set:photocard=1 next*5 ok wait:1500 next*2 ok wait:500 expect-screen:PictureViewer | wait:1000
+pan | set:photocard=1 next*5 ok wait:1500 next*2 ok wait:500 expect-screen:PictureViewer ok wait:400 ok wait:1500 | next wait:300 down wait:300 next wait:300 up wait:300
+wallhome | set:photocard=1 set:wallpaper=/Pictures/Lake.bmp set:0x0306=1 goto:Home wait:300 | next wait:100 down wait:100 prev wait:100 up wait:100
 clocks | goto:Stopwatch wait:100 | wait:3000
 home | goto:Home wait:100 | down wait:50 up wait:50 down wait:50 up wait:50
 nowplaying | set:queue=kino goto:NowPlaying wait:100 | wait:3000

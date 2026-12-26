@@ -12,3 +12,4 @@ Short recipes for the common changes. Each assumes
 * [Add a fuzz target](add-fuzz-target.md)
 * [Profile the firmware](profile.md)
 * [Read a fault record](read-fault-record.md)
+* [Run the code banks in an emulator](bank-run.md)

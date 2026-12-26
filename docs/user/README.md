@@ -29,7 +29,7 @@ what it does (the open checks are in [USER-CHECKS.md](../USER-CHECKS.md)).
 | Radio | [radio.md](radio.md), [tapes](tapes.md) | FM radio with presets and scanning; taping the radio song by song | Works; stereo and RDS being checked; tapes not yet on the player |
 | Bluetooth | [bluetooth.md](bluetooth.md) | Send music to Bluetooth headphones or a speaker | Works; real headphones being checked |
 | Recorder | [recorder.md](recorder.md) | Record from the microphone | On the player, being checked |
-| Pictures | [pictures.md](pictures.md) | JPEG, PNG, BMP, GIF and QOI viewer and slideshow | Works |
+| Pictures | [pictures.md](pictures.md) | JPEG, PNG, BMP, GIF and QOI viewer and slideshow; thumbnails, full size, wallpaper | Works; thumbnails, full size and wallpaper not yet checked |
 | Steps | [steps.md](steps.md) | Step counter with a daily goal and a week's history | On the player, being checked |
 | Stopwatch | [stopwatch.md](stopwatch.md) | Stopwatch, timer and alarm | On the player, being checked |
 | Authenticator | [authenticator.md](authenticator.md) | One-time codes behind a PIN, typed over USB | On the player, being checked |

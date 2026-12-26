@@ -1,0 +1,90 @@
+# REC-FIX: recordings without a reset, and honest about lost sound (2026-12-26)
+
+Branch `wp/rec` from 75a7f869, with 202f3381 merged in. Host-tested and built
+for the player; **nothing here has run on a player**.
+
+## Causes
+
+* **The reset** (`rec start fm flac`, seen by the device worker): FLAC in
+  stereo needed about 3,100 cycles a frame with memory that never waits, so by
+  DSP-96's factor (up to 2.4) about 330 MHz on the player. The capture loop
+  waits only for the next half of its ring; with an encoder that slow the half
+  was always there, the loop never waited, and neither the writer nor the clock
+  governor nor the watchdog's task ran.
+* The Recorder's own FLAC (microphone, mono) needed about 110 MHz by the same
+  estimate, at a clock floor of 96 MHz (24 in Battery saver): it could reset
+  the player too. Not seen, estimated.
+* **Lost sound** was counted, but the screen said "Saved" all the same, the log
+  had no line for it, and after a split the count began again.
+
+## Done
+
+* **The FLAC encoder** is seven times as fast in stereo, five times in mono.
+* **WAV ADPCM** 207 to 112 cycles a frame; it leaves out a search among the
+  neighbouring values that gained at most 1 of 32,768. The level meter goes
+  over the samples once instead of twice.
+* **No recording holds thread mode**: `orpheus_power::pace::Capture` raises the
+  clock from the loop after 0.5 s without a wait, and gives thread mode 20 ms
+  after 1 s without time for it, then every 0.1 s. What the ring loses in it is
+  counted. `regress_no_recording_holds_thread_mode` runs the loop with and without it.
+* **The clock** follows the format: `orpheus_rec::load` holds the counted
+  cycles and picks the lowest level of which the recording fills at most 60 %.
+  Raised at once at the start, given back at the end.
+* **Battery saver** (24 MHz, 48 on the USB cable): a format that needs more is
+  recorded as WAV, Speex as WAV ADPCM. The tape's songs too.
+* **"Saved · Gaps: 2 · name"** at the end, also after "Card full", over all
+  files of a split. The log has `rec saved: frames= gaps= dropped= lost=
+  ring_peak=` for each file.
+
+## Measured
+
+Cycles a frame of `Session::feed`, release code on an emulated Cortex-M4 whose
+memory never waits (the method of DSP-96), 44.1 kHz, the dearest of music, hiss
+and noise, without low-cut and automatic gain:
+
+| | Before | Now |
+|---|---|---|
+| FLAC level 1, stereo | 3,109 | 440 |
+| FLAC level 1, mono | 1,012 | 195 |
+| WAV ADPCM, stereo / mono | 398 / 207 | 221 / 112 |
+| WAV, stereo / mono | 120 / 66 | 76 / 38 |
+
+FLAC files: music within 0.3 % of the size before, stereo hiss 1.2 % larger.
+ffmpeg decoded 24 files of the new encoder to exactly the samples that went in.
+
+Firmware of 2b5d1555 (default features): resident 59,532 B, `.bss` 140,856 B,
+111 code and 46 rodata pages, stack margin 12,132 B (budget 4,096 B); within
+the budgets, none of which was changed.
+
+## Checks (2b5d1555)
+
+Host tests 332 groups, clippy of the workspace and of the firmware (default and
+all features), golden, settings matrix, firmware build, size, check-resident,
+stack, fmt: pass. `xtask site --check` failed on that commit (recorder.md 647
+words of at most 600); shortened in the commit of this file, passes now. Not
+run: the full gate, fuzzing, coverage, anything on a player.
+
+## Open
+
+* **B, the gaps of 1.1 s**: the card pauses inside a write about every 768 KiB
+  (device worker, 2026-12-26; the old 1.9 GB card, whatever the piece size).
+  Nothing in this hand-over changes that: a WAV recording still has gaps, and
+  now says so. The whole ring, the dirty flag held and header and entry apart
+  follow.
+* **An alarm or the timer is silent while a recording, its meters or a tape
+  run** (read from the code: only the idle loop sounds it). Older than this
+  work; fixed next.
+* The factor 2.4 is from the decoders. If the player needs more for the
+  encoders, `load.rs`'s table is the one place to correct.
+* The tape's extraction was 0.61 times real time (2026-11-28), most of it the
+  encoder; expected above 1 now, not measured.
+
+## For the player
+
+1. `rec start fm flac` for 3 minutes, FM playing: no reset, `rec status`, the
+   clock level (`gov`), then the `rec saved:` line in the log.
+2. The same with `rec start mic flac`, and once in Battery saver: the reply
+   names the format recorded instead, the file is a WAV.
+3. `rec start fm wav 60`: gaps as before, the log line counts them. From the
+   Recorder app the note at the end shows them.
+4. A tape of 20 minutes with FLAC: `tape steps`, "extract" was 37.9 ms a step.

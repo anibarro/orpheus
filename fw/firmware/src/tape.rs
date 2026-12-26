@@ -375,10 +375,13 @@ async fn run(
     vol: &mut Vol,
     arena: &mut [u8],
     srv: &mut crate::media::Server,
-    cfg: orpheus_tape::Config,
+    mut cfg: orpheus_tape::Config,
     khz0: u32,
     slots: Slots,
 ) {
+    // The songs are encoded while the capture goes on: at the clock the
+    // power mode allows.
+    cfg.format = crate::rec::fit(cfg.params(), &Default::default()).format;
     let Some(b) = carve(arena) else {
         crate::rec::tape_note(TapeNote::CardError, "");
         reply(|w| {

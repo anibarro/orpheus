@@ -288,8 +288,10 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - An EPUB is prepared only while no track is loaded: it waits until the music
   is stopped. Other books are prepared beside music, which can still cause a
   short dropout on a slow memory card.
-- On a slow memory card a recording can lose moments of sound, and recording
-  as FLAC can restart the player. A fix is being tested.
+- On a slow memory card a recording can lose moments of sound; the note at
+  the end counts them ("Saved · Gaps: 2").
+- Recording as FLAC could restart the player. The fix is in the code, not yet
+  on the player.
 - An alarm or the timer makes no sound while the Recorder records or a radio
   tape runs; only the screen shows it.
 - A short gap (about a tenth of a second) when a track runs into an `.m4a`

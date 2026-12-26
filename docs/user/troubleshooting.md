@@ -69,8 +69,8 @@ effects and some notes rather than stop ([MIDI files](music.md#midi-files)).
 
 ## A recording has gaps
 
-Known faults, a fix is being tested: a slow memory card loses moments of
-sound, and recording as FLAC can restart the player. Use WAV until then.
+A slow memory card can lose moments of sound. Recording as FLAC could also
+restart the player; that fix is not on the player yet, so use WAV until then.
 
 ## Pictures say "Stop playback to view pictures"
 

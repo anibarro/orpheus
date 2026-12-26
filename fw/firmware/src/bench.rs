@@ -15,7 +15,7 @@
 //! `card bench late [n]` (feature `card-late`): writes that leave the card
 //! busy.
 //!
-//! `card bench paced [secs] [piece KiB] [open KiB] [KB/s] [off] [erase]` (feature
+//! `card bench paced [secs] [piece KiB] [open KiB] [KB/s] [off]` (feature
 //! `card-trace`): the writes of a recording, and how long they took.
 //!
 //! Reply: `bench w=<KB/s> r=<KB/s> mib=<n> bad=<words> clk=<level> sd=<kHz>`
@@ -65,12 +65,11 @@ pub(crate) fn slow_log() {
     }
 }
 
-/// `card bench paced [secs] [piece KiB] [open KiB] [KB/s] [off] [erase]`
+/// `card bench paced [secs] [piece KiB] [open KiB] [KB/s] [off]`
 /// (`card-trace`): the test file's reserved clusters written at the pace of a
 /// recording. A piece of 4-32 KiB each time so much sound would be there,
 /// from an address that is a multiple of the larger of piece and `open` (with
-/// `off` 7 blocks beside one; with `erase` the blocks are erased first).
-/// `open` 0: every piece a write of its own, as
+/// `off` 7 blocks beside one). `open` 0: every piece a write of its own, as
 /// the file system does it; else one multi-block write for so many KiB, the
 /// pieces of one `open` of 64 KiB together, those of a larger one each in
 /// its time. Reply: pieces, how many took over 100, 250 and 1,000 ms, the
@@ -85,8 +84,7 @@ async fn paced(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
     let piece = num(8).clamp(4, 32) as usize * 1024;
     let open = num(0).min(4096) as usize * 1024;
     let rate = u64::from(num(176).clamp(8, 1_000)) * 1_000;
-    let off = args.contains("off");
-    let erase = args.contains("erase");
+    let off = args.trim_end().ends_with("off");
     let Some(buf) = arena.get_mut(..piece) else { return };
     fill(buf, 0);
     // What is sent at once, and an address's multiple.
@@ -101,7 +99,7 @@ async fn paced(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
     yoton_bsp::card::SLOW_N.store(0, core::sync::atomic::Ordering::Relaxed);
     let t0 = time::now_us();
     let file = vol.open(PATH, OpenMode::Truncate).await;
-    let (mut reserve, mut erased) = (0, 0);
+    let mut reserve = 0;
     if let Ok(mut f) = file {
         let room = bytes + 2 * 64 * 1024;
         let run = if vol.reserve(&mut f, room).await.is_ok() && vol.flush().await.is_ok() {
@@ -116,14 +114,8 @@ async fn paced(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
         {
             ok = true;
             at = lba.next_multiple_of(align) + if off { 7 } else { 0 };
-            // Only blocks that are written below.
-            if erase {
-                let t1 = time::now_us();
-                ok = vol.device().driver().erase(at, (bytes / 512) as u32).await.is_ok();
-                erased = time::now_us() - t1;
-            }
             let start = time::now_us();
-            for k in 0..if ok { n } else { 0 } {
+            for k in 0..n {
                 let due = start + (k + 1) * unit as u64 * 1_000_000 / rate;
                 let now = time::now_us();
                 late = late.max(now.saturating_sub(due));
@@ -187,7 +179,6 @@ async fn paced(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
         }
         w.s(b" longest=").u(longest).s(b" mean=").u(rest / few.max(1)).s(b" late=").u(late / 1000);
         w.s(b" end=").u(end_max).s(b"/").u(end_sum / ends.max(1)).s(b" reserve=").u(reserve);
-        w.s(b" erase=").u(erased);
         w.s(b" vol");
         for v in lay {
             w.s(b" ").u(u64::from(v));

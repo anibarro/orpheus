@@ -9,10 +9,10 @@ use embedded_graphics_core::pixelcolor::{IntoStorage, Rgb565};
 use embedded_graphics_core::primitives::Rectangle;
 
 use crate::color::{Color, blend};
+use crate::event::Instant;
 use crate::font::{
     FALLBACK_RECORD, FontId, Glyph, GlyphCache, GlyphSource, Style, TextSize, UI, fallback_glyph,
 };
-use crate::event::Instant;
 use crate::geom::Rect;
 use crate::icons::Icon;
 use crate::text::{for_each_visual, is_cjk, no_line_start};

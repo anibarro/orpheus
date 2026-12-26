@@ -1267,8 +1267,14 @@ pub fn rec_settings<S: SettingsService + ?Sized>(s: &S) -> RecSettings {
             .get(usize::try_from(s.setting(id::REC_SPLIT)).unwrap_or(0))
             .copied()
             .unwrap_or(0),
+        #[cfg(feature = "voice-rec")]
         monitor: s.setting(id::REC_MONITOR) != 0,
+        #[cfg(not(feature = "voice-rec"))]
+        monitor: false,
+        #[cfg(feature = "voice-rec")]
         pre: s.setting(id::REC_PRE) != 0,
+        #[cfg(not(feature = "voice-rec"))]
+        pre: false,
     }
 }
 

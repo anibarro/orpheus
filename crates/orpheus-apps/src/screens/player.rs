@@ -440,7 +440,8 @@ impl NowPlayingScreen {
         self.draw_progress_rows(svc, g);
     }
 
-    fn draw_standard<S: Services + ?Sized>(&mut self,
+    fn draw_standard<S: Services + ?Sized>(
+        &mut self,
         svc: &S,
         g: &mut Gfx<'_>,
         snap: &mut Snap,
@@ -554,7 +555,14 @@ impl NowPlayingScreen {
     }
 
     /// Everything of the current view, from a cleared screen.
-    fn repaint<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, mut snap: Snap, idle: bool, now: Instant) {
+    fn repaint<S: Services + ?Sized>(
+        &mut self,
+        svc: &S,
+        g: &mut Gfx<'_>,
+        mut snap: Snap,
+        idle: bool,
+        now: Instant,
+    ) {
         g.clear(Role::Bg);
         self.art_pending = false;
         if idle {

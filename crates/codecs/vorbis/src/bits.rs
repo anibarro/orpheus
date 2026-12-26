@@ -20,8 +20,28 @@ impl<'a> Bits<'a> {
         Self { v, ranges: &p.ranges[..p.n], ri: 0, off: 0, cache: 0, nbits: 0, eop: false }
     }
 
-    #[inline]
+    /// Four bytes at once where they lie together.
+    #[inline(always)]
+    fn word(&mut self) -> Option<()> {
+        let &(at, len) = self.ranges.get(self.ri)?;
+        let i = at as usize + self.off;
+        if self.nbits > 32 || self.off + 4 > len as usize {
+            return None;
+        }
+        let a = self.v.a.len();
+        let part = if i < a { self.v.a.get(i..)? } else { self.v.b.get(i - a..)? };
+        let w = u32::from_le_bytes(*part.first_chunk::<4>()?);
+        self.cache |= u64::from(w) << self.nbits;
+        self.nbits += 32;
+        self.off += 4;
+        Some(())
+    }
+
+    #[inline(never)]
     fn refill(&mut self) {
+        if self.word().is_some() {
+            return;
+        }
         while self.nbits <= 56 {
             let Some(&(at, len)) = self.ranges.get(self.ri) else { return };
             if self.off >= len as usize {
@@ -55,6 +75,24 @@ impl<'a> Bits<'a> {
         self.cache >>= n;
         self.nbits -= n;
         v
+    }
+
+    /// The next 32 bits, if there are as many; [`skip`](Self::skip) those
+    /// used.
+    #[inline(always)]
+    pub(crate) fn peek32(&mut self) -> Option<u32> {
+        if self.nbits < 32 {
+            self.refill();
+        }
+        (self.nbits >= 32).then_some(self.cache as u32)
+    }
+
+    /// `n` (1..=32) of the bits just peeked are used.
+    #[inline(always)]
+    pub(crate) fn skip(&mut self, n: u32) {
+        // Two shifts: `n` may be 32.
+        self.cache = self.cache >> 1 >> (n - 1);
+        self.nbits -= n;
     }
 
     #[inline]

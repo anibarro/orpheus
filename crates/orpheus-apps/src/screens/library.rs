@@ -285,6 +285,9 @@ impl LibraryScreen {
         start: Option<u32>,
         shuffle: bool,
     ) -> Nav {
+        if !super::end_capture(cx) {
+            return Nav::Stay;
+        }
         cx.svc.command(PlayerCmd::PlayLib { list, start, shuffle });
         Nav::Push(NOW_PLAYING, Arg(0))
     }

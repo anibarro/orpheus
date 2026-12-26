@@ -177,7 +177,7 @@ impl RecorderScreen {
         };
         // The state dot: red while recording (blinking while paused),
         // hollow while ready.
-        let dot = Rect::new(4, 4, 8, 8);
+        let dot = Rect::new(4, 3, 8, 8);
         match h.phase {
             RecPhase::Recording => {
                 let c = g.c(Role::Warning);
@@ -195,20 +195,20 @@ impl RecorderScreen {
             _ => {
                 let c = g.c(Role::TextDim);
                 g.fill_disc(dot, c);
-                g.fill_disc(Rect::new(6, 6, 4, 4), g.c(Role::Bg));
+                g.fill_disc(Rect::new(6, 5, 4, 4), g.c(Role::Bg));
             }
         }
         let mut src = StrBuf::<16>::new();
         source_label(&info, &mut src);
         let acc = g.c(Role::Accent);
         let sw = g.measure(src.as_str(), FontId::UiBold);
-        g.text_in(w - sw - 4, 12, sw, src.as_str(), FontId::UiBold, acc, Align::Right);
+        g.text_in(w - sw - 4, 11, sw, src.as_str(), FontId::UiBold, acc, Align::Right);
         let c = g.c(role);
         let label = l.get(label);
         let mut room = w - sw - 24;
         if h.monitor {
             room -= 14;
-            g.icon(w - sw - 20, 2, &orpheus_ui::icons::HEADPHONES, acc);
+            g.icon(w - sw - 20, 1, &orpheus_ui::icons::HEADPHONES, acc);
         }
         #[cfg(feature = "voice-rec")]
         if h.pre {
@@ -219,12 +219,12 @@ impl RecorderScreen {
             let tw = g.measure(tag.as_str(), FontId::Ui);
             room -= tw;
             let x = 16 + g.measure(label, FontId::Ui).min(room);
-            g.text_in(x, 12, tw, tag.as_str(), FontId::Ui, c, Align::Left);
+            g.text_in(x, 11, tw, tag.as_str(), FontId::Ui, c, Align::Left);
         }
-        g.text_in(16, 12, room, label, FontId::Ui, c, Align::Left);
+        g.text_in(16, 11, room, label, FontId::Ui, c, Align::Left);
         let mut t = StrBuf::<12>::new();
         push_hms(&mut t, h.secs);
-        draw_big_time(g, 41, t.as_str());
+        draw_big_time(g, 43, t.as_str());
     }
 
     fn draw_meters(g: &mut Gfx<'_>, m: &Meters, lang: Lang) {
@@ -394,7 +394,12 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
             }
             Event::Key(Key::Ok, KeyPhase::Up { held: false }) => {
                 match info.phase {
-                    RecPhase::Off | RecPhase::Armed => cx.svc.rec_request(RecRequest::Start),
+                    RecPhase::Off | RecPhase::Armed => {
+                        // The radio's tape.
+                        if super::end_capture(cx) {
+                            cx.svc.rec_request(RecRequest::Start);
+                        }
+                    }
                     RecPhase::Recording | RecPhase::Waiting => cx.svc.rec_request(RecRequest::Pause),
                     RecPhase::Paused => cx.svc.rec_request(RecRequest::Resume),
                     RecPhase::Saving => {}

@@ -79,6 +79,9 @@ pub struct HostServices {
     /// The recorder (UI-5b): the firmware's session over a fake ADC,
     /// writing to the simulated card.
     pub rec: SimRecorder,
+    /// A recording asked for while the tape finishes: it starts after it
+    /// (the firmware's request queue).
+    rec_waits: bool,
     /// The radio's tape (UI-5e).
     pub tape: SimTape,
     pub langs: Vec<Lang>,
@@ -219,10 +222,12 @@ impl HostServices {
             radio: SimRadio::default(),
             radio_on: false,
             rec: SimRecorder::default(),
+            rec_waits: false,
             tape: SimTape::default(),
             langs: vec![Lang::ENGLISH, packs::russian(), packs::japanese()],
             lang: Lang::ENGLISH,
-            dual_boot: true,
+            // The player's: the full layout has no original firmware to start.
+            dual_boot: false,
             boot_slot: None,
             locked: false,
             lock_request: false,
@@ -1051,6 +1056,7 @@ impl RecorderService for HostServices {
         match r {
             RecRequest::Arm => self.rec.arm(s, &mut self.media),
             RecRequest::Disarm => self.rec.disarm(),
+            RecRequest::Start if self.tape.phase.is_on() => self.rec_waits = true,
             RecRequest::Start => {
                 self.sound_card_end();
                 // No playback while recording (05 §7.5).
@@ -2043,6 +2049,10 @@ impl Host for HostServices {
         let lib = self.media.library_now();
         self.tape.advance(ms, &mut self.media, &mut self.radio, lib);
         self.tape_events();
+        if self.rec_waits && !self.tape.phase.is_on() {
+            self.rec_waits = false;
+            self.rec_request(RecRequest::Start);
+        }
         self.rec.advance(ms, &mut self.media);
         self.rec_events();
         self.drive.advance(ms, &mut self.media);

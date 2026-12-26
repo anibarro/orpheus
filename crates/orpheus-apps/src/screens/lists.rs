@@ -15,8 +15,7 @@ use orpheus_ui::widgets::list::{Accessory, ListAction, ListView};
 use super::rows::Rows;
 use super::{
     BOOKMARKS, CHOICE, DEVELOPER, GOODBYE, GROUP, HOME_APPS, INFO, LIBRARY, LibraryScreen, MUSIC,
-    MUSIC_FOLDERS, NOTICE, NOW_PLAYING, Notice, PICKER, POWER_MENU, PROPERTIES, QUICK_PANEL, SETTINGS,
-    SLIDER, USB_CONNECT,
+    MUSIC_FOLDERS, NOW_PLAYING, PICKER, POWER_MENU, PROPERTIES, QUICK_PANEL, SETTINGS, SLIDER, USB_CONNECT,
 };
 use crate::App;
 use crate::services::{
@@ -777,7 +776,7 @@ impl ListScreen {
                 _ => Nav::Push(CHOICE, Arg(u32::from(tag))),
             },
             ListKind::Quick => match tag {
-                T_NOW_PLAYING => Nav::Push(NOTICE, Arg(Notice::NotYet(App::Music).arg())),
+                T_NOW_PLAYING => Nav::Replace(NOW_PLAYING, Arg(0)),
                 T_LOCK => {
                     cx.svc.power(PowerRequest::LockKeys);
                     Nav::Pop
@@ -790,10 +789,16 @@ impl ListScreen {
             ListKind::MusicRoot => match tag {
                 T_NP => Nav::Push(NOW_PLAYING, Arg(0)),
                 T_RESUME => {
+                    if !super::end_capture(cx) {
+                        return Nav::Stay;
+                    }
                     cx.svc.command(PlayerCmd::Resume);
                     Nav::Push(NOW_PLAYING, Arg(0))
                 }
                 T_SHUFFLE_ALL => {
+                    if !super::end_capture(cx) {
+                        return Nav::Stay;
+                    }
                     cx.svc.command(PlayerCmd::ShuffleAll);
                     Nav::Push(NOW_PLAYING, Arg(0))
                 }
@@ -808,18 +813,21 @@ impl ListScreen {
                         2 => LibList::Songs,
                         3 => LibList::Genres,
                         5 => LibList::Recent,
-                        _ => return Nav::Push(NOTICE, Arg(Notice::NotYet(App::Music).arg())),
+                        _ => LibList::Playlists,
                     };
                     Nav::Push(LIBRARY, LibraryScreen::arg(list))
                 }
-                T_LIBRARY..T_FOLDERS if matches!(cx.svc.library(), LibraryState::Building { .. }) => {
-                    cx.ui.toast(lang.get(Str::BuildingLibrary));
+                _ => {
+                    let building = matches!(cx.svc.library(), LibraryState::Building { .. });
+                    cx.ui.toast(lang.get(if building { Str::BuildingLibrary } else { Str::NoLibrary }));
                     Nav::Stay
                 }
-                _ => Nav::Push(NOTICE, Arg(Notice::NotYet(App::Music).arg())),
             },
             ListKind::Bookmarks => {
                 if tag == u16::MAX {
+                    return Nav::Stay;
+                }
+                if !super::end_capture(cx) {
                     return Nav::Stay;
                 }
                 cx.svc.command(PlayerCmd::PlayBookmark(u32::from(tag)));
@@ -853,6 +861,9 @@ impl ListScreen {
                     4 => UsbMode::Audio,
                     _ => UsbMode::ChargeOnly,
                 };
+                if mode == UsbMode::FileTransfer && !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 cx.svc.select_usb(mode);
                 if self.always {
                     let v = match mode {

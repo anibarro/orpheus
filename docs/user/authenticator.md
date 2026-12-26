@@ -68,8 +68,8 @@ Date and time, or from a computer.
 Connect the player, focus a text field on the computer, and press OK on
 the big code: the player becomes a USB keyboard and types the digits.
 It cannot type while the computer has the card as a drive. Settings ›
-USB: **Keyboard layout** (the computer's: US, UK, German, French),
-**Digits from keypad**, **Enter after code** (on).
+USB: **Keyboard** (the computer's: US, UK, German, French),
+**Keypad digits**, **Then Enter** (on).
 
 ## Menu
 

@@ -136,7 +136,7 @@ impl SoundCardScreen {
     }
 
     fn start<S: Services + ?Sized>(cx: &mut Cx<'_, S>) {
-        if !cx.svc.sound_card().phase.is_on() {
+        if !cx.svc.sound_card().phase.is_on() && super::end_capture(cx) {
             cx.svc.select_usb(UsbMode::Audio);
             cx.svc.sound_card_request(Request::Start);
         }

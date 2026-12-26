@@ -8,10 +8,8 @@ on the card. It needs a card. To record the radio, use the
 
 ## The screen
 
-While the app is open the level meter runs, so you can check the level
-before you start. The top line shows the state (Ready, Recording, Paused,
-Waiting for sound) and the source (MIC); below
-are the time, the meter with its peak in dB (red when it clips), the
+The level meter runs before you start. The top line shows the state
+(Ready, Recording, Paused, No sound yet) and the source (MIC); below are the time, the meter with its peak in dB (red when it clips), the
 format and how much recording time the card has left. If the card could
 not keep up, "N dropped" appears instead; WAV files mark the gaps.
 
@@ -23,31 +21,32 @@ not keep up, "N dropped" appears instead; WAV files mark the gaps.
 |---|---|
 | **OK** | Start; while recording, pause and resume |
 | **Next** | A mark (a cue point in WAV files) |
-| **Up / Down** | Input gain, −12 to +12 dB (only with Automatic gain off) |
+| **Up / Down** | Input gain, −12 to +12 dB (only with Auto gain off) |
 | **Hold OK** or **Back** | Asks "Stop recording?" |
 | **Back** (not recording) | Leave the app |
 
 Recordings are always saved, also when the card fills up ("Card full ·
 recording saved"); a note names the file. Starting a recording stops the
-music. See also [keys](keys.md).
+music; music or a USB function started while it records asks "Stop
+recording?" first. See also [keys](keys.md).
 
 ## Menu
 
 | Item | Choices |
 |---|---|
 | **Format** | WAV (16-bit), WAV ADPCM (about a quarter of the size), FLAC (lossless), Speex* (for speech: 6 to 13 MB an hour) |
-| **Quality** | Voice (16 kHz), Standard (44.1 kHz), High (48 kHz). With Speex always 16 kHz, and more or fewer bits for it |
-| **Automatic gain** | On (the default) keeps the level even; off, Up/Down set it |
-| **Voice activation** | Off, −50, −40, −30 dB: writes only while the sound is above the level, and 2 s after |
+| **Quality** | Voice (16 kHz), Standard (44.1 kHz) or High (48 kHz); the line under the meters shows the rate. With Speex always 16 kHz, and more or fewer bits for it |
+| **Auto gain** | On (the default) keeps the level even; off, Up/Down set it |
+| **Voice start** | Off, −50, −40, −30 dB: writes only while the sound is above the level, and 2 s after |
 | **Auto split** | Off, 15, 30, 60 min: then a new file starts |
-| **Pre-record 2 s*** | Starts the file two seconds before OK, or before the sound voice activation waited for |
-| **Monitor in headphones*** | You hear the microphone in the headphones |
+| **Pre-record 2 s*** | Starts the file two seconds before OK, or before the sound Voice start waited for |
+| **Monitor*** | You hear the microphone in the headphones |
 | **Low-cut filter** | Cuts rumble below about 100 Hz |
 | **Recordings…** | The list below |
 
-While recording the menu has **Stop**, Automatic gain, Voice activation
-and Low-cut filter. With voice activation the screen says "Waiting for
-sound" in quiet passages and the time stops. The same settings, and the
+While recording the menu has **Stop**, Auto gain, Voice start
+and Low-cut filter. With Voice start the screen says "No
+sound yet" in quiet passages and the time stops. The same settings, and the
 folder, are in [Settings](settings.md) › Recording.
 
 \* In the simulator; the player does not have these yet.
@@ -56,7 +55,7 @@ folder, are in [Settings](settings.md) › Recording.
 become the beginning of the file, always in the quality of WAV ADPCM.
 
 **Monitor**: headphones close to the microphone can howl, so Recorder asks
-first and plays quietly. Keep the headphones away from the player. If it howls, Recorder switches it off ("Monitor howled");
+first and plays quietly. If it howls, Recorder switches it off ("Monitor howled");
 switch it off and on to try again. The recording is not changed.
 
 ![Monitor question](../shots/recorder_monitor_ask_dark_latin.png)

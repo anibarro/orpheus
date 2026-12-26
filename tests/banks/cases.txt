@@ -27,6 +27,8 @@ bluetooth | goto:Bluetooth wait:100 | down wait:50 down wait:50 up wait:50
 quickpanel | goto:Home wait:100 goto:QuickPanel wait:50 | down wait:50 down wait:50 up wait:50
 settings | goto:Settings wait:100 | down wait:50 down wait:50 up wait:50
 files | goto:Files wait:100 | down wait:50 down wait:50 up wait:50
+radio | goto:Radio wait:300 expect-screen:Radio | next wait:500 prev wait:500
+recorder | goto:Recorder wait:300 expect-screen:Recorder | press:ok release:ok wait:2000
 # Feature `seq` (off by default: build the firmware with it).
 seqlist | set:seq=on set:seqdemo=1 set:seqsong=1 goto:Sequencer wait:100 expect-screen:Sequencer | down wait:50 down wait:50 up wait:50 up wait:50
 seqgrid | set:seq=on set:seqsong=1 goto:Sequencer wait:50 down ok wait:100 expect-screen:SeqGrid | next wait:50 down wait:50 ok wait:50 up wait:50

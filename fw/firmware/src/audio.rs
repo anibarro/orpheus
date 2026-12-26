@@ -992,8 +992,11 @@ pub(crate) struct Ring {
     /// The item handed over at the last gapless change, until its title is
     /// shown (`play_file`'s chores: not while the next decoder opens).
     shown: Option<Next>,
-    /// Its stream as prepared (taken by `play_file`).
-    prepared: Option<Prepared>,
+    /// The file read ahead (after the hand-over: the current one) probed,
+    /// inspected and, for an MP4, walked to its audio track (`prepare`), so
+    /// that only the decoder opens at the join. Here and not in `Next`: the
+    /// walk's state is about 600 bytes and stays where it is.
+    ahead: orpheus_codecs::ahead::Ahead,
 }
 
 pub(crate) struct Next {
@@ -1002,23 +1005,6 @@ pub(crate) struct Next {
     ext: [u8; 8],
     ext_len: u8,
     title: media::Name,
-    /// Probed and inspected while the current file still plays
-    /// (`prepare`): `Some(Ok)` ready, `Some(Err)` gave up (the hand-over
-    /// does it the ordinary way).
-    prep: Option<Result<Prepared, ()>>,
-    /// `prepare`'s next read (offset) and the reads done (one per card
-    /// operation, resumed in the next chore).
-    prep_at: u32,
-    prep_reads: u8,
-}
-
-/// A stream probed and inspected ahead: its format, the decoder's plan, and
-/// where its codec data starts (after leading tags).
-#[derive(Clone, Copy)]
-pub(crate) struct Prepared {
-    format: orpheus_audio::Format,
-    plan: orpheus_audio::Plan,
-    start: u64,
 }
 
 impl ByteSource for Ring {
@@ -1056,7 +1042,6 @@ impl Ring {
         self.s.reset(Some(len));
         self.cancel_next();
         self.shown = None;
-        self.prepared = None;
     }
 
     /// The current file has been read to its end.
@@ -1074,6 +1059,7 @@ impl Ring {
         self.s.cancel_next();
         self.next = None;
         self.next_file = None;
+        self.ahead.clear();
     }
 
     /// The decoder of the current file ended and the player opens `t`:
@@ -1090,7 +1076,6 @@ impl Ring {
         self.file = self.next_file.take();
         self.shown = self.next.take();
         let n = self.shown.as_mut()?;
-        self.prepared = n.prep.take().and_then(Result::ok);
         Some((n.track, n.ext, n.ext_len))
     }
 
@@ -1924,82 +1909,41 @@ async fn prefetch(vol: &mut Volume<'static, Card>, ring: &mut Ring, srv: &Server
     let got = open_target(vol, srv, Target::Item(item), Some(&mut title), &mut ring.next_file).await;
     if let (Some((track, ext, ext_len)), Some(f)) = (got, ring.next_file.as_ref()) {
         ring.s.begin_next(Some(f.size()));
-        ring.next = Some(Next { item, track, ext, ext_len, title, prep: None, prep_at: 0, prep_reads: 0 });
+        ring.next = Some(Next { item, track, ext, ext_len, title });
+        ring.ahead.begin();
     }
 }
 
-/// What the head of a file shows (`inspect_head`).
-enum HeadStep {
-    Ready(Prepared),
-    /// A leading tag ends beyond the window: read from this offset.
-    SkipTo(u64),
-    Fail,
-}
-
-/// Probe (skipping leading tags) and inspect a window of a file's head.
+/// One window of the file read ahead (`Ahead::window`).
 #[inline(never)]
-fn inspect_head(src: &mut orpheus_audio::WindowSource<'_>, ext: Option<&[u8]>) -> HeadStep {
-    for _ in 0..16 {
-        match probe(&*src, ext) {
-            Probe::Found(format) => {
-                // An MP4's tables may be anywhere in it: found at the
-                // hand-over, through the ring.
-                let hint = ContainerInfo { format, ..ContainerInfo::default() };
-                let start = src.position();
-                return match orpheus_codecs::inspect(format, &*src, &hint) {
-                    Ok(plan) => HeadStep::Ready(Prepared { format, plan, start }),
-                    Err(_) => HeadStep::Fail,
-                };
-            }
-            Probe::Skip(k) if (k as usize) <= src.available() => src.consume(k as usize),
-            Probe::Skip(k) => return HeadStep::SkipTo(src.position() + k),
-            _ => return HeadStep::Fail,
-        }
-    }
-    HeadStep::Fail
+fn inspect_head(ahead: &mut orpheus_codecs::ahead::Ahead, buf: &[u8], len: u64, ext: Option<&[u8]>) {
+    ahead.window(buf, len, ext);
 }
 
 /// Probe and inspect the file read ahead from its own head (read into
 /// `buf`, free arena memory; a copy of its handle, so the ring's reading is
 /// untouched), while the current file plays: at the hand-over only the
-/// decoder opens. Up to 8 KiB per read, at most 4 reads, as many as the
-/// chore's budget allows (`piece_left`; the rest in the next chore); a
-/// stream that needs more is left to the hand-over.
+/// decoder opens. Up to 8 KiB per read, as many as the chore's budget
+/// allows (`piece_left`; the rest in the next chore); a stream that needs
+/// too many is left to the hand-over (`Ahead`).
 async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8]) {
-    let Some(mut f) = ring.next_file.clone() else { return };
-    let Some(n) = ring.next.as_ref().filter(|n| n.prep.is_none()) else { return };
+    let (Some(mut f), Some(n)) = (ring.next_file.clone(), ring.next.as_ref()) else {
+        // Nothing to prepare: not asked again.
+        ring.ahead.clear();
+        return;
+    };
     let (ext, ext_len) = (n.ext, usize::from(n.ext_len));
-    let (mut off, mut reads) = (u64::from(n.prep_at), n.prep_reads);
     let ext = ext.get(..ext_len).filter(|e| !e.is_empty());
     let len = f.size();
     let n = buf.len().min(8192);
     let Some(buf) = buf.get_mut(..n) else { return };
-    let mut r = None;
-    while reads < 4 {
+    while let Some(at) = ring.ahead.next_read() {
         if !piece_left() {
             break;
         }
-        reads += 1;
-        f.set_position(off);
+        f.set_position(at);
         let got = vol.read_exact_or_eof(&mut f, buf).await.unwrap_or(0);
-        let mut w = orpheus_audio::WindowSource::new(buf.get(..got).unwrap_or_default(), off, Some(len));
-        match inspect_head(&mut w, ext) {
-            HeadStep::Ready(p) => {
-                r = Some(Ok(p));
-                break;
-            }
-            HeadStep::SkipTo(at) if at < len => off = at,
-            _ => {
-                r = Some(Err(()));
-                break;
-            }
-        }
-    }
-    if let Some(n) = ring.next.as_mut() {
-        // Four reads, or a head beyond 4 GiB: left to the hand-over.
-        n.prep = r.or((reads >= 4 || off > u64::from(u32::MAX)).then_some(Err(())));
-        n.prep_at = u32::try_from(off).unwrap_or(u32::MAX);
-        n.prep_reads = reads;
+        inspect_head(&mut ring.ahead, buf.get(..got).unwrap_or_default(), len, ext);
     }
 }
 
@@ -2543,7 +2487,7 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
     }
     let (what, kind) = if b.pf_due.is_some() {
         (Chore::Prefetch, K_PF)
-    } else if ring.next.as_ref().is_some_and(|n| n.prep.is_none()) {
+    } else if ring.next.is_some() && ring.ahead.next_read().is_some() {
         // The file read ahead, probed and inspected before the end.
         (Chore::Prepare, K_PREP)
     } else if let Some(r) = req {
@@ -3161,7 +3105,7 @@ async fn play_file(
     }
     // A gapless start has the file's head in the ring already: no card
     // read before the decoder runs unless the probe asks for more.
-    let prepared = if st.gapless { ring.prepared.take() } else { None };
+    let prepared = if st.gapless { ring.ahead.ready() } else { None };
     if let Some(p) = prepared {
         // To the codec data, past leading tags (as the preparation found).
         let skip = p.start.saturating_sub(ring.position());
@@ -3198,7 +3142,14 @@ async fn play_file(
     };
     #[cfg(feature = "mp4")]
     let (mp4, arena) = if format == orpheus_audio::Format::Mp4 {
-        let (t, rest) = Apart(locate(vol, ring, arena)).await?;
+        let (t, rest) = match ring.ahead.track().filter(|_| prepared.is_some()) {
+            Some(t) => {
+                ring.s.limit(t.media_end);
+                let (t, rest) = crate::pictures::place(arena, || *t).ok_or(&b"arena too small"[..])?;
+                (&*t, rest)
+            }
+            None => Apart(locate(vol, ring, arena)).await?,
+        };
         (Some(t), rest)
     } else {
         (None, arena)
@@ -4800,7 +4751,7 @@ pub async fn audio() {
         next: None,
         next_file: None,
         shown: None,
-        prepared: None,
+        ahead: orpheus_codecs::ahead::Ahead::new(),
     };
     loop {
         let Some(v) = vol.as_mut() else { return };

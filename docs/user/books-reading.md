@@ -32,7 +32,7 @@ the book".
 | Add bookmark | Marks the top line of the page (12 per book) |
 | Go to | A per cent of the book: Prev/Next 10 %, Up/Down 1 %, OK jumps |
 | Reading settings | Below |
-| Read aloud, Speech rate, Voice | [Read aloud](#read-aloud) |
+| Read aloud, Speed, Voice | [Read aloud](#read-aloud) |
 
 ![Contents](../shots/books_contents_alice_dark.png)
 
@@ -57,11 +57,11 @@ themselves; the screen may be off.
 | **Down / Up** | The same by paragraphs | |
 | **Back** | Stop; the page stays open | Stop, Home |
 
-* **Speech rate** (0.25× to 10×) and **Voice** in the reader menu are the
+* **Speed** (0.25× to 10×) and **Voice** in the reader menu are the
   book's own; Default means as the [screen reader's](screen-reader.md).
-  Its Pitch, Speech volume and Music while speaking count here too.
+  Its Pitch, Volume and Music while speaking count here too.
 * With the keys locked or the screen off, OK, Next and Prev work if
-  Settings › Power › **Keys when locked** is Volume and playback.
+  Settings › Power › **If locked** is Volume and playback.
 * The **sleep timer** pauses the reading when it runs out; "End of track"
   is the end of the chapter.
 * Music goes on, lowered. The radio stops. An alarm or a recording holds
@@ -82,7 +82,7 @@ page at once.
 | Spacing | Tight, Normal, Relaxed (Normal) |
 | Justify | Even right edge, on or off (off) |
 | Palette | Theme (the player's theme), Light, Dark, Sepia (Theme) |
-| Auto page turn | Off, 10, 20, 30, 60 s (Off) |
+| Auto turn | Off, 10, 20, 30, 60 s (Off) |
 
 ![Sepia palette](../shots/books_sepia_dark.png)
 

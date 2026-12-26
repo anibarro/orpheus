@@ -3,8 +3,12 @@
 //! already there, in the same arena) against each part decoded alone: no
 //! sample inserted, lost or changed at any join (AU-5, 04 §2.2).
 
+use orpheus_codec_conformance::aacgen::{self, Tools};
 use orpheus_codec_conformance::drive::{Cfg, decode_file};
-use orpheus_codec_conformance::join::{self, DEVICE_RING, decode_gapless};
+use orpheus_codec_conformance::join::{self, DEVICE_RING, decode_gapless, decode_gapless_counted};
+use orpheus_codec_conformance::mp4gen::Mp4;
+use orpheus_codec_conformance::rng::Rng;
+use orpheus_codecs::ahead::Ahead;
 
 const ARENA: usize = 64 * 1024;
 const FLAC: &[u8] = include_bytes!("../../flac/tests/data/sine_44100_2.flac");
@@ -99,6 +103,95 @@ fn codec_parts_join_as_decoded_alone() {
         let want: Vec<i32> = set.iter().flat_map(|p| alone(p.0, p.1)).collect();
         assert_eq!(out.len(), want.len(), "{exts:?}");
         assert!(out == want, "{exts:?}");
+    }
+}
+
+/// Measured on the player on 2026-12-26: at every join into an M4A the
+/// sound stopped for two to three halves of the PCM ring. The file had been
+/// probed ahead, but the walk over its boxes ran at the hand-over (73 ms and
+/// 311 code lines from the NOR against 54 ms of buffered sound). The hand-over
+/// opens nothing that the preparation could have opened: whatever the
+/// layout, only the decoder is left, and the samples are the same.
+#[test]
+fn regress_m4a_boxes_walked_at_the_join() {
+    let t = Tools { rate_index: 4, channels: 2, noise: false, long_only: false };
+    let blocks = aacgen::blocks(t, 60, &mut Rng::new(12));
+    let m = Mp4 { config: aacgen::config(t), samples: blocks, ..Mp4::default() };
+    let cover = vec![(*b"covr", 13, vec![0xFF; 60_000])];
+    let files = [
+        m.write(),
+        Mp4 { moov_first: false, ..m.clone() }.write(),
+        Mp4 { items: cover.clone(), smpb: Some((2112, 100, 50_000)), ..m.clone() }.write(),
+        Mp4 { items: cover, moov_first: false, per_chunk: vec![1], gap: 3000, ..m.clone() }.write(),
+        aacgen::adts(t, &m.samples, 1),
+    ];
+    let exts = ["m4a", "m4a", "m4a", "m4a", "aac"].map(Some);
+    let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let mut arena = vec![0u8; ARENA];
+    let (was, _, late) = decode_gapless_counted(&files, &exts, &mut arena, false).unwrap();
+    assert_eq!(late, 4);
+    let (now, corrupt, late) = decode_gapless_counted(&files, &exts, &mut arena, true).unwrap();
+    assert_eq!((late, corrupt), (0, 0), "left to the hand-over");
+    assert!(now == was);
+    for f in &files[..4] {
+        let a = join::prepared(f, Some("m4a"));
+        assert!(a.track().is_some_and(|t| t.samples == 60));
+    }
+}
+
+/// Measured on the player on 2026-12-26: walked in one piece, the boxes of a
+/// file read ahead took 43 ms, more than the DAC had ahead: sound was lost,
+/// and the next pieces waited until the join had come. The walk is taken in
+/// pieces of a few boxes, the plan is one of its own.
+#[test]
+fn regress_m4a_prepared_in_one_piece() {
+    let t = Tools { rate_index: 4, channels: 2, noise: false, long_only: false };
+    let samples = aacgen::blocks(t, 40, &mut Rng::new(15));
+    let items: Vec<_> = (0..24u8).map(|i| ([0xA9, b'a', b'a', b'a' + i], 1, vec![b'x'; 9])).collect();
+    for moov_first in [true, false] {
+        let m = Mp4 {
+            config: aacgen::config(t),
+            samples: samples.clone(),
+            items: items.clone(),
+            moov_first,
+            ..Mp4::default()
+        };
+        let file = m.write();
+        let mut a = Ahead::new();
+        a.begin();
+        let mut windows = 0;
+        while let Some(at) = a.next_read() {
+            let at = at as usize;
+            a.window(&file[at..file.len().min(at + 8192)], file.len() as u64, Some(b"m4a"));
+            windows += 1;
+        }
+        assert!(a.ready().is_some());
+        // Format, 40 boxes and more by eights, the plan.
+        assert!((7..=20).contains(&windows), "{windows} windows");
+    }
+}
+
+/// Damaged and cut files: the preparation ends, and never says that a file
+/// is ready whose container the hand-over would not find.
+#[test]
+fn preparation_ends_on_damaged_mp4() {
+    let t = Tools { rate_index: 4, channels: 2, noise: false, long_only: false };
+    let samples = aacgen::blocks(t, 12, &mut Rng::new(13));
+    let good = Mp4 { config: aacgen::config(t), samples, moov_first: false, ..Mp4::default() }.write();
+    let mut rng = Rng::new(14);
+    for i in 0..3000 {
+        let mut f = good.clone();
+        if i % 3 == 0 {
+            f.truncate(rng.below(good.len() as u64) as usize);
+        }
+        for _ in 0..1 + rng.below(4) {
+            let n = f.len() as u64;
+            if n > 0 {
+                f[rng.below(n) as usize] = rng.below(256) as u8;
+            }
+        }
+        let a = join::prepared(&f, Some("m4a"));
+        assert!(a.next_read().is_none());
     }
 }
 

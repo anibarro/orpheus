@@ -183,6 +183,8 @@ pub struct Shell<T, S: ?Sized> {
     ui: UiRequests,
     sheet: Option<MenuSheet>,
     dialog: Option<Dialog>,
+    /// What the open dialog asks about ([`UiRequests::ask`]).
+    asked: Option<Event>,
     toast: Option<Toast>,
     toast_drawn: bool,
     volume: Option<VolumeOverlay>,
@@ -250,6 +252,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             ui: UiRequests::default(),
             sheet: None,
             dialog: None,
+            asked: None,
             toast: None,
             toast_drawn: false,
             volume: None,
@@ -459,8 +462,17 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         if let Some(d) = self.dialog.as_mut() {
             if let DialogResult::Done(b) = d.handle(&ev) {
                 let id = d.spec.id;
+                let asked = self.asked.take();
                 self.close_modal();
-                self.deliver(svc, Event::Ui(UiEvent::Dialog { id, button: b }), now);
+                match asked {
+                    Some(ev) if b == 1 => {
+                        self.ui.agreed = true;
+                        self.deliver(svc, ev, now);
+                        self.ui.agreed = false;
+                    }
+                    Some(_) => {}
+                    None => self.deliver(svc, Event::Ui(UiEvent::Dialog { id, button: b }), now),
+                }
             }
             return;
         }
@@ -611,14 +623,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     /// asked for it.
     pub fn tick(&mut self, svc: &mut S, now: Instant) -> Requests {
         self.now = now;
-        if let Some(t) = self.toast.filter(|t| now >= t.until) {
-            self.toast = None;
-            self.strip_drawn = StripKey::None;
-            // Screens that own the strip area must repaint under the toast.
-            let w = self.top.wants();
-            if t.two || w.strip == StripUse::Content || w.full_screen {
-                self.content_all = true;
-            }
+        if self.toast.is_some_and(|t| now >= t.until) {
+            self.drop_toast();
             if self.sheet.is_some() || self.dialog.is_some() {
                 self.modal_fresh = true;
             }
@@ -641,6 +647,9 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             let mut cx = Cx { svc: &mut *svc, ui: &mut self.ui, now, roll: self.roll };
             self.top.event(&mut cx, &ev)
         };
+        if self.ui.dialog.is_some() {
+            self.asked = core::mem::take(&mut self.ui.ask).then_some(ev);
+        }
         // The screen under an open menu or dialog may show what this event
         // changed (a toggle picked in a menu that stays open, rows that
         // arrived): it is drawn again, with the scrim and the menu (F-UI-5).
@@ -650,6 +659,18 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
         self.apply_nav(svc, nav, now);
         self.apply_requests(svc, now);
+    }
+
+    /// The toast goes, and what is under it is drawn again.
+    fn drop_toast(&mut self) {
+        if let Some(t) = self.toast.take() {
+            self.strip_drawn = StripKey::None;
+            // Screens that own the strip area must repaint under the toast.
+            let w = self.top.wants();
+            if t.two || w.strip == StripUse::Content || w.full_screen {
+                self.content_all = true;
+            }
+        }
     }
 
     fn apply_requests(&mut self, _svc: &mut S, now: Instant) {
@@ -668,6 +689,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
         if let Some(d) = self.ui.dialog.take() {
             self.sheet = None;
+            // A toast from before would lie over the buttons.
+            self.drop_toast();
             if self.dialog.replace(Dialog::new(d)).is_some() {
                 self.status_drawn = None;
             }
@@ -699,6 +722,9 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.sheet = None;
         self.dialog = None;
         self.modal_fresh = false;
+        // Asked on being entered: OK is what it would have done.
+        self.asked =
+            core::mem::take(&mut self.ui.ask).then_some(Event::Key(Key::Ok, KeyPhase::Up { held: false }));
     }
 
     #[inline(never)]

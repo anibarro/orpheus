@@ -146,7 +146,7 @@ option).
   Light, Black-and-amber (high contrast), plus accent variants Blue, Green,
   Pink, Red, Grey, matching the stock firmware's colour choices. All drawing goes
   through palette roles, never literal colours. *As built (A11Y-2):* two more themes,
-  White on black and Black on white, at 7:1 or better for every text
+  White/black and Black/white, at 7:1 or better for every text
   pairing (§7.14).
 * **Motion**: list scrolling is by whole rows (no pixel smooth-scroll). Screen
   changes: 120 ms horizontal slide of the content area only (8 steps), skipped
@@ -339,8 +339,8 @@ library build, directory indexes) waits, as during any pause.
 
 ### 6.2 Home
 
-4 × 3 grid of 32 × 32 cells (eleven apps; the last cell is empty and is
-skipped by navigation), 24 × 24 two-bit icons; the focused cell is an
+Grid of 32 × 32 cells, four to a row and three rows in view; it scrolls
+when more apps are built in (up to fifteen). 24 × 24 two-bit icons; the focused cell is an
 accent rounded square with the icon in on-accent. The strip shows the focused
 app's name, or the mini-player (then the app name shows as a toast-style label
 for 1 s after each move).
@@ -349,7 +349,10 @@ for 1 s after each move).
 |---|---|---|---|
 | Music | Files | Radio | Bluetooth |
 | Recorder | Pictures | Steps | Stopwatch |
-| Authenticator | USB Drive | Settings | |
+| Authenticator | USB Drive | Games | Books |
+| Sequencer | Jack tools | Settings | |
+
+(`App::GRID`; an app that is not built is left out, Settings is last.)
 
 Up/Down/Prev/Next move in the grid (wrapping), OK opens. Order and visibility
 are editable in Settings → Display → Home screen (stored as the apps *hidden*,
@@ -648,7 +651,8 @@ A browser over the card. Directories first, then files, natural sort
 * OK: folder → enter; audio → play, queue = this folder from that file;
   playlist or `.cue` → open as list (§7.1); image → viewer; `.txt/.lrc/.md/.log` → text
   viewer (word wrap, page by Prev/Next, remembers position); `.iso/.img/.bin`
-  → USB Drive app with the file selected; `.yfw` → firmware update prompt;
+  → USB Drive app with the file selected; `.ofw` (and
+  the stock `.yfw`, which it does not offer) → the Update screen;
   `otpauth.txt` → Authenticator import prompt.
 * Menu: Play folder · Shuffle folder · Play next · Add to queue · Add to
   playlist… · Mount on USB… (disk images) · Rename… · Delete… · New folder… ·
@@ -685,7 +689,7 @@ and the queue; long names, Unicode names, 8.3-only names; exFAT and FAT32 cards.
 * Menu: Save preset / Remove preset · Presets… (list, rename, reorder, delete)
   · Auto-scan (fills up to 30 presets, strongest first, asks before replacing)
   · **Record** / **Stop recording** (§7.3.1; owner 2026-11-28: recording the
-  radio lives here, not in the Recorder) · **Recording settings…** (Format,
+  radio lives here, not in the Recorder) · **Tape settings…** (Format,
   Quality, Automatic gain as in the Recorder, plus the tape options of
   §7.3.1) · Force mono · Region
   (Europe/US/World 87.5–108, Japan 76–95, wide 65–108; de-emphasis follows) ·
@@ -1002,9 +1006,14 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   dot and the station. Recording settings… is a sub-menu (Buffer offers 2,
   5, 10, 15, 20, 30, 45, 60 min; Settings › Radio every minute). Keys
   `0x0704`–`0x070B`, all but Buffer packed in `0x0D51` (default 646:
-  FLAC, 44.1 kHz, C90, Normal). Music, the Recorder or a USB personality
-  stop the radio and the tape with it, **without** asking (not built:
-  the question).
+  FLAC, 44.1 kHz, C90, Normal). Music, the Recorder, a USB personality, a
+  jack tool or reading aloud ask "Stop recording?" first (UI-7,
+  `screens::end_capture`; the same before a recording of the Recorder
+  ends for them). Cancel leaves the tape running; Stop ends it and then
+  does what was asked for (`UiRequests::ask`: the shell delivers the event
+  again). The question says that the song in progress is not kept when
+  Partial songs is off (`screens::tape_stop_text`). The Sequencer does
+  not ask yet.
 * **Firmware**: `tape.rs`, a mode of the card task beside `rec`
   (requests through `rec::REQ`: `Cmd::Tape`, Pause, Resume, Stop). The
   capture (the recorder's `Capture` on the FM input, stereo) and the card
@@ -1406,6 +1415,13 @@ settings service (debounced write).
 | Language | English · (packs found on the card) |
 | Storage | Card info · Rebuild library · Clear caches · Check card · Format card… |
 | System | About (version, build id, serial, hardware, licences) · Update firmware… · Diagnostics · Start original firmware (dual-boot layout) · Factory reset… · Recovery mode · Developer (hidden until OK is pressed five times in About: battery logger, PWR-5) |
+
+As built (UI-7, 2026-12-26) many names are shorter, because the value
+beside them cut them until the row had the focus: Auto resume, Show clock,
+Auto off, If locked, Date (the format), Seek, On connect, Read-only card,
+Dev channel, Keyboard, Keypad digits, Then Enter, Key rate, Speed (of the
+speech), Auto gain, Tape settings…, Stride, Slide time. A focused row shows
+its value whole and scrolls the name.
 
 *As built (VER-13 follow-up, 2026-11-26):* Display › Brightness offers the
 stock firmware's levels 1–11, default 6, and writes the stock PWM4 duty of
@@ -2090,8 +2106,8 @@ click.
   (14 px), big numerals, games, pictures, the reader (its own font size),
   Steps, the Authenticator, the Equaliser, lock and charging screens, and
   lists a screen draws itself (Up next, the Authenticator's codes, alarms).
-* **High contrast** (Theme `0x0304` values 3 and 4: "White on black",
-  "Black on white"; `Theme::ContrastDark/ContrastLight`, the accent
+* **High contrast** (Theme `0x0304` values 3 and 4: "White/black",
+  "Black/white"; `Theme::ContrastDark/ContrastLight`, the accent
   setting ignored). Every pairing the toolkit draws text in (text, dim
   text, on-accent, warning, good, a focused row's value, section
   headers, dialog button labels; blends as drawn in RGB565) is at least
@@ -2107,7 +2123,7 @@ click.
   and no blinking text cursor; the screen saver's clock still moves once
   a minute (05 §6.3: against burn-in; a jump, not an animation). Games
   keep their own motion (4096 has its own Animations).
-* **Hold delay** (`0x1002`: 0.5, 0.75, 1, 1.5, 2 s) and **Key repeat**
+* **Hold delay** (`0x1002`: 0.5, 0.75, 1, 1.5, 2 s) and **Key rate**
   (`0x1003`: Normal 8 → 30/s, Slow 4 → 10/s, Slower 2/s without
   acceleration): `input::Timing::accessible`, set on the key mapper by the
   firmware's UI loop (`apply_settings`) and the simulator at each key

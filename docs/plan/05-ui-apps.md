@@ -1012,8 +1012,8 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   ends for them). Cancel leaves the tape running; Stop ends it and then
   does what was asked for (`UiRequests::ask`: the shell delivers the event
   again). The question says that the song in progress is not kept when
-  Partial songs is off (`screens::tape_stop_text`). The Sequencer does
-  not ask yet.
+  Partial songs is off (`screens::tape_stop_text`). The Sequencer
+  asks when a project is made or opened (§7.16).
 * **Firmware**: `tape.rs`, a mode of the card task beside `rec`
   (requests through `rec::REQ`: `Cmd::Tape`, Pause, Resume, Stop). The
   capture (the recorder's `Capture` on the FM input, stereo) and the card
@@ -2923,7 +2923,9 @@ played.
   chorus's line (4 KB, `Engine::chorus_memory`): a project sends nothing to
   the chorus.
 * **Who ends whom.** New and Open stop music (its place is kept), the
-  radio, a recording, the Jack tools and the USB sound card. Play, a
+  radio, the Jack tools and the USB sound card, and a tape or a recording
+  after "Stop recording?" (`screens::end_capture`; Play and the exports need
+  no question, as no project is open beside a recording). Play, a
   recording, the cable's card reader, storage care, a firmware update and
   the power-off end the Sequencer: it stops, saves the project if it changed
   and closes it; its screens go back to the list. The radio only stops the

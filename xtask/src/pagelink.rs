@@ -998,9 +998,7 @@ pub fn pack_cold_sharing(
             // code that then could not leave the window).
             let mut line_end = align_up(cur, LINE_SIZE);
             let want = match cluster.map(|ci| &hot[ci]) {
-                Some(Cluster { at_lines: Some([a, b]), starts_over: None, .. })
-                    if *a.max(b) < PHYS_LINES =>
-                {
+                Some(Cluster { at_lines: Some([a, b]), starts_over: None, .. }) if *a.max(b) < PHYS_LINES => {
                     Some(*a)
                 }
                 Some(Cluster { at_lines: Some(_), name, .. }) => {

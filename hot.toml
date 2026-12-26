@@ -309,6 +309,10 @@ symbols = [
     # The busy wait after a CMD12 (PERF-SD round 2: DAT0, U-SD-4); every
     # multi-block read ends with one.
     "atj2157_hal::sd::Sd>::wait_dat0::*",
+    # Not a refill: once per block at another speed than 1×. In the free end
+    # of line 7, as `tempo-run` has no room; one exchange with
+    # `tempo-stretch` per block.
+    "firmware::audio::tempo::ready",
 ]
 
 # A games card operation while music plays (`serve:games`, `job:games`:
@@ -989,31 +993,36 @@ symbols = [
     "<firmware::audio::PcmOut>::tail",
     "orpheus_player::Player>::position",
     "firmware::media::Server>::position",
-    "<firmware::media::Server>::job_kind",
-    "firmware::audio::books_due",
-    # From `play-block`, which outgrew its 11 lines by 28 B with photos and
-    # moved `play-fill` one line further onto every decoder's (PG-4).
-    "firmware::audio::need_of",
-    "*Channel<*, firmware::media::PlayReq, 4>>::try_receive",
-    "*Channel<*, firmware::media::Req, 4>>::try_peek",
-    "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::play_block::*>>",
-    # A block's header read, whatever the codec: on the decoders' line 10
-    # before, one exchange of the line per block (MP3, ADPCM).
-    "<orpheus_audio::source::View>::copy_to",
-    "<orpheus_audio::source::View>::range",
-    "<orpheus_audio::source::View>::u16_le",
-    # Its first two lines end about here. Per frame of an MP3; `mp3-frame`
-    # has ten lines beside the playback, with these it filled them to 6 B.
-    "<orpheus_audio::probe::MpegHeader>::parse",
-    "<orpheus_audio::probe::MpegHeader>::frame_len",
-    # The way from 88.2/96 kHz down to the DAC's rate: a third of the time
-    # at 96 kHz (`HalfBand::process`), on the WAV decoder's lines before.
-    # By module: new functions of it stay here (wp/dsp96).
-    "*orpheus_dsp::decimate::*",
     # Every block of a 24-bit file and of any with the equaliser on. In no
     # cluster it lay on line 15 in one image and on play-pcm's lines 19-20
     # in the next (a merge that did not touch it): a third more line loads.
     "<orpheus_dsp::dither::Ditherer>::quantize",
+    # The order counts: this far on lines 2 and 3, clear of Vorbis' line 6
+    # and of `speex-dsp`'s 4-7 (`quantize` was on 6 on 2026-12-26).
+    # A block's header read, whatever the codec: on the decoders' line 10
+    # before, one exchange of the line per block (MP3, ADPCM).
+    "<orpheus_audio::source::View>::copy_to",
+    "<orpheus_audio::source::View>::range",
+    "*Channel<*, firmware::media::PlayReq, 4>>::try_receive",
+    "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::play_block::*>>",
+    "firmware::audio::books_due",
+    "<orpheus_audio::source::View>::u16_le",
+    # After a refill, when a request may wait.
+    "*Channel<*, firmware::media::Req, 4>>::try_peek",
+    # When a chore is due. From `play-block`, which outgrew its 11 lines by
+    # 28 B with photos and moved `play-fill` one line further onto every
+    # decoder's (PG-4).
+    "firmware::audio::need_of",
+    "<firmware::media::Server>::job_kind",
+    # Per frame of an MP3; `mp3-frame` has ten lines beside the playback,
+    # with these it filled them to 6 B.
+    "<orpheus_audio::probe::MpegHeader>::parse",
+    "<orpheus_audio::probe::MpegHeader>::frame_len",
+    # The way from 88.2/96 kHz down to the DAC's rate: a third of the time
+    # at 96 kHz (`HalfBand::process`), on the WAV decoder's lines before.
+    # By module: new functions of it stay here (wp/dsp96). Last: only these
+    # rates run it, and not with Speex or, hardly, Vorbis.
+    "*orpheus_dsp::decimate::*",
 ]
 
 [[cluster]]
@@ -1025,6 +1034,7 @@ symbols = [
     "<orpheus_codec_alac::AlacDecoder as orpheus_audio::decoder::Decoder>::decode",
     "orpheus_codec_alac::frame::*",
     "<orpheus_codec_alac::frame::*",
+    "<orpheus_codec_alac::AlacDecoder>::element_done",
 ]
 
 # Playback at another speed than 1× (AU-6): the feeder and the time stretch
@@ -1054,7 +1064,8 @@ fits_with = ["play-pcm", "tempo-stretch"]
 symbols = [
     "firmware::audio::tempo::run::*",
     "firmware::audio::Apart<firmware::audio::tempo::block::*>::poll",
-    "firmware::audio::tempo::ready",
+    # 10-17 times per block, from the feeder (`Stretch::ready`, `shift`).
+    "<orpheus_dsp::stretch::Plan>::*",
 ]
 
 # The WAV, AIFF and AU decoder per block (2026-12-25), on `mp3-frame`'s
@@ -1099,13 +1110,20 @@ symbols = [
 ]
 
 # The packets' table of an MP4 file (ALAC, AAC), beside `alac-frame`, which
-# it does not fit with the ten lines a decoder has.
+# it does not fit with the ten lines a decoder has; and the bit reader's two
+# functions run once per frame of FLAC, ALAC and AAC (`xtask per-block`
+# found them in no cluster).
 [[cluster]]
 name = "mp4-track"
 bins = ["firmware"]
 at_lines = [6, 7]
 fits_with = ["play-pcm", "play-block", "alac-frame"]
-symbols = ["<orpheus_mp4::track::Track>::next"]
+symbols = [
+    "<orpheus_mp4::track::Track>::next",
+    "<orpheus_mp4::track::Track>::done",
+    "<orpheus_audio::bits::BitReader>::skip",
+    "<orpheus_audio::bits::BitReader>::align",
+]
 
 # The Speex decoder per frame (2026-12-25; in no cluster before: 1,641 line
 # loads/s, on all of `play-block`). Its 13 lines have two holes beside the

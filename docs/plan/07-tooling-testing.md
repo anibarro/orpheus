@@ -45,6 +45,7 @@ talk to the player.
 | `xtask pagelink` | The two-pass link and page packing (02 §"Demand paging") |
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
 | `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` and `hot.toml` must match something or start with `?` (with the reason), and none of `hot.toml` may name an anonymous constant (`constants_of` names what refers to it); the resident per-block code has no unlisted paged neighbour (§4.3) |
+| `xtask per-block [--update]` | Every function that runs per block of a codec, of the DSP chain, the time stretch or the synth has its place in the code cache (§5.6); `--update` counts them anew on the host (valgrind); `stack --check` runs the check |
 | `xtask bank-run [--static] [--unbanked DIR]` | The code banks of the finished slot image (02 §3.7): every long branch against the ELF, then the image run in an emulated Cortex-M4 by `tools/bankrun/bankrun.py`. Needs a Python with Unicorn (docs/dev/how-to/bank-run.md; GPL-2.0, a tool only, nothing of it is in Orpheus); `--static` does not. `--unbanked`: `target/orpheus` of a build without banks, for the change of slot |
 | `python3 tests/banks/frames.py` | Changes of code bank per drawn frame, counted in the simulator under valgrind's callgrind (cases in `tests/banks/cases.txt`; first `cargo build -p orpheus-sim` and `cargo xtask build`). Run it for a screen that goes into a bank; limit about 20 a frame |
 | `xtask sim [--script file] [--shot dir]` | Run the desktop simulator, optionally scripted and headless |
@@ -809,6 +810,26 @@ driver exists because it is much faster than reboot cycles.
   in `fits_with` may take none of their lines; a test compares the
   `at_lines` of hot.toml
   (`hot_toml_lines_beside_the_playback_are_clear`).
+* **Per-block check** (`xtask per-block`, part of `xtask stack --check`;
+  PG-4). `tests/per-block/counted.toml` lists the functions each of 30 cases
+  runs per block: every codec and mode, the DSP chain, two speeds, two
+  songs. The check fails when one of them is in no cluster, in a bank or
+  cold; when two functions of one block (codec, playback and DSP chain
+  together: `with`) lie on one physical line, whatever clusters they are
+  in; and when one of them calls a paged function that the lists do not know. The remedy is a
+  place in hot.toml, `cargo xtask per-block --update` (about two minutes),
+  or an entry with its reason in `tests/per-block/rules.toml` (Opus, AAC,
+  `play_midi`; calls that are rare; small ones that may share a line). A
+  reason for a rare call comes from reading every place that calls it:
+  `--update` names those the host had inlined, which no count proves.
+  Counted are the calls and instructions of two host runs of different
+  length (`crates/codecs/conformance/examples/per_block.rs`, the firmware's
+  optimisation levels, callgrind): 0.05 calls per block, or 0.5 % of the
+  instructions. What the host inlines and the firmware does not is added
+  from the firmware's call graph. The playback's own functions are named by
+  hand. **Limits**: a path none of the 30 cases takes is not counted, but
+  its functions are in the list of known calls (`known`), which
+  `--update` prints: read it when it grows. Constants are not checked.
 * **What it cannot measure**: the profile is a sample (500 PCs / 250
   faults per capture: a function under ~1 % of the time or faults may not
   appear; distinct-line counts of a thinned capture are lower bounds, take

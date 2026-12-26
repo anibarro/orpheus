@@ -98,7 +98,14 @@ from the device worker.
   other decoders start on line 8 and no longer meet a refill of the ring.
 * **The time stretch** (8 lines) has no clear place: its inner loops are on
   5–7, the feeder on 29–1 over the part of `play_file` that opens a file.
-  Budgets: 3,072 B (2,974 used) and 5,120 B (4,984 used).
+  Budgets: 3,072 B (2,974 used) and 5,120 B (4,956 used).
+* **After the first measurement on the player** (nearly all rows better, FLAC
+  with the equaliser on worse, 96 kHz FLAC given up): `FlacDecoder::metadata`
+  was called in every block and lay on `Ditherer::quantize`'s line 6.
+  `decode` now asks first, and `quantize` is on lines 2–3, where it also no
+  longer meets Vorbis, Speex and the time stretch. `orpheus_dsp::decimate`
+  (88.2/96 kHz only) is on 4–6. Not yet measured again.
+* **`flac-frame`** has 8,438 of 10,240 B: 1,802 B free.
 * **`play-bits`** (2–6) also holds the header reads of a block, MP3's header
   parser and `orpheus_dsp::decimate`; 184 B are free.
 
@@ -108,6 +115,15 @@ from the device worker.
 | Common code pages (112) | 107, 5 free | 104, 8 free |
 | Left empty in the code window | 10,240 B | 0 |
 | Resident, `.bss`, stack margin | 59,296 B, 139,752 B, 13,388 B | the same |
+
+**Per-block check** (`cargo xtask per-block`, in `stack --check`; 07 §5.6): a
+list, counted on the host, of what 30 cases run per block; no two functions
+of one block may lie on one line. A merge that moves
+such a function, or adds one nobody has counted, now fails at the desk. It
+found five functions without a place (FLAC's and ALAC's bit reader,
+`element_done`, `Track::done`, `Plan::within`, which runs 10 to 17 times per
+block) and gave them one. Exceptions with reasons: Opus, AAC, `play_midi`,
+the level display; small functions that share a line.
 
 `wav-fill` had cost 7 KB: it held `create_entry` (7,780 B, `[cold]`) in the
 code window.

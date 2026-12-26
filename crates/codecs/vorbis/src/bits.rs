@@ -25,7 +25,8 @@ impl<'a> Bits<'a> {
     fn word(&mut self) -> Option<()> {
         let &(at, len) = self.ranges.get(self.ri)?;
         let i = at as usize + self.off;
-        if self.nbits > 32 || self.off + 4 > len as usize {
+        // (A refill comes with less than 32 bits left.)
+        if self.off + 4 > len as usize {
             return None;
         }
         let a = self.v.a.len();

@@ -26,11 +26,12 @@ impl Dec {
 
     /// `enhance`: as players do; without, the coded signal itself.
     fn frame(&mut self, pkt: &[u8], enhance: bool, out: &mut Vec<f32>) {
-        self.nb.enh = u32::from(enhance);
+        crate::nb::PLAIN.set(!enhance);
         let mut bits = Bits::new(pkt.len());
         let mut o = [0.0f32; 320];
         let (lo, hi) = o.split_at_mut(160);
         assert_eq!(nb::decode(&mut self.nb, pkt, &mut bits, None, lo, Some(hi)), 0);
+        crate::nb::PLAIN.set(false);
         let mut low = Low { pi_gain: self.nb.pi_gain, dtx: self.nb.dtx != 0, ..Low::default() };
         for i in 0..4 {
             low.exc_rms[i] = self.nb.exc_rms(i);

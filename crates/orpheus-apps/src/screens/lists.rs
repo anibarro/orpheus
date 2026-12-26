@@ -790,10 +790,16 @@ impl ListScreen {
             ListKind::MusicRoot => match tag {
                 T_NP => Nav::Push(NOW_PLAYING, Arg(0)),
                 T_RESUME => {
+                    if !super::end_capture(cx) {
+                        return Nav::Stay;
+                    }
                     cx.svc.command(PlayerCmd::Resume);
                     Nav::Push(NOW_PLAYING, Arg(0))
                 }
                 T_SHUFFLE_ALL => {
+                    if !super::end_capture(cx) {
+                        return Nav::Stay;
+                    }
                     cx.svc.command(PlayerCmd::ShuffleAll);
                     Nav::Push(NOW_PLAYING, Arg(0))
                 }
@@ -820,6 +826,9 @@ impl ListScreen {
             },
             ListKind::Bookmarks => {
                 if tag == u16::MAX {
+                    return Nav::Stay;
+                }
+                if !super::end_capture(cx) {
                     return Nav::Stay;
                 }
                 cx.svc.command(PlayerCmd::PlayBookmark(u32::from(tag)));
@@ -853,6 +862,9 @@ impl ListScreen {
                     4 => UsbMode::Audio,
                     _ => UsbMode::ChargeOnly,
                 };
+                if mode == UsbMode::FileTransfer && !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 cx.svc.select_usb(mode);
                 if self.always {
                     let v = match mode {

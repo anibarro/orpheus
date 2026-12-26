@@ -1,6 +1,7 @@
 use std::vec::Vec;
 
-use orpheus_audio::{SeekSource, SliceSource};
+use orpheus_audio::{SeekSource, SliceSource, SourceError};
+use orpheus_codec_conformance::card::Card;
 
 use crate::assembled::{Next, Packet, PacketReader};
 use crate::*;
@@ -277,5 +278,170 @@ fn garbage_never_panics_or_loops() {
         }
         f.truncate(f.len() - (x as usize % 64));
         let _ = read_all(&f, 32 * 1024, 1000);
+    }
+}
+
+/// The pages of a file.
+fn split(f: &[u8]) -> Vec<Vec<u8>> {
+    let mut v = Vec::new();
+    let mut i = 0;
+    while i < f.len() {
+        let Parse::Page(h) = PageHeader::parse(&View::new(&f[i..], &[])) else { panic!() };
+        v.push(f[i..i + h.total()].to_vec());
+        i += h.total();
+    }
+    v
+}
+
+/// A page is missing: the packets that lie on it or reach into it are gone,
+/// all others come, the next one marked as standing after a gap.
+#[test]
+fn every_missing_page_costs_its_packets_only() {
+    let lens: Vec<usize> = (0..60).map(|i| 1 + (i * 131) % 700).collect();
+    // `next` pages at packet ends as well: a lost packet's successor starts
+    // a fresh page.
+    for per_page in [300, 520, 1000] {
+        let (file, packets) = mux(1, &lens, per_page);
+        let pages = split(&file);
+        for gone in 1..pages.len() - 1 {
+            let f = [&pages[..gone], &pages[gone + 1..]].concat().concat();
+            let (got, corrupt) = read_all(&f, 0, 0);
+            assert_eq!(corrupt, 0);
+            // Which of them: a run of packets is missing.
+            let got: Vec<_> = got[1..].iter().collect();
+            let before = got.iter().zip(&packets).take_while(|((g, _), p)| g == *p).count();
+            let after = got.len() - before;
+            assert!(before < got.len(), "{per_page}, page {gone}: {before} of {}", got.len());
+            for ((g, _), p) in got[before..].iter().zip(&packets[packets.len() - after..]) {
+                assert_eq!(g, p, "{per_page}, page {gone}");
+            }
+            let gaps: Vec<_> = got.iter().map(|(_, p)| p.after_gap).collect();
+            // (Pages are counted from the second on: the stream is chosen
+            // after its first.)
+            assert!((0..got.len()).all(|i| gaps[i] == (i == before && gone > 1)), "{per_page}, page {gone}");
+        }
+    }
+}
+
+/// A packet that is not continued though it did not end: gone, whatever the
+/// page numbers say.
+#[test]
+fn a_packet_dropped_by_the_encoder() {
+    let mut f = Vec::new();
+    page(&mut f, FLAG_BOS, 0, 1, 0, &[4], b"HEAD");
+    page(&mut f, 0, NO_GRANULE, 1, 1, &[255], &[7; 255]);
+    page(&mut f, 0, 100, 1, 2, &[3, 2], b"abcde");
+    let (got, corrupt) = read_all(&f, 0, 0);
+    let got: Vec<_> = got.iter().map(|(g, p)| (&g[..], p.after_gap)).collect();
+    assert_eq!((got, corrupt), (std::vec![(&b"HEAD"[..], false), (b"abc", true), (b"de", false)], 0));
+}
+
+/// Streams that begin with a page of nothing, or a page of several packets;
+/// selecting the same stream again changes nothing.
+#[test]
+fn first_pages_of_odd_shapes() {
+    let mut f = Vec::new();
+    page(&mut f, FLAG_BOS, 0, 9, 0, &[], b"");
+    page(&mut f, FLAG_BOS, 0, 1, 0, &[4, 3, 2], b"HEADxxxyy");
+    page(&mut f, 0, 100, 1, 1, &[2], b"ab");
+    page(&mut f, 0, 200, 1, 3, &[2], b"ef");
+    let mut src = SliceSource::new(&f);
+    let mut r = PacketReader::default();
+    let mut buf = [0; 16];
+    let mut got = Vec::new();
+    while let Next::Packet(p) = r.next_packet(&mut src, &mut buf) {
+        r.select(1);
+        got.push((buf[..p.len].to_vec(), p.after_gap));
+    }
+    assert_eq!(got, [(b"HEAD".to_vec(), false), (b"ab".to_vec(), false), (b"ef".to_vec(), true)]);
+}
+
+fn bisect(
+    f: &[u8],
+    start: u64,
+    target: u64,
+    fail: &mut Option<u32>,
+) -> Result<Option<(u64, u64)>, SourceError> {
+    let mut src = Card::new(f, 9000);
+    src.fail = *fail;
+    let mut b = Bisect::new(start, f.len() as u64, target, 9);
+    assert_eq!(b.target(), target);
+    let r = loop {
+        match b.step(&mut src) {
+            Ok(SeekStep::NeedData(n)) => {
+                assert!(n > src.available() && !src.at_end());
+                src.s.trickle(2000);
+            }
+            Ok(SeekStep::Done(f)) => break Ok(f),
+            Err(e) => break Err(e),
+        }
+    };
+    if r.is_ok() {
+        *fail = None;
+    }
+    r
+}
+
+/// Bisection over damage: rubbish in the middle and at the end, a file cut
+/// off, another stream's pages, pages on which no packet ends. Always the
+/// page a search from the start finds.
+#[test]
+fn bisection_over_damage() {
+    let lens: Vec<usize> =
+        (0..900).map(|i| 40 + (i * 977) % 1900 + if i % 97 == 0 { 40_000 } else { 0 }).collect();
+    let (small, _) = mux(9, &lens, 900);
+    let (large, _) = mux(9, &lens, 30_000);
+    let junk = |n: usize| std::vec![b'O'; n];
+    let mut files = Vec::new();
+    for f in [&small, &large] {
+        let p = split(f);
+        let (a, b) = (p.len() / 3, p.len() / 2);
+        let other: Vec<u8> = split(&mux(4, &std::vec![5000; 60], 5000).0).concat();
+        files.push(f.clone());
+        files.push([f.clone(), junk(900_000)].concat());
+        files.push([p[..b].concat(), junk(700_000), p[b..].concat()].concat());
+        files.push([p[..a].concat(), other, p[a..].concat()].concat());
+        files.push(f[..f.len() / 4 * 3].to_vec());
+        let whole = p[..b].concat().len();
+        files.push(f[..whole + 100].to_vec());
+        files.push(f[..whole + 600].to_vec());
+        // Another stream's large page, cut, a while after ours.
+        let other = split(&mux(4, &[60_000; 3], 60_000).0).swap_remove(1);
+        files.push([&p[..b].concat(), &junk(200_000), &other[..20_000]].concat());
+        // Everything behind the first quarter gone but for a trace.
+        files.push([p[..p.len() / 4].concat(), junk(300_000)].concat());
+    }
+    for (k, f) in files.iter().enumerate() {
+        // The pages a reader finds, from the start.
+        let mut known = Vec::new();
+        let mut i = 0;
+        while let Some(at) = f[i..].windows(4).position(|w| w == b"OggS") {
+            i += at;
+            let v = View::new(&f[i..], &[]);
+            match PageHeader::parse(&v) {
+                Parse::Page(h) if h.total() > CHECKED_PAGE || v.len() >= h.total() => {
+                    if h.serial == 9 && h.granule != NO_GRANULE {
+                        known.push((i as u64, h.granule));
+                    }
+                    i += h.total().min(v.len());
+                }
+                _ => i += 1,
+            }
+        }
+        let start = split(&small)[0].len() as u64;
+        for target in (0..=92_000).step_by(1700).chain([99, 100, u64::MAX - 1]) {
+            let want = known[1..].iter().rev().find(|p| p.1 <= target).copied();
+            assert_eq!(bisect(f, start, target, &mut None), Ok(want), "file {k}, to {target}");
+        }
+        // The card fails once.
+        let mut n = 0;
+        while let mut fail = Some(n)
+            && bisect(f, start, 45_000, &mut fail) == Err(SourceError::Io)
+        {
+            n += 1;
+        }
+        assert!(n > 0);
+        // Nothing to search.
+        assert_eq!(bisect(f, f.len() as u64, 5, &mut None), Ok(None));
     }
 }

@@ -264,10 +264,6 @@ function = "firmware::audio::lost_sound"
 reason = "only after sound was lost"
 
 [[rare]]
-function = "firmware::media::ready"
-reason = "when the player stops (`run_player`'s end) or its state changes: a wake-up of the UI, not for each block (`player_changed`)"
-
-[[rare]]
 function = "<orpheus_midi::player::MidiPlayer>::parse_next"
 reason = "per event of the song: 28/s in the etude, 0.08 per piece of 128 frames"
 
@@ -305,6 +301,3 @@ reason = "once per block, in play-bits; with MIDI over render_i16, whose 18 line
 function = "<orpheus_player::Player>::position"
 reason = "from Server::position"
 
-[[rare]]
-function = "firmware::media::ready"
-reason = "wakes the UI for another track, a pause, a seek, the art (`media::player_changed`); `after_block` uses `player_update`"

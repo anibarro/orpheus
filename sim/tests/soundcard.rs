@@ -292,6 +292,14 @@ mod one_output {
         assert!(info(s).phase.is_on());
     }
 
+    /// The same over a tape or a recording: it asks first (UI-7).
+    fn start_card_over_a_recording(s: &mut AppSim) {
+        run(s, "set:0x1405=1 set:uachost=both goto:SoundCard wait:300");
+        assert!(s.shell.dialog_open() && !info(s).phase.is_on(), "Stop recording?");
+        run(s, "ok wait:300");
+        assert!(info(s).phase.is_on());
+    }
+
     /// Regression (2026-12-25): music played beside the computer in the
     /// simulator; on the player the request waited, and the music burst out
     /// when the card ended.
@@ -355,7 +363,7 @@ mod one_output {
         run(&mut s, "wait:1500");
         assert!(s.sys.recorder().phase.is_recording());
         ended(&s);
-        start_card(&mut s);
+        start_card_over_a_recording(&mut s);
         assert!(!s.sys.recorder().phase.is_recording());
         assert!(s.sys.rec.last_file.as_ref().is_some_and(|f| f.1 > 1000), "{:?}", s.sys.rec.last_file);
     }
@@ -382,7 +390,7 @@ mod one_output {
         run(&mut s, "wait:1000");
         assert_eq!(s.sys.tape().phase, TapePhase::Recording);
         ended(&s);
-        start_card(&mut s);
+        start_card_over_a_recording(&mut s);
         run(&mut s, "wait:3000");
         assert_eq!(s.sys.tape().phase, TapePhase::Off);
         assert!(s.sys.radio.info().phase.is_on());

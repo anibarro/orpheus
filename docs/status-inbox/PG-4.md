@@ -5,9 +5,10 @@ Design and as-built description: docs/plan/02-architecture.md §3.7.
 ## What was done
 
 * **Code banks.** The last 16 of the 128 code pages are a window that up to 15
-  groups of code share. Six are used: `books`, `games`, `pictures`, `auth`
+  groups of code share. Eight are used: `books`, `games`, `pictures`, `auth`
   (authenticator, vault, USB keyboard), `system` (updates, storage care, USB
-  Drive, Bluetooth and clock screens, steps) and `dev` (the developer channel's tests).
+  Drive, Bluetooth and clock screens, steps), `lists` (playlists, the
+  library's build), `radio` (radio, presets, recorder) and `dev` (the developer channel's tests).
 * **On in the firmware now**: `playlists`, `wavpack`, `ape`, `alac`, `aac`,
   `mp4`, `speed`, `photos`. Still off: `jack` with `ir` (see below), `remote`
   and `usb-audio`.
@@ -70,6 +71,7 @@ and back, 16 µs at 144 MHz.
 | Bluetooth | 2 |
 | Home with a wallpaper, grid of thumbnails | 0 |
 | Picture at full size, moved over | 4 (1 per pass) |
+| Recorder; radio (step 2) | 2.9; 14.4 |
 
 The lists and the reader look high because the simulator passes its loop 8 to 14
 times for each frame that changes something; one pass makes at most 3 changes
@@ -188,6 +190,41 @@ block: `tempo-run` has no room for it (`[[share]]` in
 Outside every cluster, each call site read: `track_starts` (once a track),
 `try_out` (another sound or speed), `slow_down`, `slower`, `refused`,
 `damaged` (a trial that failed, damaged data), `PcmOut::new`.
+
+## Step 2: the banks `lists` and `radio` (2026-12-26)
+
+| | Bytes | Pages of 16 |
+|---|---|---|
+| `lists`: playlists, the library's build | 43,960 | 6 |
+| `radio`: the screens of radio, presets, recorder | 14,604 | 2 |
+| `games`, now with `Fw::games_due` | 76,974 | 10 |
+
+| | With DSP-96 | Step 2 |
+|---|---|---|
+| Room for code | 71,782 B | 89,134 B |
+| Common code pages free | 8 | 10 |
+| Resident | 59,480 B | 59,480 B |
+| `.bss` | 139,952 B | 139,952 B |
+| Stack margin | 13,068 B | 13,068 B |
+| Slot | 1,810,432 B | 1,810,432 B |
+
+**`lists` changes the bank once per turn of the card task**, not per row:
+each step of the playlists and of the build is one call from common code.
+Common by name: the tag reader's window (`orpheus_meta::window`, which the
+decoders reach through a pointer), `playlists::busy` (the playback asks after
+each block), and what is called through pointers in a loop (how the sort
+compares two rows, whether a playlists' step goes on).
+
+**`games_poll`**, which every UI loop calls, only looks whether an answer or
+an operation waits. The rest is `games_due` in the bank. Home and Now Playing
+stay at 0 changes per frame.
+
+**Functions with a branch table may be in a bank.** Eight functions
+(`Run::sort` of the library's build, 7,260 B, `start_session`, the events of
+the radio, recorder and picture screens) had stayed common because they hold
+the address of their own table (`ADR` + `TBB [PC, Rm]`). Such an address
+cannot leave the function; `banks.rs` now accepts exactly that case. A
+common `Run::sort` would have changed the bank several times per row.
 
 ## Per codec
 

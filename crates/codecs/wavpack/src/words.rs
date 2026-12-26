@@ -232,7 +232,7 @@ impl Words {
             return None;
         }
         for (i, m) in self.c[..ch].iter_mut().flat_map(|c| &mut c.median).enumerate() {
-            *m = exp2(i32::from(p.u16_le(2 * i)?)) as u32;
+            *m = exp2(i32::from(p.u16_le(2 * i).unwrap_or(0))) as u32;
         }
         Some(())
     }

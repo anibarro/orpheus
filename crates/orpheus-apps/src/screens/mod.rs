@@ -293,6 +293,48 @@ pub const REMOTE_KEYS: ScreenId = ScreenId(97);
 #[cfg(feature = "remote")]
 pub const REMOTE_KEY: ScreenId = ScreenId(98);
 
+/// What is being recorded: the text of the question before it ends.
+fn captures<S: Services + ?Sized>(svc: &S) -> Option<Str> {
+    use crate::services::{RecPhase, TapePhase};
+    let r = svc.recorder().phase;
+    if matches!(svc.tape().phase, TapePhase::Starting | TapePhase::Recording | TapePhase::Paused) {
+        Some(Str::TapeStopText)
+    } else if r.is_recording() && r != RecPhase::Saving {
+        Some(Str::StopRecText)
+    } else {
+        None
+    }
+}
+
+/// Before music, the Recorder, a USB personality, a jack tool or reading
+/// aloud: they need the card's task or the output, which a tape or a
+/// recording has. True: nothing is being recorded, or the user agreed and
+/// it stops. False: the question is open, and the event comes again with
+/// Stop (05 §7.3.1).
+// Out of line and once for all callers: its dialog stays out of the
+// screens' frames.
+#[inline(never)]
+pub(crate) fn end_capture<S: Services + ?Sized>(cx: &mut Cx<'_, S>) -> bool {
+    let Some(text) = captures(cx.svc) else { return true };
+    let l = cx.svc.lang();
+    let d = orpheus_ui::widgets::dialog::DialogSpec::confirm(
+        0,
+        l.get(Str::StopRecQ),
+        l.get(text),
+        l.get(Str::Cancel),
+        l.get(Str::StopBtn),
+    );
+    if !cx.ui.ask(d) {
+        return false;
+    }
+    if text == Str::TapeStopText {
+        cx.svc.tape_request(crate::services::TapeRequest::Stop);
+    } else {
+        cx.svc.rec_request(crate::services::RecRequest::Stop);
+    }
+    true
+}
+
 /// One variant per screen. Only the top screen exists, so the enum's size
 /// (its largest variant, the list screen) is the UI's screen RAM.
 #[allow(clippy::large_enum_variant)]
@@ -880,6 +922,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             }
             ServiceEvent::Usb { host: true } => match cx.svc.setting(id::USB_WHEN_CONNECTED) {
                 0 => Nav::Push(USB_CONNECT, Arg(0)),
+                // It would end what is being recorded: the user chooses.
+                2 if captures(cx.svc).is_some() => Nav::Push(USB_CONNECT, Arg(0)),
                 // Present disk image…: the USB Drive app chooses the image.
                 4 => Nav::Push(USB_DRIVE, Arg(0)),
                 #[cfg(feature = "sound-card")]

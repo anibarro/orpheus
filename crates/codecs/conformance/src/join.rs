@@ -18,6 +18,7 @@ use orpheus_audio::{
     ByteSource, ContainerInfo, DecodeError, Format, OpenError, PcmBlock, Probe, SliceSource, Step, StreamRing,
 };
 
+use orpheus_codecs::ahead::Ahead;
 use orpheus_mp4::{Head, HeadStep};
 
 use crate::compare;
@@ -142,6 +143,19 @@ fn locate(ring: &mut StreamRing<'_>, rd: &mut Reader<'_>) -> Result<Mp4Track, St
     Err("the container does not end".into())
 }
 
+/// Take `file` apart as the firmware does while the file before it plays
+/// (`prepare`: 8 KiB windows read beside the ring).
+#[must_use]
+pub fn prepared(file: &[u8], ext: Option<&str>) -> Ahead {
+    let mut a = Ahead::new();
+    a.begin();
+    while let Some(at) = a.next_read() {
+        let at = usize::try_from(at).unwrap_or(usize::MAX).min(file.len());
+        a.window(&file[at..file.len().min(at + 8192)], file.len() as u64, ext.map(str::as_bytes));
+    }
+    a
+}
+
 /// Decode `files` (with their extensions) as the firmware plays them
 /// gapless: see the module documentation. Returns the samples (widened to
 /// `i32`) and the corrupt-frame count.
@@ -150,6 +164,20 @@ pub fn decode_gapless(
     exts: &[Option<&str>],
     arena: &mut [u8],
 ) -> Result<(Vec<i32>, u32), String> {
+    let (out, corrupt, _) = decode_gapless_counted(files, exts, arena, true)?;
+    Ok((out, corrupt))
+}
+
+/// [`decode_gapless`], with every file after the first taken apart ahead
+/// (`ahead`) or at the hand-over. Also returns how many files the hand-over
+/// had to take apart itself.
+pub fn decode_gapless_counted(
+    files: &[&[u8]],
+    exts: &[Option<&str>],
+    arena: &mut [u8],
+    ahead: bool,
+) -> Result<(Vec<i32>, u32, usize), String> {
+    let mut late = 0;
     let mut buf = vec![0u8; DEVICE_RING];
     let mut ring = StreamRing::new(&mut buf);
     let mut rd = Reader { files, cur: 0, pos: [0, 0] };
@@ -165,10 +193,24 @@ pub fn decode_gapless(
             rd.cur = i;
             rd.pos = [rd.pos[1], 0];
         }
-        let ext = exts.get(i).copied().flatten().map(str::as_bytes);
+        let ext = exts.get(i).copied().flatten();
+        let known = if ahead && i > 0 { prepared(files[i], ext) } else { Ahead::new() };
+        let ext = ext.map(str::as_bytes);
+        let ready = known.ready();
+        late += usize::from(i > 0 && ready.is_none());
+        if let Some(p) = ready {
+            // To the codec data, past leading tags (as the preparation found).
+            match usize::try_from(p.start.saturating_sub(ring.position())) {
+                Ok(n) if n <= ring.available() => ring.consume(n),
+                _ => ring.skip_to(p.start),
+            }
+        }
         rd.fill(&mut ring);
         let mut tries = 0u32;
         let format = loop {
+            if let Some(p) = ready {
+                break p.format;
+            }
             tries += 1;
             if tries > 10_000 {
                 return Err(format!("part {i}: probe does not end"));
@@ -190,6 +232,7 @@ pub fn decode_gapless(
             }
         };
         let mp4 = match format {
+            Format::Mp4 if ready.is_some() => known.track().copied(),
             Format::Mp4 => Some(locate(&mut ring, &mut rd).map_err(|e| format!("part {i}: {e}"))?),
             _ => None,
         };
@@ -197,6 +240,9 @@ pub fn decode_gapless(
         ring.limit(mp4.and_then(|t| t.media_end));
         let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
         let plan = loop {
+            if let Some(p) = ready {
+                break p.plan;
+            }
             match orpheus_codecs::inspect(format, &ring, &hint) {
                 Ok(p) => break p,
                 Err(OpenError::NeedData(_)) if !ring.eof() => {
@@ -252,7 +298,7 @@ pub fn decode_gapless(
             ring.begin_next(Some(files[i + 1].len() as u64));
         }
     }
-    Ok((out, corrupt))
+    Ok((out, corrupt, late))
 }
 
 /// Run one join check; `Ok(summary)` or `Err(failure)`.

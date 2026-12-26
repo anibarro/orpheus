@@ -25,7 +25,6 @@ pub struct Bisect {
     best: Option<(u64, u64)>,
     probe: u64,
     phase: Phase,
-    steps: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,16 +42,7 @@ impl Bisect {
     /// the target granule.
     #[must_use]
     pub fn new(start: u64, end: u64, target: u64, serial: u32) -> Self {
-        Self {
-            serial,
-            target,
-            lo: start,
-            hi: end.max(start),
-            best: None,
-            probe: start,
-            phase: Phase::Start,
-            steps: 0,
-        }
+        Self { serial, target, lo: start, hi: end.max(start), best: None, probe: start, phase: Phase::Start }
     }
 
     #[must_use]
@@ -70,8 +60,8 @@ impl Bisect {
         let b = self;
         loop {
             if b.phase == Phase::Start {
-                b.steps += 1;
-                if b.hi <= b.lo || b.hi - b.lo <= LINEAR_SPAN || b.steps > 64 {
+                // (The span halves with every probe.)
+                if b.hi.saturating_sub(b.lo) <= LINEAR_SPAN {
                     b.phase = Phase::Linear;
                     b.probe = b.lo;
                 } else {

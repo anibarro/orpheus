@@ -674,7 +674,7 @@ pub(super) fn banner(g: &mut Gfx<'_>, r: Rect, lines: &[(&str, FontId, Role)]) {
     let pitch = 14;
     let mut y = r.y + (r.h - n * pitch) / 2 + 10;
     for &(s, font, role) in lines {
-        let c = g.c(role);
+        let c = if role == Role::Accent { g.pal.accent_text() } else { g.c(role) };
         g.text_in(r.x + 4, y, r.w - 8, s, font, c, Align::Center);
         y += pitch;
     }
@@ -968,7 +968,7 @@ fn geometry(n: usize) -> (i16, i16) {
 /// each step a visible change. Larger tiles go on towards the text colour.
 const TILE_RAMP: [(Role, Role, u8); 12] = [
     (Role::Surface, Role::Text, 60),
-    (Role::Surface, Role::Text, 120),
+    (Role::Surface, Role::Text, 145),
     (Role::Surface, Role::Accent, 150),
     (Role::Accent, Role::Accent, 0),
     (Role::Accent, Role::Good, 128),
@@ -976,8 +976,8 @@ const TILE_RAMP: [(Role, Role, u8); 12] = [
     (Role::Good, Role::Warning, 100),
     (Role::Good, Role::Warning, 175),
     (Role::Warning, Role::Warning, 0),
-    (Role::Warning, Role::Accent, 110),
-    (Role::Accent, Role::Warning, 70),
+    (Role::Warning, Role::Accent, 80),
+    (Role::Accent, Role::Warning, 60),
     (Role::Good, Role::Text, 110),
 ];
 
@@ -991,10 +991,20 @@ fn tile_color(g: &Gfx<'_>, e: u8) -> Color {
     }
 }
 
-fn luma(c: Color) -> i32 {
+/// The luminance of a colour, 0 to 65,025 (sRGB's curve within 2 %).
+fn luminance(c: Color) -> u32 {
     let (r, g, b) = channels(c);
-    // 5/6/5 bits to a 0..=255-ish weighted sum.
-    (i32::from(r) * 8 * 3 + i32::from(g) * 4 * 6 + i32::from(b) * 8) / 10
+    let f = |v: u16, max: u32| {
+        let v = u32::from(v) * 255 / max;
+        v * v * (v + 640) / 895
+    };
+    (f(r, 31) * 54 + f(g, 63) * 183 + f(b, 31) * 19) >> 8
+}
+
+/// 256 times the contrast of two colours.
+fn contrast(a: Color, b: Color) -> u32 {
+    let (a, b) = (luminance(a) + 3251, luminance(b) + 3251);
+    a.max(b) * 256 / a.min(b)
 }
 
 /// The role colour with the most contrast against `bg`.
@@ -1002,7 +1012,7 @@ fn ink(g: &Gfx<'_>, bg: Color) -> Color {
     [Role::Text, Role::OnAccent, Role::Bg]
         .iter()
         .map(|&r| g.c(r))
-        .max_by_key(|&c| (luma(c) - luma(bg)).abs())
+        .max_by_key(|&c| contrast(c, bg))
         .unwrap_or(0)
 }
 

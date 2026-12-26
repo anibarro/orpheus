@@ -983,6 +983,7 @@ symbols = [
     "<orpheus_codec_aac::channel::*",
     "orpheus_codec_aac::math::dct4",
     "<orpheus_codec_aac::Adts>::*",
+    "<core::iter::adapters::zip::Zip<core::slice::iter::ChunksExactMut<f32>, core::slice::iter::ChunksExactMut<f32>> as core::iter::adapters::zip::ZipImpl<core::slice::iter::ChunksExactMut<f32>, core::slice::iter::ChunksExactMut<f32>>>::new",
 ]
 
 # The small functions of every block and every wake-up, whatever the codec
@@ -1187,3 +1188,66 @@ bins = ["firmware"]
 at_lines = [4, 7]
 fits_with = ["play-pcm", "play-block", "speex-frame"]
 symbols = ["orpheus_codec_speex::dsp::*"]
+
+# What makes a decoder's tables when a track is opened, and checks an Ogg
+# page: loops that call each other (`xtask per-step`; `setup` and `book` on
+# one line loaded 336 lines at the start of a Vorbis file, 2026-12-26).
+# Clear of the readers it calls: `View`, `Ring` and `StreamRing` on lines 2
+# to 4 and 10, `Bits` on 14 and 15. Nothing plays there for long: a page in
+# 20 ms at most, else once a track.
+[[cluster]]
+name = "open-tables"
+bins = ["firmware"]
+at_lines = [18, 29]
+symbols = [
+    "orpheus_ogg::crc_page_bytes",
+    "<orpheus_ogg::PageHeader>::parse",
+    "orpheus_ogg::ranges::header",
+    "orpheus_ogg::ranges::peek_packets",
+    "orpheus_codec_vorbis::setup::setup",
+    "<orpheus_codec_vorbis::bits::Bits>::float32",
+    "orpheus_codec_vorbis::setup::book",
+    "orpheus_codec_vorbis::setup::book::*",
+    "orpheus_codec_vorbis::setup::floor",
+    "orpheus_codec_vorbis::setup::floor_order",
+    "orpheus_codec_vorbis::setup::residue",
+    "orpheus_codec_vorbis::setup::mapping",
+    "<orpheus_codec_vorbis::VorbisDecoder>::header_packets",
+    "<orpheus_mp4::track::Track>::new",
+    "<orpheus_mp4::track::Track>::next_run",
+    "<orpheus_mp4::track::Track>::entry",
+    "<orpheus_audio::probe::AdtsHeader>::parse",
+    "orpheus_codec_aac::adts_info",
+]
+
+# What the steps of the books' card work call outside their bank for every
+# piece of text or name: lines found together with the order of the bank
+# `books` (`first` in resident.toml; `xtask per-step`).
+[[cluster]]
+name = "text-steps"
+bins = ["firmware"]
+at_lines = [19, 21]
+symbols = [
+    "<orpheus_books::shelf::OutBuf as orpheus_books::norm::Sink>::*",
+    "core::char::methods::encode_utf8_raw",
+    "<[u8]>::trim_ascii",
+    "<char>::is_whitespace",
+    "<str>::trim_matches::<<char>::is_whitespace>",
+    "<str>::trim_start_matches::<<char>::is_whitespace>",
+    "<str>::trim_end_matches::<<char>::is_whitespace>",
+    "<core::str::pattern::CharPredicateSearcher<<char>::is_whitespace> as *",
+    "<core::str::iter::CharIndices as *",
+    "core::str::validations::next_code_point*",
+]
+
+# A name's characters checked one by one when a file is made, against
+# `validate_name` in `dir-walk` (line 28): `contains` lay on its line, 48
+# loads for a name.
+[[cluster]]
+name = "name-check"
+bins = ["firmware"]
+at_lines = [7, 8]
+symbols = [
+    "<str>::contains::<char>",
+    "<core::str::iter::Split<char> as core::iter::traits::iterator::Iterator>::next",
+]

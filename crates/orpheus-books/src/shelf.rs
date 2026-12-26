@@ -734,6 +734,8 @@ struct ConvJob {
     end: Option<TextEnd>,
     /// The scratch was taken away in the middle of an entry.
     lost: bool,
+    /// The last step had no scratch (an EPUB).
+    dry: bool,
 }
 
 /// What a finished conversion's head says.
@@ -1299,6 +1301,17 @@ impl Desk {
             Work::Scan(j) => j.cand.is_some() && matches!(j.head, Head::Epub(_)),
             _ => false,
         }
+    }
+
+    /// What is left after a step that returned `changed`: work for any
+    /// step, and work only the idle loop can do (it lends the scratch and
+    /// makes folders). A step that changed something may have more to do.
+    /// Until 2026-12-26 only a request said the first: one step without the
+    /// scratch cleared it, and a track started into an EPUB's conversion
+    /// got no step at all, so nothing said that the book waited for it.
+    #[must_use]
+    pub fn left(&self, sh: &Shelf, changed: bool) -> (bool, bool) {
+        (changed, self.needs_scratch(sh) || self.wants_mkdir())
     }
 
     /// A folder the work needs is missing and [`Desk::mkdir`] is off: the
@@ -2014,9 +2027,16 @@ impl Desk {
             // What the job has written so far goes out one sector a step:
             // left in the cache, the next flush (the battery's log) wrote
             // all of it at once.
-            self.flush = !core::mem::replace(&mut b.waiting, true) && vol.dirty_sectors() > 0;
-            return self.flush;
+            if !core::mem::replace(&mut job.dry, true) {
+                self.flush = vol.dirty_sectors() > 0;
+                return true;
+            }
+            // Only the second such step in a row says that it waits: the
+            // idle loop takes one after it gave the arena to something
+            // else, with the scratch to follow. The reader is told, once.
+            return !core::mem::replace(&mut b.waiting, true);
         }
+        job.dry = false;
         b.waiting = false;
         if let Some(end) = job.end {
             // The text is on the card before the head says it is complete.
@@ -2732,6 +2752,7 @@ fn begin_convert(w: &mut Work, src: File) {
         eof: false,
         end: None,
         lost: false,
+        dry: false,
     });
 }
 

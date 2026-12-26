@@ -49,6 +49,16 @@ pub enum SourceError {
     Io,
 }
 
+/// Where the chunk behind the one with its body at `body` begins (RIFF, IFF:
+/// bodies are padded to an even length). A length from a damaged file must
+/// not wrap around where addresses have 32 bits: the walk would go in
+/// circles. Beyond every buffer and every file then.
+#[must_use]
+pub fn next_chunk(body: usize, size: u32) -> usize {
+    const END: u64 = 0xFFFF_FF00;
+    (body as u64 + u64::from(size) + u64::from(size & 1)).min(END) as usize
+}
+
 /// The two halves of a peeked range, with bounds-checked accessors.
 ///
 /// Out-of-range reads return `None` (or 0 from [`View::byte`]): parsers built

@@ -46,7 +46,7 @@ README, "Write ordering and power cuts".
 | Settings, stations, vault | not on the card (flash, with a journal of their own) |
 | A book's position (`shelf.rs`) | `wp/books` changes that file; 460 bytes, always the same length, so in place today. `Volume::save` takes it as it is |
 
-The user hears "Bookmarks not saved. Card full?" and "Game not saved. Card
+The user hears "Bookmarks not saved. Check card." and "Game not saved. Card
 full?", once until a save works again. A game that was not saved was taken for
 saved before. The Sequencer had its own message.
 

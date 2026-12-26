@@ -949,7 +949,11 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             return;
         }
         // Dark in every theme (a light theme's text colour is its darkest).
-        let bg = if g.pal.is_dark() { Role::Bg } else { Role::Text };
+        let (bg, dim) = if g.pal.is_dark() {
+            (Role::Bg, g.c(Role::TextDim))
+        } else {
+            (Role::Text, g.pal.mix(Role::Text, Role::Bg, 130))
+        };
         g.clear(bg);
         if let Some((h, m)) = clock {
             let mut s = crate::text::StrBuf::<8>::new();
@@ -958,7 +962,6 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             s.push_u32_padded(u32::from(m), 2);
             let w = g.measure(s.as_str(), crate::font::FontId::Num28);
             let (x, y) = saver_spot(u16::from(h) * 60 + u16::from(m), w);
-            let dim = g.c(Role::TextDim);
             g.text(x, y, s.as_str(), crate::font::FontId::Num28, dim);
         }
         self.saver_drawn = Some(shown);

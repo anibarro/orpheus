@@ -719,7 +719,7 @@ impl GeneratorScreen {
         let mut b = StrBuf::<12>::new();
         b.push_duration(secs);
         g.fill_role(r, Role::Bg);
-        let c = g.c(Role::Accent);
+        let c = g.pal.accent_text();
         g.text_in(r.x, r.y + 11, r.w, b.as_str(), FontId::Ui, c, Align::Right);
     }
 }
@@ -1162,7 +1162,7 @@ impl<S: Services + ?Sized> Screen<S> for PeripheralScreen {
         if dirty == Dirty::All || changed {
             g.fill_role(Rect::new(0, 0, w, LINE_H), Role::Surface);
             let busy = st.doing != [Doing::Off; 2];
-            let c = g.c(if busy { Role::Accent } else { Role::TextDim });
+            let c = if busy { g.pal.accent_text() } else { g.c(Role::TextDim) };
             if busy {
                 g.text_in(5, 12, w - 10, self.contacts(&st).as_str(), FontId::Ui, c, Align::Left);
             } else {

@@ -7,7 +7,7 @@
 #[cfg(feature = "mp4")]
 use orpheus_audio::probe::AdtsHeader;
 use orpheus_audio::probe::{MpegHeader, Sync, find_mpeg_sync};
-use orpheus_audio::{Format, View};
+use orpheus_audio::{Format, View, next_chunk};
 
 fn be32(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?))
@@ -127,7 +127,7 @@ fn wav(h: &[u8]) -> Option<u32> {
             return (br != 0)
                 .then(|| (u64::from(size) * 1000 / u64::from(br)).min(u64::from(u32::MAX)) as u32);
         }
-        off += 8 + size as usize + (size as usize & 1);
+        off = next_chunk(off + 8, size);
     }
     None
 }
@@ -155,7 +155,7 @@ fn aiff(h: &[u8]) -> Option<u32> {
             let frames = be32(c, 2)?;
             return ms(u64::from(frames), ext80(&c[8..18])?);
         }
-        off += 8 + size as usize + (size as usize & 1);
+        off = next_chunk(off + 8, size);
     }
     None
 }
@@ -312,6 +312,26 @@ mod tests {
         // 44100 as 80-bit extended.
         a.extend_from_slice(&[0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]);
         assert_eq!(duration_ms(Format::Aiff, &a, 0, 1 << 22), Some(2000));
+    }
+
+    /// VER-2, 2026-12-26: a chunk that says it has 4,294,967,288 bytes led
+    /// back to itself where addresses have 32 bits: the library's scan never
+    /// got past such a WAV or AIFF file (`orpheus_audio::next_chunk`).
+    #[test]
+    fn regress_a_chunk_of_4_gib_was_walked_in_circles() {
+        for size in [0xFFFF_FFF8u32, 0xFFFF_FFF7, 0xFFFF_FFEC, u32::MAX] {
+            let mut w = Vec::from(*b"RIFF\0\0\0\0WAVELIST");
+            w.extend_from_slice(&size.to_le_bytes());
+            w.extend_from_slice(b"fmt \x10\0\0\0");
+            w.resize(200, 0);
+            assert_eq!(duration_ms(Format::Wav, &w, 0, 1 << 22), None);
+            let mut a = Vec::from(*b"FORM\0\0\0\0AIFFANNO");
+            a.extend_from_slice(&size.to_be_bytes());
+            a.resize(200, 0);
+            assert_eq!(duration_ms(Format::Aiff, &a, 0, 1 << 22), None);
+            // What the walk goes on at, on a machine of any size.
+            assert_eq!(next_chunk(20, size), 0xFFFF_FF00);
+        }
     }
 
     #[test]

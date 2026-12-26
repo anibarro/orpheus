@@ -200,7 +200,7 @@ impl RecorderScreen {
         }
         let mut src = StrBuf::<16>::new();
         source_label(&info, &mut src);
-        let acc = g.c(Role::Accent);
+        let acc = g.pal.accent_text();
         let sw = g.measure(src.as_str(), FontId::UiBold);
         g.text_in(w - sw - 4, 11, sw, src.as_str(), FontId::UiBold, acc, Align::Right);
         let c = g.c(role);

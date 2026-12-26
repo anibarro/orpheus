@@ -24,4 +24,5 @@ Host tests, the simulator and the firmware's build and static checks only:
   `YQU2` and starts with an empty queue.
 * **Sizes** against e911270e: resident 59,472 -> 59,984 B (the queue is in
   `.data`), bss +8 B, room for code 74,264 -> 72,992 B, worst stack the same
-  (13,468 B), margin 12,132 -> 11,620 B.
+  (13,468 B), margin 12,132 -> 11,620 B. With be5422cf merged: worst
+  stack and margin the same, resident 60,032 B, room for code 72,040 B.

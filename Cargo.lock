@@ -1326,6 +1326,7 @@ dependencies = [
 name = "orpheus-sdcard"
 version = "0.1.0"
 dependencies = [
+ "orpheus-fs",
  "proptest",
 ]
 

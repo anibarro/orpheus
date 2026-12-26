@@ -114,6 +114,10 @@ ape = ["orpheus-codecs/ape"]
 # remembered, wallpaper, delete; `src/photos.rs`). On since PG-4, in the
 # bank `pictures`.
 photos = ["orpheus-apps/photos", "orpheus-img/region"]
+# `card bench late` (BOOK-GAP, `src/bench.rs`): the developer test of card
+# writes that leave the card busy, and the driver's mode for them. Off:
+# not tried on a player yet; `games-io` in hot.toml has no lines for it.
+card-late = ["atj2157-hal/late-write", "yoton-bsp/late-write"]
 # Measurement runs with the cable out (M13, MEAS-2, `src/meas.rs`, 07
 # §5.11). Off: a tool, and no room for code until PG-4
 # (docs/status-inbox/MEAS.md has the bytes).

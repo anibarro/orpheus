@@ -61,3 +61,50 @@ is laid out in shorter steps (each new character ends one sooner; 180 KB:
 * A plain text of 1 MB converted beside an MP3: underruns, `books:` lines
   with `bp=`.
 * Layout time of a long book, idle, before and after.
+
+### 2026-12-26 — BOOK-GAP B: card writes that leave the card busy (worker, no hardware)
+
+The driver can return from a write when the card has the data and leave its
+busy time (up to 200 ms on this card) to the next command. **Not built in by
+default, tried on no player**: feature `card-late`, which also has the
+developer test. Nothing else takes the mode.
+
+* `orpheus_sdcard::late` (state and rules, host-tested), `Sd::set_late`,
+  `settle`, `sync` (`atj2157_hal::sd`), `yoton_bsp::card::LateWrites` and
+  `busy()`. Rules: 03 §9.
+* Without the feature the new code is left out: every function of the
+  driver and the card layer has the size it had in the commit before
+  (compared by symbol), so USB and card throughput do not change by it. **`msc-bench` was not run** (no player);
+  it matters when the feature is switched on, where the USB card reader still
+  never writes late (it spins).
+* With the feature: resident +40 B, .bss +40 B, code +4.3 KB (2.5 KB of it the
+  test). `xtask stack --check` **fails** with it: `games-io` reaches 21 lines
+  of its 15 (`sync`, `settle`, `leave`, the log line). It needs entries in
+  `hot.toml` before the mode may be switched on.
+* Found on the way: the last step of `Volume::flush_step` writes the clean
+  mark and waits for it (`sync` twice in one step): with late writes that one
+  write per flush would still stop the sound. For the `orpheus-fs` package,
+  with the FAT's second copy.
+* Who takes `Ok` from a write as "is on the card": looked for by name, not by
+  reading every caller. Outside the file system only the USB card reader
+  writes to the card directly (never late); the rest write through the
+  volume, whose cache holds sectors back today already, and end in a flush.
+* Power-off, restart and the card's hand-over to USB end in `Volume::flush`,
+  which ends in `sync`; `Card::reinit` and `Sd::high_speed` settle first. No
+  code stops the SD clock or its gate (searched). A reset by the watchdog or
+  a card pulled out can lose the last late write.
+
+**Device check wanted** (build with `--features card-late`):
+`card bench late 1000` (about two minutes, writes only
+`/.orpheus/test/bench.bin`). Wanted: `bad=0 err=0 stuck=0`. `busy=a/b/c/d/e`
+tells how many of 200 looks each saw the card busy after 0/1/10/50/300 ms.
+`stuck` above 0 with `bad=0`: the card needs a command's clocks to let go of
+DAT0, and the busy query has to send CMD13. Then `card bench 16` and
+`msc-bench` with and without the feature.
+
+**Checks** (both parts, at the last code commit): host, golden,
+settings-matrix, site, fmt, clippy (firmware, firmware with all features,
+host with all targets), build, size, check-resident, stack: passed. With
+`card-late`: build and size passed, stack failed as above. Fuzz, 60 s each:
+`books_layout`, `books_convert`, `books_epub`, `books_say`: no finding. The gate
+(`cargo xtask gate`), coverage and everything on the player: not run.

@@ -303,6 +303,25 @@ with zero errors; sequential read ≥ 10 MB/s at 24 MHz 4-bit (≥ 18 MB/s in
 high-speed mode); hot removal during a read returns an error within 500 ms
 and re-insertion remounts.
 
+**Late writes (BOOK-GAP, 2026-12-26; feature `card-late`, off, not yet run on
+the player).** A card may be busy for 200 ms after it has taken a write's
+data. In this mode (`yoton_bsp::card::LateWrites`, never for the USB card
+reader or a synchronous session) `write` returns after the data; the rules
+are `orpheus_sdcard::late`'s:
+
+* every later command first waits until the card is ready (DAT0, then CMD13,
+  the limits of any write), so writes reach the card in the order given;
+* `Ok` from `write` means "the card has it"; only `sync`, which every
+  `Volume::flush` ends with, promises that it is stored. A power cut may lose
+  the last write (`orpheus-sdcard/tests/late.rs`: the cut at every write);
+* a failure is found by that CMD13: the next write returns it once and writes
+  nothing, and it stays until a `sync` has returned it; the log names the
+  first block and the number of blocks;
+* `card::busy()` reads DAT0 only: a hint with an end after 1 s, never the
+  word that a write is stored. The clock is not stopped between commands by
+  any code of ours (the "clock stopped between bursts" above was not built);
+  what the controller does: 01-hardware §9.
+
 ## 10. PMU: battery, charger, power states (WP-PWR-2, WP-PWR-3)
 
 Facts: system.md §3–4 (register map, charger algorithm and thresholds,

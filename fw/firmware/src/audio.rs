@@ -1088,6 +1088,16 @@ impl Ring {
         }
     }
 
+    /// Paused: the files stay readable however many others are saved
+    /// meanwhile (`Volume::keep`; one that is gone is found when read).
+    #[cold]
+    #[inline(never)]
+    fn keep(&mut self, vol: &Volume<'static, Card>) {
+        for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
+            let _ = vol.keep(f);
+        }
+    }
+
     /// Read into free space (sector-sized pieces where it can): the
     /// current file (`f`, else the ring's own) to its end, then the file
     /// read ahead.
@@ -3389,6 +3399,7 @@ async fn play_file(
             }
             if b.paused {
                 Apart(pause(&mut b, vol, srv, out, spare.bytes())).await;
+                ring.keep(vol);
                 continue;
             }
             out.rested();

@@ -209,6 +209,11 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Fixed
 
+- **Saves are whole or not made**: the queue, bookmarks and the place to
+  resume, the step history, the Jack generator's presets, games and scores,
+  Sequencer projects. They were cut to nothing before they were written, so
+  that a power cut or a full card at that moment lost them. When bookmarks or
+  a game cannot be saved, the player says so.
 - **Files are not lost when the power goes during a rename**: the old name
   went before the new one was written. A song re-recorded from a tape over
   the one before and the IR remote's favourites could vanish that way.

@@ -9,7 +9,7 @@ mod common;
 use check::check;
 use common::*;
 use orpheus_fs::host::{HostError, block_on};
-use orpheus_fs::{BlockDevice, CacheSlot, Error, MountOptions, OpenMode, Save, Sector, Volume};
+use orpheus_fs::{BlockDevice, CacheSlot, Error, MountOptions, OpenMode, REMEMBERED, Save, Sector, Volume};
 
 /// A card that refuses writes: from number `from` on, `n` of them.
 struct Refuses {
@@ -314,18 +314,19 @@ fn a_reader_of_a_file_replaced_twice() {
     }
 }
 
-/// The volume remembers the last 16 files that got new content. A handle
+/// The volume remembers the last files that got new content. A handle
 /// nobody used while more were saved is refused, whatever its file: never
-/// wrong bytes. One that is used is not.
+/// wrong bytes. One that is used, or kept (a song paused), is not.
 #[test]
 fn a_reader_beside_more_files_than_are_remembered() {
     let img = card(FMTS[3], "many");
     with(&img, 8, async |v| {
-        let names: Vec<String> = (0..17).map(|i| format!("/d/{i}")).collect();
+        let names: Vec<String> = (0..=REMEMBERED).map(|i| format!("/d/{i}")).collect();
         for p in &names {
             v.save(p, &[1; 600]).await.unwrap();
         }
-        let (mut idle, mut used) = (
+        let (mut idle, mut used, mut kept) = (
+            v.open("/d/other.bin", OpenMode::Read).await.unwrap(),
             v.open("/d/other.bin", OpenMode::Read).await.unwrap(),
             v.open("/d/other.bin", OpenMode::Read).await.unwrap(),
         );
@@ -338,7 +339,11 @@ fn a_reader_beside_more_files_than_are_remembered() {
             }
             assert_eq!(v.read(&mut used, &mut b).await, Ok(100), "{i}");
             assert_eq!(b, text(9_000, 9_000)[100 * i..][..100]);
+            v.keep(&mut kept).unwrap();
         }
+        assert_eq!(v.read(&mut kept, &mut b).await, Ok(100));
+        assert_eq!(b, text(9_000, 9_000)[..100]);
+        assert_eq!(v.keep(&mut gone), Err(Error::NotFound));
         assert_eq!(v.read(&mut gone, &mut b).await, Err(Error::NotFound));
         assert_eq!(v.read(&mut idle, &mut b).await, Err(Error::NotFound));
         assert_eq!(v.read(&mut used, &mut b).await, Ok(100));

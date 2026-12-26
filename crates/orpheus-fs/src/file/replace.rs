@@ -319,40 +319,54 @@ impl<D: BlockDevice> Volume<'_, D> {
     pub(super) fn still_there(&self, f: &mut File) -> Result<(), D::Error> {
         let newer = |stamp: u16| stamp.wrapping_sub(f.stamp).cast_signed() > 0;
         let r = &self.replaced;
-        if newer(r.forgotten) || r.last.iter().any(|g| (g.cluster, g.off) == at(&f.loc) && newer(g.stamp)) {
+        if newer(r.forgotten) || r.last.iter().any(|g| (g.cluster, g.entry) == at(&f.loc) && newer(g.stamp)) {
             return Err(Error::NotFound);
         }
         f.stamp = r.stamp;
         Ok(())
     }
+
+    /// `f` is still wanted: for a handle held for long without being read
+    /// (a song paused while the player saves other files), called now and
+    /// then. Without it a handle is refused once [`REMEMBERED`] other files
+    /// got new content since its last use. No card access. The same error as
+    /// reading it: its own file was replaced.
+    pub fn keep(&self, f: &mut File) -> Result<(), D::Error> {
+        self.still_there(f)
+    }
 }
+
+/// So many files that got new content are remembered.
+pub const REMEMBERED: usize = 12;
 
 /// Which entries got new content, for the handles from before.
 pub(crate) struct Replaced {
     /// Counts the replacements.
     pub stamp: u16,
-    last: [Gone; 16],
+    last: [Gone; REMEMBERED],
     /// The newest that `last` has no room for: handles from before it are
-    /// refused, whatever their file is (one that nobody read from while 17
-    /// different files were saved).
+    /// refused, whatever their file is (one that nobody used while more
+    /// different files were saved: [`Volume::keep`]).
     forgotten: u16,
 }
 
 #[derive(Clone, Copy)]
 struct Gone {
     cluster: u32,
-    off: u32,
+    entry: u16,
     stamp: u16,
 }
 
-fn at(l: &EntryLoc) -> (u32, u32) {
-    (l.cluster, l.off)
+/// The entry's cluster and its number there. In clusters above 2 MB two
+/// entries may have the same: then the handles of both are refused.
+fn at(l: &EntryLoc) -> (u32, u16) {
+    (l.cluster, (l.off / 32) as u16)
 }
 
 impl Replaced {
     pub const NEW: Replaced = Replaced {
         stamp: 0,
-        last: [Gone { cluster: EntryLoc::NONE.cluster, off: 0, stamp: 0 }; 16],
+        last: [Gone { cluster: EntryLoc::NONE.cluster, entry: 0, stamp: 0 }; REMEMBERED],
         forgotten: 0,
     };
 
@@ -360,12 +374,14 @@ impl Replaced {
     fn note(&mut self, l: &EntryLoc) {
         self.stamp = self.stamp.wrapping_add(1);
         let now = self.stamp;
-        let age =
-            |g: &Gone| if (g.cluster, g.off) == at(l) { u32::MAX } else { now.wrapping_sub(g.stamp).into() };
+        let age = |g: &Gone| {
+            if (g.cluster, g.entry) == at(l) { u32::MAX } else { now.wrapping_sub(g.stamp).into() }
+        };
         let Some(g) = self.last.iter_mut().max_by_key(|g| age(g)) else { return };
-        if (g.cluster, g.off) != at(l) && g.cluster != EntryLoc::NONE.cluster {
+        if (g.cluster, g.entry) != at(l) && g.cluster != EntryLoc::NONE.cluster {
             self.forgotten = g.stamp;
         }
-        *g = Gone { cluster: l.cluster, off: l.off, stamp: now };
+        let (cluster, entry) = at(l);
+        *g = Gone { cluster, entry, stamp: now };
     }
 }

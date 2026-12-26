@@ -33,7 +33,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::dsp;
 use crate::math;
-use crate::modes::{Innov, LspKind, Ltp, NB_SUBMODES, SplitCb, WB_SUBMODES};
+use crate::modes::{LspKind, NB_SUBMODES, SplitCb, ThreeTap, WB_SUBMODES};
 use crate::nb;
 use crate::sb;
 use crate::tables;
@@ -797,8 +797,8 @@ impl State {
         &mut self,
         sub: usize,
         f: &Filters,
-        ltp: Ltp,
-        innov: Innov,
+        ltp: Option<ThreeTap>,
+        innov: Option<SplitCb>,
         gains: &[f32],
         ol_gain: f32,
         out: &mut Writer<'_>,
@@ -810,7 +810,7 @@ impl State {
         target(&self.low, s, f, O, &mut self.target);
 
         // The pitch: a few lags by correlation, then each with all gains.
-        let Ltp::ThreeTap(cdbk, gain_bits, pitch_bits) = ltp else { return };
+        let Some((cdbk, gain_bits, pitch_bits)) = ltp else { return };
         correlate(&self.target, &self.h, &mut self.back);
         let near = pitch_candidates(&self.exc, at, &self.back, &mut self.tmp);
         let (mut best, mut lag, mut gi) = (f32::MIN, near[0].0, 0);
@@ -852,7 +852,7 @@ impl State {
         out.put(k, if gains.len() > 2 { 3 } else { 1 });
         let ener = gains[k] * ol_gain;
         self.innov.fill(0.0);
-        if let Innov::Split(p) = innov {
+        if let Some(p) = innov {
             self.shapes(&p, ener, out);
         }
         for ((e, l), i) in self.exc[at..].iter_mut().zip(&self.ltp).zip(&self.innov) {
@@ -878,13 +878,20 @@ impl State {
         }
     }
 
-    fn high_band(&mut self, sub: usize, f: &Filters, innov: Innov, ratio: f32, out: &mut Writer<'_>) {
+    fn high_band(
+        &mut self,
+        sub: usize,
+        f: &Filters,
+        innov: Option<SplitCb>,
+        ratio: f32,
+        out: &mut Writer<'_>,
+    ) {
         const O: usize = 8;
         let s = sub * SUB;
         target(&self.high, s, f, O, &mut self.target);
         self.tmp = self.target;
         let want = excitation_rms(&mut self.tmp, f, O) * ratio;
-        if let Innov::Split(p) = innov {
+        if let Some(p) = innov {
             let at = HIST + s;
             let el = rms(&self.exc[at..at + SUB]);
             let k = nearest(&sb::GC_QUANT, want / el);

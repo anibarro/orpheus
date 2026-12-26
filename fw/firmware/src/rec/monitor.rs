@@ -12,7 +12,7 @@
 //! Not tried on a player.
 
 use core::cell::Cell;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
 use atj2157_hal::interrupt::Level;
 use atj2157_hal::{dac, dma};
@@ -52,6 +52,22 @@ static LET_BY: AtomicU8 = AtomicU8::new(0);
 /// It howled: off until the setting is switched off and on, or the app left.
 static CUT: AtomicBool = AtomicBool::new(false);
 
+/// The alert's phase step a sample while it beeps ([`beep`]), else 0; its
+/// phase.
+static BEEP: AtomicU32 = AtomicU32::new(0);
+static PHASE: AtomicU32 = AtomicU32::new(0);
+/// The rate it plays at.
+static HZ: AtomicU32 = AtomicU32::new(48_000);
+
+/// The alert's tone in place of the microphone, or not. `false`: the monitor
+/// is off, and has no part in it.
+pub fn beep(on: bool) -> bool {
+    let mine = LET_BY.load(Relaxed) != 0;
+    let step = ((u64::from(orpheus_dsp::alert::HZ) << 32) / u64::from(HZ.load(Relaxed).max(1))) as u32;
+    BEEP.store(if on && mine { step } else { 0 }, Relaxed);
+    mine
+}
+
 pub fn state() -> State {
     if CUT.load(Relaxed) {
         State::Cut
@@ -75,6 +91,7 @@ pub fn start(ring: *const i16, samples: usize, rate: u32) {
     }
     let tap = Tap { m: Monitor::new(rate), ring, mask: samples - 1, at: 0 };
     critical_section::with(|cs| TAP.borrow(cs).set(Some(tap)));
+    HZ.store(rate, Relaxed);
     LET_BY.store((MOST as u32 * 1000 / rate + 2) as u8, Relaxed);
     // SAFETY: the PCM ring is the card task's, which plays nothing now.
     unsafe { (SRAM3_PCM_RING as *mut u32).write_bytes(0, HALF * 2) };
@@ -117,15 +134,22 @@ fn on_dac() {
         if !(LEAST..=MOST).contains(&(pos.wrapping_sub(t.at) & t.mask)) {
             t.at = pos.wrapping_sub(START);
         }
+        let step = BEEP.load(Relaxed);
+        let mut phase = PHASE.load(Relaxed);
         for i in 0..HALF {
             // SAFETY: masked into the capture ring, which outlives the tap;
             // the other half of the DAC's ring is the DMA's.
             unsafe {
-                let y = t.m.sample(t.ring.add(t.at & t.mask).read_volatile()) as u16;
+                let mut y = t.m.sample(t.ring.add(t.at & t.mask).read_volatile()) as u16;
+                if step != 0 {
+                    phase = phase.wrapping_add(step);
+                    y = orpheus_dsp::alert::triangle(phase) as u16;
+                }
                 (SRAM3_PCM_RING as *mut u32).add(half + i).write_volatile(u32::from(y) | u32::from(y) << 16);
             }
             t.at = t.at.wrapping_add(1);
         }
+        PHASE.store(phase, Relaxed);
         if t.m.state() == State::Cut {
             CUT.store(true, Relaxed);
         }

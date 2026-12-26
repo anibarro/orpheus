@@ -1324,6 +1324,11 @@ on), Menu › Time… / Repeat…, settings `0x0D30–0x0D3B`; Next on the alert
 snoozes 9 min; a one-time alarm switches itself off. Status bar: bell
 while an alarm is on, a timer runs or an alarm is snoozed; dot while the
 stopwatch runs. Auto-off waits while the stopwatch or the timer runs.
+Beside the Recorder (its meters too) and the radio's tape, which keep the
+card task, the same beeps come from a loop of 88 or 96 frames that the DAC's
+DMA repeats by itself (`audio::alarm`, `orpheus_dsp::alert`, REC-FIX
+2026-12-26; silent there before); the recording goes on, and `rec status` says
+`alarm=` 0 off, 1 pause, 2 beep (4 more: through the Monitor).
 Not built: the alarm actions resume music / radio preset and the volume
 ramp (beep only), persistence of the stopwatch across a restart, the
 alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while

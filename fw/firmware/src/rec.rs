@@ -1867,6 +1867,16 @@ pub fn status_reply() {
             w.h(*r);
         }
         w.s(t!(b" dma_events=")).u(u64::from(dma::events(DMA_CH)));
+        // The alert beside it (`audio::alarm`): what it does, where the
+        // DAC's DMA is, the DAC's registers.
+        let (now, left) = crate::audio::alarm::state();
+        w.s(t!(b" alarm=")).u(u64::from(now)).s(t!(b" dac_left=")).u(u64::from(left)).s(t!(b" dac="));
+        for (i, r) in atj2157_hal::dac::regs().iter().enumerate() {
+            if i > 0 {
+                w.s(b",");
+            }
+            w.h(*r);
+        }
         opts_text(w);
     });
 }

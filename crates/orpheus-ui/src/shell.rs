@@ -602,12 +602,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     /// asked for it.
     pub fn tick(&mut self, svc: &mut S, now: Instant) -> Requests {
         self.now = now;
-        if self.toast.is_some_and(|t| now >= t.until) {
+        if let Some(t) = self.toast.filter(|t| now >= t.until) {
             self.toast = None;
             self.strip_drawn = StripKey::None;
             // Screens that own the strip area must repaint under the toast.
             let w = self.top.wants();
-            if w.strip == StripUse::Content || w.full_screen {
+            if t.two || w.strip == StripUse::Content || w.full_screen {
                 self.content_all = true;
             }
             if self.sheet.is_some() || self.dialog.is_some() {
@@ -642,6 +642,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             if let Some(ms) = self.ui.toast_ms.take() {
                 toast.until = now.add_ms(u64::from(ms));
             }
+            // One line after two: the content under the first is needed.
+            self.content_all |= self.toast.is_some_and(|t| t.two);
             self.toast = Some(toast);
             self.toast_drawn = false;
         }
@@ -837,10 +839,10 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         if g.drew_into(VolumeOverlay::rect()) {
             self.volume_drawn = false;
         }
-        if g.drew_into(Toast::rect().inset(-2, -1)) {
+        if self.toast.is_some_and(|t| g.drew_into(t.rect().inset(-2, -1))) {
             self.toast_drawn = false;
         }
-        if let Some(t) = &self.toast
+        if let Some(t) = &mut self.toast
             && !self.toast_drawn
         {
             t.draw(g);

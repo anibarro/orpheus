@@ -247,3 +247,22 @@ fn regress_empty_folder_stayed_blank() {
         assert!(told == s.fb, "{script}: a full repaint shows something else");
     }
 }
+
+/// 2026-12-26, on the player: back in Files from the playlist chooser, or
+/// from a track, while music played, the focus was on the folder's first
+/// row. The folder is read again, in pieces, and the old row was looked for
+/// only in the first.
+#[test]
+fn regress_files_lost_its_row_while_the_folder_was_read_again() {
+    let row = |s: &AppSim| s.sys.media.listing().count;
+    let mut s = AppSim::new();
+    s.sys.media.list_piece = Some(3);
+    run(&mut s, "next ok wait:3000 expect-screen:Files");
+    let n = row(&s);
+    assert!(n > 4, "{n} rows");
+    run(&mut s, "down*4 wait:2500");
+    let there = s.fb.clone();
+    run(&mut s, "ok wait:3000 back wait:3000 expect-screen:Files");
+    assert_eq!(row(&s), n);
+    assert!(s.fb == there, "back on the fifth row");
+}

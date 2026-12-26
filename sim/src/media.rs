@@ -207,6 +207,9 @@ pub struct Media {
     /// the card needs this many ms to say so. (Elsewhere the simulator
     /// answers at once; the player never does.)
     pub empty_after_ms: Option<u64>,
+    /// Set: a folder's listing comes in pieces of this many entries, one in
+    /// 100 ms, and stays unsorted: the player's while music plays.
+    pub list_piece: Option<u32>,
     /// The card task cannot answer the text viewer (a failed read, or the
     /// profiler has the memory the window goes through): requests are lost.
     pub text_lost: bool,
@@ -351,6 +354,7 @@ impl Media {
             win0: 0,
             pending_win: None,
             empty_after_ms: None,
+            list_piece: None,
             text_lost: false,
             empty_left: None,
             empty_list: LibList::Artists,
@@ -696,6 +700,9 @@ impl Media {
         self.rows = rows;
         self.filter = filter;
         self.listing = Listing { dir, count, sorted: !big, complete: true };
+        if self.list_piece.is_some() {
+            self.listing = Listing { dir, count: 0, sorted: false, complete: false };
+        }
         self.win0 = 0;
         self.pending_win = None;
         self.listing
@@ -1455,6 +1462,13 @@ impl Media {
         };
         if let Some(w) = tick(&mut self.pending_win) {
             self.win0 = w;
+            self.data(data::BROWSE);
+        }
+        if let Some(n) = self.list_piece.filter(|_| !self.listing.complete) {
+            let all = u32::try_from(self.rows.len()).unwrap_or(u32::MAX);
+            let steps = u32::try_from(ms.div_ceil(100)).unwrap_or(1);
+            self.listing.count = self.listing.count.saturating_add(n * steps).min(all);
+            self.listing.complete = self.listing.count == all;
             self.data(data::BROWSE);
         }
         if let Some(left) = self.empty_left.filter(|l| *l > 0) {

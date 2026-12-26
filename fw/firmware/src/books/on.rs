@@ -347,11 +347,63 @@ pub async fn chore(vol: &mut Volume<'static, Card>, spare: &mut [u8]) {
     // most that long, as for the refill).
     let _urgent = yoton_bsp::card::Urgent::enter();
     while crate::audio::piece_left() {
-        if !step_once(vol, t, None, false).await || kind() != admitted {
+        // The kind as it is now, not as the last step left it: a request
+        // since then (the reader closed: its state is written) and changed
+        // sectors in the volume's cache make it another one, and that waits
+        // for a chore of its own (BOOK-GAP, 2026-12-26).
+        // SAFETY: this task holds the model until `card_release` below; the
+        // borrows end with this statement.
+        let now = unsafe {
+            let (sh, desk) = card_parts();
+            desk.kind_now(sh, vol)
+        };
+        if let Some(k) = now
+            && k as usize != admitted
+        {
+            NEXT.store(k as u8, Ordering::Relaxed);
+            break;
+        }
+        let (t0, l0, sd0) = (time::now_us(), atj2157_hal::pager::stats().loads as u32, vol.device().stats());
+        let more = step_once(vol, t, None, false).await;
+        let took = (time::now_us() - t0) as u32;
+        if took >= SLOW_STEP_US {
+            let sd1 = vol.device().stats();
+            slow_step(
+                admitted,
+                took,
+                [
+                    sd1.blocks_read.wrapping_sub(sd0.blocks_read),
+                    sd1.blocks_written.wrapping_sub(sd0.blocks_written),
+                    sd1.busy_polls.wrapping_sub(sd0.busy_polls),
+                    (atj2157_hal::pager::stats().loads as u32).wrapping_sub(l0),
+                ],
+            );
+        }
+        if !more || kind() != admitted {
             break;
         }
     }
     card_release();
+}
+
+/// A step beside music that took this long is logged.
+const SLOW_STEP_US: u32 = 30_000;
+
+/// Where a slow step's time went: `books: blay 214 ms r=1 w=0 bp=0
+/// pl=1040`: blocks read and written, the card's busy polls after writes
+/// (about 0.25 ms each), code lines loaded (about 0.2 ms each).
+#[inline(never)]
+fn slow_step(kind: usize, took: u32, n: [u32; 4]) {
+    let mut l = atj2157_hal::log::LineBuf::new();
+    l.push_str("books: ")
+        .push_str(media::JOB_NAMES.get(media::JOB_BOOKS + kind).copied().unwrap_or(""))
+        .push_str(" ")
+        .push_u32(took / 1000)
+        .push_str(" ms");
+    for (name, v) in [" r=", " w=", " bp=", " pl="].into_iter().zip(n) {
+        l.push_str(name).push_u32(v);
+    }
+    l.emit();
 }
 
 /// Paused (`audio::pause`, the DAC stopped): steps until the work is done,

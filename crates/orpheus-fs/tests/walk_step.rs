@@ -64,7 +64,7 @@ fn scenario(fmt: Fmt) {
         let (_, want) = block_on(vol.open_located(path)).unwrap();
         for sets in [1, 2, 16, 1000] {
             // From the root (another cache each time).
-            vol.set_walk_cache(Box::leak(Box::new(orpheus_fs::WalkCache::EMPTY)));
+            vol.set_walk_cache(keep(Box::new(orpheus_fs::WalkCache::EMPTY)));
             let (got, stretches) = walk(&mut vol, path, sets);
             assert_eq!(got, Ok(want), "{} {path} sets {sets}", fmt.label());
             if sets == 1 {
@@ -87,7 +87,7 @@ fn scenario(fmt: Fmt) {
     let missing = ["/.orpheus/index/3/00000004-n0.idx", "/.orpheus/index/4/00000004-n0.idx", "/nothing/x"];
     for p in missing {
         for sets in [1, 7] {
-            vol.set_walk_cache(Box::leak(Box::new(orpheus_fs::WalkCache::EMPTY)));
+            vol.set_walk_cache(keep(Box::new(orpheus_fs::WalkCache::EMPTY)));
             assert_eq!(walk(&mut vol, p, sets).0, Err(Error::NotFound), "{p}");
         }
     }
@@ -96,7 +96,7 @@ fn scenario(fmt: Fmt) {
     // A stretch looks at no more than its sets: from the root, one set is
     // a few slots (these names: 5 FAT slots, 6 exFAT entries; a volume
     // label or a free slot before them).
-    vol.set_walk_cache(Box::leak(Box::new(orpheus_fs::WalkCache::EMPTY)));
+    vol.set_walk_cache(keep(Box::new(orpheus_fs::WalkCache::EMPTY)));
     let mut w = PathWalk::START;
     let s0 = vol.dir_steps();
     assert_eq!(block_on(vol.walk_step(&mut w, "/.orpheus/index/3/00000003-n0.idx", 2)), Ok(None));

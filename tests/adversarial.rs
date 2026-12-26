@@ -13,6 +13,8 @@
 
 use std::path::PathBuf;
 
+// A suite may have it through its own helpers too (`orpheus-fs`).
+#[allow(clippy::duplicate_mod)]
 #[path = "keep.rs"]
 mod kept;
 pub use kept::keep;

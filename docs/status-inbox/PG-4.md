@@ -94,7 +94,7 @@ not fit beside the playback clusters.
 
 ## Checks run
 
-Being run on this commit.
+On the merged tree with `photos`: being run on this commit.
 
 ## Not covered
 

@@ -250,7 +250,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         return Ok(slot);
     }
     let Some(p) = python(args.value("python")) else {
-        bail!("{slot}; the emulated run did NOT run: no Unicorn (docs/dev/how-to/bank-run.md; its Python is named in {PYTHON})");
+        bail!(
+            "{slot}; the emulated run did NOT run: no Unicorn (docs/dev/how-to/bank-run.md; its Python is named in {PYTHON})"
+        );
     };
     Ok(format!("{slot}; {}", emulate(&p, args)?))
 }

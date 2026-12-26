@@ -25,7 +25,8 @@
 //!   prefix is `/Recordings` for the length of the recording), or for the
 //!   developer command under `/.orpheus/test/rec/` (CLAUDE.md rule 5).
 //! * Developer commands ([`test_command`], from the USB task): `rec start
-//!   <mic|line|fm> <wav|adpcm|flac> [secs] [sub-folder]`, `rec stop`,
+//!   <mic|line|fm> <wav|adpcm|flac> [secs] [split] [sub-folder]` (`split`:
+//!   a new file every minute, as Auto split does), `rec stop`,
 //!   `rec status`, `rec raw` (the capture ring's words and the FIFO while
 //!   capturing), `rec width [16|32]` and `rec mic [diff|se]` (capture
 //!   options for U-AUD-12/13, from the next start; not stored), `rec
@@ -1477,7 +1478,7 @@ pub fn test_command(rest: &[u8]) -> bool {
                 (words.next().and_then(Source::parse), words.next().and_then(Format::parse))
             else {
                 reply(|w| {
-                    w.s(t!(b"usage: rec start <mic|line|fm> <wav|adpcm|flac> [secs] [sub-folder]"));
+                    w.s(t!(b"usage: rec start <mic|line|fm> <wav|adpcm|flac> [secs] [split] [sub-folder]"));
                 });
                 return true;
             };
@@ -1485,9 +1486,13 @@ pub fn test_command(rest: &[u8]) -> bool {
             let mut sub = None;
             // `voice-rec`: `pre` and `mon` are the settings, no folders.
             let (mut pre, mut monitor) = (false, false);
+            // `split`: a new file every minute, as Auto split does.
+            let mut split_min = 0;
             for w in words {
                 if let Some(n) = parse_u32(w) {
                     secs = n;
+                } else if w == "split" {
+                    split_min = 1;
                 } else if cfg!(feature = "voice-rec") && matches!(w, "pre" | "mon") {
                     pre |= w == "pre";
                     monitor |= w == "mon";
@@ -1506,7 +1511,7 @@ pub fn test_command(rest: &[u8]) -> bool {
             }
             let ch = src.channels();
             let params = Params { rate: rate_for(fmt), channels: ch, format: fmt, level: 1 };
-            let s = RecSettings { monitor, pre, ..plain(src, params) };
+            let s = RecSettings { monitor, pre, split_min, ..plain(src, params) };
             let fm_khz = crate::fm::with(|r| {
                 let i = r.info();
                 if matches!(i.phase, orpheus_fm::Phase::Playing) { i.khz } else { 0 }

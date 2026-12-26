@@ -51,8 +51,13 @@ Can lose data:
 Can leave the player without a firmware it starts (USB recovery, no data lost):
 
 * An update installed from the fallback (the superseded slot running because the
-  new one kept crashing) and cut short: no slot was started. **The fix is in
-  stage 2, which an update does not replace.**
+  new one kept crashing) and cut short: no slot was started. The fix is in
+  stage 2, in the source with its tests; **it is not on the player**. Boot code
+  is the owner's decision (on the lead's list), and an update does not replace
+  stage 2. Until it is installed, an update made while the player runs from the
+  fallback slot is not safe against a cut. The Update screen says "Do not switch
+  off" while it writes and verifies, in every update; a text of its own for this
+  case would need a new field from the firmware to the screen, and was left out.
 
 Others:
 
@@ -96,12 +101,27 @@ not use (it goes through `service`, which is swept).
 `cargo xtask gate`, anything on a player, the documentation site
 (no change in `docs/user`).
 
-## For the lead, on the player
+## The end of an MP3 track, for gapless albums
 
-1. Stage 2 has changed: `xtask dev install-stage2`, with the usual checks
-   (backup verified first). Without it the fix for an update from the fallback
-   is not on the player.
-2. One update there and one switch back.
-3. Authenticator: open, add, delete, next code, change of PIN, a restart.
-4. A joined MP3 (`cat a.mp3 b.mp3 > c.mp3`), and a gapless album in MP3: the
-   end of a track is now found one frame earlier.
+The decoder used to read and decode one more frame before it saw that the count
+was reached; now it stops without. The sound is the same: the corpus's album in
+three MP3 parts through the firmware's hand-over model (`decode_gapless`) gives
+441,000 samples before and after, with the same checksum (1d4ee6784f889e17), as
+long as the source it was cut from. New test
+`ring_join.rs::mp3_parts_with_tags_behind_them_join_exactly`: parts with an
+ID3v1 tag or an APEv2 tag of 3, 20 and 100 KB behind the sound join without a
+sample more or less.
+
+## For the release notes
+
+MP3s whose encoder did not know their length showed 0:00 in the library.
+Existing entries keep it until the library is built anew.
+
+## For the lead
+
+1. Stage 2: the owner decides; nobody runs `install-stage2` for this now.
+2. With the next image: a joined MP3 (`cat a.mp3 b.mp3 > c.mp3`) and a gapless
+   album in MP3.
+3. Authenticator: open, add, delete, next code, change of PIN, a restart: in the
+   simulator, with a test vault. On the player that is for the owner; the
+   owner's vault is not used for tests.

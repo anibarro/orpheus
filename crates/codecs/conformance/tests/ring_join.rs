@@ -114,3 +114,36 @@ fn corpus_album_splits() {
         join::check(&j).unwrap_or_else(|e| panic!("{}: {e}", j.name));
     }
 }
+
+/// An MP3 album's parts with tags behind their sound (ID3v1; a cover in an
+/// APEv2 tag, larger than the ring): the decoder ends at the sound's end,
+/// what is left of the file is dropped at the hand-over, and the joined
+/// output is each part's sound, nothing more or less (VER-2).
+#[test]
+fn mp3_parts_with_tags_behind_them_join_exactly() {
+    let tag = |size: usize| {
+        let mut t = Vec::new();
+        for flags in [0xA000_0000u32, 0x8000_0000] {
+            t.extend(b"APETAGEX");
+            for x in [2000, size as u32, 1, flags, 0, 0] {
+                t.extend(x.to_le_bytes());
+            }
+            if t.len() == 32 {
+                t.resize(size, 0xFF);
+            }
+        }
+        t
+    };
+    let mut id3v1 = b"TAG".to_vec();
+    id3v1.resize(128, b' ');
+    let one = alone(MP3, "mp3");
+    assert_eq!(one.len(), 13_230);
+    let mut arena = vec![0u8; ARENA];
+    for behind in [vec![], id3v1.clone(), tag(3000), tag(20_000), [tag(100_000), id3v1].concat()] {
+        let part = [MP3, &behind].concat();
+        let (out, corrupt) =
+            decode_gapless(&[&part, &part, &part], &[Some("mp3"); 3], &mut arena).unwrap();
+        assert_eq!((corrupt, out.len()), (0, 3 * one.len()), "{} bytes behind", behind.len());
+        assert!(out.chunks(one.len()).all(|p| p == one), "{} bytes behind", behind.len());
+    }
+}

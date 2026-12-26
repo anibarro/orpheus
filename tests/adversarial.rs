@@ -55,35 +55,12 @@ pub fn damaged(data: &[u8], mut f: impl FnMut(usize, &[u8])) {
     }
 }
 
-/// Values for a length field of `w` bytes: the ends, and for 32 bits the
-/// ones that become small when a header's size or an alignment is added in
-/// 32-bit arithmetic (a chunk of 0xFFFF_FFF8 bytes was 0 bytes to the next
-/// one on the player, an endless loop, 2026-12-26), and the sign's edge.
-fn edges(w: usize) -> &'static [u64] {
-    if w == 2 {
-        &[0, 1, 0xFFFE, 0xFFFF]
-    } else {
-        &[
-            0,
-            1,
-            0x7FFF_FFFF,
-            0x8000_0000,
-            0xFFFF_FFF0,
-            0xFFFF_FFF4,
-            0xFFFF_FFF8,
-            0xFFFF_FFFC,
-            0xFFFF_FFFE,
-            0xFFFF_FFFF,
-        ]
-    }
-}
-
 /// The table every file format gets when its fields are not spelled out:
 /// `data` (after its first `skip` bytes, a fuzz body's option bytes, which
 /// are kept) cut at every byte of its first `head` bytes and at 64 spread
 /// points beyond; every byte of the first `head` damaged; and a 16- and a
 /// 32-bit field at every offset of the first `head / 2` bytes, both byte
-/// orders, set to 0, 1, max − 1 and max (where length fields sit).
+/// orders, set to the values of [`edges`] (where length fields sit).
 pub fn sweep(data: &[u8], skip: usize, head: usize, mut f: impl FnMut(&[u8])) {
     let (pre, body) = data.split_at(skip.min(data.len()));
     let with = |b: &[u8]| -> Vec<u8> { [pre, b].concat() };
@@ -102,7 +79,7 @@ pub fn sweep(data: &[u8], skip: usize, head: usize, mut f: impl FnMut(&[u8])) {
     });
     for w in [2usize, 4] {
         for off in 0..n.min(head / 2).saturating_sub(w - 1) {
-            for &v in edges(w) {
+            for v in edges(8 * w as u32, 1) {
                 for be in [false, true] {
                     let mut b = body.to_vec();
                     if be {
@@ -132,13 +109,25 @@ pub fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
     v
 }
 
+/// What comes to 0 or to a small step in 32-bit arithmetic when a header
+/// of 8 or 12 bytes, 1 or the padding byte is added.
+const NEAR_32: [u64; 7] =
+    [0xFFFF_FFF3, 0xFFFF_FFF4, 0xFFFF_FFF7, 0xFFFF_FFF8, 0xFFFF_FFF9, 0xFFFF_FFFC, 0xFFFF_FFFF];
+
 /// Edge values of an unsigned field `bits` wide (1–64), plus the real
 /// value `real` and its neighbours: 0, 1, real − 1, real, real + 1, half,
-/// max − 1, max, each once and within the field.
+/// max − 1, max, each once and within the field. From 32 bits on also
+/// [`NEAR_32`] (the player's `usize` has 32 bits: a WAV chunk of
+/// 0xFFFF_FFF8 bytes was no step at all to the next one, an endless loop,
+/// 2026-12-26); of wider fields values whose low 32 bits are 0 or `real`.
 pub fn edges(bits: u32, real: u64) -> Vec<u64> {
     let max = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
     let mut v =
         vec![0, 1, real.wrapping_sub(1), real, real.wrapping_add(1), max / 2, max / 2 + 1, max - 1, max];
+    if bits >= 32 {
+        v.extend(NEAR_32);
+        v.extend([1 << 31, 1 << 32, (1 << 32) + (real & 0xFFFF_FFFF)]);
+    }
     v.retain(|&x| x <= max);
     v.sort_unstable();
     v.dedup();

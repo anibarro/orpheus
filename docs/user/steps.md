@@ -26,7 +26,7 @@ If the player finds no motion sensor, Today says "No motion sensor".
 | Item | Values |
 |---|---|
 | **Daily goal** | 1 000–30 000 steps in steps of 500 (default 10 000) |
-| **Stride length** | 30–150 cm (default 70); distance = steps × stride |
+| **Stride** | 30–150 cm (default 70); distance = steps × stride |
 | **Weight** | 30–200 kg (default 70); used for the energy |
 | **Units** | Kilometres or Miles |
 | **Count in background** | **While on** (default): counts whenever the player is on, also with the screen off. **Off**: counts only while Steps is open; the strip says "Counts only here" |

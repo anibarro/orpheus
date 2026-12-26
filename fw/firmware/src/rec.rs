@@ -1062,7 +1062,7 @@ fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(ss: &Se
     s.elapsed_ms.store(ss.elapsed_ms().min(u64::from(u32::MAX)) as u32, Relaxed);
     s.written.store(st.written.min(u64::from(u32::MAX)) as u32, Relaxed);
     s.produced.store(st.produced.min(u64::from(u32::MAX)) as u32, Relaxed);
-    if s.dropouts.swap(st.dropouts, Relaxed) != st.dropouts {
+    if s.dropouts.swap(st.gaps, Relaxed) != st.gaps {
         s.seq.fetch_add(1, Relaxed);
     }
     s.dropped_frames.store(st.dropped_frames.min(u64::from(u32::MAX)) as u32, Relaxed);
@@ -1124,6 +1124,19 @@ fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: St
                 StopReason::CardError => t!(b"card-error"),
             });
     });
+    // In the log too: the reply holds only the last file of a split, and a
+    // recording made with the keys has nobody who reads it.
+    let mut l = atj2157_hal::log::LineBuf::new();
+    for (name, v) in [
+        (t!(b"rec saved: frames="), st.frames),
+        (t!(b" gaps="), u64::from(st.dropouts)),
+        (t!(b" dropped="), st.dropped_frames),
+        (t!(b" lost="), st.lost_frames),
+        (t!(b" ring_peak="), u64::from(st.ring_peak)),
+    ] {
+        l.push_str(core::str::from_utf8(name).unwrap_or("")).push_u32(v.min(u64::from(u32::MAX)) as u32);
+    }
+    l.emit();
 }
 
 /// One recording, from the first file's creation to the last one's close.
@@ -1206,15 +1219,19 @@ async fn record(
     reply(|w| {
         w.s(t!(b"rec started ")).s(path.as_str().as_bytes());
     });
-    crate::CLOCK_FLOOR.fetch_max(1, Relaxed);
+    hold_clock(&s);
     let cell = RefCell::new(ss);
     let mut pending: Option<Cmd> = None;
     let mut why = StopReason::User;
     let capture = async {
         let mut cap = Capture::start(&s, b.cap).await;
         let frames_per_half = cap.frames_per_half() as u64;
+        let mut share = orpheus_power::pace::Capture::new(crate::audio::now32());
         loop {
-            match select(cap.next(), REQ.receive()).await {
+            let t0 = crate::audio::now32();
+            let got = select(cap.next(), REQ.receive()).await;
+            share.took(t0, crate::audio::now32(), atj2157_hal::wake::thread_asleep());
+            match got {
                 Either::First((half, lost)) => {
                     let mut ss = cell.borrow_mut();
                     if lost > 0 {
@@ -1260,6 +1277,7 @@ async fn record(
                 }
             }
             WRITER.signal(());
+            turn(&mut share).await;
         }
         cap.stop();
         WRITER.signal(());
@@ -1341,11 +1359,75 @@ async fn record(
     crate::CLOCK_FLOOR.store(0, Relaxed);
     let st = ss.status();
     let why = if failed || !closed { StopReason::CardError } else { why };
+    shared().dropouts.store(st.gaps, Relaxed);
     set_ended(end_of(why));
     #[cfg(feature = "card-trace")]
     crate::bench::slow_log();
     saved_reply(path.as_str(), size, &st, why);
     pending
+}
+
+/// `p`, or what is recorded instead where the clock may not go high enough
+/// for it (Battery saver, `orpheus_rec::load`): a cheaper format rather
+/// than lost sound.
+#[inline(never)]
+pub(crate) fn fit(p: Params, chain: &orpheus_rec::chain::ChainConfig) -> Params {
+    let top = orpheus_power::governor::highest(crate::power_mode(), crate::clock_cap()).mhz();
+    let q = orpheus_rec::load::fitted(p, chain, u32::from(top));
+    if q.format != p.format {
+        reply(|w| {
+            w.s(t!(b"rec: "))
+                .s(p.format.name().as_bytes())
+                .s(t!(b" needs MHz="))
+                .u(u64::from(orpheus_rec::load::needs_mhz(&p, chain)))
+                .s(t!(b" of "))
+                .u(u64::from(top))
+                .s(t!(b", instead "))
+                .s(q.format.name().as_bytes());
+        });
+    }
+    q
+}
+
+/// The clock floor for the recording, from its first half on (the
+/// recording's end gives it back).
+#[inline(never)]
+fn hold_clock(s: &RecSettings) {
+    let levels: [u32; 5] =
+        core::array::from_fn(|i| u32::from(orpheus_power::clock::Level::from_floor(i as u8).mhz()));
+    let least = orpheus_rec::load::floor(&s.params, &s.chain, &levels) as u8;
+    // Speex needs a good part of the top level (04 §5.2).
+    #[cfg(feature = "voice-rec")]
+    let least = if s.params.format == Format::Speex { 4 } else { least };
+    let least = least.max(1);
+    crate::CLOCK_FLOOR.fetch_max(least, Relaxed);
+    crate::raise_to_floor(least);
+}
+
+/// After each captured half: the clock raised if it does not carry the
+/// recording (the governor gets no time to do it), and thread mode's turn
+/// when the loop owes one (`pace::Capture`). The writer runs in it too.
+/// What the ring loses meanwhile is counted as lost sound.
+async fn turn(share: &mut orpheus_power::pace::Capture) {
+    let t0 = crate::audio::now32();
+    if share.behind(t0) {
+        crate::raise_to_floor(4);
+    }
+    if !share.due(t0) {
+        return;
+    }
+    let until = atj2157_hal::time::now_us() + u64::from(orpheus_power::pace::TURN_US);
+    core::future::poll_fn(|cx| {
+        if atj2157_hal::wake::rest_until(until, cx.waker()) {
+            core::task::Poll::Ready(())
+        } else {
+            core::task::Poll::Pending
+        }
+    })
+    .await;
+    crate::audio::TURNS.fetch_add(1, Relaxed);
+    atj2157_hal::wdt::note_turn();
+    share.turned(t0, crate::audio::now32(), atj2157_hal::wake::thread_asleep());
 }
 
 /// Recording mode: from the first request until disarmed. Returns to the
@@ -1375,6 +1457,7 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
                 } else if !adc::rate_supported(s.params.rate) {
                     set_ended(RecEnd::NoSource);
                 } else {
+                    let s = RecSettings { params: fit(s.params, &s.chain), ..s };
                     if let Some(n) = record(vol, &mut b, s, fm_khz, dev).await {
                         cmd = n;
                         continue;

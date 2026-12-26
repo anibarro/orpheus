@@ -62,7 +62,7 @@ nothing is sent.
   (Fn+F in Chrome), or use **Custom** with Cmd+Ctrl+F.
 * Adobe Acrobat's full screen is Ctrl+L: use **Custom**.
 * **Media** is play/pause, next, previous, mute and volume.
-* B and W are typed for the layout in Settings › USB › **Keyboard layout**.
+* B and W are typed for the layout in Settings › USB › **Keyboard**.
   Set it to the computer's.
 
 **Custom**: choose it, then **Keys**, and pick what each key of the player

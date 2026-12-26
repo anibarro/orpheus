@@ -346,6 +346,7 @@ impl Governor {
             floor: governor::floor_level(f, playing, audio::PAUSED.load(Relaxed)),
             active,
             cap: clock_cap(),
+            high_rate: playing && audio::HIGH_RATE.load(Relaxed),
         };
         if let Some(l) = self.g.step(input, power_mode()) {
             clock::set_level(l);

@@ -146,7 +146,7 @@ option).
   Light, Black-and-amber (high contrast), plus accent variants Blue, Green,
   Pink, Red, Grey, matching the stock firmware's colour choices. All drawing goes
   through palette roles, never literal colours. *As built (A11Y-2):* two more themes,
-  White on black and Black on white, at 7:1 or better for every text
+  White/black and Black/white, at 7:1 or better for every text
   pairing (§7.14).
 * **Motion**: list scrolling is by whole rows (no pixel smooth-scroll). Screen
   changes: 120 ms horizontal slide of the content area only (8 steps), skipped
@@ -339,8 +339,8 @@ library build, directory indexes) waits, as during any pause.
 
 ### 6.2 Home
 
-4 × 3 grid of 32 × 32 cells (eleven apps; the last cell is empty and is
-skipped by navigation), 24 × 24 two-bit icons; the focused cell is an
+Grid of 32 × 32 cells, four to a row and three rows in view; it scrolls
+when more apps are built in (up to fifteen). 24 × 24 two-bit icons; the focused cell is an
 accent rounded square with the icon in on-accent. The strip shows the focused
 app's name, or the mini-player (then the app name shows as a toast-style label
 for 1 s after each move).
@@ -349,7 +349,10 @@ for 1 s after each move).
 |---|---|---|---|
 | Music | Files | Radio | Bluetooth |
 | Recorder | Pictures | Steps | Stopwatch |
-| Authenticator | USB Drive | Settings | |
+| Authenticator | USB Drive | Games | Books |
+| Sequencer | Jack tools | Settings | |
+
+(`App::GRID`; an app that is not built is left out, Settings is last.)
 
 Up/Down/Prev/Next move in the grid (wrapping), OK opens. Order and visibility
 are editable in Settings → Display → Home screen (stored as the apps *hidden*,
@@ -548,7 +551,7 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   player does not offer it yet. A track whose decoder does not keep up goes on
   at the nearest lower speed that works, with a notice ("Too fast, now 1.5×"),
   and the row shows that speed (`PlayerState::max_speed`; DSP-96). One whose
-  sample rate asks too much is skipped with "kHz rate too high".
+  sample rate asks too much is skipped with "Sample rate too high".
   The setting is kept and applies to the next track that can be stretched.
 * **Skips and seeks** fade out and in over 10 ms.
 * **Levels** shows the sound being played, on the player and in the
@@ -648,7 +651,8 @@ A browser over the card. Directories first, then files, natural sort
 * OK: folder → enter; audio → play, queue = this folder from that file;
   playlist or `.cue` → open as list (§7.1); image → viewer; `.txt/.lrc/.md/.log` → text
   viewer (word wrap, page by Prev/Next, remembers position); `.iso/.img/.bin`
-  → USB Drive app with the file selected; `.yfw` → firmware update prompt;
+  → USB Drive app with the file selected; `.ofw` (and
+  the stock `.yfw`, which it does not offer) → the Update screen;
   `otpauth.txt` → Authenticator import prompt.
 * Menu: Play folder · Shuffle folder · Play next · Add to queue · Add to
   playlist… · Mount on USB… (disk images) · Rename… · Delete… · New folder… ·
@@ -685,7 +689,7 @@ and the queue; long names, Unicode names, 8.3-only names; exFAT and FAT32 cards.
 * Menu: Save preset / Remove preset · Presets… (list, rename, reorder, delete)
   · Auto-scan (fills up to 30 presets, strongest first, asks before replacing)
   · **Record** / **Stop recording** (§7.3.1; owner 2026-11-28: recording the
-  radio lives here, not in the Recorder) · **Recording settings…** (Format,
+  radio lives here, not in the Recorder) · **Tape settings…** (Format,
   Quality, Automatic gain as in the Recorder, plus the tape options of
   §7.3.1) · Force mono · Region
   (Europe/US/World 87.5–108, Japan 76–95, wide 65–108; de-emphasis follows) ·
@@ -1140,7 +1144,8 @@ it, "Monitor howled" when it switched itself off. Without the feature the
 Monitor row is gone: it did nothing. Not built: split on mark, rename.
 **Changed (2026-12-26):** a recording goes on in a new file, without a gap and
 without a message, after the Auto split time and always before 2 GiB (04 §5.2);
-the time starts at 0:00 with each file.
+the time starts at 0:00 with each file. A recording that lost sound says so at
+its end: "Saved · Gaps: 2 · name", counted over all its files (REC-FIX).
 
 **Acceptance**: state machine incl. pause, mark, split, card-full (stops and
 saves cleanly at 1 MiB free) and card-removed; file validity checked with
@@ -1411,6 +1416,13 @@ settings service (debounced write).
 | Language | English · (packs found on the card) |
 | Storage | Card info · Rebuild library · Clear caches · Check card · Format card… |
 | System | About (version, build id, serial, hardware, licences) · Update firmware… · Diagnostics · Start original firmware (dual-boot layout) · Factory reset… · Recovery mode · Developer (hidden until OK is pressed five times in About: battery logger, PWR-5) |
+
+As built (UI-7, 2026-12-26) many names are shorter, because the value
+beside them cut them until the row had the focus: Auto resume, Show clock,
+Auto off, If locked, Date (the format), Seek, On connect, Read-only card,
+Dev channel, Keyboard, Keypad digits, Then Enter, Key rate, Speed (of the
+speech), Auto gain, Tape settings…, Stride, Slide time. A focused row shows
+its value whole and scrolls the name.
 
 *As built (VER-13 follow-up, 2026-11-26):* Display › Brightness offers the
 stock firmware's levels 1–11, default 6, and writes the stock PWM4 duty of
@@ -2095,16 +2107,19 @@ click.
   (14 px), big numerals, games, pictures, the reader (its own font size),
   Steps, the Authenticator, the Equaliser, lock and charging screens, and
   lists a screen draws itself (Up next, the Authenticator's codes, alarms).
-* **High contrast** (Theme `0x0304` values 3 and 4: "White on black",
-  "Black on white"; `Theme::ContrastDark/ContrastLight`, the accent
+* **High contrast** (Theme `0x0304` values 3 and 4: "White/black",
+  "Black/white"; `Theme::ContrastDark/ContrastLight`, the accent
   setting ignored). Every pairing the toolkit draws text in (text, dim
   text, on-accent, warning, good, a focused row's value, section
   headers, dialog button labels; blends as drawn in RGB565) is at least
   7:1 (WCAG AAA), lowest 7.3:1 and 7.8:1 (`theme::tests::
-  high_contrast_themes_reach_7_to_1`; `contrast_table` prints every
-  theme). Found on the way: in Dark and Light a focused row's value
-  (3.6 / 4.3:1) and a destructive dialog button's unfocused label
-  (3.7:1) are below 4.5:1 (not changed here).
+  high_contrast_themes_reach_7_to_1`; `regress_contrast_table` prints every
+  theme). *The other themes (UI-7):* 4.5:1 for every pairing and accent.
+  Text in the accent colour is `Palette::accent_text` (lifted on dark
+  backgrounds), a focused row's value is as bright as its name, a button
+  that deletes has `danger_text`, with the focus `Bg` on `Warning`. The
+  golden scenes are measured as drawn (`regress_texts_too_faint`); only the
+  Sequencer's grid and keys are fainter still.
 * **Reduced motion** = Animations (`0x0308`) off, as before for the
   marquees, now also: the spinner is a still ring
   (`widgets::misc::draw_spinner`), the paused recorder's dot and the alarm
@@ -2112,7 +2127,7 @@ click.
   and no blinking text cursor; the screen saver's clock still moves once
   a minute (05 §6.3: against burn-in; a jump, not an animation). Games
   keep their own motion (4096 has its own Animations).
-* **Hold delay** (`0x1002`: 0.5, 0.75, 1, 1.5, 2 s) and **Key repeat**
+* **Hold delay** (`0x1002`: 0.5, 0.75, 1, 1.5, 2 s) and **Key rate**
   (`0x1003`: Normal 8 → 30/s, Slow 4 → 10/s, Slower 2/s without
   acceleration): `input::Timing::accessible`, set on the key mapper by the
   firmware's UI loop (`apply_settings`) and the simulator at each key
@@ -2582,7 +2597,7 @@ checked in a linked image (see STATUS), not run on the player.
     not in the next, about 0.36 ms a character.
   * `books::chore` asks for the kind of the step as it is now
     (`Desk::kind_now`), not as the last step left it, and logs a step of
-    30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040` (blocks read
+    30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040 th=90 irq=4` (blocks read
     and written, busy polls, code lines loaded).
 
 **As built (BOOK-3, 2026-12-25; simulator, and in the firmware behind its
@@ -2939,13 +2954,11 @@ played.
 * **Card.** `orpheus_apps::seq::desk` (requests one at a time, the list
   project by project) and `seq::card` (the files) are host-tested on FAT32
   and exFAT and used by the simulator too. A project is written in pieces
-  of at most 1,543 B, one each time the PCM ring has been filled, as
-  `SEQnn.NEW`, and synced; the file of before becomes `SEQnn.OLD`, the new one
-  `SEQnn.OSQ`, and once that is synced the old one goes. The list and opening
-  take the newest whole one of the three (CRC) and put the names right. A
-  reset can cost the last change, never the project: tested with the writes
-  ending at every sector of a save and again at every sector of the
-  recovery. The list and Delete work beside music.
+  of at most 1,543 B, one each time the PCM ring has been filled, into free
+  clusters (`Volume::replace`); the last piece gives them the name in one
+  sector write. A reset can cost the last change, never the project: tested
+  with the writes ending at every sector of a save. An export is written as
+  `NEW.TMP` and renamed. The list and Delete work beside music.
 * **Exports** run on the project's own player and engine, so the project is
   silent and cannot be played meanwhile: Play, an edit, music or an alert
   ends the export, without a file. They rest for the UI as often as they

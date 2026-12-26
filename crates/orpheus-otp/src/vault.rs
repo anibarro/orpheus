@@ -691,9 +691,16 @@ impl<S: Storage> Vault<S> {
                 return self.write_journalled(h, payload);
             }
         }
-        self.storage.erase().map_err(VaultError::Storage)?;
+        // Not a vault until it is committed (`is_valid`).
+        let was = core::mem::replace(&mut self.valid, false);
+        self.discard_vault()?;
         self.program_body(0, h, payload)?;
-        self.commit(0)
+        if !self.holds(0, h, payload)? {
+            return Err(VaultError::Corrupt);
+        }
+        self.commit(0)?;
+        self.valid = was;
+        Ok(())
     }
 
     /// Through the journal, which is blank and claimed.
@@ -725,9 +732,9 @@ impl<S: Storage> Vault<S> {
         Ok(())
     }
 
-    /// Erase the vault sector, the journal being committed. The magic goes
-    /// first: older firmware, which does not know the journal, must find a
-    /// half-erased sector "damaged", not a vault whose PIN is wrong.
+    /// Erase the vault sector. The magic goes first: a half-erased sector is
+    /// "damaged" (to older firmware, which does not know the journal, too),
+    /// not a vault whose PIN is wrong.
     fn discard_vault(&mut self) -> Result<(), VaultError<S::Error>> {
         self.storage.program(0, &[0; 4]).map_err(VaultError::Storage)?;
         self.storage.erase().map_err(VaultError::Storage)
@@ -749,8 +756,14 @@ impl<S: Storage> Vault<S> {
         Ok(())
     }
 
+    /// The commit word, read back: the copy in the other sector is given up
+    /// next.
     fn commit(&mut self, base: u32) -> Result<(), VaultError<S::Error>> {
-        self.storage.program(base + O_COMMIT as u32, &[0; 4]).map_err(VaultError::Storage)
+        let at = base + O_COMMIT as u32;
+        let mut w = [0xFF; 4];
+        self.storage.program(at, &[0; 4]).map_err(VaultError::Storage)?;
+        self.storage.read(at, &mut w).map_err(VaultError::Storage)?;
+        if w == [0; 4] { Ok(()) } else { Err(VaultError::Corrupt) }
     }
 
     // ------------------------------------------------------- the journal
@@ -852,11 +865,8 @@ impl<S: Storage> Vault<S> {
         }
         if committed && header_kind(&h).is_some() {
             let len = raw_len(&h);
-            if !self.sectors_agree(len)? && self.replaces()? {
+            if !self.sectors_agree(HDR, len)? && self.replaces()? {
                 self.copy_journal(len)?;
-                if !self.sectors_agree(len)? {
-                    return Err(VaultError::Corrupt);
-                }
             }
         }
         // Whatever it is, it does not stay: a cut write may have left a
@@ -876,11 +886,11 @@ impl<S: Storage> Vault<S> {
         Ok(!whole(&v) || v[O_TAG..O_TAG + 16] == prev)
     }
 
-    /// The vault sector is committed and equals the journal: header,
-    /// commit word and `len` payload bytes.
-    fn sectors_agree(&mut self, len: usize) -> Result<bool, VaultError<S::Error>> {
+    /// The vault sector equals the journal: `hdr` bytes of the header (all
+    /// of it: with the commit word) and `len` payload bytes.
+    fn sectors_agree(&mut self, hdr: usize, len: usize) -> Result<bool, VaultError<S::Error>> {
         let (mut a, mut b) = ([0u8; STEP], [0u8; STEP]);
-        for (from, to) in [(0, HDR), (O_PAYLOAD, O_PAYLOAD + len)] {
+        for (from, to) in [(0, hdr), (O_PAYLOAD, O_PAYLOAD + len)] {
             let mut off = from;
             while off < to {
                 let n = STEP.min(to - off);
@@ -895,7 +905,9 @@ impl<S: Storage> Vault<S> {
         Ok(true)
     }
 
-    /// Copy the journal over the vault sector, the commit word last.
+    /// Copy the journal over the vault sector, the commit word last and
+    /// only if the copy is right: a committed vault that is not the journal's
+    /// passes for newer ([`replaces`](Self::replaces)).
     fn copy_journal(&mut self, len: usize) -> Result<(), VaultError<S::Error>> {
         self.discard_vault()?;
         for (from, to) in [(0, O_COMMIT), (O_PAYLOAD, O_PAYLOAD + len.next_multiple_of(4))] {
@@ -907,6 +919,9 @@ impl<S: Storage> Vault<S> {
                 self.storage.program(off as u32, &b[..n]).map_err(VaultError::Storage)?;
                 off += n;
             }
+        }
+        if !self.sectors_agree(O_COMMIT, len)? {
+            return Err(VaultError::Corrupt);
         }
         self.commit(0)
     }
@@ -1834,7 +1849,7 @@ mod tests {
 
     #[test]
     fn torn_write_is_damaged_not_misread() {
-        for cut in 0..3 {
+        for cut in 0..4 {
             let mut nor = Nor::new();
             let mut rng = Rng(8);
             block_on(async {
@@ -1855,11 +1870,22 @@ mod tests {
             nor.cut_after = None;
             block_on(async {
                 let mut v = Vault::new(&mut nor);
-                // Erased-then-cut reads as absent, later cuts as damaged;
-                // never as a vault.
+                // Before the old magic word is cleared the vault is still
+                // there; erased-then-cut reads as absent, later cuts as
+                // damaged; never as another vault.
                 let st = v.load(0).await.unwrap();
-                assert_eq!(st, if cut == 0 { Status::Absent } else { Status::Damaged }, "cut {cut}");
-                assert_eq!(v.unlock(b"1", DEV, 0).await.err(), Some(VaultError::NoVault));
+                let want = match cut {
+                    0 => {
+                        assert_eq!(v.unlock(b"1", DEV, 0).await.unwrap().len(), 0);
+                        Status::Locked { kind: SecretKind::Pin, failures: 0 }
+                    }
+                    1 => Status::Absent,
+                    _ => Status::Damaged,
+                };
+                assert_eq!(st, want, "cut {cut}");
+                if cut > 0 {
+                    assert_eq!(v.unlock(b"1", DEV, 0).await.err(), Some(VaultError::NoVault));
+                }
             });
         }
     }
@@ -2063,5 +2089,146 @@ mod tests {
         assert_ne!(x, y);
         assert_ne!(x, z, "each request differs");
         assert!(x.iter().any(|&v| v != 0));
+    }
+
+    // ------------------------------------------------ damaged contents
+
+    /// A vault whose payload is `plain`, rightly sealed (only a bug or
+    /// another firmware could write it); PIN 2468.
+    fn sealed(plain: &[u8]) -> Nor {
+        let mut nor = Nor::new();
+        let mut rng = Rng(21);
+        block_on(async {
+            let mut v = Vault::new(&mut nor);
+            let job = Vault::<&mut Nor>::begin_rekey(b"2468", SecretKind::Pin, DEV, IT, &mut rng);
+            let k = v.finish_create(job.finish(), &mut rng).await.unwrap();
+            let mut buf = std::vec![0u8; PAYLOAD_MAX];
+            buf[..plain.len()].copy_from_slice(plain);
+            let mut p = Payload { buf: &mut buf, len: plain.len() };
+            v.save_payload(&k, &mut p, &mut rng).await.unwrap();
+        });
+        nor
+    }
+
+    #[test]
+    fn records_that_do_not_decode() {
+        // count, length, then kind, algorithm, digits, period, counter,
+        // lengths of the three strings, the strings.
+        let mut good = std::vec![1u8, 22, 0, 1, 6, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2];
+        good.extend(b"kkiiaa");
+        type Edit = fn(&mut Vec<u8>);
+        let cases: [(&str, Edit); 13] = [
+            ("kind", |p| p[2] = 2),
+            ("algorithm", |p| p[3] = 0),
+            ("digits", |p| p[4] = 9),
+            ("no period", |p| p[5] = 0),
+            ("no secret", |p| p[15] = 0),
+            ("secret past the record", |p| p[15] = 3),
+            ("issuer past the record", |p| p[16] = 255),
+            ("issuer not UTF-8", |p| p[20] = 0xFF),
+            ("account not UTF-8", |p| p[23] = 0xC3),
+            ("record shorter than its fields", |p| p[1] = 15),
+            ("record past the payload", |p| p[1] = 23),
+            ("record longer than any", |p| p[1] = 255),
+            ("no record at all", |p| p.truncate(2)),
+        ];
+        let open = |plain: &[u8]| -> (Result<Entry, VaultError<Cut>>, Option<Entry>, Option<Entry>) {
+            let mut nor = sealed(plain);
+            let mut buf = std::vec![0u8; PAYLOAD_MAX];
+            block_on(async {
+                let mut v = Vault::new(&mut nor);
+                let k = key_unlock(&mut v, b"2468", 64).await.unwrap();
+                let one = v.read_entry(&k, 0).await;
+                let p = v.open(&k, &mut buf).await.unwrap().entry(0);
+                (one, p, v.unlock(b"2468", DEV, 0).await.unwrap().entry(0))
+            })
+        };
+        let (a, b, c) = open(&good);
+        let a = a.unwrap();
+        assert_eq!((a.secret(), a.issuer.as_str(), a.account.as_str()), (&b"kk"[..], "ii", "aa"));
+        assert_eq!((b.as_ref(), c.as_ref()), (Some(&a), Some(&a)));
+        for (what, edit) in cases {
+            let mut p = good.clone();
+            edit(&mut p);
+            assert_eq!(open(&p), (Err(VaultError::Corrupt), None, None), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_payload_without_a_sane_count() {
+        for plain in [&[][..], &[MAX_ENTRIES as u8 + 1]] {
+            let mut nor = sealed(plain);
+            let mut buf = std::vec![0u8; PAYLOAD_MAX];
+            block_on(async {
+                let mut v = Vault::new(&mut nor);
+                assert_eq!(key_unlock(&mut v, b"2468", 64).await.err(), Some(VaultError::Corrupt));
+                // The right PIN, but not counted as a success.
+                assert_eq!(v.failures(), 1);
+                let mut job = Vault::<&mut Nor>::begin_rekey(b"", SecretKind::Pin, DEV, IT, &mut Rng(0));
+                while !job.step(100) {}
+                let mut salt = [0; SALT_LEN];
+                salt.copy_from_slice(&v.hdr[O_SALT..O_SALT + SALT_LEN]);
+                let key = Key(kdf::derive(b"2468", &salt, DEV, IT));
+                assert_eq!(v.open(&key, &mut buf).await.err(), Some(VaultError::Corrupt));
+                v.load(0).await.unwrap();
+                let now = v.wait_ms(0);
+                assert_eq!(v.unlock(b"2468", DEV, now).await.err(), Some(VaultError::Corrupt));
+            });
+        }
+    }
+
+    #[test]
+    fn a_header_no_vault_has() {
+        let mut clean = Nor::new();
+        three(&mut clean, &mut Rng(22));
+        type Loaded = Result<Status, VaultError<Cut>>;
+        type Edit = fn(&mut [u8]);
+        let cases: [(&str, Edit, Loaded); 8] = [
+            ("magic", |h| h[0] = b'X', Ok(Status::Damaged)),
+            ("commit word", |h| h[O_COMMIT] = 1, Ok(Status::Damaged)),
+            ("version", |h| h[O_VERSION] = 2, Err(VaultError::UnsupportedVersion)),
+            ("derivation", |h| h[O_KDF] = 2, Err(VaultError::UnsupportedVersion)),
+            ("secret kind", |h| h[O_KIND] = 2, Ok(Status::Damaged)),
+            ("no iterations", |h| h[O_ITER..O_ITER + 4].fill(0), Ok(Status::Damaged)),
+            ("endless iterations", |h| h[O_ITER..O_ITER + 4].fill(0xFF), Ok(Status::Damaged)),
+            ("length", |h| h[O_LEN..O_LEN + 2].copy_from_slice(&3841u16.to_le_bytes()), Ok(Status::Damaged)),
+        ];
+        for (what, edit, want) in cases {
+            let mut nor = Nor { mem: clean.mem.clone(), erases: 0, programs: 0, cut_after: None };
+            edit(&mut nor.mem);
+            block_on(async {
+                let mut v = Vault::new(&mut nor);
+                assert_eq!(v.load(0).await, want, "{what}");
+                assert!(!v.is_valid(), "{what}");
+                assert_eq!(v.begin_unlock(b"2468", DEV, 0).await.err(), Some(VaultError::NoVault), "{what}");
+            });
+            assert_eq!((nor.programs, nor.erases), (0, 0), "{what}: nothing is written");
+        }
+    }
+
+    #[test]
+    fn buffers_too_small_and_entries_that_are_not_there() {
+        let mut nor = Nor::new();
+        let mut rng = Rng(23);
+        three(&mut nor, &mut rng);
+        block_on(async {
+            let mut v = Vault::new(&mut nor);
+            // Poly1305 takes 16 bytes at a time.
+            assert_eq!(key_unlock(&mut v, b"2468", 15).await.err(), Some(VaultError::Full));
+            let now = 1000;
+            let job = v.begin_unlock(b"2468", DEV, now).await.unwrap();
+            let k = v.finish_unlock_key(job, now, &mut [0; 16]).await.unwrap();
+            assert_eq!(v.read_entry(&k, 3).await.err(), Some(VaultError::BadIndex));
+            assert_eq!(v.compact_with(&mut [0; 8]).await.err(), Some(VaultError::Full));
+            assert_eq!(Payload::empty::<Cut>(&mut []).err(), Some(VaultError::Full));
+            let mut u = v.unlock(b"2468", DEV, now).await.unwrap();
+            assert_eq!(u.remove::<Cut>(3).err(), Some(VaultError::BadIndex));
+            assert_eq!(u.set_counter::<Cut>(0, 1).err(), Some(VaultError::BadIndex), "a TOTP entry");
+            assert_eq!(u.set_counter::<Cut>(3, 1).err(), Some(VaultError::BadIndex));
+            for i in [0, 3] {
+                assert_eq!(v.hotp_next(&mut u, i, &mut rng).await.err(), Some(VaultError::BadIndex));
+            }
+            assert_eq!(u.entry(1), Some(hotp("Bank", 7)));
+        });
     }
 }

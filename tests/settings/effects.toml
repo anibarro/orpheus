@@ -297,7 +297,7 @@ uncovered = { "audio-player" = "on the player the firmware's own copy of the map
 
 [[setting]]
 id = "0x0105"
-name = "Settings › Sound › Channel mode"
+name = "Settings › Sound › Channels"
 scope = "global"
 values = ["Stereo", "Mono", "Swap L/R"]
 default = 0
@@ -527,12 +527,12 @@ checks = ["suite:settings_screen_timers"]
 id = "0x0304"
 name = "Settings › Display › Theme"
 scope = "global"
-values = ["Dark", "Light", "Amber", "White on black", "Black on white"]
+values = ["Dark", "Light", "Amber", "White/black", "Black/white"]
 default = 0
 contexts = ["Home", "Home.Menu", "Home.Playing", "QuickPanel", "Volume", "PowerMenu", "Lock", "Charging", "UsbConnect", "Music", "Folders", "MusicLibrary", "NowPlaying", "NowPlaying.Menu", "Equaliser", "Files", "Files.Big", "Files.Menu", "TextViewer", "Pictures", "Radio", "RadioPresets", "Bluetooth", "Recorder", "Recorder.Recording", "Steps", "Steps.Week", "Stopwatch", "Timer", "Alarms", "Alert", "Authenticator", "UsbDrive", "Settings", "Settings.Sound", "Settings.Playback", "Settings.Display", "Settings.Power", "Settings.DateTime", "Settings.Bluetooth", "Settings.Radio", "Settings.Recording", "Settings.Usb", "Settings.Language", "Settings.Storage", "Settings.System", "Settings.Accessibility", "About", "HomeApps", "Games", "Blocks", "Game4096", "Solitaire", "Salvo", "Bricks", "GamePause", "Books", "Sequencer", "SeqGrid", "Reader", "BookMenu", "JackTools", "Generator", "IrList", "IrRemote", "IrRemote.List", "IrSearch", "SoundCard", "Remote", "Remote.Countdown", "RemoteKeys", "RemoteKeys.End", "Present", "Present.Countdown"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080B)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
-oracle = "Every screen's palette (background, text, accents); not a picture shown full screen. White on black and Black on white are the high-contrast themes of A11Y-2 (05 §7.14): every text pairing the toolkit draws at 7:1 or better (orpheus-ui theme tests; the other themes' base pairs at 4.5:1)."
+oracle = "Every screen's palette (background, text, accents); not a picture shown full screen. White/black and Black/white are the high-contrast themes of A11Y-2 (05 §7.14): every text pairing the toolkit draws at 7:1 or better (orpheus-ui theme tests; the other themes' base pairs at 4.5:1)."
 tests = ["sim/tests/settings_matrix.rs::matrix::s0304", "crates/orpheus-ui/src/theme.rs::tests::high_contrast_themes_reach_7_to_1", "crates/orpheus-ui/src/theme.rs::tests::contrast_minimum", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0304"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0304"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 
@@ -605,7 +605,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0309"], "@servic
 
 [[setting]]
 id = "0x030A"
-name = "Settings › Display › Clock in status bar"
+name = "Settings › Display › Show clock"
 scope = "global"
 values = ["off", "on"]
 default = 1
@@ -688,7 +688,7 @@ uncovered = { "power" = "firmware only (fw ui.rs idle loop) and an automated tes
 
 [[setting]]
 id = "0x0404"
-name = "Settings › Power › Keys when locked"
+name = "Settings › Power › If locked"
 scope = "global"
 values = ["None", "Volume", "Volume and transport"]
 default = 1
@@ -716,7 +716,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0503"], "@servic
 
 [[setting]]
 id = "0x0504"
-name = "Settings › Date & time › Date format"
+name = "Settings › Date & time › Date"
 scope = "global"
 values = ["DD.MM.YYYY", "MM/DD/YYYY", "YYYY-MM-DD"]
 default = 0
@@ -831,7 +831,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0702"], "@servic
 
 [[setting]]
 id = "0x0703"
-name = "Settings › Radio › Seek sensitivity"
+name = "Settings › Radio › Seek"
 scope = "local"
 values = ["Low", "Medium", "High"]
 default = 1
@@ -847,7 +847,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0703"], "@servic
 
 [[setting]]
 id = "0x0704"
-name = "Radio › Recording settings › Format"
+name = "Radio › Tape settings › Format"
 scope = "local"
 values = ["WAV", "WAV ADPCM", "FLAC"]
 default = 2
@@ -859,7 +859,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0704"], "@servic
 
 [[setting]]
 id = "0x0705"
-name = "Radio › Recording settings › Quality"
+name = "Radio › Tape settings › Quality"
 scope = "local"
 values = ["16 kHz", "44.1 kHz", "48 kHz"]
 default = 1
@@ -871,7 +871,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0705"], "@servic
 
 [[setting]]
 id = "0x0706"
-name = "Radio › Recording settings › Automatic gain"
+name = "Radio › Tape settings › Auto gain"
 scope = "local"
 values = ["off", "on"]
 default = 0
@@ -883,7 +883,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0706"], "@servic
 
 [[setting]]
 id = "0x0707"
-name = "Radio › Recording settings › Keep"
+name = "Radio › Tape settings › Keep"
 scope = "local"
 values = ["Songs only", "Everything"]
 default = 0
@@ -895,7 +895,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0707"], "@servic
 
 [[setting]]
 id = "0x0708"
-name = "Radio › Recording settings › Partial songs"
+name = "Radio › Tape settings › Partial songs"
 scope = "local"
 values = ["off", "on"]
 default = 0
@@ -907,7 +907,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0708"], "@servic
 
 [[setting]]
 id = "0x0709"
-name = "Radio › Recording settings › Tape length"
+name = "Radio › Tape settings › Tape length"
 scope = "local"
 values = ["C60", "C90", "C120", "Unlimited"]
 default = 1
@@ -919,7 +919,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0709"], "@servic
 
 [[setting]]
 id = "0x070A"
-name = "Radio › Recording settings › Buffer"
+name = "Radio › Tape settings › Buffer"
 scope = "local"
 values = [2, 31, 60]
 default = 15
@@ -931,7 +931,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s070a"], "@servic
 
 [[setting]]
 id = "0x070B"
-name = "Radio › Recording settings › Split search"
+name = "Radio › Tape settings › Split search"
 scope = "local"
 values = ["Tighter", "Normal", "Looser"]
 default = 1
@@ -996,7 +996,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0804"], "@servic
 
 [[setting]]
 id = "0x0806"
-name = "Settings › Recording › Voice activation"
+name = "Settings › Recording › Voice start"
 scope = "local"
 values = ["Off", "−50 dB", "−40 dB", "−30 dB"]
 default = 0
@@ -1072,7 +1072,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s080b"], "@servic
 
 [[setting]]
 id = "0x0901"
-name = "Settings › USB › When connected"
+name = "Settings › USB › On connect"
 scope = "local"
 values = ["Ask", "Charge only", "File transfer", "Keyboard", "Last image", "Sound card"]
 default = 0
@@ -1096,7 +1096,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0902"], "@servic
 
 [[setting]]
 id = "0x0903"
-name = "Settings › USB › Developer channel"
+name = "Settings › USB › Dev channel"
 scope = "local"
 values = ["off", "on"]
 default = 1
@@ -1108,7 +1108,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0903"], "@servic
 
 [[setting]]
 id = "0x0904"
-name = "Settings › USB › Keyboard layout"
+name = "Settings › USB › Keyboard"
 scope = "local"
 values = ["US", "UK", "German", "French"]
 default = 0
@@ -1362,7 +1362,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d20"], "@servic
 
 [[setting]]
 id = "0x0D21"
-name = "Steps › menu › Stride length"
+name = "Steps › menu › Stride"
 scope = "local"
 values = [30, 90, 150]
 default = 70
@@ -2014,7 +2014,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0e68"], "@servic
 
 [[setting]]
 id = "0x0E69"
-name = "Games › Salvo › Settings › World › Roughness"
+name = "Games › Salvo › Settings › World › Rough"
 scope = "local"
 values = ["Low", "Medium", "High"]
 default = 1
@@ -2026,7 +2026,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0e69"], "@servic
 
 [[setting]]
 id = "0x0E6A"
-name = "Games › Salvo › Settings › World › Height range"
+name = "Games › Salvo › Settings › World › Heights"
 scope = "local"
 values = ["Low", "Medium", "High"]
 default = 1
@@ -2146,7 +2146,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0e73"], "@servic
 
 [[setting]]
 id = "0x0E74"
-name = "Games › Salvo › Settings › Rules › Weapons"
+name = "Games › Salvo › Settings › Rules › Arms"
 scope = "local"
 values = ["Shells only", "All seven"]
 default = 1
@@ -2440,7 +2440,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0f05"], "@servic
 
 [[setting]]
 id = "0x0F06"
-name = "Books › reader menu › Auto page turn"
+name = "Books › reader menu › Auto turn"
 scope = "local"
 values = ["Off", "10 s", "20 s", "30 s", "60 s"]
 default = 0
@@ -2464,7 +2464,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0f07"], "@servic
 
 [[setting]]
 id = "0x0F08"
-name = "Books › reader menu › Speech rate"
+name = "Books › reader menu › Speed"
 scope = "local"
 values = [0, 1, 2, 8, 20, 40]
 default = 0
@@ -2546,7 +2546,7 @@ checks = ["suite:settings_accessibility"]
 
 [[setting]]
 id = "0x1003"
-name = "Settings › Accessibility › Key repeat"
+name = "Settings › Accessibility › Key rate"
 scope = "global"
 values = ["Normal", "Slow", "Slower"]
 default = 0
@@ -2591,7 +2591,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1004"], "@servic
 
 [[setting]]
 id = "0x1005"
-name = "Settings › Accessibility › Speech rate"
+name = "Settings › Accessibility › Speed"
 scope = "global"
 values = [1, 2, 4, 8, 20, 40]
 default = 4
@@ -2669,7 +2669,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s100a"], "@servic
 
 [[setting]]
 id = "0x100B"
-name = "Settings › Accessibility › Keys with screen off"
+name = "Settings › Accessibility › Dark keys"
 scope = "global"
 values = ["off", "on"]
 default = 1
@@ -2682,7 +2682,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s100b"], "@servic
 
 [[setting]]
 id = "0x100C"
-name = "Settings › Accessibility › Speech volume"
+name = "Settings › Accessibility › Volume"
 scope = "global"
 values = ["Normal", "−6 dB", "−12 dB", "−18 dB"]
 default = 0
@@ -2973,7 +2973,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s120c"], "@servic
 
 [[setting]]
 id = "0x120D"
-name = "Jack tools › Signal generator › Sweep, tones, bursts › From"
+name = "Jack tools › Signal generator › Sweep, tones › From"
 scope = "local"
 values = [1, 20, 21599]
 default = 20
@@ -2985,7 +2985,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s120d"], "@servic
 
 [[setting]]
 id = "0x120E"
-name = "Jack tools › Signal generator › Sweep, tones, bursts › To"
+name = "Jack tools › Signal generator › Sweep, tones › To"
 scope = "local"
 values = [1, 20000, 21599]
 default = 20000
@@ -2997,7 +2997,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s120e"], "@servic
 
 [[setting]]
 id = "0x120F"
-name = "Jack tools › Signal generator › Sweep, tones, bursts › Duration"
+name = "Jack tools › Signal generator › Sweep, tones › Duration"
 scope = "local"
 values = [1, 10, 120]
 default = 10
@@ -3009,7 +3009,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s120f"], "@servic
 
 [[setting]]
 id = "0x1210"
-name = "Jack tools › Signal generator › Sweep, tones, bursts › Logarithmic"
+name = "Jack tools › Signal generator › Sweep, tones › Logarithmic"
 scope = "local"
 values = ["off", "on"]
 default = 1
@@ -3021,7 +3021,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1210"], "@servic
 
 [[setting]]
 id = "0x1211"
-name = "Jack tools › Signal generator › Sweep, tones, bursts › Repeat"
+name = "Jack tools › Signal generator › Sweep, tones › Repeat"
 scope = "local"
 values = ["off", "on"]
 default = 1
@@ -3033,7 +3033,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1211"], "@servic
 
 [[setting]]
 id = "0x1212"
-name = "Jack tools › Signal generator › Sweep, tones, bursts › Steps"
+name = "Jack tools › Signal generator › Sweep, tones › Steps"
 scope = "local"
 values = [2, 10, 31]
 default = 10
@@ -3045,7 +3045,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1212"], "@servic
 
 [[setting]]
 id = "0x1213"
-name = "Jack tools › Signal generator › Sweep, tones, bursts › Lines"
+name = "Jack tools › Signal generator › Sweep, tones › Lines"
 scope = "local"
 values = [2, 4, 8]
 default = 4
@@ -3057,7 +3057,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1213"], "@servic
 
 [[setting]]
 id = "0x1214"
-name = "Jack tools › Signal generator › Sweep, tones, bursts › Burst on"
+name = "Jack tools › Signal generator › Sweep, tones › Burst on"
 scope = "local"
 values = [0, 16, 31]
 default = 0
@@ -3069,7 +3069,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1214"], "@servic
 
 [[setting]]
 id = "0x1215"
-name = "Jack tools › Signal generator › Sweep, tones, bursts › Burst off"
+name = "Jack tools › Signal generator › Sweep, tones › Burst off"
 scope = "local"
 values = [1, 10, 31]
 default = 10
@@ -3141,7 +3141,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s121a"], "@servic
 
 [[setting]]
 id = "0x121B"
-name = "Jack tools › Signal generator › Output › Ask above"
+name = "Jack tools › Signal generator › Output › Ask"
 scope = "local"
 values = ["−30 dBFS", "−20 dBFS", "−12 dBFS", "−6 dBFS"]
 default = 2
@@ -3346,7 +3346,7 @@ cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s1403"], "@servic
 
 [[setting]]
 id = "0x1404"
-name = "USB sound card › Menu › Monitor in headphones"
+name = "USB sound card › Menu › Monitor"
 scope = "local"
 values = ["off", "on"]
 default = 0

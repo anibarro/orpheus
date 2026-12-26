@@ -1193,7 +1193,7 @@ pub fn format_value<const N: usize>(s: &Setting, v: i16, lang: Lang, out: &mut S
 pub fn format_choice<const N: usize>(ch: Choice, lang: Lang, out: &mut StrBuf<N>) {
     match ch {
         Choice::S(s) => {
-            out.push_str(lang.get(s));
+            out.push_str_or_ellipsis(lang.get(s));
         }
         Choice::Lit(l) => {
             out.push_str(l);

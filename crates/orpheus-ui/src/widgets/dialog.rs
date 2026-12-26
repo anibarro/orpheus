@@ -195,10 +195,19 @@ impl Dialog {
             let title_h = title_pitch * i16::try_from(title_lines).unwrap_or(0);
             let text = self.spec.text;
             let s = text.as_str();
-            let total = g.wrap(s, body, inner, |_, _| {});
-            let pitch = g.line_pitch(s, body);
-            let room = (SCREEN_H - (top + title_h + gap + btn_h + bottom)) / pitch;
-            let max_lines = usize::try_from(room).unwrap_or(1).clamp(1, if large { 4 } else { MAX_LINES });
+            let space = SCREEN_H - (top + title_h + gap + btn_h + bottom);
+            let mut body = body;
+            let (total, pitch, max_lines) = loop {
+                let total = g.wrap(s, body, inner, |_, _| {});
+                let pitch = g.line_pitch(s, body);
+                let most = if large { 4 } else { MAX_LINES };
+                let max_lines = usize::try_from(space / pitch).unwrap_or(1).clamp(1, most);
+                if total <= max_lines || body == FontId::Ui {
+                    break (total, pitch, max_lines);
+                }
+                // Large text that does not fit: whole before large.
+                body = FontId::Ui;
+            };
             let lines = total.min(max_lines);
             let lines_i = i16::try_from(lines).unwrap_or(0);
             let text_h = if lines == 0 { 0 } else { pitch * lines_i };
@@ -274,15 +283,25 @@ impl Dialog {
             let danger = self.spec.danger == Some(idx);
             g.fill_role(r, Role::Surface);
             let (bg, fg) = if focused {
-                (g.c(if danger { Role::Warning } else { Role::Accent }), g.c(Role::OnAccent))
+                // (White on the dark theme's red would be 3:1.)
+                let (bg, fg) =
+                    if danger { (Role::Warning, Role::Bg) } else { (Role::Accent, Role::OnAccent) };
+                (g.c(bg), g.c(fg))
             } else {
-                let fg = if danger { g.c(Role::Warning) } else { g.c(Role::Text) };
+                let fg = if danger { g.pal.danger_text() } else { g.c(Role::Text) };
                 (g.pal.mix(Role::Surface, Role::Text, 28), fg)
             };
             g.fill_round(r, 6, bg);
             let label = self.spec.buttons.get(usize::from(idx)).copied().unwrap_or("");
             // Bold only if it fits; a label never loses letters to the weight.
-            let font = if focused && g.measure(label, bold) <= bw - 4 { bold } else { body };
+            // (Nor to the size.)
+            let font = if focused && g.measure(label, bold) <= bw - 4 {
+                bold
+            } else if g.measure(label, body) <= bw - 4 {
+                body
+            } else {
+                FontId::Ui
+            };
             g.text_in(bx + 2, y + base, bw - 4, label, font, fg, Align::Center);
         }
     }

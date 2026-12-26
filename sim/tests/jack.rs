@@ -274,7 +274,7 @@ fn levels_rest_while_a_tool_has_the_output() {
 fn every_end_is_silent() {
     let running = [
         format!("{GEN} ok wait:200"),
-        // The camera's "Every 10 s, 100 times".
+        // The camera's "Every 10 s, 100x".
         format!("{} down*3 ok next ok wait:50", open(0)),
         // The relay on.
         format!("{} ok next ok wait:50", open(3)),

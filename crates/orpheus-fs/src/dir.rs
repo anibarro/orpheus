@@ -323,7 +323,7 @@ pub(crate) struct EntryInfo {
 }
 
 impl EntryInfo {
-    const EMPTY: EntryInfo = EntryInfo {
+    pub const EMPTY: EntryInfo = EntryInfo {
         attr: 0,
         first_cluster: 0,
         size: 0,
@@ -919,7 +919,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         Ok(())
     }
 
-    async fn raw_at(&mut self, cluster: u32, off: u32) -> Result<[u8; 32], D::Error> {
+    pub(crate) async fn raw_at(&mut self, cluster: u32, off: u32) -> Result<[u8; 32], D::Error> {
         let lba = self.pos_lba(cluster, off);
         let i = self.cache.load(&mut self.dev, lba, Kind::Meta, false).await?;
         let o = (off % 512) as usize;

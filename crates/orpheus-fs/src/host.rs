@@ -462,6 +462,24 @@ pub fn fuzz_one(bases: &[&[u8]], data: &[u8]) {
             let _ = vol.close(f).await;
         }
         let _ = vol.rename("/fz/new.tmp", "/moved.bin").await;
+        // Saved whole, longer, shorter and in place, with a handle from
+        // before; and with a name of the image's own.
+        let mut old = vol.open("/moved.bin", crate::OpenMode::ReadWrite).await.ok();
+        for n in [1300, 40_000, 300, 299, 0, 700] {
+            let _ = vol.save("/moved.bin", &std::vec![n as u8; n]).await;
+            if let Some(f) = old.as_mut() {
+                let _ = vol.write(f, &[1; 600]).await;
+            }
+        }
+        let mut cur = vol.root();
+        let mut e = crate::DirEntry::new();
+        for _ in 0..4 {
+            if !vol.read_dir(&mut cur, &mut e).await.unwrap_or(false) {
+                break;
+            }
+            let p = std::format!("/{}", e.name());
+            let _ = vol.save(&p, &[0x3C; 2000]).await;
+        }
         for i in 0..24 {
             let p = std::format!("/fz/{i} of a name that takes several entries.bin");
             if let Ok(f) = vol.open(&p, crate::OpenMode::Create).await {

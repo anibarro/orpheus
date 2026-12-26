@@ -45,19 +45,19 @@ In Settings › Accessibility ([Settings](settings.md)):
 
 | Setting | Choices |
 |---|---|
-| **Speech rate** | 0.25× to 10.0× in 0.25× steps (1.0× at first) |
+| **Speed** | 0.25× to 10.0× in 0.25× steps (1.0× at first) |
 | **Voice** | Neutral, Low, Bright |
 | **Pitch** | Lower, Low, Normal, High, Higher |
 | **Verbosity** | Brief (label, value, on/off); Normal (also the kind of item, "unavailable", "3 of 12"); Detailed (also the screen's summary and what OK does) |
 | **Sound cues** | On, off |
-| **Where am I** | Back + OK, Prev + Next, Off |
-| **Keys with screen off** | On, off |
-| **Speech volume** | Normal, −6 dB, −12 dB, −18 dB |
+| **Where?** | Back + OK, Prev + Next, Off |
+| **Dark keys** | On, off |
+| **Volume** | Normal, −6 dB, −12 dB, −18 dB |
 | **Music while speaking** | Lowered, Paused (resumes 0.4 s after the speech), Unchanged |
 
 ## Screen off
 
-With **Keys with screen off** on (the default), every key works while the
+With **Dark keys** on (the default), every key works while the
 screen is dark and the screen timeout does not lock the keys. Power still
 locks them: "Keys locked"; a key then reads the lock screen ("Press Power
 to unlock"); Power again: "Unlocked".

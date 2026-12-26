@@ -28,7 +28,7 @@ A sequence, such as a picture every ten seconds, runs on with the screen
 off. Music, the radio, an alarm, a USB cable or switching off end everything
 at once; the profile has to be opened again then.
 
-A profile louder than **Ask above** (−12 dBFS) asks before its first signal.
+A profile louder than **Ask** (−12 dBFS) asks before its first signal.
 Unplug headphones first.
 
 ## Profiles
@@ -43,7 +43,7 @@ adapter shutter-release.md
 level -6
 toggle "Focus" right tone 10kHz
 button "Shoot" left pulse 200ms tone 10kHz
-sequence "Every 10 s, 100 times" repeat 100
+sequence "Every 10 s, 100x" repeat 100
   press "Shoot"
   wait 10s
 end

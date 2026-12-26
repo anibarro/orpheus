@@ -16,9 +16,11 @@
 //! then per mark the track locator and frame; VER-13) |
 //!
 //! The firmware keeps the resume slots in RAM ([`StoreImage`]; the
-//! bookmarks live in the player) and writes only the changed span back in
-//! place, so a write cut short by a power loss damages at most the slot
-//! being written (the other slot still loads). A 588-byte file of an
+//! bookmarks live in the player) and writes what changed with
+//! `orpheus_fs::Volume::save_range`: a resume slot in place (one sector),
+//! the bookmarks, which lie across two sectors, in a new copy of the file. A
+//! write cut short by a power loss leaves the old values or the new ones. A
+//! 588-byte file of an
 //! older firmware loads with no automatic bookmarks.
 //!
 //! `queue.bin` (little-endian):
@@ -76,12 +78,14 @@ fn bit(key: Key) -> u8 {
 pub struct StoreImage {
     resume: [u8; 2 * RECORD_LEN],
     dirty: u8,
+    /// Bookmarks that could not be written: the user was told.
+    told: bool,
 }
 
 impl StoreImage {
     #[must_use]
     pub const fn new() -> Self {
-        Self { resume: [0; 2 * RECORD_LEN], dirty: 0 }
+        Self { resume: [0; 2 * RECORD_LEN], dirty: 0, told: false }
     }
 
     /// Take the resume slots from `file` (the bytes of `player.bin`; a
@@ -131,6 +135,16 @@ impl StoreImage {
 
     pub fn clear_dirty(&mut self) {
         self.dirty = 0;
+        self.told = false;
+    }
+
+    /// What changed could not be written (it stays dirty: the next save
+    /// tries again). True: the user is to hear that the bookmarks are not
+    /// saved, once until they are, or others are made.
+    pub fn not_written(&mut self) -> bool {
+        let tell = self.dirty & bit(Key::Bookmarks) != 0 && !self.told;
+        self.told |= tell;
+        tell
     }
 
     /// Invalidate both resume slots ("stop and clear the resume point").
@@ -152,6 +166,9 @@ impl PlayerStore for StoreImage {
             let r = key_range(key);
             let n = data.len().min(r.len());
             self.resume[r.start..r.start + n].copy_from_slice(&data[..n]);
+        }
+        if key == Key::Bookmarks {
+            self.told = false;
         }
         self.dirty |= bit(key);
     }

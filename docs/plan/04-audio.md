@@ -167,7 +167,7 @@ more products; not built.
 **Rates the player cannot decode in time.** A track above 48 kHz is measured
 from its first blocks at 288 MHz (`orpheus_power::trial`): the work a block
 costs against the sound it holds. When it falls 16 ms behind the track is
-refused, with "kHz rate too high" on the screen, and the player goes on with
+refused, with "Sample rate too high" on the screen, and the player goes on with
 the next. A track that costs twice what it may is refused before the DAC
 starts, one just over the limit before the 64 ms in the PCM ring have run out.
 When a second of sound has kept up, the clock goes down to the level the
@@ -664,6 +664,34 @@ until it is switched off and on or the app is left. The DAC's digital loopback
 the vendor never uses it. While the recorder has the card task nothing else
 plays: no music (stopped at the start), no key clicks, no speech, so the monitor
 has the DAC to itself; it ends with the recorder.
+
+**Processor time (REC-FIX, 2026-12-26; host-tested and counted, not yet run on
+a player).** Cycles a frame of `Session::feed` on an emulated Cortex-M4 whose
+memory never waits (the method of DSP-96), 44.1 kHz, the dearest of music,
+hiss and noise; the chain is low-cut, automatic gain and voice activation:
+
+| | Mono before → now | with the chain | Stereo before → now |
+|---|---|---|---|
+| WAV | 66 → 38 | 131 | 120 → 76 |
+| WAV ADPCM | 207 → 112 | 205 | 398 → 221 |
+| FLAC level 1 | 1,012 → 195 | 268 | 3,109 → 440 |
+
+A player needs up to 2.4 times as many (DSP-96), so FLAC in stereo took about
+330 MHz and takes about 47. The files are as large as before (music within
+0.3 %). `orpheus_rec::load` holds the table and two rules: the clock *floor* of
+a recording is the lowest level of which it fills at most 60 % (raised at the
+start, given back at the end); and where the clock may not go that high
+(Battery saver: 24 MHz, 48 on the USB cable) another format is recorded
+instead: WAV, or WAV ADPCM for Speex. The tape's songs follow the second rule.
+
+The capture loop runs on the real-time executor and waits only for the next
+half of its ring. `orpheus_power::pace::Capture` keeps its account as `Share`
+does for playback: half a second without a wait raises the clock to the top
+at once (the governor could not run to do it), and a second without time for
+thread mode gives it a turn of 20 ms, again every 0.1 s. What the ring loses
+meanwhile is counted and marked as lost sound. A recording's gaps are also
+counted over all its files (`Status::gaps`) for the note at its end; the
+`rec saved` line, in the log and in the command's reply, has those of each file.
 
 ### 5.3 FM radio audio
 

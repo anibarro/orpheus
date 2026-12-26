@@ -46,6 +46,21 @@ impl Palette {
         let (r, g, b) = crate::color::channels(self.get(Role::Bg));
         u32::from(r) * 2 + u32::from(g) + u32::from(b) * 2 < 96
     }
+
+    /// The accent as the colour of text and thin signs on `Bg` or
+    /// `Surface`: lifted on dark backgrounds, as the accents are made to
+    /// carry white text.
+    #[must_use]
+    pub fn accent_text(&self) -> Color {
+        if self.is_dark() { self.mix(Role::Accent, Role::Text, 110) } else { self.get(Role::Accent) }
+    }
+
+    /// The label of a button that deletes, without the focus. (With it:
+    /// `Bg` on `Warning`.)
+    #[must_use]
+    pub fn danger_text(&self) -> Color {
+        self.mix(Role::Warning, Role::Text, 80)
+    }
 }
 
 /// Base theme (Settings → Display → Theme).
@@ -136,7 +151,7 @@ impl Theme {
                 on_light,
                 rgb(255, 255, 255),
                 rgb(196, 32, 32),
-                rgb(16, 128, 64),
+                rgb(12, 116, 56),
             ]),
             Theme::Amber => Palette([
                 rgb(0, 0, 0),
@@ -208,7 +223,10 @@ mod tests {
             ("warning on surface", g(Role::Warning), g(Role::Surface)),
             ("good on bg", g(Role::Good), g(Role::Bg)),
             // A focused row's value (list.rs).
-            ("focused value", p.mix(Role::Accent, Role::OnAccent, 200), g(Role::Accent)),
+            ("focused value", g(Role::OnAccent), g(Role::Accent)),
+            ("accent text on bg", p.accent_text(), g(Role::Bg)),
+            ("accent text on surface", p.accent_text(), g(Role::Surface)),
+            ("good on surface", g(Role::Good), g(Role::Surface)),
             // A list's section header (list.rs: lifted on dark, plain on
             // light backgrounds).
             (
@@ -219,7 +237,8 @@ mod tests {
             ("header on surface", blend(g(Role::Accent), g(Role::Text), 110), g(Role::Surface)),
             // A dialog's unfocused buttons (dialog.rs).
             ("button label", g(Role::Text), button),
-            ("danger button label", g(Role::Warning), button),
+            ("danger button label", p.danger_text(), button),
+            ("focused danger button", g(Role::Bg), g(Role::Warning)),
         ]
     }
 
@@ -243,14 +262,16 @@ mod tests {
         assert!(worst >= 7.0, "{worst}");
     }
 
-    /// The ratios of every theme's text pairings, for the record (`cargo
-    /// test -p orpheus-ui contrast_table -- --nocapture`); the base pairs
-    /// are held to 4.5:1 by `contrast_minimum`.
+    /// Regression (UI-7, 2026-12-26): in the Dark theme the focused row's
+    /// value had 3.6:1, "FM" and "MIC" 4.0, a red button's label 3.7 and
+    /// 3.0 with the focus; this test asked for 3:1 only, with one accent.
+    /// Every text pairing of every theme and accent has 4.5:1 (`cargo test
+    /// -p orpheus-ui contrast_table -- --nocapture` prints them).
     #[test]
-    fn contrast_table() {
-        for t in Theme::ALL {
-            let p = t.palette(Accent::Blue);
-            let mut line = std::format!("{t:?}:");
+    fn regress_contrast_table() {
+        for (t, a) in Theme::ALL.into_iter().flat_map(|t| Accent::ALL.map(|a| (t, a))) {
+            let p = t.palette(a);
+            let mut line = std::format!("{t:?} {a:?}:");
             let mut low = f32::MAX;
             for (name, f, b) in text_pairs(&p) {
                 let c = contrast(f, b);
@@ -258,7 +279,7 @@ mod tests {
                 line.push_str(&std::format!(" {name} {c:.1};"));
             }
             std::println!("{line} lowest {low:.2}");
-            assert!(low >= 3.0, "{t:?}: {line}");
+            assert!(low >= 4.5, "{line}");
         }
     }
 

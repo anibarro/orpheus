@@ -42,7 +42,7 @@ collide, which decided much on the player. The player's figures decide.
   is not 1×.
 * **Refusal at the start** (`orpheus_power::trial`; fw `measure`): above 48 kHz
   or above 1× a track starts at 288 MHz, and its blocks' work is held against
-  their sound. 16 ms behind: refused ("kHz rate too high") or slowed down to
+  their sound. 16 ms behind: refused ("Sample rate too high") or slowed down to
   the nearest speed that fits in 90 % ("Too fast, now 1.5×"), for the rest of
   the track. In the model of the ring no sound is lost before that, for loads
   from 115 % to 400 %. After a second that keeps up the clock goes to the level
@@ -155,3 +155,20 @@ its image at −32.6 dB). A filter that is clean to 20 kHz costs 60 % more.
 
 * Play a 96 kHz file and a song at 1.5× with the equaliser on: clean sound.
 * A file that is too much for the player: is the notice clear?
+
+## After the first run on the player (2026-12-26, image 5cec0ca5)
+
+* WAV at 96 kHz stayed at 288 MHz with 56 % idle. Above 48 kHz the step to
+  192 MHz is now taken at up to 70 % of it (idle at 288 MHz of about 54 % and
+  more). One half lost at 192 takes the track back to 288 for its rest; that is
+  stricter than the rule for other tracks (two within 10 s). A chance loss
+  therefore costs power, not sound.
+* Vorbis at 2× with the equaliser lost 18 halves in 8 s and did not slow down:
+  the count took whole halves only. Now four losses at the full clock slow a
+  track above 1× down to the next speed its measured load allows; losses less
+  than 250 ms apart are one event, so one stall or a start does not. A loss
+  within 500 ms after a chore's card work does not count, as before.
+
+Host tests only. To prove on the player: WAV 96 flat and with the equaliser for
+60 s, screen on and a list scrolling (level, idle, losses); Vorbis 2× flat and
+with the equaliser (the notice, the speed after it, losses after it).

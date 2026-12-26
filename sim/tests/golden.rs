@@ -118,7 +118,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*6 ok"),
         ("files_hidden", "next ok menu down*7 ok menu wait:100"),
         // A firmware file: not built yet (a disk image opens USB Drive since USB-6).
-        ("files_notice", "next ok wait:100 down*7 ok expect-screen:Notice"),
+        ("files_notice", "goto:UsbDrive down*2 ok wait:100 down*6 ok expect-screen:Notice"),
         ("files_disk_image", "next ok down ok wait:100 ok expect-screen:DriveOptions"),
         ("text", "next ok ok wait:100 down*{book} ok wait:200 expect-screen:TextViewer"),
         ("text_page", "next ok ok wait:100 down*{book} ok wait:200 next wait:200 next wait:200"),
@@ -1433,7 +1433,8 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ("about_fallback", "set:slot=B set:slotfailed=A prev ok down*11 ok ok expect-screen:Info"),
         ("card_info", "prev ok down*10 ok ok expect-screen:Info"),
         ("battery", "prev ok down*3 ok down*4 ok expect-screen:Info"),
-        ("reset_dialog", "prev ok down*11 ok down*4 ok"),
+        ("reset_dialog", "prev ok down*11 ok down*3 ok"),
+        ("reset_dialog_focus", "prev ok down*11 ok down*3 ok next"),
         ("format_dialog", "prev ok down*10 ok down*4 ok"),
         // VER-13 (DOC-2 findings): Storage's card work and Diagnostics.
         ("check_card", "prev ok down*10 ok down*3 ok wait:50"),
@@ -1452,10 +1453,6 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ),
         ("usb_read_only", "set:0x0902=1 set:usb=host expect-screen:UsbConnect down"),
         ("no_card", "set:card=absent ok expect-screen:Notice"),
-        // Every app opens since USB-6, playlists since UI-4b: an update
-        // file (Files › update.yfw, the last entry) is what Files does not
-        // open.
-        ("not_yet", "next ok wait:100 up ok expect-screen:Notice"),
         ("battery_low", "set:battery=5 expect-screen:Notice"),
         ("ape_level", "set:skipped=ape-level wait:200 expect-screen:Home"),
         // DSP-96: a sample rate the player cannot decode in time, and a
@@ -1476,7 +1473,7 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ("developer_unlock", "prev ok down*11 ok ok expect-screen:Info ok*5 wait:200"),
         (
             "developer",
-            "set:developer=1 set:drain=on set:drainrows=42 prev ok down*11 ok down*6 ok expect-screen:Developer",
+            "set:developer=1 set:drain=on set:drainrows=42 prev ok down*11 ok down*5 ok expect-screen:Developer",
         ),
     ];
     for t in ["dark", "light"] {
@@ -1529,7 +1526,7 @@ fn a11y_cases(add: &mut dyn FnMut(String, String)) {
         ("display", "prev ok down*2 ok expect-screen:SettingsGroup down*3".into()),
         ("now_playing", format!("{PLAY} goto:NowPlaying wait:100")),
         ("nothing_playing", "goto:NowPlaying wait:100".into()),
-        ("dialog", "prev ok down*11 ok down*4 ok".into()),
+        ("dialog", "prev ok down*11 ok down*3 ok".into()),
     ];
     let looks = [
         ("large_dark_latin", "theme:dark lang:latin set:0x1001=1"),
@@ -1770,4 +1767,202 @@ fn deterministic() {
     let a = run_case(&script).pop().unwrap().png().unwrap();
     let b = run_case(&script).pop().unwrap().png().unwrap();
     assert_eq!(a, b);
+}
+
+/// Regression (UI-7, 2026-12-26): with the text size Extra large the lines of
+/// "Stopped: the player needed the output" were drawn over each other, and
+/// buttons of Infrared ("Power") and the title "Tape settings…" were cut.
+#[test]
+fn regress_large_text_cut_buttons_and_overlapped() {
+    let mut seen = 0;
+    for (name, script) in cases() {
+        let ir = name.starts_with("ir_") && name.ends_with("_dark");
+        if !ir && name != "tape_settings_dark_latin" {
+            continue;
+        }
+        let Some(script) = script.strip_prefix("@apps ") else { continue };
+        // What is too long in the normal size already (a name on the card).
+        let mut long = Vec::new();
+        for size in 0..=2 {
+            let mut sim = AppSim::new();
+            sim.run_script(&format!("set:0x1001={size} {script}")).unwrap();
+            sim.shell.invalidate();
+            orpheus_ui::trace::start();
+            sim.draw();
+            let all = orpheus_ui::trace::take();
+            seen += 1;
+            for d in all.iter().filter(|d| d.cut && !d.list && !d.moves) {
+                if size == 0 {
+                    long.push(d.text.clone());
+                }
+                assert!(long.contains(&d.text), "{name}, size {size}: {:?} is cut", d.text);
+            }
+            if size == 0 || sim.shell.overlay_shown() {
+                continue;
+            }
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    let both = a.rect.intersect(&b.rect);
+                    assert!(
+                        both.is_empty() || both.h <= 3,
+                        "{name}, size {size}: {:?} over {:?}",
+                        b.text,
+                        a.text
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 10, "{seen}");
+}
+
+/// 05 §2.7, and regression (UI-7, 2026-12-26): "Preparing the book", a
+/// focused row's value, "FM", a red button, tiles of 4096 and the screen
+/// saver in the light themes were below 4.5:1. Every text of the golden
+/// images' screens is measured where it is drawn, in every theme (the accents
+/// are `theme.rs`'s). Not yet: the Sequencer's grid and keys (page 3.0, track
+/// names 3.9, muted ones 2.2), whose author does them next.
+#[test]
+fn regress_texts_too_faint() {
+    fn lum(c: u16) -> f32 {
+        let [r, g, b] = orpheus_ui::color::to_rgb888(c);
+        let f = |v: u8| {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.039_28 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+    }
+    let mut scripts = std::collections::BTreeMap::<String, String>::new();
+    for (name, script) in cases() {
+        let Some(s) = script.strip_prefix("@apps ") else { continue };
+        let own = ["theme:", "lang:", "accent:", "shot:"];
+        let s: Vec<&str> = s.split_whitespace().filter(|w| !own.iter().any(|p| w.starts_with(p))).collect();
+        scripts.entry(s.join(" ")).or_insert(name);
+    }
+    let looks = ["dark", "light", "amber", "contrast-dark", "contrast-light"];
+    let jobs: Vec<_> = scripts.iter().flat_map(|s| looks.map(|l| (s, l))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+    std::thread::scope(|sc| {
+        for _ in 0..4 {
+            sc.spawn(|| {
+                while let Some(((script, name), look)) =
+                    jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let mut sim = AppSim::new();
+                    sim.run_script(&format!("theme:{look} {script}")).unwrap();
+                    sim.shell.invalidate();
+                    orpheus_ui::trace::start();
+                    sim.draw();
+                    for d in orpheus_ui::trace::take() {
+                        // (The best of three places: a glyph before may lie
+                        // under one of them.)
+                        let c = d.under.map(|u| {
+                            let (a, b) = (lum(d.fg), lum(u));
+                            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+                        });
+                        let c = c.into_iter().fold(0.0, f32::max);
+                        if c < 4.5 && !matches!(sim.screen(), "SeqGrid" | "SeqKeys") {
+                            let what = format!("{look} {} {:?}: {c:.1}:1", sim.screen(), d.text);
+                            found.lock().unwrap().insert(what, name.to_string());
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap();
+    let list: Vec<String> = found.iter().map(|(t, n)| format!("{t} in {n}")).collect();
+    assert!(found.is_empty(), "{} texts too faint:\n{}", found.len(), list.join("\n"));
+}
+
+/// `t` is a part of the joined line `line`: between two " · ", or the words
+/// before a number there.
+fn joined(line: &str, t: &str) -> bool {
+    line.split(" · ").any(|part| {
+        part == t
+            || part.strip_prefix(t).is_some_and(|v| v.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// Regression (UI-7, 2026-12-26): hints, dialogs, menus and the lines of a
+/// screen do not scroll, and in many of them the firmware's own text was cut
+/// ("OK resume · Next m…"). Every screen of the golden images is drawn in the
+/// three scripts, and each text of the string table
+/// that is cut and does not move is a fault, also as a part of a joined line
+/// ("WAV · 44.1 kHz · Mono", "Read 1.0 MB") and in lists of the normal text
+/// size, whose focused row alone scrolls ("Clock in sta…"). Lists in Russian
+/// and Japanese and joined lines were let through at first (found by the
+/// coordinator in the golden images, 2026-12-26).
+#[test]
+fn regress_texts_that_never_scroll_were_cut() {
+    let mut scripts = std::collections::BTreeMap::<String, String>::new();
+    for (name, script) in cases() {
+        let Some(s) = script.strip_prefix("@apps ") else { continue };
+        let own = ["theme:", "lang:", "accent:", "shot:"];
+        let s: Vec<&str> = s.split_whitespace().filter(|w| !own.iter().any(|p| w.starts_with(p))).collect();
+        scripts.entry(s.join(" ")).or_insert(name);
+    }
+    // The settings' groups, page by page.
+    for g in 0..orpheus_apps::settings::GROUPS.len() {
+        for page in 0..4 {
+            let s = format!("prev ok down*{g} ok down*{}", 4 * page);
+            scripts.entry(s.clone()).or_insert(s);
+        }
+    }
+    let langs = [
+        ("latin", orpheus_apps::strings::Lang::ENGLISH),
+        ("cyrillic", orpheus_sim::packs::russian()),
+        ("cjk", orpheus_sim::packs::japanese()),
+    ];
+    let jobs: Vec<_> = scripts.iter().flat_map(|s| (0..langs.len()).map(move |l| (s, l))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+    std::thread::scope(|sc| {
+        for _ in 0..4 {
+            sc.spawn(|| {
+                while let Some(((script, name), l)) =
+                    jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let (look, lang) = &langs[*l];
+                    let mut sim = AppSim::new();
+                    sim.run_script(&format!("lang:{look} {script}")).unwrap();
+                    sim.shell.invalidate();
+                    orpheus_ui::trace::start();
+                    sim.draw();
+                    for d in orpheus_ui::trace::take().iter().filter(|d| d.cut && !d.moves) {
+                        let normal = orpheus_ui::shell::System::text_size(&sim.sys)
+                            == orpheus_ui::font::TextSize::Normal;
+                        if d.list && !normal {
+                            continue;
+                        }
+                        // (A dialog's last line is the rest of its text.)
+                        let own = orpheus_apps::strings::Str::ALL.iter().find(|s| {
+                            let t = lang.get(**s);
+                            t == d.text
+                                || d.text.chars().count() > 5 && t.ends_with(&d.text)
+                                || joined(&d.text, t)
+                        });
+                        // The radio's line scrolls (it draws itself); the
+                        // Sequencer's names are not looked at yet.
+                        let own = own.filter(|s| {
+                            **s != orpheus_apps::strings::Str::RadioAntenna
+                                // (Before the name of a file, which is what is cut.)
+                                && **s != orpheus_apps::strings::Str::UpdThisOne
+                                && !format!("{s:?}").starts_with("Seq")
+                        });
+                        if let Some(id) = own {
+                            found.lock().unwrap().insert(
+                                format!("{look} {id:?} {:?} ({} px)", d.text, d.rect.w),
+                                name.to_string(),
+                            );
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap();
+    let list: Vec<String> = found.iter().map(|(t, n)| format!("{t} in {n}")).collect();
+    assert!(found.is_empty(), "{} texts cut:\n{}", found.len(), list.join("\n"));
 }

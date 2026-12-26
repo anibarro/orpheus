@@ -3,6 +3,7 @@
 
 use crate::block::{BlockDevice, SECTOR_SIZE, Sector};
 use crate::cache::{Cache, CacheSlot, Kind, Mirror};
+use crate::file::replace::Replaced;
 use crate::{Error, Result};
 
 /// File-system type of a mounted volume.
@@ -178,6 +179,9 @@ pub struct Volume<'c, D: BlockDevice> {
     pub(crate) free: u32,
     /// Next-free hint.
     pub(crate) next_free: u32,
+    /// Files whose content was replaced and whose old clusters went
+    /// (`File::stamp`).
+    pub(crate) replaced: Replaced,
     pub(crate) fsinfo_dirty: bool,
     /// The on-disk dirty flag has been set by us.
     pub(crate) marked_dirty: bool,
@@ -316,6 +320,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             now: DateTime::DEFAULT,
             free: u32::MAX,
             next_free: 2,
+            replaced: Replaced::NEW,
             fsinfo_dirty: false,
             marked_dirty: false,
             upcase_std: false,

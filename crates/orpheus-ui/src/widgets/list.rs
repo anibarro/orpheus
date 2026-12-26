@@ -484,6 +484,8 @@ impl ListView {
 
     /// Draw into the whole current area of `g` on background `bg`.
     pub fn draw(&mut self, src: &dyn ListSource, g: &mut Gfx<'_>, dirty: Dirty, now: Instant, bg: Role) {
+        #[cfg(feature = "text-trace")]
+        let _in_list = crate::trace::InList::new();
         let (w, h) = g.size();
         let (row_h, _) = row_metrics(g.text);
         let rows = u32::try_from((h / row_h).max(1)).unwrap_or(1);
@@ -576,7 +578,7 @@ impl ListView {
             Row::Item(it) => {
                 let (fg, dim) = if focused {
                     g.fill_round(Rect::new(2, y + 1, w - 4, row_h - 2), 4, g.c(Role::Accent));
-                    (g.c(Role::OnAccent), g.pal.mix(Role::Accent, Role::OnAccent, 200))
+                    (g.c(Role::OnAccent), g.c(Role::OnAccent))
                 } else if it.dim {
                     (g.c(Role::TextDim), g.c(Role::TextDim))
                 } else {
@@ -608,8 +610,9 @@ impl ListView {
                     }
                     let vw = if tw + vfull <= avail {
                         vfull
-                    } else if it.wide_value {
-                        vfull.min(avail - tw.min(avail / 3))
+                    } else if it.wide_value || focused {
+                        // (Focused, the label scrolls: the value is whole.)
+                        vfull.min(avail - tw.min(avail / if focused { 4 } else { 3 }))
                     } else if g.text != TextSize::Normal {
                         vfull.min((avail - tw).max(avail / 3))
                     } else {

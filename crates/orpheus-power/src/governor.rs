@@ -139,6 +139,17 @@ pub const UP_BELOW: u32 = 25;
 /// at most this share of it (percent), so after a step down the idle share
 /// is at least 40 %, well above [`UP_BELOW`].
 pub const FIT_PCT: u32 = 60;
+/// The same for the step from Max to Turbo while a track above 48 kHz plays
+/// ([`Input::high_rate`]). The demand is counted in MHz at the current
+/// level, but waits for the memory and for pages take as long at any clock,
+/// so at Max it comes out too high; and Max is the only level at 1.3 V.
+/// After the step at least 30 % are idle, and one lost half ends it
+/// ([`Losses::lost`]).
+///
+/// A trial (`crate::trial`) starts these tracks at Max; with 60 % one that
+/// kept 56 % idle there never came down (2026-12-26: WAV at 96 kHz, 127 MHz
+/// of demand; FLAC, less than 115, did).
+pub const FIT_HIGH_RATE_PCT: u32 = 70;
 /// The current level carries the demand while it fills at most this share
 /// (percent; above it the level is saturated).
 pub const STAY_PCT: u32 = 100 - UP_BELOW;
@@ -201,13 +212,18 @@ pub const fn power_uw(l: Level, demand: u32) -> u32 {
 
 /// The level that carries `demand` MHz for the least modelled power, at
 /// or above `floor`: `current` if it fills at most [`STAY_PCT`] of it,
-/// any other level if it fills at most [`FIT_PCT`]; `Max` when none does.
-/// Ties go to the lower level.
+/// any other level if it fills at most [`FIT_PCT`] (`high_rate`: from Max to
+/// Turbo [`FIT_HIGH_RATE_PCT`]); `Max` when none does. Ties go to the lower
+/// level.
 #[must_use]
-pub fn steady(demand: u32, floor: Level, current: Level) -> Level {
+pub fn steady(demand: u32, floor: Level, current: Level, high_rate: bool) -> Level {
     let (mut best, mut best_uw) = (Level::Max, u32::MAX);
     for l in Level::ALL {
-        let fill = if l == current { STAY_PCT } else { FIT_PCT };
+        let fill = match (current, l) {
+            _ if l == current => STAY_PCT,
+            (Level::Max, Level::Turbo) if high_rate => FIT_HIGH_RATE_PCT,
+            _ => FIT_PCT,
+        };
         if l >= floor && demand * 100 <= fill * u32::from(l.mhz()) {
             let p = power_uw(l, demand);
             if p < best_uw {
@@ -240,6 +256,13 @@ pub fn raise_for_floor(mode: PowerMode, current: Level, floor: Level) -> Option<
     (mode == PowerMode::Auto && current < floor).then_some(floor)
 }
 
+/// The highest level the clock can be raised to in `mode` under `cap`:
+/// what a recording may count on (`orpheus_rec::load::fitted`).
+#[must_use]
+pub fn highest(mode: PowerMode, cap: Level) -> Level {
+    capped(if mode == PowerMode::Saver { peripheral_min(periph::ALWAYS) } else { Level::Max }, cap)
+}
+
 /// A playback loop that has run this long (µs) without waiting for the DAC
 /// cannot keep up at the current level ([`stuck`]). Longer than the
 /// longest block's decode (FLAC: 57 ms of a 93-ms block at Base).
@@ -263,6 +286,34 @@ pub const fn stuck(busy_us: u32, chore: bool) -> bool {
 /// Two losses at most this far apart (ms) are the level's, not chance.
 pub const LOSS_WINDOW_MS: u32 = 10_000;
 
+/// Losses at Max that say the full clock is not enough ([`Lost::AtTop`]).
+pub const TOP_LOSSES: u8 = 4;
+/// Losses at Max closer than this (ms) are one event: a stall of the card or
+/// a track's start, with the halves right behind it.
+pub const BURST_MS: u32 = 250;
+
+/// What a lost half says ([`Losses::lost`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// Chance, so far.
+    Once,
+    /// The track's floor rose ([`Losses::floor`]).
+    Raise,
+    /// The sound breaks again and again at the full clock.
+    AtTop,
+}
+
+impl Lost {
+    /// The track goes on at a lower speed, if it is played above 1×
+    /// (`speed` in percent). At 1× there is nothing to give up but the
+    /// track, and for that whole halves must be missing
+    /// (`orpheus_audio::pcm::too_slow`).
+    #[must_use]
+    pub const fn slower(self, speed: u16) -> bool {
+        matches!(self, Lost::AtTop) && speed > 100
+    }
+}
+
 /// The halves of sound a track lost, as proof that the level is too low.
 /// Idle time does not show it: a decoder whose blocks are longer than the
 /// PCM ring misses the DAC's deadline and still sleeps between blocks
@@ -276,27 +327,52 @@ pub struct Losses {
     last_ms: Option<u32>,
     /// The floor learnt (0: none; [`Level::from_floor`]).
     floor: u8,
+    /// Events at Max, each at most [`LOSS_WINDOW_MS`] after the one before,
+    /// and when the last one was (ms).
+    top: u8,
+    top_ms: u32,
 }
 
 impl Losses {
     /// A track starts: nothing learnt.
     #[must_use]
     pub const fn new() -> Self {
-        Self { last_ms: None, floor: 0 }
+        Self { last_ms: None, floor: 0, top: 0, top_ms: 0 }
     }
 
-    /// Sound was lost at `now_ms` with the clock at `at`. True: the floor
-    /// rose ([`Losses::floor`]). The next step then takes two losses again.
-    pub fn lost(&mut self, now_ms: u32, at: Level) -> bool {
-        let again = self.last_ms.is_some_and(|t| now_ms.wrapping_sub(t) <= LOSS_WINDOW_MS);
+    /// Sound was lost at `now_ms` with the clock at `at` (one call for all
+    /// the halves one look at the DMA finds). After a [`Lost::Raise`] the
+    /// next step takes two losses again.
+    ///
+    /// At Max no floor helps: there [`TOP_LOSSES`] events, [`BURST_MS`] or
+    /// more apart, are [`Lost::AtTop`].
+    ///
+    /// `high_rate`: a track above 48 kHz. It came down to Turbo with little
+    /// room ([`FIT_HIGH_RATE_PCT`]): the first loss there takes it back to
+    /// Max for its rest.
+    pub fn lost(&mut self, now_ms: u32, at: Level, high_rate: bool) -> Lost {
+        if at == Level::Max {
+            let since = now_ms.wrapping_sub(self.top_ms);
+            if self.top == 0 || since > LOSS_WINDOW_MS {
+                (self.top, self.top_ms) = (1, now_ms);
+            } else if since >= BURST_MS {
+                (self.top, self.top_ms) = (self.top + 1, now_ms);
+            }
+            if self.top >= TOP_LOSSES {
+                self.top = 0;
+                return Lost::AtTop;
+            }
+        }
+        let again = high_rate && at == Level::Turbo
+            || self.last_ms.is_some_and(|t| now_ms.wrapping_sub(t) <= LOSS_WINDOW_MS);
         // The level above `at`, as a floor (0 is Base).
         let next = if at < Level::Max { at as u8 } else { 4 };
         if again && next > self.floor {
-            *self = Self { last_ms: None, floor: next };
-            return true;
+            (self.last_ms, self.floor) = (None, next);
+            return Lost::Raise;
         }
         self.last_ms = Some(now_ms);
-        false
+        Lost::Once
     }
 
     /// The least floor for the rest of the track.
@@ -397,6 +473,8 @@ pub struct Input {
     /// for none): the USB card reader with the card at 48 MHz asks
     /// [`CARD_HS_CAP`].
     pub cap: Level,
+    /// A track above 48 kHz plays.
+    pub high_rate: bool,
 }
 
 /// The core's ceiling while the card runs at its 48 MHz high-speed clock
@@ -454,7 +532,7 @@ impl Governor {
             return climb(i.current).max(i.floor).max(peripheral_min(i.active));
         }
         let min = i.floor.max(peripheral_min(i.active));
-        let t = steady(demand_mhz(i.idle_pct, i.current), min, i.current);
+        let t = steady(demand_mhz(i.idle_pct, i.current), min, i.current, i.high_rate);
         if t >= i.current {
             self.calm = 0;
             return t;
@@ -481,7 +559,7 @@ mod tests {
     }
 
     fn input(demand: u32, cur: Level, floor: Level, active: u8) -> Input {
-        Input { idle_pct: idle_at(demand, cur), current: cur, floor, active, cap: Max }
+        Input { idle_pct: idle_at(demand, cur), current: cur, floor, active, cap: Max, high_rate: false }
     }
 
     /// PERF-SD round 2, 2026-11-27: with the card at its 48 MHz clock, the
@@ -601,8 +679,8 @@ mod tests {
                 assert!(power_uw(w[0], d) < power_uw(w[1], d), "{d} MHz {w:?}");
             }
         }
-        assert_eq!(steady(500, Low, Low), Max, "nothing carries it");
-        assert_eq!(steady(0, High, Max), High, "never below the minimum");
+        assert_eq!(steady(500, Low, Low, false), Max, "nothing carries it");
+        assert_eq!(steady(0, High, Max, false), High, "never below the minimum");
     }
 
     /// The audio floor holds in Automatic, up to Max (nothing sheds while
@@ -620,6 +698,9 @@ mod tests {
         assert_eq!(raise_for_floor(PowerMode::Auto, Max, High), None, "never down");
         assert_eq!(raise_for_floor(PowerMode::Saver, Low, Max), None, "Battery saver");
         assert_eq!(raise_for_floor(PowerMode::High, Max, Max), None);
+        assert_eq!(highest(PowerMode::Auto, Max), Max);
+        assert_eq!(highest(PowerMode::High, Turbo), Turbo);
+        assert_eq!(highest(PowerMode::Saver, Max), Low);
     }
 
     /// PWR-5: with the screen off the UI does not draw; whatever moderate
@@ -707,7 +788,14 @@ mod tests {
         // `clock` pin, a mode just changed).
         let mut g = Governor::new();
         for l in Level::ALL {
-            let i = Input { idle_pct: 50, current: l, floor: Max, active: periph::ALWAYS, cap: Max };
+            let i = Input {
+                idle_pct: 50,
+                current: l,
+                floor: Max,
+                active: periph::ALWAYS,
+                cap: Max,
+                high_rate: false,
+            };
             assert_eq!(g.step(i, PowerMode::Saver), (l != Low).then_some(Low));
             assert_eq!(g.step(i, PowerMode::High), (l != Max).then_some(Max));
         }
@@ -878,7 +966,14 @@ mod tests {
                 waited = t;
                 if t - stepped >= 1_000_000 {
                     let idle_pct = (idle * 100 / (t - stepped)) as u32;
-                    let i = Input { idle_pct, current: level, floor: High, active: periph::AUDIO, cap: Max };
+                    let i = Input {
+                        idle_pct,
+                        current: level,
+                        floor: High,
+                        active: periph::AUDIO,
+                        cap: Max,
+                        high_rate: false,
+                    };
                     level = g.step(i, PowerMode::Auto).unwrap_or(level);
                     (stepped, idle) = (t, 0);
                 }
@@ -917,7 +1012,7 @@ mod tests {
         for ms in (0..30_000).step_by(500) {
             if at < Level::Turbo {
                 losses += 1;
-                l.lost(ms, at);
+                l.lost(ms, at, true);
             }
             let floor = Level::from_floor(l.floor().max(track_floor(Decoding::Blocky, 96_000)));
             at = at.max(floor);
@@ -929,6 +1024,7 @@ mod tests {
                     floor,
                     active: periph::USB,
                     cap: Level::Max,
+                    high_rate: true,
                 };
                 at = g.step(i, PowerMode::Auto).unwrap_or(at);
             }
@@ -941,21 +1037,163 @@ mod tests {
         let mut l = Losses::new();
         // One every 11 s: chance.
         for ms in [0, 11_000, 22_000, 33_000] {
-            assert!(!l.lost(ms, Level::Mid));
+            assert_eq!(l.lost(ms, Level::Mid, false), Lost::Once);
         }
         assert_eq!(l.floor(), 0);
         // Across the wrap of the milliseconds, and step by step up to Max.
         let mut l = Losses::new();
-        assert!(!l.lost(u32::MAX - 100, Level::Base) && l.lost(400, Level::Base));
-        assert_eq!(Level::from_floor(l.floor()), Level::Mid);
-        assert!(!l.lost(500, Level::Mid) && l.lost(600, Level::Mid));
-        assert_eq!(Level::from_floor(l.floor()), Level::High);
-        assert!(!l.lost(700, Level::Turbo) && l.lost(800, Level::Turbo));
-        assert_eq!(Level::from_floor(l.floor()), Level::Max);
-        // At Max there is nothing more to give.
-        assert!(!l.lost(900, Level::Max) && !l.lost(950, Level::Max));
+        let mut two = |a, b, at| (l.lost(a, at, false), l.lost(b, at, false), Level::from_floor(l.floor()));
+        assert_eq!(two(u32::MAX - 100, 400, Level::Base), (Lost::Once, Lost::Raise, Level::Mid));
+        assert_eq!(two(500, 600, Level::Mid), (Lost::Once, Lost::Raise, Level::High));
+        assert_eq!(two(700, 800, Level::Turbo), (Lost::Once, Lost::Raise, Level::Max));
+        // At Max the clock has nothing more to give.
+        assert_eq!(two(900, 950, Level::Max), (Lost::Once, Lost::Once, Level::Max));
         // Learnt at High, lost again at a lower level (the governor off):
         // never down.
-        assert!(!l.lost(1000, Level::Mid) && l.floor() == 4);
+        assert_eq!(two(1000, 1100, Level::Mid), (Lost::Once, Lost::Once, Level::Max));
+    }
+
+    /// Play a track above 48 kHz from the end of its trial (at Max), a step
+    /// a second: `demand(n)` MHz, `lost(n)` halves lost before step `n`.
+    fn high_rate(n: u32, demand: impl Fn(u32) -> u32, lost: impl Fn(u32) -> u32) -> Vec<Level> {
+        let own = track_floor(Decoding::Light, 96_000);
+        let (mut g, mut l, mut at) = (Governor::new(), Losses::new(), Max);
+        (0..n)
+            .map(|n| {
+                for k in 0..lost(n) {
+                    if l.lost(n * 1000 + k * 40, at, true) == Lost::Raise {
+                        let f = Level::from_floor(own.max(l.floor()));
+                        at = raise_for_floor(PowerMode::Auto, at, f).unwrap_or(at);
+                    }
+                }
+                let floor = Level::from_floor(own.max(l.floor()));
+                let i = Input { high_rate: true, ..input(demand(n), at, floor, periph::ALWAYS) };
+                at = g.step(i, PowerMode::Auto).unwrap_or(at);
+                at
+            })
+            .collect()
+    }
+
+    /// 2026-12-26: a WAV at 96 kHz stayed at 288 MHz with 56 % idle for as
+    /// long as it played: the trial had raised the clock, and the step down
+    /// asked for more room than Turbo has. FLAC, a little lighter, came down.
+    #[test]
+    fn regress_max_was_kept_after_the_trial() {
+        // Idle at Max, from the player: 56 %.
+        for (idle, want) in [(60, Turbo), (56, Turbo), (54, Turbo), (52, Max), (40, Max)] {
+            let demand = demand_mhz(idle, Max);
+            let l = high_rate(60, |_| demand, |_| 0);
+            assert!(l[2..].iter().all(|x| *x == want), "{idle} % idle: {l:?}");
+            assert!(want == Max || idle_at(demand, Turbo) >= UP_BELOW + 5, "{idle}");
+        }
+        // Only these tracks, and only this step.
+        for high_rate in [false, true] {
+            for (from, to) in [(Turbo, High), (High, Mid), (Mid, Base)] {
+                let d = u32::from(to.mhz()) * 65 / 100;
+                assert_eq!(steady(d, Low, from, high_rate), from, "{from:?}");
+            }
+        }
+        assert_eq!(steady(127, High, Max, false), Max, "the rest as before");
+    }
+
+    /// The room at Turbo is enough for a load that wavers; a lasting climb of
+    /// the load goes back up, once.
+    #[test]
+    fn a_track_above_48_khz_does_not_swing() {
+        for seed in 1..50u32 {
+            let mut x = seed;
+            let noise: Vec<u32> = (0..600)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x % 21
+                })
+                .collect();
+            // 127 MHz, 8 % up and down.
+            let l = high_rate(600, |n| 117 + noise[n as usize], |_| 0);
+            let changes = l.windows(2).filter(|w| w[0] != w[1]).count();
+            assert!(changes <= 1 && l[599] == Turbo, "seed {seed}: {changes} changes");
+        }
+        let l = high_rate(60, |n| if n < 20 { 127 } else { 160 }, |_| 0);
+        assert_eq!((l[19], l[20], l[59]), (Turbo, Max, Max));
+        assert_eq!(l.windows(2).filter(|w| w[0] != w[1]).count(), 2, "{l:?}");
+    }
+
+    /// One lost half at Turbo: back at Max at once, and there for the rest of
+    /// the track, whatever the idle share says.
+    #[test]
+    fn a_loss_at_turbo_takes_a_high_rate_track_back_for_good() {
+        for halves in [1, 4] {
+            let l = high_rate(600, |_| 100, |n| if n == 30 { halves } else { 0 });
+            assert!(l[2..30].iter().all(|x| *x == Turbo), "{l:?}");
+            assert!(l[30..].iter().all(|x| *x == Max), "{l:?}");
+        }
+        // Other tracks as before: a single loss is chance.
+        assert_eq!(Losses::new().lost(0, Turbo, false), Lost::Once);
+        assert_eq!(Losses::new().lost(0, High, true), Lost::Once);
+    }
+
+    /// When (ms) losses at these times at Max slow a track at `speed` down.
+    fn slowed(speed: u16, times: impl IntoIterator<Item = u32>) -> Option<u32> {
+        let mut l = Losses::new();
+        times.into_iter().find(|&ms| l.lost(ms, Max, false).slower(speed))
+    }
+
+    /// 2026-12-26: Vorbis at 2x with the equaliser lost 18 halves in 8 s and
+    /// played on like that; 2x flat ran at 1.95 with 22 lost (2026-12-25). It
+    /// keeps up on average and is late by parts of a half, and the fall-back
+    /// counted only whole ones.
+    #[test]
+    fn regress_broken_sound_above_1x_played_on() {
+        for lost in [18, 22] {
+            let times = || (0..lost).map(|n| n * 8_000 / lost);
+            assert_eq!(slowed(200, times()), Some(3 * 8_000 / lost), "{lost} lost in 8 s");
+            // At 1x the track is not given up for this.
+            assert_eq!(slowed(100, times()), None);
+        }
+        // Many, close together: a second's worth of them at most.
+        assert!(slowed(125, (0..100).map(|n| n * 60)).is_some_and(|ms| ms <= 1_000));
+        // One every 11 s is chance.
+        assert_eq!(slowed(200, (0..50).map(|n| n * 11_000)), None);
+        // In a ring of two halves (44.1 kHz at 2x), blocks at 78 % and every
+        // 20th late by a quarter of a half: the trial sees nothing.
+        const HALF: i32 = 34_830;
+        const HEARD: i32 = 23_220;
+        let (mut t, mut l) = (crate::trial::Trial::new(), Losses::new());
+        let (mut ahead, mut now, mut late) = (2 * HALF, 0, 0);
+        for n in 1.. {
+            let work = HEARD * 78 / 100 + if n % 20 == 0 { 2 * HALF - HALF / 4 } else { 0 };
+            let v = t.block(2 * HEARD as u32, (work * 3 / 4) as u32, (work / 4) as u32, 200);
+            assert_ne!(v, crate::trial::Verdict::Short);
+            now += work;
+            ahead -= work;
+            if ahead < 0 {
+                assert!(ahead > -HALF, "never a whole half");
+                late += 1;
+                if l.lost((now / 1000) as u32, Max, false).slower(200) {
+                    break;
+                }
+                ahead = 0;
+            }
+            now += (ahead + HEARD - 2 * HALF).max(0);
+            ahead = (ahead + HEARD).min(2 * HALF);
+        }
+        assert!(late == 4 && now < 2_500_000, "{late} losses, {now} us");
+    }
+
+    /// One stall of the card, or a start, is one event however many halves it
+    /// costs: the look after it finds them all (`orpheus_audio::pcm`,
+    /// `the_dma_past_the_writers_half_counts_every_half_in_between`), and what the writer loses
+    /// while it catches up comes right behind.
+    #[test]
+    fn a_burst_of_losses_slows_nothing_down() {
+        let burst = |at: u32| [at, at + 1, at + 33, at + 65, at + 97, at + 130, at + 200];
+        assert_eq!(slowed(200, burst(0)), None, "a start");
+        assert_eq!(slowed(200, burst(40_000)), None, "a stall");
+        // A start and two stalls soon after are still three events.
+        assert_eq!(slowed(200, [0, 3_000, 6_000].into_iter().flat_map(burst)), None);
+        // Stalls that go on are the track's trouble, whatever their cause.
+        assert_eq!(slowed(200, [0, 2_000, 4_000, 6_000].into_iter().flat_map(burst)), Some(6_000));
     }
 }

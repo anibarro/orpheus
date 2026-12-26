@@ -1101,7 +1101,9 @@ pub struct RecInfo {
     pub auto_gain: bool,
     /// Recording time left on the card (seconds; `None` unknown).
     pub left_s: Option<u32>,
-    /// Blocks the card was too slow for (dropped, marked in the file).
+    /// Gaps: where the card or the processor was too slow (marked in the
+    /// file), in the whole recording with the files before a split; it
+    /// stays when the recording has ended.
     pub drops: u32,
     pub marks: u16,
     /// The station when recording the radio.
@@ -2096,6 +2098,10 @@ pub mod playlist_event {
     pub const NOTHING: u32 = 6;
     /// The card refused.
     pub const FAILED: u32 = 7;
+    /// The player's bookmarks could not be written (they are tried again).
+    pub const BOOKMARKS_NOT_SAVED: u32 = 8;
+    /// A game or the scores could not be written.
+    pub const GAME_NOT_SAVED: u32 = 9;
 }
 
 /// Numbers of playlists in [`LibList::Playlist`] and [`PlayerCmd::AddTo`]

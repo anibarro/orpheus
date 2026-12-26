@@ -45,7 +45,7 @@ lock timers in Settings › Display). Press **Power** to wake it.
 
 ## The tools do not find the player
 
-Settings › USB › **Developer channel** off hides the connection the
+Settings › USB › **Dev channel** off hides the connection the
 install and developer tools use. Switch it on again there (it takes effect
 at once), or use Settings › System › Factory reset. Recovery mode (above)
 works either way.
@@ -61,7 +61,7 @@ Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex and MIDI. AAC/M4A,
 ALAC, WavPack and APE are new and not yet checked on the player. WMA does
 not play. In [Battery saver](power.md) some files are too much
 for the slow processor and stutter or stop: switch Power mode to Automatic.
-"kHz rate too high": too much for the player, skipped
+"Sample rate too high": too much for the player, skipped
 ([Music](music.md#playing)).
 
 A heavy MIDI file can sound thinner: at 288 MHz the player leaves out

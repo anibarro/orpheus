@@ -2185,12 +2185,18 @@ impl Fw {
     /// Read aloud's step (each UI loop, after the screen reader looked;
     /// the simulator's `HostServices::read_aloud` is the reference).
     /// `home`: the root screen shows; `key`: a key is held.
-    #[inline(never)]
     pub fn read_step(&mut self, home: bool, key: bool) {
-        use orpheus_apps::read_aloud::{Around, voice_config};
-        if !self.reading.awake() {
-            return;
+        // Here, outside the bank `books`: every UI loop asks.
+        if self.reading.awake() {
+            self.read_awake(home, key);
         }
+    }
+
+    /// [`Fw::read_step`] while a book is read: in the bank `books` with all
+    /// it calls (PG-4: from common code it went into the bank 20 ways).
+    #[inline(never)]
+    fn read_awake(&mut self, home: bool, key: bool) {
+        use orpheus_apps::read_aloud::{Around, voice_config};
         if self.reading.starts() && self.radio_on() {
             // As music does: the radio stops for it.
             RadioService::radio_request(self, services::RadioRequest::Stop);

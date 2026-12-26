@@ -44,7 +44,9 @@ talk to the player.
 | `xtask build [--release] [--layout dual\|full] [--features …]` | Build the firmware ELF, then run `pagelink`; outputs `target/orpheus/firmware.yfw` (partition image), `resident.bin`, `pages.bin`, `firmware.map`, `layout.json`. The image always has the features asked for (`xtask/src/buildstate.rs`); they are in `layout.json` and in the last line. `size`, `stack`, `check-resident`, `hot` and `metrics` refuse when the last build failed or a source is newer than it |
 | `xtask pagelink` | The two-pass link and page packing (02 §"Demand paging") |
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
-| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` matches; the resident per-block code has no unlisted paged neighbour (§4.3) |
+| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` and `hot.toml` must match something or start with `?` (with the reason), and none of `hot.toml` may name an anonymous constant (`constants_of` names what refers to it); the resident per-block code has no unlisted paged neighbour (§4.3) |
+| `xtask bank-run [--static] [--unbanked DIR]` | The code banks of the finished slot image (02 §3.7): every long branch against the ELF, then the image run in an emulated Cortex-M4 by `tools/bankrun/bankrun.py`. Needs a Python with Unicorn (docs/dev/how-to/bank-run.md; GPL-2.0, a tool only, nothing of it is in Orpheus); `--static` does not. `--unbanked`: `target/orpheus` of a build without banks, for the change of slot |
+| `python3 tests/banks/frames.py` | Changes of code bank per drawn frame, counted in the simulator under valgrind's callgrind (cases in `tests/banks/cases.txt`; first `cargo build -p orpheus-sim` and `cargo xtask build`). Run it for a screen that goes into a bank; limit about 20 a frame |
 | `xtask sim [--script file] [--shot dir]` | Run the desktop simulator, optionally scripted and headless |
 | `xtask test [host\|golden\|codecs\|fuzz-smoke\|all]` | Host test suites (§3) |
 | `xtask test fuzz-seeds` | Rewrite the committed seed inputs of every fuzz target (§3.4) |
@@ -58,7 +60,7 @@ talk to the player.
 | `xtask bringup <name>` | Build one bring-up image (small RAM-only binary under `bringup/`) |
 | `xtask dev state` *(dev)* | Which mode the player is in: ADFU ROM, ymon, Orpheus (any personality), Rockbox, stock; battery voltage if readable |
 | `xtask dev adfu` *(dev)* | Bring the player to ADFU + ymon from whatever is running (vendor SCSI reboot command for Rockbox/stock, EP0 request for Orpheus, nothing if already there) |
-| `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot |
+| `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot; with `--expect-fault ADDR` the test passes when the image ends in a MemManage fault whose record names `ADDR` (PG-4) |
 | `xtask dev stage [--layout …]` *(dev)* | Write the firmware partition (and page store) to NOR with verify; refuses without verified backups; never touches sector 0 |
 | `xtask dev install-boot --i-have-a-backup` *(dev)* | Install or update the boot stages; the only command that writes sector 0 |
 | `xtask dev install-full --i-have-a-backup` *(dev)* | Switch to the full-flash layout (02 §2.4); user decision D-2 only |
@@ -1567,6 +1569,8 @@ xtask build --release          # both layouts once the full layout exists
 xtask size --check
 xtask check-resident
 xtask stack --check            # static worst-case stack depth with nesting (§4.4)
+xtask bank-run --static        # the banks in the slot image against the ELF (02 §3.7)
+xtask bank-run                 # ... and run in an emulator ("not run: no Unicorn" is no pass)
 xtask dev hil smoke            # plus the suites named by the work package
 ```
 

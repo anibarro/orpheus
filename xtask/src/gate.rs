@@ -72,12 +72,21 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         "stack --check",
         crate::stack::cmd(&mut Args::from_vec(vec!["--check".into(), "--top".into(), "0".into()])),
     );
+    let (slot, ran) = crate::bank_run::gate_steps();
+    step("bank-run --static", slot);
+    let emulated = ran.is_some();
+    if let Some(r) = ran {
+        step("bank-run", r);
+    }
     if coverage {
         step("coverage", crate::cover::gate_step(m11));
     }
     if m11 {
         step("test asan", crate::sanitize::asan(false, false));
         step("test miri", crate::sanitize::miri(None));
+    }
+    if !emulated {
+        results.push(("bank-run", "not run: no Unicorn (docs/dev/how-to/bank-run.md)".into()));
     }
     if skip_dev {
         results.push(("dev hil smoke", "not run (--no-dev)".into()));

@@ -17,6 +17,12 @@
 //!   physically holds the instruction itself; the handler then runs that
 //!   instruction from a trampoline ([`bounce`], [`Action::Load`]'s
 //!   `bounce`) instead of giving up.
+//! * Code banks ([`PagerCore::set_banks`], 02 §3.7): the end of the code
+//!   window is shared by up to [`MAX_BANKS`] groups of code. Each is linked
+//!   at addresses of its own above the windows ([`FAR`]), where nothing is
+//!   ever mapped, so every call from outside and every function pointer
+//!   faults there; [`PagerCore::jump`] makes the bank current and sends the
+//!   call to the window, and brings the bank of before back when it returns.
 //! * A physical line keeps the data of the last page loaded into it even
 //!   when that page's region is reused, so a page coming back gets its intact
 //!   lines without a NOR read.
@@ -88,6 +94,81 @@ pub const MAX_RO_PAGES: u32 = 64;
 pub const RO_GROUP_SIZE: u32 = 0x4000;
 pub const ALIAS_BLOCK: u32 = 0x8000;
 
+/// Link addresses of banked code (02 §3.7): bank `b` is linked at
+/// [`bank_va`]`(b)` and runs in the bank window. Nothing is mapped here, ever.
+pub const FAR: u32 = 0x0040_0000;
+pub const FAR_END: u32 = 0x0080_0000;
+/// Link address space of one bank: the largest bank window.
+pub const BANK_STRIDE: u32 = 0x4_0000;
+/// Largest window (128 KiB): the profiler's fault entry has 16 bits of a
+/// bank's halfword (`orpheus_proto::prof`).
+pub const MAX_BANK_PAGES: u32 = 16;
+/// The last stride holds the return gates ([`GATE`]).
+pub const MAX_BANKS: usize = ((FAR_END - FAR) / BANK_STRIDE) as usize - 1;
+/// Return gates: a call that changed the bank returns to `GATE + 4 * n`,
+/// `n` its place on the stack of such calls; branching there faults, and
+/// the pager brings the caller's bank back ([`PagerCore::jump`]).
+pub const GATE: u32 = FAR_END - BANK_STRIDE;
+/// Nested calls that change the bank. `xtask stack --check` computes the
+/// deepest chain of the image and fails when it does not fit; one more at
+/// run time is [`Fatal::BankDepth`].
+pub const BANK_DEPTH: usize = 16;
+
+/// Link address of the first byte of bank `b` (`b < MAX_BANKS`).
+#[must_use]
+pub const fn bank_va(b: u32) -> u32 {
+    FAR + b * BANK_STRIDE
+}
+
+/// Where the code banks run and how large they are (from the slot header).
+/// In the page store they follow the rodata pages, bank after bank.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Banks {
+    /// First code page of the window (a multiple of 4, so that a page's
+    /// slot is the same at its link address) and its length in pages; 0
+    /// pages: no banks.
+    pub first: u8,
+    pub pages: u8,
+    /// Pages of each bank (0: no such bank).
+    pub size: [u8; MAX_BANKS],
+}
+
+impl Banks {
+    /// Whether the pager can use this map with `ncode` common code pages.
+    #[must_use]
+    pub fn valid(&self, ncode: u32) -> bool {
+        let (first, pages) = (u32::from(self.first), u32::from(self.pages));
+        pages == 0
+            || (first.is_multiple_of(CODE_SLOTS)
+                && ncode <= first
+                && pages <= MAX_BANK_PAGES
+                && first + pages <= MAX_CODE_PAGES
+                && self.size.iter().all(|&s| s <= self.pages))
+    }
+
+    /// Pages of all banks in the page store.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        if self.pages == 0 { 0 } else { self.size.iter().map(|&s| u32::from(s)).sum() }
+    }
+}
+
+/// The bank window and the bank in it, in one word, for whoever has to name
+/// a run address: the fault record and the PC sampler read it without the
+/// pager's tables ([`PagerCore::link_map`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkMap(pub u32);
+
+impl LinkMap {
+    /// The link address of a run address: that of the current bank in the
+    /// bank window, else `addr` itself.
+    #[must_use]
+    pub const fn link(self, addr: u32) -> u32 {
+        let (first, pages, by) = (self.0 & 0xFF, (self.0 >> 8) & 0xFF, self.0 >> 16);
+        if addr.wrapping_sub(code_page_va(first)) < pages * PAGE_SIZE { addr + by * PAGE_SIZE } else { addr }
+    }
+}
+
 /// MPU pool regions used by the pager (`FIRST_POOL_REGION ..`).
 pub const POOL_REGIONS: usize = 6;
 pub const FIRST_POOL_REGION: u8 = 1;
@@ -112,13 +193,27 @@ pub const fn ro_page_va(q: u32) -> u32 {
 pub enum Page {
     Code(u16),
     Rodata(u16),
+    /// A page of a code bank: `(bank, page in the bank)`.
+    Bank(u8, u8),
 }
 
 impl Page {
-    /// The page containing `addr`, if `addr` lies in a page alias (whether
-    /// or not the page exists in the current store).
+    /// The page *linked* at `addr`, if `addr` lies in a page alias or in a
+    /// bank's link addresses (whether or not the page exists in the current
+    /// store). What an address in the bank window means at run time depends
+    /// on the current bank: [`PagerCore::page_at`].
     #[must_use]
     pub const fn of(addr: u32) -> Option<Self> {
+        if addr >= FAR && addr < GATE {
+            let off = addr - FAR;
+            Some(Self::Bank((off / BANK_STRIDE) as u8, (off % BANK_STRIDE / PAGE_SIZE) as u8))
+        } else {
+            Self::in_window(addr)
+        }
+    }
+
+    /// As [`of`](Self::of), the code and the rodata window only.
+    const fn in_window(addr: u32) -> Option<Self> {
         if addr >= CODE_WIN && addr < CODE_WIN_END {
             Some(Self::Code(((addr - CODE_WIN) / PAGE_SIZE) as u16))
         } else if addr >= RO_WIN && addr < RO_WIN_END {
@@ -133,22 +228,29 @@ impl Page {
         }
     }
 
-    /// Virtual address of the page.
+    /// Link address of the page: where it runs too, but for a bank's (the
+    /// bank window).
     #[must_use]
     pub const fn va(self) -> u32 {
         match self {
+            Self::Bank(b, p) => bank_va(b as u32) + p as u32 * PAGE_SIZE,
             Self::Code(p) => code_page_va(p as u32),
             Self::Rodata(q) => ro_page_va(q as u32),
         }
     }
 
-    /// Index of the page in the page store, given the number of code pages
-    /// (code pages first, then rodata pages).
+    /// Index of the page in the page store, given the number of code and
+    /// rodata pages and the banks (code pages first, then rodata pages, then
+    /// the banks).
     #[must_use]
-    pub const fn store_index(self, ncode: u32) -> u32 {
+    pub fn store_index(self, ncode: u32, nro: u32, banks: &Banks) -> u32 {
         match self {
-            Self::Code(p) => p as u32,
-            Self::Rodata(q) => ncode + q as u32,
+            Self::Code(p) => u32::from(p),
+            Self::Rodata(q) => ncode + u32::from(q),
+            Self::Bank(b, p) => {
+                let before: u32 = banks.size.iter().take(usize::from(b)).map(|&s| u32::from(s)).sum();
+                ncode + nro + before + u32::from(p)
+            }
         }
     }
 
@@ -157,6 +259,7 @@ impl Page {
     pub const fn slot(self) -> u32 {
         match self {
             Self::Code(p) => (p as u32) & 3,
+            Self::Bank(_, p) => (p as u32) & 3,
             Self::Rodata(q) => CODE_SLOTS + ((q as u32) & 1),
         }
     }
@@ -166,6 +269,7 @@ impl Page {
     pub const fn phys(self) -> u32 {
         match self {
             Self::Code(p) => SRAM2_BASE + ((p as u32) & 3) * PAGE_SIZE,
+            Self::Bank(_, p) => SRAM2_BASE + ((p as u32) & 3) * PAGE_SIZE,
             Self::Rodata(q) => SRAM3_BASE + ((q as u32) & 1) * PAGE_SIZE,
         }
     }
@@ -174,11 +278,18 @@ impl Page {
         match self {
             Self::Code(p) => p,
             Self::Rodata(q) => RO_TAG | q,
+            Self::Bank(b, p) => BANK_TAG | (b as u16) << 5 | (p as u16 & 31),
         }
     }
 
     const fn from_id(id: u16) -> Self {
-        if id & RO_TAG != 0 { Self::Rodata(id & !RO_TAG) } else { Self::Code(id) }
+        if id & BANK_TAG != 0 {
+            Self::Bank((id >> 5) as u8 & 15, id as u8 & 31)
+        } else if id & RO_TAG != 0 {
+            Self::Rodata(id & !RO_TAG)
+        } else {
+            Self::Code(id)
+        }
     }
 }
 
@@ -187,6 +298,8 @@ pub mod mpu {
     /// `MPU_CTRL`: enable, default map for privileged accesses.
     pub const CTRL_ON: u32 = 0b101;
     pub const CTRL_OFF: u32 = 0;
+    /// `CFSR.IACCVIOL`: an instruction fetch.
+    pub const CFSR_IACCVIOL: u32 = 1;
     /// `CFSR.MMARVALID`: `MMFAR` holds the data address of the fault.
     pub const CFSR_MMARVALID: u32 = 1 << 7;
     /// Access permission: no access.
@@ -202,14 +315,17 @@ pub mod mpu {
     /// Access permission: read/write, privileged and unprivileged.
     pub const AP_RW: u32 = 0b011;
 
-    /// Region 0: deny the code and rodata windows (2 MiB at `0x200000`),
-    /// all of it. Until PG-2 its sub-region 4 (`0x300000–0x33FFFF`) was
+    /// Region 0: deny the code and rodata windows and the banks' link
+    /// addresses, `0x200000–0x7FFFFF`: 8 MiB from 0 with the first two
+    /// 1 MiB sub-regions (ROM, SRAM0/1) disabled. Until PG-4 it was 2 MiB at
+    /// `0x200000` (there is nothing at `0x400000` and above; reads returned
+    /// garbage, now they fault). Until PG-2 its sub-region 4 (`0x300000–0x33FFFF`) was
     /// disabled so that SRAM3 was plain RAM there, which cost 16 rodata
     /// pages of the window; SRAM3's RAM half is now granted by
     /// [`RAM_REGION`] alone.
     pub const DENY_REGION: u8 = 0;
-    pub const DENY_RBAR: u32 = super::CODE_WIN;
-    pub const DENY_RASR: u32 = rasr(21, AP_NONE, 0, true, 0);
+    pub const DENY_RBAR: u32 = 0;
+    pub const DENY_RASR: u32 = rasr(23, AP_NONE, 0, true, 0b11);
 
     /// Region 7 (highest precedence): SRAM3's RAM half at its first alias,
     /// `0x304000–0x307FFF` (PCM ring, profiler block, shared flags), plain
@@ -297,6 +413,27 @@ pub enum Fatal {
     /// access could never complete (code window), or the instruction could
     /// not be run from a trampoline ([`bounce`]).
     LineConflict,
+    /// A call into a bank that the store does not have.
+    NoSuchBank,
+    /// More nested bank changes than [`BANK_DEPTH`].
+    BankDepth,
+    /// A return through a gate that is not the last call's, or a bank
+    /// entered with something that is not a return address: the stack of
+    /// calls is broken.
+    BankReturn,
+}
+
+/// How a call into a bank, or the return from one, goes on
+/// ([`PagerCore::jump`]): the handler writes the stacked PC and LR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Jump {
+    /// Where to go on, without the Thumb bit (the stacked PC).
+    pub pc: u32,
+    /// The stacked LR.
+    pub lr: u32,
+    /// MPU pool regions to disable before returning: bit `i` = region
+    /// [`FIRST_POOL_REGION`]` + i` (it maps a page of the bank that left).
+    pub off: u8,
 }
 
 /// What the MemManage handler must do.
@@ -349,10 +486,17 @@ pub struct Stats {
     /// Loads that took the faulting instruction's own line ([`Action::Load`]
     /// with `bounce`).
     pub bounces: u32,
+    /// Calls into a bank through its link address, and changes of the
+    /// current bank (a call and its return are two).
+    pub bank_calls: u32,
+    pub bank_switches: u32,
 }
 
 const NO_PAGE: u16 = 0xFFFF;
 const RO_TAG: u16 = 0x100;
+const BANK_TAG: u16 = 0x200;
+/// No bank is current (none was entered yet).
+const NO_BANK: u8 = 0xFF;
 
 /// The pager's tables: pool regions, physical line owners, counters.
 /// About 200 bytes; lives in resident RAM.
@@ -373,6 +517,18 @@ pub struct PagerCore {
     line_page: [u16; LINES],
     clock: u32,
     stats: Stats,
+    banks: Banks,
+    /// The bank in the window, its pages and where they start in the page
+    /// store ([`switch`](PagerCore::switch)); no pages: none is current.
+    bank: u8,
+    bank_size: u8,
+    bank_store: u16,
+    /// Calls that changed the bank and have not returned: where each
+    /// returns to and the bank it left, `depth` of them. Calls nest on the
+    /// one stack, those of interrupts too, so the last in is the first out.
+    depth: u8,
+    ret: [u32; BANK_DEPTH],
+    left: [u8; BANK_DEPTH],
 }
 
 impl Default for PagerCore {
@@ -417,7 +573,16 @@ impl PagerCore {
                 evictions: 0,
                 fatal: 0,
                 bounces: 0,
+                bank_calls: 0,
+                bank_switches: 0,
             },
+            banks: Banks { first: 0, pages: 0, size: [0; MAX_BANKS] },
+            bank: NO_BANK,
+            bank_size: 0,
+            bank_store: 0,
+            depth: 0,
+            ret: [0; BANK_DEPTH],
+            left: [0; BANK_DEPTH],
         }
     }
 
@@ -438,12 +603,154 @@ impl PagerCore {
         self.ro_exec = self.nro - ro_code.min(u32::from(self.nro)) as u16;
     }
 
+    /// Code banks, after [`init_with`](Self::init_with). False (and no
+    /// banks) when the map cannot be used.
+    pub fn set_banks(&mut self, banks: Banks) -> bool {
+        let ok = banks.valid(u32::from(self.ncode));
+        if ok {
+            self.banks = banks;
+        }
+        ok
+    }
+
+    /// The bank in the window.
+    #[must_use]
+    pub fn bank(&self) -> Option<u8> {
+        (self.bank != NO_BANK).then_some(self.bank)
+    }
+
+    /// First address of the bank window.
+    const fn window(&self) -> u32 {
+        code_page_va(self.banks.first as u32)
+    }
+
+    /// How run addresses translate now.
+    #[must_use]
+    pub const fn link_map(&self) -> LinkMap {
+        if self.bank == NO_BANK {
+            return LinkMap(0);
+        }
+        let by = (bank_va(self.bank as u32) - self.window()) / PAGE_SIZE;
+        LinkMap(self.banks.first as u32 | (self.banks.pages as u32) << 8 | by << 16)
+    }
+
+    /// The page a run address means now: a page of the current bank in the
+    /// bank window. Link addresses of banks are never mapped: none.
+    #[must_use]
+    pub fn page_at(&self, addr: u32) -> Option<Page> {
+        let p = addr.wrapping_sub(self.window()) / PAGE_SIZE;
+        if p < u32::from(self.bank_size) {
+            Some(Page::Bank(self.bank, p as u8))
+        } else {
+            Page::in_window(addr)
+        }
+    }
+
+    /// Whether a page is one of the current bank's (after a change of bank
+    /// none of them is mapped).
+    #[must_use]
+    pub const fn is_banked(page: Option<Page>) -> bool {
+        matches!(page, Some(Page::Bank(..)))
+    }
+
+    /// Whether an instruction fetch at `pc` is for [`jump`](Self::jump)
+    /// and not for [`fault`](Self::fault).
+    #[must_use]
+    pub const fn is_far(pc: u32) -> bool {
+        pc >= FAR && pc < FAR_END
+    }
+
+    /// An instruction fetch faulted at the link address of a bank or at a
+    /// return gate (`pc`, [`is_far`](Self::is_far)), with the stacked `lr`.
+    ///
+    /// The only way to a link address is a call, a tail call or a branch
+    /// through a function pointer, all of which arrive at a function's first
+    /// instruction with its return address in LR; the only way to a gate is
+    /// that function's return. In between the bank stays, so whatever runs
+    /// in the window, or returns into it, finds the bank it was called in:
+    ///
+    /// * a call that changes the bank gets a gate for its return address;
+    ///   the real one waits here with the bank that left;
+    /// * a tail call out of such a call finds the gate in LR already. The
+    ///   function that made it is over, so its bank need not come back: no
+    ///   new entry;
+    /// * a call into the current bank only continues at the run address.
+    pub fn jump(&mut self, pc: u32, lr: u32) -> Result<Jump, Fatal> {
+        let depth = usize::from(self.depth);
+        let gate = GATE + 4 * u32::from(self.depth.wrapping_sub(1));
+        if pc >= GATE {
+            // The return of the last call that changed the bank.
+            let top = depth.wrapping_sub(1);
+            let (Some(&ret), Some(&left)) = (self.ret.get(top), self.left.get(top)) else {
+                return Err(self.refuse(Fatal::BankReturn));
+            };
+            if pc != gate {
+                return Err(self.refuse(Fatal::BankReturn));
+            }
+            self.depth -= 1;
+            return Ok(Jump { pc: ret & !1, lr, off: self.switch(left) });
+        }
+        let off = pc.wrapping_sub(FAR);
+        let bank = (off / BANK_STRIDE) as u8;
+        let size = self.banks.size.get(usize::from(bank)).copied().unwrap_or(0);
+        if self.banks.pages == 0 || off % BANK_STRIDE >= u32::from(size) * PAGE_SIZE {
+            return Err(self.refuse(Fatal::NoSuchBank));
+        }
+        self.stats.bank_calls = self.stats.bank_calls.wrapping_add(1);
+        let pc = self.window() + off % BANK_STRIDE;
+        if bank == self.bank {
+            return Ok(Jump { pc, lr, off: 0 });
+        }
+        if lr & 1 == 0 || lr >= FAR_END || (lr >= GATE && lr != gate | 1) {
+            // Not a Thumb return address (`EXC_RETURN`: a handler, which
+            // cannot return through a gate), or a gate of another call.
+            return Err(self.refuse(Fatal::BankReturn));
+        }
+        let mut back = lr;
+        if lr < GATE {
+            let (Some(ret), Some(left)) = (self.ret.get_mut(depth), self.left.get_mut(depth)) else {
+                return Err(self.refuse(Fatal::BankDepth));
+            };
+            *ret = lr;
+            *left = self.bank;
+            self.depth += 1;
+            back = GATE + 4 * depth as u32 + 1;
+        }
+        Ok(Jump { pc, lr: back, off: self.switch(bank) })
+    }
+
+    fn refuse(&mut self, f: Fatal) -> Fatal {
+        self.stats.fatal += 1;
+        f
+    }
+
+    /// Make `bank` current; the pool regions that map the other's pages are
+    /// free (their physical lines keep their data and their owner, so the
+    /// bank finds them again when it comes back).
+    #[inline(never)]
+    fn switch(&mut self, bank: u8) -> u8 {
+        self.bank = bank;
+        // `NO_BANK` (back to before the first call): past the end, 0 pages.
+        self.bank_size = self.banks.size.get(usize::from(bank)).copied().unwrap_or(0);
+        let before: u16 = self.banks.size.iter().take(usize::from(bank)).map(|&n| u16::from(n)).sum();
+        self.bank_store = self.ncode + self.nro + before;
+        self.stats.bank_switches = self.stats.bank_switches.wrapping_add(1);
+        let mut off = 0;
+        for (i, p) in self.reg_page.iter_mut().enumerate() {
+            if *p != NO_PAGE && *p & BANK_TAG != 0 {
+                *p = NO_PAGE;
+                off |= 1 << i;
+            }
+        }
+        off
+    }
+
     /// Whether `page` is mapped execute-never: rodata pages that hold
     /// constants.
     #[must_use]
     pub const fn xn(&self, page: Page) -> bool {
         match page {
-            Page::Code(_) => false,
+            Page::Code(_) | Page::Bank(..) => false,
             Page::Rodata(q) => q < self.ro_exec,
         }
     }
@@ -452,12 +759,7 @@ impl PagerCore {
     /// page of the store (the handler reads a bounced instruction there).
     #[must_use]
     pub fn store_offset(&self, addr: u32) -> Option<u32> {
-        let page = Page::of(addr)?;
-        let exists = match page {
-            Page::Code(p) => p < self.ncode,
-            Page::Rodata(q) => q < self.nro,
-        };
-        exists.then(|| page.store_index(u32::from(self.ncode)) * PAGE_SIZE + (addr - page.va()))
+        self.target(addr).ok().map(|t| t.store * PAGE_SIZE + (addr - t.va))
     }
 
     #[must_use]
@@ -493,21 +795,25 @@ impl PagerCore {
         if self.ncode == 0 && self.nro == 0 {
             return Err(Fatal::Uninitialised);
         }
-        let page = Page::of(addr).ok_or(Fatal::NotPaged)?;
-        let (exists, has_next) = match page {
-            Page::Code(p) => (p < self.ncode, p + 1 < self.ncode),
-            Page::Rodata(q) => (q < self.nro, q & 1 == 0 && q + 1 < self.nro),
+        let page = self.page_at(addr).ok_or(Fatal::NotPaged)?;
+        let (n, pages, store) = match page {
+            Page::Code(p) => (p, self.ncode, 0),
+            Page::Rodata(q) => (q, self.nro, self.ncode),
+            Page::Bank(_, p) => (u16::from(p), u16::from(self.bank_size), self.bank_store),
         };
-        if !exists {
+        if n >= pages {
             return Err(Fatal::NoSuchPage);
         }
+        // Rodata pages come in pairs with SRAM3's RAM half between them.
+        let pair_end = matches!(page, Page::Rodata(q) if q & 1 != 0);
         Ok(Target {
             id: page.id(),
-            va: page.va(),
+            // A page starts at a multiple of its size in every window.
+            va: addr & !(PAGE_SIZE - 1),
             slot: page.slot() as u8,
-            store: page.store_index(u32::from(self.ncode)),
+            store: u32::from(store) + u32::from(n),
             phys: page.phys(),
-            has_next,
+            has_next: n + 1 < pages && !pair_end,
         })
     }
 
@@ -545,7 +851,7 @@ impl PagerCore {
             return (r % POOL_REGIONS, false);
         }
         // Code runs from both windows (cold code in the rodata window).
-        let pc_page = match Page::of(pc) {
+        let pc_page = match self.page_at(pc) {
             Some(p) => p.id(),
             None => NO_PAGE,
         };
@@ -646,7 +952,7 @@ impl PagerCore {
         let prev = self.line_page[line];
         let mut bounce = false;
         if prev != NO_PAGE
-            && let Some(pc_page) = Page::of(pc)
+            && let Some(pc_page) = self.page_at(pc)
             && pc_page.id() == prev
             && (pc_page.slot() * 8 + ((pc >> 10) & 7)) as usize == line
         {
@@ -734,8 +1040,9 @@ mod tests {
 
     #[test]
     fn rasr_words() {
-        // Deny region: 2 MiB, no access, XN, no sub-region disabled.
-        assert_eq!(mpu::DENY_RASR, 0x1000_0029);
+        // Deny region: 8 MiB from 0, no access, XN, the first two 1 MiB
+        // sub-regions (ROM, SRAM0/1) disabled.
+        assert_eq!((mpu::DENY_RBAR, mpu::DENY_RASR), (0, 0x1000_032D));
         // SRAM3's RAM half: 16 KiB at 0x304000, read/write, XN, Normal WT.
         assert_eq!((mpu::RAM_RBAR, mpu::RAM_RASR), (0x30_4000, 0x1302_001B));
         let m = RegionMap { region: 1, base: 0x20_2000, srd: 0xFE, xn: false };

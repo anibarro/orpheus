@@ -47,7 +47,7 @@ dropout at the start of a track (known issue).
 ![Now Playing menu](../shots/media_np_menu_dark_latin.png)
 
 * **Shuffle**, **Repeat** (off, one, all)
-* **Add to Favourites**, **Add to playlist…** (not on the player yet, see
+* **Add to Favourites**, **Add to playlist…** (see
   [Playlists](playlists.md))
 * **Bookmark here**: saves the position; Music › Bookmarks lists them
 * **A–B repeat**: set A, set B, clear
@@ -58,9 +58,9 @@ dropout at the start of a track (known issue).
 * **Details**: the file's format, size and place
 * On a track in Up next: **Remove from queue**, **Move up**, **Move down**
 * **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a
-  piece. Very low notes can warble. MIDI files, and a few very large FLAC
-  files, always play at 1.0×; the menu shows that. In the simulator; not on the player yet (**in progress**:
-  it has no room there)
+  piece. Very low notes can warble. MIDI files, stereo Opus files and a few
+  very large FLAC files always play at 1.0× (no memory is left beside their
+  decoders); the menu shows that. New, not yet checked on the player
 
 ## Sound
 

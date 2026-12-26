@@ -622,7 +622,7 @@ via the stored seed. "Play next" and "Add to queue" edit the file.
 ### 6.6 Playlists
 
 **As built (AU-12/UI-4b, 2026-12-25; host, simulator; in the firmware the
-feature `playlists`, off until package PG-4 makes room for its code; not
+feature `playlists`, on since package PG-4; not
 run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
 
 * **Formats** (`scan`): `.m3u`/`.m3u8` (extended or not), `.pls` (its

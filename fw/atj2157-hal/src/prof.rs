@@ -162,7 +162,8 @@ unsafe extern "C" fn tick(frame: *const u32) {
     // SAFETY: the hardware-stacked frame of this exception (PC at word 6,
     // xPSR at word 7 in basic and extended frames).
     let (pc, xpsr) = unsafe { (frame.add(6).read_volatile(), frame.add(7).read_volatile()) };
-    p::push(b, &[p::encode_pc(pc, xpsr & 0x1FF != 0)]);
+    // Level 0, like MemManage: the bank is the interrupted code's.
+    p::push(b, &[p::encode_pc(crate::pager::link_addr(pc), xpsr & 0x1FF != 0)]);
     if b[p::W_MODE] & p::FULL != 0 {
         // A burst capture is complete: stop the timer.
         ctl.write(rtc::tctl::ZIPD);

@@ -47,6 +47,8 @@ pub struct Report {
     pub crossings: Vec<Crossing>,
     /// Functions in the border's set.
     pub inside: usize,
+    /// Patterns of `hot.toml` that match nothing ([`rules::stale_hot`]).
+    pub stale_hot: Vec<String>,
 }
 
 /// A call over the border of the resident set that nothing allows.
@@ -157,6 +159,7 @@ pub fn check(elf: &Path, map: &Path, bin: &str) -> Result<Report> {
         stale: stale(&g, &rules, bin),
         crossings: Vec::new(),
         inside: 0,
+        stale_hot: rules::stale_hot(&g, &rules::load_hot(&root().join("hot.toml"), bin)?),
     };
     if let Some(b) = &rules.border {
         let hot = rules::load_hot(&root().join("hot.toml"), bin)?;
@@ -228,6 +231,12 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             r.crossings.len()
         ));
     }
+    if !r.stale_hot.is_empty() {
+        wrong.push(format!(
+            "{} pattern(s) of hot.toml match nothing or name an anonymous constant (as above; constants: `constants_of`)",
+            r.stale_hot.len()
+        ));
+    }
     if wrong.is_empty() {
         Ok(format!(
             "ok, {} sections reachable from {} roots, none paged; {} indirect branches listed; {} per-block functions resident, their border as listed",
@@ -244,6 +253,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
 pub fn print(r: &Report) {
     for v in &r.violations {
         log(&format!("  PAGED: {}", v.join(" -> ")));
+    }
+    for p in &r.stale_hot {
+        log(&format!("  MATCHES NOTHING: hot.toml {p}"));
     }
     for l in &r.stale {
         log(&format!("  MATCHES NOTHING: `{}` in {}", l.pattern, l.list));
@@ -412,16 +424,18 @@ mod tests {
     /// it or in the comment above.
     #[test]
     fn optional_patterns_have_a_reason() {
-        let t = std::fs::read_to_string(root().join("resident.toml")).unwrap();
-        let mut above = "";
-        for l in t.lines().map(str::trim) {
-            assert!(
-                !l.starts_with("\"?") || l.contains("\", # ") || above.starts_with('#'),
-                "resident.toml: {l} has no reason"
-            );
-            above = l;
+        for file in ["resident.toml", "hot.toml"] {
+            let t = std::fs::read_to_string(root().join(file)).unwrap();
+            // A comment holds for the patterns up to the next that is not
+            // optional.
+            let mut reason = false;
+            for l in t.lines().map(str::trim) {
+                let optional = l.starts_with("\"?");
+                assert!(!optional || l.contains("\", # ") || reason, "{file}: {l} has no reason");
+                reason = l.starts_with('#') || (reason && optional && file == "hot.toml");
+            }
         }
-        Rules::parse(&t, "firmware").unwrap();
+        Rules::load(&root().join("resident.toml"), "firmware").unwrap();
     }
 
     /// Regression (2026-11-25): `atj2157_hal::log::init` was inlined into

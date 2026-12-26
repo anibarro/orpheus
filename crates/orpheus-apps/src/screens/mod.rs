@@ -463,6 +463,28 @@ fn enter_of<S: Services + ?Sized, T: Screen<S>>(s: &mut T, cx: &mut Cx<'_, S>, a
     s.enter(cx, arg);
 }
 
+/// As [`event_of`], for drawing (PG-4, 2026-12-25): inlined, the draws of
+/// all screens were one function of 41,992 B in the common code window;
+/// apart, a screen's draw goes where its feature is (a code bank), and a
+/// frame pages in the open screen's own code. One call a frame.
+#[inline(never)]
+fn draw_of<S: Services + ?Sized, T: Screen<S>>(s: &mut T, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
+    s.draw(cx, g, dirty);
+}
+
+/// As [`draw_of`], for the menu (once per Menu key).
+#[inline(never)]
+fn menu_of<S: Services + ?Sized, T: Screen<S>>(s: &T, cx: &Cx<'_, S>, out: &mut MenuBuilder) {
+    s.menu(cx, out);
+}
+
+/// As [`draw_of`], for the screen reader's description (once per move).
+#[cfg(feature = "screen-reader")]
+#[inline(never)]
+fn describe_of<S: Services + ?Sized, T: Screen<S>>(s: &T, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
+    s.describe(cx, d);
+}
+
 impl<S: Services + ?Sized> Screen<S> for AppScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, arg: Arg) {
         #[cfg(feature = "ir")]
@@ -475,10 +497,10 @@ impl<S: Services + ?Sized> Screen<S> for AppScreen {
         each!(self, s => event_of(s, cx, ev))
     }
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
-        each!(self, s => s.draw(cx, g, dirty));
+        each!(self, s => draw_of(s, cx, g, dirty));
     }
     fn menu(&self, cx: &Cx<'_, S>, out: &mut MenuBuilder) {
-        each!(self, s => s.menu(cx, out));
+        each!(self, s => menu_of(s, cx, out));
     }
     fn wants(&self) -> Wants {
         each!(self, s => Screen::<S>::wants(s))
@@ -493,7 +515,7 @@ impl<S: Services + ?Sized> Screen<S> for AppScreen {
     /// its strip hint ("OK start · Next lap").
     #[cfg(feature = "screen-reader")]
     fn describe(&self, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
-        each!(self, s => s.describe(cx, d));
+        each!(self, s => describe_of(s, cx, d));
         if d.focus.is_none()
             && let orpheus_ui::nav::StripUse::Hint(h) = Screen::<S>::wants(self).strip
         {

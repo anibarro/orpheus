@@ -543,7 +543,7 @@ point of the change. Swapping two UI elements."
   state, queue place, album, times).
 
 **As built (UI-4b, 2026-12-25; host, simulator; in the firmware the feature
-`playlists`, off until PG-4 makes room, not run on the player; formats, storage and card work: 04 §6.6).**
+`playlists`, on since PG-4, not run on the player; formats, storage and card work: 04 §6.6).**
 
 * **Root list** in the order above (Folders now before Recently added).
   Playlists and Folders need no library.
@@ -1123,8 +1123,8 @@ has over Files today: the folder start above, only folders and pictures
 listed, and Menu › Slideshow from the list (from the focused picture);
 the viewer, its menu and its keys are the same from both apps.
 
-**As built (AU-14b, 2026-12-25; cargo feature `photos`: on in the simulator,
-off in the firmware, which has no room for it; never run on a player).**
+**As built (AU-14b, 2026-12-25; cargo feature `photos`: on in the simulator
+and, since PG-4, in the firmware; never run on a player).**
 `orpheus_apps::photos`, `screens/{pictures,files,home,system}.rs`,
 `orpheus-img`, `fw/firmware/src/photos.rs`, `sim/src/photos.rs`.
 

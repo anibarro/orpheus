@@ -254,6 +254,40 @@ pub const fn encode_pc(pc: u32, handler: bool) -> u32 {
     (pc & !1) | handler as u32
 }
 
+/// Link addresses of code banks (02 §3.7; `orpheus_pager::{FAR,
+/// BANK_STRIDE, MAX_BANKS}`, compared in the HAL): 15 banks of up to
+/// 128 KiB, 256 KiB apart.
+pub const BANK_FAR: u32 = 0x0040_0000;
+pub const BANK_STRIDE: u32 = 0x0004_0000;
+pub const BANK_BYTES: u32 = 0x0002_0000;
+pub const BANKS: u32 = 15;
+/// Where a fault entry keeps them: 22-bit values that name no memory
+/// (between the mask ROM and SRAM0), a halfword each.
+const FOLD_BASE: u32 = 0x0001_0000;
+const _: () = assert!(FOLD_BASE + BANKS * (BANK_BYTES / 2) == 0x0010_0000);
+
+/// An address in 22 bits. Every address below [`BANK_FAR`] is what it is;
+/// one in a bank loses bit 0 (code has none; a byte read there from a
+/// jump table does).
+const fn fold(a: u32) -> u32 {
+    let off = a.wrapping_sub(BANK_FAR);
+    if off < BANKS * BANK_STRIDE && off % BANK_STRIDE < BANK_BYTES {
+        FOLD_BASE + (off / BANK_STRIDE) * (BANK_BYTES / 2) + off % BANK_STRIDE / 2
+    } else {
+        a & ADDR_MASK
+    }
+}
+
+const fn unfold(w: u32) -> u32 {
+    let a = w & ADDR_MASK;
+    let off = a.wrapping_sub(FOLD_BASE);
+    if off < BANKS * (BANK_BYTES / 2) {
+        BANK_FAR + off / (BANK_BYTES / 2) * BANK_STRIDE + off % (BANK_BYTES / 2) * 2
+    } else {
+        a
+    }
+}
+
 /// A fault entry: fault address, faulting PC, NOR read or re-map only,
 /// data access or instruction fetch, µs since the capture started.
 #[inline(always)]
@@ -261,11 +295,8 @@ pub const fn encode_pc(pc: u32, handler: bool) -> u32 {
 pub const fn encode_fault(addr: u32, pc: u32, loaded: bool, data: bool, since_us: u32) -> [u32; 2] {
     let t = since_us >> TIME_SHIFT;
     [
-        (addr & ADDR_MASK)
-            | if loaded { F_LOADED } else { 0 }
-            | if data { F_DATA } else { 0 }
-            | ((t & 0xFF) << 24),
-        (pc & ADDR_MASK) | (((t >> 8) & 0x3FF) << 22),
+        fold(addr) | if loaded { F_LOADED } else { 0 } | if data { F_DATA } else { 0 } | ((t & 0xFF) << 24),
+        fold(pc) | (((t >> 8) & 0x3FF) << 22),
     ]
 }
 
@@ -286,8 +317,8 @@ pub struct Fault {
 #[must_use]
 pub const fn decode_fault(w0: u32, w1: u32) -> Fault {
     Fault {
-        addr: w0 & ADDR_MASK,
-        pc: w1 & ADDR_MASK,
+        addr: unfold(w0),
+        pc: unfold(w1),
         loaded: w0 & F_LOADED != 0,
         data: w0 & F_DATA != 0,
         t: (w0 >> 24) | ((w1 >> 22) << 8),
@@ -478,6 +509,19 @@ mod tests {
             let [a, b] = encode_fault(addr, pc, l, d, us);
             let f = decode_fault(a, b);
             assert_eq!(f, Fault { addr, pc, loaded: l, data: d, t: (us >> 10) & 0x3FFFF });
+        }
+        // Link addresses of code banks: first and last bank, both ends.
+        for bank in [0, 1, BANKS - 1] {
+            for off in [0, 2, 0x1234, BANK_BYTES - 2] {
+                let far = BANK_FAR + bank * BANK_STRIDE + off;
+                let [a, b] = encode_fault(far, far, true, false, 0);
+                let f = decode_fault(a, b);
+                assert_eq!((f.addr, f.pc, f.loaded, f.data), (far, far, true, false), "{far:#x}");
+            }
+        }
+        // Everything the entry could hold before is still itself.
+        for a in (0..0x1_0000).chain(0x10_0000..=ADDR_MASK) {
+            assert_eq!(unfold(fold(a)), a);
         }
         // Time wraps at 18 bits and never spills into the flags.
         let [a, b] = encode_fault(0x0020_0000, 0x0010_0000, false, false, 1024 << 18);

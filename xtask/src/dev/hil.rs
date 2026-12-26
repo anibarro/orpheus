@@ -18,7 +18,7 @@ fn describe_fault(f: &FaultRecord) -> String {
     let kind = f.kind().map_or_else(|| format!("kind {:#x}", f.kind), |k| k.name().to_string());
     let bits: Vec<_> = cfsr_bits(f.cfsr).collect();
     format!(
-        "{kind} pc={:#010x} lr={:#010x} sp={:#010x} ipsr={} cfsr={:#x} [{}] mmfar={:#x} bfar={:#x} hfsr={:#x} {}",
+        "{kind} pc={:#010x} lr={:#010x} sp={:#010x} ipsr={} cfsr={:#x} [{}] mmfar={:#x} bfar={:#x} hfsr={:#x} pager={:#010x} after {} loads {}",
         f.pc,
         f.lr,
         f.sp,
@@ -28,6 +28,8 @@ fn describe_fault(f: &FaultRecord) -> String {
         f.mmfar,
         f.bfar,
         f.hfsr,
+        f.pager[0],
+        f.pager[1],
         f.text_str()
     )
 }
@@ -160,6 +162,7 @@ pub fn run_case(c: &Case) -> Result<String> {
         std::time::Duration::from_secs(c.wait_s),
         Some(b.elf.clone()),
         c.test,
+        None,
     );
     match c.expect {
         Expect::Pass => r,

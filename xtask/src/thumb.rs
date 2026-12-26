@@ -46,6 +46,21 @@ pub fn bl_target(place: u32, hw1: u16, hw2: u16) -> u32 {
     base.wrapping_add(off)
 }
 
+/// The `BL`/`B.W` (T4) `hw1 hw2` with its target replaced: at `place`, to
+/// `target` (without the Thumb bit). `None` out of its ±16 MiB.
+#[must_use]
+pub fn with_target(place: u32, target: u32, hw1: u16, hw2: u16) -> Option<(u16, u16)> {
+    let off = target.wrapping_sub(place + 4);
+    if off & 1 != 0 || !(-(1 << 24)..1 << 24).contains(&(off as i32)) {
+        return None;
+    }
+    let s = off >> 31;
+    let j = |bit: u32| ((off >> bit) & 1) ^ 1 ^ s;
+    let h1 = (u32::from(hw1) & 0xF800) | (s << 10) | ((off >> 12) & 0x3FF);
+    let h2 = (u32::from(hw2) & 0xD000) | (j(23) << 13) | (j(22) << 11) | ((off >> 1) & 0x7FF);
+    Some((h1 as u16, h2 as u16))
+}
+
 /// Target of `B<c>.W` (T3).
 #[must_use]
 pub fn bcond_w_target(place: u32, hw1: u16, hw2: u16) -> u32 {

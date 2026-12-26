@@ -48,8 +48,8 @@ the player, but not yet tried by a person; the open checks are in
   bookmarks; shuffle, repeat, A–B repeat, sleep timer; music library
   (artists, albums, songs, genres, recently added) built in the
   background; album art from tags or folder covers.
-- **Playlists** (simulator and browser only: the firmware has no room for
-  them yet, and nothing of them has run on a player): Music › Playlists with
+- **Playlists** (in the firmware since 2026-12-25; nothing of them has run on
+  a player): Music › Playlists with
   Favourites, the queue and the `.m3u`, `.m3u8` and `.pls` files on the
   card; Add to Favourites, Add to playlist…, Remove from list; Play next and
   Add to queue on albums, artists, genres, folders and playlists; `.cue`
@@ -57,13 +57,16 @@ the player, but not yet tried by a person; the open checks are in
   The player's lists are ordinary files in `/Playlists` on the card.
 - **AAC-LC and Apple Lossless** (`.m4a`, `.mp4`, `.aac`; seeking, gapless
   joins): decoders, MP4 container and tags are built and tested on the host
-  and part of the browser version. **Not in the player's firmware yet**: the
-  image has no room for them (cargo features `aac` and `alac`, off). The
-  music library already reads their tags.
+  and part of the browser version. In the firmware since 2026-12-25, not yet
+  run on the player. The first start with this firmware builds the music
+  library again, to read their tags; "Recently added" then goes by the files'
+  dates.
 - **WavPack and Monkey's Audio** (`.wv`, `.ape`): decoders built and tested on
-  the host and part of the simulator and browser versions. **Not in the
-  player's firmware yet**, for the same reason (cargo features `wavpack` and
-  `ape`, off).
+  the host and part of the simulator and browser versions. In the firmware
+  since 2026-12-25, not yet run on the player.
+- **Code banks** (PG-4): the apps' code shares one 128 KiB window of
+  addresses, which made room for the two lines above and playlists. Not yet
+  run on the player as a whole firmware.
 - **MIDI and the synthesiser**: `.mid`, `.midi`, `.kar` and `.rmi` files
   play from Music and Files through Orpheus's own synthesiser (band-limited
   oscillators, FM, drum models, filters, chorus, delay, reverb) and its own
@@ -76,7 +79,9 @@ the player, but not yet tried by a person; the open checks are in
 - **Files**: sorted browsing (name, date, size) through an on-card
   directory index, letter jump, hidden files, text viewer.
 - **Pictures**: JPEG, PNG, BMP, GIF and QOI viewer with fit/fill,
-  rotation and slideshow.
+  rotation and slideshow. New, not yet checked on the player: a grid of
+  thumbnails, full size with panning, a remembered rotation, a picture as
+  wallpaper, Delete, shuffle and repeat in the slideshow.
 - **Radio**: FM with presets, scanning, regions and RDS, the clock set
   from RDS if wanted; the audio takes the analogue path. Works on the
   player; stereo and RDS not yet checked by a person.
@@ -180,7 +185,7 @@ the player, but not yet tried by a person; the open checks are in
 - Restart (power menu) and a reboot save the place first, so the track
   reopens paused where it was.
 - Playback speed (0.5× to 2×, the pitch kept) is in Now Playing's menu again
-  in the simulator and on the website; not on the player yet (no room for it).
+  (not yet checked on the player). MIDI and stereo Opus files play at 1.0×.
 - A skip or a seek fades out and in (10 ms), and a decoder that comes late
   leaves a short silence instead of the last 64 ms again (not yet checked on
   the player).

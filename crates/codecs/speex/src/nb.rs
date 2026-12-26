@@ -223,6 +223,24 @@ fn vocoder(
     }
 }
 
+/// The perceptual enhancer is always on; only the encoder's tests look at
+/// the coded signal without it.
+#[cfg(not(all(test, feature = "encode")))]
+#[inline(always)]
+const fn enhanced() -> bool {
+    true
+}
+
+#[cfg(all(test, feature = "encode"))]
+std::thread_local! {
+    pub static PLAIN: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, feature = "encode"))]
+fn enhanced() -> bool {
+    !PLAIN.get()
+}
+
 /// `nb_decode`. `out` takes [`FRAME`] samples; `innov_save`, when given,
 /// receives the innovation (the wideband layer folds it).
 #[allow(clippy::too_many_lines)]
@@ -371,7 +389,7 @@ pub fn decode(
 
     // Enhancer (or plain copy): the output lags the excitation by one
     // sub-frame.
-    if sm.comb_gain > 0.0 {
+    if sm.comb_gain > 0.0 && enhanced() {
         let (o1, o2) = out[..FRAME].split_at_mut(2 * SUBFRAME);
         dsp::multicomb(&st.exc_buf, EXC - SUBFRAME, o1, 2 * SUBFRAME, best_pitch, 40, sm.comb_c1, sm.comb_c2);
         dsp::multicomb(&st.exc_buf, EXC + SUBFRAME, o2, 2 * SUBFRAME, best_pitch, 40, sm.comb_c1, sm.comb_c2);

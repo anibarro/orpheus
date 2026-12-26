@@ -271,6 +271,14 @@ The model's figures; the worst step of each kind, from an empty cache.
 * The bank's order and the clusters are in `resident.toml` and `hot.toml`; room,
   resident memory and the slot are as before.
 
+### Whose loads they are (2026-12-26)
+
+The log line of a slow step has two numbers more: `books: bconv 41 ms r=1 w=4
+bp=9 pl=240 th=120 irq=6` (example, not a measurement). `th` are the lines
+loaded for thread mode (UI, USB, sensor), `irq` for interrupts; the rest of `pl`
+is the RT executor's, the step itself and the audio's pump. Counted only when a
+line is loaded, not in every fault. 48 B resident, two counters.
+
 ## Per codec
 
 No decoder code is in a bank, cold parts included: MP3, FLAC, WAV, Vorbis,

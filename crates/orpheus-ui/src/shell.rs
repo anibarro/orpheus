@@ -730,6 +730,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             if self.status_drawn != Some(status) {
                 g.with_area(STATUS_BAR, |g| draw_status_bar(g, &status, wants.title));
                 self.status_drawn = Some(status);
+                // A tall dialog covers the bar: it goes on top again.
+                self.modal_fresh |= self.dialog.is_some();
             }
         } else {
             self.status_drawn = None;

@@ -92,3 +92,12 @@ fn regress_letter_box_corners_compounded() {
         same_at_the_end(s);
     }
 }
+
+/// Found by `ui_keys` on 2026-12-25: a dialog tall enough to cover the status
+/// bar (the Authenticator's note on the PIN, in Russian) was drawn over by
+/// the bar when the bar changed (Power locked the keys).
+#[test]
+fn regress_status_bar_over_a_tall_dialog() {
+    same_at_the_end("lang:cyrillic goto:Authenticator wait:100 power");
+    same_at_the_end("lang:cyrillic goto:Authenticator wait:100 set:battery=12 wait:100");
+}

@@ -156,25 +156,25 @@ impl Nor {
 
 impl Storage for &mut Nor {
     type Error = ();
-    async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
         let o = off as usize;
         assert!(self.journal || o + buf.len() <= SECTOR);
         buf.copy_from_slice(&self.mem[o..o + buf.len()]);
         if self.dead { Err(()) } else { Ok(()) }
     }
-    async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
+    fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
         assert!(off % 4 == 0 && data.len() % 4 == 0);
         let o = off as usize;
         assert_eq!(o / SECTOR, (o + data.len() - 1) / SECTOR, "a program inside one sector");
         self.change(o, &|i, old| old & data[i], data.len())
     }
-    async fn erase(&mut self) -> Result<(), ()> {
+    fn erase(&mut self) -> Result<(), ()> {
         self.change(0, &|_, _| 0xFF, SECTOR)
     }
     fn has_journal(&self) -> bool {
         self.journal
     }
-    async fn erase_journal(&mut self) -> Result<(), ()> {
+    fn erase_journal(&mut self) -> Result<(), ()> {
         self.change(SECTOR, &|_, _| 0xFF, SECTOR)
     }
     fn journal_refused(&mut self) {
@@ -186,14 +186,14 @@ impl old_vault::Storage for &mut Nor {
     type Error = ();
     async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
         assert!(off as usize + buf.len() <= SECTOR);
-        Storage::read(self, off, buf).await
+        Storage::read(self, off, buf)
     }
     async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
         assert!(off as usize + data.len() <= SECTOR);
-        Storage::program(self, off, data).await
+        Storage::program(self, off, data)
     }
     async fn erase(&mut self) -> Result<(), ()> {
-        Storage::erase(self).await
+        Storage::erase(self)
     }
 }
 
@@ -597,7 +597,7 @@ fn the_old_parser_does_not_see_the_mark() {
     for t in TORN {
         let mut n = plain.clone();
         n.restart(Some((0, t)));
-        let _ = block_on(Storage::program(&mut &mut n, 0x60, b"7D9000=J"));
+        let _ = Storage::program(&mut &mut n, 0x60, b"7D9000=J");
         n.restart(None);
         all.push(n);
     }

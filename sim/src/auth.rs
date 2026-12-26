@@ -53,26 +53,26 @@ impl Default for RamSector {
 
 impl Storage for RamSector {
     type Error = ();
-    async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
         let o = off as usize;
         buf.copy_from_slice(self.0.get(o..o + buf.len()).ok_or(())?);
         Ok(())
     }
-    async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
+    fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
         let o = off as usize;
         for (m, d) in self.0.get_mut(o..o + data.len()).ok_or(())?.iter_mut().zip(data) {
             *m &= *d;
         }
         Ok(())
     }
-    async fn erase(&mut self) -> Result<(), ()> {
+    fn erase(&mut self) -> Result<(), ()> {
         self.0[..SECTOR].fill(0xFF);
         Ok(())
     }
     fn has_journal(&self) -> bool {
         true
     }
-    async fn erase_journal(&mut self) -> Result<(), ()> {
+    fn erase_journal(&mut self) -> Result<(), ()> {
         self.0[SECTOR..].fill(0xFF);
         Ok(())
     }

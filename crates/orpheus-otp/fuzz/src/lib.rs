@@ -127,13 +127,13 @@ pub struct Nor(pub Vec<u8>);
 
 impl vault::Storage for &mut Nor {
     type Error = ();
-    async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
         let o = off as usize;
         let src = self.0.get(o..o + buf.len()).expect("vault reads stay inside the sector");
         buf.copy_from_slice(src);
         Ok(())
     }
-    async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
+    fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
         assert!(off % 4 == 0 && data.len() % 4 == 0, "unaligned program {off} +{}", data.len());
         let o = off as usize;
         let dst = self.0.get_mut(o..o + data.len()).expect("vault writes stay inside the sector");
@@ -142,7 +142,7 @@ impl vault::Storage for &mut Nor {
         }
         Ok(())
     }
-    async fn erase(&mut self) -> Result<(), ()> {
+    fn erase(&mut self) -> Result<(), ()> {
         self.0.fill(0xFF);
         Ok(())
     }
@@ -421,23 +421,23 @@ impl Nor2 {
 
 impl vault::Storage for &mut Nor2 {
     type Error = ();
-    async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
         let o = off as usize;
         buf.copy_from_slice(self.mem.get(o..o + buf.len()).expect("reads stay inside the two sectors"));
         if self.dead { Err(()) } else { Ok(()) }
     }
-    async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
+    fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
         assert!(off % 4 == 0 && data.len() % 4 == 0, "unaligned program {off} +{}", data.len());
         assert!(off as usize + data.len() <= 2 * SECTOR, "writes stay inside the two sectors");
         self.change(off as usize, data.len(), |i, old| old & data[i])
     }
-    async fn erase(&mut self) -> Result<(), ()> {
+    fn erase(&mut self) -> Result<(), ()> {
         self.change(0, SECTOR, |_, _| 0xFF)
     }
     fn has_journal(&self) -> bool {
         true
     }
-    async fn erase_journal(&mut self) -> Result<(), ()> {
+    fn erase_journal(&mut self) -> Result<(), ()> {
         self.change(SECTOR, SECTOR, |_, _| 0xFF)
     }
 }

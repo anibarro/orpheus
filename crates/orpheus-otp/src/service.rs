@@ -752,7 +752,7 @@ mod tests {
     }
     impl Storage for &mut Ram {
         type Error = ();
-        async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
+        fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
             if self.mem.is_empty() {
                 self.mem = std::vec![0xFF; crate::vault::SECTOR];
             }
@@ -760,13 +760,13 @@ mod tests {
             buf.copy_from_slice(&self.mem[o..o + buf.len()]);
             Ok(())
         }
-        async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
+        fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
             for (m, d) in self.mem[off as usize..].iter_mut().zip(data) {
                 *m &= *d;
             }
             Ok(())
         }
-        async fn erase(&mut self) -> Result<(), ()> {
+        fn erase(&mut self) -> Result<(), ()> {
             self.erases += 1;
             self.mem = std::vec![0xFF; crate::vault::SECTOR];
             Ok(())

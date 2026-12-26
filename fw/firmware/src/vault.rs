@@ -68,11 +68,11 @@ fn place(off: u32, len: usize) -> Result<u32, nor::Error> {
 impl Storage for NorVault {
     type Error = nor::Error;
 
-    async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), nor::Error> {
+    fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), nor::Error> {
         nor::read(place(off, buf.len())?, buf)
     }
 
-    async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), nor::Error> {
+    fn program(&mut self, off: u32, data: &[u8]) -> Result<(), nor::Error> {
         let mut a = place(off, data.len())?;
         let mut rest = data;
         while !rest.is_empty() {
@@ -85,7 +85,7 @@ impl Storage for NorVault {
         Ok(())
     }
 
-    async fn erase(&mut self) -> Result<(), nor::Error> {
+    fn erase(&mut self) -> Result<(), nor::Error> {
         nor::erase_sector(dual::VAULT)
     }
 
@@ -93,7 +93,7 @@ impl Storage for NorVault {
         nor::full_layout()
     }
 
-    async fn erase_journal(&mut self) -> Result<(), nor::Error> {
+    fn erase_journal(&mut self) -> Result<(), nor::Error> {
         nor::erase_sector(place(dual::VAULT_SIZE, 1)?)
     }
 

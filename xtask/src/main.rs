@@ -122,7 +122,7 @@ usage: cargo xtask <command> [options]
                                    file, talks to no player)
   meas run PLAN.toml [--input NAME [--rate HZ]] [--run N] [--rig FILE]
                                    a measurement run with the cable out (07
-                                   §5.11, docs/dev/meas.md): arms the player,
+                                   §5.11, docs/dev/how-to/measure.md): arms the player,
                                    says when to swap which cable, records the
                                    named input after a typed yes, fetches the
                                    log and analyses it

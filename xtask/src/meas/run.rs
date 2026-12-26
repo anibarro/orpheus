@@ -213,7 +213,7 @@ fn wait(c: &Compiled, d: &mut dyn Device, owner: &mut dyn Owner, longest: u32) -
         ensure!(
             o.is_empty(),
             "{} appeared on USB: that is not the player as it was. Nothing is sent to it. If it is this player, it is \
-             in recovery mode: see docs/dev/meas.md",
+             in recovery mode: see docs/dev/how-to/measure.md",
             o.join(", ")
         );
         if d.present() {

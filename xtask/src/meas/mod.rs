@@ -1,5 +1,5 @@
 //! `cargo xtask meas …`: measurement runs with the cable out (M13, 07
-//! §5.11; for the owner: docs/dev/meas.md).
+//! §5.11; for the owner: docs/dev/how-to/measure.md).
 
 mod analyse;
 mod battery;
@@ -75,8 +75,10 @@ fn sub(what: &str, args: &mut Args) -> Result<()> {
             std::fs::create_dir_all(&dir)?;
             for (name, what) in signal::SIGNALS {
                 let s = signal::make(&signal::parts(name, 44_100, 10.0)?, 44_100);
-                std::fs::write(dir.join(format!("{name}.wav")), wav::write(44_100, 24, &s))?;
-                println!("{name}.wav: {what}");
+                for (bits, end) in [(16, ""), (24, "-24")] {
+                    std::fs::write(dir.join(format!("{name}{end}.wav")), wav::write(44_100, bits, &s))?;
+                }
+                println!("{name}.wav (and {name}-24.wav, 24 bit): {what}");
             }
             Ok(())
         }

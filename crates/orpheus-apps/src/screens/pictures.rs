@@ -812,6 +812,13 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
         #[cfg(feature = "photos")]
         {
             r.data[11] = u8::from(self.more.once) | u8::from(self.more.shuffle.is_some()) << 1;
+            // At full size: the part shown.
+            if let Some(p) = self.more.pan {
+                r.data[11] |= 4;
+                for (d, v) in r.data[12..28].chunks_exact_mut(4).zip([p.x, p.y, p.w, p.h]) {
+                    d.copy_from_slice(&v.to_le_bytes());
+                }
+            }
         }
         r
     }
@@ -831,6 +838,12 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
         self.file = None;
         self.seek = Some(Seek { from: row, forward: true, wrap: false });
         self.resolve(cx);
+        // `show` made it fitted; another picture (this one is gone) stays so.
+        #[cfg(feature = "photos")]
+        if r.data[11] & 4 != 0 && f.is_some() && self.file == f {
+            let v = |i: usize| u32::from_le_bytes([r.data[i], r.data[i + 1], r.data[i + 2], r.data[i + 3]]);
+            self.more.pan = Some(Pan { x: v(12), y: v(16), w: v(20), h: v(24) });
+        }
         // `show` reset the rotation chosen before.
         #[cfg(not(feature = "photos"))]
         {

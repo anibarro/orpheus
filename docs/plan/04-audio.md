@@ -319,7 +319,7 @@ the clock and may fall back to 1.5×.
 One parser crate (`orpheus-audio::meta`), bounded output (each field truncated
 to 127 bytes UTF-8): ID3v1, ID3v2.2/2.3/2.4 (Latin-1 with configurable code
 page, UTF-16, UTF-8, unsynchronisation, compressed frames skipped), APEv2,
-Vorbis comments, FLAC metadata blocks, MP4 `ilst`, WAV `LIST/INFO`. Fields:
+Vorbis comments, FLAC metadata blocks, MP4 `ilst`, WAV `LIST/INFO` (UTF-8 if it is valid, else the code page). Fields:
 title, artist, album, album artist, genre, year, track, disc, duration,
 ReplayGain (track/album gain and peak), R128 gains, embedded picture location
 (offset and length only), lyrics location. Parsers are fuzzed and never read
@@ -514,9 +514,8 @@ Should eight halves be lost all the same it goes one step lower, and only at
   15 % aimed at; Opus runs at 144 MHz or more). Keeping whole samples left
   9.9 ms (voices below 100 Hz up to 8 dB rougher), half the side again gained
   1 dB at 75 Hz for half the stereo bandwidth.
-* **Feature `speed`** of the firmware is **off by default** until PG-4 is
-  in (2026-12-25): with read aloud and RAM-1 the room for code falls below
-  its floor (sizes in docs/status-inbox/AU-6.md). Without it the menus do
+* **Feature `speed`** of the firmware is on by default since PG-4 (2026-12-25).
+  Without it the menus do
   not offer Speed; the simulator and the web player have it. The fades and
   the silence after an underrun do not depend on it. `cargo clippy -p
   firmware --features speed` keeps it building.
@@ -793,6 +792,18 @@ only a window is in RAM. Shuffle is a keyed permutation of the index range
 (a 4-round Feistel network with cycle walking), so any queue length shuffles
 with O(1) memory, "previous" works exactly, and the order survives a restart
 via the stored seed. "Play next" and "Add to queue" edit the file.
+
+As built, all 256 items are in RAM, 10 bytes each (`orpheus_player::queue::
+Item`): the locator and 16 bits of the file name's hash. The entry alone does
+not say which file it is: a deleted file's entry goes to the next new file.
+An item whose entry is free or has another name is passed over with the
+notice "Song not found", in Up next it is "?", and it does not go into a playlist
+made from the queue. Names come from where the item comes from (folder,
+library, playlist); an item added from a file's menu, and the rest of a
+folder with more than 256 songs, get theirs from the card in the next pause,
+before the card goes to a computer or the player goes off, or when the file
+is deleted on the player; not before the first song (up to 560 sectors). `queue.bin` (`YQU2`) holds the
+names; the older `YQU1` is read, its items without names.
 
 ### 6.6 Playlists
 

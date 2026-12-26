@@ -356,6 +356,7 @@ mod tests {
             Str::TapeStarted,
             Str::TapeStopped,
             Str::TrackMissing,
+            Str::SongNotFound,
             Str::UpdBattery,
             Str::UpdKeepOn,
             Str::AddedToPlaylist,

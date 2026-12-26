@@ -1380,7 +1380,7 @@ accepted run is a finding.
 
 **As built (MEAS-1, MEAS-2, MEAS-4; host only, 2026-12-26; nothing has run on
 the player and no real input has been recorded; docs/dev/how-to/measure.md is
-the owner's page, docs/status-inbox/MEAS.md has the bytes and the first steps
+the owner's page, docs/STATUS.md (2026-12-26, MEAS) has the bytes and the first steps
 on the player).**
 
 *Plan file* (`/.orpheus/meas/plan.bin`, `orpheus_meas::plan`, at most 4 KiB): a

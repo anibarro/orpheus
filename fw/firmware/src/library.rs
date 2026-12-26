@@ -41,7 +41,7 @@ use embassy_futures::select::{select, select3};
 use embassy_time::Timer;
 use orpheus_apps::browse::EntryKind;
 use orpheus_apps::services::{DirId, FileRef, LibKind, LibList, LibNow, LibraryState, Listing, RECENT_ROWS};
-use orpheus_fs::{DirEntry, Locator};
+use orpheus_fs::DirEntry;
 use orpheus_index::card::{CardIo, Handles, Mode, Place};
 use orpheus_index::{FileName, LetterTable};
 use orpheus_library::card::{CardTags, TagState};
@@ -49,6 +49,7 @@ use orpheus_library::{
     Config, FindStep, Item, ItemKind, LIBRARY_DIR, Library, List, Progress, SampleStep, StrRef, Suspended,
     TrackRef,
 };
+use orpheus_player::queue::Item as Queued;
 
 use crate::media::{self, Io, QUEUE, Server, Vol, WINDOW};
 
@@ -639,7 +640,7 @@ fn fill_queue(
     lib: &Library,
     list: LibList,
     start: Option<u32>,
-    queue: &mut [Locator; QUEUE],
+    queue: &mut [Queued; QUEUE],
 ) -> (u32, Option<u32>) {
     let l = List::from(list);
     let mut s = io.store();
@@ -652,7 +653,7 @@ fn fill_queue(
     let first = if n <= q { 0 } else { at.saturating_sub(q / 2).min(n - q) };
     let mut k = 0usize;
     let _ = lib.queue(&mut s, l, first, q.min(n), |t| {
-        queue[k] = t.locator();
+        queue[k] = t.into();
         k += 1;
         k < QUEUE
     });
@@ -681,11 +682,11 @@ fn fill_sample(
     io: &Io<'_, '_>,
     lib: &Library,
     st: &mut SampleStep,
-    queue: &mut [Locator; QUEUE],
+    queue: &mut [Queued; QUEUE],
     k: &mut usize,
 ) -> bool {
     lib.sample_step(&mut io.store(), st, SAMPLE_ROWS, |t| {
-        queue[*k] = t.locator();
+        queue[*k] = t.into();
         *k += 1;
         *k < QUEUE
     })

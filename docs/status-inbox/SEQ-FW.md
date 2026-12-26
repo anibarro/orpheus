@@ -224,6 +224,17 @@ After the merge: `cargo test --workspace` 3,261 passed, 0 failed, 14 ignored
 features), `settings-matrix`, `site`, xtask's tests pass. Firmware: the table
 under "Numbers"; `bank-run` was not possible, as `seq` does not link.
 
+## "Stop recording?" and contrast (2026-12-26)
+
+* Making or opening a project while the Recorder records asks "Stop
+  recording?" first (05 §7.3.1).
+* Every text of the Sequencer has at least 4.5:1 in all five themes: the
+  pattern number, the focused track, the note and Live's next pattern use
+  `Palette::accent_text`, track names the text colour. A track that is not
+  heard (muted, or another is solo) is in the dim text colour, struck
+  through, so that it does not depend on colour. The Sequencer's exemption in
+  `regress_texts_too_faint` is gone.
+
 ## For the lead: on the player (volume low; no recording of the room)
 
 Build with `--features seq`; back up the card's `/.orpheus/seq/` if it exists.

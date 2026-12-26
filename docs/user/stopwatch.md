@@ -69,7 +69,13 @@ A **bell** shows while an alarm is on, a timer runs or an alarm is
 snoozed. A **dot** shows while the stopwatch runs. Auto-off waits while
 the stopwatch or the timer runs.
 
+An alarm and the timer beep through the headphone jack at the player's
+volume: **at volume 0 they are silent**. They also sound while the
+[Recorder](recorder.md) records or a [radio tape](tapes.md) runs, and the
+recording goes on (not yet checked on the player).
+
 ## The player must be on
+
 
 An alarm does **not** wake the player from off yet: it rings only while
 the player is on (the screen may be off). The Alarm tab says "Rings only

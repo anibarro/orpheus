@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Developer images: the tapes go to `/.orpheus/test/radio`.
+test-folder = []
+
 [dependencies]
 orpheus-apps = { path = "../orpheus-apps" }
 orpheus-fs = { path = "../orpheus-fs" }

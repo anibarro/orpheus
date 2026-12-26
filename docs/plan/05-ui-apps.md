@@ -547,8 +547,8 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   track's own time; a gapless join stays gapless. A MIDI file, and one
   whose decoder leaves the stretch no memory (04 §5.1 lists them), play at 1×
   and the row then shows 1.0× (`PlayerState::fixed_speed`). In the firmware
-  Speed is its feature `speed`, off by default until PG-4 (04 §5.1): the
-  player does not offer it yet. A track whose decoder does not keep up goes on
+  Speed is its feature `speed`, on since PG-4 (04 §5.1).
+  A track whose decoder does not keep up goes on
   at the nearest lower speed that works, with a notice ("Too fast, now 1.5×"),
   and the row shows that speed (`PlayerState::max_speed`; DSP-96). One whose
   sample rate asks too much is skipped with "Sample rate too high".
@@ -599,7 +599,7 @@ point of the change. Swapping two UI elements."
   state, queue place, album, times).
 
 **As built (UI-4b, 2026-12-25; host, simulator; in the firmware the feature
-`playlists`, on since PG-4, not run on the player; formats, storage and card work: 04 §6.6).**
+`playlists`, on since PG-4, run on the player 2026-12-25; formats, storage and card work: 04 §6.6).**
 
 * **Root list** in the order above (Folders now before Recently added).
   Playlists and Folders need no library.
@@ -1012,8 +1012,8 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   ends for them). Cancel leaves the tape running; Stop ends it and then
   does what was asked for (`UiRequests::ask`: the shell delivers the event
   again). The question says that the song in progress is not kept when
-  Partial songs is off (`screens::tape_stop_text`). The Sequencer does
-  not ask yet.
+  Partial songs is off (`screens::tape_stop_text`). The Sequencer
+  asks when a project is made or opened (§7.16).
 * **Firmware**: `tape.rs`, a mode of the card task beside `rec`
   (requests through `rec::REQ`: `Cmd::Tape`, Pause, Resume, Stop). The
   capture (the recorder's `Capture` on the FM input, stereo) and the card
@@ -2123,8 +2123,8 @@ click.
   Text in the accent colour is `Palette::accent_text` (lifted on dark
   backgrounds), a focused row's value is as bright as its name, a button
   that deletes has `danger_text`, with the focus `Bg` on `Warning`. The
-  golden scenes are measured as drawn (`regress_texts_too_faint`); only the
-  Sequencer's grid and keys are fainter still.
+  golden scenes are measured as drawn (`regress_texts_too_faint`), the
+  Sequencer's too.
 * **Reduced motion** = Animations (`0x0308`) off, as before for the
   marquees, now also: the spinner is a still ring
   (`widgets::misc::draw_spinner`), the paused recorder's dot and the alarm
@@ -2842,7 +2842,8 @@ host and simulator.** In the firmware as SEQ-1. Module docs of
   and `SEQnn.MID` next to the project (CLAUDE.md rule 5).
 * **Screens** (`screens::seq`): the grid shows 8 of the 10 tracks (the
   synth tracks scroll in below; their cells as drums', chords dotted,
-  locked steps with a green corner; the footer adds a synth step's note);
+  locked steps with a green corner; the footer adds a synth step's note;
+  the name of a track that is not heard is grey and struck through);
   its menu adds Sound, Keys and More › Live, Song, Export WAV, Export
   MIDI (a menu holds 12 items). *Step* adds note, length and chord for
   synth tracks and the three lock rows (◀▶ lock from the track's own
@@ -2929,7 +2930,9 @@ played.
   chorus's line (4 KB, `Engine::chorus_memory`): a project sends nothing to
   the chorus.
 * **Who ends whom.** New and Open stop music (its place is kept), the
-  radio, a recording, the Jack tools and the USB sound card. Play, a
+  radio, the Jack tools and the USB sound card, and a tape or a recording
+  after "Stop recording?" (`screens::end_capture`; Play and the exports need
+  no question, as no project is open beside a recording). Play, a
   recording, the cable's card reader, storage care, a firmware update and
   the power-off end the Sequencer: it stops, saves the project if it changed
   and closes it; its screens go back to the list. The radio only stops the

@@ -996,6 +996,7 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                         lang.get(Str::ApeLevelTooHigh)
                     }
                     ServiceEvent::Other { value: player_event::RATE, .. } => lang.get(Str::RateTooHigh),
+                    ServiceEvent::Other { value: player_event::MISSING, .. } => lang.get(Str::SongNotFound),
                     ServiceEvent::Other { value, .. } => {
                         b.push_str(lang.get(Str::TooFastNow));
                         b.push(' ');

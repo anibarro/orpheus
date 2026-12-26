@@ -3,9 +3,10 @@
 //! old values or the new ones, never none.
 
 use orpheus_fs::host::{CowDisk, FaultyDisk, RamDisk, block_on};
-use orpheus_fs::{CacheSlot, FsKind, Locator, MountOptions, OpenMode, Volume};
-use orpheus_player::card::{PLAYER_FILE, QUEUE_FILE, Saved, save_queue, save_store};
+use orpheus_fs::{CacheSlot, DirEntry, Error, FsKind, MountOptions, OpenMode, Volume};
+use orpheus_player::card::{PLAYER_FILE, QUEUE_FILE, Saved, name_items, open_item, save_queue, save_store};
 use orpheus_player::image::{IMAGE_LEN, StoreImage, decode_queue, queue_file_len};
+use orpheus_player::queue::{Item, put_in_order, queue_dir};
 use orpheus_player::store::{AutoMarks, Bookmark, Key, PlayerStore, ResumeRecord, load_resume};
 use orpheus_player::{Config, Player, TrackRef};
 
@@ -65,8 +66,8 @@ fn every_cut(
     }
 }
 
-fn locs(seed: u32, n: usize) -> Vec<Locator> {
-    (0..n as u32).map(|i| Locator { dir: seed + i / 9, index: 3 * i }).collect()
+fn locs(seed: u32, n: usize) -> Vec<Item> {
+    (0..n as u32).map(|i| Item { dir: seed + i / 9, index: 3 * i, name: (seed ^ i) as u16 }).collect()
 }
 
 /// Bug (2026-12-26): the queue's file was emptied and written again: a power
@@ -75,11 +76,11 @@ fn locs(seed: u32, n: usize) -> Vec<Locator> {
 fn regress_queue_lost_by_a_power_cut() {
     for (a, b) in [(10, 256), (256, 10), (20, 20), (256, 256)] {
         let (old, new) = (locs(100, a), locs(900, b));
-        let save = |l: Vec<Locator>| {
+        let save = |l: Vec<Item>| {
             move |v: &mut Vol<'_>| block_on(save_queue(v, &l, &mut vec![0; queue_file_len(256)]))
         };
         every_cut(&format!("queue of {a}, then {b}"), save(old.clone()), save(new.clone()), |v| {
-            let mut out = vec![Locator { dir: 0, index: 0 }; 256];
+            let mut out = vec![Item::EMPTY; 256];
             let n = decode_queue(&whole(v, QUEUE_FILE), &mut out)?.len as usize;
             [&old, &new].iter().position(|l| l[..] == out[..n]).map(|i| i == 1)
         });
@@ -177,4 +178,156 @@ fn a_full_card_is_told_once() {
         assert_eq!(save(v, &mut store, &two, false), Saved::Yes);
         assert_eq!(read(v), two);
     });
+}
+
+fn queue_of(v: &mut Vol<'_>, dir: &str) -> Vec<Item> {
+    let mut q = vec![];
+    block_on(queue_dir(v, dir, |t| q.push(Item::from(t)))).unwrap();
+    q
+}
+
+fn write(v: &mut Vol<'_>, path: &str) {
+    let mut f = block_on(v.open(path, OpenMode::Create)).unwrap();
+    block_on(v.write(&mut f, path.as_bytes())).unwrap();
+    block_on(v.close(f)).unwrap();
+}
+
+/// What the queue item plays: its file's name.
+fn plays(v: &mut Vol<'_>, i: Item) -> Option<String> {
+    let mut e = DirEntry::new();
+    match block_on(open_item(v, i, &mut e)) {
+        Ok(()) => Some(e.name().to_owned()),
+        Err(Error::NotFound) => None,
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+/// Bug (2026-12-26): a song in the queue was deleted (in Files, or on a
+/// computer) and a new file, a tape or a recording for one, took its
+/// directory entry: the queue played that file in its place, and Up next
+/// showed its name. The item is passed over now; so it is after a restart,
+/// with the queue from the card.
+#[test]
+fn regress_queue_played_the_file_that_took_a_deleted_songs_place() {
+    for kind in [FsKind::Fat32, FsKind::ExFat] {
+        mounted(card(kind), None, |v| {
+            for d in ["/.orpheus", "/.orpheus/m"] {
+                block_on(v.create_dir(d)).unwrap();
+            }
+            for n in ["one.mp3", "two.mp3", "six.mp3"] {
+                write(v, &format!("/.orpheus/m/{n}"));
+            }
+            let q = queue_of(v, "/.orpheus/m");
+            assert!(block_on(save_queue(v, &q, &mut [0; 256])));
+            block_on(v.remove("/.orpheus/m/two.mp3")).unwrap();
+            assert_eq!(plays(v, q[1]), None);
+            write(v, "/.orpheus/m/new.mp3");
+            // The new file has the old one's place, or this tests nothing.
+            let now = queue_of(v, "/.orpheus/m");
+            assert_eq!(now[1].locator(), q[1].locator(), "{kind:?}");
+            assert_eq!(plays(v, now[1]).as_deref(), Some("new.mp3"));
+
+            let mut back = [Item::EMPTY; 8];
+            let n = decode_queue(&whole(v, QUEUE_FILE), &mut back).unwrap().len as usize;
+            for q in [&q[..], &back[..n]] {
+                let got: Vec<_> = q.iter().map(|&i| plays(v, i)).collect();
+                assert_eq!(got, [Some("one.mp3".into()), None, Some("six.mp3".into())], "{kind:?}");
+            }
+        });
+    }
+}
+
+/// A queue in the listing's order keeps the names the card gave; what has
+/// none (a folder longer than the queue, a single file from a menu) gets it
+/// from the card.
+#[test]
+fn queue_items_have_their_names() {
+    mounted(card(FsKind::ExFat), None, |v| {
+        for d in ["/.orpheus", "/.orpheus/m"] {
+            block_on(v.create_dir(d)).unwrap();
+        }
+        for i in [5, 2, 4, 1, 3] {
+            write(v, &format!("/.orpheus/m/{i}.mp3"));
+        }
+        let disk = queue_of(v, "/.orpheus/m");
+        let mut sorted = disk.clone();
+        sorted.sort_by_key(|&i| plays(v, i));
+        for room in [5, 3] {
+            let mut q = disk[..room].to_vec();
+            for (n, i) in sorted.iter().take(room).enumerate() {
+                put_in_order(&mut q, n, i.locator());
+            }
+            let unnamed = q.iter().filter(|i| i.name == Item::UNNAMED).count();
+            assert_eq!(unnamed > 0, room == 3);
+            block_on(name_items(v, &mut q));
+            assert_eq!(q, sorted[..room]);
+        }
+    });
+}
+
+/// A card that counts the sectors read.
+struct Counting(CowDisk, u32);
+
+impl orpheus_fs::BlockDevice for Counting {
+    type Error = <CowDisk as orpheus_fs::BlockDevice>::Error;
+    async fn read(&mut self, lba: u32, buf: &mut [orpheus_fs::Sector]) -> Result<(), Self::Error> {
+        self.1 += buf.len() as u32;
+        self.0.read(lba, buf).await
+    }
+    async fn write(&mut self, lba: u32, buf: &[orpheus_fs::Sector]) -> Result<(), Self::Error> {
+        self.0.write(lba, buf).await
+    }
+    fn sector_count(&self) -> u32 {
+        self.0.sector_count()
+    }
+}
+
+/// What the names of a queue cost before the first song (the coordinator's
+/// question, 2026-12-26): a folder of more songs than the queue holds, in an
+/// order that has nothing to do with the card's. Measured then on a card of
+/// 32 GiB, sectors read on FAT32 and exFAT: 300 songs 102 and 81, 2,000 songs
+/// 556 and 414. So the firmware reads them in a pause (`audio::name_queue`);
+/// here 300 songs, that it does not get worse.
+#[test]
+fn what_the_names_of_a_long_folder_cost() {
+    let songs = 300u32;
+    for kind in [FsKind::Fat32, FsKind::ExFat] {
+        let ((), disk) = mounted(card(kind), None, |v| {
+            block_on(v.create_dir("/.orpheus")).unwrap();
+            block_on(v.create_dir("/.orpheus/m")).unwrap();
+            for i in 0..songs {
+                // The order on the card: 0, 1, 2 …; by name another one.
+                let name = i * 7919 % 10_007;
+                write(v, &format!("/.orpheus/m/{name:05} Artist name - Title.mp3"));
+            }
+            block_on(v.flush()).unwrap();
+        });
+        let mut cache = vec![CacheSlot::EMPTY; 8];
+        let vol = Volume::mount(Counting(disk, 0), &mut cache, MountOptions::default());
+        let mut vol = block_on(vol).unwrap();
+        let mut all = Vec::new();
+        let mut cur = block_on(vol.open_dir("/.orpheus/m")).unwrap();
+        let mut e = DirEntry::new();
+        while block_on(vol.read_dir(&mut cur, &mut e)).unwrap() {
+            all.push((e.name().to_string(), Item::new(e.locator(), e.name())));
+        }
+        assert_eq!(all.len(), songs as usize);
+        let mut q: Vec<Item> = all.iter().take(256).map(|a| a.1).collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        for (n, a) in all.iter().take(256).enumerate() {
+            put_in_order(&mut q, n, a.1.locator());
+        }
+        let unnamed = q.iter().filter(|i| i.name == Item::UNNAMED).count();
+        let (mut reads, mut hits) = (0, 0);
+        for some in q.chunks_mut(1).filter(|i| i[0].name == Item::UNNAMED) {
+            let before = vol.device().1;
+            block_on(name_items(&mut vol, some));
+            let n = vol.device().1 - before;
+            reads += n;
+            hits += u32::from(n == 0);
+        }
+        println!("{kind:?}: {unnamed} names, {reads} sectors read, {hits} from the cache alone");
+        assert!(unnamed > 50 && reads <= 2 * unnamed as u32);
+        assert!(q.iter().zip(&all).all(|(i, a)| *i == a.1));
+    }
 }

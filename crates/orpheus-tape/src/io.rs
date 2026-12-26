@@ -80,7 +80,10 @@ pub const READ_BYTES: usize = READ_FRAMES * 2 * CHANNELS as usize;
 pub const FADE_MS: u64 = 1000;
 /// The write prefix while a song is written (`orpheus-fs` refuses
 /// anything outside it), and the volume's usual one.
+#[cfg(not(feature = "test-folder"))]
 pub const SONG_PREFIX: &str = "/Recordings";
+#[cfg(feature = "test-folder")]
+pub const SONG_PREFIX: &str = "/.orpheus";
 pub const HOME_PREFIX: &str = "/.orpheus";
 
 /// The stage's bytes (the caller's RAM; on the device a slice of the card

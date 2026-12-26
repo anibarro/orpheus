@@ -2080,6 +2080,8 @@ pub mod player_event {
     pub const APE_LEVEL: u32 = 1;
     /// A file was skipped: the player cannot decode its sample rate in time.
     pub const RATE: u32 = 2;
+    /// A file was skipped: it is not on the card any more.
+    pub const MISSING: u32 = 3;
     /// From here on: the speed (percent) this track goes on at, for the one
     /// asked for is too fast for it.
     pub const SPEED: u32 = 100;

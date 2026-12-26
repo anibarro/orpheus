@@ -2,9 +2,8 @@
 //! Class 2.0 (high speed) and 1.0 (full speed, older hosts) device.
 //!
 //! The controller serves it (measured 2026-12-25, UAC-0: isochronous OUT,
-//! feedback and IN at once at high speed; `docs/status-inbox/
-//! UAC-0-results.md`). Streaming at full speed (USB Audio 1.0) is not
-//! measured yet.
+//! feedback and IN at once at high speed; docs/STATUS.md, 2026-12-25, UAC).
+//! Streaming at full speed (USB Audio 1.0) is not measured yet.
 //!
 //! **Volume.** The controller has four data FIFOs and two interrupt
 //! endpoints cannot share one (U-USB-16), so beside playback, feedback

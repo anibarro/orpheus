@@ -285,10 +285,9 @@ fn flac_comments_and_picture() {
     assert_eq!(read_ring(&f, Format::Flac, 200, 3), t);
 }
 
-#[test]
-fn wav_info() {
+fn wav_with_info(tags: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let mut info = b"INFO".to_vec();
-    for (id, v) in [(b"INAM", &b"Wav name\0"[..]), (b"IART", b"Wav artist\0"), (b"ITRK", b"4\0")] {
+    for &(id, v) in tags {
         info.extend_from_slice(id);
         info.extend_from_slice(&(v.len() as u32).to_le_bytes());
         info.extend_from_slice(v);
@@ -305,8 +304,31 @@ fn wav_info() {
     f.extend_from_slice(b"LIST");
     f.extend_from_slice(&(info.len() as u32).to_le_bytes());
     f.extend_from_slice(&info);
+    f
+}
+
+#[test]
+fn wav_info() {
+    let f = wav_with_info(&[(b"INAM", b"Wav name\0"), (b"IART", b"Wav artist\0"), (b"ITRK", b"4\0")]);
     let t = read(&f, Format::Wav);
     assert_eq!((t.title.as_str(), t.artist.as_str(), t.track), ("Wav name", "Wav artist", 4));
+}
+
+/// Bug (2026-12-26): a WAV's `INFO` texts, which most programs write in
+/// UTF-8, were read in the code page: "GymnopÃ©die" in the song list.
+#[test]
+fn regress_utf8_in_a_wavs_info_was_read_as_latin1() {
+    let title = |v: &[u8]| read(&wav_with_info(&[(b"INAM", v)]), Format::Wav).title;
+    assert_eq!(title("Gymnopédie No. 1\0".as_bytes()).as_str(), "Gymnopédie No. 1");
+    assert_eq!(title("Gymnopédie\0\u{1}\0".as_bytes()).as_str(), "Gymnopédie");
+    // The code page as before.
+    assert_eq!(title(b"Gymnop\xE9die\0").as_str(), "Gymnopédie");
+    assert_eq!(title(b"Caf\xE9\0").as_str(), "Café");
+    assert_eq!(title(b"\xE9\0").as_str(), "é");
+    // Longer than the reader's buffer, cut inside a character.
+    let mut long = b"a".to_vec();
+    long.extend_from_slice("é".repeat(crate::SCRATCH).as_bytes());
+    assert!(title(&long).as_str().starts_with("aéé"));
 }
 
 #[test]

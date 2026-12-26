@@ -54,7 +54,7 @@ resident_bytes = 61440          # 60 KiB
 # 2026-12-25 (RAM-1): not ratcheted down to the measured value. The room is
 # what the package was for: the features being built (playback speed, read
 # aloud, playlists, jack tools, the sequencer) claim it, each with its own
-# measured number here. The numbers: docs/status-inbox/RAM-1.md.
+# measured number here. The numbers: docs/STATUS.md (2026-12-25, RAM-1).
 bss_bytes = 147456              # 144 KiB
 caches_bytes = 8192
 # The plan's figure. As built the pool is 80 KiB inside `bss_bytes`

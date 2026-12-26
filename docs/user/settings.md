@@ -11,8 +11,8 @@ or changes, Back goes up a level.
 | Group | What is in it | State |
 |---|---|---|
 | **Sound** | Equaliser, balance, bass, crossfeed, channel mode (stereo, mono, swapped), ReplayGain, volume limit, key click, fade on pause | Works |
-| **Playback** | Shuffle, repeat, gapless, auto resume, seek step, [speed](now-playing.md), bookmark long files, tag code page | Works; speed not yet checked |
-| **Display** | Brightness, backlight, auto-lock, theme, accent colour, screen saver (a dim clock), animations, rotate 180°, show clock (status bar), list roll-around, Home screen apps | Works; [wallpaper](pictures.md) not yet checked |
+| **Playback** | Shuffle, repeat, gapless, auto resume, seek step, [speed](now-playing.md), bookmark long files, tag code page | Works; speed not yet judged by ear |
+| **Display** | Brightness, backlight, auto-lock, theme, accent colour, screen saver (a dim clock), animations, rotate 180°, show clock (status bar), list roll-around, Home screen apps | Works; [wallpaper](pictures.md) not yet tried on the player |
 | **Power** | [Power mode](power.md), sleep timer, auto off, keys if locked (none, volume, volume and playback), battery | Auto-off and low-battery switch-off are **being checked** unplugged |
 | **Date and time** | Time, date, 24-hour clock, the date's format, time zone, clock correction (seconds a day), set from radio (RDS) | Works; the clock has stopped after some restarts (known issue: set it again) |
 | **Bluetooth** | On/off, device name, reconnect | See [Bluetooth](bluetooth.md). No Output choice: the headphone jack stays on while Bluetooth plays |
@@ -20,7 +20,7 @@ or changes, Back goes up a level.
 | **Recording** | Format, quality, gain, voice start, auto split, monitor, low cut (the microphone) | See [Recorder](recorder.md); monitor is **in progress** |
 | **USB** | On connect (ask, charge only, file transfer, keyboard, last disk image), read-only card, dev channel (the developer connection), keyboard (its layout), keypad digits, Then Enter | Works |
 | **Language** | English; Russian and Japanese | English on the player; the others run in the simulator and are **in progress** on the player |
-| **Storage** | Card info, rebuild library, clear caches, check card, format card | The last three are new, **being checked** ([below](#storage)) |
+| **Storage** | Card info, rebuild library, clear caches, check card, format card | Clear caches and Format card ran on the player; a person's check is open (user check 38) ([below](#storage)) |
 | **System** | About, update firmware, diagnostics, factory reset, recovery mode | Works; diagnostics **being checked** |
 | **Accessibility** | Text size, hold delay, key rate (repeat), [screen reader and speech](screen-reader.md) | See [Accessibility](accessibility.md) |
 
@@ -35,9 +35,7 @@ and Black/white.
 **List roll-around** (on at first): Down on a list's last row goes to
 the first, Up on the first to the last; a held key stops at the end.
 
-**Home screen** chooses which apps Home shows. A player set up before
-Books existed keeps its old choice, so Books stays hidden until you
-switch it on here.
+**Home screen** chooses which apps Home shows; all at first.
 
 **Key click**: a click for each press (or presses and holds). **Fade on
 pause**: the music fades out in 60 ms.

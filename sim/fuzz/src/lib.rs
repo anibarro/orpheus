@@ -211,7 +211,9 @@ pub fn ui_keys(data: &[u8]) {
         }
         let cmd = command(op[0], op[1], op[2]);
         let hold_ms = cmd.strip_prefix("hold:back:").and_then(|ms| ms.parse().ok()).unwrap_or(0);
-        let back_home = back_must_lead_home(hold_ms, sim.mapper.timing.hold, &held)
+        // The mapper takes a changed hold delay with the next key edge: this one.
+        let hold = orpheus_apps::services::key_timing(&sim.sys).hold;
+        let back_home = back_must_lead_home(hold_ms, hold, &held)
             && !sim.shell.dialog_open()
             && !sim.shell.gate.locked
             && !sim.a11y.as_ref().is_some_and(|a| a.chords.active())

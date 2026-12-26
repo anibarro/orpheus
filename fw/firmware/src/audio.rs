@@ -4107,19 +4107,30 @@ async fn trace_write(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
 pub(crate) use orpheus_dsp::alert::Beeps;
 use orpheus_dsp::alert::SINE;
 
+/// The DAC for an alert, its DMA stopped or (`runs`) already playing at the
+/// rate it has: sets the sample rate and returns it; the volume is as the user
+/// left it. The one place for both sounds of an alert, the idle loop's
+/// ([`alert_tone`]) and the one beside a recording (`alarm::Sound`): a level of
+/// its own is set here, and taken back at the end of `alert_tone` and in
+/// `Sound::stop`.
+fn alert_dac(runs: bool) -> u32 {
+    let rate = match RATE.load(Ordering::Relaxed) {
+        0 => 44_100,
+        r => r,
+    };
+    if !runs {
+        dac::set_rate(rate);
+    }
+    rate
+}
+
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
 /// for the card task (it comes back to sound on). At most a minute (the
 /// UI ends the ringing then).
 #[inline(never)]
 async fn alert_tone(out: &mut PcmOut) {
-    let rate = match RATE.load(Ordering::Relaxed) {
-        0 => 44_100,
-        r => r,
-    };
-    if !out.running {
-        dac::set_rate(rate);
-    }
+    let rate = alert_dac(out.running);
     let mut beeps = Beeps::new(rate);
     let t0 = time::now_us();
     while ALERT.load(Ordering::Relaxed) && !work_waiting() && time::now_us() - t0 < 61_000_000 {
@@ -4789,8 +4800,7 @@ pub async fn audio() {
                 DropApart::new(r).await;
             }
             Idle::Tape(cfg, khz) => {
-                let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)));
-                Apart(alarm::beside(tape)).await;
+                Apart(tape_mode(v, arena, srv, cfg, khz)).await;
             }
             #[cfg(feature = "seq")]
             Idle::Seq => Apart(seq::run(v, srv, &mut ring, arena)).await,
@@ -4900,6 +4910,19 @@ async fn resume_at_start(srv: &mut Server) {
     if media::opts() & media::opt::RESUME != 0 && srv.resume_at_start() {
         atj2157_hal::log::line(t!(b"audio: resuming paused"));
     }
+}
+
+/// The radio's tape. Not in the task's own poll: that runs at every half of
+/// playback (`play-pcm` of hot.toml).
+async fn tape_mode(
+    vol: &mut Volume<'static, Card>,
+    arena: &mut [u8],
+    srv: &mut Server,
+    cfg: orpheus_tape::Config,
+    khz: u32,
+) {
+    let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(vol, arena, srv, cfg, khz)));
+    Apart(alarm::beside(tape)).await;
 }
 
 /// The idle loop: requests, developer commands and background work until a

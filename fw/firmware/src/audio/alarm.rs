@@ -18,7 +18,7 @@ use embassy_futures::select::{Either, select};
 use embassy_time::Timer;
 use orpheus_dsp::alert::{BEEP_MS, LOOP_MAX, Ringer, fill, loop_frames};
 
-use super::{ALERT, CLICK_AT, DAC_CH, DmaCh, PCM_ADDR, RATE, dac_irq, speech};
+use super::{ALERT, CLICK_AT, DAC_CH, DmaCh, PCM_ADDR, alert_dac, dac_irq, speech};
 
 /// Longer than one lap of the loop (12 ms at 8 kHz): silence has reached the
 /// DAC before the DMA stops.
@@ -53,11 +53,7 @@ impl Sound {
     }
 
     fn start(&mut self) {
-        self.rate = match RATE.load(Relaxed) {
-            0 => 44_100,
-            r => r,
-        };
-        dac::set_rate(self.rate);
+        self.rate = alert_dac(false);
         self.put(false);
         // SAFETY: channel 5 is the card task's, which plays nothing now.
         let ch = unsafe { DmaCh::steal(DAC_CH) };

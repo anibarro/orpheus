@@ -283,9 +283,10 @@ async fn step_once(
     let lent = scratch.is_some();
     let face: &Face = sh.params.as_ref().map_or(&FACES[0], Face::of_params);
     let changed = desk.step_with(sh, vol, t, face, scratch).await;
+    let (any, idle) = desk.left(sh, changed);
+    WORK.store(any, Ordering::Release);
+    IDLE_WORK.store(idle, Ordering::Release);
     if !changed {
-        WORK.store(false, Ordering::Release);
-        IDLE_WORK.store(desk.needs_scratch(sh) || desk.wants_mkdir(), Ordering::Release);
         // The clock floor the work had while a track played.
         crate::audio::books_boost(false);
     }

@@ -2529,7 +2529,9 @@ checked in a linked image (see STATUS), not run on the player.
   and a lent step after one is a step without the scratch first (an entry
   half decoded starts again, never from a window someone overwrote).
 * **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`;
-  pausing keeps the decoder in the arena, so it says Stop).
+  pausing keeps the decoder in the arena, so it says Stop). `waiting` is set
+  by the second step in a row without the scratch (the idle loop takes one
+  after it gave the arena away) and that step reports a change.
 * **USB hand-over** (`Desk::suspend`, `Shelf::card_back`): the reading state
   and the files jobs left are written and the cache flushed before the
   card goes; afterwards the desk starts afresh and the open book opens

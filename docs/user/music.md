@@ -39,14 +39,13 @@ card is changed.
 ## Playing
 
 * **Formats**: MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI
-  files (below). AAC, ALAC, WavPack and Monkey's Audio (APE) are **in
-  progress**: their decoders are built, but the player's firmware has no
-  room for them yet.
-* **WavPack** (`.wv`, once it is in): lossless and hybrid, mono and stereo.
-  `.wvc` correction files are not used. DSD and surround do not play.
-* **Monkey's Audio** (`.ape`, once it is in): levels Fast, Normal and High,
-  made with version 3.99 or later. Extra High and Insane need more than the
-  player has and are skipped. Seeking is slower than in other formats.
+  files (below). New, not yet checked on the player: AAC and ALAC
+  (`.m4a`, `.mp4`, `.aac`), WavPack, Monkey's Audio.
+* **WavPack** (`.wv`): lossless and hybrid, mono and stereo. `.wvc`
+  correction files are not used. DSD and surround do not play.
+* **Monkey's Audio** (`.ape`): levels Fast, Normal and High, made with version
+  3.99 or later. Extra High and Insane need more than the player has and are
+  skipped. Seeking is slower than in other formats.
 * **Gapless**: consecutive tracks join without a gap. MP3 joins are clean;
   the first FLAC join after a queue starts can tick (known issue).
 * **Resume**: the player remembers the queue and the position when it is
@@ -70,6 +69,7 @@ enough, it leaves out the effects (chorus, delay, reverb) and then some
 notes rather than stop. The lyrics of `.kar` files show in the
 simulator; on the player that view is **in progress**.
 
-## Not on the player yet
+## Playlists and speed
 
-[Playlists](playlists.md), playback [speed](now-playing.md).
+Music › [Playlists](playlists.md), and [Speed](now-playing.md) in Now
+Playing's menu. New, not yet checked on the player.

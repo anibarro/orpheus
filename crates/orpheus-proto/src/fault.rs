@@ -86,6 +86,51 @@ impl Kind {
     }
 }
 
+/// `CFSR` address, and the MemManage part of it (write 1 to clear).
+pub const SCB_CFSR: u32 = 0xE000_ED28;
+pub const SCB_MMFAR: u32 = 0xE000_ED34;
+pub const CFSR_MEM: u32 = 0xFF;
+/// `MMARVALID`: `MMFAR` holds the address of the data access.
+pub const CFSR_MMARVALID: u32 = 1 << 7;
+/// `MSTKERR`: stacking the exception frame faulted.
+pub const CFSR_MSTKERR: u32 = 1 << 4;
+
+/// What the core says about a MemManage fault. `MMFAR` means something only
+/// while `MMARVALID` is set, so both are read once, before the status is
+/// cleared, and whoever needs them later gets this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemStatus {
+    pub cfsr: u32,
+    pub mmfar: u32,
+}
+
+impl MemStatus {
+    /// Read the status without clearing it.
+    #[inline(always)]
+    pub fn read(mut rd: impl FnMut(u32) -> u32) -> Self {
+        Self { cfsr: rd(SCB_CFSR), mmfar: rd(SCB_MMFAR) }
+    }
+
+    /// Read the status, then clear its MemManage part.
+    #[inline(always)]
+    pub fn take(rd: impl FnMut(u32) -> u32, wr: impl FnOnce(u32, u32)) -> Self {
+        let s = Self::read(rd);
+        wr(SCB_CFSR, s.cfsr & CFSR_MEM);
+        s
+    }
+
+    /// Whether the fault is a stack overflow: a data access in the stack
+    /// guard `guard` (first address, end), a stacked frame there, or
+    /// stacking that failed.
+    #[must_use]
+    pub fn in_guard(&self, frame: u32, guard: (u32, u32)) -> bool {
+        let within = |a: u32| a >= guard.0 && a < guard.1;
+        (self.cfsr & CFSR_MMARVALID != 0 && within(self.mmfar))
+            || within(frame)
+            || self.cfsr & CFSR_MSTKERR != 0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FaultRecord {
     pub kind: u32,
@@ -194,6 +239,17 @@ impl FaultRecord {
         b
     }
 
+    /// The address a MemManage fault is about: of the data access when the
+    /// record has it, else of the instruction.
+    #[must_use]
+    pub fn mem_address(&self) -> Option<u32> {
+        (self.kind() == Some(Kind::MemManage)).then_some(if self.cfsr & CFSR_MMARVALID != 0 {
+            self.mmfar
+        } else {
+            self.pc
+        })
+    }
+
     #[must_use]
     pub fn kind(&self) -> Option<Kind> {
         Kind::from_word(self.kind)
@@ -238,6 +294,45 @@ pub fn cfsr_bits(cfsr: u32) -> impl Iterator<Item = &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bug 2026-12-25 (found on the player by PG-4's `bankjump`; since the
+    /// first pager): a fatal MemManage of a paged image was recorded with
+    /// `cfsr=0` and `mmfar=0xE000ED34`, the register's own address. The
+    /// pager's handler cleared `CFSR` first, and the record read both
+    /// registers again. The guard check read them too, so an access in the
+    /// stack guard was not named a stack overflow. This `SCB` answers as
+    /// the core does.
+    #[test]
+    fn regress_mem_fault_record_lost_its_status() {
+        use core::cell::Cell;
+        let cfsr = Cell::new(0x0000_0082u32); // DACCVIOL, MMARVALID
+        let rd = |a: u32| match a {
+            SCB_CFSR => cfsr.get(),
+            SCB_MMFAR if cfsr.get() & CFSR_MMARVALID != 0 => 0x0040_0000,
+            _ => a,
+        };
+        let s = MemStatus::take(rd, |a, v| {
+            assert_eq!(a, SCB_CFSR);
+            cfsr.set(cfsr.get() & !v);
+        });
+        assert_eq!(s, MemStatus { cfsr: 0x82, mmfar: 0x0040_0000 });
+        // What the record held before.
+        assert_eq!(MemStatus::read(rd), MemStatus { cfsr: 0, mmfar: SCB_MMFAR });
+        let r = FaultRecord {
+            kind: Kind::MemManage as u32,
+            pc: 0x0010_0846,
+            cfsr: s.cfsr,
+            mmfar: s.mmfar,
+            ..Default::default()
+        };
+        assert_eq!(FaultRecord::from_bytes(&r.to_bytes()).unwrap().mem_address(), Some(0x0040_0000));
+        assert!(s.in_guard(0x0013_7000, (0x003F_FF00, 0x0040_0100)));
+        assert!(!MemStatus::read(rd).in_guard(0x0013_7000, (0x003F_FF00, 0x0040_0100)));
+        // A fetch: the PC names it. Not a MemManage: no answer.
+        let f = FaultRecord { kind: Kind::MemManage as u32, pc: 0x007C_0000, cfsr: 1, ..Default::default() };
+        assert_eq!(f.mem_address(), Some(0x007C_0000));
+        assert_eq!(FaultRecord { kind: Kind::Panic as u32, ..f }.mem_address(), None);
+    }
     use std::vec::Vec;
 
     #[test]

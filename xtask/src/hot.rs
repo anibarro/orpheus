@@ -49,7 +49,8 @@ pub struct Func {
     pub label: String,
     pub bytes: u32,
     pub paged: bool,
-    /// Paged into the rodata window (cold code, PG-2): a cluster's path must
+    /// Paged into the rodata window (cold code, PG-2) or in a code bank
+    /// (PG-4: a call there costs faults every time): a cluster's path must
     /// not reach it.
     pub cold: bool,
     /// The `hot.toml` cluster that owns it (first match in file order).
@@ -186,7 +187,8 @@ pub struct WorkingSet {
     /// The lines of the `fits_with` clusters, whole (each is placed as one
     /// block beside this one: in the cache with it by design).
     pub with_lines: u32,
-    /// Reachable cold code (in the rodata window): `(label, bytes)`.
+    /// Reachable cold code (in the rodata window or a code bank):
+    /// `(label, bytes)`.
     pub cold: Vec<(String, u32)>,
 }
 
@@ -237,7 +239,7 @@ pub fn check(w: &WorkingSet, name: &str, budget: u32) -> Result<(), String> {
     if !w.cold.is_empty() {
         let first: Vec<String> = w.cold.iter().take(4).map(|o| format!("{} ({} B)", o.0, o.1)).collect();
         return Err(format!(
-            "cluster {name}: its path reaches {} cold functions (the rodata window, resident.toml [cold]): {}{}; keep them out of the path, out of [cold], or in the cluster",
+            "cluster {name}: its path reaches {} cold functions (the rodata window or a code bank, resident.toml [cold], [banks]): {}{}; keep them out of the path, out of [cold] and the banks, or in the cluster",
             w.cold.len(),
             first.join(", "),
             if w.cold.len() > 4 { ", …" } else { "" }
@@ -296,7 +298,8 @@ fn funcs(an: &Analysis, hot: &[Cluster]) -> Vec<Func> {
                 label: an.cg.names[i].clone(),
                 bytes: s.size,
                 paged: code && page.is_some(),
-                cold: code && matches!(page, Some(orpheus_pager::Page::Rodata(_))),
+                cold: code
+                    && matches!(page, Some(orpheus_pager::Page::Rodata(_) | orpheus_pager::Page::Bank(..))),
                 owner: if code {
                     hot.iter().find(|c| c.rank(s).is_some()).map(|c| c.name.clone())
                 } else {

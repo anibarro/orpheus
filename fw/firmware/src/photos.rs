@@ -32,7 +32,7 @@ use critical_section::Mutex;
 use embassy_time::Timer;
 use orpheus_apps::browse::EntryKind;
 use orpheus_apps::photos::{CELLS, THUMB_H, THUMB_W, cell, tint};
-use orpheus_apps::services::{FileRef, KEPT_TURNS, PicError, PicInfo, PicState};
+use orpheus_apps::services::{FileRef, KEPT_TURNS, PicError, PicInfo, PicSource, PicState};
 use orpheus_audio::{SeekSource, chore};
 use orpheus_fs::{DirEntry, Locator, OpenMode};
 use orpheus_img::marks::RowMarks;
@@ -386,8 +386,20 @@ async fn keep(vol: &mut Vol, fb: &[u16]) -> bool {
 /// Rows of the wallpaper read as one piece (8 KiB).
 const BAND: usize = 32;
 
+/// `j`, if it asks for the wallpaper. Before `pictures::serve_*` and in no
+/// bank (stack.toml `bank_free`): Home asks after every step of its focus,
+/// and Home changes no bank (02 §3.7).
+pub async fn wallpaper_job(vol: &mut Vol, j: &PicJob) -> bool {
+    let PicSource::Wallpaper { bg, alpha } = j.req.src else { return false };
+    if media::picture_start(j) {
+        let st = wallpaper(vol, j, bg, alpha).await;
+        media::picture_done(j, st);
+    }
+    true
+}
+
 /// The box's part of the wallpaper, mixed into `bg`.
-pub async fn wallpaper(vol: &mut Vol, j: &PicJob, bg: u16, alpha: u8) -> PicState {
+async fn wallpaper(vol: &mut Vol, j: &PicJob, bg: u16, alpha: u8) -> PicState {
     let Some((x, y, w, h)) = job_box(j) else { return PicState::Nothing };
     let Ok(mut f) = vol.open(wall::PATH, OpenMode::Read).await else { return PicState::Nothing };
     let Some(out) = frame_buffer(j).get_mut(y * STRIDE + x..) else { return PicState::Nothing };

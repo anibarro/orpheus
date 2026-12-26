@@ -432,7 +432,7 @@ impl Player for UsbPlayer {
         Ok(FaultRecord::from_bytes(&self.d()?.peek(fault::BASE, fault::SIZE)?))
     }
     fn pager_loads(&mut self) -> Result<Option<(u32, u32)>> {
-        let r = self.d()?.control_in(orpheus_proto::devchan::REQ_STATS, 0, 0, 128)?;
+        let r = self.d()?.control_in(orpheus_proto::devchan::REQ_STATS, 0, 0, 256)?;
         let w = |i: usize| r.get(4 * i..4 * i + 4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
         Ok(w(8).zip(w(4)))
     }

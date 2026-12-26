@@ -36,8 +36,9 @@ pub enum Kind {
 impl Kind {
     pub fn of_output(out: &str) -> Self {
         let is = |p: &str| out == p || out.starts_with(&format!("{p}."));
-        // `.px_gN`: cold code in the rodata window (PG-2).
-        if is(".text") || out.starts_with(".pg_") || out.starts_with(".px_") {
+        // `.px_gN`: cold code in the rodata window (PG-2); `.pb_bN`: code
+        // banks (PG-4).
+        if is(".text") || out.starts_with(".pg_") || out.starts_with(".px_") || out.starts_with(".pb_") {
             Self::Code
         } else if is(".rodata") || out.starts_with(".pr_") {
             Self::Rodata
@@ -456,6 +457,33 @@ impl Graph {
     fn table_branch_on_own_table(&self, pc: u32, hw1: u16, hw2: u16) -> bool {
         table_branch(hw1, hw2)
             && [pc + 4, pc + 6].iter().any(|&at| self.mapping.binary_search(&(at, true)).is_ok())
+    }
+
+    /// The instructions of code node `n`, `(address, halfwords)` (0 for the
+    /// second of a short one): a linear sweep, literal data skipped by the
+    /// mapping symbols.
+    pub fn instructions(&self, n: usize) -> Vec<(u32, u16, u16)> {
+        let s = &self.nodes[n];
+        let end = s.addr + s.size;
+        let mut out = Vec::new();
+        let mut pc = s.addr;
+        while pc + 2 <= end {
+            let i = self.mapping.partition_point(|&(a, _)| a <= pc);
+            if i > 0 && self.mapping[i - 1].1 {
+                match self.mapping.get(i) {
+                    Some(&(a, _)) if a < end => {
+                        pc = a;
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
+            let Some(hw1) = self.hw(pc) else { break };
+            let len = thumb::insn_len(hw1);
+            out.push((pc, hw1, if len == 4 { self.hw(pc + 2).unwrap_or(0) } else { 0 }));
+            pc += len;
+        }
+        out
     }
 
     /// Indirect branches in code node `n` (skipping literal data by the

@@ -50,8 +50,8 @@ and it remembers where you were.
 | Card info | Capacity, free space, file system |
 | Delete… | Asks, then deletes the file from the card |
 
-**In progress**: Rename and New folder. **Not on the player yet** (they work
-in the simulator): Add to playlist…, Play next and Add to queue on a folder
+**In progress**: Rename and New folder. **New, not yet checked on the
+player**: Add to playlist…, Play next and Add to queue on a folder
 or a playlist, opening a playlist or a `.cue` sheet, and Delete… on anything
 but your own recordings in `/Recordings`. Apart from the lists
 in `/Playlists` and the files you delete, Orpheus does not change your

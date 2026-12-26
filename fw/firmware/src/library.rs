@@ -196,9 +196,9 @@ type Slot = Option<Suspended>;
 pub const STATE: usize = PLACE_END + LISTS_BYTES;
 const PLACE_END: usize = SLOT_BYTES + ((core::mem::size_of::<Option<Place>>() + 7) & !7);
 #[cfg(feature = "playlists")]
-const LISTS_BYTES: usize = (core::mem::size_of::<Lists>() + 7) & !7;
+pub const LISTS_BYTES: usize = (core::mem::size_of::<Lists>() + 7) & !7;
 #[cfg(not(feature = "playlists"))]
-const LISTS_BYTES: usize = 0;
+pub const LISTS_BYTES: usize = 0;
 /// The playlists' state (`crate::playlists`), after the place.
 #[cfg(feature = "playlists")]
 type Lists = Option<crate::playlists::State>;

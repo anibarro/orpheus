@@ -4666,6 +4666,10 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         let cmd = match r {
             Either3::First(c) => c,
             Either3::Second(Req::Picture(j)) => {
+                #[cfg(feature = "photos")]
+                if Apart(crate::photos::wallpaper_job(vol, &j)).await {
+                    continue;
+                }
                 // No track loaded: the whole arena for the picture.
                 Apart(crate::pictures::serve_idle(vol, ring, arena, srv, &j)).await;
                 continue;

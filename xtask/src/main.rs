@@ -5,6 +5,8 @@
 //! one-line verdict last.
 
 mod args;
+mod bank_run;
+mod banks;
 mod brand;
 mod bt_controller;
 mod build;
@@ -68,6 +70,12 @@ usage: cargo xtask <command> [options]
                                    in total with interrupt nesting (stack.toml);
                                    --check enforces budgets.toml's margin and the
                                    line budgets of hot.toml clusters with `from`
+  bank-run [--static] [--python PATH] [--unbanked DIR] [--rounds N] [--seed N]
+                                   the code banks in the finished slot image (02 §3.7):
+                                   every branch against the ELF, then the image run in
+                                   an emulated Cortex-M4 (tools/bankrun, needs Python
+                                   with `unicorn`); --unbanked: target/orpheus of a
+                                   build without banks, for the change of slot
   hot [--name NAME] [--from PATTERN]… [--stop PATTERN]… [--lines N] [--fits-with A,B]
       [--top N] [--write]          the paged code reachable from PATTERN (static call
                                    graph): size by crate and cluster, the largest
@@ -173,6 +181,7 @@ fn main() -> ExitCode {
         "check-resident" => resident::cmd(&mut args),
         "size" => size::cmd(&mut args),
         "stack" => stack::cmd(&mut args),
+        "bank-run" => bank_run::cmd(&mut args),
         "hot" => hot::cmd(&mut args),
         "test" => test::cmd(&mut args),
         "gate" => gate::cmd(&mut args),

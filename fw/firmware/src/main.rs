@@ -408,7 +408,9 @@ fn start_pager() -> bool {
             if hdr.layout == LAYOUT_FULL {
                 nor::allow_full_layout();
             }
-            pager::init(base + hdr.pages_off, hdr.code_pages, hdr.rodata_pages, hdr.rodata_code_pages);
+            let banks =
+                orpheus_pager::Banks { first: hdr.bank_first, pages: hdr.bank_window, size: hdr.bank_pages };
+            pager::init(base + hdr.pages_off, hdr.code_pages, hdr.rodata_pages, hdr.rodata_code_pages, banks);
             true
         }
         _ => false,
@@ -476,6 +478,14 @@ extern "C" fn main() -> ! {
     let paged = start_pager();
     hal::init();
     clock::set_level(Level::Base);
+    start(paged, note, at, turns)
+}
+
+/// The rest of the start-up. Paged (PG-4, 2026-12-25: with the spawns it was
+/// most of `main`'s 1,188 resident bytes, which run once): everything
+/// here comes after the pager.
+#[inline(never)]
+fn start(paged: bool, note: LastReset, at: (u32, u32), turns: u32) -> ! {
     log::line(if paged { b"fw: start (paged)" } else { b"fw: start (no pages)" });
     if paged {
         last_reset(note, at, turns);
@@ -499,8 +509,7 @@ extern "C" fn main() -> ! {
         log::line(b"fw: crash test: this start fails");
         wdt::reboot_after_fault();
     }
-    // Also the battery logger's shared state (`drain::init`): main is
-    // resident, its callees here are not.
+    // Also the battery logger's shared state (`drain::init`).
     audio::init_chain();
     // The Books model and card side (statics both tasks use).
     books::init();

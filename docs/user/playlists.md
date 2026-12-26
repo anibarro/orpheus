@@ -2,8 +2,8 @@
 
 ![Playlists](../shots/playlist_root_dark_latin.png)
 
-**Not on the player yet**: playlists are built, but the firmware has no room
-for them at the moment. They work in the simulator and on the website's
+**New, not yet checked on the player.** Playlists also work in the simulator
+and on the website's
 [Try it](https://timschmidt.github.io/orpheus/try.html) page.
 
 Music › Playlists shows your **Favourites**, the play **Queue**, and the

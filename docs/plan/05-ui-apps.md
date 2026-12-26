@@ -1012,8 +1012,8 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   ends for them). Cancel leaves the tape running; Stop ends it and then
   does what was asked for (`UiRequests::ask`: the shell delivers the event
   again). The question says that the song in progress is not kept when
-  Partial songs is off (`screens::tape_stop_text`). The Sequencer does
-  not ask yet.
+  Partial songs is off (`screens::tape_stop_text`). The Sequencer
+  asks when a project is made or opened (§7.16).
 * **Firmware**: `tape.rs`, a mode of the card task beside `rec`
   (requests through `rec::REQ`: `Cmd::Tape`, Pause, Resume, Stop). The
   capture (the recorder's `Capture` on the FM input, stereo) and the card
@@ -2118,8 +2118,8 @@ click.
   Text in the accent colour is `Palette::accent_text` (lifted on dark
   backgrounds), a focused row's value is as bright as its name, a button
   that deletes has `danger_text`, with the focus `Bg` on `Warning`. The
-  golden scenes are measured as drawn (`regress_texts_too_faint`); only the
-  Sequencer's grid and keys are fainter still.
+  golden scenes are measured as drawn (`regress_texts_too_faint`), the
+  Sequencer's too.
 * **Reduced motion** = Animations (`0x0308`) off, as before for the
   marquees, now also: the spinner is a still ring
   (`widgets::misc::draw_spinner`), the paused recorder's dot and the alarm
@@ -2837,7 +2837,8 @@ host and simulator.** In the firmware as SEQ-1. Module docs of
   and `SEQnn.MID` next to the project (CLAUDE.md rule 5).
 * **Screens** (`screens::seq`): the grid shows 8 of the 10 tracks (the
   synth tracks scroll in below; their cells as drums', chords dotted,
-  locked steps with a green corner; the footer adds a synth step's note);
+  locked steps with a green corner; the footer adds a synth step's note;
+  the name of a track that is not heard is grey and struck through);
   its menu adds Sound, Keys and More › Live, Song, Export WAV, Export
   MIDI (a menu holds 12 items). *Step* adds note, length and chord for
   synth tracks and the three lock rows (◀▶ lock from the track's own
@@ -2924,7 +2925,9 @@ played.
   chorus's line (4 KB, `Engine::chorus_memory`): a project sends nothing to
   the chorus.
 * **Who ends whom.** New and Open stop music (its place is kept), the
-  radio, a recording, the Jack tools and the USB sound card. Play, a
+  radio, the Jack tools and the USB sound card, and a tape or a recording
+  after "Stop recording?" (`screens::end_capture`; Play and the exports need
+  no question, as no project is open beside a recording). Play, a
   recording, the cable's card reader, storage care, a firmware update and
   the power-off end the Sequencer: it stops, saves the project if it changed
   and closes it; its screens go back to the list. The radio only stops the

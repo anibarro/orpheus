@@ -15,10 +15,18 @@ Host tests, the simulator and the firmware's build and static checks only:
 * **The item is passed over** as a file that cannot be opened was, now with a
   notice (`player_event::MISSING`, "Song not found"). There was none before. Up next
   shows "?" for it, and a playlist made from the queue leaves it out.
-* **Card accesses added**: one entry read per item that comes without a name,
-  when the queue is saved: Play next and Add to queue on a file, and in a
-  folder with more than 256 songs those the first 256 on the card do not hold
-  (up to 256 reads before the first song plays; **not measured**).
+* **Card accesses added**: an item that comes without a name (Play next and
+  Add to queue on a file; in a folder of more than 256 songs those that the
+  first 256 on the card do not hold) needs its entry read. Counted on the
+  host, 32 GiB cards, a listing order unlike the card's, sectors on FAT32 /
+  exFAT: 300 songs, 83 items, 102 / 81; 2,000 songs, 236 items, 556 / 414.
+  Nearly none are in the cache. At 0.5 to 1 ms a sector that is up to 0.6 s,
+  for the first song and for one in the middle alike. **So they are not read
+  before the start any more** (they were in 2bdba983) but in the next pause, 8
+  items at a time until a request comes, and before the card goes to a
+  computer or the power off. Until then such an item is checked only when its
+  file was deleted on the player; a card changed after a power loss without a
+  pause before is the case left.
 * `queue.bin` is `YQU2` (2,580 bytes for 256 items); `YQU1` is read, its items
   play unchecked until the next save. Firmware from before does not read
   `YQU2` and starts with an empty queue.

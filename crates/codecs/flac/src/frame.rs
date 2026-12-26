@@ -127,32 +127,105 @@ pub(crate) fn decode(
     planar: &mut [i32],
     stride: usize,
 ) -> Result<usize, FrameError> {
-    let bs = h.block as usize;
     let mut br = BitReader::new(*v);
     br.skip(h.len * 8);
     for c in 0..usize::from(h.channels) {
-        // The side channel carries one extra bit.
-        let side = matches!((h.assign, c), (8 | 10, 1) | (9, 0));
-        let bps = u32::from(h.bps) + u32::from(side);
-        let Some(out) = planar.get_mut(c * stride..c * stride + bs) else { return Err(FrameError::Corrupt) };
-        let r = subframe(&mut br, out, bps);
-        if br.overrun() {
-            return Err(FrameError::Short);
-        }
-        r?;
+        channel(&mut br, h, c, planar, stride)?;
     }
+    finish(&mut br, v, 0, h, planar, stride)
+}
+
+/// Channel `c` of a frame.
+fn channel(
+    br: &mut BitReader<'_>,
+    h: &FrameHeader,
+    c: usize,
+    planar: &mut [i32],
+    stride: usize,
+) -> Result<(), FrameError> {
+    // The side channel carries one extra bit.
+    let side = matches!((h.assign, c), (8 | 10, 1) | (9, 0));
+    let bps = u32::from(h.bps) + u32::from(side);
+    let bs = h.block as usize;
+    let Some(out) = planar.get_mut(c * stride..c * stride + bs) else { return Err(FrameError::Corrupt) };
+    let r = subframe(br, out, bps);
+    if br.overrun() { Err(FrameError::Short) } else { r }
+}
+
+/// The frame's end behind its last channel: the checksum over what `v` holds
+/// of it (`crc`: over what came before), the stereo modes undone. Returns the
+/// bytes of `v` that belong to the frame.
+fn finish(
+    br: &mut BitReader<'_>,
+    v: &View<'_>,
+    crc: u16,
+    h: &FrameHeader,
+    planar: &mut [i32],
+    stride: usize,
+) -> Result<usize, FrameError> {
     br.align();
     let body = br.byte_pos();
-    let crc = br.field(16) as u16;
+    let want = br.field(16) as u16;
     if br.overrun() {
         return Err(FrameError::Short);
     }
-    let r = v.take(body);
-    if crc16(crc16(0, r.a), r.b) != crc {
+    if crc_of(crc, v, body) != want {
         return Err(FrameError::Corrupt);
     }
     decorrelate(h, planar, stride);
     Ok(body + 2)
+}
+
+/// `crc` continued over the first `n` bytes of `v`.
+fn crc_of(crc: u16, v: &View<'_>, n: usize) -> u16 {
+    let r = v.take(n);
+    crc16(crc16(crc, r.a), r.b)
+}
+
+/// A frame taken from the ring channel by channel, for it is larger than
+/// the ring.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Part {
+    pub h: FrameHeader,
+    /// Channels decoded.
+    done: u8,
+    /// Bits of the next byte that belong to them.
+    bits: u8,
+    crc: u16,
+}
+
+impl Part {
+    /// Behind the header at the start of `v` (its length is the caller's to
+    /// consume).
+    pub fn new(h: FrameHeader, v: &View<'_>) -> Self {
+        Self { h, done: 0, bits: 0, crc: crc_of(0, v, h.len) }
+    }
+
+    /// The most bytes the next channel can take, the frame's end included.
+    pub fn most(&self) -> usize {
+        self.h.block as usize * (usize::from(self.h.bps) + 1) / 8 + 16
+    }
+
+    /// Decode the next channel from the start of `v`: the bytes to consume,
+    /// and whether the frame is complete.
+    pub fn next(
+        &mut self,
+        v: &View<'_>,
+        planar: &mut [i32],
+        stride: usize,
+    ) -> Result<(usize, bool), FrameError> {
+        let mut br = BitReader::new(*v);
+        br.skip(usize::from(self.bits));
+        channel(&mut br, &self.h, usize::from(self.done), planar, stride)?;
+        if self.done + 1 == self.h.channels {
+            return Ok((finish(&mut br, v, self.crc, &self.h, planar, stride)?, true));
+        }
+        let at = br.bit_pos();
+        self.done += 1;
+        self.bits = (at % 8) as u8;
+        self.crc = crc_of(self.crc, v, at / 8);
+        Ok((at / 8, false))
+    }
 }
 
 fn decorrelate(h: &FrameHeader, planar: &mut [i32], stride: usize) {

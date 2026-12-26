@@ -2035,8 +2035,7 @@ impl<F: Future> Future for Apart<F> {
 /// [`Apart`], and the drop is a function of its own too. In the audio task's
 /// loop: what [`idle`] and [`player_request`] may be waiting for is dropped
 /// by the task's poll, which runs at every wake-up (`hot.toml` `play-pcm`),
-/// and that code only when they are over. In [`play_block`]: the save of the
-/// steps, for the same reason (`play-bits`).
+/// and that code only when they are over.
 struct DropApart<F>(core::mem::ManuallyDrop<Apart<F>>);
 
 impl<F> DropApart<F> {
@@ -2191,6 +2190,8 @@ enum Chore {
     /// Books card work (`crate::books::chore`), after the listing pieces.
     Books,
     Meta,
+    /// The battery or the step log ([`log_due`]), when none of these waits.
+    Log,
 }
 
 /// What `play_block` found.
@@ -2636,11 +2637,18 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
 static DUE: AtomicU32 = AtomicU32::new(0);
 static DUE_WAIT_MS: AtomicU32 = AtomicU32::new(0);
 
-/// The battery or step log (kind `kind`) may write now: never forced (no
-/// wait), only roomy, only when its need fits, only when no chore waits.
-/// Returns the budget.
+/// The battery log or the step counter's file and trace wait, and may be
+/// written now: never forced (no wait), only roomy, only when its need
+/// fits, only when no chore waits.
 #[inline(never)]
-fn log_due(b: &Blk<'_>, out: &mut PcmOut, kind: usize) -> Option<u32> {
+fn log_due(b: &Blk<'_>, out: &mut PcmOut) -> Option<Due> {
+    let kind = if crate::drain::due() {
+        K_DRAIN
+    } else if crate::sensor::card_due() {
+        K_SENSOR
+    } else {
+        return None;
+    };
     if b.chore_since != 0 {
         return None;
     }
@@ -2653,7 +2661,21 @@ fn log_due(b: &Blk<'_>, out: &mut PcmOut, kind: usize) -> Option<u32> {
         dec_us: b.dec.0,
         busy_us: out.busy_us(),
     };
-    chore::decide(&a).budget()
+    let budget = chore::decide(&a).budget()?;
+    Some(Due { what: Chore::Log, kind, budget, starved: false })
+}
+
+/// The log of [`log_due`], a chore of its own.
+async fn log_rows(due: Due, vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
+    let t0 = now32();
+    piece_begin(due.kind, due.budget);
+    if due.kind == K_DRAIN {
+        drain_flush_rows(vol, buf).await;
+    } else {
+        sensor_flush_rows(vol, buf).await;
+    }
+    piece_end(due.kind, false);
+    note_as(UB_SERVE, due.kind as u8, t0);
 }
 
 /// The current file's last bytes are near: the player hears of the
@@ -2874,6 +2896,10 @@ async fn chores(
     srv: &mut Server,
     spare: &mut [u8],
 ) -> Option<Result<End, &'static [u8]>> {
+    if due.what == Chore::Log {
+        Apart(log_rows(due, vol, spare)).await;
+        return None;
+    }
     mark(2);
     let t0 = now32();
     piece_begin(due.kind, due.budget);
@@ -3062,31 +3088,12 @@ async fn play_block(
                 // A request may be waiting: served as a chore.
                 b.serve_due = true;
             }
-            if let Some(due) = chore_due(b, ring, srv, out)
+            // The logs (PWR-5, SENS-1) after the chores, and one `await` for
+            // both: what a chore holds is dropped in one place.
+            if let Some(due) = chore_due(b, ring, srv, out).or_else(|| log_due(b, out))
                 && let Some(e) = Apart(chores(b, due, vol, ring, srv, spare.bytes())).await
             {
                 return Went::End(e);
-            }
-            // The battery log (PWR-5): only with room to spare and its
-            // need covered, never forced like the chores above.
-            if crate::drain::due()
-                && let Some(budget) = log_due(b, out, K_DRAIN)
-            {
-                let t0 = now32();
-                piece_begin(K_DRAIN, budget);
-                Apart(drain_flush_rows(vol, spare.bytes())).await;
-                piece_end(K_DRAIN, false);
-                note_as(UB_SERVE, K_DRAIN as u8, t0);
-            }
-            // The step counter's file and trace (SENS-1): the same rule.
-            if crate::sensor::card_due()
-                && let Some(budget) = log_due(b, out, K_SENSOR)
-            {
-                let t0 = now32();
-                piece_begin(K_SENSOR, budget);
-                DropApart::new(sensor_flush_rows(vol, spare.bytes())).await;
-                piece_end(K_SENSOR, false);
-                note_as(UB_SERVE, K_SENSOR as u8, t0);
             }
             reader_check(b, ring, srv);
             if b.fading && b.paused && chain.fade_done() {

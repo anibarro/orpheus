@@ -105,6 +105,7 @@ impl Window {
 
     /// Sub-region disable mask: all but the overlay's.
     #[must_use]
+    #[inline(always)]
     pub const fn srd(self) -> u8 {
         let first = self.addr % PAGE_SIZE / LINE_SIZE;
         let end = (self.addr % PAGE_SIZE + self.len).div_ceil(LINE_SIZE);
@@ -120,6 +121,7 @@ impl Window {
 
     /// `RASR` of the region.
     #[must_use]
+    #[inline(always)]
     pub const fn rasr(self, a: Access) -> u32 {
         let (ap, xn) = match a {
             Access::Loading => (mpu::AP_RW, true),
@@ -256,6 +258,9 @@ impl<H: Hw> Overlay<H> {
 }
 
 impl<H: Hw> Drop for Overlay<H> {
+    // (Inlined, as `Window::rasr`: this crate's functions are resident in the
+    // firmware, for the fault handler; these run in thread mode only.)
+    #[inline(always)]
     fn drop(&mut self) {
         self.hw.stop_source();
         self.hw.bind(0);

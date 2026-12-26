@@ -17,6 +17,7 @@ mod hot;
 mod jackmeas;
 mod linkgraph;
 mod linkmap;
+mod meas;
 mod metrics;
 mod ofw;
 mod pagelink;

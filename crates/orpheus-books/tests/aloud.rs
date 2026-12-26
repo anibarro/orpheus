@@ -22,6 +22,10 @@ use std::process::Command;
 #[path = "common/epubkit.rs"]
 mod kit;
 
+#[path = "../../../tests/keep.rs"]
+mod kept;
+use kept::keep;
+
 use orpheus_books::aloud::{Aloud, Note, PIECE, Run, Sleep, State, Voice};
 use orpheus_books::files::{self, CACHE_DIR, NORM_HEADER};
 use orpheus_books::inflate::SCRATCH;
@@ -360,7 +364,7 @@ struct Rig {
 
 impl Rig {
     fn new(files: &[(&str, Vec<u8>)]) -> Option<Rig> {
-        let cache: &'static mut [CacheSlot] = Box::leak(vec![CacheSlot::EMPTY; 8].into_boxed_slice());
+        let cache: &'static mut [CacheSlot] = keep(vec![CacheSlot::EMPTY; 8].into_boxed_slice());
         let mut vol: Vol = block_on(Volume::mount(image()?, cache, MountOptions::default())).unwrap();
         block_on(vol.create_dir("/Books")).unwrap();
         for (n, d) in files {

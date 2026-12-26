@@ -12,7 +12,7 @@
 #[path = "../../tests/adversarial.rs"]
 mod adversarial;
 
-use adversarial::{config, damaged, prefixes};
+use adversarial::{config, damaged, keep, prefixes};
 use orpheus_apps::services::SettingsService;
 use orpheus_apps::settings::{id, lang_code};
 use orpheus_apps::strings::{Lang, Str};
@@ -39,7 +39,7 @@ fn hostile(i: usize) -> String {
 fn hostile_pack(code: &str, name: &str) -> &'static [u8] {
     let texts: Vec<String> = (0..Str::ALL.len()).map(hostile).collect();
     let entries: Vec<(Str, &str)> = Str::ALL.iter().copied().zip(texts.iter().map(String::as_str)).collect();
-    Box::leak(build(code, name, &entries).into_boxed_slice())
+    keep(build(code, name, &entries).into_boxed_slice())
 }
 
 /// The fuzzer's oracles after a command.
@@ -143,7 +143,7 @@ fn every_screen_in_a_hostile_language() {
 fn pack_header_cut_and_damaged() {
     let pack = build("ru", "Русский", &[(Str::ALL[0], "Музыка")]);
     prefixes(&pack, |p| {
-        let p: &'static [u8] = Box::leak(p.to_vec().into_boxed_slice());
+        let p: &'static [u8] = keep(p.to_vec().into_boxed_slice());
         if let Some(l) = Lang::from_pack(p) {
             let _ = (l.code(), l.name());
             for &s in Str::ALL {
@@ -154,7 +154,7 @@ fn pack_header_cut_and_damaged() {
     damaged(&pack[..pack.len().min(64)], |_, d| {
         let mut b = d.to_vec();
         b.extend_from_slice(&pack[d.len()..]);
-        let p: &'static [u8] = Box::leak(b.into_boxed_slice());
+        let p: &'static [u8] = keep(b.into_boxed_slice());
         if let Some(l) = Lang::from_pack(p) {
             let _ = (l.code(), l.name());
             for &s in Str::ALL {
@@ -182,7 +182,7 @@ proptest! {
             b.extend(l.to_le_bytes());
         }
         b.extend(&data);
-        let p: &'static [u8] = Box::leak(b.into_boxed_slice());
+        let p: &'static [u8] = keep(b.into_boxed_slice());
         if let Some(l) = Lang::from_pack(p) {
             for &s in Str::ALL {
                 let _ = l.get(s);

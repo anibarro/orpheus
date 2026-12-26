@@ -13,6 +13,10 @@
 
 use std::path::PathBuf;
 
+#[path = "keep.rs"]
+mod kept;
+pub use kept::keep;
+
 /// The repository root (the first ancestor holding `tests/replay.rs` and
 /// `tests/regress/`; crates have their own `tests/adversarial.rs`).
 pub fn root() -> PathBuf {
@@ -184,7 +188,7 @@ pub fn config(name: &str, cases: u32) -> proptest::test_runner::Config {
         h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
     let path = root().join("tests").join("regress").join("proptest").join(format!("{name}.txt"));
-    let path: &'static str = Box::leak(path.to_string_lossy().into_owned().into_boxed_str());
+    let path: &'static str = keep(path.to_string_lossy().into_owned().into_boxed_str());
     Config {
         cases,
         rng_algorithm: RngAlgorithm::ChaCha,

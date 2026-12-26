@@ -81,6 +81,11 @@ playlists = ["orpheus-apps/playlists", "dep:orpheus-playlist"]
 mp4 = ["orpheus-codecs/mp4", "orpheus-library/mp4", "orpheus-meta/mp4"]
 aac = ["mp4", "orpheus-codecs/aac"]
 alac = ["mp4", "orpheus-codecs/alac"]
+# The games' sound effects (GAME-SND, 05 §7.13; `src/audio/effects.rs`):
+# over the music and alone. Off: no room for the code before PG-4
+# (docs/status-inbox/GAME-SND.md: what it needs of each budget), and it has
+# not run on a player.
+game-sound = ["orpheus-apps/game-sound"]
 # The Jack tools (M18: signal generator, peripheral control; `src/jack.rs`).
 # Off: they do not fit beside the rest (docs/status-inbox/JACK-0-1-3.md:
 # what they need of each budget), and they have not run on a player.

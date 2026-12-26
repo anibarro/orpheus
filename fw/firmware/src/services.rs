@@ -2290,6 +2290,26 @@ impl orpheus_apps::games::GamesService for Fw {
     fn display_on(&self) -> bool {
         crate::drain::shared().screen_on.load(Ordering::Relaxed)
     }
+
+    /// Where a key click may sound too (the card task drops them under
+    /// speech).
+    #[cfg(feature = "game-sound")]
+    #[inline(never)]
+    fn game_effects(&mut self, bits: u32, volume: u8) {
+        if orpheus_apps::services::key_click(1, &self.recorder())
+            && !self.radio.phase.is_on()
+            && !self.jack_on()
+            && !sound_card_on()
+        {
+            let wake = self.player.source != orpheus_ui::event::Source::Playing;
+            crate::audio::effects::ask(bits, volume, wake);
+        }
+    }
+
+    #[cfg(feature = "game-sound")]
+    fn game_lowers_music(&mut self, ms: u16) {
+        crate::audio::effects::lower(ms);
+    }
 }
 
 impl AuthService for Fw {

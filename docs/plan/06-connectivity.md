@@ -490,7 +490,7 @@ high speed, DAC and ADC together at any two rates.
   | Remote (§4.3.1; makes no sound) | the card ends on Connect | loses the cable; its screen says so, OK takes it back |
   | Alarm, timer | sounds instead of the computer, at the player's volume; the card stays | rings on |
   | Screen reader | speaks over the lowered computer, at the player's volume; the card stays | speaks on |
-  | Key click | silent | silent |
+  | Key click, the games' effects | silent | silent |
 
   OK, Next and Prev with the screen off or the keys locked are the
   computer's, as the volume keys are. In the firmware the card task sees

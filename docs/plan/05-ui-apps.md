@@ -1487,8 +1487,8 @@ texts, no names, art, levels or look taken from any existing product.
   (`/.orpheus/games/scores.bin`); a name entered once per player.
 * Sound effects from a tiny synthesiser (square/noise/sweep voices) mixed
   over the music, which keeps playing (setting: effects on/off, volume,
-  music ducking during play). **Not built yet** (2026-11-27): the games
-  are silent; the music keeps playing.
+  music ducking during play). Built (GAME-SND, below); off in the firmware
+  until there is room for it.
 * Every game takes a seed: new games are random, replays and tests are
   deterministic. Golden images per screen; key-sequence fuzzing per game
   with invariants (below); `regress_` tests for every bug (CLAUDE.md).
@@ -1609,8 +1609,44 @@ Home since the GAME-2 integration below).**
   `0x0E24` (0–3, 1), animations `0x0E25` (on). Rule settings apply from
   the next game (a toast says so); ghost, previews, shift, repeat and
   animations at once.
-* Not built yet: the effects synthesiser and music ducking, player
-  names, the artillery game.
+* Not built yet: player names.
+
+**As built (GAME-SND, 2026-12-25; host and simulator; the firmware's part
+builds behind its feature `game-sound`, off, and has not run on a player).**
+* The synthesiser (`orpheus_dsp::effects`): 18 effects, each one to four
+  parts of a square, a triangle or pitched noise whose pitch slides under a
+  1.5 ms rise and a square-law fall. Three sound at once; one that sounds
+  already starts again in place, another takes the oldest voice. A voice is
+  at −15 dBFS, all together at most −12 dBFS, smoothed at 7 kHz. What a cut
+  voice leaves dies away with a time constant of 128 frames. Integers only.
+* What sounds (`orpheus-apps` `games::sound`, from what the games already
+  report): 4096 a slide, a join, the goal; Blocks a piece landing or
+  dropped, rows, four rows, a level; Solitaire cards moved, refused; Salvo a
+  shot, an explosion; Bricks the paddle, a knock, a brick, a capsule, a ball
+  lost, a level cleared; the end of every game, won or not. Moving and
+  turning have no effect of their own: that is Key click's.
+* Settings, one set for all games, in every pause menu under **Sounds**
+  (after How to play, so that the rows above it keep their places): Sound
+  effects `0x0EC1` (on), Volume `0x0EC2` (Low −12, Medium −6, High 0 dB;
+  Medium), Lower music `0x0EC3` (off; −12 dB over about 250 ms), packed into
+  the word `0x0ED0`. At once, also in a game in progress.
+* Mixed after the DSP chain where the key click and the speech are (`Out`,
+  the time stretch's `Pieces`), before the volume, with saturation: never
+  louder than the music path's full scale at the player's volume. With
+  neither an effect nor lowered music the samples are not touched.
+* Nothing where a key click does not sound (the microphone live, the radio,
+  the jack tools, the sound card), and nothing under speech: what sounds
+  then ends. An alarm covers the game, which pauses; effects alone give the
+  output up to it.
+* Alone (nothing playing, or paused): the output starts for the first
+  effect, which is heard about 70 ms after its key (the ring's two halves),
+  stays on for 1 s of silence, so that a game does not start and stop it
+  with every effect, and ends as a track does. The player idles again about
+  1.1 s after the last effect. Card work, speech and an alarm end it early.
+* A request that waited more than 200 ms (a slow card) is dropped.
+* The music's lowering is held by the game's ticks (1 s), in 4096 by its
+  keys (10 s), and let go by the pause menu: nothing has to remember to
+  bring the music back.
 
 **As built (GAME-2 Solitaire and the firmware integration, 2026-11-25;
 built, not yet run on the player).**

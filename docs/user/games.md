@@ -30,6 +30,29 @@ A game also pauses when the screen goes off or another screen covers it,
 and waits for **OK to continue**. Settings that change the rules apply
 from the next game ("From the next game"); the others at once.
 
+## Sounds
+
+**In progress**: works in the simulator and in the browser's settings; not
+in the player's firmware yet.
+
+What happens in a game sounds: tiles that slide and join, pieces that
+land, rows that go, cards, shots and explosions, the ball and the bricks,
+and the end of a game. The sounds are made by the player itself and play
+over your music, or alone. **Back**, then **Sounds** has the settings, one
+set for all games:
+
+| Setting | What it does |
+|---|---|
+| Sound effects | On or off |
+| Volume | Low, Medium or High, next to the music; the volume keys change both |
+| Lower music | Makes the music quieter while you play; it comes back when you pause or leave the game, and ten seconds after your last slide in 4096 |
+
+![Sounds](../shots/games_sounds_dark.png)
+
+There are no effects while the screen reader speaks, while the radio
+plays, and while the microphone, the jack tools or the USB sound card are
+in use.
+
 ## Saves and scores
 
 The game in progress is saved when you pause or quit, when you switch the
@@ -87,5 +110,4 @@ only (best effort).
 
 ## Not yet
 
-**In progress**: sound effects over the music, and names in the score
-table.
+**In progress**: names in the score table.

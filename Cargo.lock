@@ -924,6 +924,7 @@ version = "0.1.0"
 dependencies = [
  "embassy-futures",
  "orpheus-books",
+ "orpheus-dsp",
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
@@ -1328,6 +1329,7 @@ dependencies = [
 name = "orpheus-seq"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "orpheus-midi",
  "orpheus-synth",
  "proptest",

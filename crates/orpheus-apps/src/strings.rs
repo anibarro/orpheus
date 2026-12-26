@@ -1679,6 +1679,13 @@ strings! {
     RemHintAsleep = "The computer sleeps",
     #[cfg(feature = "remote")]
     RemHintTaken = "OK connect again",
+    // The games' sounds (GAME-SND).
+    #[cfg(feature = "game-sound")]
+    GameSounds = "Sounds",
+    #[cfg(feature = "game-sound")]
+    GameEffects = "Sound effects",
+    #[cfg(feature = "game-sound")]
+    GameLowerMusic = "Lower music",
 }
 
 /// Number of strings.

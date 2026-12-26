@@ -42,6 +42,7 @@ pub mod card;
 pub mod demo;
 pub mod drive;
 pub mod fallback;
+pub mod game_sound;
 pub mod games;
 pub mod ir;
 pub mod jack;

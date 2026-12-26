@@ -142,6 +142,7 @@
 "sleep" = "the sleep timer (minutes left, the stop)"
 "volume" = "the volume the keys reach"
 "key-click" = "the key clicks the sound output gets for a few key presses on Home and in Music (05 §3)"
+"game-sound" = "the sound effects of five slides of 4096 while music plays, and how long the music is kept lowered (GAME-SND: `orpheus_dsp::effects`)"
 "seq-play" = "the Sequencer: a new project's kit, length and swing, then the demo beat played 2.5 s from its grid (its notes, the metronome, the count-in) and the key clicks of two keys pressed while it plays (SEQ-2)"
 "jack-out" = "the headphone jack as the Jack tools use it (M18, orpheus-jack): what the signal generator puts out in 300 ms after OK and one step up of its frequency, and the engine's rate (JACK-1)"
 "ir-remote" = "what a receiver in front of the IR adapter gets, and the level at the jack: the LG remote's power button, Vol+ pressed on it, then five seconds of the search (JACK-2: the samples for the jack through orpheus_ir::receiver)"
@@ -179,7 +180,7 @@ screens = [
 ]
 services = [
     "playback", "radio-tuner", "recording", "usb-keyboard", "usb-host", "bt-module", "steps-counter",
-    "alarms", "sleep", "volume", "key-click", "seq-play", "ir-remote", "speech", "speech-music",
+    "alarms", "sleep", "volume", "key-click", "game-sound", "seq-play", "ir-remote", "speech", "speech-music",
     "jack-out", "read-aloud", "sound-card", "remote-keys", "remote-custom", "speech-sound-card",
 ]
 host = ["audio", "governor", "radio-tape"]
@@ -2312,6 +2313,55 @@ contexts = ["Bricks"]
 oracle = "Not shown: holds the bits of the Bricks settings packed into it; each of those has its own entry and tests."
 tests = ["crates/orpheus-apps/src/settings.rs::tests::bricks_packed_settings"]
 cover = { "Bricks" = ["crates/orpheus-apps/src/settings.rs::tests::bricks_packed_settings"] }
+
+# The games' sounds (GAME-SND): one set for all games.
+
+[[setting]]
+id = "0x0EC1"
+name = "Games › pause menu › Sounds › Sound effects"
+scope = "local"
+values = ["off", "on"]
+default = 1
+contexts = ["game-sound", "audio"]
+unaffected = ["@screens", "@services"]
+oracle = "Every game: on, what happens in the game sounds (orpheus-apps games::sound: slides and joins of 4096, pieces, rows and levels of Blocks, Solitaire's cards, Salvo's shots and explosions, Bricks' ball, bricks and capsules, the end of a game); off, nothing is asked of the output and the games play the same. Never where a key click would not sound (the microphone live, the radio, the jack tools, the sound card) nor under speech. At once."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0ec1", "sim/tests/game_sound.rs::every_game_sounds_unless_switched_off", "sim/tests/game_sound.rs::dropped_where_a_key_click_is_and_under_speech", "crates/orpheus-dsp/src/effects.rs::tests::every_effect_sounds_and_ends_at_every_rate"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0ec1"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0ec1"], "game-sound" = ["sim/tests/settings_matrix.rs::matrix::s0ec1", "sim/tests/game_sound.rs::every_game_sounds_unless_switched_off", "sim/tests/game_sound.rs::dropped_where_a_key_click_is_and_under_speech"], "audio" = ["crates/orpheus-dsp/src/effects.rs::tests::every_effect_sounds_and_ends_at_every_rate"] }
+
+[[setting]]
+id = "0x0EC2"
+name = "Games › pause menu › Sounds › Volume"
+scope = "local"
+values = ["Low", "Medium", "High"]
+default = 1
+contexts = ["game-sound", "audio"]
+unaffected = ["@screens", "@services"]
+oracle = "Every game's effects: Low −12 dB, Medium −6 dB, High 0 dB (a voice at −15 dBFS, all together at most −12 dBFS, over the player's own volume); the music is not touched by it. At once."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0ec2", "sim/tests/game_sound.rs::the_volume_scales_the_effects_only", "crates/orpheus-dsp/src/effects.rs::tests::the_volume_choices_are_six_db_apart", "crates/orpheus-dsp/src/effects.rs::tests::many_at_once_stay_under_the_peak"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0ec2"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0ec2"], "game-sound" = ["sim/tests/settings_matrix.rs::matrix::s0ec2", "sim/tests/game_sound.rs::the_volume_scales_the_effects_only"], "audio" = ["crates/orpheus-dsp/src/effects.rs::tests::the_volume_choices_are_six_db_apart", "crates/orpheus-dsp/src/effects.rs::tests::many_at_once_stay_under_the_peak"] }
+
+[[setting]]
+id = "0x0EC3"
+name = "Games › pause menu › Sounds › Lower music"
+scope = "local"
+values = ["off", "on"]
+default = 0
+contexts = ["game-sound", "audio"]
+unaffected = ["@screens", "@services"]
+oracle = "While a game is played the music is 12 dB lower (down and back over 250 ms); it comes back when the game is paused, ends, is left or covered: at once by the pause menu, 1 s after the last tick, 10 s after the last key in 4096, which waits for the player. Off: the music's samples are not touched. At once."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0ec3", "sim/tests/game_sound.rs::the_music_is_lowered_while_playing_only", "crates/orpheus-dsp/src/effects.rs::tests::the_music_goes_down_and_comes_back", "crates/orpheus-dsp/src/effects.rs::tests::mixing_adds_and_leaves_the_rest_alone"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0ec3"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0ec3"], "game-sound" = ["sim/tests/settings_matrix.rs::matrix::s0ec3", "sim/tests/game_sound.rs::the_music_is_lowered_while_playing_only"], "audio" = ["crates/orpheus-dsp/src/effects.rs::tests::the_music_goes_down_and_comes_back", "crates/orpheus-dsp/src/effects.rs::tests::mixing_adds_and_leaves_the_rest_alone"] }
+
+[[setting]]
+id = "0x0ED0"
+name = "(storage) The games' packed sound settings"
+scope = "local"
+values = ["bit fields of the three settings above"]
+default = 3
+contexts = ["game-sound"]
+oracle = "Not shown: holds the bits of the sound settings packed into it; each of those has its own entry and tests."
+tests = ["crates/orpheus-apps/src/games/sound.rs::tests::packed_settings"]
+cover = { "game-sound" = ["crates/orpheus-apps/src/games/sound.rs::tests::packed_settings"] }
 
 # ---------------------------------------------------------------- Books
 

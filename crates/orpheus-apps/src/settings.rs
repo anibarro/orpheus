@@ -1586,7 +1586,11 @@ mod tests {
         // The games' (the reading settings of Books are packed too: their
         // own test, `books::tests::settings_table`).
         let packed: Vec<&Setting> = all().filter(|s| s.pack.is_some() && s.id.0 >> 8 == 0x0E).collect();
-        assert_eq!(packed.len(), 22 + if cfg!(feature = "bricks") { 7 } else { 0 });
+        assert_eq!(
+            packed.len(),
+            22 + if cfg!(feature = "bricks") { 7 } else { 0 }
+                + if cfg!(feature = "game-sound") { 3 } else { 0 }
+        );
         let mut used = std::collections::BTreeMap::<u16, u16>::new();
         for s in &packed {
             let (w, shift, bits) = s.pack.unwrap();

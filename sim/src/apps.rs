@@ -162,6 +162,10 @@ pub struct HostServices {
     /// Of those, the hold confirmations (Key click = Presses and holds,
     /// A11Y-2).
     pub hold_clicks: u32,
+    /// The games' sounds (GAME-SND).
+    pub game_sound: crate::game_sound::SimGameSound,
+    /// The screen reader (or a book read aloud) speaks.
+    speaking: bool,
     /// The screen timers held as under the firmware's test look (the
     /// simulator stands in for the player there: goldens, `xtask dev
     /// suite`, the fuzzers): `Some` (the default), armed by a session's
@@ -258,6 +262,8 @@ impl HostServices {
             ir: crate::ir::SimIr::default(),
             clicks: 0,
             hold_clicks: 0,
+            game_sound: crate::game_sound::SimGameSound::default(),
+            speaking: false,
             timer_hold: Some(services::TimerHold::default()),
             drift: services::ClockDrift::new(),
             rds_set: None,
@@ -286,6 +292,28 @@ impl orpheus_apps::games::GamesService for HostServices {
 
     fn display_on(&self) -> bool {
         self.games.display_on
+    }
+
+    /// Not where a key click would not sound either, nor under speech.
+    fn game_effects(&mut self, bits: u32, volume: u8) {
+        let free = services::key_click(1, &self.recorder())
+            && !self.radio_on
+            && !self.jack.on()
+            && !self.sound_card.is_on()
+            && !self.speaking;
+        self.game_sound.ask(self.now_ms, bits, volume, free);
+    }
+
+    fn game_lowers_music(&mut self, ms: u16) {
+        self.game_sound.lower(self.now_ms, ms);
+    }
+}
+
+impl HostServices {
+    /// A game keeps the music lowered now (GAME-SND).
+    #[must_use]
+    pub fn music_lowered(&self) -> bool {
+        self.game_sound.lowered(self.now_ms)
     }
 }
 
@@ -1842,6 +1870,7 @@ impl Host for HostServices {
         let c = services::reader_config(self);
         let src = self.playing().map(|p| p.source);
         let on = c.on || self.reading.aloud.is_on();
+        self.speaking = on && speaking;
         if let Some(cmd) = self.speech_pause.step(on && c.music == 1, on && speaking, src, now_ms) {
             self.speech_pauses += 1;
             self.command(cmd);
@@ -1920,6 +1949,7 @@ impl Host for HostServices {
     }
 
     fn advance(&mut self, ms: u64) {
+        self.game_sound.advance(self.now_ms, ms);
         let repeat = self.settings.get(id::REPEAT);
         self.media_options();
         self.media.advance(ms, repeat);

@@ -34,11 +34,11 @@ pub const VOICE_PEAK: i32 = 5800;
 pub const RISE_US: u32 = 1500;
 /// Corner of the smoothing over the sum: takes the edge off the squares.
 pub const SMOOTH_HZ: u32 = 7000;
-/// The gain of each choice of Effects volume (Q15: −12, −6, 0 dB).
+/// The gain of each choice of Sounds › Volume (Q15: −12, −6, 0 dB).
 pub const VOLUMES: [i32; 3] = [8231, 16_423, 32_768];
 /// The music's level during a game when it is lowered (Q16, −12 dB).
 pub const LOWERED: u32 = 16_462;
-/// The music goes down and comes back up over this.
+/// The music goes down and comes back up over about this.
 pub const LOWER_MS: u32 = 250;
 /// A request not taken by the audio task within this is dropped: a sound
 /// that late belongs to nothing on the screen.
@@ -107,6 +107,12 @@ impl Effect {
         Effect::Won,
         Effect::Over,
     ];
+
+    /// Its bit in a set of effects ([`Pending`], [`Effects::start_all`]).
+    #[must_use]
+    pub const fn bit(self) -> u32 {
+        1 << self as u8
+    }
 
     /// Its parts, in order.
     #[must_use]
@@ -188,10 +194,11 @@ fn step_of(hz: u16, rate: u32) -> u32 {
 
 #[derive(Clone, Copy, Debug)]
 struct Voice {
-    parts: &'static [Part],
-    wave: Wave,
-    /// The effect sounding (its number; for a restart in place).
+    /// The effect sounding: its number + 1, 0 for none.
     id: u8,
+    /// The part after this one.
+    next: u8,
+    wave: Wave,
     phase: u32,
     step: u32,
     slide: i32,
@@ -216,9 +223,9 @@ const ONE: u32 = 1 << 30;
 
 impl Voice {
     const OFF: Voice = Voice {
-        parts: &[],
+        id: 0,
+        next: 0,
         wave: Wave::Square,
-        id: 0xFF,
         phase: 0,
         step: 0,
         slide: 0,
@@ -235,13 +242,14 @@ impl Voice {
     };
 
     fn on(&self) -> bool {
-        self.left > 0 || !self.parts.is_empty()
+        self.id != 0
     }
 
     /// The next part, if there is one.
     fn part(&mut self, rate: u32) -> bool {
-        let Some((p, rest)) = self.parts.split_first() else { return false };
-        self.parts = rest;
+        let e = Effect::ALL.get(usize::from(self.id).wrapping_sub(1));
+        let Some(p) = e.and_then(|e| e.parts().get(usize::from(self.next))) else { return false };
+        self.next += 1;
         let n = (rate * u32::from(p.ms) / 1000).max(2);
         let (a, b) = (step_of(p.from, rate), step_of(p.to, rate));
         self.wave = p.wave;
@@ -283,7 +291,7 @@ impl Voice {
             Wave::Noise => {
                 if wrapped || self.noise == 0 {
                     // xorshift32.
-                    let mut x = *rng;
+                    let mut x = if *rng == 0 { 0x2F6E_2B1D } else { *rng };
                     x ^= x << 13;
                     x ^= x >> 17;
                     x ^= x << 5;
@@ -303,7 +311,7 @@ impl Voice {
 }
 
 /// The synthesiser's state between blocks, and the music's level during a
-/// game.
+/// game. At rest it is all zeros (the firmware's lies in `.bss`).
 #[derive(Clone, Copy, Debug)]
 pub struct Effects {
     voices: [Voice; VOICES],
@@ -314,8 +322,8 @@ pub struct Effects {
     /// The smoothing's state (× 256) and its factor (Q15).
     smooth: i32,
     k: i32,
-    /// The music's gain now (Q16).
-    music: u32,
+    /// How far the music is lowered now (Q16 below unity).
+    down: u32,
 }
 
 impl Default for Effects {
@@ -327,15 +335,7 @@ impl Default for Effects {
 impl Effects {
     #[must_use]
     pub const fn new() -> Effects {
-        Effects {
-            voices: [Voice::OFF; VOICES],
-            rate: 0,
-            rng: 0x2F6E_2B1D,
-            rest: 0,
-            smooth: 0,
-            k: 0,
-            music: 1 << 16,
-        }
+        Effects { voices: [Voice::OFF; VOICES], rate: 0, rng: 0, rest: 0, smooth: 0, k: 0, down: 0 }
     }
 
     /// The output's rate from now on. What sounds at another rate ends.
@@ -351,21 +351,21 @@ impl Effects {
         self.k = ((w << 14) / (rate + w) * 2) as i32;
     }
 
-    /// Start `e` at Effects volume choice `volume` ([`VOLUMES`]).
+    /// Start `e` at Sounds › Volume choice `volume` ([`VOLUMES`]).
     pub fn start(&mut self, e: Effect, volume: u8) {
-        let id = e as u8;
-        let i = self.voices.iter().position(|v| v.on() && v.id == id);
+        let id = e as u8 + 1;
+        let i = self.voices.iter().position(|v| v.id == id);
         let i = i.or_else(|| self.voices.iter().position(|v| !v.on()));
         let i = i.or_else(|| (0..VOICES).max_by_key(|&i| self.voices[i].age)).unwrap_or(0);
         let volume = VOLUMES[usize::from(volume).min(VOLUMES.len() - 1)];
         self.rest += self.voices[i].last * 256;
-        self.voices[i] = Voice { parts: e.parts(), id, volume, ..Voice::OFF };
+        self.voices[i] = Voice { id, volume, ..Voice::OFF };
     }
 
     /// Everything that [`Pending::take`] gave (a bit per effect).
     pub fn start_all(&mut self, bits: u32, volume: u8) {
         for e in Effect::ALL {
-            if bits & (1 << e as u8) != 0 {
+            if bits & e.bit() != 0 {
                 self.start(e, volume);
             }
         }
@@ -388,7 +388,7 @@ impl Effects {
     /// The music is not at its own level.
     #[must_use]
     pub fn lowered(&self) -> bool {
-        self.music != 1 << 16
+        self.down != 0
     }
 
     /// The next frame, all voices.
@@ -412,29 +412,30 @@ impl Effects {
         ((self.smooth + 128) >> 8) as i16
     }
 
-    /// The music's gain for the next frame, on its way to `target`.
-    fn lower(&mut self, target: u32, by: u32) -> u32 {
-        self.music = if self.music > target {
-            self.music.saturating_sub(by).max(target)
+    /// The music's gain (Q16) for the next frame, on its way to `down`
+    /// below unity by `by` a frame.
+    fn lower(&mut self, down: u32, by: u32) -> u32 {
+        self.down = if self.down < down {
+            (self.down + by).min(down)
         } else {
-            (self.music + by).min(target)
+            self.down.saturating_sub(by).max(down)
         };
-        self.music
+        (1 << 16) - self.down
     }
 
     fn target(&self, lower: bool) -> (u32, u32) {
-        let by = ((1 << 16) - LOWERED) / (self.rate * LOWER_MS / 1000).max(1);
-        (if lower { LOWERED } else { 1 << 16 }, by.max(1))
+        const FULL: u32 = (1 << 16) - LOWERED;
+        (if lower { FULL } else { 0 }, (FULL / (self.rate * LOWER_MS / 1000).max(1)).max(1))
     }
 
     /// Mix into interleaved `i16` samples of `ch` channels at `rate`, the
     /// music lowered (or coming back) as `lower` says.
     pub fn mix_i16(&mut self, buf: &mut [i16], ch: usize, rate: u32, lower: bool) {
         self.set_rate(rate);
-        let (target, by) = self.target(lower);
+        let (down, by) = self.target(lower);
         for f in buf.chunks_exact_mut(ch.max(1)) {
-            if self.music != target || lower {
-                let g = self.lower(target, by) as i32;
+            if self.down != 0 || lower {
+                let g = self.lower(down, by) as i32;
                 for x in f.iter_mut() {
                     // 17 × 16 bits: 32 767 × 65 536 does not fit in `i32`.
                     *x = ((i64::from(*x) * i64::from(g)) >> 16) as i16;
@@ -445,7 +446,7 @@ impl Effects {
                 for x in f {
                     *x = (i32::from(*x) + v).clamp(-32768, 32767) as i16;
                 }
-            } else if self.music == target && !lower {
+            } else if self.down == 0 && !lower {
                 return;
             }
         }
@@ -454,10 +455,10 @@ impl Effects {
     /// [`Effects::mix_i16`] for left-justified `i32` samples.
     pub fn mix_i32(&mut self, buf: &mut [i32], ch: usize, rate: u32, lower: bool) {
         self.set_rate(rate);
-        let (target, by) = self.target(lower);
+        let (down, by) = self.target(lower);
         for f in buf.chunks_exact_mut(ch.max(1)) {
-            if self.music != target || lower {
-                let g = i64::from(self.lower(target, by));
+            if self.down != 0 || lower {
+                let g = i64::from(self.lower(down, by));
                 for x in f.iter_mut() {
                     *x = ((i64::from(*x) * g) >> 16) as i32;
                 }
@@ -467,7 +468,7 @@ impl Effects {
                 for x in f {
                     *x = x.saturating_add(v);
                 }
-            } else if self.music == target && !lower {
+            } else if self.down == 0 && !lower {
                 return;
             }
         }
@@ -482,7 +483,7 @@ impl Effects {
 
     /// Nothing else plays: the music's level is moot.
     pub fn alone(&mut self) {
-        self.music = 1 << 16;
+        self.down = 0;
     }
 }
 
@@ -501,10 +502,10 @@ impl Pending {
         Pending { bits: AtomicU32::new(0), at: AtomicU32::new(0) }
     }
 
-    /// Ask for `e` at `now_ms`.
-    pub fn ask(&self, e: Effect, now_ms: u32) {
+    /// Ask for the effects of `bits` ([`Effect::bit`]) at `now_ms`.
+    pub fn ask(&self, bits: u32, now_ms: u32) {
         self.at.store(now_ms, Ordering::Relaxed);
-        self.bits.fetch_or(1 << e as u8, Ordering::Release);
+        self.bits.fetch_or(bits, Ordering::Release);
     }
 
     /// Something was asked for and not taken.
@@ -693,20 +694,20 @@ mod tests {
     fn requests_collapse_and_go_stale() {
         let p = Pending::new();
         assert_eq!(p.take(5), 0);
-        p.ask(Effect::Brick, 1000);
-        p.ask(Effect::Brick, 1001);
-        p.ask(Effect::Over, 1002);
+        p.ask(Effect::Brick.bit(), 1000);
+        p.ask(Effect::Brick.bit(), 1001);
+        p.ask(Effect::Over.bit(), 1002);
         assert!(p.any());
-        assert_eq!(p.take(1010), 1 << Effect::Brick as u8 | 1 << Effect::Over as u8);
+        assert_eq!(p.take(1010), Effect::Brick.bit() | Effect::Over.bit());
         assert_eq!(p.take(1010), 0);
-        p.ask(Effect::Boom, u32::MAX - 5);
+        p.ask(Effect::Boom.bit(), u32::MAX - 5);
         assert_ne!(p.take(100), 0, "over the clock's wrap");
-        p.ask(Effect::Boom, 2000);
+        p.ask(Effect::Boom.bit(), 2000);
         assert_eq!(p.take(2001 + STALE_MS), 0);
         assert!(!p.any());
         let mut s = Effects::new();
         s.set_rate(44_100);
-        s.start_all(1 << Effect::Brick as u8 | 1 << Effect::Over as u8, 1);
+        s.start_all(Effect::Brick.bit() | Effect::Over.bit(), 1);
         assert_eq!(s.voices.iter().filter(|v| v.on()).count(), 2);
     }
 }

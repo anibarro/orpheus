@@ -18,9 +18,10 @@ orpheus-rec = { path = "../orpheus-rec" }
 orpheus-usb = { path = "../orpheus-usb" }
 orpheus-update = { path = "../orpheus-update" }
 orpheus-games = { path = "../orpheus-games", optional = true }
+orpheus-dsp = { path = "../orpheus-dsp", optional = true }
 orpheus-fs = { path = "../orpheus-fs", optional = true }
 orpheus-books = { path = "../orpheus-books", optional = true }
-orpheus-seq = { path = "../orpheus-seq", optional = true }
+orpheus-seq = { path = "../orpheus-seq", default-features = false, optional = true }
 orpheus-jack = { path = "../orpheus-jack", optional = true }
 orpheus-ir = { path = "../orpheus-ir", optional = true }
 orpheus-hid = { path = "../orpheus-hid", optional = true }
@@ -47,6 +48,11 @@ salvo = ["games", "orpheus-games/salvo"]
 # Bricks, the brick-breaking game (GAME-6): on in the firmware, the
 # simulator, the browser build and the UI fuzzer.
 bricks = ["games", "orpheus-games/bricks"]
+# The games' sound effects (GAME-SND, 05 §7.13): the pause menu's Sounds,
+# their settings (the word 0x0ED0) and strings, and the effects asked of
+# `GamesService`. On in the simulator and the browser build; off in the
+# firmware (its feature `game-sound`) until PG-4 makes room.
+game-sound = ["games", "dep:orpheus-dsp"]
 # M15 Books (BOOK-1, 05 §7.15): the Books app (library, reader, contents,
 # bookmarks, go to), its settings, strings and `BooksService` over the
 # `orpheus-books` core. On in the simulator, the browser build, the UI
@@ -60,8 +66,9 @@ books = ["dep:orpheus-books", "orpheus-ui/book-fonts"]
 midi = []
 # M17 Sequencer (SEQ-1, 05 §7.16): the Sequencer app (project list, grid,
 # transport, step, track and mixer screens) and `SeqService` over the
-# `orpheus-seq` model. On in the simulator and the browser build; not in
-# the firmware yet (no package has wired it there).
+# `orpheus-seq` model. On in the simulator and the browser build; in the
+# firmware behind its feature `seq`, off by default (SEQ-FW: no room for
+# the code before PG-4).
 seq = ["dep:orpheus-seq"]
 # M18 Jack tools (JACK-0/1/3, 05 §7.17, §7.19): the signal generator and the
 # peripheral control, their settings, strings and `JackService` over the

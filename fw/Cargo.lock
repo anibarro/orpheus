@@ -871,6 +871,7 @@ name = "orpheus-apps"
 version = "0.1.0"
 dependencies = [
  "orpheus-books",
+ "orpheus-dsp",
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",

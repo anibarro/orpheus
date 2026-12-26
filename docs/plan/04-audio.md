@@ -373,6 +373,7 @@ far: nothing here was measured on the player.
 | Dither | TPDF when reducing word length | < 1 % |
 | Fades | 5–60 ms linear ramps for pause, seek, skip, underrun | — |
 | Key click | 3 ms 2.5 kHz triangle, linear decay, added after the chain (VER-13) | — |
+| Games' effects | Three voices of square, triangle or noise, added after the key click; the music lowered by 12 dB if asked (GAME-SND, 05 §7.13) | — |
 | Tap for meters/spectrum | Peak detector always; 256-point FFT at ≤ 15 Hz only while the Levels view is visible | — |
 
 **As built (VER-13, 2026-11-26).** The pause fade is the chain's fade stage:

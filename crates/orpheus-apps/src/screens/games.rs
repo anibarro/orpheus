@@ -40,6 +40,11 @@ const T_SETTINGS: u16 = 3;
 const T_HELP: u16 = 4;
 const T_QUIT: u16 = 5;
 const T_BEST: u16 = 6;
+#[cfg(feature = "game-sound")]
+const T_SOUNDS: u16 = 7;
+/// The group of a game's settings that every game shares (the sounds).
+#[cfg(feature = "game-sound")]
+const SOUNDS: u8 = 0xFF;
 const DLG_NEW: u16 = 0x500;
 /// Settings rows that open a group of a game's settings (+ index).
 const T_GROUP: u16 = 0x100;
@@ -86,7 +91,8 @@ fn push_best<S: Services + ?Sized, const N: usize>(svc: &S, g: Game, b: &mut Str
 
 pub struct GameListScreen {
     kind: GameList,
-    /// Settings of a game with groups: 0 the groups, `k` group `k - 1`.
+    /// Settings of a game with groups: 0 the groups, `k` group `k - 1`;
+    /// `SOUNDS` what every game shares.
     group: u8,
     list: ListView,
     rows: Rows,
@@ -101,6 +107,10 @@ impl GameListScreen {
 
     /// The settings this list shows (Settings of a game).
     fn shown_settings(&self, g: Game) -> &'static [Setting] {
+        #[cfg(feature = "game-sound")]
+        if self.group == SOUNDS {
+            return &games::sound::SETTINGS;
+        }
         match g.groups().get(usize::from(self.group).wrapping_sub(1)) {
             Some((_, list)) => list,
             None => g.settings(),
@@ -137,6 +147,10 @@ impl GameListScreen {
             && let Some((label, _)) = g.groups().get(usize::from(self.group).wrapping_sub(1))
         {
             return self.lang.get(*label);
+        }
+        #[cfg(feature = "game-sound")]
+        if self.group == SOUNDS {
+            return self.lang.get(Str::GameSounds);
         }
         self.lang.get(self.game().map_or(Str::AppGames, Game::label))
     }
@@ -176,6 +190,10 @@ impl GameListScreen {
                 if let Some(r) = rows.push(l.get(Str::GameHowToPlay), T_HELP) {
                     r.acc = Accessory::Chevron;
                 }
+                #[cfg(feature = "game-sound")]
+                if let Some(r) = rows.push(l.get(Str::GameSounds), T_SOUNDS) {
+                    r.acc = Accessory::Chevron;
+                }
                 let mut best = StrBuf::<24>::new();
                 if push_best(svc, g, &mut best)
                     && let Some(r) = rows.push(l.get(Str::GameBest), T_BEST)
@@ -196,7 +214,11 @@ impl GameListScreen {
                 }
             }
             GameList::Settings(g) => {
-                if let Some(h) = rows.push(l.get(Str::AppSettings), 0) {
+                #[cfg(feature = "game-sound")]
+                let head = if self.group == SOUNDS { Str::GameSounds } else { Str::AppSettings };
+                #[cfg(not(feature = "game-sound"))]
+                let head = Str::AppSettings;
+                if let Some(h) = rows.push(l.get(head), 0) {
                     h.header = true;
                 }
                 for s in self.shown_settings(g) {
@@ -263,6 +285,8 @@ impl GameListScreen {
                     }
                 }
                 T_SETTINGS => Nav::Push(GAME_SETTINGS, Arg(u32::from(g.id()))),
+                #[cfg(feature = "game-sound")]
+                T_SOUNDS => Nav::Push(GAME_SETTINGS, Arg(u32::from(g.id()) | u32::from(SOUNDS) << 8)),
                 T_HELP => Nav::Push(GAME_HELP, Arg(u32::from(g.id()))),
                 T_QUIT => {
                     cx.svc.games_request(GamesRequest::Save);
@@ -276,7 +300,7 @@ impl GameListScreen {
             }
             GameList::Settings(g) => {
                 let sid = SettingId(tag);
-                let Some(d) = g.settings().iter().find(|s| s.id == sid) else { return Nav::Stay };
+                let Some(d) = self.shown_settings(g).iter().find(|s| s.id == sid) else { return Nav::Stay };
                 match d.kind {
                     Kind::Toggle => {
                         let v = d.step(cx.svc.setting(sid), 1);

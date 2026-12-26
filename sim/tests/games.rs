@@ -723,7 +723,7 @@ fn salvo_saved_and_continued() {
         &mut s,
         "back expect-screen:GamePause down*2 ok expect-screen:GameSettings down ok expect-screen:GameSettings",
     );
-    run(&mut s, "back back down*2 ok expect-screen:Games");
+    run(&mut s, "back back down*3 ok expect-screen:Games");
     assert!(s.sys.games().can_continue(id::SALVO));
 }
 

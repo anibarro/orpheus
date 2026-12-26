@@ -155,6 +155,12 @@ pub(crate) mod speech {
         core::future::pending().await
     }
 }
+/// The games' sound effects (GAME-SND).
+#[cfg(feature = "game-sound")]
+pub mod effects;
+#[cfg(not(feature = "game-sound"))]
+#[path = "audio/no_effects.rs"]
+mod effects;
 /// The Levels view (AU-6).
 pub mod levels;
 /// Synth sources: the engine in the pool, MIDI files, the bench (SYN-3).
@@ -2033,6 +2039,9 @@ impl Sink<i16> for Out<'_> {
         if CLICK_AT.load(Ordering::Relaxed) != u32::MAX {
             click_mix(s, n, 1 + usize::from(self.stereo), orpheus_dsp::click::mix_i16);
         }
+        if effects::wanted() {
+            effects::mix_i16(s, n, 1 + usize::from(self.stereo));
+        }
         // TTS-3: the speech after the chain (which it bypasses).
         if speech::wanted() {
             speech::mix_i16(s, n, 1 + usize::from(self.stereo));
@@ -2057,6 +2066,9 @@ impl Sink<i32> for Out<'_> {
         mark(0);
         if CLICK_AT.load(Ordering::Relaxed) != u32::MAX {
             click_mix(s, n, 1 + usize::from(self.stereo), orpheus_dsp::click::mix_i32);
+        }
+        if effects::wanted() {
+            effects::mix_i32(s, n, 1 + usize::from(self.stereo));
         }
         if speech::wanted() {
             speech::mix_i32(s, n, 1 + usize::from(self.stereo));
@@ -2466,6 +2478,9 @@ async fn pause(
         } else {
             click_alone(out).await;
         }
+    }
+    if effects::waiting() {
+        effects::alone(out).await;
     }
     if crate::drain::due() {
         drain_flush_rows(vol, spare).await;
@@ -4618,6 +4633,11 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                     let mut out = PcmOut::new();
                     Apart(click_alone(&mut out)).await;
                 }
+            }
+            if effects::waiting() {
+                let mut out = PcmOut::new();
+                Apart(effects::alone(&mut out)).await;
+                continue;
             }
             // Background work waits while the reader speaks alone (a long
             // step would leave a gap in the speech).

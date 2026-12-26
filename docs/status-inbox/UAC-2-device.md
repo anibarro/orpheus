@@ -140,4 +140,16 @@ overlay page is damaged the screen says "Could not start", the computer sees
 no sound card, the player goes on. Only on a slot that is not the running
 one's fallback.
 
+**20. How long the packets hold the other deadlines off** (UAC-B: same level as
+the time driver, the DMA interrupts and the Bluetooth link's). Full duplex,
+48 kHz, 24 bit, monitor on and the screen reader speaking, 5 minutes; then
+44.1 kHz. `irq_us=` of `usb audio stats` is the longest `on_packet` since
+the start, by the 1 µs timer, for one FIFO: playback, feedback and capture
+may follow each other in one interrupt, so count up to three times that
+(a DMA that fails waits 300 µs more). Report it beside half of the DAC's ring:
+512 frames, 10.7 ms at 48 kHz, 11.6 ms at 44.1. The DAC's own half interrupt is
+off while the sound card runs (step 4), and the ADC's ring is
+polled, so what waits is the time driver and Bluetooth's DMA: `dev log` without lost Bluetooth bytes with a
+headset connected.
+
 Open for the owner: analogue sound (by ear), Windows and macOS, a call.

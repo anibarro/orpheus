@@ -693,7 +693,7 @@ async fn chore_step(
     let req = media::REQS.try_peek().ok().map(|r| r.kind());
     // Books take turns with a playlist's work, as beside a decoder.
     let long = srv.long_job();
-    let books = req.is_none() && chore::books_first(crate::books::wants(), srv.has_job(), long, b.job_ran);
+    let books = req.is_none() && chore::books_first(super::books_due(), srv.has_job(), long, b.job_ran);
     let (serve, kind) = match req {
         Some(r) => (true, K_SERVE + r),
         None if books => (false, K_JOB + media::JOB_BOOKS + crate::books::kind()),

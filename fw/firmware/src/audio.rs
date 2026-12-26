@@ -598,8 +598,8 @@ const SEED_US: [u32; KINDS] = [
     // reading state), the library search (16 entries or a 512-byte head),
     // reads (rows, an open, the 2 KiB window, an index chunk), a
     // conversion piece (a 512-byte read, up to two writes), a layout
-    // piece (a 512-byte read, or 512 bytes of index written)
-    20_000, 20_000, 15_000, 15_000, 15_000,
+    // piece (a 512-byte read), a sector of the layout's index written
+    20_000, 20_000, 15_000, 15_000, 15_000, 20_000,
     // playlists (`crate::playlists`, one step of the desk): reads (at most
     // 4 sectors in its smallest piece), writes (at most 11 written), the
     // lists' folder made once (a whole cluster zeroed)
@@ -651,6 +651,23 @@ pub(crate) fn in_piece() -> bool {
     critical_section::with(|cs| PIECE.borrow(cs).get().is_some())
 }
 
+/// The kind of a book's index writes: nobody waits for them.
+const K_BINDEX: usize = K_JOB + media::JOB_BOOKS + orpheus_books::shelf::Kind::Index as usize;
+/// They took longer than the PCM ring can hide (`chore::Aside`).
+static ASIDE: critical_section::Mutex<core::cell::Cell<chore::Aside>> =
+    critical_section::Mutex::new(core::cell::Cell::new(chore::Aside::new()));
+
+fn now_ms() -> u32 {
+    (time::now_us() / 1000) as u32
+}
+
+/// Books has card work that may run beside music.
+fn books_due() -> bool {
+    crate::books::wants()
+        && (K_JOB + media::JOB_BOOKS + crate::books::kind() != K_BINDEX
+            || critical_section::with(|cs| ASIDE.borrow(cs).get()).may(now_ms()))
+}
+
 /// A chore piece of `kind` starts with `budget` (µs).
 #[inline(never)]
 fn piece_begin(kind: usize, budget: u32) {
@@ -671,6 +688,11 @@ fn piece_end(kind: usize, starved: bool) {
         let p = PIECE.borrow(cs).take()?;
         let s = p.end(now);
         COSTS.borrow(cs).borrow_mut().observe_piece(kind, s.unit, seed, p.worked(io));
+        if kind == K_BINDEX {
+            let mut a = ASIDE.borrow(cs).get();
+            a.ran(now_ms(), s.unit);
+            ASIDE.borrow(cs).set(a);
+        }
         Some(s)
     });
     if let Some(s) = s.filter(|s| s.over || starved) {
@@ -2227,7 +2249,7 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
         (Chore::Prepare, K_PREP)
     } else if let Some(r) = req {
         (Chore::Serve, K_SERVE + r)
-    } else if !tail && chore::books_first(crate::books::wants(), srv.has_job(), srv.long_job(), b.job_ran) {
+    } else if !tail && chore::books_first(books_due(), srv.has_job(), srv.long_job(), b.job_ran) {
         books_boost(true);
         (Chore::Books, K_JOB + media::JOB_BOOKS + crate::books::kind())
     } else if srv.has_job() && !tail {
@@ -2239,6 +2261,8 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
         (Chore::Meta, if b.meta == 3 { K_ART } else { K_LIB })
     } else {
         b.chore_since = 0;
+        // The books' work set aside: no clock floor for it.
+        books_boost(false);
         return None;
     };
     let now = time::now_us();

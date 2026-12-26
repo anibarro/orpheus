@@ -734,7 +734,25 @@ struct LayoutJob {
     tail_n: usize,
     buf: [u8; 512],
     started: bool,
+    /// Index sectors in the volume's cache, to be written back in steps of
+    /// their own (else a later read's step wrote them).
+    dirty: bool,
 }
+
+impl LayoutJob {
+    /// Entries that fill the index file's sector being written: each write
+    /// is one sector, written to the card once.
+    fn chunk(&self) -> usize {
+        let per = 512 / INDEX_ENTRY as u32;
+        (per - (self.written + (INDEX_HEADER / INDEX_ENTRY) as u32) % per) as usize
+    }
+
+    /// The next step writes the index.
+    fn writes(&self, text_len: u32) -> bool {
+        !self.started || self.dirty || self.tail_n >= self.chunk() || self.pg.next_byte() >= text_len
+    }
+}
+const _: () = assert!(INDEX_HEADER % INDEX_ENTRY == 0 && 512 % INDEX_ENTRY == 0 && 512 / INDEX_ENTRY <= 64);
 
 /// The card work of the moment.
 #[allow(clippy::large_enum_variant)]
@@ -807,11 +825,15 @@ pub enum Kind {
     Read = 2,
     Convert = 3,
     Layout = 4,
+    /// The layout's index written to the card. Nobody waits for it, and a
+    /// slow card takes hundreds of ms for a sector: a kind of its own, so
+    /// the reads around it keep their short need (2026-12-25).
+    Index = 5,
 }
 
 /// Kinds of [`Kind`] and their names (the firmware's `chore:` lines).
-pub const KINDS: usize = 5;
-pub const KIND_NAMES: [&str; KINDS] = ["bwrite", "bscan", "bread", "bconv", "blay"];
+pub const KINDS: usize = 6;
+pub const KIND_NAMES: [&str; KINDS] = ["bwrite", "bscan", "bread", "bconv", "blay", "bindex"];
 
 /// Bytes of the card side's I/O buffer ([`Desk`]): the largest read or
 /// write one step makes into or from RAM of its own (the layout's last
@@ -857,6 +879,9 @@ pub struct Desk {
     mkdir_wait: bool,
     /// The open in progress: its next step ([`Desk::open_more`]).
     opening: Option<Opening>,
+    /// The book and the layout parameters looked up last without finding
+    /// an index: it is made next.
+    unindexed: Option<(u32, u32)>,
 }
 
 /// Memory a step works in and leaves behind (1.9 KB): the caller lends it
@@ -1157,6 +1182,7 @@ impl Desk {
             mkdir: true,
             mkdir_wait: false,
             opening: None,
+            unindexed: None,
         }
     }
 
@@ -1175,6 +1201,7 @@ impl Desk {
         self.mkdir = true;
         self.mkdir_wait = false;
         self.opening = None;
+        self.unindexed = None;
     }
 
     /// Drop the open book's files (its state is written by the close
@@ -1244,10 +1271,34 @@ impl Desk {
         if b.phase != Phase::Ready {
             return None;
         }
-        if !b.win_ok || b.pending.is_some() || b.page_no.is_none() || b.toc_want.is_some() {
+        if !b.win_ok
+            || b.pending.is_some()
+            || (b.page_no.is_none() && self.findable(b, b.top.offset))
+            || b.toc_want.is_some()
+        {
             return Some(Kind::Read);
         }
-        (!b.complete && sh.params.is_some()).then_some(Kind::Layout)
+        let key = sh.params.filter(|_| !b.complete)?.key();
+        Some(match layout_of(&self.work) {
+            Some(j) if j.key == key => {
+                if j.writes(b.text_len) {
+                    Kind::Index
+                } else {
+                    Kind::Layout
+                }
+            }
+            _ if self.unindexed == Some((b.id, key)) => Kind::Index,
+            _ => Kind::Layout,
+        })
+    }
+
+    /// Whether [`Desk::page_of`] has something to look for `offset` in
+    /// (else the step goes on to the layout).
+    fn findable(&self, b: &Book, offset: u32) -> bool {
+        b.known(offset)
+            && (b.cached_page(offset).is_some()
+                || layout_of(&self.work)
+                    .map_or(b.pages > 0, |j| j.written > 0 || (j.tail_n > 0 && j.tail[0].offset <= offset)))
     }
 
     /// The card is about to go away (the firmware's USB hand-over): the
@@ -2386,6 +2437,12 @@ impl Desk {
                     return true;
                 }
             }
+            // The lookup is a read; the file is made in a step that writes.
+            if self.unindexed != Some((b.id, key)) {
+                self.unindexed = Some((b.id, key));
+                return true;
+            }
+            self.unindexed = None;
             let Ok(idx) = vol.open(path, OpenMode::Truncate).await else {
                 b.complete = true;
                 return true;
@@ -2400,22 +2457,30 @@ impl Desk {
         };
         if !job.started {
             job.started = true;
+            job.dirty = true;
             let _ = vol
                 .write(&mut job.idx, &IndexHeader { complete: false, key, ..IndexHeader::default() }.encode())
                 .await;
             return true;
         }
-        // Held entries out first (64 at a time).
-        if job.tail_n >= 64 {
-            let raw = &mut t.io[..64 * INDEX_ENTRY];
-            for (k, mk) in job.tail[..64].iter().enumerate() {
+        // What the last write left in the cache, out to the card.
+        if job.dirty {
+            job.dirty = vol.write_back_one().await.unwrap_or(false);
+            return true;
+        }
+        // Held entries out first (a sector's worth at a time).
+        let chunk = job.chunk();
+        if job.tail_n >= chunk {
+            job.dirty = true;
+            let raw = &mut t.io[..chunk * INDEX_ENTRY];
+            for (k, mk) in job.tail[..chunk].iter().enumerate() {
                 raw[k * INDEX_ENTRY..(k + 1) * INDEX_ENTRY].copy_from_slice(&files::encode_mark(*mk));
             }
             job.idx.set_position(INDEX_HEADER as u64 + u64::from(job.written) * INDEX_ENTRY as u64);
             let _ = vol.write(&mut job.idx, raw).await;
-            job.tail.copy_within(64..job.tail_n, 0);
-            job.tail_n -= 64;
-            job.written += 64;
+            job.tail.copy_within(chunk..job.tail_n, 0);
+            job.tail_n -= chunk;
+            job.written += chunk as u32;
             return true;
         }
         let at = job.pg.next_byte();
@@ -2430,7 +2495,7 @@ impl Desk {
             // In pieces of 64 bytes: each adds at most 64 entries.
             let mut done = 0;
             while done < n {
-                if job.tail_n >= 64 {
+                if job.tail_n >= chunk {
                     // Not all taken: the rest next time (pos tells).
                     break;
                 }
@@ -2545,6 +2610,7 @@ fn begin_layout(w: &mut Work, p: Params, key: u32, idx: File, norm: File) {
         tail_n: 1,
         buf: [0; 512],
         started: false,
+        dirty: false,
     });
 }
 

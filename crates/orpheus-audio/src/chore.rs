@@ -225,6 +225,44 @@ pub fn decide(a: &Ask) -> Verdict {
     }
 }
 
+/// The longest piece a full PCM ring can hide (3,072 frames at 48 kHz less
+/// [`MARGIN_US`]).
+pub const MOST_US: u32 = 64_000 - MARGIN_US;
+/// How long work set aside stays so (ms) while music plays.
+pub const ASIDE_MS: u32 = 600_000;
+
+/// Background work nobody waits for (a book's index written to the card)
+/// that turned out longer than any headroom covers ([`MOST_US`]) and
+/// cannot be split: set aside while music plays, for [`ASIDE_MS`], where a
+/// request would run starved and be heard (rule 3). It goes on at once when
+/// the track is paused or over. 2026-12-25: a card that takes 200 ms for a
+/// sector made music drop out every few seconds while a book was laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Aside {
+    /// When (ms, 0: not set aside).
+    since: u32,
+}
+
+impl Aside {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { since: 0 }
+    }
+
+    /// A piece of it ran; `unit_us`: its longest stretch without a split.
+    pub fn ran(&mut self, now_ms: u32, unit_us: u32) {
+        if unit_us > MOST_US {
+            self.since = now_ms.max(1);
+        }
+    }
+
+    /// Whether it may ask for its turn while music plays.
+    #[must_use]
+    pub fn may(&self, now_ms: u32) -> bool {
+        self.since == 0 || now_ms.wrapping_sub(self.since) >= ASIDE_MS
+    }
+}
+
 /// [`decide`] for work that can wait (books, a playlist's) beside the
 /// synthesiser. Its load governor takes a ring shorter than
 /// `orpheus_synth::load::HEAD_FULL_US` for a render that falls behind: it
@@ -1268,5 +1306,35 @@ mod tests {
                 assert!(f.answered >= 1 || dec.1 > 14_000, "decoder {dec:?} seed {seed}: {f:?}");
             }
         }
+    }
+
+    /// Regression (2026-12-25): a book's index, written to a card that
+    /// takes 200 ms for a sector, was run starved every few seconds, eight
+    /// halves lost each time. Now heard at most once in ten minutes; a card
+    /// that is quick enough is not held back.
+    #[test]
+    fn regress_slow_index_writes_are_set_aside_while_music_plays() {
+        let ran = |unit: u32| {
+            let mut a = Aside::new();
+            (0..3_600_000)
+                .step_by(2_000)
+                .filter(|&ms| {
+                    a.may(ms) && {
+                        a.ran(ms, unit);
+                        true
+                    }
+                })
+                .count()
+        };
+        assert_eq!(ran(200_000), 6, "in an hour");
+        assert_eq!(ran(8_000), 1_800);
+        assert_eq!(ran(MOST_US), 1_800);
+        assert_eq!(MOST_US, budget_us(3_072, 48_000, 0));
+        // Set aside at time 0, and across the counter's wrap.
+        let mut a = Aside::new();
+        a.ran(0, 200_000);
+        assert!(!a.may(5_000));
+        a.ran(u32::MAX - 1_000, 200_000);
+        assert!(!a.may(5_000) && a.may(ASIDE_MS));
     }
 }

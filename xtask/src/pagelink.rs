@@ -632,6 +632,73 @@ fn phys_lines(c: &ClusterInfo) -> Vec<u32> {
     (first..=last).map(|l| l % PHYS_LINES).collect()
 }
 
+/// Decoders whose per-block code cannot lie clear of the playback's
+/// clusters, and why. Every other one must ([`decoder_problems`],
+/// [`decoder_overlaps`]).
+pub const DECODERS_ALONE: [(&str, &str); 4] = [
+    ("aac", "20 lines: with play-pcm and play-block more than the cache"),
+    ("vorbis", "its hot set is most of the cache; plays at High"),
+    ("opus", "three clusters of 55 lines in all; plays at High and above"),
+    ("speex", "narrow-band speech, a few blocks a second; not placed"),
+];
+/// What runs with every decoder in every block.
+const EVERY_BLOCK: [&str; 2] = ["play-pcm", "play-block"];
+
+/// The codec of a decoder's per-block function (`<orpheus_codec_wav::
+/// WavDecoder as orpheus_audio::decoder::Decoder>::decode`).
+fn decoder_of(symbol: &str) -> Option<&str> {
+    let s = symbol.strip_prefix("<orpheus_codec_")?;
+    s.ends_with(" as orpheus_audio::decoder::Decoder>::decode").then(|| s.split("::").next())?
+}
+
+/// `hot.toml`: each of `codecs` has its decoder's per-block function in a
+/// cluster that `fits_with` the playback's, or stands in
+/// [`DECODERS_ALONE`].
+#[cfg(test)]
+fn decoder_problems(hot: &[Cluster], codecs: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in codecs.iter().filter(|c| !DECODERS_ALONE.iter().any(|(n, _)| n == c)) {
+        match hot.iter().find(|h| h.symbols.iter().any(|s| decoder_of(s) == Some(c.as_str()))) {
+            None => out.push(format!("{c}: its Decoder::decode is in no cluster, its place is chance")),
+            Some(h) => out.extend(
+                EVERY_BLOCK
+                    .iter()
+                    .filter(|&&e| !h.fits_with.iter().any(|f| f == e))
+                    .map(|e| format!("{c}: cluster {} does not name {e} in fits_with", h.name)),
+            ),
+        }
+    }
+    out
+}
+
+/// The built layout: a decoder's per-block function that shares physical
+/// lines with what runs with it in every block (each pass then loads both
+/// from the NOR), but for [`DECODERS_ALONE`].
+pub fn decoder_overlaps(layout: &Layout) -> Vec<String> {
+    let lines =
+        |va: u32, bytes: u32| phys_lines(&ClusterInfo { name: String::new(), sections: 0, va, bytes });
+    let mut out = Vec::new();
+    for s in &layout.sections {
+        let Some(c) = decoder_of(&s.symbol).filter(|c| !DECODERS_ALONE.iter().any(|(n, _)| n == c)) else {
+            continue;
+        };
+        if !(CODE_WIN..CODE_WIN + 0x10_0000).contains(&s.addr) {
+            continue;
+        }
+        let mine = lines(s.addr, s.size);
+        for p in layout.clusters.iter().filter(|p| EVERY_BLOCK.contains(&p.name.as_str())) {
+            let n = lines(p.va, p.bytes).iter().filter(|l| mine.contains(l)).count();
+            if n > 0 {
+                out.push(format!(
+                    "decoder {c}: its decode shares {n} physical line(s) of the code cache with {}",
+                    p.name
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// `fits_with` (hot.toml): a cluster and the clusters it runs with must
 /// not share a physical line (AU-PERF: lines that share one evict each
 /// other on every pass). One warning per offending pair or cluster.
@@ -2049,6 +2116,40 @@ sections = [".rodata.cst4"]
         assert_eq!(p[8], Place::Ram);
         assert_eq!(p[9], Place::Paged("default".into()));
         assert_eq!(w.len(), 2, "{w:?}");
+    }
+
+    /// 2026-12-25: the WAV decoder was in no cluster; in one image its
+    /// `decode` met the playback's per-block code on up to 7 physical
+    /// lines, in the next on 3. Every decoder in crates/codecs has a
+    /// cluster clear of `play-pcm` and `play-block`, or a reason
+    /// (`DECODERS_ALONE`); `xtask stack --check` looks at the built layout.
+    #[test]
+    fn regress_wav_decoder_in_no_cluster() {
+        let root = crate::util::root();
+        let mut codecs = Vec::new();
+        for d in std::fs::read_dir(root.join("crates/codecs")).unwrap() {
+            let d = d.unwrap();
+            let Ok(files) = std::fs::read_dir(d.path().join("src")) else { continue };
+            let imp = files.filter_map(|f| std::fs::read_to_string(f.unwrap().path()).ok());
+            if imp.into_iter().any(|t| t.contains("impl<'a> Decoder<'a> for ")) {
+                codecs.push(d.file_name().into_string().unwrap());
+            }
+        }
+        assert!(codecs.len() >= 10, "{codecs:?}");
+        for (n, _) in DECODERS_ALONE {
+            assert!(codecs.iter().any(|c| c == n), "no codec {n} any more");
+        }
+        let mut hot = rules::load_hot(&root.join("hot.toml"), "firmware").unwrap();
+        assert_eq!(decoder_problems(&hot, &codecs), Vec::<String>::new());
+        hot.retain(|c| c.name != "wav-frame");
+        assert_eq!(decoder_problems(&hot, &codecs).len(), 1);
+    }
+
+    #[test]
+    fn decoder_names() {
+        let d = "<orpheus_codec_wav::WavDecoder as orpheus_audio::decoder::Decoder>::decode";
+        assert_eq!(decoder_of(d), Some("wav"));
+        assert_eq!(decoder_of("<orpheus_codec_wav::WavDecoder>::walk"), None);
     }
 
     /// `fits_with`: clusters that run together must not share a physical

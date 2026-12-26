@@ -16,8 +16,9 @@
 //! core.
 
 use crate::{
-    Action, Banks, CODE_SLOTS, CODE_WIN, CODE_WIN_END, FIRST_POOL_REGION, Fatal, LINE_SIZE, LINES_PER_PAGE,
-    PAGE_SIZE, POOL_REGIONS, Page, PagerCore, RO_SLOTS, RegionMap, SRAM2_BASE, SRAM3_BASE, mpu,
+    Action, Banks, CODE_SLOTS, CODE_WIN, CODE_WIN_END, FIRST_POOL_REGION, Fatal, LENT_REGION, LINE_SIZE,
+    LINES_PER_PAGE, PAGE_SIZE, POOL_REGIONS, Page, PagerCore, RO_SLOTS, RegionMap, SRAM2_BASE, SRAM3_BASE,
+    mpu,
 };
 
 const SLOTS: usize = (CODE_SLOTS + RO_SLOTS) as usize;
@@ -206,6 +207,39 @@ impl<'a> Machine<'a> {
         Ok((j.pc, j.lr))
     }
 
+    /// Lend the last pool region and program it as an overlay's, as the
+    /// device does it. False: lent already.
+    pub fn lend(&mut self, rbar: u32, rasr: u32) -> bool {
+        let ok = self.core.lend_region();
+        if ok {
+            self.regions[usize::from(LENT_REGION)] = Region { rbar, rasr };
+        }
+        ok
+    }
+
+    /// The lent region with other rights.
+    pub fn set_lent(&mut self, rbar: u32, rasr: u32) {
+        self.regions[usize::from(LENT_REGION)] = Region { rbar, rasr };
+    }
+
+    /// The lent region is the pager's again.
+    pub fn give_back(&mut self) {
+        self.regions[usize::from(LENT_REGION)] = Region::default();
+        self.core.return_region();
+    }
+
+    /// Whether the MPU lets the CPU write at `addr`.
+    #[must_use]
+    pub fn may_write(&self, addr: u32) -> bool {
+        self.regions.iter().rev().find(|r| r.covers(addr)).is_none_or(|r| matches!(r.ap(), 1..=3))
+    }
+
+    /// Whether the MPU lets the CPU fetch (else: read) at `addr` now.
+    #[must_use]
+    pub fn may(&self, addr: u32, kind: Kind) -> bool {
+        self.permitted(addr, kind)
+    }
+
     fn apply_region(&mut self, m: RegionMap) {
         if let Some(r) = self.regions.get_mut(usize::from(m.region)) {
             *r = Region { rbar: m.rbar(), rasr: m.rasr() };
@@ -316,7 +350,7 @@ impl<'a> Machine<'a> {
     pub fn check(&self) -> Result<(), &'static str> {
         let mut mapped = [false; LINES];
         for (i, r) in self.regions.iter().enumerate().skip(1).take(crate::POOL_REGIONS) {
-            if !r.enabled() {
+            if !r.enabled() || (i == usize::from(LENT_REGION) && self.core.region_lent()) {
                 continue;
             }
             if r.size() != PAGE_SIZE {

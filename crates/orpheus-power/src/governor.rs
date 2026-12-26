@@ -260,6 +260,52 @@ pub const fn stuck(busy_us: u32, chore: bool) -> bool {
     busy_us >= if chore { STUCK_CHORE_US } else { STUCK_US }
 }
 
+/// Two losses at most this far apart (ms) are the level's, not chance.
+pub const LOSS_WINDOW_MS: u32 = 10_000;
+
+/// The halves of sound a track lost, as proof that the level is too low.
+/// Idle time does not show it: a decoder whose blocks are longer than the
+/// PCM ring misses the DAC's deadline and still sleeps between blocks
+/// (2026-12-25: 96 kHz ALAC at High, two losses a second, each by a few
+/// frames, for as long as it played). One loss can be the card's or a
+/// chore's; a second within [`LOSS_WINDOW_MS`] raises the track's floor to
+/// the next level, for the rest of the track.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Losses {
+    /// The loss before (ms).
+    last_ms: Option<u32>,
+    /// The floor learnt (0: none; [`Level::from_floor`]).
+    floor: u8,
+}
+
+impl Losses {
+    /// A track starts: nothing learnt.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { last_ms: None, floor: 0 }
+    }
+
+    /// Sound was lost at `now_ms` with the clock at `at`. True: the floor
+    /// rose ([`Losses::floor`]). The next step then takes two losses again.
+    pub fn lost(&mut self, now_ms: u32, at: Level) -> bool {
+        let again = self.last_ms.is_some_and(|t| now_ms.wrapping_sub(t) <= LOSS_WINDOW_MS);
+        // The level above `at`, as a floor (0 is Base).
+        let next = if at < Level::Max { at as u8 } else { 4 };
+        if again && next > self.floor {
+            *self = Self { last_ms: None, floor: next };
+            return true;
+        }
+        self.last_ms = Some(now_ms);
+        false
+    }
+
+    /// The least floor for the rest of the track.
+    #[must_use]
+    pub const fn floor(&self) -> u8 {
+        self.floor
+    }
+}
+
 /// How heavy a codec's decoding is, for its clock floor ([`track_floor`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decoding {
@@ -858,5 +904,58 @@ mod tests {
         assert!(held > 5_600_000 && lost > 5_000_000, "{held} {lost}");
         // A stream the floor carries is left alone.
         assert!(!stuck(57_000, false) && !stuck(300_000, true) && stuck(STUCK_CHORE_US, true));
+    }
+
+    /// 2026-12-25: 96 kHz ALAC on the player at High: a 31 ms block decoded
+    /// in one piece came 4-16 frames late twice a second, while thread mode
+    /// idled more than half the time: the governor saw a level that keeps up
+    /// and stayed.
+    #[test]
+    fn regress_lost_halves_left_the_clock_where_it_was() {
+        let mut g = Governor::new();
+        let (mut l, mut at, mut losses) = (Losses::new(), Level::High, 0);
+        for ms in (0..30_000).step_by(500) {
+            if at < Level::Turbo {
+                losses += 1;
+                l.lost(ms, at);
+            }
+            let floor = Level::from_floor(l.floor().max(track_floor(Decoding::Blocky, 96_000)));
+            at = at.max(floor);
+            if ms % 1000 == 0 {
+                let demand = 144 * 45 / 100;
+                let i = Input {
+                    idle_pct: 100 - demand * 100 / u32::from(at.mhz()),
+                    current: at,
+                    floor,
+                    active: periph::USB,
+                    cap: Level::Max,
+                };
+                at = g.step(i, PowerMode::Auto).unwrap_or(at);
+            }
+        }
+        assert_eq!((losses, at), (2, Level::Turbo));
+    }
+
+    #[test]
+    fn a_single_loss_raises_nothing() {
+        let mut l = Losses::new();
+        // One every 11 s: chance.
+        for ms in [0, 11_000, 22_000, 33_000] {
+            assert!(!l.lost(ms, Level::Mid));
+        }
+        assert_eq!(l.floor(), 0);
+        // Across the wrap of the milliseconds, and step by step up to Max.
+        let mut l = Losses::new();
+        assert!(!l.lost(u32::MAX - 100, Level::Base) && l.lost(400, Level::Base));
+        assert_eq!(Level::from_floor(l.floor()), Level::Mid);
+        assert!(!l.lost(500, Level::Mid) && l.lost(600, Level::Mid));
+        assert_eq!(Level::from_floor(l.floor()), Level::High);
+        assert!(!l.lost(700, Level::Turbo) && l.lost(800, Level::Turbo));
+        assert_eq!(Level::from_floor(l.floor()), Level::Max);
+        // At Max there is nothing more to give.
+        assert!(!l.lost(900, Level::Max) && !l.lost(950, Level::Max));
+        // Learnt at High, lost again at a lower level (the governor off):
+        // never down.
+        assert!(!l.lost(1000, Level::Mid) && l.floor() == 4);
     }
 }

@@ -110,14 +110,14 @@ pub const FIND_SETS: u32 = 16;
 /// unsorted folder, an Up next title, a games operation; then the Books
 /// card work's kinds from [`JOB_BOOKS`] on (`crate::books::kind`,
 /// `orpheus_books::shelf::Kind`: writes, the library search, reads, a
-/// conversion piece, a layout piece).
+/// conversion piece, a layout piece, the layout's index written).
 pub const JOB_KINDS: usize = JOB_LISTS + 3;
 /// Playlists (`crate::playlists::kind`): reads, writes, their folder made.
 pub const JOB_LISTS: usize = JOB_BOOKS + orpheus_books::shelf::KINDS;
 pub const JOB_BOOKS: usize = 7;
 pub const JOB_NAMES: [&str; JOB_KINDS] = [
     "count", "index", "focus", "rows", "win", "qtitle", "games", "bwrite", "bscan", "bread", "bconv", "blay",
-    "lread", "lwrite", "lfolder",
+    "bindex", "lread", "lwrite", "lfolder",
 ];
 const _: () = {
     let n = orpheus_books::shelf::KIND_NAMES;
@@ -2714,8 +2714,8 @@ pub mod opt {
     pub const FADE: u8 = 1;
     pub const RESUME: u8 = 2;
     /// Now Playing › Speed (0x0206): the choice in three bits from here.
-    pub const SPEED_SHIFT: u8 = 2;
-    pub const VALID: u8 = 0x80;
+    pub const SPEED_SHIFT: u8 = orpheus_apps::settings::OPT_SPEED_SHIFT;
+    pub const VALID: u8 = orpheus_apps::settings::OPT_VALID;
 }
 
 impl Sound {
@@ -2763,8 +2763,7 @@ pub fn publish_sound(s: Sound) {
         c
     });
     if changed {
-        let speed = orpheus_apps::settings::SPEEDS.get(usize::from(s.opts >> opt::SPEED_SHIFT & 7));
-        let speed = speed.and_then(|&p| u8::try_from(p).ok()).unwrap_or(100);
+        let speed = u8::try_from(orpheus_apps::settings::speed_of_opts(s.opts)).unwrap_or(100);
         if cfg!(feature = "speed") {
             SPEED.store(speed, core::sync::atomic::Ordering::Relaxed);
         }

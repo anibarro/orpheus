@@ -563,6 +563,13 @@ pub fn request(c: Cmd) -> bool {
     REQ.try_send(c).is_ok()
 }
 
+/// The sound card's request again, for the idle loop.
+#[cfg(feature = "usb-audio")]
+#[inline(never)]
+pub fn sound_card_next() {
+    let _ = REQ.try_send(Cmd::SoundCard);
+}
+
 /// Power-off: stop and save a recording (at most 3 s).
 pub async fn stop_for_power_off() {
     if phase_of(shared().phase.load(Relaxed)) == RecPhase::Off {
@@ -1185,7 +1192,7 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
             #[cfg(feature = "usb-audio")]
             Cmd::SoundCard => {
                 // Back to the idle loop, which runs it.
-                let _ = REQ.try_send(cmd);
+                sound_card_next();
                 break;
             }
             // Nothing to stop, pause or mark: wait for the next request.

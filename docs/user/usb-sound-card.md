@@ -35,6 +35,9 @@ Bluetooth has no such limit.
 | Menu | mute, input gain, input source, channels, monitor, USB Audio version |
 | Back | stop being a sound card |
 
+"Could not start" means that the player was busy with the memory card for too
+long: press OK to try again.
+
 The two bars show the level played and the level recorded, each with its
 format: 24/44.1 is 24 bits at 44.1 kHz. The last line names where the sound
 goes; it shows the number of gaps instead if the computer did not send

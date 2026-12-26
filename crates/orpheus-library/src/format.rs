@@ -312,14 +312,13 @@ pub(crate) fn cat_fields(item: &[u8]) -> [&[u8]; cat::FIELDS] {
     out
 }
 
-/// Whether `item` is whole: strings of UTF-8 without a NUL that fill it
-/// exactly, of a file in folder `dir`. (Bytes of a damaged sector are not.)
-pub(crate) fn cat_whole(item: &[u8], dir: u32) -> bool {
+/// Whether the strings of `item` are strings of the length they may have
+/// and fill it exactly.
+pub(crate) fn cat_fits(item: &[u8]) -> bool {
     let f = cat_fields(item);
     cat::FIXED + f.iter().map(|s| 1 + s.len()).sum::<usize>() == item.len()
         && usize::from(rd16(item, 0)) == item.len()
-        && CatFixed::decode(item).loc.dir == dir
-        && f.iter().all(|s| !s.contains(&0) && core::str::from_utf8(s).is_ok())
+        && f.iter().all(|s| s.len() <= 127 && core::str::from_utf8(s).is_ok())
 }
 
 /// Bytes per `DIRS` row.

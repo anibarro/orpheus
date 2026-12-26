@@ -45,7 +45,7 @@ use orpheus_player::name_hash;
 use crate::collate;
 use crate::format::{
     CatFixed, DIR_ROW, GRP_ROW, Group, HEADER, Header, Kind, LETTER_RUN, Sec, SecInfo, TRK_ROW, be32, cat,
-    cat_fields, cat_whole, grp, rd16, rd32, rd64, trk, wr16, wr32,
+    cat_fields, cat_fits, grp, rd16, rd32, rd64, trk, wr16, wr32,
 };
 use crate::io::{In, Out};
 use crate::query::Library;
@@ -276,6 +276,21 @@ impl Js {
         }
     }
 
+    /// Length of the sorted items (`None`: strings).
+    fn item(self) -> Option<usize> {
+        Some(match self {
+            Js::Dirs => 4 + DIR_ROW,
+            Js::Strings => return None,
+            Js::Join => JOIN_REC,
+            Js::Tracks => 56,
+            Js::Songs | Js::SongKey => 16,
+            Js::Genre => 32,
+            Js::Recent => 8,
+            Js::ByLoc => 12,
+            Js::AlbYear | Js::AlbName | Js::GAlbYear => 14,
+        })
+    }
+
     fn cmp(self) -> fn(&[u8], &[u8]) -> Ordering {
         match self {
             Js::Dirs => pre::<4>,
@@ -305,17 +320,18 @@ struct StrItem<'a> {
     tail: &'a [u8],
 }
 
-fn str_item(a: &[u8]) -> StrItem<'_> {
-    let kl = usize::from(u16::from_be_bytes([a[2], a[3]]));
-    let k_end = 4 + kl;
-    let rl = usize::from(a[k_end]);
-    let r_end = k_end + 1 + rl;
-    StrItem { kind: a[0], empty: a[1], key: &a[4..k_end], raw: &a[k_end + 1..r_end], tail: &a[r_end..] }
+/// `None` for bytes that are no such item (read back from a damaged file).
+fn str_item(a: &[u8]) -> Option<StrItem<'_>> {
+    let (&[kind, empty, k0, k1], rest) = a.split_first_chunk()?;
+    let (key, rest) = rest.split_at_checked(usize::from(u16::from_be_bytes([k0, k1])))?;
+    let (&rl, rest) = rest.split_first()?;
+    let (raw, tail) = rest.split_at_checked(usize::from(rl))?;
+    (key.len() <= 400 && tail.len() == 5).then_some(StrItem { kind, empty, key, raw, tail })
 }
 
 fn str_cmp(a: &[u8], b: &[u8]) -> Ordering {
-    let (x, y) = (str_item(a), str_item(b));
-    (x.kind, x.empty, x.key, x.raw, x.tail).cmp(&(y.kind, y.empty, y.key, y.raw, y.tail))
+    let of = |a| str_item(a).map(|x| (x.kind, x.empty, x.key, x.raw, x.tail));
+    of(a).cmp(&of(b))
 }
 
 /// The previous library's catalogue and folder table.
@@ -1239,7 +1255,12 @@ fn old_item<S: Storage>(store: &mut S, i: &mut In, buf: &mut [u8], dir: u32) -> 
         return None;
     }
     let lo = usize::from(i.lo);
-    cat_whole(&buf[lo..lo + l], dir).then_some(l)
+    let b = &buf[lo..lo + l];
+    // No name holds a NUL; a sector of zeros would fit otherwise. (Not
+    // `contains`: `memchr` then gets a line of its own in the path of
+    // `games-io`, one over its budget.)
+    let whole = cat_fits(b) && cat_fields(b).iter().all(|s| s.iter().all(|&c| c != 0));
+    (whole && CatFixed::decode(b).loc.dir == dir).then_some(l)
 }
 
 fn end_dir<S: Storage>(
@@ -1436,7 +1457,10 @@ fn next_rec<S: Storage>(
     };
     i.need(store, buf, n)?.map_err(short)?;
     let at = usize::from(i.lo);
-    i.take(buf, n);
+    let b = i.take(buf, n);
+    if size == 0 && !cat_fits(b) {
+        return Err(Error::Corrupt);
+    }
     Ok(Some((at, n)))
 }
 
@@ -1615,8 +1639,8 @@ fn letter_at<S: Storage>(
     kind: Kind,
     articles: bool,
 ) -> Result<u32, Error<S::Error>> {
-    let target = sj.str_base + r;
     let si = &mut sj.str_in;
+    let target = sj.str_base.checked_add(r).filter(|&t| t < si.end).ok_or(Error::Corrupt)?;
     if target < si.at() {
         // References only grow along a list; a smaller one means a reread.
         si.pos = target;
@@ -1660,6 +1684,9 @@ fn drain<S: Storage>(
     r: &mut Regions<'_>,
     item: &[u8],
 ) -> Result<(), Error<S::Error>> {
+    if js.item().is_some_and(|n| n != item.len()) {
+        return Err(Error::Corrupt);
+    }
     let pos = sj.m;
     sj.m += 1;
     let le = |v: u32| v.to_le_bytes();
@@ -1692,7 +1719,7 @@ fn drain<S: Storage>(
             }
         }
         Js::Strings => {
-            let s = str_item(item);
+            let s = str_item(item).ok_or(Error::Corrupt)?;
             if !sj.aux_ok && sj.have_prev {
                 // Recompute the previous key from the pool (the
                 // auxiliary space was lent out).

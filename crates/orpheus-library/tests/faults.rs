@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use orpheus_library::{Config, Library, List};
+use orpheus_library::{Config, Error, Library, List};
 
 fn cfg() -> Config {
     Config { serial: 7, now: 300_000, ..Config::default() }
@@ -172,4 +172,37 @@ fn folders_in_a_circle() {
     assert!(l.tracks() >= 1);
     assert!(card.dir_entries < 2_000_000, "{} entries", card.dir_entries);
     assert!(store.peak_total < 64 << 20, "{} bytes", store.peak_total);
+}
+
+/// VER-2, 2026-12-26: wrong data read back once from the build's own files
+/// (a failing card): the sort of the names took lengths from it, and the
+/// player restarted. The build ends, and what it leaves can be opened.
+#[test]
+fn regress_a_damaged_sort_file_reset_the_player() {
+    let card = small(150);
+    let mut base = MemStore::new();
+    build(&mut base, &mut card.clone(), cfg());
+    let new = grown(&card);
+    let mut ended = [0; 2];
+    for start in [&base, &MemStore::new()] {
+        let run = |s: &mut MemStore, k| build_with(s, &mut new.clone(), cfg(), 8192, 32, 1, &mut Rng(k));
+        let mut s = start.clone();
+        s.reads = 0;
+        run(&mut s, 1).unwrap();
+        for k in 1..=s.reads {
+            for how in [k % 6, (k / 6 + 3) % 6].map(|h| h as u8) {
+                let mut store = start.clone();
+                (store.reads, store.garble) = (0, Some((k, how)));
+                let res = run(&mut store, 1);
+                ended[usize::from(res.is_ok())] += 1;
+                assert!(!matches!(res, Err(Error::Io(_))), "read {k}, {how}");
+                store.garble = None;
+                if let Some(l) = Library::open(&mut store).unwrap() {
+                    l.verify(&mut store, &mut [0; 700]).unwrap();
+                }
+                run(&mut store, 2).unwrap_or_else(|e| panic!("after read {k}, {how}: {e:?}"));
+            }
+        }
+    }
+    assert!(ended[0] > 100 && ended[1] > 100, "{ended:?}");
 }

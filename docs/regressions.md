@@ -269,6 +269,9 @@ then passed with it).
 | One folder with a broken cluster chain and the player had no library | 12-26 | VER-2 | `orpheus-library` `tests/card.rs::regress_one_broken_folder_and_no_library` | new |
 | A recording saved during a scan was not listed until the next start: the end of the scan took the request for its own | 12-26 | VER-2 | `orpheus-library` `wanted::tests::regress_a_scan_asked_for_during_a_scan_was_forgotten` | new |
 | A song recorded and deleted four times since the last scan was not found and would be taped twice | 12-26 | VER-2 | `orpheus-library` `tests/questions.rs::regress_a_song_taped_a_fifth_time_was_not_found` | new |
+| A damaged length in the folder listing's merge file: the merge read 0 bytes for ever and the card task never came back | 12-26 | VER-2 | `orpheus-index` `tests/index.rs::regress_a_damaged_merge_file_never_ended` | new |
+| The same in the library's sort files: the scan held the card for good | 12-26 | VER-2 | `orpheus-index` `tests/extsort.rs::regress_a_damaged_sort_file_never_ended` | new |
+| Wrong data in the library's sort files restarted the player | 12-26 | VER-2 | `orpheus-library` `tests/faults.rs::regress_a_damaged_sort_file_reset_the_player` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

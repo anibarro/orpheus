@@ -55,9 +55,13 @@ Faults found, each with its `regress_` test:
 * Folders that contain each other (damaged card) let the scan write its queue
   without end: limited to 2 MiB.
 
-None of them resets the player or touches music. The builder is tested with a
+* **Reset.** Wrong data read back from the scan's own sort files (a failing
+  card, no error reported) gave lengths that were used unchecked: a panic.
+  Every item is checked now, and the scan ends with an error or starts over.
+
+None of them touches music. The builder is tested with a
 storage error at every single access of a first build and an update, every
-query with one at each of its accesses, and a real FAT32 and exFAT image with
+query with one at each of its accesses, with wrong data at every read, and a real FAT32 and exFAT image with
 files and a folder deleted at 24 moments of a paused scan.
 
 I/O of an unchanged update as before (1,000 files: 969,287 B read, 507,432 B
@@ -72,3 +76,20 @@ Arms that only the compiler asks for (no exclusions entered; pending owner):
 
 Not tested: `card.rs` opening a file that was not the last one read, which the
 builder never does.
+
+## orpheus-index (folder listings, the sort)
+
+| | lines | regions | branches |
+|---|---|---|---|
+| before | 94.1 % | 92.4 % | 86.4 % |
+| after | 96.0 % | 94.5 % | 90.3 % |
+
+* **Hang**, in the listing's merge and in the sort that the library uses: a
+  length read back wrong, larger than any item of this sort but smaller than
+  the format's limit, does not fit its buffer; the merge read 0 bytes for
+  ever. Now it is refused (`Corrupt`), and the listing is built again.
+
+What is left in `card.rs` (a third open file closed for a fourth, files in a
+folder of their own) runs in the library's tests on real images. The checks
+of the sort's callers (wrong phase, scratch too small) have no caller that
+could fail them.

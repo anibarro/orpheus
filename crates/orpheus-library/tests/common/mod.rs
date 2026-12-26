@@ -38,6 +38,9 @@ pub struct MemStore {
     /// Accesses so far, and the one that fails.
     pub ops: u64,
     pub fail_at: Option<u64>,
+    /// The read (counted from 1) that gives wrong data without an error,
+    /// and how: 0 zeros, 1 ones, 2 half of it, else random bytes.
+    pub garble: Option<(u64, u8)>,
     /// Bytes of a file that cannot be read.
     pub bad: Option<(String, std::ops::Range<usize>)>,
 }
@@ -87,6 +90,21 @@ impl Storage for MemStore {
             return Err(IoErr::Bad);
         }
         buf[..n].copy_from_slice(&v[o..o + n]);
+        let mut n = n;
+        if let Some((at, how)) = self.garble {
+            assert!(self.reads < at + 2_000_000, "no end");
+            if at == self.reads {
+                match how {
+                    0 => buf[..n].fill(0),
+                    1 => buf[..n].fill(0xFF),
+                    2 => n /= 2,
+                    _ => {
+                        let mut r = Rng(at * 256 + u64::from(how));
+                        buf[..n].iter_mut().for_each(|b| *b = r.next() as u8);
+                    }
+                }
+            }
+        }
         self.read_bytes += n as u64;
         Ok(n)
     }

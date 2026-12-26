@@ -7,7 +7,7 @@ use orpheus_audio::{PcmBlock, SampleKind, Unsupported};
 use crate::biquad::{BiquadCascade, SoftCascade};
 use crate::cost::{self, Cost, StageId};
 use crate::crossfeed::{Crossfeed, CrossfeedParams};
-use crate::decimate::Decimator;
+use crate::decimate::{Decimator, Sample};
 use crate::dither::{DitherMode, Ditherer, round16};
 use crate::eq::{Band, Equalizer, MAX_BANDS, Preset, Tone};
 use crate::fade::Fade;
@@ -57,10 +57,8 @@ pub enum EqPreamp {
 }
 
 /// A sample type of [`PcmBlock`].
-trait Pcm: Copy {
+trait Pcm: Sample {
     const WIDE: bool;
-    /// To Q4.27.
-    fn load(self) -> i32;
     /// From a 16-bit integer.
     fn from16(q: i32) -> Self;
     /// From Q4.27, rounded to 24 bits (wide types only).
@@ -71,10 +69,6 @@ trait Pcm: Copy {
 
 impl Pcm for i16 {
     const WIDE: bool = false;
-    #[inline(always)]
-    fn load(self) -> i32 {
-        i32::from(self) << 12
-    }
     #[inline(always)]
     fn from16(q: i32) -> Self {
         q as i16
@@ -91,10 +85,6 @@ impl Pcm for i16 {
 
 impl Pcm for i32 {
     const WIDE: bool = true;
-    #[inline(always)]
-    fn load(self) -> i32 {
-        self >> 4
-    }
     #[inline(always)]
     fn from16(q: i32) -> Self {
         q << 16
@@ -120,7 +110,7 @@ pub const PAUSE_FADE_MS: u32 = 60;
 /// decimator → gain (ReplayGain, pre-amps) → equaliser → bass/treble →
 /// crossfeed → channel mode and balance → limiter → fade → 16/24-bit
 /// output (dither) → meter.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Chain<E: BiquadCascade = SoftCascade<MAX_BANDS>> {
     fmt: Format,
     out_rate: u32,
@@ -688,15 +678,21 @@ impl<E: BiquadCascade> Chain<E> {
         let wide24 = S::WIDE && self.out_width == OutWidth::Bits24;
         let stereo = ch == 2;
         let frames = s.len() / ch;
+        let per_chunk = CHUNK * usize::from(self.decim.factor());
         let (mut rd, mut wr) = (0, 0);
         while rd < frames {
-            let n_in = (frames - rd).min(CHUNK);
+            // As many as give the stages a whole chunk (decimating: up to
+            // four times CHUNK; the decimator reads the block itself).
+            let n_in = (frames - rd).min(per_chunk);
             let src = &s[rd * ch..(rd + n_in) * ch];
-            let work = &mut self.work[..n_in * ch];
-            for (w, &x) in work.iter_mut().zip(src) {
-                *w = x.load();
-            }
-            let n = if on(StageId::Decimator) { self.decim.process(work, ch) } else { n_in };
+            let n = if on(StageId::Decimator) {
+                self.decim.process(src, &mut self.work, ch)
+            } else {
+                for (w, &x) in self.work.iter_mut().zip(src) {
+                    *w = x.load();
+                }
+                n_in
+            };
             let work = &mut self.work[..n * ch];
             if on(StageId::Gain) {
                 self.gain.process(work, ch);

@@ -63,111 +63,195 @@ pub const HB27: [i32; 7] = [332_310_768, -88_209_806, 33_006_381, -11_056_462, 2
 pub const HB81_DESIGN: (usize, f32) = (81, 9.4);
 pub const HB27_DESIGN: (usize, f32) = (27, 10.0);
 
-const CENTRE: i64 = 1 << 29; // ½ in Q2.30
+/// The taps as the kernel wants them, Q0.32 (all are below ½): the upper
+/// word of a product has the scale of the sample.
+const fn q32<const P: usize>(t: &[i32; P]) -> [i32; P] {
+    let mut r = *t;
+    let mut k = 0;
+    while k < P {
+        assert!(t[k].unsigned_abs() < 1 << 29);
+        r[k] = t[k] * 4;
+        k += 1;
+    }
+    r
+}
+static HB81_Q32: [i32; 20] = q32(&HB81);
+static HB27_Q32: [i32; 7] = q32(&HB27);
+
+/// `acc + (h·x)/2³²` rounded down: `smmla` on the player (one cycle, one
+/// register, where the 64-bit sum of `smlal` takes two).
+#[inline(always)]
+fn mac(acc: i32, h: i32, x: i32) -> i32 {
+    acc.wrapping_add(((i64::from(h) * i64::from(x)) >> 32) as i32)
+}
+
+/// Move `run[from..from + n]` to the front, in pieces that do not overlap
+/// (`memcpy` moves four words where `memmove` moves one or two).
+#[inline(always)]
+fn keep(run: &mut [i32], from: usize, n: usize) {
+    let mut at = 0;
+    while from != 0 && at < n {
+        let k = from.min(n - at);
+        let (to, rest) = run.split_at_mut(at + from);
+        to[at..][..k].copy_from_slice(&rest[..k]);
+        at += k;
+    }
+}
+
+/// Two outputs of [`HalfBand`] for one channel, from the samples the odd
+/// taps touch, oldest first, and those of the centre tap.
+///
+/// Pair `k` is `w[P−1−k] + w[P+k]` for the first and `w[P−k] + w[P+1+k]`
+/// for the second: the two share a tap and, with the pair before, two
+/// samples, so three loads serve two products (one output at a time takes
+/// six). Unrolled: constant offsets from one address for each run, so no
+/// index is computed or checked.
+///
+/// `black_box` costs a store and a load of both sums every two pairs. Without
+/// it LLVM computes the first output whole and then the second, with every
+/// sample and tap kept on the stack in between, or not, as the code around it
+/// happens to be (measured as compiled for the player, cycles per input
+/// frame, stereo: 122 with it; 175 without, 161 one output at a time).
+trait Fir {
+    fn two(&self, w: &[i32], centre: [i32; 2]) -> [i32; 2];
+}
+
+macro_rules! unrolled {
+    ($p:literal: $([$($k:literal)*])*) => {
+        impl Fir for [i32; $p] {
+            #[inline(always)]
+            fn two(&self, w: &[i32], centre: [i32; 2]) -> [i32; 2] {
+                // Once for all the constant places below.
+                let Some(w) = w.first_chunk::<{ 2 * $p + 1 }>() else { return [0; 2] };
+                // Rounded: each product is cut off (−½ on average), so is
+                // the half of the centre (−¼).
+                let mut a = (centre[0] >> 1) + $p / 2;
+                let mut b = (centre[1] >> 1) + $p / 2;
+                let (mut l1, mut r0) = (w[$p], w[$p]);
+                $(
+                    $(let (h, l0, r1) = (self[$k], w[$p - 1 - $k], w[$p + 1 + $k]);
+                    a = mac(a, h, l0.wrapping_add(r0));
+                    b = mac(b, h, l1.wrapping_add(r1));
+                    (l1, r0) = (l0, r1);)*
+                    [a, b] = core::hint::black_box([a, b]);
+                )*
+                let _ = (l1, r0);
+                [a, b]
+            }
+        }
+    };
+}
+unrolled!(20: [0 1] [2 3] [4 5] [6 7] [8 9] [10 11] [12 13] [14 15] [16 17] [18 19]);
+unrolled!(7: [0 1] [2 3] [4 5] [6]);
 
 /// One half-band decimating stage with `P` pairs of odd taps (an
 /// `N = 4P + 1`-tap design whose outermost taps are even and therefore
 /// zero, or an `N = 4P − 1`-tap one).
 ///
-/// Polyphase storage: an output frame is formed after every second input
-/// frame `x[n]`. The odd taps touch only samples of `x[n]`'s parity — the
-/// last `2P` of them are kept in `even` — and the centre tap one sample of
-/// the other parity, `2P − 1` frames back, kept in `odd`. With `even`'s
-/// window oldest … newest, pair `k` is `w[P−1−k] + w[P+k]`: two contiguous
-/// runs read with post-indexed loads. Each ring is written twice (at `i`
-/// and `i + len`) so a contiguous window always exists. `E2 = 4P`,
-/// `O2 = 2P`.
+/// An output frame is formed after every second input frame. The odd taps
+/// touch only samples of that one's parity, the last `2P`; the centre tap
+/// one sample of the other, the one `P − 1` pairs back. So each channel has
+/// a run of either parity, in which pair `k` is `w[P−1−k] + w[P+k]`.
+///
+/// Block-wise: new samples go behind those the next outputs need, and these
+/// move to the front once a block, not once a sample. A block is `B` pairs:
+/// `E = 2P − 1 + B`, `O = P − 1 + B`.
 #[derive(Debug, Clone)]
-pub struct HalfBand<const P: usize, const E2: usize, const O2: usize> {
+struct HalfBand<const P: usize, const E: usize, const O: usize> {
     taps: &'static [i32; P],
-    even: [[i32; E2]; 2],
-    odd: [[i32; O2]; 2],
-    /// Positions of the newest sample in the first half of each ring.
-    pe: usize,
-    po: usize,
-    /// The next input frame completes a pair.
-    second: bool,
+    even: [[i32; E]; 2],
+    odd: [[i32; O]; 2],
+    /// Frames of the block taken in.
+    new: usize,
 }
 
-impl<const P: usize, const E2: usize, const O2: usize> HalfBand<P, E2, O2> {
-    const CHECK: () = assert!(E2 == 4 * P && O2 == 2 * P && P > 0);
+impl<const P: usize, const E: usize, const O: usize> HalfBand<P, E, O>
+where
+    [i32; P]: Fir,
+{
+    /// Pairs a block.
+    const B: usize = O + 1 - P;
+    const CHECK: () = assert!(P > 0 && O >= P && E == O + P);
 
-    #[must_use]
-    pub const fn new(taps: &'static [i32; P]) -> Self {
+    const fn new(taps: &'static [i32; P]) -> Self {
         let () = Self::CHECK;
-        Self { taps, even: [[0; E2]; 2], odd: [[0; O2]; 2], pe: 0, po: 0, second: false }
+        Self { taps, even: [[0; E]; 2], odd: [[0; O]; 2], new: 0 }
     }
 
-    pub fn reset(&mut self) {
-        self.even = [[0; E2]; 2];
-        self.odd = [[0; O2]; 2];
-        self.pe = 0;
-        self.po = 0;
-        self.second = false;
+    fn reset(&mut self) {
+        self.even = [[0; E]; 2];
+        self.odd = [[0; O]; 2];
+        self.new = 0;
     }
 
-    /// Filter and decimate `buf` (interleaved, `CH` channels) in place;
-    /// returns the number of output frames, which are at the start of `buf`.
-    pub fn process<const CH: usize>(&mut self, buf: &mut [i32]) -> usize {
-        let frames = buf.len() / CH;
-        let mut out = 0;
-        for i in 0..frames {
-            if !self.second {
-                self.second = true;
-                self.po = if self.po + 1 >= P { 0 } else { self.po + 1 };
-                let po = self.po;
-                for c in 0..CH {
-                    let x = buf[i * CH + c];
-                    self.odd[c][po] = x;
-                    self.odd[c][po + P] = x;
-                }
-                continue;
+    /// Take in frames of `src` (`CH` channels) until the block is full;
+    /// returns how many.
+    #[inline(never)]
+    fn take<const CH: usize, S: Sample>(&mut self, src: &[S]) -> usize {
+        let n = (src.len() / CH).min(2 * Self::B - self.new);
+        let (at, begun) = (self.new / 2, self.new % 2);
+        let (first, src) = src[..n * CH].split_at(begun.min(n) * CH);
+        let pairs = src.chunks_exact(2 * CH);
+        for c in 0..CH {
+            let (odd, even) = (&mut self.odd[c][P - 1 + at..], &mut self.even[c][2 * P - 1 + at..]);
+            // The second sample of a pair begun by the block before.
+            if let Some(x) = first.get(c) {
+                even[0] = x.load();
             }
-            self.second = false;
-            self.pe = if self.pe + 1 >= 2 * P { 0 } else { self.pe + 1 };
-            let pe = self.pe;
-            // Window starts: the oldest of the last 2P (resp. P) samples.
-            let we = pe + 1;
-            let wo = self.po + 1;
-            for c in 0..CH {
-                let x = buf[i * CH + c];
-                self.even[c][pe] = x;
-                self.even[c][pe + 2 * P] = x;
-                let centre = self.odd[c][wo];
-                let w = &self.even[c][we..we + 2 * P];
-                let (left, right) = w.split_at(P);
-                let mut acc = CENTRE * i64::from(centre) + (1 << 29);
-                // Four pairs per iteration (immediate-offset loads, one
-                // loop branch per four `smlal`s), then the rest.
-                let (lrem, lch) = left.as_rchunks::<4>();
-                let (rch, rrem) = right.as_chunks::<4>();
-                let (hch, hrem) = self.taps.as_chunks::<4>();
-                for ((l, r), h) in lch.iter().rev().zip(rch).zip(hch) {
-                    acc += i64::from(h[0]) * i64::from(l[3].wrapping_add(r[0]));
-                    acc += i64::from(h[1]) * i64::from(l[2].wrapping_add(r[1]));
-                    acc += i64::from(h[2]) * i64::from(l[1].wrapping_add(r[2]));
-                    acc += i64::from(h[3]) * i64::from(l[0].wrapping_add(r[3]));
-                }
-                for ((&a, &b), &h) in lrem.iter().rev().zip(rrem).zip(hrem) {
-                    acc += i64::from(h) * i64::from(a.wrapping_add(b));
-                }
-                buf[out * CH + c] = (acc >> 30) as i32;
+            for ((o, e), x) in odd[begun..].iter_mut().zip(&mut even[begun..]).zip(pairs.clone()) {
+                (*o, *e) = (x[c].load(), x[CH + c].load());
             }
-            out += 1;
+            // The first one of a pair the next block completes.
+            if let Some(x) = pairs.remainder().get(c) {
+                odd[begun + pairs.len()] = x.load();
+            }
         }
-        out
+        self.new += n;
+        n
+    }
+
+    /// One channel's outputs, to every `ch`-th place of `dst`. A function of
+    /// its own: the runs' places are then small offsets from their own
+    /// addresses (short instructions, loads in twos), not large ones from
+    /// the chain's.
+    #[inline(never)]
+    fn filter(taps: &[i32; P], even: &[i32], odd: &[i32], dst: &mut [i32], ch: usize) {
+        let windows = even.windows(2 * P + 1).step_by(2).zip(odd.as_chunks::<2>().0);
+        for (d, (w, &centre)) in dst.chunks_mut(2 * ch).zip(windows) {
+            let [a, b] = taps.two(w, centre);
+            if let Some(d) = d.first_mut() {
+                *d = a;
+            }
+            if let Some(d) = d.get_mut(ch) {
+                *d = b;
+            }
+        }
+    }
+
+    /// The outputs of the pairs taken in, to `dst`; returns their number.
+    #[inline(never)]
+    fn make(&mut self, dst: &mut [i32], ch: usize) -> usize {
+        let made = (self.new / 2).min(dst.len() / ch);
+        self.new -= 2 * made;
+        for (c, (odd, even)) in self.odd.iter_mut().zip(&mut self.even).enumerate().take(ch) {
+            Self::filter(self.taps, even, odd, dst.get_mut(c..made * ch).unwrap_or_default(), ch);
+            keep(even, made, 2 * P - 1);
+            // With the first sample of a pair begun.
+            keep(odd, made, P - 1 + self.new);
+        }
+        made
     }
 }
 
-/// HB81 as a stage.
-pub type Hb81 = HalfBand<20, 80, 40>;
-/// HB27 as a stage.
-pub type Hb27 = HalfBand<7, 28, 14>;
+/// HB81 as a stage, 32 pairs a block.
+type Hb81 = HalfBand<20, 71, 51>;
+/// HB27 as a stage, 16 pairs a block.
+type Hb27 = HalfBand<7, 29, 22>;
 
 /// The decimator: factor 1 (off), 2 or 4.
 ///
-/// RAM: 960 bytes of HB81 history + 336 bytes of HB27 history (two
-/// channels of `i32`).
+/// RAM: 976 bytes of HB81 runs + 408 bytes of HB27 runs (two channels of
+/// `i32`, the past and a block).
 #[derive(Debug, Clone)]
 pub struct Decimator {
     factor: u8,
@@ -184,7 +268,7 @@ impl Default for Decimator {
 impl Decimator {
     #[must_use]
     pub const fn new() -> Self {
-        Self { factor: 1, a: Hb27::new(&HB27), b: Hb81::new(&HB81) }
+        Self { factor: 1, a: Hb27::new(&HB27_Q32), b: Hb81::new(&HB81_Q32) }
     }
 
     /// 1, 2 or 4 (anything else is treated as 1). Clears the history.
@@ -208,23 +292,71 @@ impl Decimator {
         self.b.reset();
     }
 
-    /// Decimate `buf` in place; returns the output frame count.
-    pub fn process(&mut self, buf: &mut [i32], channels: usize) -> usize {
+    /// Decimate `src` (interleaved) into `dst`, Q4.27; returns the output
+    /// frame count. `dst` has room for a frame for every `factor` in `src`
+    /// and one more. Not inlined: the chain that calls it is resident on the
+    /// player, this is paged.
+    #[inline(never)]
+    pub fn process<S: Sample>(&mut self, src: &[S], dst: &mut [i32], channels: usize) -> usize {
         match channels {
-            1 => self.run::<1>(buf),
-            2 => self.run::<2>(buf),
-            _ => buf.len() / channels.max(1),
+            1 => self.run::<1, S>(src, dst),
+            _ => self.run::<2, S>(src, dst),
         }
     }
 
-    fn run<const CH: usize>(&mut self, buf: &mut [i32]) -> usize {
-        match self.factor {
-            2 => self.b.process::<CH>(buf),
-            4 => {
-                let n = self.a.process::<CH>(buf);
-                self.b.process::<CH>(&mut buf[..n * CH])
+    #[inline(always)]
+    fn run<const CH: usize, S: Sample>(&mut self, mut src: &[S], dst: &mut [i32]) -> usize {
+        let mut out = 0;
+        while src.len() >= CH {
+            let n = if self.factor == 4 {
+                let n = self.a.take::<CH, S>(src);
+                // One of its blocks (16 frames) is half of one of `b`'s.
+                let mut half = [0; 32];
+                let k = self.a.make(&mut half, CH);
+                self.b.take::<CH, Mid>(bytemuck::cast_slice(&half[..k * CH]));
+                n
+            } else {
+                self.b.take::<CH, S>(src)
+            };
+            if n == 0 {
+                break; // `dst` was too short: the blocks are full.
             }
-            _ => buf.len() / CH,
+            src = &src[n * CH..];
+            out += self.b.make(dst.get_mut(out * CH..).unwrap_or_default(), CH);
         }
+        out
+    }
+}
+
+/// A source sample of the chain.
+pub trait Sample: Copy {
+    /// To Q4.27.
+    fn load(self) -> i32;
+}
+
+impl Sample for i16 {
+    #[inline(always)]
+    fn load(self) -> i32 {
+        i32::from(self) << 12
+    }
+}
+
+/// Left-justified.
+impl Sample for i32 {
+    #[inline(always)]
+    fn load(self) -> i32 {
+        self >> 4
+    }
+}
+
+/// Between the two stages: Q4.27 already.
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(transparent)]
+struct Mid(i32);
+
+impl Sample for Mid {
+    #[inline(always)]
+    fn load(self) -> i32 {
+        self.0
     }
 }

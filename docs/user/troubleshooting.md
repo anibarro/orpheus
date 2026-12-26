@@ -57,32 +57,31 @@ works either way.
 
 ## A file does not play
 
-Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex and MIDI. AAC/M4A,
-ALAC, WavPack and APE are new and not yet checked on the player. WMA does
-not play. In [Battery saver](power.md) some files are too much
-for the slow processor and stutter or stop: switch Power mode to Automatic.
-"Sample rate too high": too much for the player, skipped
+Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex and MIDI. It also plays
+AAC/M4A, ALAC, WavPack and APE, which are new (APE "Extra High" and "Insane"
+are refused). WMA does not play. In [Battery saver](power.md) some files are
+too much for the slow processor and stutter or stop: switch Power mode to
+Automatic. "Sample rate too high": too much for the player, skipped
 ([Music](music.md#playing)).
 
 A heavy MIDI file can sound thinner: at 288 MHz the player leaves out
 effects and some notes rather than stop ([MIDI files](music.md#midi-files)).
+
+## A recording has gaps
+
+Known faults, a fix is being tested: a slow memory card loses moments of
+sound, and recording as FLAC can restart the player. Use WAV until then.
 
 ## Pictures say "Stop playback to view pictures"
 
 Pictures and music share memory: stop the music (hold OK on Now Playing)
 and the picture appears.
 
-## Books is not on Home
-
-A player set up before Books existed keeps its old Home choice: switch
-Books on in Settings › Display › Home screen.
-
 ## A book does not open while music plays
 
 An EPUB is converted the first time it opens, which needs the memory
 music uses ("Stop the music to prepare this book."): stop the music once.
-Opening a book during music can cause a short dropout, and once showed
-"The book could not be read.": open it again (known issues).
+Pausing is not enough.
 
 ## The clock shows 00:00
 

@@ -635,9 +635,8 @@ fn phys_lines(c: &ClusterInfo) -> Vec<u32> {
 /// Decoders whose per-block code cannot lie clear of the playback's
 /// clusters, and why. Every other one must ([`decoder_problems`],
 /// [`decoder_overlaps`]).
-pub const DECODERS_ALONE: [(&str, &str); 4] = [
+pub const DECODERS_ALONE: [(&str, &str); 3] = [
     ("aac", "20 lines: with play-pcm and play-block more than the cache"),
-    ("vorbis", "its hot set is most of the cache; plays at High"),
     ("opus", "three clusters of 55 lines in all; plays at High and above"),
     ("speex", "narrow-band speech, a few blocks a second; not placed"),
 ];

@@ -174,6 +174,7 @@ then passed with it).
 | The developer command `sound` set the playback speed to 0.5x (tests only; the UI publishes the right one) | 12-25 | AU-6 | `orpheus-apps` `settings::tests::regress_sound_test_command_set_half_speed` | new |
 | The WAV decoder was in no code cluster: the clock its files needed changed with every link | 12-25 | PG-4 | `xtask` `pagelink::tests::regress_wav_decoder_in_no_cluster`; `xtask stack --check` (the built layout) | new |
 | 96 kHz ALAC lost two halves a second at 144 MHz and stayed there: the governor went by idle time alone | 12-25 | PWR-2 | `orpheus-power` `governor::tests::regress_lost_halves_left_the_clock_where_it_was` | new |
+| Vorbis went from 192 to 288 MHz with a merge that did not touch it: its decoder was in no cluster and came to lie on `play-block`'s lines | 12-25 | PG-4 | `xtask` `pagelink` `regress_wav_decoder_in_no_cluster` (Vorbis no longer excepted), `xtask stack --check` on the built layout | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

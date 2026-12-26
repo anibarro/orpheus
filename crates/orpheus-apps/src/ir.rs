@@ -392,6 +392,7 @@ pub mod card {
         match s {
             Source::BuiltIn(i) => return st.deck.open_layout(usize::from(i)).map_err(IrError::Load),
             Source::Favourites => {
+                mend(vol).await;
                 path.push_str(FAVOURITES);
             }
             Source::File(i) => {
@@ -420,6 +421,18 @@ pub mod card {
         st.deck.open(n, csv).map_err(IrError::Load)
     }
 
+    /// The favourites under their name again if a cut in [`remove`] left
+    /// them only under the new file's (then that is whole: it is renamed
+    /// only when it is synced; [`Volume::rename`] says when this happens).
+    async fn mend<D: BlockDevice>(vol: &mut Volume<'_, D>) {
+        if matches!(vol.exists(FAVOURITES).await, Ok(false))
+            && matches!(vol.exists(FAVOURITES_NEW).await, Ok(true))
+        {
+            let _ = vol.rename(FAVOURITES_NEW, FAVOURITES).await;
+            let _ = vol.flush().await;
+        }
+    }
+
     /// Append a favourite unless it is there.
     async fn add<D: BlockDevice>(
         vol: &mut Volume<'_, D>,
@@ -434,6 +447,7 @@ pub mod card {
         .ok_or(IrError::Full)?;
         let _ = vol.create_dir("/.orpheus").await;
         let _ = vol.create_dir("/.orpheus/ir").await;
+        mend(vol).await;
         let mut f = vol.open(FAVOURITES, OpenMode::Create).await.map_err(|_| IrError::Card)?;
         let (there, lines) = look(vol, &mut f, line).await?;
         let r = if there {
@@ -476,7 +490,7 @@ pub mod card {
     }
 
     /// Write the favourites without button `i`: to a new file first, so
-    /// that a power cut leaves the old or the new one.
+    /// that a power cut leaves the old or the new one ([`mend`]).
     async fn remove<D: BlockDevice>(vol: &mut Volume<'_, D>, st: &mut IrState, i: u8) -> Result<(), IrError> {
         if st.source != Some(Source::Favourites) {
             return Err(IrError::Card);
@@ -487,7 +501,6 @@ pub mod card {
         vol.write(&mut f, st.deck.text()).await.map_err(bad)?;
         vol.close(f).await.map_err(bad)?;
         vol.flush().await.map_err(bad)?;
-        vol.remove(FAVOURITES).await.map_err(bad)?;
         vol.rename(FAVOURITES_NEW, FAVOURITES).await.map_err(bad)?;
         vol.flush().await.map_err(bad)?;
         left.map_err(IrError::Load)
@@ -670,5 +683,59 @@ mod tests {
             card::run(&mut vol, &mut st, IrRequest::Open(Source::File(1))).await;
             assert_eq!((st.title(), st.deck.remote().buttons().len()), ("b", 1));
         });
+    }
+
+    /// Bug (2026-12-26, JACK-2): removing a favourite deleted the file and
+    /// then renamed the new one, which had no name itself for a moment: a
+    /// power cut there left no favourites at all. The card stops taking
+    /// writes at every point: the list is the old one or the new one.
+    #[test]
+    fn regress_favourites_lost_by_a_power_cut() {
+        use orpheus_fs::host::{CowDisk, FaultyDisk};
+        let opts = MountOptions { read_only: false, write_prefix: None, partition: None };
+        for kind in [orpheus_fs::FsKind::Fat32, orpheus_fs::FsKind::ExFat] {
+            let mut disk = RamDisk::new(300 * 2048);
+            let mut buf = std::vec![[0u8; SECTOR_SIZE]; 16];
+            block_on(orpheus_fs::format::format(&mut disk, Some(kind), 1, &mut buf)).unwrap();
+            let empty = CowDisk::new(disk);
+            // Other files before it: its entries at every place in a sector.
+            for before in 0..8 {
+                let mut slots = [CacheSlot::EMPTY; 8];
+                let mut vol = block_on(Volume::mount(empty.clone(), &mut slots, opts)).unwrap();
+                let mut st = std::boxed::Box::new(IrState::new());
+                block_on(async {
+                    vol.create_dir("/.orpheus").await.unwrap();
+                    vol.create_dir("/.orpheus/ir").await.unwrap();
+                    for i in 0..before {
+                        vol.create_dir(&std::format!("/.orpheus/ir/{i}")).await.unwrap();
+                    }
+                    for r in [IrRequest::Open(Source::BuiltIn(1)), IrRequest::Add(0), IrRequest::Add(1)] {
+                        card::run(&mut vol, &mut st, r).await;
+                        assert_eq!(st.result, Some(Ok(())));
+                    }
+                });
+                let base = vol.into_device();
+                let (old, new) =
+                    ("Power · TV · LG = nec 4 8\nMute · TV · LG = nec 4 9\n", "Mute · TV · LG = nec 4 9\n");
+                for cut in 0.. {
+                    let mut slots = [CacheSlot::EMPTY; 8];
+                    let dev = FaultyDisk::new(base.clone(), Some(cut));
+                    let mut vol = block_on(Volume::mount(dev, &mut slots, opts)).unwrap();
+                    block_on(card::run(&mut vol, &mut st, IrRequest::Open(Source::Favourites)));
+                    block_on(card::run(&mut vol, &mut st, IrRequest::Remove(0)));
+                    let done = st.result == Some(Ok(()));
+                    let disk = vol.into_device().inner;
+                    let mut slots = [CacheSlot::EMPTY; 8];
+                    let mut vol = block_on(Volume::mount(disk, &mut slots, opts)).unwrap();
+                    block_on(card::run(&mut vol, &mut st, IrRequest::Open(Source::Favourites)));
+                    assert_eq!(st.result, Some(Ok(())), "{kind:?}, {before} before, cut at {cut}");
+                    let is = std::str::from_utf8(st.deck.text()).unwrap();
+                    assert!(is == new || is == old && !done, "{kind:?}, {before} before, cut at {cut}: {is}");
+                    if done {
+                        break;
+                    }
+                }
+            }
+        }
     }
 }

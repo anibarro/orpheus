@@ -17,6 +17,8 @@ use orpheus_games::bricks;
 use orpheus_games::salvo;
 use orpheus_games::{Hub, Outcome, Rng, Session, blocks, id as gid, solitaire, tiles};
 
+pub mod sound;
+
 use crate::services::SettingsService;
 use crate::settings::{Choice, Setting, SettingId, Unit, c, r, t};
 use crate::strings::Str;
@@ -234,6 +236,11 @@ pub mod id {
     pub const BRICKS_SENS: SettingId = SettingId(0x0EA7);
     /// The stored word Bricks' settings are packed into.
     pub const BRICKS_WORD: SettingId = SettingId(0x0EB0);
+    /// The games' sounds, one set for all games (feature `game-sound`),
+    /// packed into the word `0x0ED0`.
+    pub const EFFECTS: SettingId = SettingId(0x0EC1);
+    pub const EFFECTS_VOLUME: SettingId = SettingId(0x0EC2);
+    pub const LOWER_MUSIC: SettingId = SettingId(0x0EC3);
 }
 
 /// Lock delay, auto-shift delay and repeat interval choices (ms).
@@ -284,9 +291,11 @@ const SALVO_WORDS: usize = SALVO_FROM + 22;
 #[cfg(feature = "bricks")]
 const BRICKS_FROM: usize = SALVO_FROM + SALVO_PART.len();
 /// Game settings with a value of their own in the settings cache: all
-/// but the packed ones of Salvo and Bricks (their words are).
-pub const STORED_SETTINGS: usize =
-    SALVO_FROM + if cfg!(feature = "salvo") { 4 } else { 0 } + if cfg!(feature = "bricks") { 1 } else { 0 };
+/// but the packed ones of Salvo, Bricks and the sounds (their words are).
+pub const STORED_SETTINGS: usize = SALVO_FROM
+    + if cfg!(feature = "salvo") { 4 } else { 0 }
+    + if cfg!(feature = "bricks") { 1 } else { 0 }
+    + if cfg!(feature = "game-sound") { 1 } else { 0 };
 
 /// Salvo's settings (feature `salvo`): its choices, groups, and the four
 /// words they are packed into.
@@ -503,16 +512,21 @@ const SALVO_PART: &[Setting] = &[];
 const BRICKS_PART: &[Setting] = &bricks_defs::BRICKS;
 #[cfg(not(feature = "bricks"))]
 const BRICKS_PART: &[Setting] = &[];
+#[cfg(feature = "game-sound")]
+const SOUND_PART: &[Setting] = &sound::PART;
+#[cfg(not(feature = "game-sound"))]
+const SOUND_PART: &[Setting] = &[];
 
 /// Number of game settings ([`SETTINGS`]).
-pub const SETTINGS_LEN: usize = FIRST.len() + SALVO_PART.len() + BRICKS_PART.len();
+pub const SETTINGS_LEN: usize = FIRST.len() + SALVO_PART.len() + BRICKS_PART.len() + SOUND_PART.len();
 
 /// Every game setting (Blocks', 4096's, Solitaire's, then Salvo's and its
-/// words, Bricks' and its word with their features), each with the
+/// words, Bricks' and its word, the sounds' and theirs with their features),
+/// each with the
 /// default that suits a first game. Stored like the apps' settings; edited
 /// in the pause menu's Settings.
 pub const SETTINGS: [Setting; SETTINGS_LEN] = {
-    let parts: [&[Setting]; 3] = [&FIRST, SALVO_PART, BRICKS_PART];
+    let parts: [&[Setting]; 4] = [&FIRST, SALVO_PART, BRICKS_PART, SOUND_PART];
     let mut out = [FIRST[0]; SETTINGS_LEN];
     let mut k = 0;
     let mut p = 0;
@@ -555,7 +569,7 @@ const FIRST: [Setting; 22] = [
 
 /// Settings that change the rules apply from the next game; the others
 /// (ghost, previews, animations, auto-shift and repeat, Solitaire's
-/// assists and timer, Salvo's aim guide) at once.
+/// assists and timer, Salvo's aim guide, the sounds) at once.
 #[must_use]
 pub fn applies_next_game(sid: SettingId) -> bool {
     ![
@@ -569,6 +583,9 @@ pub fn applies_next_game(sid: SettingId) -> bool {
         id::SOL_TIMER,
         id::SALVO_GUIDE,
         id::BRICKS_SENS,
+        id::EFFECTS,
+        id::EFFECTS_VOLUME,
+        id::LOWER_MUSIC,
     ]
     .contains(&sid)
 }
@@ -726,6 +743,14 @@ pub trait GamesService {
     fn display_on(&self) -> bool {
         true
     }
+    /// Sound the effects of `bits` (`sound::Effect::bit`) at Effects volume
+    /// choice `volume`, over what plays or alone; dropped where the key
+    /// click is (05 §7.13).
+    #[cfg(feature = "game-sound")]
+    fn game_effects(&mut self, _bits: u32, _volume: u8) {}
+    /// Keep the music lowered for the next `ms` (0: let it come back).
+    #[cfg(feature = "game-sound")]
+    fn game_lowers_music(&mut self, _ms: u16) {}
 }
 
 /// What the card side is asked to do, one at a time ([`GamesIo`]).
@@ -1505,10 +1530,11 @@ mod tests {
             let key = std::format!("id = \"{:#06X}\"", s.id.0).replace("0X", "0x");
             assert!(manifest.contains(&key), "{key} missing from tests/settings/effects.toml");
         }
-        // Every setting in its game's list, Salvo's four words and Bricks'
-        // one besides.
+        // Every setting in its game's list; Salvo's four words, Bricks' one
+        // and the sounds' three settings and word besides.
         let words =
             if cfg!(feature = "salvo") { 4 } else { 0 } + if cfg!(feature = "bricks") { 1 } else { 0 };
+        let words = words + if cfg!(feature = "game-sound") { 4 } else { 0 };
         assert_eq!(Game::ALL.iter().map(|g| g.settings().len()).sum::<usize>() + words, SETTINGS.len());
         assert!(Game::Solitaire.settings().iter().all(|s| (0x0E41..0x0E61).contains(&s.id.0)));
         #[cfg(feature = "salvo")]

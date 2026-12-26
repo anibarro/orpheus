@@ -479,6 +479,8 @@ fn seq2_cases(add: &mut dyn FnMut(String, String)) {
         ("settings", settings.into()),
         ("settings_choice", format!("{settings} ok wait:50")),
         ("exported", format!("{song} menu down*11 ok down*3 ok wait:100")),
+        ("exporting", format!("{song} set:seqlate=on menu down*11 ok down*2 ok wait:400")),
+        ("thinned", format!("{song} menu ok wait:50 set:seqthin=2 wait:300")),
     ];
     for t in ["dark", "light"] {
         for (name, script) in journeys {
@@ -744,6 +746,10 @@ fn games_cases(add: &mut dyn FnMut(String, String)) {
         ("list_bricks", format!("{list} down*4")),
         ("bricks_help", format!("{bricks} back down*3 ok expect-screen:GameHelp")),
         ("bricks_help_end", format!("{bricks} back down*3 ok down*40")),
+        // GAME-SND: the sounds every game shares.
+        ("sounds", format!("{play} back down*4 ok expect-screen:GameSettings")),
+        ("sounds_volume", format!("{play} back down*4 ok down ok expect-screen:Choice")),
+        ("sounds_changed", format!("set:0x0ec1=0 set:0x0ec2=2 set:0x0ec3=1 {play} back down*4 ok down")),
     ];
     for t in ["dark", "light"] {
         for (name, script) in journeys {

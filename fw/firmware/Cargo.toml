@@ -39,6 +39,7 @@ orpheus-rec = { path = "../../crates/orpheus-rec" }
 orpheus-tape = { path = "../../crates/orpheus-tape" }
 orpheus-meas = { path = "../../crates/orpheus-meas", optional = true }
 orpheus-jack = { path = "../../crates/orpheus-jack", optional = true }
+orpheus-seq = { path = "../../crates/orpheus-seq", default-features = false, optional = true }
 orpheus-synth = { path = "../../crates/orpheus-synth", default-features = false }
 orpheus-midi = { path = "../../crates/orpheus-midi", default-features = false }
 bytemuck = { version = "1.25", default-features = false, features = ["derive", "min_const_generics"] }
@@ -80,6 +81,14 @@ playlists = ["orpheus-apps/playlists", "dep:orpheus-playlist"]
 mp4 = ["orpheus-codecs/mp4", "orpheus-library/mp4", "orpheus-meta/mp4"]
 aac = ["mp4", "orpheus-codecs/aac"]
 alac = ["mp4", "orpheus-codecs/alac"]
+# The games' sound effects (GAME-SND, 05 §7.13; `src/audio/effects.rs`):
+# over the music and alone. Off: no room for the code before PG-4
+# (docs/status-inbox/GAME-SND.md: what it needs of each budget), and it has
+# not run on a player.
+game-sound = ["orpheus-apps/game-sound"]
+# The Sequencer (SEQ-FW, 05 §7.16; `src/audio/seq.rs`). Off: it has not run
+# on a player (docs/status-inbox/SEQ-FW.md has its bytes and the checks).
+seq = ["orpheus-apps/seq", "dep:orpheus-seq"]
 # The Jack tools (M18: signal generator, peripheral control; `src/jack.rs`).
 # Off: they do not fit beside the rest (docs/status-inbox/JACK-0-1-3.md:
 # what they need of each budget), and they have not run on a player.
@@ -114,6 +123,10 @@ ape = ["orpheus-codecs/ape"]
 # remembered, wallpaper, delete; `src/photos.rs`). On since PG-4, in the
 # bank `pictures`.
 photos = ["orpheus-apps/photos", "orpheus-img/region"]
+# `card bench late` (BOOK-GAP, `src/bench.rs`): the developer test of card
+# writes that leave the card busy, and the driver's mode for them. Off:
+# not tried on a player yet; `games-io` in hot.toml has no lines for it.
+card-late = ["atj2157-hal/late-write", "yoton-bsp/late-write"]
 # Measurement runs with the cable out (M13, MEAS-2, `src/meas.rs`, 07
 # §5.11). Off: a tool, and no room for code until PG-4
 # (docs/status-inbox/MEAS.md has the bytes).

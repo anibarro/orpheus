@@ -2,7 +2,9 @@
 
 use crate::block::BlockDevice;
 use crate::cache::Kind;
-use crate::dir::{ATTR_ARCHIVE, ATTR_RO, DirEntry, DirSpec, EntryInfo, EntryLoc, Locator, NewEntry};
+use crate::dir::{
+    ATTR_ARCHIVE, ATTR_RO, DirEntry, DirSpec, EntryInfo, EntryLoc, Locator, NewEntry, TWIN_EXFAT, TWIN_FAT,
+};
 use crate::volume::{Link, Volume, ZERO};
 use crate::{Error, Result};
 
@@ -10,6 +12,8 @@ const CONTIG: u8 = 1;
 const WRITE: u8 = 2;
 const DIRTY: u8 = 4;
 const MODIFIED: u8 = 8;
+/// Another entry may name the same clusters ([`TWIN_FAT`]).
+const TWIN: u8 = 16;
 
 /// FAT file size limit.
 const FAT_MAX: u64 = 0xFFFF_FFFF;
@@ -77,7 +81,8 @@ impl File {
             run_len: 0,
             loc: if exfat { info.start } else { info.main },
             flags: if exfat && (info.contig || info.first_cluster == 0) { CONTIG } else { 0 }
-                | if write { WRITE } else { 0 },
+                | if write { WRITE } else { 0 }
+                | if info.twin { TWIN } else { 0 },
             attr: info.attr,
         }
     }
@@ -204,8 +209,9 @@ impl<D: BlockDevice> Volume<'_, D> {
             contig: false,
             created: now,
             modified: now,
+            twin: false,
         };
-        let info = self.create_entry(&mut parent, name, ne).await?;
+        let info = self.create_entry(&mut parent, name, ne, EntryLoc::NONE).await?;
         Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true))
     }
 
@@ -634,14 +640,21 @@ impl<D: BlockDevice> Volume<'_, D> {
             };
             (last, tail)
         };
+        // Another name may have these clusters too (a rename cut off): none
+        // is freed, and with none left this entry shares nothing.
+        let twin = f.flags & TWIN != 0;
         if keep == 0 {
             f.first = 0;
+            f.flags &= !TWIN;
         }
         f.clusters = keep;
         f.run_len = 0;
         // Entry first (on disk), then release: a cut leaks, never cross-links.
         self.update_entry(f).await?;
         self.cache.flush(&mut self.dev).await?;
+        if twin {
+            return Ok(());
+        }
         if keep > 0 && !contig {
             self.fat_set(last, self.g.eoc()).await?;
             // The new end on the card before any of the tail is free: the
@@ -693,6 +706,9 @@ impl<D: BlockDevice> Volume<'_, D> {
             s[8..16].copy_from_slice(&valid.to_le_bytes());
             s[20..24].copy_from_slice(&first.to_le_bytes());
             s[24..32].copy_from_slice(&size.to_le_bytes());
+            if f.flags & TWIN == 0 {
+                e[6] &= !TWIN_EXFAT;
+            }
             if modified {
                 e[4] |= ATTR_ARCHIVE;
                 e[12..16].copy_from_slice(&ts.to_le_bytes());
@@ -702,7 +718,11 @@ impl<D: BlockDevice> Volume<'_, D> {
             self.exfat_put(f.loc, &mut pair).await?;
         } else {
             let size32 = size.min(FAT_MAX) as u32;
+            let twin = f.flags & TWIN != 0;
             self.modify_entry(f.loc, |e| {
+                if !twin {
+                    e[12] &= !TWIN_FAT;
+                }
                 e[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
                 e[26..28].copy_from_slice(&(first as u16).to_le_bytes());
                 e[28..32].copy_from_slice(&size32.to_le_bytes());

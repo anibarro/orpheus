@@ -286,8 +286,8 @@ After M10; M13 measures it, M11 verifies it.
 | SYN-2 | Drum models, sample playback from the card (cache), send effects (delay, chorus, reverb); presets and kits as data | 04 §9 | H | M | Listen to the kits |
 | SYN-3 | Synth on the player: render into the DAC ring, arena use, clock floor by voices, CPU per voice measured into budgets, Bluetooth output | 04 §9 | D | M | — |
 | MIDI-1 | Standard MIDI File parser (fuzzed, adversarial), sequencer of events, General MIDI mapping to an own sound set, playback from Files and Music with seek, pause, channel mute/solo, lyrics for `.kar`; SF2 samples as a stretch | 04 §9 | H+D | L | Play a few MIDI files |
-| SEQ-1 | Sequencer app: project model (patterns, tracks, songs) as a host crate with save/load, grid and transport screens, step editing, mute/solo, screen-off playing | 05 §7.16 | H+D | L | Make a beat |
-| SEQ-2 | Sound screens and parameter locks, synth tracks with note entry, scale lock, live record, song mode, WAV and MIDI export, USB MIDI clock (with M16, optional) | 05 §7.16 | H+D | M | Make a song and export it |
+| SEQ-1 | Sequencer app: project model (patterns, tracks, songs) as a host crate with save/load, grid and transport screens, step editing, mute/solo, screen-off playing. Host, simulator; firmware feature `seq` off, not run on a player (SEQ-FW) | 05 §7.16 | H+D | L | Make a beat |
+| SEQ-2 | Sound screens and parameter locks, synth tracks with note entry, scale lock, live record, song mode, WAV and MIDI export, USB MIDI clock (with M16, optional). Host, simulator; firmware feature `seq` off, not run on a player (SEQ-FW) | 05 §7.16 | H+D | M | Make a song and export it |
 
 ### M18 — Jack tools: signal generator, IR remote, peripheral control (owner's requirement 2026-11-25)
 

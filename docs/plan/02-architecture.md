@@ -164,6 +164,10 @@ For a new feature, in this order:
    need at open and refuses if the slice is shorter. A codec states only
    its own need (`Plan::arena`): 62,368 bytes at most, which is the arena
    less the 2 KiB kept free beside every decoder (`pool::SPARE`).
+   The Sequencer (`audio::seq`, feature `seq`) takes all of it, with the
+   fewest bytes to spare: `size_of::<Shared>()` is asserted against
+   `pool::BYTES`, so what makes `pool::KEPT` larger may stop its build. The UI
+   edits what lies there, under the flag of `audio::seq::release`.
 2. **It runs in the card task beside a decoder** (a time stretch, a
    playlist job): it asks for bytes the open file's decoder does not need.
    `orpheus_audio::pool::beside_decoder(arena, need)` splits the arena when
@@ -984,6 +988,9 @@ holds this up:
   `Server::serve`), so what those reach is not covered. `chore_due` starts a
   chore when it fits the PCM ring's headroom, or with a short budget when it
   has waited too long.
+* The Sequencer (`audio::seq`, feature `seq`) is one task with two halves:
+  its player is in `bank_free`, its card half in the bank `seq`. While a piece
+  is due the card half is polled every 20 ms at most.
 * The changes nested in the worst case are counted and must stay within the
   16 the pager keeps (now 4).
 
@@ -1281,7 +1288,9 @@ Requirements:
   step, one cluster allocation, one data transfer of at most 64 sectors. The
   audio reader therefore waits at most one such operation for the UI.
 * Write safety: FAT updates in an order that can only leak clusters, never
-  cross-link (allocate → write data → update directory entry); exFAT
+  cross-link (allocate → write data → update directory entry); a rename has
+  two names on one file for a moment, marked so that freeing one cannot harm
+  the other, and never none (since 2026-12-26; `orpheus-fs` README); exFAT
   allocation bitmap likewise; the dirty flag / volume flags handled per spec;
   everything flushed before USB storage mode hands the card to the host and
   before power-off.

@@ -123,11 +123,12 @@ pub const CLICK_NOTES: [u8; 2] = [76, 77];
 pub const NO_LOCK: u8 = 0xFF;
 
 /// What a step is in note values.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
 pub enum StepLen {
     /// A sixteenth note (four steps a beat).
     #[default]
-    Sixteenth,
+    Sixteenth = 0,
     /// An eighth note.
     Eighth,
     /// A thirty-second note.
@@ -164,7 +165,7 @@ impl StepLen {
 }
 
 /// How the player plays apart from the project (the Sequencer's settings).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Options {
     /// A click on every beat while playing.
     pub metronome: bool,
@@ -242,7 +243,7 @@ pub fn cutoff_code(hz: f32) -> u8 {
 
 /// One note waiting for its sample (a note-on, or in a dry run's output
 /// also a synth note-off: velocity 0).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(bytemuck::Zeroable, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Hit {
     /// Frame on the player's clock.
     pub frame: u64,
@@ -260,7 +261,7 @@ pub struct Hit {
 }
 
 /// Where the player is: a latched step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(bytemuck::Zeroable, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Position {
     /// Pattern.
     pub pattern: u8,
@@ -274,13 +275,13 @@ pub struct Position {
     pub frame: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(bytemuck::Zeroable, Clone, Copy, Debug, PartialEq, Eq)]
 struct Held {
     note: u8,
     off: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(bytemuck::Zeroable, Clone, Copy, Debug, PartialEq, Eq)]
 struct Live {
     track: u8,
     note: u8,
@@ -289,7 +290,7 @@ struct Live {
 
 /// The step player (transport, step clock, hit queue, the synth tracks'
 /// sounding notes). About 4.3 KiB.
-#[derive(Clone, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Debug)]
 pub struct Sequencer {
     rate: u32,
     playing: bool,
@@ -322,9 +323,10 @@ pub struct Sequencer {
     n_live: u8,
     history: [Position; HISTORY],
     latched: u64,
-    // What the engine has: installed revisions and sent values.
-    kit_rev: Option<u32>,
-    sound_rev: Option<u32>,
+    // What the engine has: installed revisions (and whether any is) and
+    // sent values.
+    kit_rev: (bool, u32),
+    sound_rev: (bool, u32),
     tempo_sent: u16,
     mix_sent: [[u8; 3]; 4],
     synth_sent: [[u8; 3]; SYNTH_TRACKS],
@@ -448,8 +450,8 @@ impl Sequencer {
             n_live: 0,
             history: [Position { pattern: 0, step: 0, entry: 0, repeat: 0, frame: 0 }; HISTORY],
             latched: 0,
-            kit_rev: None,
-            sound_rev: None,
+            kit_rev: (false, 0),
+            sound_rev: (false, 0),
             tempo_sent: 0,
             mix_sent: [[0xFF; 3]; 4],
             synth_sent: [[NO_LOCK; 3]; SYNTH_TRACKS],
@@ -457,6 +459,46 @@ impl Sequencer {
             hits: 0,
             mclk: clock::State::OFF,
         }
+    }
+
+    /// Make `self` what [`Sequencer::new`]`(rate)` returns, in place (no
+    /// 4 KiB copy through the player's small stacks). An all-zero value is
+    /// a valid one to call it on (`bytemuck::Zeroable`).
+    pub fn init(&mut self, rate: u32) {
+        self.rate = rate;
+        (self.playing, self.starting, self.release, self.fill) = (false, false, false, false);
+        self.opts = Options::default();
+        self.clock = 0;
+        (self.pattern, self.step, self.entry, self.repeat) = (0, 0, 0, 0);
+        self.tempo = crate::model::TEMPO_DEFAULT;
+        self.ratio = (1, 1);
+        (self.anchor, self.units, self.next, self.count) = (0, 0, 0, 0);
+        (self.count_in, self.count_in_total) = (0, 0);
+        self.pending.fill(Hit { frame: 0, len: 0, note: 0, velocity: 0, track: 0, locks: [NO_LOCK; 3] });
+        self.n = 0;
+        self.dropped = 0;
+        for h in &mut self.held {
+            h.fill(Held { note: 0, off: 0 });
+        }
+        self.n_held = [0; SYNTH_TRACKS];
+        self.live = [Live { track: 0, note: 0, velocity: 0 }; LIVE];
+        self.n_live = 0;
+        self.history.fill(Position::default());
+        self.latched = 0;
+        self.engine_new();
+        self.hits = 0;
+        self.mclk = clock::State::OFF;
+    }
+
+    /// The engine was made anew (its memory was used for something else):
+    /// kits, sounds, levels and the tempo are installed again at the next
+    /// render.
+    pub fn engine_new(&mut self) {
+        (self.kit_rev, self.sound_rev) = ((false, 0), (false, 0));
+        self.tempo_sent = 0;
+        self.mix_sent = [[0xFF; 3]; 4];
+        self.synth_sent = [[NO_LOCK; 3]; SYNTH_TRACKS];
+        self.drum_sent = [[0.0, 1.0, 0.0]; 2];
     }
 
     /// Sample rate.
@@ -696,24 +738,24 @@ impl Sequencer {
 
     /// Kits, patches, levels, sends and the tempo into the engine.
     fn install(&mut self, p: &Project, eng: &mut Engine) {
-        if self.kit_rev != Some(p.kit_rev()) {
+        if self.kit_rev != (true, p.kit_rev()) {
             eng.set_kit(KIT_SLOT, p.kit_of(0));
             eng.set_kit(KIT_SLOT + 1, p.kit_of(1));
-            if self.kit_rev.is_none() {
+            if !self.kit_rev.0 {
                 eng.set_patch(PART, &Patch::kit(KIT_SLOT));
                 eng.set_patch(PART_KIT_B, &Patch::kit(KIT_SLOT + 1));
                 eng.set_patch(PART_CLICK, &click_patch());
             }
-            self.kit_rev = Some(p.kit_rev());
+            self.kit_rev = (true, p.kit_rev());
         }
-        if self.sound_rev != Some(p.sound_rev()) {
+        if self.sound_rev != (true, p.sound_rev()) {
             for (st, part) in PART_SYNTH.iter().enumerate() {
                 if eng.patch(*part).is_none_or(|x| !crate::model::patch_bits_eq(x, &p.synth(st).patch)) {
                     eng.set_patch(*part, &p.synth(st).patch);
                     self.synth_sent[st] = [NO_LOCK; 3];
                 }
             }
-            self.sound_rev = Some(p.sound_rev());
+            self.sound_rev = (true, p.sound_rev());
         }
         if self.tempo_sent != p.tempo() {
             eng.apply(EventKind::Tempo(f32::from(p.tempo()) / 100.0));

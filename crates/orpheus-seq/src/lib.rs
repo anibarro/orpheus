@@ -33,8 +33,8 @@
 //!   MIDI File.
 //! * [`clock`]: MIDI clock out (Start, 24 Clocks a quarter, Stop on their
 //!   frames; USB MIDI packets) — the model; the USB transport is M16's.
-//! * [`Studio`]: what the app's service holds: the open project, the
-//!   player, the list of saved projects.
+//! * [`Studio`]: what the app's service holds: the open project and the
+//!   player; [`ProjectList`]: the list of saved projects.
 //! * [`demo`]: songs of our own (the example WAVs, the simulator's card).
 //!
 //! `no_std`, no allocation, no `unsafe`, no floating point outside the
@@ -184,19 +184,18 @@ impl ProjectList {
     }
 }
 
-/// What the Sequencer's service holds (everything but the 62 KB synth
-/// engine, which lives where the decoder arena is on the player): the open
-/// project, the player and the project list. The screens read and edit
-/// it; the synth task (or the simulator) calls [`Studio::render_i16`]
-/// while [`Sequencer::busy`].
+/// What the Sequencer's service holds while a project is open, next to the
+/// synth engine: the project and the player. The screens read and edit it;
+/// the card task (or the simulator) calls [`Studio::render_i16`] while
+/// [`Sequencer::busy`]. On the YM03 both lie in the mode pool, which the
+/// decoders use otherwise. The list of the saved projects
+/// ([`ProjectList`]) is the service's own: it is there without a project.
 #[derive(Clone, Debug)]
 pub struct Studio {
     /// The open project.
     pub project: Project,
     /// The player.
     pub seq: Sequencer,
-    /// The saved projects (filled by the service from the card).
-    pub list: ProjectList,
     /// The open project's file number (`None`: not saved yet).
     pub open: Option<u8>,
     /// [`Project::rev`] when it was last saved or loaded.
@@ -204,25 +203,18 @@ pub struct Studio {
 }
 
 impl Studio {
-    /// Nothing open, stopped, at `rate` Hz. (A const value of 27 KB: on
+    /// Nothing open, stopped, at `rate` Hz. (A const value of 40 KB: on
     /// the player, place the studio in its memory and call
     /// [`Studio::init`] instead of moving this into it.)
     #[must_use]
     pub const fn new(rate: u32) -> Self {
-        Studio {
-            project: Project::NEW,
-            seq: Sequencer::new(rate),
-            list: ProjectList::EMPTY,
-            open: None,
-            saved_rev: 0,
-        }
+        Studio { project: Project::NEW, seq: Sequencer::new(rate), open: None, saved_rev: 0 }
     }
 
-    /// Make `self` a new studio at `rate` Hz in place (no 27 KB copy).
+    /// Make `self` a new studio at `rate` Hz in place (no 40 KB copy).
     pub fn init(&mut self, rate: u32) {
         self.project.reset();
-        self.seq = Sequencer::new(rate);
-        self.list.clear();
+        self.seq.init(rate);
         self.open = None;
         self.saved_rev = self.project.rev();
     }
@@ -322,7 +314,7 @@ pub mod ram {
         size_of::<crate::Sequencer>()
     }
 
-    /// The studio (project, player, list).
+    /// The studio (project, player).
     #[must_use]
     pub fn studio() -> usize {
         size_of::<crate::Studio>()

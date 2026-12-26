@@ -14,6 +14,8 @@
 //! `:s` (seventh), `:p` (power chord), `!` (accent), `'` (short: half a
 //! step), `>` (delayed a quarter step).
 
+use orpheus_synth::patch::Kind;
+
 use crate::model::{Chord, GATES, LockParam, PlayMode, Project, Scale, Step, SynthStep, TRACKS};
 
 /// Set the steps of `track` in `pattern` from `notation` (see the module).
@@ -165,12 +167,21 @@ pub fn beat(p: &mut Project) {
 const BASS: usize = 0;
 const LEAD: usize = 1;
 
+/// The demo song's piano, s.
+const PIANO_RELEASE: f32 = 0.1;
+
 /// The SEQ-2 demo song: "Tram Lights", 104 BPM, swing 54 %, A minor
 /// (scale lock), kit A punch and kit B percussion (shaker and conga),
-/// the acid bass and an electric piano playing chords, sends to the delay
-/// and the reverb, locks (the bass's cutoff opening, the snare tuned up
-/// in the fill), the fill pattern D. Song: A × 2, B × 2, C × 2, A, B, D
+/// the acid bass and a small electric piano playing triads into the delay,
+/// locks (the bass's cutoff opening, the snare tuned up in the fill, a
+/// short crash), the fill pattern D. Song: A × 2, B × 2, C × 2, A, B, D
 /// (176 steps, 25 s).
+///
+/// Arranged for the player: by its cost table the song stays inside the load
+/// governor's budget at 288 MHz (`tests/load.rs`), so it plays whole. That
+/// is why it sends nothing to the reverb (671 cycles a frame), the piano has
+/// two operators and a short release (chords do not pile up), and a closed
+/// hat (696) is left out where an open one or the crash sounds.
 pub fn song(p: &mut Project) {
     p.reset();
     p.set_name("Tram Lights");
@@ -193,9 +204,16 @@ pub fn song(p: &mut Project) {
     p.set_preset(LEAD, 7); // fm-epiano
     p.set_level(TRACKS + BASS, 75);
     p.set_level(TRACKS + LEAD, 70);
-    p.set_synth_sends(LEAD, 30, 40);
-    p.set_synth_sends(BASS, 0, 8);
-    p.set_drum_sends(0, 12);
+    let mut piano = p.synth(LEAD).patch;
+    if let Kind::Fm(f) = &mut piano.kind {
+        f.ops = 2;
+        for o in &mut f.op {
+            o.env.release = o.env.release.min(PIANO_RELEASE);
+        }
+    }
+    piano.amp_env.release = PIANO_RELEASE;
+    p.set_patch(LEAD, "small-piano", &piano);
+    p.set_synth_sends(LEAD, 30, 0);
     // A: the groove; the bass walks, the piano answers off the beat.
     row(p, 0, 0, 115, "X... ..x. X... ..x.");
     row(p, 0, 1, 105, ".... X... .... X..g");
@@ -205,26 +223,30 @@ pub fn song(p: &mut Project) {
     line(p, 0, LEAD, 90, ". . a3:t' . . . . . . . c4:t' . . . g3:t' .");
     // B: open hats, congas, the bass's filter opening by locks.
     p.copy_pattern(0, 1);
-    row(p, 1, 4, 85, "..x. ..x. ..x. ..x.");
-    row(p, 1, 6, 90, ".... ...x .x.. x..x");
+    row(p, 1, 1, 105, ".... X... .... X...");
+    row(p, 1, 3, 90, "x... x... x... x-..");
+    row(p, 1, 4, 85, "..x. ..x. ..x. ....");
+    row(p, 1, 5, 80, "..x. ..x. ..x. ..x.");
+    row(p, 1, 6, 90, ".... ...x .x.. ....");
     line(p, 1, BASS, 110, "f1 . f2' . a1 . f1 - g1 . g2' . e2 . d2 c2");
-    line(p, 1, LEAD, 92, ". . f3:s' . . . . . . . g3:s' . . . e3:t .");
+    line(p, 1, LEAD, 92, ". . f3:t' . . . . . . . g3:t' . . . e3:t .");
     for (k, v) in [(0u8, 30u8), (4, 45), (8, 60), (12, 80)] {
         p.set_lock(1, usize::from(k), TRACKS + BASS, LockParam::Cutoff, v);
     }
-    // C: the breakdown — no kick, long chords, the bass in half time.
+    // C: the breakdown — no kick, long chords, the bass in half time, the
+    // hats after the crash.
     p.set_len(2, 32);
     row(p, 2, 2, 85, ".... X... .... X... .... X... .... X.x.");
-    row(p, 2, 3, 70, "x.x. x.x. x.x. x.x. x.x. x.x. x.x. x?x?");
-    row(p, 2, 5, 75, "x.x. x.x. x.x. x.x. x.x. x.x. x.x. x.x.");
+    row(p, 2, 3, 70, ".... .... ..x. ..x. ..x. ..x. ..x. ....");
+    row(p, 2, 5, 75, ".... x... x... x... x... x... x... x.x.");
     row(p, 2, 7, 80, "X... .... .... .... .... .... .... ....");
+    p.set_lock(2, 0, 7, LockParam::Decay, 10);
     line(p, 2, BASS, 95, "a1 - - - - - - - f1 - - - - - - - c2 - - - - - - - g1 - - - e1 - - -");
-    line(p, 2, LEAD, 80, "a3:s - - - - - - - f3:s - - - - - - - c4:t - - - - - - - g3:t - - - e3:t - - -");
+    line(p, 2, LEAD, 80, "a3:t - - - - - - - f3:t - - - - - - - c4:t - - - - - - - g3:t - - - e3:t - - .");
     // D: the fill — a snare roll tuned up by locks, toms on the congas.
     row(p, 3, 0, 115, "X... .... X... ....");
     row(p, 3, 1, 100, "x.x. x.x. 2.2. 3344");
     row(p, 3, 6, 90, ".x.x .x.x .x.x ....");
-    row(p, 3, 7, 90, "X... .... .... ....");
     for k in 0..16usize {
         if p.pattern(3).step(1, k).on() {
             // From the entry's own tune (+1.5) up a quarter tone a step.

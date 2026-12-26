@@ -73,6 +73,7 @@ pub mod cost;
 pub mod crossfeed;
 pub mod decimate;
 pub mod dither;
+pub mod effects;
 pub mod eq;
 pub mod fade;
 pub mod fixed;

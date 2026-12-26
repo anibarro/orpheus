@@ -162,6 +162,10 @@ pub struct HostServices {
     /// Of those, the hold confirmations (Key click = Presses and holds,
     /// A11Y-2).
     pub hold_clicks: u32,
+    /// The games' sounds (GAME-SND).
+    pub game_sound: crate::game_sound::SimGameSound,
+    /// The screen reader (or a book read aloud) speaks.
+    speaking: bool,
     /// The screen timers held as under the firmware's test look (the
     /// simulator stands in for the player there: goldens, `xtask dev
     /// suite`, the fuzzers): `Some` (the default), armed by a session's
@@ -258,6 +262,8 @@ impl HostServices {
             ir: crate::ir::SimIr::default(),
             clicks: 0,
             hold_clicks: 0,
+            game_sound: crate::game_sound::SimGameSound::default(),
+            speaking: false,
             timer_hold: Some(services::TimerHold::default()),
             drift: services::ClockDrift::new(),
             rds_set: None,
@@ -286,6 +292,28 @@ impl orpheus_apps::games::GamesService for HostServices {
 
     fn display_on(&self) -> bool {
         self.games.display_on
+    }
+
+    /// Not where a key click would not sound either, nor under speech.
+    fn game_effects(&mut self, bits: u32, volume: u8) {
+        let free = services::key_click(1, &self.recorder())
+            && !self.radio_on
+            && !self.jack.on()
+            && !self.sound_card.is_on()
+            && !self.speaking;
+        self.game_sound.ask(self.now_ms, bits, volume, free);
+    }
+
+    fn game_lowers_music(&mut self, ms: u16) {
+        self.game_sound.lower(self.now_ms, ms);
+    }
+}
+
+impl HostServices {
+    /// A game keeps the music lowered now (GAME-SND).
+    #[must_use]
+    pub fn music_lowered(&self) -> bool {
+        self.game_sound.lowered(self.now_ms)
     }
 }
 
@@ -322,7 +350,8 @@ impl orpheus_apps::soundcard::SoundCardService for HostServices {
             // The output is the computer's, and the microphone may be:
             // whatever has them ends (06 §2.7).
             self.media.command(PlayerCmd::Stop, 0);
-            self.seq.studio.seq.stop();
+            self.seq.give_way(&mut self.media);
+            self.seq_event();
             self.jack.interrupt();
             self.jack_events();
             if self.rec.phase.is_recording() {
@@ -434,34 +463,85 @@ impl orpheus_apps::ir::IrService for HostServices {
 }
 
 impl orpheus_apps::seq::SeqService for HostServices {
-    fn seq(&self) -> &orpheus_seq::Studio {
-        &self.seq.studio
+    fn studio(&self) -> Option<&orpheus_seq::Studio> {
+        self.seq.here.then_some(&*self.seq.studio)
     }
 
-    fn seq_mut(&mut self) -> &mut orpheus_seq::Studio {
-        &mut self.seq.studio
+    fn studio_mut(&mut self) -> Option<&mut orpheus_seq::Studio> {
+        self.seq.here.then_some(&mut *self.seq.studio)
+    }
+
+    fn seq_list(&self) -> &orpheus_seq::ProjectList {
+        &self.seq.desk.list
     }
 
     fn seq_request(&mut self, r: orpheus_apps::seq::SeqRequest) {
-        use orpheus_apps::seq::{SeqRequest, SeqResult};
-        self.seq.result = match r {
-            SeqRequest::List => {
-                self.seq.list(&mut self.media);
-                SeqResult::Done
-            }
-            SeqRequest::Open(no) => self.seq.open(&mut self.media, no),
-            SeqRequest::Save => self.seq.save(&mut self.media),
-            SeqRequest::Delete(no) => self.seq.delete(&mut self.media, no),
-            SeqRequest::ExportWav | SeqRequest::ExportMidi => {
-                let step_len = orpheus_apps::seq::options(self).step_len;
-                self.seq.export(&mut self.media, r == SeqRequest::ExportWav, step_len)
-            }
-        };
-        self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::SEQ, value: 0 }));
+        use orpheus_apps::seq::SeqRequest;
+        if matches!(r, SeqRequest::New | SeqRequest::Open(_)) {
+            self.seq_begin();
+        }
+        let step_len = orpheus_apps::seq::options(self).step_len;
+        if self.seq.request(&mut self.media, r, step_len) {
+            self.seq_event();
+        }
     }
 
     fn seq_result(&self) -> orpheus_apps::seq::SeqResult {
-        self.seq.result
+        self.seq.result()
+    }
+
+    fn seq_progress(&self) -> Option<u8> {
+        self.seq.progress()
+    }
+
+    fn seq_thinned(&mut self) -> Option<orpheus_apps::seq::Thinned> {
+        self.seq.thin.take()
+    }
+}
+
+impl HostServices {
+    fn seq_event(&mut self) {
+        self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::SEQ, value: 0 }));
+    }
+
+    /// Room for a project (05 §7.16 "On the player"): what has the output
+    /// or the player's decoder memory ends, the music with its place kept.
+    fn seq_begin(&mut self) {
+        self.jack.interrupt();
+        self.jack_events();
+        self.sound_card_end();
+        if matches!(self.media.state().source, Source::Playing | Source::Paused) {
+            self.media.command(PlayerCmd::Stop, 0);
+        }
+        if self.radio.info().phase.is_on() {
+            self.radio.request(RadioRequest::Stop);
+            self.radio_events();
+        }
+        if self.rec.phase.is_recording() {
+            self.rec.stop(orpheus_rec::session::StopReason::User, &mut self.media);
+        }
+    }
+
+    /// `ms` pass for the Sequencer: something else that needs the memory
+    /// takes it, the radio only the output; late answers.
+    fn seq_advance(&mut self, ms: u64) {
+        if self.seq.here {
+            let wanted = self.media.state().source == Source::Playing
+                || self.rec.phase.is_recording()
+                || self.sound_card.is_on()
+                || self.jack.on()
+                || self.card == CardState::UsbOwned;
+            if wanted {
+                self.seq.give_way(&mut self.media);
+                self.seq_event();
+            } else if self.radio.info().phase.is_on() && self.seq.studio.seq.playing() {
+                self.seq.studio.seq.stop();
+            }
+        }
+        if self.seq.late(&mut self.media, ms) {
+            self.seq_event();
+        }
+        self.seq.advance(ms);
     }
 }
 
@@ -1635,6 +1715,15 @@ impl Host for HostServices {
             "seqcapture" => self.seq.capture = on.then(Vec::new),
             "seqfail" => self.seq.fail = on,
             "seqdry" => self.seq.dry = on,
+            // Requests take their time, as on the player.
+            "seqlate" => self.seq.late = on,
+            // What the player's load governor left out (`load::Level`; the
+            // simulator leaves nothing out).
+            "seqthin" => {
+                if self.seq.thin.set(v.parse()?) {
+                    self.seq_event();
+                }
+            }
             // Fill the current pattern's lock store (steps 40–63 of the
             // kick, past a 16-step pattern): the next lock is refused.
             "seqlocksfull" => {
@@ -1852,6 +1941,7 @@ impl Host for HostServices {
         let c = services::reader_config(self);
         let src = self.playing().map(|p| p.source);
         let on = c.on || self.reading.aloud.is_on();
+        self.speaking = on && speaking;
         if let Some(cmd) = self.speech_pause.step(on && c.music == 1, on && speaking, src, now_ms) {
             self.speech_pauses += 1;
             self.command(cmd);
@@ -1930,6 +2020,7 @@ impl Host for HostServices {
     }
 
     fn advance(&mut self, ms: u64) {
+        self.game_sound.advance(self.now_ms, ms);
         let repeat = self.settings.get(id::REPEAT);
         self.media_options();
         self.media.advance(ms, repeat);
@@ -1958,8 +2049,8 @@ impl Host for HostServices {
         self.drive_events();
         // The Sequencer plays on whatever the screen shows (or whether it
         // is on): the firmware's synth task.
-        self.seq.advance(ms);
-        if self.media.state().source == Source::Playing || self.seq.studio.seq.playing() {
+        self.seq_advance(ms);
+        if self.media.state().source == Source::Playing || orpheus_apps::seq::playing(self) {
             self.sound_card_end();
         }
         self.jack.load(&mut self.media);

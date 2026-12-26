@@ -584,6 +584,33 @@ symbols = [
 name = "jack"
 symbols = ["*orpheus_apps::screens::jack::*"]
 
+# The Sequencer's screens and files (feature `seq`). Its player
+# (`orpheus_seq::player`), the synthesiser and `firmware::audio::seq` make
+# samples: common.
+[[bin.firmware.banks.bank]]
+name = "seq"
+symbols = [
+    "*orpheus_apps::screens::seq::*",
+    "*orpheus_apps::seq::card::*",
+    "*orpheus_seq::file::*",
+    "*orpheus_seq::export::MidiExport>::*",
+    # The mode's card half. (`run`, which polls it beside the player, and
+    # the player are common.)
+    "firmware::audio::Apart<firmware::audio::seq::desk::*",
+    "firmware::audio::Apart<firmware::audio::seq::open::*",
+    "firmware::audio::Apart<firmware::audio::seq::begin_export::*",
+    "firmware::audio::Apart<firmware::audio::seq::export_piece::*",
+    "firmware::frame::Own<firmware::audio::seq::serve::*",
+    "firmware::audio::seq::save::*",
+    "firmware::audio::seq::close::*",
+    "firmware::audio::seq::end_export::*",
+    "firmware::audio::seq::export_over::*",
+    "firmware::audio::seq::export_frames",
+    "firmware::audio::seq::load",
+    "firmware::audio::seq::place",
+    "firmware::audio::seq::make_engine",
+]
+
 # Test commands of the developer channel, one call per command. Its status
 # replies and polling are not here.
 [[bin.firmware.banks.bank]]

@@ -76,6 +76,9 @@ Rules that follow from the grammar:
 * While the screen is off, the first key press only wakes it, except Vol±
   (and transport keys if the user enables "Transport keys when locked").
 * Key repeat and hold thresholds live in one place (`ui::input`), not per app.
+* Holds, repeats and chords are judged by when the keys were sampled, never
+  by when the UI gets to them (`KeyMapper::pump`, UI-7): under load a hold
+  may come late, but a short press is never one.
 * Every press may produce a key click (off by default) mixed into the audio
   output; never when recording from the microphone.
 
@@ -1565,8 +1568,8 @@ texts, no names, art, levels or look taken from any existing product.
   (`/.orpheus/games/scores.bin`); a name entered once per player.
 * Sound effects from a tiny synthesiser (square/noise/sweep voices) mixed
   over the music, which keeps playing (setting: effects on/off, volume,
-  music ducking during play). **Not built yet** (2026-11-27): the games
-  are silent; the music keeps playing.
+  music ducking during play). Built (GAME-SND, below); off in the firmware
+  until there is room for it.
 * Every game takes a seed: new games are random, replays and tests are
   deterministic. Golden images per screen; key-sequence fuzzing per game
   with invariants (below); `regress_` tests for every bug (CLAUDE.md).
@@ -1687,8 +1690,44 @@ Home since the GAME-2 integration below).**
   `0x0E24` (0–3, 1), animations `0x0E25` (on). Rule settings apply from
   the next game (a toast says so); ghost, previews, shift, repeat and
   animations at once.
-* Not built yet: the effects synthesiser and music ducking, player
-  names, the artillery game.
+* Not built yet: player names.
+
+**As built (GAME-SND, 2026-12-25; host and simulator; the firmware's part
+builds behind its feature `game-sound`, off, and has not run on a player).**
+* The synthesiser (`orpheus_dsp::effects`): 18 effects, each one to four
+  parts of a square, a triangle or pitched noise whose pitch slides under a
+  1.5 ms rise and a square-law fall. Three sound at once; one that sounds
+  already starts again in place, another takes the oldest voice. A voice is
+  at −15 dBFS, all together at most −12 dBFS, smoothed at 7 kHz. What a cut
+  voice leaves dies away with a time constant of 128 frames. Integers only.
+* What sounds (`orpheus-apps` `games::sound`, from what the games already
+  report): 4096 a slide, a join, the goal; Blocks a piece landing or
+  dropped, rows, four rows, a level; Solitaire cards moved, refused; Salvo a
+  shot, an explosion; Bricks the paddle, a knock, a brick, a capsule, a ball
+  lost, a level cleared; the end of every game, won or not. Moving and
+  turning have no effect of their own: that is Key click's.
+* Settings, one set for all games, in every pause menu under **Sounds**
+  (after How to play, so that the rows above it keep their places): Sound
+  effects `0x0EC1` (on), Volume `0x0EC2` (Low −12, Medium −6, High 0 dB;
+  Medium), Lower music `0x0EC3` (off; −12 dB over about 250 ms), packed into
+  the word `0x0ED0`. At once, also in a game in progress.
+* Mixed after the DSP chain where the key click and the speech are (`Out`,
+  the time stretch's `Pieces`), before the volume, with saturation: never
+  louder than the music path's full scale at the player's volume. With
+  neither an effect nor lowered music the samples are not touched.
+* Nothing where a key click does not sound (the microphone live, the radio,
+  the jack tools, the sound card), and nothing under speech: what sounds
+  then ends. An alarm covers the game, which pauses; effects alone give the
+  output up to it.
+* Alone (nothing playing, or paused): the output starts for the first
+  effect, which is heard about 70 ms after its key (the ring's two halves),
+  stays on for 1 s of silence, so that a game does not start and stop it
+  with every effect, and ends as a track does. The player idles again about
+  1.1 s after the last effect. Card work, speech and an alarm end it early.
+* A request that waited more than 200 ms (a slow card) is dropped.
+* The music's lowering is held by the game's ticks (1 s), in 4096 by its
+  keys (10 s), and let go by the pause menu: nothing has to remember to
+  bring the music back.
 
 **As built (GAME-2 Solitaire and the firmware integration, 2026-11-25;
 built, not yet run on the player).**
@@ -2645,8 +2684,8 @@ patterns, chained into songs.
 **As built (SEQ-1, 2026-11-26): drum tracks, host and simulator.** New
 crate `crates/orpheus-seq` (`no_std`, no `alloc`, no `unsafe`, no
 floating point outside the synth); feature `seq` of `orpheus-apps` (on in
-the simulator and the browser build; not in the firmware yet: no package
-has wired it there, though SYN-3 put the synthesiser on the player).
+the simulator and the browser build; in the firmware since SEQ-FW, off by
+default, see the end of this section).
 Module docs are the reference; in short:
 
 * **Model** (`model`): a `Project` of 16 patterns × 1–64 steps × **8 drum
@@ -2719,7 +2758,7 @@ Module docs are the reference; in short:
   list above; no new setting was added.
 
 **As built (SEQ-2, 2026-11-26): synth tracks, locks, song, export;
-host and simulator.** Not in the firmware yet (as SEQ-1). Module docs of
+host and simulator.** In the firmware as SEQ-1. Module docs of
 `orpheus-seq` are the reference; in short:
 
 * **Synth tracks**: tracks 8 and 9 (bass, lead) after the 8 drum tracks.
@@ -2841,6 +2880,77 @@ silent, the simplest design was chosen:
   the phase goes on. At 240 BPM a block of up to 1/3 s fits.
   `Realtime::usb_packet` gives the USB MIDI 1.0 event packet (code index
   0xF, one byte). Player 3,784 → 4,056 B.
+
+**As built (SEQ-FW, 2026-12-25): on the player.** Firmware feature `seq`
+(`fw/firmware/src/audio/seq.rs`), off by default: it has not run on a player.
+Both apps, SEQ-1 and SEQ-2, but for what is listed at the end.
+
+*Why it was not wired before*: the engine with its delay line (62 KB), the
+project (36 KB) and the player (4 KB) are 102 KB, and the largest memory of
+the player that is ever free is the mode pool (02 §1.3; 78,488 B with
+playlists in); there was no room for its code before the banks (PG-4); saving
+and the MIDI export needed the whole file in one buffer; nothing said how
+the screens and the card task share a project that is being edited and
+played.
+
+* **Memory.** An open project takes the whole pool: engine 38,056 B (the
+  player's build has no delay line), project and player 39,872 B, governor
+  and a render piece. So there is **no project without the pool**
+  (`SeqService::studio` is `None`): New and Open ask for it, and the screens
+  wait for the answer; Close, or whatever else needs the pool, gives it
+  back. What passes to and from the card and through the DSP uses the
+  chorus's line (4 KB, `Engine::chorus_memory`): a project sends nothing to
+  the chorus.
+* **Who ends whom.** New and Open stop music (its place is kept), the
+  radio, a recording, the Jack tools and the USB sound card. Play, a
+  recording, the cable's card reader, storage care, a firmware update and
+  the power-off end the Sequencer: it stops, saves the project if it changed
+  and closes it; its screens go back to the list. The radio only stops the
+  playing. An alert stops the playing and sounds; the project stays. Speech,
+  the key click and the games' effects are mixed as over music.
+* **Screens and card task.** The screens read and edit the project in
+  place. From a screen's first look until the UI's loop has done with the
+  event or the picture the card task waits (for a signal; it never polls the
+  UI). 35–70 ms of sound are in the PCM ring meanwhile; `seq status` reports
+  the longest wait (`held_us=`).
+* **Playing** goes on with the screen off and whatever screen is shown, at
+  44.1 kHz through the DSP chain, in pieces of 96 frames (2.2 ms) at most.
+  When nothing has sounded for 2 s the DAC stops and the clock is let down.
+* **When the CPU is late**: the load governor of MIDI playback (04 §9)
+  raises the clock up to 288 MHz, then drops the reverb, then voices (dying
+  ones first, never below two), and stops the project when nothing helps for
+  5 s. In Battery saver it sheds at the clock it has. Nothing shed changes
+  the project or an export. By the costs measured for MIDI
+  (`orpheus-seq/tests/load.rs`; not measured on a player): the drum demo
+  plays whole (most 109 % of 144 MHz); the demo song too since it was
+  rearranged for it (2026-12-26: 57 % of 288 MHz at its fullest; no reverb,
+  a two-operator piano, no hat under another), even if the player needs a
+  tenth more than the table says; the densest project there can be needs
+  131 % and keeps at least 7 voices.
+  What is left out is said on the project's screens ("Busy: reverb off", "Busy: fewer notes"), once each in a play
+  (`SeqService::seq_thinned`).
+* **Card.** `orpheus_apps::seq::desk` (requests one at a time, the list
+  project by project) and `seq::card` (the files) are host-tested on FAT32
+  and exFAT and used by the simulator too. A project is written in pieces
+  of at most 1,543 B, one each time the PCM ring has been filled, as
+  `SEQnn.NEW`, and synced; the file of before becomes `SEQnn.OLD`, the new one
+  `SEQnn.OSQ`, and once that is synced the old one goes. The list and opening
+  take the newest whole one of the three (CRC) and put the names right. A
+  reset can cost the last change, never the project: tested with the writes
+  ending at every sector of a save and again at every sector of the
+  recovery. The list and Delete work beside music.
+* **Exports** run on the project's own player and engine, so the project is
+  silent and cannot be played meanwhile: Play, an edit, music or an alert
+  ends the export, without a file. They rest for the UI as often as they
+  render, at 144 MHz. The header shows the progress. This is the one
+  deviation from "exports as background work beside music": there is no
+  memory for it.
+* **Differences from the simulator**: no delay effect (the sends are kept in
+  the file; WAV exports made on the player have none). A picture file says
+  "busy" while a project is open, as while music plays.
+* **Not built** (here and in the simulator): MIDI clock out over USB with
+  its setting (no FIFO is left, 06 §2.7), early (negative) micro-timing,
+  the choice of the project folder.
 
 ### 7.17 Signal generator (M18; owner's requirement 2026-11-25)
 

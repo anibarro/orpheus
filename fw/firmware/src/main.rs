@@ -97,7 +97,17 @@ use yoton_bsp::charger::{self, Charger};
 use yoton_bsp::keys;
 
 /// Key edges from the ladders and from the developer channel.
-pub static KEYS: Channel<CriticalSectionRawMutex, (orpheus_input::Key, bool), 16> = Channel::new();
+pub static KEYS: Channel<CriticalSectionRawMutex, orpheus_input::Edge, 16> = Channel::new();
+/// When the keys were last sampled (`orpheus_input::stamp`), the edges it
+/// made sent: how far the UI may judge a hold (`KeyMapper::pump`).
+pub static KEYS_SEEN: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
+/// An edge that did not come from the keys (the developer channel, a
+/// measurement), now.
+pub fn send_key(key: orpheus_input::Key, down: bool) -> bool {
+    let at = orpheus_input::stamp(atj2157_hal::time::now_us());
+    KEYS.try_send(orpheus_input::Edge { key, down, at }).is_ok()
+}
 /// Battery/cable changes for the UI.
 pub static BATTERY: Channel<CriticalSectionRawMutex, (), 2> = Channel::new();
 
@@ -125,10 +135,12 @@ async fn input() {
                 state::EARPHONES.store(x, core::sync::atomic::Ordering::Relaxed);
             }
         }
-        let (ev, n) = deb.feed(keys::decode(s));
+        let at = orpheus_input::stamp(atj2157_hal::time::now_us());
+        let (ev, n) = deb.feed(keys::decode(s), at);
         if n > 0 {
             send_keys(&ev[..n]);
         }
+        KEYS_SEEN.store(at, core::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -144,7 +156,7 @@ fn send_keys(ev: &[orpheus_input::Edge]) {
         if meas::owner_key(e.key, e.down) {
             continue;
         }
-        let _ = KEYS.try_send((e.key, e.down));
+        let _ = KEYS.try_send(*e);
     }
 }
 

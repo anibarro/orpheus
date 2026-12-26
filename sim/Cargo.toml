@@ -64,6 +64,8 @@ workspace = true
 # VER-13: the settings matrix reads tests/settings/effects.toml.
 toml = "0.8"
 proptest.workspace = true
+# The keys as the player samples them, late (UI-7).
+orpheus-input = { path = "../crates/orpheus-input" }
 orpheus-codec-flac = { path = "../crates/codecs/flac" }
 orpheus-codec-speex = { path = "../crates/codecs/speex" }
 orpheus-codec-wav = { path = "../crates/codecs/wav" }

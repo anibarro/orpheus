@@ -268,6 +268,11 @@ Facts: `button-yotonym03.c` **[HW]**; system.md §3.3; fm-i2c-imu.md §2.6.
 * Output: `Key` + phase events with timestamps taken at the sample (the
   stopwatch uses them), plus an injected-event path for the developer channel
   and the simulator.
+* As built (UI-7, 2026-12-26): each edge carries its sample time
+  (`orpheus_input::stamp`), a release that of the last sample that saw the
+  key down. The sampling task runs in thread mode and is itself late under
+  load, by up to 1.2 s; only the time a key was seen down counts. Two
+  presses with no sample in between look like one long press.
 * Earphone sense: when no ladder-1 key is decoded, classify LRADC1
   (385–591 = present) after 11 equal samples.
 * Power key: read `PMU+0x2C` bit 1 and write 1 back to clear the latch.

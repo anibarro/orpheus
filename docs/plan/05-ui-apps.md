@@ -76,6 +76,9 @@ Rules that follow from the grammar:
 * While the screen is off, the first key press only wakes it, except Vol±
   (and transport keys if the user enables "Transport keys when locked").
 * Key repeat and hold thresholds live in one place (`ui::input`), not per app.
+* Holds, repeats and chords are judged by when the keys were sampled, never
+  by when the UI gets to them (`KeyMapper::pump`, UI-7): under load a hold
+  may come late, but a short press is never one.
 * Every press may produce a key click (off by default) mixed into the audio
   output; never when recording from the microphone.
 

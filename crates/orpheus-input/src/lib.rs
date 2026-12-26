@@ -14,6 +14,13 @@
 //!
 //! The debouncer reports a key set only after it has been read identically
 //! twice in a row (sampling every 10 ms gives 10–20 ms latency).
+//!
+//! Each edge says when it was: a press when it was sure, a release when the
+//! key was last seen down. The sampling task runs in thread mode, and under
+//! load it is late by up to a second (2026-12-26: 96 kHz WavPack); of a key
+//! that went up while nobody looked only the time it was seen down counts,
+//! so a short press never becomes a hold. (Two presses with no sample in
+//! between are one long press: nothing tells them apart.)
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -153,6 +160,24 @@ pub fn earphones_present(s: Sample) -> bool {
 pub struct Edge {
     pub key: Key,
     pub down: bool,
+    /// When ([`stamp`]).
+    pub at: u16,
+}
+
+/// A time (µs since the start) as edges carry it: in steps of 1,024 µs, so
+/// that the sampling tick divides nothing, and its low 16 bits.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub const fn stamp(us: u64) -> u16 {
+    (us >> 10) as u16
+}
+
+/// The time (ms since the start) of stamp `at`, taken at most 67 s before
+/// `now` (µs).
+#[must_use]
+pub const fn time_of(at: u16, now: u64) -> u64 {
+    let ago = stamp(now).wrapping_sub(at) as u64;
+    ((now >> 10).saturating_sub(ago) << 10) / 1000
 }
 
 /// Two-sample debouncer producing key edges.
@@ -160,30 +185,36 @@ pub struct Edge {
 pub struct Debouncer {
     last_raw: Keys,
     stable: Keys,
+    /// When the last sample had every key of `stable`.
+    full: u16,
 }
 
 impl Debouncer {
     #[must_use]
     pub const fn new() -> Self {
-        Self { last_raw: Keys::NONE, stable: Keys::NONE }
+        Self { last_raw: Keys::NONE, stable: Keys::NONE, full: 0 }
     }
 
-    /// Feed one sample; returns the edges (at most ten) in key order, as a
+    /// Feed one sample taken at `now` ([`stamp`]); returns the edges (at most ten) in key order, as a
     /// fixed array and its used length.
-    pub fn feed(&mut self, raw: Keys) -> ([Edge; 10], usize) {
-        let mut out = [Edge { key: Key::Power, down: false }; 10];
+    pub fn feed(&mut self, raw: Keys, now: u16) -> ([Edge; 10], usize) {
+        let mut out = [Edge { key: Key::Power, down: false, at: now }; 10];
         let mut n = 0;
         if raw == self.last_raw && raw != self.stable {
             let changed = raw.0 ^ self.stable.0;
             for k in Key::ALL {
                 if changed & k.bit() != 0 {
-                    out[n] = Edge { key: k, down: raw.contains(k) };
+                    let down = raw.contains(k);
+                    out[n] = Edge { key: k, down, at: if down { now } else { self.full } };
                     n += 1;
                 }
             }
             self.stable = raw;
         }
         self.last_raw = raw;
+        if self.stable.0 & !raw.0 == 0 {
+            self.full = now;
+        }
         (out, n)
     }
 
@@ -254,17 +285,18 @@ mod tests {
         let mut d = Debouncer::new();
         let ok = Keys::NONE.with(Key::Ok);
         // A one-sample glitch is ignored.
-        assert_eq!(d.feed(ok).1, 0);
-        assert_eq!(d.feed(Keys::NONE).1, 0);
+        assert_eq!(d.feed(ok, 10).1, 0);
+        assert_eq!(d.feed(Keys::NONE, 20).1, 0);
         // Two identical samples make an edge.
-        assert_eq!(d.feed(ok).1, 0);
-        let (e, n) = d.feed(ok);
-        assert_eq!(&e[..n], &[Edge { key: Key::Ok, down: true }]);
+        assert_eq!(d.feed(ok, 30).1, 0);
+        let (e, n) = d.feed(ok, 40);
+        assert_eq!(&e[..n], &[Edge { key: Key::Ok, down: true, at: 40 }]);
         assert_eq!(d.held(), ok);
-        // Release.
-        assert_eq!(d.feed(Keys::NONE).1, 0);
-        let (e, n) = d.feed(Keys::NONE);
-        assert_eq!(&e[..n], &[Edge { key: Key::Ok, down: false }]);
+        assert_eq!(d.feed(ok, 50).1, 0);
+        // Release: when it was last seen down.
+        assert_eq!(d.feed(Keys::NONE, 900).1, 0);
+        let (e, n) = d.feed(Keys::NONE, 900);
+        assert_eq!(&e[..n], &[Edge { key: Key::Ok, down: false, at: 50 }]);
     }
 
     #[test]
@@ -272,10 +304,27 @@ mod tests {
         let mut d = Debouncer::new();
         let a = Keys::NONE.with(Key::Up);
         let b = Keys::NONE.with(Key::Up).with(Key::VolUp);
-        d.feed(a);
-        d.feed(a);
-        d.feed(b);
-        let (e, n) = d.feed(b);
-        assert_eq!(&e[..n], &[Edge { key: Key::VolUp, down: true }]);
+        d.feed(a, 10);
+        d.feed(a, 20);
+        d.feed(b, 30);
+        let (e, n) = d.feed(b, 40);
+        assert_eq!(&e[..n], &[Edge { key: Key::VolUp, down: true, at: 40 }]);
+        // Up goes while Vol+ stays: Up was last seen at 40.
+        let c = Keys::NONE.with(Key::VolUp);
+        d.feed(c, 500);
+        let (e, n) = d.feed(c, 510);
+        assert_eq!(&e[..n], &[Edge { key: Key::Up, down: false, at: 40 }]);
+    }
+
+    /// Stamps wrap after 67 s; what they mean does not.
+    #[test]
+    fn stamps_of_a_long_run() {
+        for now in [0u64, 9_000, 67_108_000, 67_109_000, 70_000_000, 4_294_967_296 + 5] {
+            for ago in [0u64, 10_000, 1_500_000, 60_000_000] {
+                let t = now.saturating_sub(ago);
+                let ms = time_of(stamp(t), now);
+                assert!(ms <= t / 1000 && t / 1000 - ms <= 2, "{now} - {ago}: {ms}");
+            }
+        }
     }
 }

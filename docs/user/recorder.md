@@ -53,8 +53,7 @@ folder, are in [Settings](settings.md) › Recording.
 \* In the simulator; the player does not have these yet.
 
 **Pre-record**: while "−2 s" shows, Recorder keeps the last two seconds. They
-become the beginning of the file, in the quality of WAV ADPCM whatever the
-format. If the app was open for less, you get what there is.
+become the beginning of the file, always in the quality of WAV ADPCM.
 
 **Monitor**: headphones close to the microphone can howl, so Recorder asks
 first and plays quietly. Keep the headphones away from the player. If it howls, Recorder switches it off ("Monitor howled");

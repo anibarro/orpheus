@@ -1538,6 +1538,8 @@ strings! {
     #[cfg(feature = "sound-card")]
     CardAsleep = "Asleep",
     #[cfg(feature = "sound-card")]
+    CardFailed = "Could not start",
+    #[cfg(feature = "sound-card")]
     CardLoopback = "Playback",
     #[cfg(feature = "sound-card")]
     CardVersion = "USB Audio version",

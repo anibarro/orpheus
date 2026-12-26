@@ -131,7 +131,7 @@ moves or borrows.
 | Who | How it holds the memory | Uses today |
 |---|---|---|
 | Code the **card task** runs | an ordinary `&mut` borrow of the ring and the arena, for as long as the call or its future lives | every decoder, the MIDI synth (ring and arena as one, `pool::join`), pictures and thumbnails, the library and listing builds, the recorder, the tape (its futures too) |
-| **Another task** | a `pool::Lease`: the card task gives its slices away (`pool::lend`), the other task gets them (`pool::borrow`), dropping the lease gives them back (`pool::reclaim` waits for it) | the USB card reader and USB Drive: transfer halves 64 KiB, extent table 8 KiB, and their own futures (`pool::placed`) |
+| **Another task** | a `pool::Lease`: the card task gives its slices away (`pool::lend`), the other task gets them (`pool::borrow`), dropping the lease gives them back (`pool::reclaim` waits for it) | the USB card reader and USB Drive: transfer halves 64 KiB, extent table 8 KiB, and their own futures (`pool::placed`); the USB sound card: the first 22 KiB (§3.8), while the card task keeps the other 58,272 B for requests, jobs and Books |
 
 What cannot happen, by construction:
 
@@ -215,11 +215,11 @@ For a new feature, in this order:
    constant (`orpheus_audio::pool::assert_fits`; `cargo check` and clippy
    do not notice). The lease ends
    before the card goes back.
-   A **USB sound card** is this case if the card is unmounted for it, as
-   the card reader does. If the card stays mounted, only the pool is lent:
-   `lend`, wait for the end, `reclaim`; the card task then serves requests
-   that need no arena and refuses the others while it waits. Its isochronous
-   DMA must have stopped before the lease drops.
+   If the card stays mounted, only part of the pool is lent, as for the
+   **USB sound card** (`Idle::SoundCard`, `audio::sound_card`): join, split,
+   `lend` the first part, serve requests with the rest until the other task
+   is done, `reclaim`, join again. Work in hand is finished then, never
+   dropped. A DMA of the borrower must have stopped before the lease drops.
 4. **Only one screen needs it, whatever sounds**: a static, counted.
    A second lease ("one foreground app") was looked at in RAM-1 and not
    built; see below.
@@ -1018,6 +1018,58 @@ follow the rodata pages, and an installed firmware's update check accepts
 the image (it bounds the pages it knows and compares the whole file's
 SHA-256).
 
+### 3.8 Code in lent RAM: the overlay (UAC-B, 2026-12-25)
+
+**State.** Runtime side built and tested on the host against a model of the
+machine; nothing loads an overlay yet (the link step and the slot header's
+entry come from `wp/room`). Not run on a player.
+
+**The need.** The USB sound card's packet handler runs in an interrupt with
+a packet every millisecond: it cannot be paged, and resident it costs about
+4,100 B of a budget with 2 KB left, for a mode that is rarely on. While it
+is on, no music plays and the mode pool is free. So its code lies in the
+memory the mode borrows (§1.3): one page of the slot that the pager never
+maps, linked at its address in the pool, copied there when the mode starts.
+
+**The order** (`orpheus_pager::overlay`, one piece of code for device and
+tests; device side `atj2157_hal::overlay`):
+
+| Step | What | If it fails |
+|---|---|---|
+| load | thread mode, and the critical section masks the USB interrupt; the header's address and length are the linked ones and lie in the loan; region 6 taken from the pager: write, no execute; NOR read (`nor::read`, arbitration `orpheus_pager::bus`); CRC-32 over the RAM copy; DSB, ISB; region 6: execute, no write | no sound card; the screen says "Could not start" |
+| start | the handler begins in the overlay and its first halfword is not the filling; it is bound; only then is the USB driver made | the same |
+| end (`Drop`) | USB interrupt off and the controller in reset; handler cleared; DSB, ISB; region back to the pager; memory filled with `UDF`; DSB, ISB | – |
+
+The guard borrows the lease, so the loan cannot end first. The restart, the
+switch-off and an update end in a reset, which clears the handler with
+`.bss`; every other end of the personality leaves `run_uac`, which drops the
+guard.
+
+**The MPU.** Region 6, the pager's last pool region, 8 KiB with only the
+overlay's 1 KiB sub-regions enabled. The highest-numbered region that holds
+an address decides, and a disabled sub-region falls through. Region 7, the
+only higher one, is SRAM3's RAM half (`0x304000–0x307FFF`), never SRAM0;
+below region 6 nothing holds SRAM0, so the rest of the 8 KiB stays plain RAM.
+`crates/orpheus-pager/tests/mpu_map.rs` checks every sub-region and the
+neighbours in all three states. The MPU does not see DMA.
+
+**What the pager loses.** Five regions instead of six while the sound card is
+on: the same lines are loaded, but more pages are mapped again (synthetic
+traces: 1,989 → 2,455, 2,194 → 2,906, 0 → 1,428 remaps). To be measured on
+the player (`UAC-2-device.md` step 18).
+
+**Two copies.** Thread mode must not call into the overlay, nor the overlay
+into paged code. What both need exists twice: the bodies are
+`#[inline(always)]`, the overlay's copies lie in `.text.ovl_uac.*` (other
+sections, so LLVM does not fold them into one).
+
+**The interrupt's level.** With a packet handler bound, the USB interrupt is
+at level Deadline instead of Normal: the card task's executor (Rt) spins on
+the card for up to 8 ms, and would hold eight packets off. Both levels are
+masked by the critical section (asserted at build).
+
+## 4. Tasks, priorities and time
+
 ### 4.1 Priority levels
 
 The NVIC has exactly four priority levels (datasheet; 01 U-CPU-1), which is
@@ -1032,6 +1084,10 @@ what the design needs:
 | thread | **Main executor** (`embassy_executor::Executor`, WFI when idle) | UI, apps, services, background jobs |
 
 BASEPRI critical sections mask levels 1–3.
+
+As built (`atj2157_hal::interrupt`), levels 2 and 3 are the other way round:
+the RT executor is at 2, the other peripherals at 3. The USB interrupt is at
+3, and at 1 while the sound card's packets come (§3.8).
 
 Because the RT executor preempts thread mode, a long UI operation (sorting a
 directory, decoding a JPEG, drawing a list) cannot starve the decoder. This

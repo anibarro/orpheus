@@ -1660,6 +1660,8 @@ These are repeated in `CLAUDE.md`; they are here with their reasons.
    once) so the reference can be brought back.
 8. **One process talks to the player at a time.** Parallel workers must not
    share the device; hardware work packages are serialised (08-milestones).
+   `xtask dev` settles `--help` and unknown arguments before it takes the
+   lock or opens the port (`dev::usage`): then nothing is sent.
 9. If the player stops responding: wait for the watchdog (boot stage counts
    three failed starts, then enters ADFU); if it does not come back within two
    minutes, stop and ask the user to unplug, press the reset pinhole next to

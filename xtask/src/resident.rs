@@ -420,6 +420,41 @@ mod tests {
         assert_eq!(rings, 1, "the sound card's");
     }
 
+    /// Regression (2026-12-25, found by reading, before it ran): when the USB
+    /// sound card ended, the card task dropped the requests' future wherever
+    /// it was: a file half read, a job's state half written, and with
+    /// Books beside the sound card a shelf locked for good. Now only the
+    /// requests can end the pair: the converters' future never returns, and
+    /// the memory's end waits for the requests. (Firmware code: its source.)
+    #[test]
+    fn regress_the_sound_cards_end_cut_a_request_off() {
+        let t = std::fs::read_to_string(root().join("fw/firmware/src/uac.rs")).unwrap();
+        assert!(t.contains("async fn converters(b: *mut Block) -> ! {"));
+        let at = t.find("select(Apart(converters(block)), async {").expect("the pair");
+        let body = &t[at..at + t[at..].find("})").unwrap()];
+        assert!(body.contains("requests(vol, srv, spare).await;"), "{body}");
+        assert_eq!(t.matches("requests(vol, srv, spare)").count(), 1);
+    }
+
+    /// Regression (2026-12-25, found by reading, before it ran): the USB
+    /// interrupt was below the card task's executor, which spins on the card
+    /// for up to 8 ms: the sound card's packets, one each millisecond, would
+    /// have been lost at every card access. With a packet handler bound the
+    /// interrupt has the level of the audio DMA; the handler is bound before
+    /// the driver is made, which installs the interrupt. (That packets do
+    /// arrive: `UAC-2-device.md` step 17.)
+    #[test]
+    fn regress_the_card_task_held_the_packets_off() {
+        let read = |f: &str| std::fs::read_to_string(root().join(f)).unwrap();
+        let iso = read("fw/atj2157-hal/src/usb/iso.rs");
+        assert!(iso.contains("pub const LEVEL: Level = Level::Deadline;"));
+        assert!(read("fw/atj2157-hal/src/usb.rs").contains("interrupt::install(irq::USB, level(), on_irq);"));
+        let dev = read("fw/firmware/src/usbdev.rs");
+        let run = &dev[dev.find("async fn run_uac()").expect("the personality")..];
+        let bound = run.find("iso::set_handler(").or_else(|| run.find(".start(")).expect("a handler");
+        assert!(bound < run.find("builder_in(").unwrap(), "bound after the driver");
+    }
+
     /// Every optional pattern of the real file says why it is one: beside
     /// it or in the comment above.
     #[test]

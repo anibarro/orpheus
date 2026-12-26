@@ -480,6 +480,20 @@ fn reset_soft_state() {
     INITS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The interrupt's level: `Normal`, with an isochronous handler bound
+/// [`iso::LEVEL`].
+fn level() -> Level {
+    #[cfg(feature = "usb-iso")]
+    if iso::bound() {
+        return iso::LEVEL;
+    }
+    Level::Normal
+}
+/// The critical section masks the interrupt at either level: what it guards
+/// (the MPU's change of region, `pager::lend_region`; the class's state) is
+/// safe from the packet handler.
+const _: () = assert!(Level::Normal.byte() >= interrupt::CS_BASEPRI);
+
 /// Reset and re-initialise the controller in place (detached).
 fn reinit_controller() {
     interrupt::disable(irq::USB);
@@ -532,7 +546,7 @@ fn hw_init() {
     DMA_EN.write(1);
     DMCR.clear_bits(DMCR_FORCE_FS);
     DMCR.set_bits(DMCR_GLINT_EN);
-    interrupt::install(irq::USB, Level::Normal, on_irq);
+    interrupt::install(irq::USB, level(), on_irq);
 }
 
 /// VBUS present (`WAKE_PD` bit 30 or DC5V ADC > 0x200) [code].

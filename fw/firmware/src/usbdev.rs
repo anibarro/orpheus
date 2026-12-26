@@ -1508,14 +1508,24 @@ async fn run_remote() -> Personality {
 #[cfg(feature = "usb-audio")]
 async fn run_uac() -> Personality {
     let Some(mut lease) = crate::uac::borrow().await else {
-        crate::uac::ended();
+        crate::uac::failed();
         return Personality::Dev;
     };
-    let config = core::mem::take(&mut lease.config);
+    // SAFETY: the lease is dropped at the end, after `give_back`; the device
+    // and its borrows are gone before that.
+    let Some(mut offer) = (unsafe { crate::uac::open(&mut lease).await }) else {
+        crate::uac::give_back().await;
+        crate::uac::failed();
+        return Personality::Dev;
+    };
+    // (Before the driver, which gives the interrupt its level.)
+    // SAFETY: resident (a root in resident.toml), and cleared below.
+    unsafe { usb::iso::set_handler(crate::uac::HANDLER) };
+    let config = core::mem::take(&mut offer.config);
     let mut b = builder_in("YM03 sound card", config);
-    let built = orpheus_usb::uac::desc::build(&mut b, &lease.card);
-    b.handler(lease.class(built.map));
-    usb::iso::force_full_speed(lease.card.version == orpheus_usb::uac::Version::Uac1);
+    let built = orpheus_usb::uac::desc::build(&mut b, &offer.card);
+    b.handler(offer.class(built.map));
+    usb::iso::force_full_speed(offer.card.version == orpheus_usb::uac::Version::Uac1);
     let mut dev = b.build();
     let pump = async {
         match built.keys {
@@ -1530,8 +1540,10 @@ async fn run_uac() -> Personality {
     drop(dev);
     // No packet interrupt may find the memory gone.
     usb::shutdown();
+    usb::iso::clear_handler();
     usb::iso::force_full_speed(false);
-    crate::uac::give_back();
+    crate::uac::give_back().await;
+    drop(lease);
     let next = match r {
         embassy_futures::select::Either4::Third(p) => p,
         _ => Personality::Dev,

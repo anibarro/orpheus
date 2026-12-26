@@ -11,6 +11,11 @@ impl Args {
         Self { items: std::env::args().skip(1).collect() }
     }
 
+    /// What has not been taken yet.
+    pub fn rest(&self) -> &[String] {
+        &self.items
+    }
+
     /// Next argument that is not an option (does not start with `--`).
     pub fn next_positional(&mut self) -> Option<String> {
         let i = self.items.iter().position(|a| !a.starts_with("--"))?;

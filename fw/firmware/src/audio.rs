@@ -1898,7 +1898,7 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
 /// A future polled through a function of its own: its state machine is not
 /// inlined into the caller's (whose poll then stays small), and its code is
 /// one section `hot.toml` can pack (`<firmware::audio::Apart<…>>::poll`).
-struct Apart<F>(F);
+pub(crate) struct Apart<F>(pub(crate) F);
 
 impl<F: Future> Future for Apart<F> {
     type Output = F::Output;
@@ -3394,6 +3394,25 @@ async fn to_usb(
     }
 }
 
+/// The USB sound card (`crate::uac::run`): the pool's first bytes lent to
+/// the USB task, the rest for the requests served meanwhile.
+#[cfg(feature = "usb-audio")]
+async fn sound_card(
+    vol: &mut Volume<'static, Card>,
+    srv: &mut Server,
+    ring: &mut Ring,
+    arena: &mut &'static mut [u8],
+) {
+    let Some(mem) = pool::join(ring.s.take_buf(), core::mem::take(arena)) else { return };
+    let (lent, rest) = mem.split_at_mut(Use::SoundCard.bytes());
+    let lent = crate::uac::run(vol, srv, lent, rest).await;
+    if let Some(mem) = pool::join(lent, rest) {
+        let (r, a) = pool::split(mem);
+        ring.s = StreamRing::new(r);
+        *arena = a;
+    }
+}
+
 /// Frames the DSP processes per piece. The piece lies in the arena's spare
 /// bytes (`orpheus_audio::pool::Spare`), as `i16` or `i32` samples.
 const SCRATCH_FRAMES: usize = 256;
@@ -3943,6 +3962,10 @@ async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &
 
 /// Something for the idle loop is waiting.
 pub(crate) fn work_waiting() -> bool {
+    #[cfg(feature = "usb-audio")]
+    if crate::uac::leaving() {
+        return true;
+    }
     !CMDS.is_empty() || !media::REQS.is_empty() || !media::PLAY.is_empty() || !crate::rec::REQ.is_empty()
 }
 
@@ -4483,6 +4506,10 @@ enum Idle {
     /// The Jack tools (M18, `crate::jack`), polled as the tape is.
     #[cfg(feature = "jack")]
     Jack,
+    /// The USB sound card (M16, `crate::uac`): part of the pool is the USB
+    /// task's meanwhile.
+    #[cfg(feature = "usb-audio")]
+    SoundCard,
 }
 
 /// The card task (AU-PERF): start-up, then the idle loop and the player in
@@ -4515,6 +4542,8 @@ pub async fn audio() {
             Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
             #[cfg(feature = "jack")]
             Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
+            #[cfg(feature = "usb-audio")]
+            Idle::SoundCard => Apart(sound_card(v, srv, &mut ring, &mut arena)).await,
             Idle::Release { find_dirs, care, lend } => {
                 // The volume leaves its slot for `release` and comes back
                 // to it (`None` there: the remount failed).
@@ -4785,8 +4814,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             #[cfg(feature = "usb-audio")]
             Either3::Third(Either::Second(crate::rec::Cmd::SoundCard)) => {
                 speech::end_alone();
-                Apart(crate::uac::run(vol, srv, arena)).await;
-                continue;
+                return Idle::SoundCard;
             }
             Either3::Third(Either::Second(c)) => {
                 // Recording (AU-13): the arena is the recorder's until it

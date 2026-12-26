@@ -29,7 +29,8 @@ not keep up, "N dropped" appears instead; WAV files mark the gaps.
 
 Recordings are always saved, also when the card fills up ("Card full ·
 recording saved"); a note names the file. Starting a recording stops the
-music. See also [keys](keys.md).
+music. If you leave the app and start music or a USB function while it
+records, the player asks "Stop recording?" first. See also [keys](keys.md).
 
 ## Menu
 

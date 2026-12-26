@@ -304,6 +304,9 @@ impl UsbDriveScreen {
             }
             T_CONNECT => {
                 let Some(file) = self.file else { return Nav::Stay };
+                if !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 let write = self.write && self.may_write(cx.svc);
                 cx.svc.drive_start(DriveRequest { file, medium: self.medium, write }, self.name.as_str());
                 Nav::Replace(DRIVE_STATUS, Arg(0))

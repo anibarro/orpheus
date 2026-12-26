@@ -94,7 +94,7 @@ read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
 # has no room for its packet handlers (docs/status-inbox/UAC-1.md has the
 # bytes each budget is short of). Build it with
 # `cargo xtask build --features usb-audio`.
-usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso"]
+usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso", "atj2157-hal/overlay"]
 # The presenter remote over USB (UI-6b, `src/remote.rs`). Off for now
 # (docs/status-inbox/INTEGRATION.md).
 remote = ["orpheus-apps/remote"]

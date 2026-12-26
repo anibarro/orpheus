@@ -70,7 +70,8 @@ pub struct Setup {
 ///
 /// # Safety
 /// `h` and all it calls stay in memory, executable and without page faults
-/// for as long as it is bound: resident code.
+/// for as long as it is bound: resident code. An overlay's handler is bound
+/// by `overlay::Overlay::start`, which sees to that.
 pub unsafe fn set_handler(h: fn(usize)) {
     bind(h as usize);
 }
@@ -82,7 +83,7 @@ pub fn clear_handler() {
     OWNED.store(0, Ordering::Release);
 }
 
-fn bind(h: usize) {
+pub(crate) fn bind(h: usize) {
     HANDLER.store(h, Ordering::Release);
 }
 
@@ -112,7 +113,7 @@ pub(super) fn service(pending: u32) -> u32 {
                 GIMR1.set_bits(bits);
             } else {
                 // SAFETY: only `bind` stores here, always a `fn(usize)` that
-                // is in memory (`set_handler`).
+                // is in memory (`set_handler`, `overlay`).
                 let f: fn(usize) = unsafe { core::mem::transmute::<usize, fn(usize)>(h) };
                 f(k);
             }

@@ -856,6 +856,8 @@ impl PagerCore {
     ///
     /// The caller writes the MPU region before the next fault, in one piece
     /// with this call: until then the region still maps the page.
+    // Inlined into the resident function that does (as `return_region`).
+    #[inline(always)]
     pub fn lend_region(&mut self) -> bool {
         if usize::from(self.usable) != POOL_REGIONS {
             return false;
@@ -867,12 +869,14 @@ impl PagerCore {
     }
 
     /// The lent region is the pager's again. The caller has disabled it.
+    #[inline(always)]
     pub fn return_region(&mut self) {
         self.usable = POOL_REGIONS as u8;
     }
 
     /// Whether the last pool region is lent.
     #[must_use]
+    #[inline(always)]
     pub const fn region_lent(&self) -> bool {
         (self.usable as usize) < POOL_REGIONS
     }

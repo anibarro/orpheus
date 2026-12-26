@@ -17,9 +17,9 @@
 //!
 //! An [`Overlay`] exists only between a load that found everything right and
 //! its drop; it holds the memory ([`Hw`] borrows it), so the loan cannot end
-//! first. All of it runs in thread mode: the handler it removes has a lower
-//! priority than the executor of the card task, which may therefore run
-//! while a handler is suspended halfway, and must never remove it.
+//! first. All of it runs in thread mode: there no handler is active, whatever
+//! its priority. A task of the interrupt executor may run while a handler of
+//! a lower priority is suspended halfway, and must never remove one.
 //!
 //! **The MPU.** The overlay takes the pager's last pool region
 //! ([`crate::PagerCore::lend_region`]) for as long as it is loaded. On ARMv7-M

@@ -26,9 +26,9 @@ pub(crate) struct State {
     grbuf: [f32; 576 * 2],
     scf: [f32; 40],
     reserv: i32,
-    free_format_bytes: i32,
     gr_info: [GrInfo; 4],
-    header: [u8; 4],
+    /// 0: nothing decoded yet, or the last frame was damaged.
+    running: u32,
     reserv_buf: [u8; MAX_BITRESERVOIR_BYTES],
     /// Per channel: bands of mdct_overlap that may be nonzero.
     overlap_bands: [u8; 2],
@@ -43,8 +43,7 @@ impl State {
         self.mdct_overlap = [[0.0; 288]; 2];
         self.synth_hist = [0.0; HIST_ROWS * 64];
         self.reserv = 0;
-        self.free_format_bytes = 0;
-        self.header = [0; 4];
+        self.running = 0;
         self.reserv_buf = [0; MAX_BITRESERVOIR_BYTES];
         self.overlap_bands = [0; 2];
     }
@@ -58,10 +57,12 @@ impl State {
             return 0;
         }
         let hdr = Header::at(frame);
-        if self.header[0] != 0xFF || !Header(self.header).compare(hdr) {
+        // The first frame, or the one after a damaged one. (The stream layer
+        // lets only frames of one version, layer and rate through.)
+        if self.running == 0 {
             self.reset();
         }
-        self.header = hdr.0;
+        self.running = 1;
         let frame_size = frame.len().min(i32::MAX as usize) as i32;
         let nch = if hdr.is_mono() { 1 } else { 2 };
 
@@ -72,7 +73,7 @@ impl State {
         }
         let main_data_begin = layer3::read_side_info(&mut bs_frame, &mut self.gr_info, hdr);
         if main_data_begin < 0 || bs_frame.pos > bs_frame.limit {
-            self.header[0] = 0;
+            self.running = 0;
             return 0;
         }
         // Scalefactor reuse (scfsi) can read these before they are written.

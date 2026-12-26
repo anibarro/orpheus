@@ -74,8 +74,14 @@ pub(crate) use timed;
 
 /// Decoder delay of the hybrid filterbank, in samples (ffmpeg: 528 + 1).
 const DECODER_DELAY: u64 = 529;
-/// Largest Layer III frame accepted (320 kbit/s at 32 kHz is 1441 bytes).
+/// Larger than any Layer III frame of a given bit rate (320 kbit/s at 32 kHz
+/// is 1441 bytes); none is shorter than its header and side information
+/// (test `every_frame_length_fits`).
 const MAX_FRAME: usize = 1536;
+/// The longest header of a tag (APEv2).
+const TAG_HEAD: usize = 32;
+/// Larger than any APEv2 tag of sense: a header that says more is damaged.
+const MAX_APE_TAG: u32 = 16 << 20;
 /// Sparse seek index entries (frame number, byte offset).
 const INDEX_LEN: usize = 256;
 /// Frames remembered while walking towards a seek target, to choose where
@@ -85,7 +91,7 @@ const WALK_RING: usize = 64;
 /// Arena bytes for any stream.
 pub const ARENA: usize = arena::need::<State>(1)
     + arena::need::<u8>(MAX_FRAME)
-    + arena::need::<i16>(MAX_SAMPLES_PER_FRAME)
+    + arena::need::<[i16; MAX_SAMPLES_PER_FRAME]>(1)
     + arena::need::<[u32; 2]>(INDEX_LEN)
     + arena::need::<[u32; 2]>(WALK_RING);
 
@@ -112,8 +118,11 @@ fn side_info_len(h: &MpegHeader) -> usize {
 
 fn parse_vbr_tag(frame: &View<'_>, h: &MpegHeader) -> VbrTag {
     let mut t = VbrTag::default();
-    let off = 4 + if h.crc { 2 } else { 0 } + side_info_len(h);
-    if frame.starts_with_at(off, b"Xing") || frame.starts_with_at(off, b"Info") {
+    let is_tag = |off: &usize| frame.starts_with_at(*off, b"Xing") || frame.starts_with_at(*off, b"Info");
+    let off = 4 + side_info_len(h);
+    // LAME writes the tag at the same place with a frame CRC (`-p`), over
+    // the end of what is then the side information; others behind it.
+    if let Some(off) = [off, off + 2].into_iter().find(is_tag) {
         t.present = true;
         let flags = frame.u32_be(off + 4).unwrap_or(0);
         let mut p = off + 8;
@@ -145,6 +154,10 @@ fn parse_vbr_tag(frame: &View<'_>, h: &MpegHeader) -> VbrTag {
         t.bytes = frame.u32_be(36 + 10);
         t.frames = frame.u32_be(36 + 14);
     }
+    // 0: not known. An encoder that writes to a pipe cannot come back to
+    // fill it in.
+    t.frames = t.frames.filter(|&n| n != 0);
+    t.bytes = t.bytes.filter(|&n| n != 0);
     t
 }
 
@@ -173,17 +186,11 @@ fn parse_head(src: &dyn ByteSource, hint: &ContainerInfo) -> Result<Head, OpenEr
         }
         Sync::None => return Err(OpenError::Unsupported(Unsupported::NotThisFormat)),
     };
-    let hdr = v.array::<4>(off).and_then(MpegHeader::parse).ok_or(Unsupported::BadHeader)?;
-    if hdr.layer != 3 {
-        return Err(OpenError::Unsupported(Unsupported::Encoding));
-    }
+    let hdr = v.array::<4>(off).and_then(MpegHeader::parse).filter(|h| h.layer == 3);
+    let hdr = hdr.ok_or(Unsupported::Encoding)?;
     let len = hdr.frame_len(0) as usize;
-    if len > MAX_FRAME || len < 4 + side_info_len(&hdr) {
-        return Err(OpenError::Unsupported(Unsupported::FrameTooLarge));
-    }
-    let Some(frame) = v.range(off, len) else {
-        return Err(if at_end { Unsupported::BadHeader.into() } else { OpenError::NeedData(off + len) });
-    };
+    // The sync search has seen the whole frame, and mostly the next header.
+    let frame = v.range(off, len).unwrap_or_default();
     let tag = parse_vbr_tag(&frame, &hdr);
     let spf = u64::from(hdr.samples);
     let (delay, end) = match (tag.gapless, hint.gapless) {
@@ -202,7 +209,7 @@ fn parse_head(src: &dyn ByteSource, hint: &ContainerInfo) -> Result<Head, OpenEr
     };
     let frames = end.map(|e| e.saturating_sub(delay));
     let bitrate = match (tag.bytes, tag.frames) {
-        (Some(b), Some(f)) if f > 0 => (u64::from(b) * 8 * u64::from(hdr.rate) / (u64::from(f) * spf)) as u32,
+        (Some(b), Some(f)) => (u64::from(b) * 8 * u64::from(hdr.rate) / (u64::from(f) * spf)) as u32,
         _ => hdr.bitrate * 1000,
     };
     let info = StreamInfo {
@@ -243,7 +250,7 @@ enum Found {
 pub struct Mp3Decoder<'a> {
     st: &'a mut State,
     fbuf: &'a mut [u8],
-    pcm: &'a mut [i16],
+    pcm: &'a mut [i16; MAX_SAMPLES_PER_FRAME],
     index: &'a mut [[u32; 2]],
     /// While walking to a seek target: (offset, main-data bytes) of the
     /// last frames, by frame number modulo `WALK_RING`.
@@ -252,8 +259,9 @@ pub struct Mp3Decoder<'a> {
     stride: u32,
     info: StreamInfo,
     used: usize,
-    /// The stream's header (version, layer, rate) once a frame was accepted.
-    lock: Option<MpegHeader>,
+    /// The stream's first header: its frames have the same version, layer
+    /// and rate.
+    lock: MpegHeader,
     spf: u64,
     audio_start: u64,
     /// Next frame's number (0 = first audio frame).
@@ -276,22 +284,19 @@ pub struct Mp3Decoder<'a> {
 
 impl Mp3Decoder<'_> {
     fn record(&mut self, frame_no: u64, offset: u64) {
-        let (Ok(f), Ok(o)) = (u32::try_from(frame_no), u32::try_from(offset)) else { return };
-        if f != self.n_index as u32 * self.stride {
+        if frame_no != self.n_index as u64 * u64::from(self.stride) || offset > u64::from(u32::MAX) {
             return;
         }
         if self.n_index == self.index.len() {
-            // Full: keep every other entry and double the stride.
+            // Full: keep every other entry and double the stride. The
+            // frame is the next entry of that index too.
             for i in 0..self.index.len() / 2 {
                 self.index[i] = self.index[2 * i];
             }
             self.n_index = self.index.len() / 2;
             self.stride *= 2;
-            if f != self.n_index as u32 * self.stride {
-                return;
-            }
         }
-        self.index[self.n_index] = [f, o];
+        self.index[self.n_index] = [frame_no as u32, offset as u32];
         self.n_index += 1;
     }
 
@@ -302,13 +307,12 @@ impl Mp3Decoder<'_> {
         } else if let Some(n) = id3v2_len(v) {
             Some(n)
         } else if v.starts_with_at(0, b"APETAGEX") {
-            // A footer's size covers the items and the footer; a header
-            // (flag bit 31) adds 32 bytes. Reading from a header (flag bit
-            // 29) skips just the header: the items fail sync and the footer
-            // is found again.
-            let size = u64::from(v.u32_le(12).unwrap_or(0));
-            let flags = v.u32_le(20).unwrap_or(0);
-            Some(if flags & (1 << 29) != 0 { 32 } else { size + if flags & (1 << 31) != 0 { 32 } else { 0 } })
+            // At its header (flag bit 29) the tag lies ahead: the size
+            // covers the items and the footer, not the header. At a footer
+            // it lies behind.
+            let size = v.u32_le(12).filter(|&n| n <= MAX_APE_TAG).unwrap_or(0);
+            let header = v.u32_le(20).unwrap_or(0) & (1 << 29) != 0;
+            Some(32 + if header { u64::from(size) } else { 0 })
         } else {
             None
         }
@@ -316,6 +320,7 @@ impl Mp3Decoder<'_> {
 
     /// Find the next frame at the read position (consuming junk and tags).
     fn find(&mut self, src: &mut dyn ByteSource) -> Found {
+        let lock = self.lock;
         let mut junk = false;
         loop {
             if self.skip > 0 {
@@ -339,33 +344,22 @@ impl Mp3Decoder<'_> {
             }
             let v = View::peek(src, avail.min(MAX_PEEK)).unwrap_or_default();
             let h = v.array::<4>(0).and_then(MpegHeader::parse);
-            let ok = |h: &MpegHeader, lock: Option<MpegHeader>| {
-                h.layer == 3 && h.bitrate != 0 && lock.is_none_or(|l| l.compatible(h))
-            };
-            if let Some(h) = h.filter(|h| ok(h, self.lock)) {
+            if let Some(h) = h.filter(|h| h.bitrate != 0 && lock.compatible(h)) {
                 let len = h.frame_len(0) as usize;
-                if len <= MAX_FRAME && len >= 4 + side_info_len(&h) {
-                    if avail < len {
-                        if at_end {
-                            // A truncated last frame.
-                            src.consume(avail);
-                            return Found::End;
-                        }
-                        return Found::Need(len);
+                if avail < len {
+                    if at_end {
+                        // A truncated last frame.
+                        src.consume(avail);
+                        return Found::End;
                     }
-                    if self.lock.is_some() {
-                        return if junk { Found::Junk } else { Found::Frame(len, h) };
-                    }
-                    // Not locked yet: the next header must agree.
-                    if avail < len + 4 && !at_end {
-                        return Found::Need(len + 4);
-                    }
-                    let next = v.array::<4>(len).and_then(MpegHeader::parse);
-                    if avail == len || next.is_some_and(|n| h.compatible(&n)) {
-                        self.lock = Some(h);
-                        return if junk { Found::Junk } else { Found::Frame(len, h) };
-                    }
+                    return Found::Need(len);
                 }
+                return if junk { Found::Junk } else { Found::Frame(len, h) };
+            }
+            if avail < TAG_HEAD && !at_end {
+                // A tag is known by its whole header, or its content is
+                // searched for frames.
+                return Found::Need(TAG_HEAD);
             }
             let tag = Self::tag_len(&v);
             // Lost sync: skip to the next possible header byte.
@@ -375,25 +369,19 @@ impl Mp3Decoder<'_> {
                 continue;
             }
             src.consume(k);
-            // Junk before the first frame is not an error.
-            junk |= self.lock.is_some();
+            junk = true;
         }
     }
 
     fn decode_frame(&mut self, src: &mut dyn ByteSource, len: usize, h: &MpegHeader) -> usize {
-        let Some(v) = View::peek(src, len) else { return 0 };
+        let v = View::peek(src, len).unwrap_or_default();
         let frame: &[u8] = if v.b.is_empty() {
             v.a
         } else {
             v.copy_to(0, &mut self.fbuf[..len]);
             &self.fbuf[..len]
         };
-        let pcm: &mut [i16; MAX_SAMPLES_PER_FRAME] = match (&mut self.pcm[..MAX_SAMPLES_PER_FRAME]).try_into()
-        {
-            Ok(p) => p,
-            Err(_) => return 0,
-        };
-        let n = self.st.decode_frame(frame, pcm);
+        let n = self.st.decode_frame(frame, self.pcm);
         let spf = self.spf as usize;
         let fch = usize::from(h.channels);
         let och = usize::from(self.info.channels);
@@ -436,7 +424,7 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
         let mut ar = Arena::new(arena);
         let st = ar.one::<State>()?;
         let fbuf = ar.slice::<u8>(MAX_FRAME)?;
-        let pcm = ar.slice::<i16>(MAX_SAMPLES_PER_FRAME)?;
+        let pcm = ar.one::<[i16; MAX_SAMPLES_PER_FRAME]>()?;
         let index = ar.slice::<[u32; 2]>(INDEX_LEN)?;
         let walk = ar.slice::<[u32; 2]>(WALK_RING)?;
         src.consume(h.off);
@@ -453,7 +441,7 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
             stride: 1,
             info: h.info,
             used: ar.used(),
-            lock: Some(h.hdr),
+            lock: h.hdr,
             spf: u64::from(h.hdr.samples),
             audio_start: src.position(),
             frame_no: 0,
@@ -516,8 +504,12 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
 
     fn seek(&mut self, src: &mut dyn SeekSource, frame: u64) -> Result<SeekStep, DecodeError> {
         let ring = WALK_RING as u64;
-        if self.seeking.is_none() {
-            let target = self.info.frames.map_or(frame, |t| frame.min(t));
+        let target = self.info.frames.map_or(frame, |t| frame.min(t));
+        // A walk to another place was given up (a failed card read).
+        let sk = if let Some(sk) = self.seeking.filter(|s| s.target == target) {
+            sk
+        } else {
+            self.seeking = None;
             let k = (target + self.delay) / self.spf;
             // Start the walk far enough before `k` for the ring to hold the
             // priming frames: from the current position if possible, else
@@ -537,9 +529,10 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
                 }
             }
             self.skip = 0;
-            self.seeking = Some(SeekState { k, target, from: self.frame_no });
-        }
-        let Some(sk) = self.seeking else { return Ok(SeekStep::Done(frame)) };
+            let sk = SeekState { k, target, from: self.frame_no };
+            self.seeking = Some(sk);
+            sk
+        };
         while self.frame_no < sk.k {
             match self.find(src) {
                 Found::Frame(len, h) => {
@@ -558,7 +551,7 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
         // Priming: frames k-2 and k-1 must decode exactly, so the frames
         // before them must supply a full bit reservoir (511 bytes for
         // MPEG-1, 255 for MPEG-2/2.5).
-        let reservoir = if self.lock.is_some_and(|l| l.version == 1) { 511 } else { 255 };
+        let reservoir = if self.lock.version == 1 { 511 } else { 255 };
         let end = self.frame_no;
         let oldest = sk.from.max(end.saturating_sub(ring));
         let mut start = end.saturating_sub(2).max(oldest);
@@ -567,12 +560,12 @@ impl<'a> Decoder<'a> for Mp3Decoder<'a> {
             start -= 1;
             acc += self.walk[(start % ring) as usize][1];
         }
+        self.seeking = None;
         if start < end {
             let off = u64::from(self.walk[(start % ring) as usize][0]);
             src.seek(self.audio_start + off)?;
             self.frame_no = start;
         }
-        self.seeking = None;
         self.st.reset();
         self.pos = self.frame_no * self.spf;
         self.skip_to = sk.target + self.delay;

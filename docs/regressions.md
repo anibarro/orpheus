@@ -179,6 +179,10 @@ then passed with it).
 | At 1.5× and 2× with the equaliser 22 to 80 halves were lost, then the track fell to 1×: the equaliser ran before the time stretch, and only lost sound was counted | 12-26 | DSP-96 | `orpheus-power` `trial::tests::regress_the_nearest_speed_that_works`; `orpheus-dsp` `tests/stretch.rs::tempo_feeds_blocks_through_the_chain` | new |
 | FLAC with frames above the 16 KiB ring (96 kHz/24-bit from 3 Mbit/s on, 24-bit ones of unknown frame size) ended at once: "stream needs a larger ring" | 12-26 | DSP-96 | `orpheus-codec-flac` `tests::regress_frames_larger_than_the_ring` | new |
 | A repeated folder of tracks that open and are then given up went round for ever | 12-26 | DSP-96 | `orpheus-player` `tests::regress_refused_tracks_repeated_for_ever` | new |
+| An MP3 whose Info tag counts 0 frames (its encoder wrote to a pipe) ended at once | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_frame_count_of_zero_played_nothing` | new |
+| An MP3 with frame checksums (`lame -p`): the Info tag was not found, its frame played, delay and padding not cut | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_info_tag_of_a_file_with_checksums` | new |
+| MP3 files joined with `cat`: behind an APEv2 tag as much sound was lost as the tag was long; a tag whose header lay across the ring's end was searched for frames | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_tags_in_the_stream_cost_no_sound` | new |
+| After a failed seek the next one landed at the old target (MP3) or did not move (AAC in ADTS) | 12-26 | VER-2 | `orpheus-codec-conformance` `tests/recovery.rs::regress_a_seek_after_a_failed_one_went_elsewhere` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

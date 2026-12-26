@@ -272,7 +272,7 @@ pub(crate) fn huffman(
     scf: &[f32; 40],
     layer3gr_limit: i32,
 ) -> usize {
-    let (head, tail) = bs.split_from(0);
+    let (head, tail) = bs.parts();
     let byte = |i: usize| match head.get(i) {
         Some(b) => *b as u32,
         None => tail.get(i - head.len()).copied().unwrap_or(0) as u32,

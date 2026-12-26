@@ -60,6 +60,7 @@
 
 pub mod bounce;
 pub mod bus;
+pub mod overlay;
 #[cfg(feature = "sim")]
 pub mod sim;
 
@@ -172,6 +173,9 @@ impl LinkMap {
 /// MPU pool regions used by the pager (`FIRST_POOL_REGION ..`).
 pub const POOL_REGIONS: usize = 6;
 pub const FIRST_POOL_REGION: u8 = 1;
+/// The MPU region [`PagerCore::lend_region`] gives away: the last pool
+/// region, so that the pager's tables need no change of order.
+pub const LENT_REGION: u8 = FIRST_POOL_REGION + POOL_REGIONS as u8 - 1;
 /// Physical slots tracked (four code, two rodata).
 const SLOTS: usize = (CODE_SLOTS + RO_SLOTS) as usize;
 const LINES: usize = SLOTS * LINES_PER_PAGE as usize;
@@ -517,6 +521,9 @@ pub struct PagerCore {
     line_page: [u16; LINES],
     clock: u32,
     stats: Stats,
+    /// Pool regions in use: all, or one less while the last one is lent
+    /// ([`lend_region`](PagerCore::lend_region)).
+    usable: u8,
     banks: Banks,
     /// The bank in the window, its pages and where they start in the page
     /// store ([`switch`](PagerCore::switch)); no pages: none is current.
@@ -576,6 +583,7 @@ impl PagerCore {
                 bank_calls: 0,
                 bank_switches: 0,
             },
+            usable: POOL_REGIONS as u8,
             banks: Banks { first: 0, pages: 0, size: [0; MAX_BANKS] },
             bank: NO_BANK,
             bank_size: 0,
@@ -841,6 +849,34 @@ impl PagerCore {
         self.reg_lru[r % POOL_REGIONS] = self.clock;
     }
 
+    /// Give the last pool region ([`LENT_REGION`]) to something else: the
+    /// pager goes on with one less. The page it mapped is not mapped any
+    /// more; its physical lines keep their data and their owner, so it comes
+    /// back with a remap. False: it is lent already.
+    ///
+    /// The caller writes the MPU region before the next fault, in one piece
+    /// with this call: until then the region still maps the page.
+    pub fn lend_region(&mut self) -> bool {
+        if usize::from(self.usable) != POOL_REGIONS {
+            return false;
+        }
+        self.usable -= 1;
+        self.reg_page[POOL_REGIONS - 1] = NO_PAGE;
+        self.reg_mask[POOL_REGIONS - 1] = 0;
+        true
+    }
+
+    /// The lent region is the pager's again. The caller has disabled it.
+    pub fn return_region(&mut self) {
+        self.usable = POOL_REGIONS as u8;
+    }
+
+    /// Whether the last pool region is lent.
+    #[must_use]
+    pub const fn region_lent(&self) -> bool {
+        (self.usable as usize) < POOL_REGIONS
+    }
+
     /// Find the region mapping `t`, or take one: a free region, else the
     /// least recently faulted one that does not map the faulting code.
     fn region_for(&mut self, t: &Target, pc: u32) -> (usize, bool) {
@@ -855,12 +891,13 @@ impl PagerCore {
             Some(p) => p.id(),
             None => NO_PAGE,
         };
-        let r = if let Some(free) = self.reg_page.iter().position(|&p| p == NO_PAGE) {
+        let usable = usize::from(self.usable).min(POOL_REGIONS);
+        let r = if let Some(free) = self.reg_page.iter().take(usable).position(|&p| p == NO_PAGE) {
             free
         } else {
             let mut best = u32::MAX;
             let mut r = 0;
-            for i in 0..POOL_REGIONS {
+            for i in 0..usable {
                 if self.reg_page[i] != pc_page && self.reg_lru[i] < best {
                     best = self.reg_lru[i];
                     r = i;

@@ -287,3 +287,20 @@ fn developer_rows_unlock_and_logger() {
     run(&mut s, "ok");
     assert_eq!(s.sys.drain.file, 2, "a new log is a new file");
 }
+
+/// 2026-12-26, on the player: Now Playing asked for 30 wake-ups a second
+/// whatever it showed (`orpheus_ui::shell::rest_ms`). It asks while something
+/// moves by itself, and stops when that is over.
+#[test]
+fn regress_now_playing_moved_all_the_time() {
+    let mut s = sim("set:queue=takk goto:NowPlaying wait:3000 expect-screen:NowPlaying");
+    assert!(!s.moves(), "a title that fits");
+    // Levels and back; Big art, its overlay after the key gone; the lyrics.
+    for (keys, moves) in [("up", true), ("down", false), ("down wait:6000", false), ("down", true)] {
+        run(&mut s, &format!("{keys} wait:1000"));
+        assert_eq!(s.moves(), moves, "{keys}");
+    }
+    // A line that does not fit runs.
+    run(&mut s, "set:queue=podcast goto:NowPlaying wait:3000");
+    assert!(s.moves(), "a long title");
+}

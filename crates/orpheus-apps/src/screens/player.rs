@@ -134,6 +134,8 @@ pub struct NowPlayingScreen {
     names_track: u32,
     names_since: Instant,
     names_over: i16,
+    /// It moves (not with Animations off or large text).
+    names_move: bool,
     /// The file Delete file…'s question is about: the player may move on
     /// before the answer.
     asked: crate::browse::FileRef,
@@ -190,6 +192,18 @@ impl NowPlayingScreen {
             }
         }
         cur
+    }
+
+    /// Something on the screen moves by itself, more often than the clock's
+    /// seconds: a long title, the lyrics (their lines follow the voice),
+    /// the levels, Big art's overlay about to go, a list's long row.
+    fn moves(&self) -> bool {
+        match self.view {
+            V_STANDARD => self.names_move && self.names_over > 0,
+            V_BIG_ART => self.drawn.is_some_and(|d| d.overlay),
+            V_UP_NEXT | V_DETAILS => self.list.wants_ticks(),
+            _ => true,
+        }
     }
 
     fn snap<S: Services + ?Sized>(&self, svc: &S) -> Snap {
@@ -848,7 +862,8 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             self.names_since = cx.now;
             self.names_over = 0;
         }
-        if g.motion && self.view == V_STANDARD && g.text == TextSize::Normal {
+        self.names_move = g.motion && self.view == V_STANDARD && g.text == TextSize::Normal;
+        if self.names_move {
             snap.scroll = marquee_offset(cx.now.since(self.names_since), self.names_over);
         }
         if self.list_view() && !idle {
@@ -994,7 +1009,7 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             _ => None,
         });
         Wants {
-            ticks: true,
+            ticks: self.moves(),
             full_screen: self.view == V_BIG_ART,
             strip: StripUse::Content,
             title,

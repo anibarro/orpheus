@@ -10,8 +10,9 @@
 
 use orpheus_audio::{
     ByteSource, ContainerInfo, DecodeError, Format, MAX_PEEK, OggCodec, OpenError, PcmBlock, SeekSource,
-    SeekStep, SliceSource, SourceError, Step, Unsupported,
+    SeekStep, SourceError, Step, Unsupported,
 };
+use orpheus_codec_conformance::card::Card;
 use orpheus_codec_conformance::drive::{self, Cfg};
 use orpheus_codecs::AnyDecoder;
 
@@ -46,44 +47,6 @@ fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
     v.sort();
     assert!(!v.is_empty(), "no seeds for {target}");
     v
-}
-
-/// A source whose seek number `fail` (from 0) fails as a card does.
-struct Card<'d> {
-    s: SliceSource<'d>,
-    seeks: u32,
-    fail: Option<u32>,
-}
-
-impl ByteSource for Card<'_> {
-    fn peek(&self, n: usize) -> Option<(&[u8], &[u8])> {
-        self.s.peek(n)
-    }
-    fn available(&self) -> usize {
-        self.s.available()
-    }
-    fn consume(&mut self, n: usize) {
-        self.s.consume(n);
-    }
-    fn position(&self) -> u64 {
-        self.s.position()
-    }
-    fn len(&self) -> Option<u64> {
-        self.s.len()
-    }
-    fn at_end(&self) -> bool {
-        self.s.at_end()
-    }
-}
-
-impl SeekSource for Card<'_> {
-    fn seek(&mut self, pos: u64) -> Result<(), SourceError> {
-        self.seeks += 1;
-        if self.fail == Some(self.seeks - 1) {
-            return Err(SourceError::Io);
-        }
-        self.s.seek(pos)
-    }
 }
 
 /// `seek` to its end: where it landed.

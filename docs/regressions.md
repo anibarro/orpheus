@@ -186,6 +186,9 @@ then passed with it).
 | A FLAC file whose seek table is wrong (cut without rewriting it): a seek landed where the table said, too late or at the end | 12-26 | VER-2 | `orpheus-codec-flac` `tests::made::regress_a_wrong_seek_table_was_believed` | new |
 | A FLAC seek into a damaged frame cut the start of the next one | 12-26 | VER-2 | `orpheus-codec-flac` `tests::made::regress_a_seek_into_a_damaged_frame_cut_the_next` | new |
 | A damaged ALAC element that puts all 16 bits of a sample among its low ones was decoded with shifts by 32 (noise) | 12-26 | VER-2 | `orpheus-codec-alac` `tests/frames.rs::regress_nonsense_in_an_element_costs_that_frame` | new |
+| A Speex frame of comfort noise with a folded high band: silence to the end of the file (NaN) | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_folded_comfort_noise_silenced_the_rest` | new |
+| A Speex frame behind an empty high layer that is stepped over was lost | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_an_empty_layer_cost_the_frame` | new |
+| Joined Speex streams of one serial number: the second one's headers were played as noise | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_headers_in_the_middle_were_played` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

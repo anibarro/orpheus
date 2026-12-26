@@ -15,12 +15,6 @@ pub struct Stereo {
     smooth_right: f32,
 }
 
-impl Default for Stereo {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Stereo {
     /// `speex_stereo_state_reset` (float).
     #[must_use]

@@ -44,14 +44,9 @@ impl Bits {
         d
     }
 
-    /// `speex_bits_peek_unsigned`.
-    pub fn peek_n(&mut self, buf: &[u8], n: u32) -> u32 {
-        if self.pos + n as usize > self.len {
-            self.overflow = true;
-        }
-        if self.overflow {
-            return 0;
-        }
+    /// `speex_bits_peek_unsigned`; asked only for bits that `remaining`
+    /// has counted.
+    pub fn peek_n(&self, buf: &[u8], n: u32) -> u32 {
         let mut d = 0;
         for i in 0..n as usize {
             d = d << 1 | Self::bit(buf, self.pos + i);
@@ -60,19 +55,18 @@ impl Bits {
     }
 
     /// `speex_bits_peek` (one bit).
-    pub fn peek(&mut self, buf: &[u8]) -> u32 {
+    pub fn peek(&self, buf: &[u8]) -> u32 {
         self.peek_n(buf, 1)
     }
 
-    /// `speex_bits_advance`; a negative `n` steps back (libspeex does that
-    /// for the unused wideband sub-modes).
-    pub fn advance(&mut self, n: i32) {
-        let to = self.pos as i64 + i64::from(n);
-        if self.overflow || to > self.len as i64 {
+    /// `speex_bits_advance`.
+    pub fn advance(&mut self, n: u32) {
+        let to = self.pos + n as usize;
+        if to > self.len {
             self.overflow = true;
-            return;
+        } else {
+            self.pos = to;
         }
-        self.pos = to.max(0) as usize;
     }
 }
 
@@ -88,9 +82,8 @@ mod tests {
         assert_eq!(b.peek_n(&buf, 5), 0b10011);
         assert_eq!(b.remaining(), 13);
         b.advance(5);
-        assert_eq!(b.unpack(&buf, 4), 0xF);
-        b.advance(-4);
         assert_eq!(b.peek(&buf), 1);
+        assert_eq!(b.unpack(&buf, 4), 0xF);
         assert_eq!(b.unpack(&buf, 9), 0);
         assert_eq!(b.remaining(), -1);
         assert_eq!(b.unpack(&buf, 1), 0);

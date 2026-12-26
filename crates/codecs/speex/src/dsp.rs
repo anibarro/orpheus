@@ -88,9 +88,6 @@ pub fn highpass(y: &mut [f32], filt: usize, mem: &mut [f32; 2]) {
 /// `iir_mem16`: all-pole synthesis filter `1/A(z)`, in place.
 pub fn iir_mem16(y: &mut [f32], den: &[f32], mem: &mut [f32]) {
     let ord = den.len().min(mem.len());
-    if ord == 0 {
-        return;
-    }
     for v in y {
         let yi = *v + mem[0];
         let nyi = -yi;
@@ -335,8 +332,8 @@ pub fn multicomb(
     if corr1 < 0.0 {
         corr1 = 0.0;
     }
-    let pgain1 = if corr0 > iexc0_mag * exc_mag { 1.0 } else { corr0 / exc_mag / iexc0_mag };
-    let pgain2 = if corr1 > iexc1_mag * exc_mag { 1.0 } else { corr1 / exc_mag / iexc1_mag };
+    let pgain1 = (corr0 / exc_mag / iexc0_mag).min(1.0);
+    let pgain2 = (corr1 / exc_mag / iexc1_mag).min(1.0);
     let gg1 = exc_mag / iexc0_mag;
     let gg2 = exc_mag / iexc1_mag;
     let mut g1 = 1.0 - c2 * pgain1 * pgain1;
@@ -575,13 +572,11 @@ pub fn split_cb_unquant(exc: &mut [f32], p: &SplitCb, pkt: &[u8], bits: &mut Bit
         ind[i] = bits.unpack(pkt, p.shape_bits) as usize;
     }
     let sz = p.subvect_size;
-    for i in 0..n {
+    for (i, exc) in exc.chunks_exact_mut(sz).enumerate().take(n) {
         let s = if signs[i] { -1.0f32 } else { 1.0 };
-        for j in 0..sz {
-            let v = f32::from(p.shape_cb.get(ind[i] * sz + j).copied().unwrap_or(0));
-            if let Some(e) = exc.get_mut(sz * i + j) {
-                *e += s * 0.03125 * v;
-            }
+        // (A codebook has as many vectors as `shape_bits` can say.)
+        for (e, &v) in exc.iter_mut().zip(&p.shape_cb[ind[i] * sz..]) {
+            *e += s * 0.03125 * f32::from(v);
         }
     }
 }
@@ -596,6 +591,13 @@ pub fn noise_unquant(exc: &mut [f32], seed: &mut u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_clamps_and_drops_nan() {
+        let mut v = [f32::NAN, -3.0, 0.5, f32::INFINITY, f32::NEG_INFINITY, 2.0];
+        sanitize(&mut v, -1.0, 1.0);
+        assert_eq!(v, [0.0, -1.0, 0.5, 1.0, -1.0, 1.0]);
+    }
 
     #[test]
     fn lsp_to_lpc_flat() {

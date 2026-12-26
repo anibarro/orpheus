@@ -81,8 +81,8 @@ meanwhile; Play, an edit or music ends the export without a file.
   recording or USB storage saves the project and closes it.
 - It plays on with the screen off. The radio stops it.
 - The delay effect is not heard; its settings are kept.
-- With many notes at once the reverb goes first, then the oldest notes. A
-  full song may play without reverb. Exports have both.
+- With too much to play at once the reverb goes first, then the oldest
+  notes; the screen says so. Exports have both.
 
 ## Not yet
 

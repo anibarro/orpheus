@@ -166,6 +166,11 @@ then passed with it).
 | AU-6 with M16: the DAC's half interrupt would have wiped the USB sound card's ring, played or not (found by reading, before it ran) | 12-25 | AU-6 | `xtask` `resident::tests::regress_dac_interrupt_wiped_the_sound_cards_ring` (the source); `UAC-2-device.md` step 4 | new |
 | AU-6: 5,916 B of the DSP chain's per-sample code were paged after a function was split; no check saw it | 12-24 | AU-6 | `xtask` `resident::tests::regress_stages_split_off_the_resident_chain_were_paged`, `check-resident` | new |
 | AU-6: 44 patterns of `resident.toml` matched nothing and nothing said so | 12-25 | AU-6 | `xtask` `resident::tests::regress_patterns_that_match_nothing_were_not_reported`, `check-resident` | new |
+| `orpheus-fs`: a rename cut off by a power cut left the file under neither name | 12-26 | `87e64dfc` | `orpheus-fs/tests/powercut.rs::regress_rename_cut_off_loses_the_file` | new, R |
+| `orpheus-fs`: a folder that grew could be cut off with its chain leading into a cluster still marked free (FAT, when the two links lie in different sectors) | 12-26 | `87e64dfc` | `powercut.rs::regress_a_folder_grown_into_a_free_cluster` | new, R |
+| IR remote: removing a favourite deleted the list before the new one had its name | 12-26 | `5409bff7` | `orpheus_apps::ir::tests::regress_favourites_lost_by_a_power_cut` | new |
+| Tape: a song recorded again was deleted before the new one had its name | 12-26 | `5409bff7` | the rename test above (a `….part` over a song); no test of its own | covered |
+| Sequencer: a save cut off lost the project (2 of 27 places on FAT32, 1 of 19 on exFAT) | 12-26 | `17f17dba` | `orpheus_apps::seq::card::tests::regress_a_save_cut_off_loses_the_project` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

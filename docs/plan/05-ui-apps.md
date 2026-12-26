@@ -2817,17 +2817,23 @@ played.
   5 s. In Battery saver it sheds at the clock it has. Nothing shed changes
   the project or an export. By the costs measured for MIDI
   (`orpheus-seq/tests/load.rs`; not measured on a player): the drum demo
-  plays whole (most 109 % of 144 MHz); the demo song needs 112 % of 288 MHz
-  at its fullest and plays without reverb for nearly all of its length and
-  with fewer voices for most of it (at least 6 of 16); the densest project
-  there can be needs 131 % and keeps at least 7 voices.
+  plays whole (most 109 % of 144 MHz); the demo song too since it was
+  rearranged for it (2026-12-26: 57 % of 288 MHz at its fullest; no reverb,
+  a two-operator piano, no hat under another), even if the player needs a
+  tenth more than the table says; the densest project there can be needs
+  131 % and keeps at least 7 voices.
+  What is left out is said on the project's screens ("Busy: reverb off", "Busy: fewer notes"), once each in a play
+  (`SeqService::seq_thinned`).
 * **Card.** `orpheus_apps::seq::desk` (requests one at a time, the list
   project by project) and `seq::card` (the files) are host-tested on FAT32
   and exFAT and used by the simulator too. A project is written in pieces
-  of at most 1,543 B, one each time the PCM ring has been filled, under
-  another name, and renamed when complete; a save cut off by a reset is
-  found again when the list is read. Tested with the writes ending at every
-  sector. The list and Delete work beside music.
+  of at most 1,543 B, one each time the PCM ring has been filled, as
+  `SEQnn.NEW`, and synced; the file of before becomes `SEQnn.OLD`, the new one
+  `SEQnn.OSQ`, and once that is synced the old one goes. The list and opening
+  take the newest whole one of the three (CRC) and put the names right. A
+  reset can cost the last change, never the project: tested with the writes
+  ending at every sector of a save and again at every sector of the
+  recovery. The list and Delete work beside music.
 * **Exports** run on the project's own player and engine, so the project is
   silent and cannot be played meanwhile: Play, an edit, music or an alert
   ends the export, without a file. They rest for the UI as often as they

@@ -202,6 +202,9 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Fixed
 
+- **Files are not lost when the power goes during a rename**: the old name
+  went before the new one was written. A song re-recorded from a tape over
+  the one before and the IR remote's favourites could vanish that way.
 - The screen reader's speech was choppy on the player (its code paged in
   faster than it played); it is continuous alone, and over music the words
   are (TTS-3b). FLAC clicked many times a second: the clock governor took

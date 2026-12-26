@@ -577,17 +577,17 @@ fn says_what_is_left_out() {
     let mut s = sim(&format!("{SONG} menu ok wait:50"));
     assert_eq!(toast(&mut s), "", "the demo song plays whole");
     run(&mut s, "set:seqthin=2 wait:20");
-    assert_eq!(toast(&mut s), "Reverb off: too much to play");
+    assert_eq!(toast(&mut s), "Busy: reverb off");
     run(&mut s, "wait:6000");
     assert_eq!(toast(&mut s), "");
     run(&mut s, "set:seqthin=2 down up wait:20");
     assert_eq!(toast(&mut s), "", "said already");
     // Another screen of the project; straight to the last step.
     run(&mut s, "set:seqthin=0 menu down*2 ok wait:50 expect-screen:SeqMixer set:seqthin=3 wait:20");
-    assert_eq!(toast(&mut s), "Notes left out: too much to play");
+    assert_eq!(toast(&mut s), "Busy: fewer notes");
     // The next play says it again.
     run(&mut s, "wait:6000 set:seqthin=0 set:seqthin=2 wait:20");
-    assert_eq!(toast(&mut s), "Reverb off: too much to play");
+    assert_eq!(toast(&mut s), "Busy: reverb off");
 }
 
 /// Leaving with work that cannot be saved: Back says so and stays; a second

@@ -60,7 +60,7 @@ at 144 MHz (`load::PLAYER`), cycles a frame; 3,265 are 100 % of 144 MHz,
 | `orpheus-seq/tests/load.rs` | Mean | Most | Voices | With the governor |
 |---|---|---|---|---|
 | Drum demo | 53 % of 144 MHz | 109 % | 7 | whole, 288 MHz at times |
-| Demo song | 123 % | 224 % (112 % of 288 MHz) | 15 | **without reverb 98.8 % of the time, fewer voices 92 %**, at least 6; 114 notes cut in 60 s |
+| Demo song (rearranged 2026-12-26) | 64 % | 114 % (57 % of 288 MHz) | 10 | whole, 288 MHz at times; whole too if everything costs a tenth more |
 | Densest project (every step, 4 ratchets, chords, 240 BPM) | 232 % | 263 % (131 % of 288 MHz) | 17 | at least 7 voices |
 
 The step player's own cost is not in the table. Counted with callgrind on the
@@ -71,24 +71,71 @@ host: 7 instructions a frame for the demo song, 15 for the densest project
 When late, in this order: clock up to 288 MHz, reverb off, voices faded down
 to 2, and after 5 s in which nothing helps the project stops.
 
-The song is thinned for most of its length although its mean would fit:
-the governor sheds at each peak and gives back only after a calm stretch, as
-it does for MIDI. It counts calm in pieces of up to 256 frames and the
-Sequencer renders at most 96, so here it gives back up to 2.7 times sooner
-than its constants say.
+A song that needs too much is thinned for most of its length even if its mean
+would fit: the governor sheds at each peak and gives back only after a calm
+stretch, as it does for MIDI. It counts calm in pieces of up to 256 frames and
+the Sequencer renders at most 96, so here it gives back up to 2.7 times sooner
+than its constants say. The project's screens say so: "Busy: reverb off",
+"Busy: fewer notes", once each in a play.
+
+"Tram Lights" was such a song (224 % of 144 MHz, 112 % of 288 MHz). Same
+patterns, bass and tempo; now no reverb, the piano with two operators, triads
+and a 0.1 s release, a shorter crash and only one, no closed hat where an open one sounds,
+fewer shakers. It is drier than before; on the player, which has no delay
+effect either, it has no effect at all.
 
 ## Card
 
-A save is written beside the old file and renamed. Cut off at every sector
-write in turn: FAT32 2 of 27 places, exFAT 1 of 19, leave neither file (between
-the two directory writes of the rename); everywhere else the old or the new
-project is there, whole.
+A save may lose the last change, never the project. It writes `SEQnn.NEW` and
+syncs, renames the file of before to `SEQnn.OLD`, the new one to `SEQnn.OSQ`,
+syncs, and removes the old one. The list and opening take the newest whole one
+(CRC) and put the names right. Tested with the writes ending at every point of
+a save, and for each of them at every point of the recovery, through the list
+and through opening:
+
+| | Cuts of the save: old / new project found | Cuts of the recovery |
+|---|---|---|
+| FAT32, second save / first | 14 / 23; none or new / 12 | 516; 300 |
+| exFAT, second save / first | 11 / 16; none or new / 9 | 282; 656 |
+
+No project in none of them (but for a first save not finished, which had
+none before).
+
+**The cause was `orpheus-fs`'s `rename`**: it deleted the old name before it
+wrote the new one. It now writes the new name first; a file that is replaced
+gets the new content's clusters in one sector write. For a moment two names
+share clusters, which the crate had avoided so far: both are marked in a spare
+bit of their entry, and clusters of a marked entry are never freed. The
+power-cut test therefore accepts shared clusters **between the two names of a
+rename that was cut off, and nowhere else**; after such a cut a computer's
+`fsck` reports them. On exFAT, where the replaced file's entry crosses a
+sector in one place of 16, a cut can still leave the new file under its old
+name only; the callers here look there.
+
+Who used `rename` in this way:
+
+| | Before |
+|---|---|
+| Tape: a song recorded again (`….part` over the old song, `/Recordings/Radio/…`) | the song gone, both copies |
+| IR remote: removing a favourite | all favourites gone |
+| Sequencer: projects, exports | the project gone; an export gone |
+| Everything else | does not rename: playlists append and overwrite in place, settings are in the flash |
+
+Not changed, found by reading, not tested: files written over with
+`OpenMode::Truncate`, without a second copy. A cut leaves them empty or cut
+short: `queue.bin` (the queue), the step history, the Jack presets, a game's
+save and a book's position when their length changes. Library, caches and
+layouts of Books are written so too, but are made again.
+
+A second fault found by the same tests: a folder that grew into another
+sector of the FAT could be cut off with its chain leading into a cluster still
+marked free. Fixed, with a test. It was in every version before.
 
 ## Numbers
 
-Merged with integration-2026-12 at a5eacb9e; measured at commit 3eaa83be
-(after it only a test, two goldens and documents changed). Budgets not
-touched.
+Merged with integration-2026-12 at a5eacb9e; the first table at commit
+3eaa83be, the second with the new save, the renames and the message. Budgets
+not touched.
 
 | | Budget | Both off | `game-sound` | `seq` | Both on |
 |---|---|---|---|---|---|
@@ -99,6 +146,16 @@ touched.
 | Common code pages free | ≥ 4 | 7 | 6 | **4: none to spare** | **0: fails** |
 | Slot | 2,093,056 B | 1,810,432 | 1,810,432 | 1,916,928 | 1,949,696 |
 | Changes of bank nested | ≤ 16 | 4 | 4 | 5 | 5 |
+
+| 2026-12-26 | Both off | `seq` |
+|---|---|---|
+| Resident; `.bss` | 59,336; 139,744 B | 59,624; 140,456 B |
+| Stack margin | 13,364 B | 12,348 B |
+| Room for code | 57,246 B (−990) | 34,790 B |
+| Common code pages free | **6** (7 before) | 4: none to spare |
+| Bank `seq` | – | 68,042 of 131,072 B |
+
+`game-sound` alone and both features together were not built again.
 
 * The default image against a5eacb9e: +40 B resident, −8 B of stack margin,
   +718 B of room for code (MIDI without the delay line's code).
@@ -143,6 +200,18 @@ Both packages, on the merged branch.
 | Fuzz `seq_load`, 150 s | no finding, 160,279 runs (nightly-2026-11-05) |
 | On the player; the complete gate; ASan, Miri, coverage | **not run** |
 
+Again on 2026-12-26 with the save, the renames, the demo song and the message:
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace` | 3,235 passed, 0 failed, 14 ignored |
+| `regress_rename_cut_off_loses_the_file` (567 cuts on FAT16, FAT32, exFAT), `regress_a_folder_grown_into_a_free_cluster` | pass; each fails on the code before |
+| Goldens: 8 changed (the lead track's sound has another name and release), `seq_thinned` added in both looks | looked at |
+| fmt, clippy (as above, without `game-sound`), `settings-matrix --check`, `site --check`, xtask's tests | pass |
+| `size --check`, `stack --check`, `check-resident`: default, `seq` | pass |
+| `bank-run` with `seq` | pass |
+| On the player; the complete gate; ASan, Miri, coverage, fuzzing | **not run** |
+
 ## For the lead: on the player (volume low; no recording of the room)
 
 Build with `--features seq`; back up the card's `/.orpheus/seq/` if it exists.
@@ -154,9 +223,11 @@ Build with `--features seq`; back up the card's `/.orpheus/seq/` if it exists.
 2. Play with the screen off for 10 minutes, then edit while it plays: every
    screen, held keys, the mixer.
 3. Save while it plays: any gap? Reset in the middle of a save (`dev reset`,
-   20 times): the project is there each time.
-4. A dense song (chords on both synth tracks): what is left of it by ear, the
-   clock, `load=`. This is where the model says the reverb goes.
+   20 times): the project is there each time, the old or the new one.
+4. The demo song "Tram Lights": `lvl=0` to its end, no message; it is
+   thinned when `load=` (smoothed) passes 55 %; the model has 57 % at the
+   fullest moment. Then a dense song (chords on both synth tracks, reverb
+   sends): "Busy: reverb off" once, what is left of it by ear, the clock.
 5. Music playing, open a project: the music stops with its place kept. Play
    music from Home: the project is saved and closed; the Sequencer shows its
    list.

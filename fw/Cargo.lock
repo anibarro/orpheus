@@ -873,6 +873,7 @@ dependencies = [
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-hid",
  "orpheus-ir",
  "orpheus-jack",
  "orpheus-otp",

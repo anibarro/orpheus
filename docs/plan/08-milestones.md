@@ -176,9 +176,9 @@ per codec: one listening pass with real files of that format.
 | BT-2 | Transmitter role: state machine, pairing, AVRCP bridge, volume policy, reconnect, power | 06 §4.2 | H+D | L | Pair a headset and a speaker; music, keys, volume, reconnect; note whether the wired output stays live (U-BT-2) — **gate** |
 | UI-6a | Bluetooth app and quick-panel rows | 05 §7.4 | H | M | |
 | BT-3 | HID investigation (06 §4.3.1 steps 1–3): read the module's SDP HID record and report descriptor with the workstation as HID host; find the command that feeds it; capability, rate, latency, A2DP coexistence. Includes the search for a Bluetooth path for mouse data (decides SENS-2, D-10) | 06 §4.3.1 | D | M | — |
-| BT-4 | HID transport: `orpheus-hid` (descriptors, report builders, auto-release, transport trait, simulator back end) + module transport; HIL with `hidraw` on the workstation | 06 §4.3.1 | H+D | M | — |
+| BT-4 | (host part and USB back end built 2026-12-25; the module waits for BT-3) HID transport: `orpheus-hid` (descriptors, report builders, auto-release, transport trait, simulator back end) + module transport; HIL with `hidraw` on the workstation | 06 §4.3.1 | H+D | M | — |
 | SENS-2 | **Conditional (D-10): only if BT-3 finds a Bluetooth transport for mouse data; otherwise dropped.** Tilt pointer: `orpheus-pointer` (orientation, relative/absolute/scroll, clutch, one-euro filter, jerk rejection), sensor fast-sampling mode, trace replay tests, fake-sensor test command | 06 §4.3.2 | H+D | M | Pointer feel in each mode |
-| UI-6b | Remote app: Connect, Present (timer, slide counter), profiles, key-map editor; Pointer and Calibrate screens only with SENS-2 | 05 §7.12 | H+D | M | A real presentation (PowerPoint or Impress, Google Slides); an hour's battery use |
+| UI-6b | (built 2026-12-25 behind `remote`, off in the firmware until PG-4) Remote app: Connect, Present (timer, slide counter), profiles, key-map editor; Pointer and Calibrate screens only with SENS-2 | 05 §7.12 | H+D | M | A real presentation (PowerPoint or Impress, Google Slides); an hour's battery use |
 
 ### M9 — USB extras and authenticator
 

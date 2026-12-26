@@ -1,8 +1,7 @@
 # Pictures
 
-Pictures opens at the card's pictures folder and lists only folders and
-pictures: music, books and other files are left out. It shows one picture
-at a time over the whole screen.
+Pictures opens at the card's pictures folder and shows only folders and
+pictures.
 
 ![Pictures](../shots/pictures_folder_dark_latin.png)
 
@@ -13,8 +12,8 @@ The first of these folders on the card: `/Pictures`, `/Photos`, `/DCIM`
 `/Pictures`). A card with none of them opens at its top level.
 
 OK on a folder goes into it and Back comes out again; **Back from the
-pictures folder goes to Home**. To browse the rest of the card, use
-[Files](files.md): it opens pictures in the same viewer.
+pictures folder goes to Home**. [Files](files.md) opens
+pictures in the same viewer.
 
 ## Formats
 
@@ -25,18 +24,55 @@ A damaged file shows "Cannot show this picture" instead of stopping.
 
 ![A picture](../shots/pictures_png_dark_latin.png)
 
+## The folder as thumbnails
+
+![Thumbnails](../shots/photos_grid_dark_latin.png)
+
+A folder shows nine small pictures at a time, with the name of the marked
+one below. **Prev / Next** go to the previous and next picture, **Up /
+Down** a row up or down, **OK** opens it. You can move on before all of
+them have appeared.
+
+Thumbnails are made once and kept on the card in `/.orpheus/cache`, at
+most about 10 MB. You can delete that folder; they are made again. While
+a track is loaded no new ones are made, and pictures without one show a
+placeholder.
+
+**Menu › Thumbnails** changes between this view and a plain list. The menu
+also has Slideshow, Properties, Delete…, Sort by, Show hidden and Card
+info.
+
 ## Keys in the viewer
 
 | Key | Does |
 |---|---|
+| **OK** | Whole picture, then filling the screen, then full size |
 | **Prev / Next** | Previous / next picture in the folder (other files are skipped) |
-| **Up / Down** | Rotate by 90° |
-| **OK** | Fit the whole picture, or fill the screen |
-| **Menu** | Slideshow on/off, slideshow interval, rotate left/right |
-| **Back** | Back to the list |
+| **Up / Down** | Rotate by 90°; the picture stays that way |
+| **Menu** | Slideshow, its interval, shuffle and repeat; rotate; fill the screen; set as wallpaper; details; delete |
+| **Back** | Back to the folder |
 
-In the list, **Menu** has Slideshow (from the focused picture),
-Properties, Delete…, Sort by, Show hidden and Card info.
+At **full size** the four direction keys move over the picture; hold one to
+go further. The small map in the corner shows where you are. Prev / Next at
+the picture's edge go to the neighbouring picture.
+
+![Full size](../shots/photos_full_size_dark_latin.png)
+
+A progressive JPEG shows less detail at full size, and a large PNG takes
+longer the further down you look.
+
+## Wallpaper
+
+**Menu › Set as wallpaper** puts what the screen shows behind Home and the
+lock screen. It is dimmed so that text stays easy to read. The copy is kept
+in `/.orpheus` on the card: you may delete the picture itself. Without the
+card the background is plain. Turn it off in Settings › Display ›
+Wallpaper. The high-contrast themes never show it.
+
+## Deleting a picture
+
+**Menu › Delete…** asks with the file's name first. A deleted picture
+cannot be brought back.
 
 ## While music plays
 
@@ -45,8 +81,10 @@ Pictures and music share one block of memory. While a track is loaded
 shows the picture by itself once playback stops. Album covers on
 [Now Playing](now-playing.md) are not affected.
 
-## Not yet
+## State
 
-**In progress**: a thumbnail grid, zoom to 100 % with panning, remembering
-the rotation of each picture, using a picture as wallpaper, delete in the
-viewer, and animated GIF.
+The thumbnails, full size, remembered rotation, wallpaper, delete, and the
+slideshow's shuffle and repeat are built and work in the simulator. They
+are **not on the player yet**: there Pictures shows a list, and OK changes
+between the whole picture and filling the screen. Animated GIFs show their
+first frame.

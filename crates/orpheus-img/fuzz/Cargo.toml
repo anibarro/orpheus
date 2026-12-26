@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 orpheus-img = { path = ".." }
+bytemuck = "1.25"
 
 # Its own workspace: not part of the host workspace (nightly only).
 [workspace]
@@ -26,6 +27,27 @@ bench = false
 [[bin]]
 name = "thumb"
 path = "fuzz_targets/thumb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exif_thumb"
+path = "fuzz_targets/exif_thumb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wallpaper"
+path = "fuzz_targets/wallpaper.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "region"
+path = "fuzz_targets/region.rs"
 test = false
 doc = false
 bench = false

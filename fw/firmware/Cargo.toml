@@ -29,7 +29,7 @@ orpheus-index = { path = "../../crates/orpheus-index" }
 orpheus-library = { path = "../../crates/orpheus-library", default-features = false }
 orpheus-bt = { path = "../../crates/orpheus-bt" }
 orpheus-fm = { path = "../../crates/orpheus-fm" }
-orpheus-img = { path = "../../crates/orpheus-img" }
+orpheus-img = { path = "../../crates/orpheus-img", default-features = false }
 orpheus-meta = { path = "../../crates/orpheus-meta", default-features = false }
 orpheus-steps = { path = "../../crates/orpheus-steps" }
 orpheus-hid = { path = "../../crates/orpheus-hid" }
@@ -99,11 +99,20 @@ read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
 # bytes each budget is short of). Build it with
 # `cargo xtask build --features usb-audio`.
 usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso"]
+# The presenter remote over USB (UI-6b, `src/remote.rs`). Off: no room for
+# its code until PG-4 (docs/status-inbox/UI-6b.md has the bytes).
+remote = ["orpheus-apps/remote"]
 # WavPack and Monkey's Audio (AU-11, 04 §4.6). Off since the merge with read
 # aloud (2026-12-25): both together left 6,536 B of room for code against the
 # floor of 16,384 B. On again with PG-4 (code banks, 02 §3.7).
 wavpack = ["orpheus-codecs/wavpack"]
 ape = ["orpheus-codecs/ape"]
+
+# The rest of Pictures (AU-14b: thumbnail grid, full size, rotation
+# remembered, wallpaper, delete; `src/photos.rs`). Off: it does not fit
+# beside the rest (docs/status-inbox/AU-14b.md: what it needs of each
+# budget), and it has not run on a player.
+photos = ["orpheus-apps/photos", "orpheus-img/region"]
 
 [lints]
 workspace = true

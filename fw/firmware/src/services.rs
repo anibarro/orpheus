@@ -156,6 +156,9 @@ pub struct Fw {
     /// The sound card's volume as last shown; `None`: it is off (M16).
     #[cfg(feature = "usb-audio")]
     card_volume: Option<(u8, u8)>,
+    /// The presenter remote's show, and the link as last told the screens.
+    #[cfg(feature = "remote")]
+    remote: (orpheus_apps::remote::Remote, orpheus_apps::remote::Link),
     drive_name: StrBuf<{ crate::drive::NAME_LEN }>,
     rec_name: StrBuf<40>,
     /// The Games app (`crate::games`): the hub and its card queue, in
@@ -342,6 +345,8 @@ impl Fw {
             ir_seen: 0,
             #[cfg(feature = "usb-audio")]
             card_volume: None,
+            #[cfg(feature = "remote")]
+            remote: (orpheus_apps::remote::Remote::new(), orpheus_apps::remote::Link::Off),
             drive_name: StrBuf::new(),
         }
     }
@@ -1262,7 +1267,17 @@ impl BrowseService for Fw {
                 // UI-5e): the card task checks the folder again.
                 let inside = f.dir == dir || self.path[..self.depth].iter().any(|p| p.0.0 == dir);
                 // Any file with the playlists' desk (UI-4b).
-                if !cfg!(feature = "playlists") && (dir == 0 || !inside) {
+                let allowed = cfg!(feature = "playlists") || dir != 0 && inside;
+                // A picture in the folder listed (AU-14b; the card task
+                // checks that it is one).
+                #[cfg(feature = "photos")]
+                let allowed = allowed
+                    || self.browse.listing.complete && {
+                        let w = &self.browse;
+                        let row = w.rows[..w.n as usize].iter().find(|r| r.file == f);
+                        row.is_none_or(|r| r.kind == orpheus_apps::browse::EntryKind::Image)
+                    };
+                if !allowed {
                     return false;
                 }
                 // The track that plays gives way first (its file is read
@@ -1281,6 +1296,12 @@ impl BrowseService for Fw {
                 ok
             }
         }
+    }
+    #[cfg(feature = "photos")]
+    fn refresh(&mut self) {
+        self.browse.listing.complete = false;
+        let (dir, filter) = (self.browse.listing.dir, self.filter);
+        self.browse(dir, filter);
     }
 }
 
@@ -1535,6 +1556,8 @@ impl PictureService for Fw {
             // loaded.
             PicSource::File(_) if self.player.source != Source::Idle => PicState::Busy,
             PicSource::Art(_) if self.player.art == 0 || !card => PicState::Nothing,
+            #[cfg(feature = "photos")]
+            PicSource::Thumbs { .. } | PicSource::Wallpaper { .. } if !card => PicState::Nothing,
             _ => {
                 self.pic_want.set(Some((s, req)));
                 PicState::Pending
@@ -1566,6 +1589,15 @@ pub fn sound_card_on() -> bool {
     #[cfg(feature = "usb-audio")]
     return crate::uac::is_on();
     #[cfg(not(feature = "usb-audio"))]
+    false
+}
+
+/// A show runs on the presenter remote: the player is not idle.
+#[cfg_attr(not(feature = "remote"), expect(unused_variables))]
+pub fn show_running(fw: &Fw) -> bool {
+    #[cfg(feature = "remote")]
+    return fw.remote.0.running();
+    #[cfg(not(feature = "remote"))]
     false
 }
 
@@ -1609,6 +1641,34 @@ impl Fw {
         match now {
             Some((level, _)) => self.pending.push(Event::Service(ServiceEvent::Volume(level))),
             None => apply_volume(self.volume),
+        }
+    }
+}
+
+#[cfg(feature = "remote")]
+impl orpheus_apps::remote::RemoteService for Fw {
+    fn remote(&self) -> &orpheus_apps::remote::Remote {
+        &self.remote.0
+    }
+    fn remote_mut(&mut self) -> &mut orpheus_apps::remote::Remote {
+        &mut self.remote.0
+    }
+    fn remote_link(&self) -> orpheus_apps::remote::Link {
+        crate::remote::link()
+    }
+    fn remote_request(&mut self, r: orpheus_apps::remote::Request) -> bool {
+        crate::remote::request(r)
+    }
+}
+
+#[cfg(feature = "remote")]
+impl Fw {
+    /// Tell the screens when the remote's link changed (every UI loop).
+    pub fn sync_remote(&mut self) {
+        let now = crate::remote::link();
+        if core::mem::replace(&mut self.remote.1, now) != now {
+            self.pending
+                .push(Event::Service(ServiceEvent::Other { kind: services::other::REMOTE, value: 0 }));
         }
     }
 }
@@ -2503,6 +2563,10 @@ impl System for Fw {
     }
     fn saver_clock(&self) -> Option<(u8, u8)> {
         services::saver_clock(self)
+    }
+    #[cfg(feature = "remote")]
+    fn key_rules(&mut self, screen_on: bool, locked: bool) -> orpheus_ui::input::KeyRules {
+        orpheus_apps::remote::key_rules(self, screen_on, locked)
     }
     #[cfg(feature = "usb-audio")]
     fn mic_wanted(&self) -> bool {

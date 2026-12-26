@@ -27,7 +27,7 @@
   11400 say Wallpaper, None, submenu, 6 of 12
   13500 stop
   13560 earcon enter
-  13560 say Wallpaper. None, option, selected
+  13560 say Wallpaper. None, option, selected, 1 of 2
   15100 stop
   15160 earcon back
   15160 say Display. Wallpaper, None, submenu, 6 of 12

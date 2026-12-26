@@ -645,6 +645,12 @@ pub(crate) fn piece_left() -> bool {
     })
 }
 
+/// A chore of a playback loop is running: it must not sleep.
+#[cfg(feature = "photos")]
+pub(crate) fn in_piece() -> bool {
+    critical_section::with(|cs| PIECE.borrow(cs).get().is_some())
+}
+
 /// A chore piece of `kind` starts with `budget` (µs).
 #[inline(never)]
 fn piece_begin(kind: usize, budget: u32) {
@@ -4607,6 +4613,16 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             // step would leave a gap in the speech).
             if srv.wants_build() && !work_waiting() && !speaking {
                 Apart(build_slot(vol, srv, arena)).await;
+            }
+            // The thumbnails a page of Pictures waits for, one a pass.
+            #[cfg(feature = "photos")]
+            if crate::photos::due() && !work_waiting() && !speaking {
+                Apart(crate::photos::build(vol, ring, arena)).await;
+                if !work_waiting() {
+                    // WAITS: rest (its longer ones are in `build`)
+                    Timer::after_micros(u64::from(chore::rest_us(0))).await;
+                    continue;
+                }
             }
             // Card info's free space (counted once, then the volume's own).
             if !work_waiting() && !speaking {

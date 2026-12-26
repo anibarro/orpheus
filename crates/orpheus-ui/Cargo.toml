@@ -15,6 +15,10 @@ menu-key = []
 # `Wants::volume_keys` honoured by the shell (the IR remote, JACK-2). Off in
 # the firmware until it has the IR remote.
 volume-keys = []
+# `System::key_rules`: an app's keys with the screen dark, and when the
+# volume keys are a screen's (the presenter remote, UI-6b). Off in the
+# firmware until it has the remote.
+key-rules = ["volume-keys"]
 # The Books reader's 20 px face (20 KB of rodata: over the 16 KiB group
 # size, so resident on the player) and `Gfx::char_styled` (scaled, bold
 # and slanted reading text): the Books app (BOOK-1) turns it on; off in

@@ -251,9 +251,8 @@ struct Usb<'a, 'd>(&'a mut HidWriter<'d, atj2157_hal::usb::Driver, 8>);
 
 impl Transport for Usb<'_, '_> {
     type Error = ();
-    async fn send(&mut self, r: &KeyboardReport) -> Result<(), ()> {
-        let b = r.bytes();
-        self.0.write(&b).await.map_err(|_| ())
+    async fn report(&mut self, b: &[u8]) -> Result<(), ()> {
+        self.0.write(b).await.map_err(|_| ())
     }
 }
 

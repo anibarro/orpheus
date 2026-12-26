@@ -39,6 +39,8 @@ mod jack;
 mod kbd;
 mod library;
 mod media;
+#[cfg(feature = "photos")]
+mod photos;
 mod pictures;
 #[cfg(feature = "playlists")]
 mod playlists;
@@ -67,6 +69,8 @@ mod speech {
         });
     }
 }
+#[cfg(feature = "remote")]
+mod remote;
 mod state;
 mod tape;
 #[cfg(feature = "usb-audio")]

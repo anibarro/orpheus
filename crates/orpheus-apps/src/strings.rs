@@ -101,6 +101,18 @@ macro_rules! tr {
     };
 }
 
+/// A text of the table. One of exactly 4, 8, 16 or 32 bytes would go into a
+/// section of mergeable constants (`.rodata.cst16`), and those cannot be
+/// paged: 140 texts, 1,132 bytes, sat in the player's RAM (AU-14b,
+/// 2026-12-25). Such a text gets one byte more, which is not part of it.
+macro_rules! text {
+    ($en:literal) => {{
+        const T: &str = $en;
+        const LONGER: &str = concat!($en, "\0");
+        const { if matches!(T.len(), 4 | 8 | 16 | 32) { LONGER.split_at(T.len()).0 } else { T } }
+    }};
+}
+
 macro_rules! strings {
     ($($(#[$m:meta])* $id:ident = $en:literal,)*) => {
         /// String ids. Append only: packs index by number.
@@ -109,7 +121,7 @@ macro_rules! strings {
         pub enum Str { $($(#[$m])* $id,)* }
 
         /// English, indexed by `Str as usize`.
-        pub static EN: &[&str] = &[$($(#[$m])* $en,)*];
+        pub static EN: &[&str] = &[$($(#[$m])* text!($en),)*];
 
         impl Str {
             /// All ids in order (pack builders, tests).
@@ -1553,6 +1565,122 @@ strings! {
     CardNoticeHint = "OK understood",
     #[cfg(feature = "sound-card")]
     CardNoInput = "No input",
+    // AU-14b, the rest of Pictures (05 §7.6).
+    #[cfg(feature = "photos")]
+    PicGrid = "Thumbnails",
+    #[cfg(feature = "photos")]
+    PicSetWallpaper = "Set as wallpaper",
+    #[cfg(feature = "photos")]
+    PicWallpaperSet = "Wallpaper set",
+    #[cfg(feature = "photos")]
+    PicWallpaperFailed = "The wallpaper could not be stored",
+    #[cfg(feature = "photos")]
+    PicOfCard = "Picture",
+    #[cfg(feature = "photos")]
+    PicFullSize = "Full size",
+    #[cfg(feature = "photos")]
+    PicReduced = "reduced detail",
+    // UI-6b presenter remote: behind `remote`, last for the same reason.
+    #[cfg(feature = "remote")]
+    Remote = "Remote",
+    #[cfg(feature = "remote")]
+    RemProgram = "App",
+    #[cfg(feature = "remote")]
+    RemTimer = "Timer",
+    #[cfg(feature = "remote")]
+    RemUp = "Counts up",
+    #[cfg(feature = "remote")]
+    RemDown = "Countdown",
+    #[cfg(feature = "remote")]
+    RemLength = "Length",
+    #[cfg(feature = "remote")]
+    RemWarning = "Warn at",
+    #[cfg(feature = "remote")]
+    RemScreen = "Screen",
+    #[cfg(feature = "remote")]
+    RemStaysOn = "Stays on",
+    #[cfg(feature = "remote")]
+    RemGoesDark = "Goes dark",
+    #[cfg(feature = "remote")]
+    RemBrowser = "PDF, browser",
+    #[cfg(feature = "remote")]
+    RemGeneric = "Generic",
+    #[cfg(feature = "remote")]
+    RemMedia = "Media",
+    #[cfg(feature = "remote")]
+    RemCustom = "Custom",
+    #[cfg(feature = "remote")]
+    RemKeys = "Keys",
+    #[cfg(feature = "remote")]
+    RemKeyNext = "Next",
+    #[cfg(feature = "remote")]
+    RemKeyPrev = "Previous",
+    #[cfg(feature = "remote")]
+    RemKeyOk = "OK",
+    #[cfg(feature = "remote")]
+    RemKeyOkHeld = "OK held",
+    #[cfg(feature = "remote")]
+    RemKeyUp = "Up",
+    #[cfg(feature = "remote")]
+    RemKeyDown = "Down",
+    #[cfg(feature = "remote")]
+    RemKeyVolUp = "Volume +",
+    #[cfg(feature = "remote")]
+    RemKeyVolDown = "Volume −",
+    #[cfg(feature = "remote")]
+    RemConnect = "connect",
+    #[cfg(feature = "remote")]
+    RemWaiting = "waiting",
+    #[cfg(feature = "remote")]
+    RemConnected = "connected",
+    #[cfg(feature = "remote")]
+    RemAsleep = "asleep",
+    #[cfg(feature = "remote")]
+    RemTaken = "in use",
+    #[cfg(feature = "remote")]
+    RemNotYet = "not yet",
+    #[cfg(feature = "remote")]
+    RemNoBtTitle = "Not available yet",
+    #[cfg(feature = "remote")]
+    RemNoBtText = "Keys go only over the USB cable for now.",
+    #[cfg(feature = "remote")]
+    RemBusy = "The computer uses the card",
+    #[cfg(feature = "remote")]
+    RemSlide = "Slide",
+    #[cfg(feature = "remote")]
+    RemShow = "Show running",
+    #[cfg(feature = "remote")]
+    RemReset = "Reset timer, slide",
+    #[cfg(feature = "remote")]
+    RemBlack = "Black screen",
+    #[cfg(feature = "remote")]
+    RemWhite = "White screen",
+    #[cfg(feature = "remote")]
+    RemOver = "Over time",
+    #[cfg(feature = "remote")]
+    RemSoon = "Nearly over",
+    #[cfg(feature = "remote")]
+    RemLeaveQ = "Leave the show?",
+    #[cfg(feature = "remote")]
+    RemLeaveText = "It goes on on the computer.",
+    #[cfg(feature = "remote")]
+    RemLeave = "Leave",
+    #[cfg(feature = "remote")]
+    RemHintStart = "OK start · ◀▶ slide",
+    #[cfg(feature = "remote")]
+    RemHintShow = "Hold OK end · ▼ black",
+    #[cfg(feature = "remote")]
+    RemHintPages = "Hold OK end · ◀▶ page",
+    #[cfg(feature = "remote")]
+    RemHintMedia = "OK play · ◀▶ track",
+    #[cfg(feature = "remote")]
+    RemHintCustom = "Hold OK end",
+    #[cfg(feature = "remote")]
+    RemHintLost = "Plug in the USB cable",
+    #[cfg(feature = "remote")]
+    RemHintAsleep = "The computer sleeps",
+    #[cfg(feature = "remote")]
+    RemHintTaken = "OK connect again",
     // Typing (OTP-2b, 05 §5.2 `TextEntry`): any app's.
     #[cfg(feature = "text-entry")]
     HintTyping = "OK type · hold: done",
@@ -1669,6 +1797,16 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    /// Texts of 4, 8, 16 and 32 bytes get a byte more in memory (`text!`),
+    /// which must never be seen.
+    #[test]
+    fn texts_are_what_is_written() {
+        assert!(EN.iter().all(|t| !t.contains('\0')));
+        for t in ["Size", "Duration", "The tape is full", "Only test images may be written.", "Music"] {
+            assert!(EN.contains(&t), "{t}");
+        }
+    }
 
     fn build(code: &str, name: &str, entries: &[(Str, &str)]) -> Vec<u8> {
         let mut v = Vec::from(&MAGIC[..]);

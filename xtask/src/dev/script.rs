@@ -49,7 +49,7 @@ fn key(name: &str) -> Result<Key> {
 }
 
 /// Commands that only the simulator understands.
-const SIM_ONLY: [&str; 6] = ["set", "goto", "theme", "accent", "lang", "expect-typed"];
+const SIM_ONLY: [&str; 7] = ["set", "goto", "theme", "accent", "lang", "expect-typed", "expect-keys"];
 
 /// Parse one script command (as `Sim::command` reads it).
 pub fn parse_step(tok: &str) -> Result<Step> {

@@ -20,6 +20,8 @@ pub const FLAT_SCRIPT: &str = "paged-flat.ld";
 pub struct SavedLink {
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    /// The features it was compiled with.
+    pub features: Vec<String>,
 }
 
 /// The fw target directory of a profile.
@@ -27,9 +29,14 @@ pub fn profile_dir(release: bool) -> PathBuf {
     root().join("fw/target/thumbv7em-none-eabihf").join(if release { "release" } else { "debug" })
 }
 
+/// Where the wrapper keeps the link of `bin`.
+pub fn link_dir(release: bool, bin: &str) -> PathBuf {
+    profile_dir(release).join("orpheus-link").join(bin.replace('-', "_"))
+}
+
 impl SavedLink {
     pub fn load(release: bool, bin: &str) -> Result<Self> {
-        let dir = profile_dir(release).join("orpheus-link").join(bin.replace('-', "_"));
+        let dir = link_dir(release, bin);
         if dir.join("unsupported").exists() {
             bail!("{}: {}", dir.display(), std::fs::read_to_string(dir.join("unsupported"))?.trim());
         }
@@ -46,7 +53,8 @@ impl SavedLink {
         if !args.iter().any(|a| a.starts_with("-T") && a.ends_with(FLAT_SCRIPT)) {
             bail!("{bin} is not linked with -T{FLAT_SCRIPT}; it is not a paged image");
         }
-        Ok(Self { args, cwd })
+        let features = crate::buildstate::Asked::load(&dir)?.features;
+        Ok(Self { args, cwd, features })
     }
 
     /// Directory holding the shared paged-layout scripts (the `-L` path

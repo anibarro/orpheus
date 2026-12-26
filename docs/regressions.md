@@ -143,6 +143,12 @@ then passed with it).
 | While a MIDI file played, books got no card work: no book opened, and one read aloud fell silent at the end of the text in memory (found by reading) | 12-25 | AU-12b | `orpheus-audio` `chore::tests::regress_a_book_gets_on_beside_a_midi_file` (the rule; the loop needs a check on the player) | new, R |
 | With `playlists` on, a long playlist job (a big folder into a list) ran piece after piece in the idle and paused loops without a rest; each piece spins on the card on the RT executor, so the screen, USB and the watchdog's feeding got no turn for its whole length (found by reading; never in an image for the player) | 12-25 | AU-12b (`audio::job_piece`) | `xtask` `waits::regress_a_long_job_leaves_thread_mode_its_turns`, `orpheus-audio` `chore::tests::a_rest_is_as_long_as_the_piece` | needs a check on the player |
 | BOOK-3: "CHAPTER I." was spoken "chapter I" (the letter): an initial's rule came before the Roman numerals | 12-25 | BOOK-3 | `orpheus-tts` `convert::tests::regress_chapter_one_was_a_letter` | new |
+| A 4 KiB JPEG claiming 26,982 × 29,039 pixels decoded zeros for every block of the claimed size (19 s of a workstation) | 12-25 | AU-14b | `orpheus-img` `jpeg::tests::regress_blocks_decoded_after_the_data_ended`, `regress_every_scan_went_over_all_blocks` (blocks counted); input in `tests/regress/decode/` | new, R |
+| Pictures: Delete's question named one file and the answer deleted the one current by then (list, grid, viewer, slideshow) | 12-25 | AU-14b (as `e3956fc6` on wp/au12b) | `sim/tests/photos.rs::regress_delete_takes_the_file_it_asked_about`, `regress_delete_during_a_slideshow` | new, R |
+| `xtask build` after a build with other features gave the image of that build (cargo ran no link, pagelink took the saved one) | 12-25 | AU-14b | `xtask::buildstate::regress_the_saved_link_is_of_the_build_asked_for` | infra, new |
+| `size`, `stack` and `check-resident` passed after a failed build: they judged the image before it (AU-6) | 12-25 | AU-14b | `xtask::buildstate::regress_checks_refuse_an_older_image` | infra, new |
+| With `photos` on, thumbnails were made one after the other without a rest around their card work, and one that took seconds held up an alert, speech and a book read aloud (found by reading at the merge with AU-12b; never in an image for the player) | 12-25 | AU-14b | `xtask` `waits::regress_thumbnails_rest_and_give_way` (the source) | needs a check on the player |
+| A BMP's "move" of 255 rows was one decoder step: no key was answered in it | 12-25 | AU-14b | `orpheus-img/tests/steps.rs::regress_no_step_is_long` (every format) | new, R |
 | Format card failed on a card that stays busy for more than a second (the write was given up at 1.0 s) | 12-25 | DEVICE | `orpheus_sdcard::regress_write_given_up_while_the_card_was_still_busy`; `dev ram sd --test sd --arg 0xE4A5E001 --arg LBA` (overwrites that part of the card) | new |
 | After a failed format, or with an unreadable card, the card task ended: no second try, storage requests never answered | 12-25 | DEVICE | on the player: Settings › Storage › Format card with an unreadable card | device (card task glue) |
 | Format card on an unreadable card failed at once (RAM-1 with the rescue path: the card's only bounce block was taken for good by the first, dropped `Card`) | 12-25 | DEVICE | `orpheus_sdcard::regress_card_opened_once_only`; on the player as the row above | new |
@@ -178,7 +184,9 @@ Playing with the look off. The test fails with either part reverted.
 ## Still open (not fixed)
 
 F-SET-2 (`remove` on a full store), F-UI-1 (overlay corners), F-UI-4 (Now
-Playing redraw), RTC stopped after some resets, AU-0b ticking, the first
+Playing redraw), F-UI-5 (Files: a menu item chosen under the volume overlay,
+then Volume and Up: the first row differs from a full redraw;
+`tests/regress-open/ui_keys/files-first-row-stale-after-menu`), RTC stopped after some resets, AU-0b ticking, the first
 FLAC gapless join (3–4 underruns), album-art dropouts, "Start original
 firmware" offered in the full layout (`dual_boot()`), no language packs on
 the player.

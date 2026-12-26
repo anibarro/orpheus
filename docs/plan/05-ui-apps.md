@@ -1155,6 +1155,54 @@ has over Files today: the folder start above, only folders and pictures
 listed, and Menu › Slideshow from the list (from the focused picture);
 the viewer, its menu and its keys are the same from both apps.
 
+**As built (AU-14b, 2026-12-25; cargo feature `photos`: on in the simulator,
+off in the firmware, which has no room for it; never run on a player).**
+`orpheus_apps::photos`, `screens/{pictures,files,home,system}.rs`,
+`orpheus-img`, `fw/firmware/src/photos.rs`, `sim/src/photos.rs`.
+
+* **Grid**: 3 × 3 cells of 40 × 30 with the name and place in the strip;
+  Prev/Next move by one, Up/Down by a row; roll-around as in lists, never
+  with a held key. Folders have a folder sign, a picture without a usable
+  thumbnail a broken-picture sign, one still to be made a placeholder. The
+  focus works at once whatever has arrived. The rows are the listing's
+  window, so a folder of any size costs no more memory. Menu › Thumbnails
+  (setting 0x0D04, default On) goes to the list and back; the focus stays.
+* **Thumbnails**: from the camera's own (EXIF) if its shape is the picture's
+  and it is large enough, else decoded; turned as EXIF and the remembered
+  rotation say. A page takes those in the cache; the card task makes the
+  others one at a time in its idle loop and drops the work when a key or a
+  request comes, an alert sounds, the player speaks or a book needs the
+  card. Between two pieces of card work it rests as long as the piece took
+  (as a playlist's job does), so the screen and USB keep their time.
+  **While a track is loaded none are made** (the decoder arena is the audio
+  decoder's, 02 §1.3): cached ones still appear, as many a job as its
+  chore's budget allows, also before the DAC has started. 04 §7 has the
+  cache.
+* **Zoom**: OK goes Fit → Fill → full size (one picture pixel is one screen
+  pixel), from the middle. A key moves by half a screen (64 px), held by
+  32 px a repeat; the small map in the corner moves at once and the picture
+  follows when the key is let go. Prev/Next at the edge go to the
+  neighbour. A progressive JPEG is shown at full size from its DC scan (one
+  value per 8 × 8 pixels; the screen reader says "reduced detail").
+* **Rotation** is remembered for each picture (1,024 at most). At full size
+  the direction keys pan, so there the menu rotates.
+* **Slideshow** has Shuffle (every picture once, then another order) and
+  Repeat (off: it ends at the last picture).
+* **Set as wallpaper** stores what the viewer shows as
+  `/.orpheus/wallpaper.ywp`. Settings › Display › Wallpaper (0x0306) is None
+  or Picture. It is drawn behind Home's list and the lock screen, mixed
+  into the theme's background so that text keeps 4.5:1 on the worst pixel
+  any picture can have; high-contrast themes show none. Without the card,
+  or with a damaged file, the background is plain. Under a menu or a toast
+  the player draws no picture: the background is plain until it closes.
+* **Delete…** in both views and the viewer asks with the name, and deletes
+  the file it asked about whatever is current by then. The card task checks
+  that the entry still has that place and is a picture. The viewer goes to
+  the next picture, or back to the folder after the last. A failure is
+  told ("Could not be changed").
+* **Not built**: animated GIF; a slideshow while music plays (the arena is
+  the audio decoder's); art in the mini-player.
+
 ### 7.7 Steps (pedometer)
 
 ```
@@ -1442,6 +1490,33 @@ screen dimmed.
 state; the simulator back end shows what the computer receives (key
 names, pointer trail) so the app is testable without hardware; behaviour
 tests for each profile's key sequences; **[HIL]** as 06 §4.3.3.
+
+**As built (UI-6b, 2026-12-25; feature `remote`, off in the firmware until
+PG-4).** `orpheus_apps::remote`, `screens::remote`; screens 95–98, settings
+0x1501–0x1505 and 0x1510–0x1517 in four words from 0x1580, `services::other`
+17.
+
+* **Entry**: the last row of the Bluetooth app. D-10 makes this a Bluetooth
+  remote, the row costs no bit of the full hidden-app mask, and it works over
+  the cable with Bluetooth off.
+* **Connect** offers "USB", and "Bluetooth: not yet", which explains
+  itself and points to the cable (BT-3 is open). Nothing is offered to a
+  computer before OK on the cable's row, so there is **no automatic
+  reconnect**; the list of paired computers and pairing come with BT-3.
+* **Present** as above, without the pointer. Up is the white screen. The
+  connection and what is wrong with it are in words on the first line. The
+  timer's colours have words beside them ("Nearly over", "Over time").
+* **What may send** (`remote::may_send`): Present in front, the link live,
+  keys not locked, the screen lit or a show running. So never from the lock
+  screen, a menu's choice or another app. The shell asks
+  `System::key_rules` before its key gate: with the screen dark in a show
+  every key but Back, Menu and Power passes and the screen stays dark.
+* **Not built**: reduced brightness while presenting (the screen stays on at
+  the set level, or goes dark: 0x1505), the tone in the headphones, copies of
+  profiles (one Custom profile with eight keys and 32 actions instead).
+* OK during a show sends nothing: F5 or F11 again would restart or end it.
+* The profiles' sources are named in `orpheus-hid/src/remote.rs` and the
+  manual (`docs/user/remote.md`), with where macOS differs.
 
 ### 7.13 Games (M14; owner's requirement 2026-11-25)
 

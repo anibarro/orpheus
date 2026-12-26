@@ -171,6 +171,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         }
     }
     pictures_cases(add);
+    photos_cases(add);
     library_cases(add);
     playlist_cases(add);
     bluetooth_cases(add);
@@ -186,6 +187,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
     seq_cases(add);
     ir_cases(add);
     sound_card_cases(add);
+    remote_cases(add);
 }
 
 /// UAC-4: the USB sound card with the simulator's computer
@@ -248,6 +250,60 @@ fn sound_card_cases(add: &mut dyn FnMut(String, String)) {
             format!("soundcard_notice_text{size}"),
             format!("@apps theme:dark set:0x1001={size} goto:SoundCard wait:50"),
         );
+    }
+}
+
+/// UI-6b presenter remote with the fake computer (`sim/src/remote.rs`):
+/// the ways to a computer, the show with its timer and slides, what is
+/// said when the keys do not arrive, the Custom program's keys.
+fn remote_cases(add: &mut dyn FnMut(String, String)) {
+    let open = |set: &str| {
+        format!("set:0x0901=1 set:usb=host wait:100 {set} goto:Remote ok wait:600 expect-screen:Present")
+    };
+    let show = "ok next*11 wait:754000";
+    let journeys: &[(&str, String)] = &[
+        ("bluetooth", "goto:Bluetooth up".into()),
+        ("connect", "goto:Remote wait:50".into()),
+        ("connected", format!("{} back wait:50 down*4", open("set:0x1501=9 set:0x1502=1"))),
+        ("not_yet", "goto:Remote down ok wait:50".into()),
+        ("idle", open("")),
+        ("black", format!("{} ok next*2 down", open(""))),
+        ("countdown", format!("{} ok next*3", open("set:0x1502=1"))),
+        ("media", open("set:0x1501=8")),
+        ("lost", format!("{} ok next set:usb=off wait:100", open(""))),
+        ("asleep", format!("{} ok set:remotepc=asleep wait:100", open(""))),
+        ("menu", format!("{} menu", open("set:0x1502=1"))),
+        ("leave_ask", format!("{} ok back wait:50", open(""))),
+        ("keys", "goto:RemoteKeys wait:50".into()),
+        ("key", "goto:RemoteKeys wait:50 down*3 ok wait:50 expect-screen:RemoteKey".into()),
+    ];
+    for t in ["dark", "light"] {
+        for l in ["latin", "cyrillic", "cjk"] {
+            for (name, script) in journeys {
+                add(format!("remote_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+            }
+        }
+    }
+    let timed = open("set:0x1502=1 set:0x1503=0 set:0x1504=1");
+    for t in ["dark", "light", "amber", "contrast-dark", "contrast-light"] {
+        for (name, script) in [
+            ("show", format!("{} {show}", open(""))),
+            ("nearly_over", format!("{timed} ok next*7 wait:200000")),
+            ("over", format!("{timed} ok next*9 wait:330000")),
+        ] {
+            add(format!("remote_{name}_{t}"), format!("@apps theme:{t} {script}"));
+        }
+    }
+    add(
+        "remote_taken_dark".into(),
+        format!("@apps set:0x1405=1 {} goto:SoundCard wait:50 goto:Present wait:50", open("")),
+    );
+    // Ninety minutes and more, a three-digit slide.
+    add("remote_hours_dark".into(), format!("@apps {} ok next*110 wait:5405000", open("set:0x1501=4")));
+    for size in [1, 2] {
+        for (name, script) in [("connect", "goto:Remote wait:50".into()), ("idle", open(""))] {
+            add(format!("remote_{name}_text{size}"), format!("@apps theme:dark set:0x1001={size} {script}"));
+        }
     }
 }
 
@@ -1270,7 +1326,8 @@ fn tape_cases(add: &mut dyn FnMut(String, String)) {
 /// opens at the card's /Pictures (UI-PIC): Aurora.png, Iceland.jpg
 /// (damaged), Lake.bmp, Sunset.qoi (portrait), Москва.png (damaged).
 fn pictures_cases(add: &mut dyn FnMut(String, String)) {
-    let open = "next*5 ok wait:100 expect-screen:Pictures";
+    // The list (the grid is `photos_cases`).
+    let open = "set:0x0D04=0 next*5 ok wait:100 expect-screen:Pictures";
     let journeys: &[(&str, String)] = &[
         ("folder", open.into()),
         ("folder_menu", format!("{open} menu")),
@@ -1290,6 +1347,53 @@ fn pictures_cases(add: &mut dyn FnMut(String, String)) {
             add(format!("pictures_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
         }
     }
+}
+
+/// AU-14b: the rest of Pictures, on a card with photographs
+/// (`sim/src/photo_card.rs`): the grid while its thumbnails come, whole, at
+/// its end, in its menu, with nothing to show; full size at the middle, at a
+/// corner, a small picture; the viewer's menu, Delete's question, the
+/// slideshow's menu; the wallpaper behind Home and the lock screen.
+fn photos_cases(add: &mut dyn FnMut(String, String)) {
+    let grid = "set:photocard=1 next*5 ok wait:1200 expect-screen:Pictures";
+    let corot = format!("{grid} next*2 ok wait:100 expect-screen:PictureViewer");
+    let wall = "set:wallpaper=/Pictures/Lake.bmp set:0x0306=1";
+    let journeys: &[(&str, String)] = &[
+        ("grid_coming", "set:photocard=1 next*5 ok wait:150".into()),
+        ("grid", grid.into()),
+        ("grid_picture", format!("{grid} down*2 next")),
+        ("grid_end", format!("{grid} prev wait:1200")),
+        ("grid_menu", format!("{grid} next*2 menu")),
+        ("grid_folder", format!("{grid} ok wait:300")),
+        ("grid_text_large", format!("set:0x1001=1 {grid} next*2")),
+        ("grid_busy", "set:photocard=1 set:queue=podcast next*5 ok wait:1200".into()),
+        ("full_size", format!("{corot} ok*2 wait:100")),
+        ("full_size_corner", format!("{corot} ok*2 down*3 next*3 wait:100")),
+        ("full_size_png", format!("{grid} prev*3 wait:300 ok wait:100 ok*2 wait:100")),
+        ("full_size_small", format!("{grid} prev wait:300 ok wait:100 ok*2 wait:100")),
+        ("exif_turned", format!("{grid} next*3 ok wait:100")),
+        ("progressive_full_size", format!("{grid} prev*2 wait:300 ok wait:100 ok*2 wait:200")),
+        ("viewer_menu", format!("{corot} menu down*7")),
+        ("wallpaper_set", format!("{corot} menu down*7 ok wait:200")),
+        ("delete_question", format!("{corot} menu up ok")),
+        (
+            "delete_last",
+            format!("{grid} ok wait:300 ok wait:100 menu up ok next ok wait:100 menu up ok next ok wait:200"),
+        ),
+        ("slideshow_menu", format!("{corot} menu ok wait:100")),
+        ("wallpaper_home", format!("{wall} wait:100")),
+        ("wallpaper_home_moved", format!("{wall} next*2 down wait:100")),
+        ("wallpaper_home_playing", format!("{wall} set:playing=1 next wait:1100")),
+        ("wallpaper_home_menu", format!("{wall} menu")),
+        ("wallpaper_lock", format!("{wall} set:playing=1 power down expect-screen:Lock")),
+        ("wallpaper_setting", "prev ok down*2 ok expect-screen:SettingsGroup down*5 ok wait:100".into()),
+    ];
+    for (t, l) in [("dark", "latin"), ("light", "cjk")] {
+        for (name, script) in journeys {
+            add(format!("photos_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+        }
+    }
+    add("photos_wallpaper_home_amber".into(), format!("@apps theme:amber {wall} wait:100"));
 }
 
 /// UI-2: Home, Settings and the system screens, through the real apps.

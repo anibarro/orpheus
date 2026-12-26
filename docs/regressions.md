@@ -167,6 +167,7 @@ then passed with it).
 | Music lost 30-38 halves while a book was laid out: a "read" step also wrote an index sector, 200 ms and more on this card | 12-25 | BOOK-1 | `orpheus-books` `regress_layout_reads_wrote_the_index_behind_their_back`; `orpheus-audio` `chore::tests::regress_slow_index_writes_are_set_aside_while_music_plays` | new |
 | The developer command `sound` set the playback speed to 0.5x (tests only; the UI publishes the right one) | 12-25 | AU-6 | `orpheus-apps` `settings::tests::regress_sound_test_command_set_half_speed` | new |
 | The WAV decoder was in no code cluster: the clock its files needed changed with every link | 12-25 | PG-4 | `xtask` `pagelink::tests::regress_wav_decoder_in_no_cluster`; `xtask stack --check` (the built layout) | new |
+| 96 kHz ALAC lost two halves a second at 144 MHz and stayed there: the governor went by idle time alone | 12-25 | PWR-2 | `orpheus-power` `governor::tests::regress_lost_halves_left_the_clock_where_it_was` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

@@ -308,7 +308,7 @@ impl<'a> Track<'a> {
                         self.next_run(src)?;
                         continue;
                     }
-                    self.chunks[k as usize] = [0, if c >= self.run.start { self.run.per } else { 0 }];
+                    self.chunks[k as usize] = [0, self.run.per];
                     k += 1;
                 }
                 // (At least one: `window` is for a chunk there is.)

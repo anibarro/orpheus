@@ -494,9 +494,28 @@ fn boxes_that_say_too_little() {
         v.extend(more);
     });
     assert_eq!(walk(&two).map(|t| t.samples), Ok(40));
+    // A size that cannot be ends the file: nothing after it is looked at.
+    for size in [2u32, 7] {
+        let junk = [&size.to_be_bytes()[..], b"junk"].concat();
+        assert_eq!(walk(&[&f[..24], &junk, &f[24..]].concat()), no);
+        assert_eq!(walk(&[&f[..], &junk].concat()).map(|t| t.samples), Ok(40));
+    }
+    // Neither does the other codec's box say anything.
+    let path = [&stbl(b"stsd")[..], &[b"mp4a"]].concat();
+    let both = |v: &mut Vec<u8>| v.splice(28..28, boxed(b"alac", &[0; 28])).for_each(drop);
+    assert_eq!(walk(&edit(&f, &path, &mut { both })).unwrap().config(), want.config());
+    let alac = Mp4 { alac: true, config: vec![7; 24], ..base() }.write();
+    let entry = |new: Vec<u8>| {
+        walk(&edit(&alac, &stbl(b"stsd"), &mut |v| v.splice(8 + 8 + 28.., new.clone()).for_each(drop)))
+    };
+    assert_eq!(
+        entry([boxed(b"esds", &[3; 40]), boxed(b"alac", &[7; 28])].concat()).unwrap().config(),
+        [7; 24]
+    );
+    assert_eq!(entry(boxed(b"alac", &[7; 27])), no);
     // Fragments, before or inside the boxes.
     assert_eq!(walk(&edit(&f, &[b"moov"], &mut |v| v.extend(boxed(b"mvex", &[])))), no);
-    assert_eq!(walk(&[&f[..32], &boxed(b"moof", &[0; 8]), &f[32..]].concat()), no);
+    assert_eq!(walk(&[&f[..24], &boxed(b"moof", &[0; 8]), &f[24..]].concat()), no);
 }
 
 /// `esds` of every shape: optional fields, other codecs, a config of no use.

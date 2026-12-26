@@ -118,9 +118,8 @@ fn floor1_decode(f: &Floor1, s: &Setup<'_>, b: &mut Bits<'_>, y: &mut [i32]) -> 
             } else {
                 0
             };
-            if off < MAX_X {
-                y[off] = v;
-            }
+            // (The set-up checked that they fit.)
+            y[off] = v;
             off += 1;
         }
     }
@@ -188,15 +187,12 @@ fn floor1_apply(f: &Floor1, y: &mut [i32], v: &mut [f32]) {
     if hx < len {
         line(hx, hy, len, hy, v);
     }
-    let _ = len;
 }
 
 /// Bresenham-style line of floor values from (x0, y0) to (x1, y1)
-/// (exclusive), multiplying `v` (positions beyond `v` are dropped).
+/// (exclusive, behind `x0`), multiplying `v` (positions beyond `v` are
+/// dropped).
 fn line(x0: usize, y0: i32, x1: usize, y1: i32, v: &mut [f32]) {
-    if x1 <= x0 {
-        return;
-    }
     let dy = y1 - y0;
     let adx = (x1 - x0) as i32;
     let base = dy / adx;
@@ -257,18 +253,11 @@ fn residue(
     let cb = &s.books[usize::from(r.classbook)];
     let cwpc = usize::from(cb.dims);
     let cstride = parts + cwpc;
-    if cwpc == 0 || cstride * count > classes.len() {
-        return;
-    }
     let classes_n = u32::from(r.classes).max(1);
     // Element `k` of vector `j`.
     let add = |buf: &mut [f32], j: usize, k: usize, x: f32| {
         let (c, pos) = if r.kind == 2 { (vecs[k % nv], k / nv) } else { (vecs[j], k) };
-        if pos < half
-            && let Some(e) = buf.get_mut(c * stride + pos)
-        {
-            *e += x;
-        }
+        buf[c * stride + pos] += x;
     };
     let decode_vec = |j: usize| r.kind == 2 || !skip[j];
     for pass in 0..8 {
@@ -301,9 +290,6 @@ fn residue(
                     }
                     let bk = &s.books[book as usize];
                     let dims = usize::from(bk.dims);
-                    if dims == 0 {
-                        return;
-                    }
                     let off = begin + p * psize;
                     if r.kind == 0 {
                         let step = psize / dims;
@@ -315,7 +301,7 @@ fn residue(
                         // Nearly every residue of a stereo file.
                         let (l, r) = two(buf, stride, half, vecs[0], vecs[1]);
                         let part = off / 2..(off + psize) / 2;
-                        let (Some(l), Some(r)) = (l.get_mut(part.clone()), r.get_mut(part)) else { return };
+                        let (l, r) = (&mut l[part.clone()], &mut r[part]);
                         if bk.add_pairs(s.nodes, s.vals, b, l, r).is_none() {
                             return;
                         }
@@ -338,12 +324,9 @@ fn residue(
     }
 }
 
-/// The spectra of the channels `a` and `b`; empty when they are one.
+/// The spectra of the channels `a` and `b`, which are not one.
 fn two(buf: &mut [f32], stride: usize, half: usize, a: usize, b: usize) -> (&mut [f32], &mut [f32]) {
     let (lo, hi) = (a.min(b), a.max(b));
-    if lo == hi {
-        return (&mut [], &mut []);
-    }
     let (x, y) = buf.split_at_mut(hi * stride);
     let (x, y) = (&mut x[lo * stride..lo * stride + half], &mut y[..half]);
     if a < b { (x, y) } else { (y, x) }
@@ -371,7 +354,8 @@ pub(crate) fn decode_packet(
     let blk = Block::new(bs, long, prev_long, next_long);
     let half = blk.n / 2;
     let stride = bufs.buf.len() / ch;
-    let map: &Mapping = s.mappings.get(usize::from(mode.mapping))?;
+    // (The numbers in the tables were checked as they were read.)
+    let map: &Mapping = &s.mappings[usize::from(mode.mapping)];
     for c in 0..ch {
         bufs.buf[c * stride..c * stride + half].fill(0.0);
     }
@@ -379,7 +363,7 @@ pub(crate) fn decode_packet(
     let mut used = [false; 8];
     for (c, u) in used.iter_mut().enumerate().take(ch) {
         let sub = usize::from(map.mux[c]);
-        let f = s.floors.get(usize::from(map.floor[sub]))?;
+        let f = &s.floors[usize::from(map.floor[sub])];
         *u = floor1_decode(f, s, b, &mut bufs.fy[c * MAX_X..(c + 1) * MAX_X]);
     }
     // Non-zero propagation through coupling.
@@ -403,7 +387,7 @@ pub(crate) fn decode_packet(
                 nv += 1;
             }
         }
-        let r = s.residues.get(usize::from(map.residue[sub]))?;
+        let r = &s.residues[usize::from(map.residue[sub])];
         residue(r, s, b, bufs.buf, stride, half, &vecs[..nv], &skip[..nv], bufs.classes);
     }
     // Inverse coupling, last step first.

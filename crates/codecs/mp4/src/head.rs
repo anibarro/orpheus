@@ -95,13 +95,6 @@ pub struct Head {
 
 impl Default for Head {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Head {
-    #[must_use]
-    pub fn new() -> Self {
         Self {
             pos: 0,
             stack: [(Level::File, u64::MAX); DEPTH],
@@ -121,6 +114,13 @@ impl Head {
             smpb_item: false,
             smpb: None,
         }
+    }
+}
+
+impl Head {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
     fn level(&self) -> (Level, u64) {

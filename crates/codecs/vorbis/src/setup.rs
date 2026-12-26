@@ -13,6 +13,8 @@ use crate::bits::{Bits, ilog};
 pub(crate) const MAX_CHANNELS: usize = 8;
 pub(crate) const MAX_X: usize = 65;
 const LEAF: u16 = 0x8000;
+/// Partitions one classification word may stand for (encoders: 8 at most).
+const MAX_WORD: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetupError {
@@ -178,20 +180,20 @@ fn insert(tree: &mut [[u16; 2]], used: &mut usize, cw: u32, len: u32, entry: u32
     let mut node = 0usize;
     for i in (0..len).rev() {
         let bit = ((cw >> i) & 1) as usize;
-        let slot = tree.get(node).map(|n| n[bit]).ok_or(SetupError::Invalid)?;
+        // (No codeword begins with another: `Assign`.)
+        let slot = tree[node][bit];
         if i == 0 {
-            check(slot == 0)?;
             tree[node][bit] = LEAF | entry as u16;
             return Ok(());
         }
         if slot == 0 {
+            // A tree with holes needs more nodes than one without.
             check(*used < tree.len())?;
             let new = *used;
             *used += 1;
             tree[node][bit] = new as u16;
             node = new;
         } else {
-            check(slot & LEAF == 0)?;
             node = usize::from(slot);
         }
     }
@@ -336,7 +338,7 @@ pub(crate) fn setup(b: &mut Bits<'_>, id: &Ident, sz: &mut Sizes, mut out: Optio
     for mi in 0..sz.mappings {
         let m = mapping(b, ch, sz)?;
         if let Some(o) = out.as_mut() {
-            *o.mappings.get_mut(mi).ok_or(SetupError::Invalid)? = m;
+            o.mappings[mi] = m;
         }
     }
     sz.modes = b.read(6) as usize + 1;
@@ -346,7 +348,7 @@ pub(crate) fn setup(b: &mut Bits<'_>, id: &Ident, sz: &mut Sizes, mut out: Optio
         let mapping = b.read(8) as u8;
         check(usize::from(mapping) < sz.mappings)?;
         if let Some(o) = out.as_mut() {
-            *o.modes.get_mut(mo).ok_or(SetupError::Invalid)? = Mode { long, mapping };
+            o.modes[mo] = Mode { long, mapping };
         }
     }
     check(b.bit() && !b.eop)
@@ -375,7 +377,7 @@ fn book(
     let dims = b.read(16);
     let entries = b.read(24);
     check(!b.eop)?;
-    if entries > 0x7FFF && entries != 0 {
+    if entries > 0x7FFF {
         // Leaf indices are 15 bits.
         return Err(SetupError::Unsupported);
     }
@@ -383,17 +385,17 @@ fn book(
     let mut assign = Assign::new();
     let mut used = 0usize;
     let mut single = u32::MAX;
-    let known = out.as_ref().map(|_| sz.used.get(bi).copied().unwrap_or(0));
+    // (Pass 2 reads the same bytes: what pass 1 found holds.)
+    let known = out.as_ref().map(|_| sz.used[bi]);
     let mut tree_used = 1usize;
     let mut emit = |e: u32, len: u32, out: &mut Option<&mut Setup<'_>>| -> R<()> {
-        check((1..=32).contains(&len))?;
         used += 1;
         single = if used == 1 { e } else { u32::MAX };
         let cw = assign.next(len)?;
         if let (Some(o), Some(k)) = (out.as_mut(), known)
             && k > 1
         {
-            let tree = o.nodes.get_mut(at.0..at.0 + tree_nodes(k)).ok_or(SetupError::Invalid)?;
+            let tree = &mut o.nodes[at.0..at.0 + tree_nodes(k)];
             insert(tree, &mut tree_used, if len == 32 { cw } else { cw >> (32 - len) }, len, e)?;
         }
         Ok(())
@@ -421,14 +423,7 @@ fn book(
         }
     }
     let lookup = b.read(4);
-    check(used <= 0xFFFF)?;
-    if bi >= 256 {
-        return Err(SetupError::Invalid);
-    }
     sz.used[bi] = used as u16;
-    if let Some(k) = known {
-        check(usize::from(k) == used)?;
-    }
     let mut book = Book {
         entries,
         nodes: at.0 as u32,
@@ -455,7 +450,7 @@ fn book(
             for i in 0..n as usize {
                 let v = b.read(bits);
                 if let Some(o) = out.as_mut() {
-                    *o.vals.get_mut(at.1 + i).ok_or(SetupError::Invalid)? = v as u16;
+                    o.vals[at.1 + i] = v as u16;
                 }
             }
             check(!b.eop && bits <= 16)?;
@@ -464,7 +459,7 @@ fn book(
         _ => return Err(SetupError::Invalid),
     }
     if let Some(o) = out.as_mut() {
-        *o.books.get_mut(bi).ok_or(SetupError::Invalid)? = book;
+        o.books[bi] = book;
     }
     at.0 += book.nnodes as usize;
     Ok(())
@@ -517,7 +512,7 @@ fn floor(b: &mut Bits<'_>, fi: usize, books: usize, out: &mut Option<&mut Setup<
     f.values = n as u8;
     floor_order(&mut f, n)?;
     if let Some(o) = out.as_mut() {
-        *o.floors.get_mut(fi).ok_or(SetupError::Invalid)? = f;
+        o.floors[fi] = f;
     }
     Ok(())
 }
@@ -545,7 +540,7 @@ fn residue(
         *c = (high << 3) | low;
     }
     if let Some(o) = out.as_mut() {
-        let r = o.residues.get_mut(ri).ok_or(SetupError::Invalid)?;
+        let r = &mut o.residues[ri];
         bytemuck::bytes_of_mut(r).fill(0);
         (r.begin, r.end, r.psize) = (begin, end, psize);
         (r.kind, r.classes, r.classbook) = (kind as u8, classes, classbook);
@@ -571,11 +566,11 @@ fn residue(
     let vec_len = if kind == 2 { half_long * ch } else { half_long };
     let end = (end as usize).min(vec_len);
     let begin = (begin as usize).min(end);
-    let parts = (end - begin) / psize as usize + 64;
+    let parts = (end - begin) / psize as usize + MAX_WORD;
     let vectors = if kind == 2 { 1 } else { ch };
     sz.classes = sz.classes.max(parts * vectors);
     if let Some(o) = out.as_mut() {
-        check(o.books[usize::from(classbook)].dims > 0)?;
+        check((1..=MAX_WORD).contains(&usize::from(o.books[usize::from(classbook)].dims)))?;
     }
     Ok(())
 }
@@ -711,7 +706,7 @@ impl Book {
     /// Call `f(j, value)` for each of the `dims` components of VQ entry `e`.
     #[inline]
     pub(crate) fn vq(&self, vals: &[u16], e: u32, mut f: impl FnMut(usize, f32)) {
-        let Some(v) = vals.get(self.vals as usize..(self.vals + self.nvals) as usize) else { return };
+        let v = vals.get(self.vals as usize..(self.vals + self.nvals) as usize).unwrap_or_default();
         let mut last = 0.0f32;
         if self.lookup == 1 {
             // The digits of `e` to the base `n`, the lowest first.

@@ -1,4 +1,4 @@
-//! One interface over the three formats: samples go into the encoder's
+//! One interface over the formats: samples go into the encoder's
 //! block buffer ([`Encoder::push`]); a full block is encoded into the
 //! caller's buffer ([`Encoder::encode`]); the header can be rewritten at
 //! any time with the counts so far ([`Encoder::header`]) and has the same
@@ -6,15 +6,22 @@
 
 use crate::adpcm::AdpcmEncoder;
 use crate::flac::{self, FlacEncoder};
+#[cfg(feature = "voice")]
+use crate::speex::{self, SpeexEncoder};
 use crate::wav::{self, Coding, Cue};
 
 /// Largest block in frames (FLAC's; PCM uses the same, ADPCM ≤ 1017).
 pub const MAX_FRAMES: usize = flac::BLOCK;
 /// Largest encoded block in bytes (a verbatim stereo FLAC frame).
 pub const MAX_BLOCK_BYTES: usize = flac::max_frame_bytes(2);
-/// Largest header.
-pub const MAX_HEADER: usize =
-    if wav::MAX_HEADER > flac::HEADER_LEN { wav::MAX_HEADER } else { flac::HEADER_LEN };
+/// Largest header (WAV's, or the two Ogg pages of Speex).
+#[cfg(not(feature = "voice"))]
+pub const MAX_HEADER: usize = wav::MAX_HEADER;
+#[cfg(feature = "voice")]
+pub const MAX_HEADER: usize = speex::HEADER_LEN;
+const _: () = assert!(MAX_HEADER >= wav::MAX_HEADER && MAX_HEADER >= flac::HEADER_LEN);
+/// The sampling rate of Speex recordings.
+pub const RATE_VOICE: u32 = 16_000;
 
 /// Recording formats (05 §7.5: the ones built).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -26,6 +33,9 @@ pub enum Format {
     Adpcm,
     /// FLAC, lossless.
     Flac,
+    /// Speex in Ogg, for voice: 16 kHz mono (a stereo source is mixed).
+    #[cfg(feature = "voice")]
+    Speex,
 }
 
 impl Format {
@@ -35,6 +45,8 @@ impl Format {
         match self {
             Format::Wav | Format::Adpcm => "wav",
             Format::Flac => "flac",
+            #[cfg(feature = "voice")]
+            Format::Speex => "spx",
         }
     }
 
@@ -45,6 +57,8 @@ impl Format {
             Format::Wav => "wav",
             Format::Adpcm => "adpcm",
             Format::Flac => "flac",
+            #[cfg(feature = "voice")]
+            Format::Speex => "speex",
         }
     }
 
@@ -54,16 +68,24 @@ impl Format {
             "wav" => Some(Format::Wav),
             "adpcm" => Some(Format::Adpcm),
             "flac" => Some(Format::Flac),
+            #[cfg(feature = "voice")]
+            "speex" => Some(Format::Speex),
             _ => None,
         }
     }
 
-    /// Settings › Recording › Format index (WAV, WAV ADPCM, FLAC).
+    /// Settings › Recording › Format index (WAV, WAV ADPCM, FLAC, Speex; a
+    /// build without Speex records FLAC, the smallest it has for the same
+    /// use).
     #[must_use]
     pub const fn from_index(i: i16) -> Format {
         match i {
             1 => Format::Adpcm,
             2 => Format::Flac,
+            #[cfg(feature = "voice")]
+            3 => Format::Speex,
+            #[cfg(not(feature = "voice"))]
+            3 => Format::Flac,
             _ => Format::Wav,
         }
     }
@@ -76,7 +98,7 @@ pub struct Params {
     /// 1 or 2.
     pub channels: u8,
     pub format: Format,
-    /// FLAC level 0–2.
+    /// FLAC level 0–2; Speex: bit rate 0–2 (12.8, 20.6, 27.8 kbit/s).
     pub level: u8,
 }
 
@@ -90,6 +112,8 @@ impl Params {
             Format::Wav => pcm,
             Format::Adpcm => pcm / 4 + pcm / 64,
             Format::Flac => pcm / 10 * 6,
+            #[cfg(feature = "voice")]
+            Format::Speex => speex::bytes_per_second(self.level),
         }
     }
 }
@@ -99,10 +123,17 @@ enum Kind {
     Pcm,
     Adpcm(AdpcmEncoder),
     Flac(FlacEncoder),
+    #[cfg(feature = "voice")]
+    Speex(SpeexEncoder),
 }
 
-/// Samples the block buffer must hold ([`MAX_FRAMES`] stereo frames).
+/// Samples the block buffer must hold ([`MAX_FRAMES`] stereo frames; with
+/// Speex its state and a page).
+#[cfg(not(feature = "voice"))]
 pub const BUF_SAMPLES: usize = MAX_FRAMES * 2;
+#[cfg(feature = "voice")]
+pub const BUF_SAMPLES: usize =
+    if speex::BUF_SAMPLES > MAX_FRAMES * 2 { speex::BUF_SAMPLES } else { MAX_FRAMES * 2 };
 
 /// An encoder over its block buffer `B` (at least [`BUF_SAMPLES`]
 /// samples: a `Vec`, a boxed slice, or on the device a slice of the card
@@ -128,14 +159,27 @@ impl<B> core::fmt::Debug for Encoder<B> {
 
 impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
     #[must_use]
-    pub fn new(p: Params, buf: B) -> Self {
+    pub fn new(p: Params, mut buf: B) -> Self {
         let p = Params { channels: p.channels.clamp(1, 2), ..p };
-        let kind = match p.format {
+        let kind = Self::start(p, &mut buf);
+        Encoder { p, kind, buf, fill: 0, frames: 0, bytes: 0 }
+    }
+
+    /// Start the next file with the same settings (what waits is forgotten).
+    pub fn restart(&mut self) {
+        self.kind = Self::start(self.p, &mut self.buf);
+        (self.fill, self.frames, self.bytes) = (0, 0, 0);
+    }
+
+    #[allow(unused_variables)]
+    fn start(p: Params, buf: &mut B) -> Kind {
+        match p.format {
             Format::Wav => Kind::Pcm,
             Format::Adpcm => Kind::Adpcm(AdpcmEncoder::new(p.rate, p.channels)),
             Format::Flac => Kind::Flac(FlacEncoder::new(p.rate, p.channels, p.level)),
-        };
-        Encoder { p, kind, buf, fill: 0, frames: 0, bytes: 0 }
+            #[cfg(feature = "voice")]
+            Format::Speex => Kind::Speex(SpeexEncoder::new(p.level, buf.as_mut())),
+        }
     }
 
     #[must_use]
@@ -155,6 +199,17 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
         match &self.kind {
             Kind::Pcm | Kind::Flac(_) => MAX_FRAMES,
             Kind::Adpcm(a) => a.frames_per_block(),
+            #[cfg(feature = "voice")]
+            Kind::Speex(_) => 320,
+        }
+    }
+
+    /// Channels in the block buffer.
+    fn channels(&self) -> usize {
+        match &self.kind {
+            #[cfg(feature = "voice")]
+            Kind::Speex(_) => 1,
+            _ => usize::from(self.p.channels),
         }
     }
 
@@ -166,11 +221,13 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
             Kind::Pcm => self.block_samples() * 2,
             Kind::Adpcm(a) => a.block_align(),
             Kind::Flac(_) => flac::max_frame_bytes(self.p.channels),
+            #[cfg(feature = "voice")]
+            Kind::Speex(_) => speex::MAX_PAGE,
         }
     }
 
     fn block_samples(&self) -> usize {
-        (self.block_frames() * usize::from(self.p.channels)).min(self.buf.as_ref().len())
+        (self.block_frames() * self.channels()).min(self.buf.as_ref().len())
     }
 
     fn coding(&self) -> Coding {
@@ -184,6 +241,8 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
     pub fn header_len(&self) -> usize {
         match self.kind {
             Kind::Flac(_) => flac::HEADER_LEN,
+            #[cfg(feature = "voice")]
+            Kind::Speex(_) => speex::HEADER_LEN,
             _ => wav::header_len(self.coding()),
         }
     }
@@ -203,7 +262,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
     /// Frames waiting in the block buffer.
     #[must_use]
     pub fn buffered(&self) -> usize {
-        self.fill / usize::from(self.p.channels)
+        self.fill / self.channels()
     }
 
     /// The header with the counts so far and `trailer` bytes of closing
@@ -217,6 +276,8 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
                 }
                 flac::HEADER_LEN
             }
+            #[cfg(feature = "voice")]
+            Kind::Speex(x) => x.header(out),
             _ => wav::header(
                 out,
                 self.coding(),
@@ -239,6 +300,8 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
         let ch = u64::from(self.p.channels);
         let (bytes, frames) = match &self.kind {
             Kind::Flac(_) => return self.header(out, 0),
+            #[cfg(feature = "voice")]
+            Kind::Speex(_) => return self.header(out, 0),
             Kind::Pcm => {
                 let b = data / (2 * ch) * (2 * ch);
                 (b, b / (2 * ch))
@@ -263,12 +326,38 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
     /// returns how many were taken.
     pub fn push(&mut self, pcm: &[i16]) -> usize {
         let room = self.block_samples() - self.fill;
+        if self.channels() < usize::from(self.p.channels) {
+            // Speex of a stereo source: both channels into one.
+            let mut n = 0;
+            for (d, s) in self.buf.as_mut().iter_mut().skip(self.fill).take(room).zip(pcm.chunks_exact(2)) {
+                *d = ((i32::from(s[0]) + i32::from(s[1])) / 2) as i16;
+                n += 1;
+            }
+            self.fill += n;
+            // Never stuck on half a frame.
+            return if n > 0 || room == 0 { 2 * n } else { pcm.len().min(1) };
+        }
         let n = room.min(pcm.len());
         if let Some(d) = self.buf.as_mut().get_mut(self.fill..self.fill + n) {
             d.copy_from_slice(&pcm[..n]);
         }
         self.fill += n;
         n
+    }
+
+    /// Samples [`Self::push`] would take now (mono).
+    #[cfg(feature = "preroll")]
+    pub(crate) fn room(&self) -> usize {
+        self.block_samples() - self.fill
+    }
+
+    /// Encoding takes a good part of real time.
+    #[cfg(feature = "preroll")]
+    pub(crate) fn is_slow(&self) -> bool {
+        #[cfg(feature = "voice")]
+        return matches!(self.kind, Kind::Speex(_));
+        #[cfg(not(feature = "voice"))]
+        false
     }
 
     /// A whole block is waiting.
@@ -283,8 +372,16 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
         if self.fill == 0 {
             return 0;
         }
+        #[cfg(feature = "voice")]
+        if let Kind::Speex(x) = &mut self.kind {
+            let n = x.encode(self.buf.as_mut(), self.fill, out);
+            self.frames += self.fill as u64;
+            self.bytes += n as u64;
+            self.fill = 0;
+            return n;
+        }
         let pcm = self.buf.as_ref().get(..self.fill).unwrap_or(&[]);
-        let frames = self.fill / usize::from(self.p.channels);
+        let frames = self.fill / self.channels();
         let n = match &mut self.kind {
             Kind::Pcm => {
                 let mut o = 0;
@@ -296,6 +393,8 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
             }
             Kind::Adpcm(a) => a.encode(pcm, out),
             Kind::Flac(f) => f.encode(pcm, out),
+            #[cfg(feature = "voice")]
+            Kind::Speex(_) => 0,
         };
         self.fill = 0;
         self.frames += frames as u64;
@@ -308,24 +407,34 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
     /// numbers stay contiguous, an ADPCM block starts from its own first
     /// sample.
     pub fn discard(&mut self) -> usize {
-        let frames = self.fill / usize::from(self.p.channels);
+        let frames = self.fill / self.channels();
         self.fill = 0;
         frames
     }
 
-    /// Bytes of the closing chunks for `cues` (WAV only; FLAC has none).
+    /// Bytes of the closing chunks for `cues` (WAV; FLAC has none, nor has a
+    /// file without audio: a player takes an empty `data` chunk for one a
+    /// power cut left open and plays what follows it). Speex: the most its
+    /// last page can take.
     #[must_use]
     pub fn trailer_len(&self, cues: &[Cue]) -> usize {
         match self.kind {
             Kind::Flac(_) => 0,
+            #[cfg(feature = "voice")]
+            Kind::Speex(x) => x.max_finish(),
+            _ if self.frames == 0 => 0,
             _ => wav::trailer_len(cues),
         }
     }
 
-    /// Write the closing chunks; returns [`Self::trailer_len`].
-    pub fn trailer(&self, out: &mut [u8], cues: &[Cue]) -> usize {
-        match self.kind {
+    /// Write the closing chunks; returns their bytes ([`Self::trailer_len`];
+    /// Speex: at most that).
+    pub fn trailer(&mut self, out: &mut [u8], cues: &[Cue]) -> usize {
+        match &mut self.kind {
             Kind::Flac(_) => 0,
+            #[cfg(feature = "voice")]
+            Kind::Speex(x) => x.finish(self.buf.as_mut(), self.frames, out),
+            _ if self.frames == 0 => 0,
             _ => wav::trailer(out, cues),
         }
     }

@@ -124,6 +124,8 @@ roots = [
     "atj2157_hal::log::init",
     # Audio DMA half/complete handler (`enable_irq_with`, level 1).
     "firmware::audio::on_dac_dma",
+    # The microphone in the headphones (feature `voice-rec`), in its place.
+    "?firmware::rec::monitor::on_dac",
     # The USB sound card's packets (feature `usb-audio`, M16; `?`: absent
     # from a build without it): called from the USB interrupt through
     # `usb::iso::set_handler`, one a millisecond each way.
@@ -554,6 +556,7 @@ symbols = [
     "*orpheus_apps::screens::steps::*",
     "*orpheus_apps::screens::edit::*",
     "*orpheus_apps::screens::soundcard::*",
+    "*orpheus_apps::screens::recorder::*",
     # The USB sound card's device: set-up, class requests and what its
     # screen asks for (thread mode, no deadline). Not its packets
     # (resident) nor the card task's loop (`uac::converters`).

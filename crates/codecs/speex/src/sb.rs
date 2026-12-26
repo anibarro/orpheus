@@ -17,12 +17,12 @@ use crate::tables;
 pub const ORDER: usize = 8;
 const MAX_SUBFRAME: usize = 80;
 const MAX_SUBFRAMES: usize = 4;
-const LSP_MARGIN: f32 = 0.05;
+pub const LSP_MARGIN: f32 = 0.05;
 /// `π − 0.05` in double precision, stored as `float`.
-const LSP_TOP: f32 = 3.091_592_6;
+pub const LSP_TOP: f32 = 3.091_592_6;
 
 /// `0.87360 · gc_quant_bound[q]` (double product stored as `float`).
-static GC_QUANT: [f32; 16] = [
+pub static GC_QUANT: [f32; 16] = [
     8.559445e-1,
     1.1215626e0,
     1.4695961e0,

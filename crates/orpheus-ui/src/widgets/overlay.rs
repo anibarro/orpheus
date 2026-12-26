@@ -59,7 +59,10 @@ impl VolumeOverlay {
     pub fn draw(&self, g: &mut Gfx<'_>) {
         let r = VolumeOverlay::rect();
         let surf = g.c(Role::Surface);
-        g.fill_round(r, 10, surf);
+        // Drawn again over itself at each volume step and over whatever the
+        // screen drew under it: blended corners grew darker with each
+        // drawing (F-UI-1).
+        g.fill_round_whole(r, 10, surf);
         let mut b = StrBuf::<4>::new();
         b.push_u32(u32::from(self.level));
         let text = g.c(Role::Text);

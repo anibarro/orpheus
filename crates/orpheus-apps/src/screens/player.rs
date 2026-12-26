@@ -6,7 +6,7 @@
 use orpheus_ui::event::{Event, Instant, Key, KeyPhase, ServiceEvent, Source, UiEvent};
 use orpheus_ui::font::{FontId, TextSize};
 use orpheus_ui::geom::Rect;
-use orpheus_ui::gfx::{Align, Gfx};
+use orpheus_ui::gfx::{Align, Gfx, SCREEN_W};
 use orpheus_ui::icons as ui_icons;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Screen, StripUse, Wants};
@@ -21,8 +21,8 @@ use super::rows::Rows;
 use super::{CHOICE, EQUALISER, FILES, LIBRARY, LibraryScreen};
 use crate::icons;
 use crate::services::{
-    ArtSize, FileOp, LibList, PicReq, PicState, Pick, PlayerCmd, PlayerService, Services, TrackInfo, data,
-    playlist,
+    ArtSize, FileOp, LibList, PicReq, PicState, Pick, PlayerCmd, PlayerService, PlayerState, Services,
+    TrackInfo, data, playlist,
 };
 use crate::settings::{self, EQ_BANDS_HZ, NP_VIEWS, SettingId, id};
 use crate::strings::{Lang, Str};
@@ -71,7 +71,7 @@ fn push_time<const N: usize>(b: &mut StrBuf<N>, ms: u32) {
     b.push_duration(ms / 1000);
 }
 
-fn hash(s: &str) -> u32 {
+pub(super) fn hash(s: &str) -> u32 {
     s.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
@@ -163,6 +163,11 @@ const M_ALBUM: u16 = 16;
 const M_ARTIST: u16 = 17;
 const DLG_DELETE: u16 = 11;
 
+/// The position as the progress bars draw it: thousandths of the track.
+fn permille(p: &PlayerState) -> u16 {
+    u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0)
+}
+
 impl NowPlayingScreen {
     /// Open on Up next (Playlists › Queue).
     pub const UP_NEXT: Arg = Arg(1);
@@ -195,8 +200,11 @@ impl NowPlayingScreen {
     fn snap<S: Services + ?Sized>(&self, svc: &S) -> Snap {
         let p = svc.player();
         let track = svc.track().map_or(0, |t| hash(t.title) ^ hash(t.path));
-        let bar =
-            i16::try_from(u64::from(p.position_ms) * 116 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
+        // The bar's length in pixels exactly as it is drawn (F-UI-4: rounded
+        // another way here, a longer bar was not redrawn until the second
+        // changed).
+        let w = if self.view == V_BIG_ART { SCREEN_W } else { SCREEN_W - 12 };
+        let bar = i16::try_from(i32::from(w) * i32::from(permille(&p).min(1000)) / 1000).unwrap_or(0);
         Snap {
             view: self.view,
             track,
@@ -337,8 +345,7 @@ impl NowPlayingScreen {
         let (w, _) = g.size();
         let p = svc.player();
         g.fill_role(Rect::new(0, 76, w, 38), Role::Bg);
-        let prog =
-            u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
+        let prog = permille(&p);
         let bar = Rect::new(6, 80, w - 12, 4);
         draw_progress(g, bar, prog, None, Role::Bg);
         for at in [p.a_ms, p.b_ms].into_iter().flatten() {
@@ -570,8 +577,7 @@ impl NowPlayingScreen {
         let (w, h) = g.size();
         let p = svc.player();
         let y = h - 40;
-        let prog =
-            u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
+        let prog = permille(&p);
         let acc = g.c(Role::Accent);
         let track = g.pal.mix(Role::Bg, Role::TextDim, 90);
         g.fill(Rect::new(0, y, w, 2), track);

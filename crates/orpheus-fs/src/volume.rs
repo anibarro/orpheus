@@ -745,6 +745,45 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         Ok(())
     }
 
+    /// The FAT sector of `c`'s entry (FAT12: the first of the two it can
+    /// lie in).
+    pub(crate) fn fat_sector(&self, c: u32) -> u32 {
+        self.g.fat_start
+            + match self.g.kind {
+                FsKind::Fat12 => (c + c / 2) / 512,
+                FsKind::Fat16 => c / 256,
+                FsKind::Fat32 | FsKind::ExFat => c / 128,
+            }
+    }
+
+    /// Write `c`'s FAT entry to the card now, if it waits in the cache.
+    pub(crate) async fn fat_sync(&mut self, c: u32) -> Result<(), D::Error> {
+        let n = if self.g.kind == FsKind::Fat12 { 2 } else { 1 };
+        let lba = self.fat_sector(c);
+        self.cache.flush_range(&mut self.dev, lba, n).await
+    }
+
+    /// Make `new`, which ends its chain, follow `last`: the one way a
+    /// cluster comes into the chain of a file or folder.
+    ///
+    /// A power cut must not leave a link to a cluster that is still free (the
+    /// next file would be given it). In one FAT sector the two entries arrive
+    /// together; the cache writes a higher sector, and the exFAT bitmap,
+    /// before a lower one; so only a `new` in a lower sector is written now.
+    pub(crate) async fn link(&mut self, last: u32, new: u32) -> Result<(), D::Error> {
+        if self.fat_sector(new) < self.fat_sector(last) {
+            self.fat_sync(new).await?;
+        }
+        self.fat_set(last, new).await
+    }
+
+    /// FAT12: `c`'s entry lies in two sectors, which a power cut can part.
+    /// Half an entry is a link into another file, so such clusters (2 of
+    /// 1,024) are never handed out and not counted as free.
+    fn split_entry(&self, c: u32) -> bool {
+        self.g.kind == FsKind::Fat12 && (c + c / 2) % 512 == 511
+    }
+
     /// Next cluster of a chain (`contig`: exFAT NoFatChain, the next is c+1
     /// while `remaining` > 1).
     pub(crate) async fn next_cluster(&mut self, c: u32, contig: bool) -> Result<Option<u32>, D::Error> {
@@ -764,14 +803,14 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     async fn bitmap_get(&mut self, c: u32) -> Result<bool, D::Error> {
         let bit = c - 2;
         let lba = self.g.bitmap_start + bit / 4096;
-        let i = self.cache.load(&mut self.dev, lba, Kind::Alloc, false).await?;
+        let i = self.cache.load(&mut self.dev, lba, Kind::Map, false).await?;
         Ok(self.cache.data(i)[((bit / 8) % 512) as usize] & (1 << (bit % 8)) != 0)
     }
 
     async fn bitmap_set(&mut self, c: u32, used: bool) -> Result<(), D::Error> {
         let bit = c - 2;
         let lba = self.g.bitmap_start + bit / 4096;
-        let i = self.cache.load(&mut self.dev, lba, Kind::Alloc, false).await?;
+        let i = self.cache.load(&mut self.dev, lba, Kind::Map, false).await?;
         let b = &mut self.cache.data_mut(i)[((bit / 8) % 512) as usize];
         if used {
             *b |= 1 << (bit % 8);
@@ -784,7 +823,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     // ----------------------------------------------------------- allocation
 
     pub(crate) async fn is_free(&mut self, c: u32) -> Result<bool, D::Error> {
-        if !self.g.valid_cluster(c) {
+        if !self.g.valid_cluster(c) || self.split_entry(c) {
             return Ok(false);
         }
         if self.g.is_exfat() {
@@ -802,7 +841,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                 FsKind::ExFat => {
                     let bit = c - 2;
                     let lba = self.g.bitmap_start + bit / 4096;
-                    let i = self.cache.load(&mut self.dev, lba, Kind::Alloc, false).await?;
+                    let i = self.cache.load(&mut self.dev, lba, Kind::Map, false).await?;
                     let s = self.cache.data(i);
                     let sector_end = (c - (bit % 4096)) + 4096;
                     while c < to && c < sector_end {
@@ -835,7 +874,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                     }
                 }
                 FsKind::Fat12 => {
-                    if self.fat_get(c).await? == Link::Free {
+                    if self.is_free(c).await? {
                         return Ok(Some(c));
                     }
                     c += 1;
@@ -853,7 +892,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             let mut k = 0u32;
             while k < bytes {
                 let i =
-                    self.cache.load(&mut self.dev, self.g.bitmap_start + k / 512, Kind::Alloc, false).await?;
+                    self.cache.load(&mut self.dev, self.g.bitmap_start + k / 512, Kind::Map, false).await?;
                 let s = self.cache.data(i);
                 let stop = (k - k % 512 + 512).min(bytes);
                 while k < stop {
@@ -962,7 +1001,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         } else {
             self.fat_set(c, 0).await?;
         }
-        if self.free != u32::MAX {
+        if self.free != u32::MAX && !self.split_entry(c) {
             self.free = (self.free + 1).min(self.g.cluster_count);
         }
         self.fsinfo_dirty = true;

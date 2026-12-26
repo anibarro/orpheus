@@ -314,8 +314,12 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
     }
 
-    /// Grow the chain until it has more than `upto` clusters.
-    async fn extend(&mut self, f: &mut File, upto: u32) -> Result<(), D::Error> {
+    /// Grow the chain until it has more than `upto` clusters; past `least` only
+    /// while it stays in one piece. (A write needs `least` next. Taking a
+    /// cluster elsewhere before it is written moved the run cache on, and the
+    /// chain was walked from the file's start for it: on a fragmented card one
+    /// sector read for each written, 2026-12-26.)
+    async fn extend(&mut self, f: &mut File, least: u32, upto: u32) -> Result<(), D::Error> {
         let exfat = self.g.is_exfat();
         while f.clusters <= upto {
             let idx = f.clusters;
@@ -324,6 +328,12 @@ impl<D: BlockDevice> Volume<'_, D> {
             } else {
                 Some(self.cluster_at(f, idx - 1).await?.ok_or(Error::Corrupt)?)
             };
+            if let Some(l) = last
+                && idx > least
+                && !self.is_free(l + 1).await?
+            {
+                break;
+            }
             let contig = f.flags & CONTIG != 0;
             let chain = !(exfat && (contig || last.is_none()));
             let near = last.map_or(self.next_free, |l| l + 1);
@@ -349,13 +359,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                             f.run_len = idx;
                         }
                     } else {
-                        // The new cluster's own entry first, if it is in
-                        // another FAT sector: a power cut must not leave a
-                        // link to a cluster that is still free.
-                        if self.fat_sector(l) != self.fat_sector(new) {
-                            self.fat_sync(new).await?;
-                        }
-                        self.fat_set(l, new).await?;
+                        self.link(l, new).await?;
                     }
                 }
             }
@@ -442,7 +446,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                 let last_needed =
                     u32::try_from((pos + (len - done) - 1) >> cbits).map_err(|_| Error::FileTooLarge)?;
                 let upto = last_needed.min(idx.saturating_add(255));
-                self.extend(f, upto).await?;
+                self.extend(f, idx, upto).await?;
             }
             let c = self.cluster_at(f, idx).await?.ok_or(Error::Corrupt)?;
             let in_cl = pos & cmask;
@@ -570,7 +574,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
         let need = u32::try_from(len.div_ceil(1 << self.g.cbits())).map_err(|_| Error::FileTooLarge)?;
         self.begin_write().await?;
-        self.extend(f, need - 1).await
+        self.extend(f, need - 1, need - 1).await
     }
 
     /// Truncate or extend. Clusters past the new end are released, also
@@ -590,7 +594,7 @@ impl<D: BlockDevice> Volume<'_, D> {
             if exfat {
                 let need = u32::try_from(len.div_ceil(1 << cbits)).map_err(|_| Error::FileTooLarge)?;
                 if need > 0 {
-                    self.extend(f, need - 1).await?;
+                    self.extend(f, need - 1, need - 1).await?;
                 }
                 f.size = len;
                 f.flags |= DIRTY | MODIFIED;
@@ -683,15 +687,11 @@ impl<D: BlockDevice> Volume<'_, D> {
             let contig = f.flags & CONTIG != 0;
             let ts = (u32::from(d) << 16) | u32::from(t);
             let tenms = self.now.tenms();
-            let sl = self.loc_next(f.loc).await?;
-            self.modify_entry(sl, |s| {
+            self.exfat_set(f.loc, |e, s| {
                 s[1] = (s[1] & !3) | u8::from(first != 0) | if contig && first != 0 { 2 } else { 0 };
                 s[8..16].copy_from_slice(&valid.to_le_bytes());
                 s[20..24].copy_from_slice(&first.to_le_bytes());
                 s[24..32].copy_from_slice(&size.to_le_bytes());
-            })
-            .await?;
-            self.modify_entry(f.loc, |e| {
                 if modified {
                     e[4] |= ATTR_ARCHIVE;
                     e[12..16].copy_from_slice(&ts.to_le_bytes());
@@ -700,7 +700,6 @@ impl<D: BlockDevice> Volume<'_, D> {
                 }
             })
             .await?;
-            self.exfat_fix_checksum(f.loc).await?;
         } else {
             let size32 = size.min(FAT_MAX) as u32;
             self.modify_entry(f.loc, |e| {

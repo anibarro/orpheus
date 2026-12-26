@@ -9,6 +9,11 @@
 //! written, every dirty allocation (FAT/bitmap) and data sector is written
 //! first. A power cut can then leave allocated clusters that no entry points
 //! to (a leak), but never an entry that points at clusters still marked free.
+//! The same holds inside a chain, so that no link leads to a cluster that is
+//! still free: on exFAT every dirty bitmap sector is written before a FAT
+//! sector, and FAT sectors are written **highest first**. A file grows
+//! upwards nearly always, so the entry a link leads to is on the card before
+//! the link, at no cost; `Volume::link` sees to the links that lead down.
 
 use crate::Error;
 use crate::block::{BlockDevice, SECTOR_SIZE, Sector};
@@ -16,13 +21,18 @@ use crate::block::{BlockDevice, SECTOR_SIZE, Sector};
 /// What a cached sector holds; decides the write-back order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Kind {
-    /// FAT or allocation bitmap.
+    /// The exFAT allocation bitmap.
+    Map = 4,
+    /// FAT.
     Alloc = 1,
     /// File data (partial-sector writes).
     Data = 2,
     /// Directory entries, boot sector, FSINFO.
     Meta = 3,
 }
+
+/// The order in which dirty sectors are written.
+const ORDER: [u8; 4] = [Kind::Map as u8, Kind::Alloc as u8, Kind::Data as u8, Kind::Meta as u8];
 
 const VALID: u8 = 0x80;
 const DIRTY: u8 = 0x40;
@@ -130,28 +140,39 @@ impl<'c> Cache<'c> {
         Ok(())
     }
 
-    /// Write back dirty slots of the given kinds (Alloc and Data first).
-    pub async fn flush_kinds<D: BlockDevice>(
+    /// The next dirty slot of `kind` to write: lowest LBA first, but the
+    /// highest FAT sector first (see the module's ordering rule).
+    fn next_dirty(&self, kind: u8) -> Option<usize> {
+        let of = self.slots.iter().enumerate().filter(|(_, s)| s.dirty() && s.kind() == kind);
+        let key = |s: &CacheSlot| if kind == Kind::Alloc as u8 { !s.lba } else { s.lba };
+        of.min_by_key(|(_, s)| key(s)).map(|(i, _)| i)
+    }
+
+    /// Write back slot `i` if it is dirty, and before it what must be on the
+    /// card first: for a FAT sector the bitmap and the higher FAT sectors, for
+    /// a folder's everything else, for file data nothing.
+    async fn write_in_order<D: BlockDevice>(&mut self, dev: &mut D, i: usize) -> Result<(), Error<D::Error>> {
+        let Some(s) = self.slots.get(i).filter(|s| s.dirty()) else { return Ok(()) };
+        let (kind, lba) = (s.kind(), s.lba);
+        if kind == Kind::Alloc as u8 {
+            self.flush_kinds(dev, &ORDER[..1]).await?;
+            while let Some(b) = self.next_dirty(kind).filter(|&b| self.slots[b].lba > lba) {
+                self.write_slot(dev, b).await?;
+            }
+        } else if kind == Kind::Meta as u8 {
+            self.flush_kinds(dev, &ORDER[..3]).await?;
+        }
+        self.write_slot(dev, i).await
+    }
+
+    /// Write back the dirty slots of `kinds`, in that order.
+    async fn flush_kinds<D: BlockDevice>(
         &mut self,
         dev: &mut D,
-        meta_too: bool,
+        kinds: &[u8],
     ) -> Result<(), Error<D::Error>> {
-        for pass in [Kind::Alloc as u8, Kind::Data as u8, Kind::Meta as u8] {
-            if pass == Kind::Meta as u8 && !meta_too {
-                break;
-            }
-            // lowest LBA first within a pass
-            loop {
-                let mut best: Option<usize> = None;
-                for (i, s) in self.slots.iter().enumerate() {
-                    if s.dirty() && s.kind() == pass {
-                        match best {
-                            Some(b) if self.slots[b].lba <= s.lba => {}
-                            _ => best = Some(i),
-                        }
-                    }
-                }
-                let Some(b) = best else { break };
+        for &kind in kinds {
+            while let Some(b) = self.next_dirty(kind) {
                 self.write_slot(dev, b).await?;
             }
         }
@@ -159,24 +180,14 @@ impl<'c> Cache<'c> {
     }
 
     pub async fn flush<D: BlockDevice>(&mut self, dev: &mut D) -> Result<(), Error<D::Error>> {
-        self.flush_kinds(dev, true).await
+        self.flush_kinds(dev, &ORDER).await
     }
 
-    /// Write back one dirty slot, in [`Cache::flush`]'s order (allocation
-    /// and data before metadata, lowest LBA first): one sector, or its FAT
-    /// copies. False if none was dirty.
+    /// Write back one dirty slot, in [`Cache::flush`]'s order: one sector, or
+    /// its FAT copies. False if none was dirty.
     pub async fn flush_one<D: BlockDevice>(&mut self, dev: &mut D) -> Result<bool, Error<D::Error>> {
-        for pass in [Kind::Alloc as u8, Kind::Data as u8, Kind::Meta as u8] {
-            let mut best: Option<usize> = None;
-            for (i, s) in self.slots.iter().enumerate() {
-                if s.dirty() && s.kind() == pass {
-                    match best {
-                        Some(b) if self.slots[b].lba <= s.lba => {}
-                        _ => best = Some(i),
-                    }
-                }
-            }
-            if let Some(b) = best {
+        for kind in ORDER {
+            if let Some(b) = self.next_dirty(kind) {
                 self.write_slot(dev, b).await?;
                 return Ok(true);
             }
@@ -203,12 +214,7 @@ impl<'c> Cache<'c> {
                 victim = i;
             }
         }
-        if self.slots[victim].dirty() {
-            if self.slots[victim].kind() == Kind::Meta as u8 {
-                self.flush_kinds(dev, false).await?;
-            }
-            self.write_slot(dev, victim).await?;
-        }
+        self.write_in_order(dev, victim).await?;
         self.slots[victim].state = 0;
         Ok(victim)
     }
@@ -269,11 +275,8 @@ impl<'c> Cache<'c> {
     ) -> Result<(), Error<D::Error>> {
         for i in 0..self.slots.len() {
             let s = &self.slots[i];
-            if s.dirty() && s.lba >= lba && s.lba - lba < n {
-                if s.kind() == Kind::Meta as u8 {
-                    self.flush_kinds(dev, false).await?;
-                }
-                self.write_slot(dev, i).await?;
+            if s.lba >= lba && s.lba - lba < n {
+                self.write_in_order(dev, i).await?;
             }
         }
         Ok(())

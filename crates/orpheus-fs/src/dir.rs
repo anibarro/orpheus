@@ -500,9 +500,18 @@ impl Sink for NoSink {
     fn put(&mut self, _: usize, _: &[u16]) {}
 }
 
+/// An exFAT set that starts at `off` has its second entry in the next sector.
+/// Those two change together (size, clusters, checksum), and a power cut
+/// between two sectors leaves a set whose checksum is wrong: a file that is
+/// gone. New sets do not start there ([`Volume::pad_set`]).
+fn splits(off: u32) -> bool {
+    off % 512 == 480
+}
+
 /// Free-slot tracking during a scan (for creating entries).
 pub(crate) struct FreeTrack {
     need: u32,
+    exfat: bool,
     run_start: DirPos,
     run_len: u32,
     found: bool,
@@ -511,9 +520,10 @@ pub(crate) struct FreeTrack {
 }
 
 impl FreeTrack {
-    fn new(need: u32) -> Self {
+    fn new(need: u32, exfat: bool) -> Self {
         FreeTrack {
             need,
+            exfat,
             run_start: DirPos { cluster: END, off: 0, index: 0 },
             run_len: 0,
             found: false,
@@ -531,9 +541,13 @@ impl FreeTrack {
             self.run_start = p;
         }
         self.run_len += 1;
-        if self.run_len >= self.need {
+        if self.run_len >= self.need + self.pad() {
             self.found = true;
         }
+    }
+    /// The run starts with a slot that a set must leave out.
+    fn pad(&self) -> u32 {
+        u32::from(self.exfat && self.run_len > 0 && splits(self.run_start.off))
     }
     fn used(&mut self, p: DirPos) {
         self.last_cluster = p.cluster;
@@ -745,6 +759,14 @@ fn set_checksum(mut sum: u16, e: &[u8; 32], first: bool) -> u16 {
         sum = (if sum & 1 != 0 { 0x8000u16 } else { 0 }).wrapping_add(sum >> 1).wrapping_add(u16::from(b));
     }
     sum
+}
+
+/// One (up-cased) unit more of an exFAT name's hash.
+fn name_hash(mut h: u16, up: u16) -> u16 {
+    for b in up.to_le_bytes() {
+        h = h.rotate_right(1).wrapping_add(u16::from(b));
+    }
+    h
 }
 
 fn exfat_ts(dt: &DateTime) -> u32 {
@@ -1105,9 +1127,15 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             sink.reset();
             // (flags, name_len, vdl, first, len)
             let mut stream: Option<(u8, usize, u64, u32, u64)> = None;
+            let mut want = 0u16;
             let mut names = 0usize;
             let mut ok = true;
             let mut n = 0u8;
+            // A set another system placed across two sectors ([`splits`])
+            // may have been parted by a power cut: old and new entry, each
+            // whole. The name's hash vouches for it then, not the checksum.
+            let parted = splits(here.off);
+            let mut hash = 0u16;
             while n < sec {
                 if pos.cluster == END {
                     ok = false;
@@ -1128,6 +1156,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                     0xC0 if n == 0 => {
                         let nl = usize::from(s[3]);
                         sink.set_len(nl);
+                        want = rd16(&s, 4);
                         stream = Some((s[1], nl, rd64(&s, 8), rd32(&s, 20), rd64(&s, 24)));
                     }
                     0xC1 => {
@@ -1140,6 +1169,11 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                                 }
                                 let take = (nl - at).min(15);
                                 sink.put(at, &u[..take]);
+                                if parted {
+                                    for &x in &u[..take] {
+                                        hash = name_hash(hash, self.vol_upcase(x).await?);
+                                    }
+                                }
                             }
                             names += 1;
                         }
@@ -1152,7 +1186,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             let Some((flags, nl, vdl, first, len)) = stream else {
                 continue;
             };
-            if !ok || sum != expect || nl == 0 || names * 15 < nl {
+            if !ok || (sum != expect && !(parted && hash == want)) || nl == 0 || names * 15 < nl {
                 continue;
             }
             let info = EntryInfo {
@@ -1630,41 +1664,51 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                 self.fat_set(new, self.g.eoc()).await?;
                 spec.contig = false;
             } else if !spec.contig {
-                self.fat_set(last, new).await?;
+                self.link(last, new).await?;
             }
             spec.len = new_len;
             if spec.self_loc.cluster != END {
                 let contig = spec.contig;
                 let loc = spec.self_loc;
-                let sl = self.loc_next(loc).await?;
-                self.modify_entry(sl, |s| {
+                self.exfat_set(loc, |_, s| {
                     s[1] = (s[1] & !2) | 1 | if contig { 2 } else { 0 };
                     s[8..16].copy_from_slice(&new_len.to_le_bytes());
                     s[24..32].copy_from_slice(&new_len.to_le_bytes());
                 })
                 .await?;
-                self.exfat_fix_checksum(loc).await?;
             }
         } else {
-            self.fat_set(last, new).await?;
+            self.link(last, new).await?;
         }
         Ok(new)
     }
 
-    pub(crate) async fn exfat_fix_checksum(&mut self, loc: EntryLoc) -> Result<(), D::Error> {
-        let e = self.raw_at(loc.cluster, loc.off).await?;
+    /// Change the first two entries of the exFAT set at `loc` (file and
+    /// stream) and its checksum. Everything is read and summed before the
+    /// first byte changes, so nothing comes between the two changes: in one
+    /// sector they reach the card together.
+    pub(crate) async fn exfat_set(
+        &mut self,
+        loc: EntryLoc,
+        f: impl FnOnce(&mut [u8; 32], &mut [u8; 32]),
+    ) -> Result<(), D::Error> {
+        let mut e = self.raw_at(loc.cluster, loc.off).await?;
         if e[0] != 0x85 {
             return Err(Error::Corrupt);
         }
-        let sec = e[1];
-        let mut sum = set_checksum(0, &e, true);
-        let mut l = loc;
-        for _ in 0..sec {
+        let second = self.loc_next(loc).await?;
+        let mut s = self.raw_at(second.cluster, second.off).await?;
+        f(&mut e, &mut s);
+        let mut sum = set_checksum(set_checksum(0, &e, true), &s, false);
+        let mut l = second;
+        for _ in 1..e[1] {
             l = self.loc_next(l).await?;
-            let s = self.raw_at(l.cluster, l.off).await?;
-            sum = set_checksum(sum, &s, false);
+            let n = self.raw_at(l.cluster, l.off).await?;
+            sum = set_checksum(sum, &n, false);
         }
-        self.modify_entry(loc, |e| e[2..4].copy_from_slice(&sum.to_le_bytes())).await
+        e[2..4].copy_from_slice(&sum.to_le_bytes());
+        self.modify_entry(second, |d| d.copy_from_slice(&s)).await?;
+        self.modify_entry(loc, |d| d.copy_from_slice(&e)).await
     }
 
     /// exFAT name hash with the volume's up-case table.
@@ -1672,9 +1716,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         let mut h: u16 = 0;
         for u in name.encode_utf16() {
             let up = self.vol_upcase(u).await?;
-            for b in up.to_le_bytes() {
-                h = (if h & 1 != 0 { 0x8000u16 } else { 0 }).wrapping_add(h >> 1).wrapping_add(u16::from(b));
-            }
+            h = name_hash(h, up);
         }
         Ok(h)
     }
@@ -1701,6 +1743,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         // stack frame that creates a file.
         let (track, sfn) = self.find_room(parent, name, need, short).await?;
         let start = if track.found { track.run_start } else { self.make_room(parent, &track, need).await? };
+        let start = self.pad_set(parent, start).await?;
         let nt = short.map_or(0, |(_, nt)| nt);
         let set = NewSet { need, len16, sfn, nt, start };
         let main = self.write_set(parent, name, &ne, &set).await?;
@@ -1739,7 +1782,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             }
         }
         let mut taken: u8 = 0;
-        let mut track = FreeTrack::new(need);
+        let mut track = FreeTrack::new(need, exfat);
         let mut pos = self.start_pos(parent);
         let mut m = Matcher::new(name);
         while let Some(info) = self.next_set(parent, &mut pos, &mut m, Some(&mut track)).await? {
@@ -1782,7 +1825,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     ) -> Result<DirPos, D::Error> {
         let trailing = track.run_len;
         let cb = self.g.cluster_bytes() / 32;
-        let missing = need - trailing;
+        let missing = need + track.pad() - trailing;
         let clusters = missing.div_ceil(cb);
         let mut first_new = END;
         if parent.first == 0 && !self.g.is_exfat() {
@@ -1800,6 +1843,22 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         } else {
             DirPos { cluster: first_new, off: 0, index: count_before * cb }
         })
+    }
+
+    /// Where the new set found room at `start` begins: one slot on if its
+    /// first two entries would lie in two sectors ([`splits`]). The slot left
+    /// out becomes a deleted entry (it may be the end mark of the folder).
+    async fn pad_set(&mut self, spec: &DirSpec, mut start: DirPos) -> Result<DirPos, D::Error> {
+        if self.g.is_exfat() && splits(start.off) {
+            self.modify_entry(Self::loc_of(&start, spec), |e| {
+                if e[0] == 0 {
+                    e[0] = 0x05;
+                }
+            })
+            .await?;
+            self.advance(spec, &mut start).await?;
+        }
+        Ok(start)
     }
 
     /// Write the entries of `set`; where its main entry is.

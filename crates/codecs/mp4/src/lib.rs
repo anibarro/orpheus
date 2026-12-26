@@ -31,5 +31,5 @@ extern crate std;
 mod head;
 mod track;
 
-pub use head::{Head, HeadStep, read_all};
+pub use head::{Head, HeadStep};
 pub use track::{CHUNKS, Go, SIZES, Track, arena_need};

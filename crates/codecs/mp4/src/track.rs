@@ -119,11 +119,6 @@ impl<'a> Track<'a> {
         self.sample
     }
 
-    #[must_use]
-    pub fn info(&self) -> &Mp4Track {
-        &self.info
-    }
-
     /// Go to sample `n` (the following [`Track::next`] calls find it).
     pub fn seek(&mut self, n: u32) {
         self.run = Run::default();
@@ -255,12 +250,12 @@ impl<'a> Track<'a> {
         Err(Go::Goto(pos))
     }
 
-    /// The next `stsc` run. `false`: there is none.
-    fn next_run(&mut self, src: &dyn ByteSource) -> Result<bool, Go> {
+    /// The next `stsc` run; [`Go::End`] if there is none.
+    fn next_run(&mut self, src: &dyn ByteSource) -> Result<(), Go> {
         let t = self.info.stsc;
         let r = self.run;
         if r.read >= t.count {
-            return Ok(false);
+            return Err(Go::End);
         }
         let last = r.read + 1 == t.count;
         let v = Self::entry(src, t.pos + 12 * u64::from(r.read), if last { 12 } else { 16 })?;
@@ -273,7 +268,7 @@ impl<'a> Track<'a> {
             per: v.u32_be(4).unwrap_or(0),
             before: r.before + u64::from(r.per) * u64::from(r.end - r.start),
         };
-        Ok(true)
+        Ok(())
     }
 
     /// Read on in the tables. `None`: go on.
@@ -302,9 +297,7 @@ impl<'a> Track<'a> {
                     self.window();
                     return Ok(());
                 }
-                if !self.next_run(src)? {
-                    return Err(Go::End);
-                }
+                self.next_run(src)?;
             },
             Want::Counts(mut k) => {
                 let total = self.info.stco.count - self.first.min(self.info.stco.count);
@@ -312,17 +305,13 @@ impl<'a> Track<'a> {
                     let c = self.first + k;
                     if c >= self.run.end {
                         self.want = Want::Counts(k);
-                        if !self.next_run(src)? {
-                            break;
-                        }
+                        self.next_run(src)?;
                         continue;
                     }
                     self.chunks[k as usize] = [0, if c >= self.run.start { self.run.per } else { 0 }];
                     k += 1;
                 }
-                if k == 0 {
-                    return Err(Go::End);
-                }
+                // (At least one: `window` is for a chunk there is.)
                 self.have = k;
                 self.want = Want::Offsets(0);
             }

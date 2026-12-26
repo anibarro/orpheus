@@ -1058,6 +1058,7 @@ name = "orpheus-codec-wav"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]

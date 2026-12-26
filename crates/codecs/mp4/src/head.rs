@@ -1,7 +1,7 @@
 //! The walk over the boxes of a file up to the end of `moov`.
 
 use orpheus_audio::mp4::{CONFIG_MAX, Mp4Codec, Mp4Track, Table};
-use orpheus_audio::{ByteSource, Gapless, OpenError, SeekSource, Unsupported, View};
+use orpheus_audio::{ByteSource, Gapless, OpenError, Unsupported, View};
 
 /// What the walk needs next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,19 +465,6 @@ impl Head {
         t.smpb = self.smpb;
         t.media_end = self.media_end;
         Ok(HeadStep::Done(t))
-    }
-}
-
-/// The whole walk over a file held completely in `src` (tests, host tools,
-/// the browser build).
-pub fn read_all(src: &mut dyn SeekSource) -> Result<Mp4Track, OpenError> {
-    let mut h = Head::new();
-    loop {
-        match h.step(src)? {
-            HeadStep::Done(t) => return Ok(t),
-            HeadStep::Goto(p) => src.seek(p).map_err(|_| Unsupported::BadHeader)?,
-            HeadStep::NeedData(_) => return Err(Unsupported::BadHeader.into()),
-        }
     }
 }
 

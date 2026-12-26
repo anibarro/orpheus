@@ -220,6 +220,16 @@ fn a_packet_without_its_end() {
         // Page 2 missing.
         let f = [&p[0], &p[1], &p[3]].map(Vec::as_slice).concat();
         assert_eq!(events(&f, ring, chunk), [of(0, 0, 9), of(1, 0, 10), None, of(3, 0, 12), of(3, 36, 13)]);
+        // Behind the stream's last page nothing goes on.
+        let mut last = p.clone();
+        last[1][5] = 4;
+        last[1][22..26].fill(0);
+        let c = crc_update(0, &last[1]);
+        last[1][22..26].copy_from_slice(&c.to_le_bytes());
+        assert_eq!(
+            events(&last[..4].concat(), ring, chunk),
+            [whole[0], whole[1], None, whole[3], whole[4], whole[5]]
+        );
         // The end missing: that is an end, not damage.
         for cut in [0, 10, 26, 28, 300, p[2].len() - 12] {
             let f = [&p[0], &p[1], &p[2][..cut]].concat();

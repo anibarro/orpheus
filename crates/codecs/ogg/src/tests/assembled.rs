@@ -405,6 +405,9 @@ fn bisection_over_damage() {
         let whole = p[..b].concat().len();
         files.push(f[..whole + 100].to_vec());
         files.push(f[..whole + 600].to_vec());
+        // Another stream's large page, cut, a while after ours.
+        let other = split(&mux(4, &[60_000; 3], 60_000).0).swap_remove(1);
+        files.push([&p[..b].concat(), &junk(200_000), &other[..20_000]].concat());
         // Everything behind the first quarter gone but for a trace.
         files.push([p[..p.len() / 4].concat(), junk(300_000)].concat());
     }

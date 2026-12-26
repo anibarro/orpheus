@@ -39,3 +39,28 @@ fn regress_a_toast_covered_a_dialogs_button() {
     assert!(now.shell.dialog_open());
     assert!(now.fb == later.fb, "the line is gone when the dialog opens");
 }
+
+/// Regression: a screen covered by the quick panel (or an alarm, or the USB
+/// question) came back without what had been entered in it: a time being set
+/// was the old one again, and the row of Up next, the equaliser's band and
+/// the row of the details were the first ones.
+#[test]
+fn regress_a_covered_screen_forgot_what_was_entered() {
+    for script in [
+        "prev ok down*4 ok ok next up*3 expect-screen:Picker",
+        "prev ok down*4 ok down ok up*2 next down expect-screen:Picker",
+        "goto:Stopwatch next menu ok wait:100 expect-screen:Picker next*2 up*5",
+        "set:0x0112=5 goto:Equaliser next*3",
+        "set:0x0d03=3 set:queue=podcast goto:NowPlaying wait:100 down*2",
+    ] {
+        let (mut s, mut uncovered) = (sim(script), sim(script));
+        s.run_script("hold:menu expect-screen:QuickPanel back wait:50").unwrap();
+        uncovered.run_script("wait:100").unwrap();
+        for s in [&mut s, &mut uncovered] {
+            s.shell.invalidate();
+            s.draw();
+        }
+        assert_eq!(s.screen(), uncovered.screen(), "{script}");
+        assert!(s.fb == uncovered.fb, "{script}");
+    }
+}

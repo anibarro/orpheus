@@ -1768,6 +1768,53 @@ fn deterministic() {
     assert_eq!(a, b);
 }
 
+/// Regression (UI-7, 2026-12-26): with the text size Extra large the lines of
+/// "Stopped: the player needed the output" were drawn over each other, and
+/// buttons of Infrared ("Power") and the title "Tape settings…" were cut.
+#[test]
+fn regress_large_text_cut_buttons_and_overlapped() {
+    let mut seen = 0;
+    for (name, script) in cases() {
+        let ir = name.starts_with("ir_") && name.ends_with("_dark");
+        if !ir && name != "tape_settings_dark_latin" {
+            continue;
+        }
+        let Some(script) = script.strip_prefix("@apps ") else { continue };
+        // What is too long in the normal size already (a name on the card).
+        let mut long = Vec::new();
+        for size in 0..=2 {
+            let mut sim = AppSim::new();
+            sim.run_script(&format!("set:0x1001={size} {script}")).unwrap();
+            sim.shell.invalidate();
+            orpheus_ui::trace::start();
+            sim.draw();
+            let all = orpheus_ui::trace::take();
+            seen += 1;
+            for d in all.iter().filter(|d| d.cut && !d.list && !d.moves) {
+                if size == 0 {
+                    long.push(d.text.clone());
+                }
+                assert!(long.contains(&d.text), "{name}, size {size}: {:?} is cut", d.text);
+            }
+            if size == 0 || sim.shell.overlay_shown() {
+                continue;
+            }
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    let both = a.rect.intersect(&b.rect);
+                    assert!(
+                        both.is_empty() || both.h <= 3,
+                        "{name}, size {size}: {:?} over {:?}",
+                        b.text,
+                        a.text
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 10, "{seen}");
+}
+
 /// `t` is a part of the joined line `line`: between two " · ", or the words
 /// before a number there.
 fn joined(line: &str, t: &str) -> bool {

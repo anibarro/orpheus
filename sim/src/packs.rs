@@ -1399,7 +1399,7 @@ pub const JA: &[(Str, &str)] = &[
     (DriveTestImages, "テスト"),
     (DriveChoose, "ファイル…"),
     (DriveHowTo, ".iso や .img ファイルをカードの Images フォルダにコピーしてください。"),
-    (DriveNoFolder, "カードに Images フォルダがありません"),
+    (DriveNoFolder, "Images フォルダがありません"),
     (DriveNoImages, "イメージなし"),
     (DriveMode, "方式"),
     (DriveCd, "CD-ROM"),

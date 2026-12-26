@@ -65,8 +65,8 @@ fn slow(op: u8, lba: u32, n: usize, t0: u64) {
     if took >= 50_000 {
         let k = SLOW_N.load(Relaxed);
         if let Some([a, b, c]) = SLOW.get(k as usize % SLOW.len()) {
-            a.store(lba | u32::from(op == b'w') << 31, Relaxed);
-            b.store((n as u32) << 16 | took / 1000, Relaxed);
+            a.store(lba | (u32::from(op == b'w') << 31), Relaxed);
+            b.store(((n as u32) << 16) | (took / 1000), Relaxed);
             c.store((now / 1000) as u32, Relaxed);
         }
         SLOW_N.store(k + 1, Relaxed);

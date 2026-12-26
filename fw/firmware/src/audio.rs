@@ -471,23 +471,28 @@ fn track_clock(floor: u8) {
 
 /// Sound was lost. Unless a request's or a chore's card work was just
 /// before, a second time soon raises the track's floor, above 48 kHz the
-/// first time at Turbo (`governor::Losses`).
+/// first time at Turbo; again and again at the full clock, above 1×, lowers
+/// its speed ([`measure`]; `governor::Losses`).
 #[cold]
 #[inline(never)]
 fn lost_sound() {
+    use orpheus_power::governor::Lost;
     let now_ms = now_ms();
     if now_ms.wrapping_sub(LAST_SERVE_MS.load(Ordering::Relaxed)) <= 500 {
         return;
     }
-    let up = critical_section::with(|cs| {
+    let v = critical_section::with(|cs| {
         let c = LOSSES.borrow(cs);
         let mut l = c.get();
-        let up = l.lost(now_ms, atj2157_hal::clock::current(), HIGH_RATE.load(Ordering::Relaxed));
+        let v = l.lost(now_ms, atj2157_hal::clock::current(), HIGH_RATE.load(Ordering::Relaxed));
         c.set(l);
-        up
+        v
     });
-    if up {
+    if v == Lost::Raise {
         dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    }
+    if v == Lost::AtTop && TRYING.load(Ordering::Relaxed) == TRY_ON {
+        TRYING.store(TRY_LATE, Ordering::Relaxed);
     }
 }
 
@@ -1327,6 +1332,9 @@ static TRYING: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(
 const TRY_NOT: u8 = 0;
 const TRY_ON: u8 = 1;
 const TRY_NEW: u8 = 2;
+/// [`TRY_ON`], and the sound breaks at the full clock ([`lost_sound`]):
+/// above 1× [`measure`] slows the track down.
+const TRY_LATE: u8 = 3;
 
 /// The fade-out before a seek or a skip, the fade-in after a seek or at a
 /// start inside a track, ms.
@@ -2350,21 +2358,30 @@ fn try_out(out: &mut PcmOut, speed: u16, decoded: u32) {
     TRYING.store(if trying { TRY_ON } else { TRY_NOT }, Ordering::Relaxed);
 }
 
+/// Another sound or speed while the track plays ([`TRY_NEW`]): measured
+/// from here on.
+#[cold]
+#[inline(never)]
+fn try_again(b: &Blk<'_>, out: &mut PcmOut, speed: u16) {
+    let asked = media::speed();
+    if asked != out.keep.asked && asked > speed && tempo::is_some(&b.stretch) {
+        // Too fast for this track, as found before.
+        media::player_changed(|p| p.say(out.cap));
+    }
+    out.keep.asked = asked;
+    try_out(out, speed, b.decode_us as u32);
+    dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+}
+
 /// While [`TRYING`]: a block is decoded and not written yet. Does the player
 /// keep up (`orpheus_power::trial`)? If not, the track goes on at the
 /// nearest speed that works, before the sound breaks. False: there is none.
 #[inline(never)]
 fn measure(b: &mut Blk<'_>, out: &mut PcmOut, block: &PcmBlock<'_>) -> bool {
     let (speed, decoded) = (track_speed(b, out), b.decode_us as u32);
-    if TRYING.load(Ordering::Relaxed) == TRY_NEW {
-        let asked = media::speed();
-        if asked != out.keep.asked && asked > speed && tempo::is_some(&b.stretch) {
-            // Too fast for this track, as found before.
-            media::player_changed(|p| p.say(out.cap));
-        }
-        out.keep.asked = asked;
-        try_out(out, speed, decoded);
-        dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    let trying = TRYING.load(Ordering::Relaxed);
+    if trying == TRY_NEW {
+        try_again(b, out, speed);
     }
     let samples = match block {
         PcmBlock::I16(s) => s.len(),
@@ -2378,7 +2395,11 @@ fn measure(b: &mut Blk<'_>, out: &mut PcmOut, block: &PcmBlock<'_>) -> bool {
     let step = decoded.wrapping_sub(k.decoded);
     let rest = out.fed.wrapping_sub(k.at).saturating_sub(out.idle.wrapping_sub(k.idle));
     k.decoded = decoded;
-    let v = k.trial.block(sound, step, rest, speed);
+    let mut v = k.trial.block(sound, step, rest, speed);
+    if trying == TRY_LATE && orpheus_power::governor::Lost::AtTop.slower(speed) {
+        // It keeps up on average, but not with every block.
+        v = trial::Verdict::Short;
+    }
     let mut on = true;
     match v {
         trial::Verdict::Open => {}
@@ -2424,6 +2445,8 @@ fn slow_down(b: &Blk<'_>, out: &mut PcmOut, speed: u16) {
     let to = out.keep.trial.slower(speed, &orpheus_apps::settings::SPEEDS).min(200) as u8;
     out.cap = to;
     SLOW_UNDERRUNS.store(0, Ordering::Relaxed);
+    // What the losses taught about the clock was for the other speed.
+    critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
     media::player_changed(|p| {
         p.cap_speed(to);
         p.say(to);

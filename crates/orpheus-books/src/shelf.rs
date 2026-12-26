@@ -31,7 +31,7 @@ use crate::files::{
     LIB_ORDER, LIB_PROGRESS_AT, LIB_RECORD, LIBRARY_PATH, LibHeader, LibRecord, MAX_BOOKS, NORM_HEADER,
     NormHeader, PathBuf, SNIPPET, STATE_BYTES, TEST_LIBRARY_PATH, TOC_ENTRY,
 };
-use crate::layout::{MAX_PAGE_BYTES, Mark, Metrics, Paginator, Params, Skip};
+use crate::layout::{MAX_PAGE_BYTES, Mark, Memo, Metrics, Paginator, Params, Skip, Widths};
 use crate::norm::{Item, Sink, TocEntry, item_at};
 use crate::say::{self, BEHIND, BEYOND, Unit};
 
@@ -56,6 +56,19 @@ pub const TEST_FOLDER: &str = "/.orpheus/test/suite/books";
 /// Reading-position changes before the state is written anyway (a power
 /// cut loses at most this many page turns).
 const SAVE_EVERY: u8 = 16;
+
+/// Card write commands one step makes at the most (BOOK-GAP, 2026-12-26):
+/// one sector and, for a sector of the FAT, its second copy. A card may
+/// take 200 ms for any of them, so a step with fifteen (the reading
+/// state's) was heard whatever its budget. Making a folder is the exception
+/// (a cluster zeroed): never beside music ([`Desk::mkdir`]).
+/// `tests/steps.rs` counts it.
+pub const STEP_WRITES: u32 = 2;
+/// Sectors a step may find changed and not yet written in the volume's
+/// cache of eight. The cache writes one back unasked only when all are
+/// changed, and no step changes more than the other five: so with more than
+/// this the next step writes one of them back and does nothing else.
+const HELD: usize = 3;
 
 /// Where the library looks for books.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -717,11 +730,52 @@ struct ConvJob {
     tables: [Option<File>; 3],
     toc_n: u32,
     eof: bool,
+    /// All text is made; the head waits for the text to be on the card.
+    end: Option<TextEnd>,
+    /// The scratch was taken away in the middle of an entry.
+    lost: bool,
+}
+
+/// What a finished conversion's head says.
+#[derive(Clone, Copy)]
+struct TextEnd {
+    text_len: u32,
+    toc_n: u32,
+    enc: u8,
+    lang: [u8; 4],
+}
+
+impl ConvJob {
+    /// The text up to the end of the file's sector: the first piece is
+    /// shorter by the head, every other one a sector written once (512
+    /// bytes from behind the head changed two sectors each).
+    async fn write_sector<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
+        let Some(nf) = self.norm.as_mut() else { return };
+        let n = 512 - (nf.position() % 512) as usize;
+        let _ = vol.write(nf, &self.out.b[..n]).await;
+        self.out.b.copy_within(n..self.out.n, 0);
+        self.out.n -= n;
+    }
+
+    /// The last text, less than two sectors.
+    async fn finish<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, end: TextEnd) {
+        if let Some(nf) = self.norm.as_mut() {
+            let _ = vol.write(nf, &self.out.b[..self.out.n]).await;
+        }
+        self.out.n = 0;
+        self.end = Some(end);
+    }
 }
 
 /// Page-index entries the layout job holds before writing (64 written at
-/// a time; a 64-byte piece of text adds at most 64).
+/// a time; a 32-byte piece of text adds at most 32).
 const TAIL: usize = 128;
+
+/// Characters a layout step asks the fonts for before it ends early: one
+/// may load two or more lines of paged code (0.2 ms each). With the last
+/// piece at most `COLD + 31`; a page of a new script costs more steps, a
+/// text in letters none after its first few.
+pub const COLD: u16 = 16;
 
 struct LayoutJob {
     pg: Paginator,
@@ -733,6 +787,8 @@ struct LayoutJob {
     tail: [Mark; TAIL],
     tail_n: usize,
     buf: [u8; 512],
+    /// The advances met so far.
+    memo: Memo,
     started: bool,
     /// Index sectors in the volume's cache, to be written back in steps of
     /// their own (else a later read's step wrote them).
@@ -864,6 +920,15 @@ pub struct Desk {
     dirs: u8,
     /// Dirty sectors to write back, one per step.
     flush: bool,
+    /// The same, without the volume's clean mark at the end: a file's head
+    /// says "not complete" on the card before the rest is written over what
+    /// the file held before.
+    settle: bool,
+    /// Changed sectors in the volume's cache after the last step ([`HELD`]).
+    held: usize,
+    /// The reading state is written; its progress goes into this library
+    /// record next.
+    progress: Option<(u16, u16)>,
     /// An EPUB's package named its title and author: its library record
     /// to rewrite (a step of its own).
     retitle: Option<(u16, MetaText<64>, MetaText<48>)>,
@@ -1177,6 +1242,9 @@ impl Desk {
             path: PathBuf::new(),
             dirs: 0,
             flush: false,
+            settle: false,
+            held: 0,
+            progress: None,
             retitle: None,
             orphans: [None, None, None, None, None],
             mkdir: true,
@@ -1196,6 +1264,9 @@ impl Desk {
         self.path.clear();
         self.dirs = 0;
         self.flush = false;
+        self.settle = false;
+        self.held = 0;
+        self.progress = None;
         self.retitle = None;
         self.orphans = [None, None, None, None, None];
         self.mkdir = true;
@@ -1242,8 +1313,24 @@ impl Desk {
     /// [`Desk::step_with`]'s order.
     #[must_use]
     pub fn next_kind(&self, sh: &Shelf) -> Option<Kind> {
+        let k = self.next_work(sh)?;
+        Some(if self.held > HELD { Kind::Write } else { k })
+    }
+
+    /// [`Desk::next_kind`] as the volume is now. A chore admitted for a kind
+    /// asks this before every step: a request that came after the last step
+    /// (the reader closed: its state is written) makes the next one another
+    /// kind than was said then.
+    pub fn kind_now<D: BlockDevice>(&mut self, sh: &Shelf, vol: &Volume<'_, D>) -> Option<Kind> {
+        self.held = vol.dirty_sectors();
+        self.next_kind(sh)
+    }
+
+    fn next_work(&self, sh: &Shelf) -> Option<Kind> {
         let b = &sh.book;
         if self.flush
+            || self.settle
+            || self.progress.is_some()
             || self.orphans.iter().any(Option::is_some)
             || (usize::from(self.dirs) < files::DIRS.len() && self.needs_dirs(sh))
             || sh.save.is_some()
@@ -1324,11 +1411,19 @@ impl Desk {
         self.retitle = None;
         let mkdir = self.mkdir;
         for _ in 0..max {
-            if !self.flush && self.orphans.iter().all(Option::is_none) && sh.save.is_none() {
+            if !self.flush
+                && self.orphans.iter().all(Option::is_none)
+                && sh.save.is_none()
+                && self.progress.is_none()
+            {
                 break;
             }
             if sh.save.is_some() {
                 self.save_state(sh, vol, t).await;
+                continue;
+            }
+            if self.progress.is_some() {
+                self.save_progress(vol).await;
                 continue;
             }
             if self.flush {
@@ -1351,6 +1446,9 @@ impl Desk {
     /// (the screens look again). `scratch` lends the EPUB job its inflate
     /// window and tables ([`Desk::needs_scratch`]): without it an EPUB
     /// waits for it.
+    ///
+    /// At most [`STEP_WRITES`] card write commands a step, a folder made
+    /// apart.
     pub async fn step_with<D: BlockDevice>(
         &mut self,
         sh: &mut Shelf,
@@ -1360,6 +1458,26 @@ impl Desk {
         scratch: Option<&mut [u8]>,
     ) -> bool {
         sh.steps = sh.steps.wrapping_add(1);
+        // Too many changed sectors in the cache (another task's too): one
+        // out, before a read pushes some out behind the step's back.
+        let changed = if vol.dirty_sectors() > HELD && self.next_work(sh).is_some() {
+            let _ = vol.write_back_one().await;
+            true
+        } else {
+            self.work_step(sh, vol, t, m, scratch).await
+        };
+        self.held = vol.dirty_sectors();
+        changed
+    }
+
+    async fn work_step<D: BlockDevice>(
+        &mut self,
+        sh: &mut Shelf,
+        vol: &mut Volume<'_, D>,
+        t: &mut StepMem,
+        m: &dyn Metrics,
+        scratch: Option<&mut [u8]>,
+    ) -> bool {
         // What the requests gave up: the open book's files and work, a
         // layout of other parameters (before anything reads them).
         if core::mem::take(&mut sh.drop_book) {
@@ -1371,6 +1489,11 @@ impl Desk {
         // 0. Write-back of what the last job left in the sector cache.
         if self.flush {
             self.flush = !matches!(vol.flush_step().await, Ok(true) | Err(_));
+            self.settle &= self.flush;
+            return true;
+        }
+        if self.settle {
+            self.settle = vol.write_back_one().await.unwrap_or(false);
             return true;
         }
         // Entries of files a job left.
@@ -1407,11 +1530,15 @@ impl Desk {
             self.save_state(sh, vol, t).await;
             return true;
         }
+        if self.progress.is_some() {
+            self.save_progress(vol).await;
+            return true;
+        }
         if let Some(rec) = stage_names(&mut self.retitle, &mut t.io) {
             if let Ok(mut lf) = vol.open(sh.lib.scope.library(), OpenMode::ReadWrite).await {
                 lf.set_position(files::lib_record_at(rec) + files::LIB_NAMES_AT as u64);
                 if vol.write(&mut lf, &t.io[..files::LIB_NAMES]).await.is_ok() {
-                    let _ = vol.flush_file(&mut lf).await;
+                    let _ = vol.write_entry(&mut lf).await;
                 }
             }
             self.flush = true;
@@ -1574,13 +1701,14 @@ impl Desk {
         let Work::Scan(job) = &mut self.work else { return false };
         if !job.started {
             job.started = true;
-            let Ok(mut f) = vol.open(scope.library(), OpenMode::Truncate).await else {
+            let Ok(mut f) = vol.open(scope.library(), OpenMode::Create).await else {
                 drop_work(&mut self.work, &mut self.orphans);
                 sh.lib.phase = LibPhase::Ready;
                 return true;
             };
             let _ = vol.write(&mut f, &[0u8; LIB_HEADER + LIB_ORDER]).await;
             job.lib = Some(f);
+            self.settle = true;
             match vol.open_dir(scope.root()).await {
                 Ok(c) => {
                     job.stack[0] = Some((c, 0));
@@ -1740,7 +1868,8 @@ impl Desk {
         if let Some(mut f) = job.lib.take() {
             f.set_position(0);
             let _ = vol.write(&mut f, head).await;
-            let _ = vol.flush_file(&mut f).await;
+            // (Written back by the steps after this one.)
+            let _ = vol.write_entry(&mut f).await;
         }
         lib.count = job.count;
         lib.found = job.count;
@@ -1875,11 +2004,32 @@ impl Desk {
     ) -> bool {
         let Work::Convert(job) = &mut self.work else { return false };
         let b = &mut sh.book;
+        // An EPUB without the scratch (music plays, or it was taken back):
+        // no card work at all. Music started into a conversion made it
+        // begin again at once, its files truncated and made anew beside the
+        // music, 3 to 4 card writes in one step, for a job that then waited
+        // for the scratch anyway (2026-12-26).
+        if b.format == Format::Epub && scratch.as_ref().is_none_or(|m| m.len() < crate::inflate::SCRATCH) {
+            job.lost |= matches!(&job.c, Parse::Epub(e) if e.holds_scratch());
+            // What the job has written so far goes out one sector a step:
+            // left in the cache, the next flush (the battery's log) wrote
+            // all of it at once.
+            self.flush = !core::mem::replace(&mut b.waiting, true) && vol.dirty_sectors() > 0;
+            return self.flush;
+        }
+        b.waiting = false;
+        if let Some(end) = job.end {
+            // The text is on the card before the head says it is complete.
+            if !vol.write_back_one().await.unwrap_or(false) {
+                self.close_text(b, vol, end).await;
+            }
+            return true;
+        }
         // The contents file in a step of its own, after the text's (both
         // in one step, with the head, were a 46-ms piece while music
         // played: an underrun, BOOK-1/2b).
         if !matches!(job.c, Parse::None) && job.norm.is_some() && job.toc.is_none() {
-            job.toc = vol.open(self.path.file(CACHE_DIR, b.id, "toc"), OpenMode::Truncate).await.ok();
+            job.toc = vol.open(self.path.file(CACHE_DIR, b.id, "toc"), OpenMode::Create).await.ok();
             if job.toc.is_none() {
                 b.phase = Phase::Failed;
                 drop_work(&mut self.work, &mut self.orphans);
@@ -1903,14 +2053,19 @@ impl Desk {
                 job.eof = n < job.inbuf.len();
                 begin_plain(&mut job.c, b.format, &job.inbuf[..n], job.eof);
             }
-            job.norm = vol.open(self.path.file(CACHE_DIR, b.id, "txt"), OpenMode::Truncate).await.ok();
+            job.norm = vol.open(self.path.file(CACHE_DIR, b.id, "txt"), OpenMode::Create).await.ok();
             let Some(norm) = job.norm.as_mut() else {
                 b.phase = Phase::Failed;
                 drop_work(&mut self.work, &mut self.orphans);
                 return true;
             };
-            // The header is written last (complete): zeros until then.
+            // The header is written last (complete): zeros until then, on
+            // the card before the text goes over an older one. (An older
+            // file is written over, not truncated: that wrote out the whole
+            // cache and freed its chain in one step. What it still holds
+            // after the new text's end is never read: `text_len`.)
             let _ = vol.write(norm, &[0u8; NORM_HEADER]).await;
+            self.settle = true;
             return true;
         }
         let Parse::Plain(c) = &mut job.c else { return false };
@@ -1930,11 +2085,7 @@ impl Desk {
             }
         }
         if job.out.n >= 512 {
-            if let Some(nf) = job.norm.as_mut() {
-                let _ = vol.write(nf, &job.out.b[..512]).await;
-            }
-            job.out.b.copy_within(512..job.out.n, 0);
-            job.out.n -= 512;
+            job.write_sector(vol).await;
             return true;
         }
         if job.in_at < job.in_n {
@@ -1957,36 +2108,39 @@ impl Desk {
             }
             job.toc_n += 1;
         }
-        let text_len = c.offset();
-        let enc = c.encoding() as u8;
-        b.lang = c.lang();
+        let end = TextEnd { text_len: c.offset(), toc_n: job.toc_n, enc: c.encoding() as u8, lang: c.lang() };
+        job.finish(vol, end).await;
+        true
+    }
+
+    /// The conversion's last step: the head, both files' entries.
+    async fn close_text<D: BlockDevice>(&mut self, b: &mut Book, vol: &mut Volume<'_, D>, end: TextEnd) {
+        let Work::Convert(job) = &mut self.work else { return };
         let (Some(mut nf), Some(mut tf)) = (job.norm.take(), job.toc.take()) else {
             b.phase = Phase::Failed;
             drop_work(&mut self.work, &mut self.orphans);
-            return true;
+            return;
         };
-        let _ = vol.write(&mut nf, &job.out.b[..job.out.n]).await;
         let h = NormHeader {
             format: b.format as u8,
-            encoding: enc,
+            encoding: end.enc,
             complete: true,
             src_size: b.src_size,
             src_stamp: b.src_stamp,
-            text_len,
-            toc_count: job.toc_n,
-            lang: b.lang,
+            text_len: end.text_len,
+            toc_count: end.toc_n,
+            lang: end.lang,
         };
         nf.set_position(0);
         let _ = vol.write(&mut nf, &h.encode()).await;
         let _ = vol.write_entry(&mut nf).await;
         let _ = vol.write_entry(&mut tf).await;
+        b.lang = end.lang;
         self.flush = true;
         self.norm = Some(nf);
         self.tocf = Some(tf);
-        let toc_n = job.toc_n;
         drop_work(&mut self.work, &mut self.orphans);
-        Self::ready(b, text_len, toc_n);
-        true
+        Self::ready(b, end.text_len, end.toc_n);
     }
 
     /// One piece of an EPUB's conversion ([`crate::epub`]): its scratch
@@ -2000,9 +2154,21 @@ impl Desk {
     ) -> bool {
         let Work::Convert(job) = &mut self.work else { return false };
         let b = &mut sh.book;
+        if core::mem::take(&mut job.lost) {
+            // Taken away in the middle of an entry: from the start, now
+            // that the scratch is back.
+            for f in
+                [job.norm.take(), job.toc.take()].into_iter().chain(job.tables.iter_mut().map(Option::take))
+            {
+                orphan(&mut self.orphans, f);
+            }
+            job.c = Parse::None;
+            job.out.n = 0;
+            return true;
+        }
         let Parse::Epub(e) = &mut job.c else { return false };
         if let Some(k) = job.tables.iter().position(Option::is_none) {
-            job.tables[k] = vol.open(files::EPUB_TABLES[k], OpenMode::Truncate).await.ok();
+            job.tables[k] = vol.open(files::EPUB_TABLES[k], OpenMode::Create).await.ok();
             if job.tables[k].is_none() {
                 b.phase = Phase::Failed;
                 drop_work(&mut self.work, &mut self.orphans);
@@ -2010,11 +2176,7 @@ impl Desk {
             return true;
         }
         if job.out.n >= 512 {
-            if let Some(nf) = job.norm.as_mut() {
-                let _ = vol.write(nf, &job.out.b[..512]).await;
-            }
-            job.out.b.copy_within(512..job.out.n, 0);
-            job.out.n -= 512;
+            job.write_sector(vol).await;
             return true;
         }
         let Some(toc) = job.toc.as_mut() else { return false };
@@ -2027,15 +2189,7 @@ impl Desk {
             // Nothing to do until the scratch is lent.
             Step::NeedScratch => false,
             Step::Lost => {
-                // Taken away in the middle of an entry: from the start.
-                for f in [job.norm.take(), job.toc.take()]
-                    .into_iter()
-                    .chain(job.tables.iter_mut().map(Option::take))
-                {
-                    orphan(&mut self.orphans, f);
-                }
-                job.c = Parse::None;
-                job.out.n = 0;
+                job.lost = true;
                 true
             }
             Step::Failed(_) => {
@@ -2045,29 +2199,10 @@ impl Desk {
             }
             Step::Done => {
                 let (text_len, toc_n, meta) = (e.text_len(), e.toc_n, *e.metadata());
-                let (Some(mut nf), Some(mut tf)) = (job.norm.take(), job.toc.take()) else {
-                    b.phase = Phase::Failed;
-                    drop_work(&mut self.work, &mut self.orphans);
-                    return true;
-                };
-                let _ = vol.write(&mut nf, &job.out.b[..job.out.n]).await;
                 let mut lang = [0u8; 4];
                 let l = meta.language.as_str().as_bytes();
                 lang[..l.len().min(4)].copy_from_slice(&l[..l.len().min(4)]);
-                let h = NormHeader {
-                    format: Format::Epub as u8,
-                    encoding: 0,
-                    complete: true,
-                    src_size: b.src_size,
-                    src_stamp: b.src_stamp,
-                    text_len,
-                    toc_count: toc_n,
-                    lang,
-                };
-                nf.set_position(0);
-                let _ = vol.write(&mut nf, &h.encode()).await;
-                let _ = vol.write_entry(&mut nf).await;
-                let _ = vol.write_entry(&mut tf).await;
+                job.finish(vol, TextEnd { text_len, toc_n, enc: 0, lang }).await;
                 // The package's title and author in the library (the
                 // search may have had only the file name), next step.
                 if !meta.title.is_empty() {
@@ -2081,12 +2216,6 @@ impl Desk {
                         row.author = meta.author;
                     }
                 }
-                b.lang = lang;
-                self.flush = true;
-                self.norm = Some(nf);
-                self.tocf = Some(tf);
-                drop_work(&mut self.work, &mut self.orphans);
-                Self::ready(b, text_len, toc_n);
                 true
             }
         }
@@ -2118,26 +2247,15 @@ impl Desk {
         let data = &t.io[..STATE_BYTES];
         let path = self.path.file(BOOKS_DIR, id, "pos");
         // In place when it exists (one sector, nothing allocated).
-        let mut done = false;
-        if let Ok(mut f) = vol.open(path, OpenMode::ReadWrite).await
-            && vol.rewrite(&mut f, data).await.unwrap_or(false)
-        {
-            done = vol.write_entry(&mut f).await.is_ok();
-        }
-        if !done
-            && let Ok(mut f) = vol.open(path, OpenMode::Truncate).await
-            && vol.write(&mut f, data).await.is_ok()
-        {
-            let _ = vol.flush_file(&mut f).await;
-        }
-        // The library's progress for this book.
-        // (Only the owner's books get here: the suite's are `ram_only`.)
-        if let Ok(mut lf) = vol.open(LIBRARY_PATH, OpenMode::ReadWrite).await {
-            lf.set_position(files::lib_record_at(rec) + LIB_PROGRESS_AT as u64);
-            if vol.write(&mut lf, &progress.to_le_bytes()).await.is_ok() {
-                let _ = vol.flush_file(&mut lf).await;
+        if let Ok(mut f) = vol.open(path, OpenMode::Create).await {
+            if !vol.rewrite(&mut f, data).await.unwrap_or(false) {
+                let _ = vol.write(&mut f, data).await;
             }
+            let _ = vol.write_entry(&mut f).await;
         }
+        // The library's progress for this book, in a step of its own.
+        // (Only the owner's books get here: the suite's are `ram_only`.)
+        self.progress = Some((rec, progress));
         self.flush = true;
         if let Some(k) = row.checked_sub(sh.lib.first)
             && k < u16::from(sh.lib.loaded)
@@ -2145,6 +2263,18 @@ impl Desk {
         {
             row.progress = progress;
         }
+    }
+
+    /// The progress of the reading state written last, in the library.
+    async fn save_progress<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
+        let Some((rec, progress)) = self.progress.take() else { return };
+        if let Ok(mut lf) = vol.open(LIBRARY_PATH, OpenMode::ReadWrite).await {
+            lf.set_position(files::lib_record_at(rec) + LIB_PROGRESS_AT as u64);
+            if vol.write(&mut lf, &progress.to_le_bytes()).await.is_ok() {
+                let _ = vol.write_entry(&mut lf).await;
+            }
+        }
+        self.flush = true;
     }
 
     async fn load_toc<D: BlockDevice>(&mut self, sh: &mut Shelf, vol: &mut Volume<'_, D>, first: u32) {
@@ -2443,7 +2573,10 @@ impl Desk {
                 return true;
             }
             self.unindexed = None;
-            let Ok(idx) = vol.open(path, OpenMode::Truncate).await else {
+            // (An older one is written over: its head says "not complete"
+            // on the card first, and entries are read only as far as this
+            // layout or its head says.)
+            let Ok(idx) = vol.open(path, OpenMode::Create).await else {
                 b.complete = true;
                 return true;
             };
@@ -2492,16 +2625,18 @@ impl Desk {
                 b.complete = true;
                 return true;
             }
-            // In pieces of 64 bytes: each adds at most 64 entries.
+            // In pieces of 32 bytes: each adds at most 32 entries, and asks
+            // the fonts for at most 32 characters.
             let mut done = 0;
+            let w = Widths::new(m, &mut job.memo);
             while done < n {
-                if job.tail_n >= chunk {
+                if job.tail_n >= chunk || w.asked() >= COLD {
                     // Not all taken: the rest next time (pos tells).
                     break;
                 }
-                let end = (done + 64).min(n);
+                let end = (done + 32).min(n);
                 let (tail, tail_n) = (&mut job.tail, &mut job.tail_n);
-                job.pg.feed(&job.buf[done..end], m, &mut |mk| {
+                job.pg.feed(&job.buf[done..end], &w, &mut |mk| {
                     if let Some(s) = tail.get_mut(*tail_n) {
                         *s = mk;
                         *tail_n += 1;
@@ -2518,7 +2653,7 @@ impl Desk {
         }
         // The end: the last pages, all entries, the header.
         let (tail, tail_n) = (&mut job.tail, &mut job.tail_n);
-        job.pg.finish(m, &mut |mk| {
+        job.pg.finish(&Widths::new(m, &mut job.memo), &mut |mk| {
             if let Some(s) = tail.get_mut(*tail_n) {
                 *s = mk;
                 *tail_n += 1;
@@ -2595,6 +2730,8 @@ fn begin_convert(w: &mut Work, src: File) {
         tables: [None, None, None],
         toc_n: 0,
         eof: false,
+        end: None,
+        lost: false,
     });
 }
 
@@ -2609,6 +2746,7 @@ fn begin_layout(w: &mut Work, p: Params, key: u32, idx: File, norm: File) {
         tail: [Mark::START; TAIL],
         tail_n: 1,
         buf: [0; 512],
+        memo: Memo::EMPTY,
         started: false,
         dirty: false,
     });

@@ -496,6 +496,29 @@ pub struct Stats {
     pub bank_switches: u32,
 }
 
+/// Whose fault it was, from the stacked xPSR: a step of card work beside
+/// music shares its time (and the cache) with the other two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// Thread mode: UI, USB, sensor.
+    Thread,
+    /// The RT executor's interrupt, number `rt`: audio and card work.
+    Rt,
+    /// Another interrupt.
+    Irq,
+}
+
+impl By {
+    #[inline]
+    pub const fn of(xpsr: u32, rt: u16) -> By {
+        match xpsr & 0x1FF {
+            0 => By::Thread,
+            n if n == 16 + rt as u32 => By::Rt,
+            _ => By::Irq,
+        }
+    }
+}
+
 const NO_PAGE: u16 = 0xFFFF;
 const RO_TAG: u16 = 0x100;
 const BANK_TAG: u16 = 0x200;
@@ -1109,5 +1132,15 @@ mod tests {
         assert_eq!(map.region, FIRST_POOL_REGION);
         let Action::Load { map, .. } = c.fault(code_page_va(21), 0) else { panic!() };
         assert_eq!(map.region, FIRST_POOL_REGION + 1);
+    }
+
+    /// The interrupted code's exception number; flags and the IT bits
+    /// above it do not count.
+    #[test]
+    fn whose_fault() {
+        assert_eq!(By::of(0x6100_0000, 7), By::Thread);
+        assert_eq!(By::of(0x2100_0017, 7), By::Rt);
+        assert_eq!(By::of(0x2100_0018, 7), By::Irq);
+        assert_eq!(By::of(0x0700_FC00, 7), By::Thread);
     }
 }

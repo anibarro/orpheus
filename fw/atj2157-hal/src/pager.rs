@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 #[cfg(feature = "cold-code")]
 use orpheus_pager::bounce::{self, FETCH_HALFWORDS, SLOT_HALFWORDS};
 #[cfg(feature = "paging")]
-use orpheus_pager::{Action, Banks, PagerCore, RegionMap};
+use orpheus_pager::{Action, Banks, By, PagerCore, RegionMap};
 #[cfg(feature = "code-banks")]
 use orpheus_pager::{FIRST_POOL_REGION, POOL_REGIONS};
 use orpheus_pager::{LinkMap, mpu};
@@ -37,6 +37,12 @@ pub static LOAD_ERRORS: AtomicU32 = AtomicU32::new(0);
 /// Cycles of T0 (µs) spent loading lines, and the worst single load.
 pub static LOAD_US: AtomicU32 = AtomicU32::new(0);
 pub static LOAD_MAX_US: AtomicU32 = AtomicU32::new(0);
+/// Lines loaded for thread mode and for interrupts other than the RT
+/// executor's; the rest of [`stats`]' `loads` is the RT executor's.
+#[cfg(feature = "paging")]
+static LOADS_THREAD: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "paging")]
+static LOADS_IRQ: AtomicU32 = AtomicU32::new(0);
 /// Set by [`arm_deny`]: region 7 is SRAM3's RAM half, not the stack guard
 /// (`rt::enable_stack_guard` then uses the DWT and the canary).
 static ARMED: AtomicBool = AtomicBool::new(false);
@@ -272,6 +278,14 @@ pub fn stats() -> orpheus_pager::Stats {
     unsafe { (*CORE.0.get()).stats() }
 }
 
+/// Lines loaded: all, for thread mode, for interrupts other than the RT
+/// executor's.
+#[cfg(feature = "paging")]
+#[must_use]
+pub fn loads_by() -> [u32; 3] {
+    [stats().loads, LOADS_THREAD.load(Ordering::Relaxed), LOADS_IRQ.load(Ordering::Relaxed)]
+}
+
 /// The fault log keeps link addresses in 22 bits: it must mean the same
 /// banks as the pager.
 const _: () = {
@@ -483,6 +497,12 @@ fn page_fault(frame: *mut u32, exc_return: u32, ipsr: u32, s: MemStatus) {
             // covers (the core unmapped it).
             let ok = unsafe { read_line(store + nor_offset, phys) };
             let dt = crate::time::now_us_raw().wrapping_sub(t0);
+            // SAFETY: word 7 of the stacked frame is the xPSR.
+            match By::of(unsafe { core::ptr::read_volatile(frame.add(7)) }, crate::executor::RT_IRQ) {
+                By::Rt => {}
+                By::Thread => LOADS_THREAD.store(LOADS_THREAD.load(Ordering::Relaxed) + 1, Ordering::Relaxed),
+                By::Irq => LOADS_IRQ.store(LOADS_IRQ.load(Ordering::Relaxed) + 1, Ordering::Relaxed),
+            }
             LOAD_US.fetch_add(dt, Ordering::Relaxed);
             LOAD_MAX_US.fetch_max(dt, Ordering::Relaxed);
             if ok {

@@ -184,6 +184,8 @@ then passed with it).
 | Now Playing woke the UI 17-20 times a second whatever it showed, the screen off as well: 288 MHz for an MP3 that takes 96 on Home (as old as the screen) | 12-26 | PWR-3 | `orpheus-ui` `shell::tests::regress_now_playing_woke_the_ui_twenty_times_a_second`, `sim/tests/apps.rs` `regress_now_playing_moved_all_the_time` | new |
 | Toasts were cut off ("Could not be cha..."): one line for texts that need two | 12-26 | UI-4b | `orpheus-apps` `tests::regress_toasts_were_cut_off` (every text Orpheus shows as a toast) | new |
 | "Усиление входа +3 дБ" lost its unit: 32 bytes for the text, hidden by the "…" of the one-line toast | 12-26 | UI-4b | golden `recorder_gain_*_cyrillic` | new |
+| `dev slots` left a running player in USB recovery, which looked like a crash | 12-26 | T-2 | `regress_dev_slots_left_the_player_in_recovery` (xtask) | new |
+| `dev results` showed a fault record of the day before as if it were new | 12-26 | T-5 | `regress_an_old_fault_record_looked_new` (xtask) | new |
 | Back in Files while music played, the focus was on the first row: the folder is read again in pieces, and the old row was looked for only in the first | 12-26 | UI-4b | `sim/tests/media.rs` `regress_files_lost_its_row_while_the_folder_was_read_again` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)

@@ -20,6 +20,7 @@ mod suite;
 mod usage;
 mod usbimage;
 mod usbtest;
+mod visit;
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -67,8 +68,12 @@ cargo xtask dev <subcommand>
                                 (developer channel, inactive slot, no ADFU; UPD-1);
                                 --stop-after: write that much, then abort (timing the
                                 write path; with `prof --during`)
-  slots                          ADFU: what full slots A and B hold, and which slot
-                                stage 2 started last (and after which failed, T-6)
+  slots [--stay]                 ADFU: what full slots A and B hold, and which slot
+                                stage 2 started last (and after which failed, T-6).
+                                LEAVES THE FIRMWARE, as results, peek, dump, nordump,
+                                save-rockbox and restore --verify do: a running player
+                                goes to USB recovery, is read and started again
+                                (--stay: left there, for several reads)
   switch-slot                    ADFU: start the other slot next (recovery after an
                                 update that keeps failing to start)
   install-stage2                 replace stage 2 at 0x7DF400 (keeps the vendor record copy)
@@ -111,14 +116,16 @@ cargo xtask dev <subcommand>
   otp-add 'otpauth://…'         PROVISION one authenticator account (the
                                 Authenticator must be unlocked; confirm on the player)
   cmd 'play /x.mp3' [--wait S]  firmware test command, then print the reply
-  results                       read result block, fault record and log ring
-  peek ADDR [N]                 read words (switches the player to ymon)
+  results [--stay]              read result block, fault record (it says whether the
+                                record is of the last start or older) and log ring
+                                (through recovery, see slots)
+  peek ADDR [N] [--stay]        read words (through recovery, see slots)
   mem ADDR [N]                  read words from the running firmware
                                 (developer channel; stays in the firmware)
   poke ADDR VALUE               write one word (ADFU/ymon)
-  dump ADDR LEN OUT             read memory to a file
+  dump ADDR LEN OUT [--stay]    read memory to a file (through recovery, see slots)
   shot OUT.png                  screenshot of the frame buffer
-  nordump ADDR LEN OUT          read NOR (raw)
+  nordump ADDR LEN OUT [--stay] read NOR (raw; through recovery, see slots)
   backup-verify                 check the vendor NOR backups
   save-rockbox                  dump the installed Rockbox region of NOR to target/orpheus/
   restore rockbox [--verify]    write the saved Rockbox region back (--verify: compare only)
@@ -277,6 +284,10 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         usage::Verdict::Refuse(why) => bail!("{why}; nothing sent\n{}", usage::help_of(HELP, &sub)),
     }
     let _lock = DeviceLock::take()?;
+    if visit::reads_in_recovery(&sub, args.rest()) {
+        let stay = args.flag("stay");
+        return visit::run(&sub, stay, || dispatch(&sub, args));
+    }
     dispatch(&sub, args)
 }
 

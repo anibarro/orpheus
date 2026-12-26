@@ -261,6 +261,8 @@ then passed with it).
 | Ogg Vorbis with a page missing: between two pages that both began in the middle of a packet, halves of two packets were decoded as one (noise), and a rest without its beginning was taken for a packet | 12-26 | VER-2 | `orpheus-ogg` `tests::ranges::regress_a_missing_page_costs_its_packets_only`, `orpheus-codec-vorbis` `tests::regress_a_missing_page_is_a_gap_not_noise` | new |
 | MP3 files joined with `cat` ended where the first one's Info tag counts to | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_joined_files_ended_with_the_first` | new |
 | Library: 0:00 for an MP3 whose Info tag counts 0 frames; a file with frame checksums taken for one of constant rate; joined files with the length of the first | 12-26 | VER-2 | `orpheus-meta` `length::tests::regress_mpeg_lengths_the_decoder_knew_better` | new |
+| A WAV at 96 kHz kept 288 MHz with 56 % idle for as long as it played: the trial raised the clock and the step down asked for more room than 192 MHz has | 12-26 | DSP-96 | `orpheus-power` `governor::tests::regress_max_was_kept_after_the_trial` | new |
+| Above 1× a track that keeps up on average but is late by parts of a half (Vorbis at 2×: 18 to 22 losses in 8 s) played on broken: the fall-back counted only whole halves | 12-26 | DSP-96 | `orpheus-power` `governor::tests::regress_broken_sound_above_1x_played_on` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

@@ -55,7 +55,7 @@ fn make_a_beat_save_it_and_open_it_again() {
     let file = read(&mut s.sys.media, "/.orpheus/seq/SEQ01.OSQ").expect("saved");
     assert!(file.starts_with(b"OSQ1"));
     run(&mut s, "back wait:50");
-    assert!(!s.sys.seq().seq.playing(), "leaving the app stops it");
+    assert!(s.sys.studio().is_none(), "leaving the app stops and closes it");
     // The player starts again: the studio is new, the card the same.
     s.sys.seq = SimSeq::default();
     run(&mut s, &format!("goto:Home {LIST} down ok wait:50 expect-screen:SeqGrid"));
@@ -183,12 +183,12 @@ fn delete_and_save_failure() {
     let mut s = sim(&format!("{DEMO} set:seqfail=on menu down*8 ok"));
     assert_eq!(s.sys.seq_result(), SeqResult::Failed);
     run(&mut s, "set:seqfail=off back wait:50 expect-screen:Sequencer");
-    assert_eq!(s.sys.seq().list.items().len(), 1);
+    assert_eq!(s.sys.seq_list().items().len(), 1);
     // The list comes back with the project focused.
     run(&mut s, "menu ok wait:50");
-    assert!(s.sys.seq().list.items().is_empty());
+    assert!(s.sys.seq_list().items().is_empty());
     assert!(read(&mut s.sys.media, "/.orpheus/seq/SEQ01.OSQ").is_none());
-    assert_eq!(s.sys.seq().open, None);
+    assert!(s.sys.studio().is_none_or(|x| x.open.is_none()));
 }
 
 // ------------------------------------------------------------ SEQ-2
@@ -483,4 +483,110 @@ mod settings_effects {
         assert_eq!(clicks(0), (0, 2), "off: silent while playing, clicks when stopped");
         assert_eq!(clicks(1), (2, 2), "on: clicks while playing too");
     }
+}
+
+// ------------------------------------------------------------ SEQ-FW: as the player does it
+
+/// The toast on the screen (empty: none).
+fn toast(s: &mut AppSim) -> String {
+    let mut d = orpheus_ui::a11y::Desc::default();
+    s.shell.describe(&mut s.sys, &mut d);
+    d.toast.as_str().to_string()
+}
+
+/// The player answers later (its card task): New and Open leave the list
+/// on the screen until the project is there; Back meanwhile leaves the app
+/// and nothing stays open; Save says so when it is done.
+#[test]
+fn answers_that_come_later() {
+    let mut s = sim("set:seq=on set:seqdemo=1 goto:Sequencer wait:50 set:seqlate=on down ok wait:10");
+    assert_eq!((s.screen(), s.sys.studio().is_none()), ("Sequencer", true));
+    run(&mut s, "wait:200 expect-screen:SeqGrid");
+    assert_eq!(s.sys.seq().project.name(), "Night Bus");
+    run(&mut s, "ok menu down*8 ok wait:10");
+    assert_eq!(toast(&mut s), "");
+    assert_eq!(s.sys.seq_result(), SeqResult::None);
+    run(&mut s, "wait:200");
+    assert_eq!(toast(&mut s), "Saved");
+    assert!(!s.sys.seq().dirty());
+    // A new project: named and saved once there is room for it.
+    run(&mut s, "back wait:200 expect-screen:Sequencer up ok wait:10 expect-screen:Sequencer");
+    run(&mut s, "wait:400 expect-screen:SeqGrid");
+    assert_eq!((s.sys.seq().project.name(), s.sys.seq().open), ("Beat 2", Some(2)));
+    run(&mut s, "back wait:50 back wait:300");
+    assert!(s.sys.studio().is_none());
+    assert_eq!(s.sys.seq_list().items().len(), 2);
+    // Away before the answer.
+    run(&mut s, "goto:Home goto:Sequencer wait:200 down ok back wait:500");
+    assert_eq!((s.screen(), s.sys.studio().map(|x| x.open)), ("Home", None));
+}
+
+/// Music needs the memory the project is in on the player: the edits are
+/// saved, the project is closed, its screens go back to the list, which
+/// opens it again as it was. Opening a project stops the music.
+#[test]
+fn music_takes_the_memory_and_the_work_is_kept() {
+    for screen in ["", "menu down ok wait:50 expect-screen:SeqTransport", "menu down*11 ok ok wait:50"] {
+        let mut s = sim(&format!("{DEMO} next*2 ok menu ok wait:500 {screen}"));
+        let want = s.sys.seq().project.clone();
+        assert!(s.sys.seq().seq.playing() && s.sys.seq().dirty());
+        run(&mut s, "set:queue=takk wait:200 expect-screen:Sequencer");
+        assert!(s.sys.studio().is_none());
+        assert_eq!(s.sys.media.state().source, orpheus_ui::event::Source::Playing);
+        run(&mut s, "ok wait:200");
+        assert_eq!(s.screen(), "SeqGrid");
+        assert_ne!(s.sys.media.state().source, orpheus_ui::event::Source::Playing);
+        let got = &s.sys.seq().project;
+        for pat in 0..orpheus_seq::model::PATTERNS {
+            assert_eq!(got.pattern(pat), want.pattern(pat), "pattern {pat}");
+        }
+    }
+}
+
+/// An export that takes its time shows how far it is and makes the file
+/// the immediate one makes; an edit or Play ends it without a file.
+#[test]
+fn export_under_way() {
+    const WAV: &str = "/.orpheus/seq/SEQ01.WAV";
+    const EXPORT: &str = "menu down*11 ok down*2 ok";
+    let mut a = sim(&format!("{SONG} {EXPORT} wait:100"));
+    let want = read(&mut a.sys.media, WAV).expect("the WAV");
+    let mut s = sim(&format!("{SONG} set:seqlate=on {EXPORT} wait:400"));
+    let pc = s.sys.seq_progress().expect("under way");
+    assert!((1..50).contains(&pc), "{pc} %");
+    assert_eq!(toast(&mut s), "Exporting…");
+    run(&mut s, "wait:20000");
+    assert_eq!((s.sys.seq_progress(), s.sys.seq_result()), (None, SeqResult::Done));
+    assert!(read(&mut s.sys.media, WAV).expect("the WAV") == want);
+    // Plays afterwards as before.
+    run(&mut s, "menu ok wait:300");
+    assert!(s.sys.seq().seq.hits() > 0);
+    for end in ["ok", "menu ok"] {
+        let mut s = sim(&format!("{SONG} set:seqlate=on {EXPORT} wait:600 {end} wait:300"));
+        assert_eq!((s.sys.seq_progress(), s.sys.seq_result()), (None, SeqResult::Failed), "{end}");
+        assert_eq!(toast(&mut s), "Could not export");
+        assert!(read(&mut s.sys.media, WAV).is_none(), "{end}: no file");
+    }
+}
+
+/// Leaving with work that cannot be saved: Back says so and stays; a second
+/// Back leaves without it.
+#[test]
+fn leaving_with_a_card_that_fails() {
+    let mut s = sim(&format!("{DEMO} ok set:seqfail=on back wait:50 expect-screen:Sequencer back wait:50"));
+    assert_eq!(toast(&mut s), "Could not save");
+    assert_eq!(s.screen(), "Sequencer");
+    assert!(s.sys.seq().dirty());
+    run(&mut s, "back wait:50");
+    assert_ne!(s.screen(), "Sequencer");
+    assert!(s.sys.studio().is_none());
+}
+
+/// The settings open from the list with no project there.
+#[test]
+fn settings_without_a_project() {
+    let mut s = sim(&format!("{LIST} menu ok wait:50 expect-screen:SeqSettings"));
+    assert!(s.sys.studio().is_none());
+    run(&mut s, "down*3 ok wait:100");
+    assert_eq!(s.sys.settings.get(orpheus_apps::seq::id::METRONOME), 1);
 }

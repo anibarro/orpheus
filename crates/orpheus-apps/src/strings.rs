@@ -1182,6 +1182,8 @@ strings! {
     SeqNoFill = "None",
     #[cfg(feature = "seq")]
     SeqMore = "More",
+    #[cfg(feature = "seq")]
+    SeqExporting = "Exporting…",
     // A11Y-1: the screen reader's settings, behind `screen-reader` (in the
     // firmware by default since PG-2, with the speech voice), after the
     // Sequencer's block for the same reason as it.

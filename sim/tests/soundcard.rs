@@ -446,7 +446,8 @@ mod one_output {
         ended(&s);
         s.sys.sound_card_request(Request::Start);
         run(&mut s, "wait:100");
-        assert!(!s.sys.seq().seq.playing() && info(&s).phase.is_on());
+        // Its memory is the sound card's now: saved and closed.
+        assert!(s.sys.studio().is_none() && info(&s).phase.is_on());
     }
 
     /// An alarm: the card and its streams stay, the alarm sounds instead of

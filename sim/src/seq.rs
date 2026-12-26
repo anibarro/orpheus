@@ -12,6 +12,14 @@
 //! and whether the screen is on — the screen-off path of the firmware's
 //! synth task.
 //!
+//! The project is there when the player has it (05 §7.16 "On the player"):
+//! from New or Open until Close, or until something else needs the memory
+//! it lies in there ([`SimSeq::give_way`]); it is saved first.
+//!
+//! Requests are answered at once, except with `set:seqlate=on`: then as on
+//! the player, one after the other, [`LATE_MS`] each, an export in
+//! [`EXPORT_MS`] steps with its progress.
+//!
 //! Script hooks (`set:`): `seq=on|off` puts the Sequencer on Home (off by
 //! default: not on the player yet); `seqdemo=1` writes the demo project
 //! ("Night Bus", `orpheus_seq::demo::beat`) to the card as the next free
@@ -21,12 +29,16 @@
 //! `seqdry=on|off` plays without the engine (the notes only: the settings
 //! matrix's fast journeys).
 
-use orpheus_apps::seq::SeqResult;
+use std::collections::VecDeque;
+
+use orpheus_apps::seq::{SeqRequest, SeqResult};
 use orpheus_fs::host::block_on;
 use orpheus_fs::{DirEntry, OpenMode};
-use orpheus_seq::export::{self, WavExport};
+use orpheus_seq::export::{self, WavExport, WavRun};
 use orpheus_seq::file::{self, MAX_FILE};
-use orpheus_seq::{DIR, Project, StepLen, Studio, demo, file_name, midi_name, parse_file_name, wav_name};
+use orpheus_seq::{
+    DIR, Project, ProjectList, StepLen, Studio, demo, file_name, midi_name, parse_file_name, wav_name,
+};
 use orpheus_synth::Engine;
 
 use crate::media::Media;
@@ -37,9 +49,31 @@ pub const RATE: u32 = 48_000;
 const TAIL: u64 = RATE as u64;
 /// Render block, frames.
 const BLOCK: usize = 1024;
+/// `set:seqlate=on`: how long a request takes, ms.
+pub const LATE_MS: u64 = 150;
+/// … and a step of an export, which renders a second of the song.
+pub const EXPORT_MS: u64 = 100;
+
+/// An export under way (`set:seqlate=on`), on the open project's player.
+struct Exporting {
+    run: WavRun,
+    engine: Box<Engine>,
+    pcm: Vec<i16>,
+    no: u8,
+}
 
 pub struct SimSeq {
+    /// The project's memory; the screens see it while [`SimSeq::here`].
     pub studio: Box<Studio>,
+    /// A project is open.
+    pub here: bool,
+    /// The saved projects.
+    pub list: ProjectList,
+    /// `set:seqlate=on`: requests take their time.
+    pub late: bool,
+    queue: VecDeque<(SeqRequest, StepLen)>,
+    due: u64,
+    export: Option<Exporting>,
     engine: Box<Engine>,
     /// The last request's outcome.
     pub result: SeqResult,
@@ -67,6 +101,12 @@ impl Default for SimSeq {
     fn default() -> Self {
         SimSeq {
             studio: Box::new(Studio::new(RATE)),
+            here: false,
+            list: ProjectList::EMPTY,
+            late: false,
+            queue: VecDeque::new(),
+            due: 0,
+            export: None,
             engine: Box::new(Engine::new(RATE, 1)),
             result: SeqResult::None,
             frames: 0,
@@ -92,11 +132,151 @@ fn named(name: &[u8; 9]) -> String {
 }
 
 impl SimSeq {
+    /// A request of the screens; true: it is answered.
+    pub fn request(&mut self, media: &mut Media, r: SeqRequest, step_len: StepLen) -> bool {
+        if self.late {
+            self.queue.push_back((r, step_len));
+            self.result = SeqResult::None;
+            self.due = self.due.max(LATE_MS);
+            return false;
+        }
+        self.result = self.serve(media, r, step_len);
+        true
+    }
+
+    fn serve(&mut self, media: &mut Media, r: SeqRequest, step_len: StepLen) -> SeqResult {
+        match r {
+            SeqRequest::List => {
+                self.read_list(media);
+                SeqResult::Done
+            }
+            SeqRequest::New => {
+                self.give_way(media);
+                self.studio.init(RATE);
+                self.here = true;
+                SeqResult::Done
+            }
+            SeqRequest::Open(no) => {
+                self.give_way(media);
+                let r = self.open(media, no);
+                self.here = r == SeqResult::Done;
+                r
+            }
+            SeqRequest::Save => self.save(media),
+            SeqRequest::Delete(no) => self.delete(media, no),
+            SeqRequest::ExportWav | SeqRequest::ExportMidi => {
+                self.export(media, r == SeqRequest::ExportWav, step_len)
+            }
+            SeqRequest::Close => {
+                let ok = self.give_way(media);
+                if ok { SeqResult::Done } else { SeqResult::Failed }
+            }
+        }
+    }
+
+    /// The memory is needed for something else (or the app is left): the
+    /// project saved if it changed, and gone. False: it could not be saved.
+    pub fn give_way(&mut self, media: &mut Media) -> bool {
+        self.studio.seq.stop();
+        self.export = None;
+        let ok = !self.here || !self.studio.dirty() || self.save(media) == SeqResult::Done;
+        self.here = false;
+        ok
+    }
+
+    /// The export's progress, per cent.
+    #[must_use]
+    pub fn progress(&self) -> Option<u8> {
+        let x = self.export.as_ref()?;
+        Some((x.run.done_frames() * 100 / x.run.total_frames().max(1)) as u8)
+    }
+
+    /// `set:seqlate=on`: the requests, `ms` later. True: one was answered.
+    pub fn late(&mut self, media: &mut Media, ms: u64) -> bool {
+        let mut left = ms;
+        let mut answered = false;
+        answered |= self.export_ended();
+        while !self.queue.is_empty() || self.export.is_some() {
+            if left < self.due {
+                self.due -= left;
+                break;
+            }
+            left -= self.due;
+            self.due = 0;
+            if self.export.is_some() {
+                match self.export_step(media) {
+                    None => self.due = EXPORT_MS,
+                    Some(r) => {
+                        self.result = r;
+                        answered = true;
+                    }
+                }
+                continue;
+            }
+            let Some((r, step_len)) = self.queue.pop_front() else { break };
+            if r == SeqRequest::ExportWav && self.here && self.studio.open.is_some() {
+                self.studio.seq.stop();
+                self.export = Some(Exporting {
+                    run: WavRun::start(&mut self.studio.seq, &self.studio.project, RATE, step_len),
+                    engine: Box::new(Engine::new(RATE, 1)),
+                    pcm: Vec::new(),
+                    no: self.studio.open.unwrap_or(1),
+                });
+                self.due = EXPORT_MS;
+                continue;
+            }
+            let done = self.serve(media, r, step_len);
+            if self.queue.is_empty() {
+                self.result = done;
+            }
+            answered = true;
+            self.due = if self.queue.is_empty() { 0 } else { LATE_MS };
+        }
+        answered
+    }
+
+    /// A second of the export's song; its outcome when it is over. An edit
+    /// or a stop ends it, and there is no file then.
+    fn export_step(&mut self, media: &mut Media) -> Option<SeqResult> {
+        let mut x = self.export.take()?;
+        let st = &mut *self.studio;
+        let at = x.pcm.len();
+        x.pcm.resize(at + 2 * RATE as usize, 0);
+        let n = x.run.render(&mut st.seq, &st.project, &mut x.engine, &mut x.pcm[at..]);
+        x.pcm.truncate(at + 2 * n);
+        if !x.run.finished() {
+            self.export = Some(x);
+            return None;
+        }
+        let mut d = x.run.header().to_vec();
+        d.extend(x.pcm.iter().flat_map(|s| s.to_le_bytes()));
+        let ok = !self.fail && write(media, &named(&wav_name(x.no)), &d);
+        st.seq.init(RATE);
+        Some(if ok { SeqResult::Done } else { SeqResult::Failed })
+    }
+
+    /// Whether the UI ended the export (Play, Stop or an edit).
+    fn export_ended(&mut self) -> bool {
+        let st = &self.studio;
+        let gone = self.export.as_ref().is_some_and(|x| x.run.disturbed(&st.seq, &st.project));
+        if gone {
+            self.export = None;
+            self.studio.seq.init(RATE);
+            self.result = SeqResult::Failed;
+        }
+        gone
+    }
+
     /// Let `ms` of simulated time pass: render it while playing.
     pub fn advance(&mut self, ms: u64) {
         let start = self.ms * u64::from(RATE) / 1000;
         self.ms += ms;
         let end = self.ms * u64::from(RATE) / 1000;
+        if !self.here || self.export.is_some() {
+            // (The export has the player.)
+            self.tail = 0;
+            return;
+        }
         let mut n = end - start;
         if self.studio.seq.busy() {
             self.tail = TAIL;
@@ -172,8 +352,8 @@ impl SimSeq {
 
     /// Write the SEQ-2 demo song as the next free file (`set:seqsong=1`).
     pub fn add_song(&mut self, media: &mut Media) -> Option<u8> {
-        self.list(media);
-        let no = self.studio.list.free_no()?;
+        self.read_list(media);
+        let no = self.list.free_no()?;
         let mut p = Box::new(Project::NEW);
         demo::song(&mut p);
         let mut buf = vec![0u8; MAX_FILE];
@@ -182,8 +362,8 @@ impl SimSeq {
     }
 
     /// Read the project list from the card.
-    pub fn list(&mut self, media: &mut Media) {
-        self.studio.list.clear();
+    pub fn read_list(&mut self, media: &mut Media) {
+        self.list.clear();
         let vol = media.volume();
         let Ok(mut cur) = block_on(vol.open_dir(DIR)) else { return };
         let mut e = DirEntry::new();
@@ -199,7 +379,7 @@ impl SimSeq {
             if let Some(d) = crate::games::read(media, &path(no))
                 && let Ok(name) = file::peek_name(&d)
             {
-                self.studio.list.put(no, name);
+                self.list.put(no, name);
             }
         }
     }
@@ -220,7 +400,7 @@ impl SimSeq {
 
     /// Save the open project (a new one takes the lowest free number).
     pub fn save(&mut self, media: &mut Media) -> SeqResult {
-        let Some(no) = self.studio.open.or_else(|| self.studio.list.free_no()) else {
+        let Some(no) = self.studio.open.or_else(|| self.list.free_no()) else {
             return SeqResult::Failed;
         };
         let mut buf = vec![0u8; MAX_FILE];
@@ -232,7 +412,7 @@ impl SimSeq {
         self.studio.open = Some(no);
         self.studio.saved_rev = self.studio.project.rev();
         let name = file::clean(self.studio.project.name().as_bytes());
-        self.studio.list.put(no, name);
+        self.list.put(no, name);
         SeqResult::Done
     }
 
@@ -242,7 +422,7 @@ impl SimSeq {
         let p = path(no);
         let ok = block_on(vol.remove(&p)).is_ok();
         let _ = block_on(vol.flush());
-        self.studio.list.remove(no);
+        self.list.remove(no);
         if self.studio.open == Some(no) {
             self.studio.seq.stop();
             self.studio.open = None;
@@ -253,8 +433,8 @@ impl SimSeq {
 
     /// Write the demo project as the next free file (`set:seqdemo=1`).
     pub fn add_demo(&mut self, media: &mut Media) -> Option<u8> {
-        self.list(media);
-        let no = self.studio.list.free_no()?;
+        self.read_list(media);
+        let no = self.list.free_no()?;
         let mut p = Box::new(Project::NEW);
         demo::beat(&mut p);
         let mut buf = vec![0u8; MAX_FILE];

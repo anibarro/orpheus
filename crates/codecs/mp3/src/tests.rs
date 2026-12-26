@@ -509,6 +509,78 @@ fn gr(hdr: header::Header, long: u8, short: u8, kind: u8) -> layer3::GrInfo {
     g
 }
 
+/// Lengths of the scalefactors and how many there are of each, long, mixed
+/// and short, by ISO 13818-3 §2.4.3.2 (`c`: scalefac_compress).
+fn lsf_scalefactors(c: u32, intensity: bool) -> ([u32; 4], [[usize; 4]; 3]) {
+    let i = c >> 1;
+    match (intensity, c) {
+        (false, 0..400) => {
+            ([(c >> 4) / 5, (c >> 4) % 5, c % 16 >> 2, c % 4], [[6, 5, 5, 5], [6, 9, 9, 9], [9, 9, 9, 9]])
+        }
+        (false, 400..500) => (
+            [((c - 400) >> 2) / 5, ((c - 400) >> 2) % 5, c % 4, 0],
+            [[6, 5, 7, 3], [6, 9, 12, 6], [9, 9, 12, 6]],
+        ),
+        (false, _) => {
+            ([(c - 500) / 3, (c - 500) % 3, 0, 0], [[11, 10, 0, 0], [15, 18, 0, 0], [18, 18, 0, 0]])
+        }
+        (true, 0..360) => {
+            ([i / 36, i % 36 / 6, i % 36 % 6, 0], [[7, 7, 7, 0], [6, 15, 12, 0], [12, 12, 12, 0]])
+        }
+        (true, 360..488) => (
+            [(i - 180) % 64 >> 4, (i - 180) % 16 >> 2, (i - 180) % 4, 0],
+            [[6, 6, 6, 3], [6, 12, 9, 6], [12, 9, 9, 6]],
+        ),
+        (true, _) => ([(i - 244) / 3, (i - 244) % 3, 0, 0], [[8, 8, 5, 0], [6, 18, 9, 0], [15, 12, 9, 0]]),
+    }
+}
+
+/// The scalefactors of MPEG-2, for the right channel of intensity stereo
+/// the positions in its place: every value of scalefac_compress.
+#[test]
+fn scalefactors_of_mpeg_2_by_the_standard() {
+    let mut seed = 5u32;
+    let data: Vec<u8> = (0..64)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        })
+        .collect();
+    // MPEG-2, joint stereo with and without intensity.
+    for (ext, ch, c) in (0..512).flat_map(|c| [(0x10, 0, c), (0x10, 1, c), (0x00, 1, c)]) {
+        let hdr = header::Header([0xFF, 0xF3, 0x90, 0x40 | ext]);
+        let (bits, counts) = lsf_scalefactors(c, ext != 0 && ch == 1);
+        for (layout, (long, short)) in [(22, 0), (6, 30), (0, 39)].into_iter().enumerate() {
+            let mut g = gr(hdr, long, short, 0);
+            (g.scalefac_compress, g.global_gain) = (c as u16, 210);
+            let mut bs = bits::BitReader::new(&data, 64);
+            let (mut ist, mut scf) = ([0u8; 39], [0f32; 40]);
+            layer3::decode_scalefactors(hdr, &mut ist, &mut bs, &g, &mut scf, ch);
+            // The same, read bit by bit.
+            let (mut at, mut k) = (0, 0);
+            for (&n, &count) in bits.iter().zip(&counts[layout]) {
+                for _ in 0..count {
+                    let v = (0..n).fold(0u32, |v, i| {
+                        v << 1 | u32::from(data[(at + i) as usize / 8] >> (7 - (at + i) % 8) & 1)
+                    });
+                    at += n;
+                    // The largest one: no position.
+                    let pos = if n > 0 && v == (1 << n) - 1 { 255 } else { v };
+                    let what = (c, ch, ext, layout, k);
+                    assert_eq!(u32::from(ist[k]), pos, "{what:?}");
+                    // Half a step of 6 dB each, below the band without one.
+                    let (got, want) = (f64::from(scf[k] / scf[36]), (-f64::from(v) / 2.0).exp2());
+                    if layout == 2 {
+                        assert!((got / want - 1.0).abs() < 1e-5, "{what:?}: {got} {want}");
+                    }
+                    k += 1;
+                }
+            }
+            assert_eq!(bs.pos as u32, at, "{:?}", (c, ch, ext, layout));
+        }
+    }
+}
+
 /// Intensity stereo against the formulas of ISO 11172-3 §2.4.3.4.9.3 and
 /// ISO 13818-3 §2.4.3.2: the bands above the right channel's last value are
 /// the left one's, divided by position.

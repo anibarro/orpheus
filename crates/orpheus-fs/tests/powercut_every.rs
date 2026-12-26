@@ -286,6 +286,7 @@ impl Run<'_> {
             old = new;
         }
         assert!(img == self.end);
+        let _ = std::fs::remove_dir_all(dir);
         faults
     }
 
@@ -758,7 +759,7 @@ fn wild(s: &mut Script<'_, '_>, seed: u64) {
                 }
             }
             11 if there => {
-                s.rename(&format!("{p} to a new name"), &p, &format!("/d/{i} {}", "n".repeat(n % 50)));
+                s.rename(&format!("{p} to a new name"), &p, &format!("/d/{i} {}", "n".repeat(1 + n % 50)));
             }
             _ => s.step(format!("small files {i}"), async |v| {
                 for k in 0..6 {

@@ -58,6 +58,13 @@ only, folders, across folders, into a folder that grows; FAT12/16/32 and exFAT
 with 2 to 8 slots: 60,155 cuts), it is in the random scripts, and the checker
 knows the two marked names. An exFAT set that another computer placed across
 two sectors is replaced safely too, which `wp/gamesnd` alone did not do.
+Broken on purpose, three ways, the tests fail each time. Fuzzing `mount_walk`,
+the crate's only fuzz target, now with renames over files and folders and a
+folder that grows: 10 minutes, 51,739 runs, no finding.
+Random scripts with renames, 60 seeds on five formats: 613,805 cuts, no fault.
+
+Firmware after that merge (default features): resident 59,440 B, `.bss`
+139,840 B, stack margin 12,996 B; `games-io` takes 15 of its 15 lines.
 
 **Open**: a FAT12 chain that another computer ended on
 an entry in two sectors, when it is truncated there. For a device session:

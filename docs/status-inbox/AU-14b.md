@@ -86,6 +86,44 @@ finding: thumb 249,823 runs, exif_thumb 6,136,342, wallpaper 50,149, region
 2,388, decode 27,419 (the machine was heavily loaded; region and decode ran
 300 s each on the same decoder before the merge: 15,760 and 119,272).
 
+**Merged with wp/au12b-device** (acb1278d, then 2f375752: RAM-1, the
+player's fixes, IR, speed, the sound card's speech; same day)
+
+* The arena and the ring: only borrows from the idle loop (02 §1.3); no
+  code here had another way to them.
+* Thumbnails and wallpaper take turns as the other chores do: outside a
+  chore, 8 ms of card work or more is followed by a rest as long (2-100 ms),
+  and the idle loop rests between two thumbnails. In the playback loop they
+  stay within their chore's budget, also before the DAC has started; the
+  wallpaper's 32 KiB read cannot be split there and runs whole when the
+  headroom covers its measured need.
+* A thumbnail being made now also gives way to an alert, to speech and to a
+  book (it gave way to requests only, and may take seconds). Test:
+  `xtask` `waits::regress_thumbnails_rest_and_give_way`.
+* `regress_service_kinds_screen_ids_setting_ids_unique` passes with any
+  features: definitions are asked for the ids the build has.
+
+| With the merge | Budget | Default image | `photos` on |
+|---|---|---|---|
+| Resident | ≤ 61,440 B | 58,840 | default + 48 |
+| `.bss` | ≤ 147,456 B | 139,448 | default + 120 |
+| Stack margin | ≥ 4,096 B | 14,364 | default − 320 |
+| Room for code | ≥ 16,384 B | **7,769: fails, as on the base** | **does not link: 33 groups of 16 KiB, the window holds 32** |
+
+The differences were measured on an image without `speech` and `read-aloud`
+(it links with `photos`: 57,384 → 57,432 B, 129,328 → 129,448 B, 25,924 →
+25,604 B). `photos` takes 17.1 KB of room there. With
+`photos,playlists` the code itself is 2 pages too long for the code window
+(130 of 128).
+
+Checks after the merge: passed: `test host`, `test golden`,
+`settings-matrix --check`, `site --check`, xtask's tests, `orpheus-apps`
+without features, fmt and clippy of both workspaces (the firmware also with
+`photos`, `playlists` and both), firmware build, `stack --check`,
+`check-resident`. Failed, accepted: `size --check` (room for code),
+`build --features photos`. The fuzz targets were not run again: the
+decoders did not change.
+
 **Not built.** Animated GIF; a slideshow while music plays; art in the
 mini-player; embedded art in unsynchronised ID3 tags and in Vorbis/Opus.
 
@@ -94,6 +132,8 @@ mini-player; embedded art in unsynchronised ID3 tags and in Vorbis/Opus.
 **Open**
 
 * `photos` can go on by default when PG-4 has made room.
+* The rests lengthen a page of thumbnails a little (at most 0.2 s for each);
+  whether a page of nine still comes quickly enough shows on the player.
 * On the player a menu or toast over Home shows the plain background until
   it closes (pictures are not drawn under overlays).
 * Text of the outcome is UI-4b's "Could not be changed" for a delete that
@@ -105,6 +145,8 @@ mini-player; embedded art in unsynchronised ID3 tags and in Vorbis/Opus.
 * Default image, no feature needed: open
   `tests/regress/decode/slow-progressive-26982x29039` without its first
   byte as a `.jpg`: seconds until the message, and Back meanwhile.
+* An alarm, and the screen reader, while thumbnails of large pictures are
+  made: at once, not after the thumbnail.
 * Seconds for one thumbnail with and without an EXIF thumbnail, and for a
   folder's first page; keys while they are made.
 * Full size: seconds from letting go of the key to the picture, 12 MP

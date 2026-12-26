@@ -508,7 +508,7 @@ fn books_cases(add: &mut dyn FnMut(String, String)) {
         ("library_searching", "set:books=on set:booksteps=12 goto:Books wait:10".into()),
         ("library_menu", format!("{lib} menu")),
         ("library_progress", format!("{} next next back wait:50 down*2", open(0))),
-        ("preparing", format!("{lib} down*4 set:booksteps=3 ok")),
+        ("preparing", format!("{lib} down*4 set:booksteps=4 ok")),
         ("alice", open(0)),
         ("alice_page2", format!("{} next wait:50", open(0))),
         ("alice_line_down", format!("{} next wait:50 down down wait:50", open(0))),

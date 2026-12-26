@@ -502,6 +502,10 @@ async fn open(
         dir.push("/");
         dir.push(core::str::from_utf8(&sub.b[..usize::from(sub.len)]).unwrap_or(""));
     }
+    #[cfg(feature = "meas")]
+    if let Some(d) = crate::meas::rec_dir() {
+        dir = Path::of(d.as_str());
+    }
     if dev.is_none() {
         vol.set_write_prefix(Some(name::FOLDER));
     }

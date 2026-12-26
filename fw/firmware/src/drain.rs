@@ -174,6 +174,10 @@ pub fn active() -> bool {
 /// Something for the card.
 #[must_use]
 pub fn due() -> bool {
+    #[cfg(feature = "meas")]
+    if crate::meas::due() {
+        return true;
+    }
     shared().due.load(Ordering::Acquire)
 }
 

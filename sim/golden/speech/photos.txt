@@ -1,0 +1,53 @@
+# A11Y-1 spoken journey `photos` (sim/tests/screen_reader.rs)
+# set:photocard=1 set:0x1004=1 wait:2500 next*5 ok wait:2500 next*10 wait:2500 prev ok wait:2500 ok*2 wait:2500 next wait:1500 menu up wait:1500 ok wait:3000
+     33 earcon reader-on
+     33 say Screen reader on
+     33 say Home. Music, button, 1 of 13
+   2500 stop
+   2500 say Files, button, 2 of 13
+   2600 stop
+   2600 say Radio, button, 3 of 13
+   2700 stop
+   2700 say Bluetooth, button, 4 of 13
+   2800 stop
+   2800 say Recorder, button, 5 of 13
+   2900 stop
+   2900 say Pictures, button, 6 of 13
+   3000 stop
+   3060 earcon enter
+   3060 say Pictures. Trip, submenu, 1 of 11
+   5600 stop
+   5600 say Broken.jpg, 4 B, 2 of 11
+   5700 stop
+   5700 say Corot - Orpheus Leading Eurydice.jpg, 35 KB, 3 of 11
+   5800 stop
+   5800 say Corot turned.jpg, 30 KB, 4 of 11
+   5900 stop
+   5900 say Earthrise.qoi, 40 KB, 5 of 11
+   6000 stop
+   6000 say Hokusai - The Great Wave.bmp, 86 KB, 6 of 11
+   6100 stop
+   6100 say Lake.bmp, 45 KB, 7 of 11
+   6200 stop
+   6200 say Muybridge - The Horse in Motion.gif, 290 KB, 8 of 11
+   6300 stop
+   6300 say Ring Nebula in Lyra.png, 184 KB, 9 of 11
+   6400 stop
+   6400 say Ring Nebula progressive.jpg, 5.4 KB, 10 of 11
+   6500 stop
+   6500 say Sunset.qoi, 33 KB, 11 of 11
+   9100 stop
+   9100 say Ring Nebula progressive.jpg, 5.4 KB, 10 of 11
+   9200 stop
+   9260 earcon enter
+   9260 say Pictures. Ring Nebula progressive.jpg, 10 of 11
+  11800 stop
+  11960 say Full size
+  16160 earcon menu
+  16160 say Menu. Slideshow, switch, off, 1 of 10
+  16200 stop
+  16200 earcon wrap
+  16200 say Delete, 10 of 10
+  17860 earcon dialog
+  17860 say Delete this file?, dialog. Ring Nebula progressive.jpg. Cancel, button, 1 of 2
+audio 16000 Hz mono, 391472 samples, fnv64 bbf2270d148f44cd

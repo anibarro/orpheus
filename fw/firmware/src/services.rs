@@ -1168,6 +1168,8 @@ impl PlaybackService for Fw {
 /// UI volume 0..=30 to the DAC's digital volume: 1.5 dB per step below
 /// −3 dB at 30, muted at 0.
 pub fn apply_volume(v: u8) {
+    #[cfg(feature = "meas")]
+    let v = crate::meas::volume(v);
     let code = if v == 0 {
         0
     } else {
@@ -1270,7 +1272,17 @@ impl BrowseService for Fw {
                 // UI-5e): the card task checks the folder again.
                 let inside = f.dir == dir || self.path[..self.depth].iter().any(|p| p.0.0 == dir);
                 // Any file with the playlists' desk (UI-4b).
-                if !cfg!(feature = "playlists") && (dir == 0 || !inside) {
+                let allowed = cfg!(feature = "playlists") || dir != 0 && inside;
+                // A picture in the folder listed (AU-14b; the card task
+                // checks that it is one).
+                #[cfg(feature = "photos")]
+                let allowed = allowed
+                    || self.browse.listing.complete && {
+                        let w = &self.browse;
+                        let row = w.rows[..w.n as usize].iter().find(|r| r.file == f);
+                        row.is_none_or(|r| r.kind == orpheus_apps::browse::EntryKind::Image)
+                    };
+                if !allowed {
                     return false;
                 }
                 // The track that plays gives way first (its file is read
@@ -1289,6 +1301,12 @@ impl BrowseService for Fw {
                 ok
             }
         }
+    }
+    #[cfg(feature = "photos")]
+    fn refresh(&mut self) {
+        self.browse.listing.complete = false;
+        let (dir, filter) = (self.browse.listing.dir, self.filter);
+        self.browse(dir, filter);
     }
 }
 
@@ -1543,6 +1561,8 @@ impl PictureService for Fw {
             // loaded.
             PicSource::File(_) if self.player.source != Source::Idle => PicState::Busy,
             PicSource::Art(_) if self.player.art == 0 || !card => PicState::Nothing,
+            #[cfg(feature = "photos")]
+            PicSource::Thumbs { .. } | PicSource::Wallpaper { .. } if !card => PicState::Nothing,
             _ => {
                 self.pic_want.set(Some((s, req)));
                 PicState::Pending
@@ -2173,12 +2193,18 @@ impl Fw {
     /// Read aloud's step (each UI loop, after the screen reader looked;
     /// the simulator's `HostServices::read_aloud` is the reference).
     /// `home`: the root screen shows; `key`: a key is held.
-    #[inline(never)]
     pub fn read_step(&mut self, home: bool, key: bool) {
-        use orpheus_apps::read_aloud::{Around, voice_config};
-        if !self.reading.awake() {
-            return;
+        // Here, outside the bank `books`: every UI loop asks.
+        if self.reading.awake() {
+            self.read_awake(home, key);
         }
+    }
+
+    /// [`Fw::read_step`] while a book is read: in the bank `books` with all
+    /// it calls (PG-4: from common code it went into the bank 20 ways).
+    #[inline(never)]
+    fn read_awake(&mut self, home: bool, key: bool) {
+        use orpheus_apps::read_aloud::{Around, voice_config};
         if self.reading.starts() && self.radio_on() {
             // As music does: the radio stops for it.
             RadioService::radio_request(self, services::RadioRequest::Stop);

@@ -152,6 +152,8 @@ pub enum Job {
 pub const LETTER_RUNS: usize = 80;
 
 pub mod tag {
+    #[cfg(feature = "photos")]
+    pub use orpheus_apps::services::data::THUMBS;
     pub use orpheus_apps::services::data::{BROWSE, LIBRARY, PICTURE, QUEUE, TEXT};
     /// The Authenticator's import file was read or deleted (`OtpJob`).
     pub const OTP: u16 = 0x100;
@@ -413,6 +415,12 @@ pub static READY: Channel<CriticalSectionRawMutex, u16, 4> = Channel::new();
 /// Send a request; when the queue is full the oldest kind of request is
 /// simply retried by the screen (it asks again on its next draw).
 pub fn request(r: Req) {
+    // A measurement run's key script may get anywhere in the menus: nothing
+    // on the card changes by it.
+    #[cfg(feature = "meas")]
+    if crate::meas::holds() && matches!(r, Req::Delete(_) | Req::Update(_) | Req::Rebuild | Req::Care(_)) {
+        return;
+    }
     let _ = REQS.try_send(r);
 }
 
@@ -1250,6 +1258,9 @@ impl Server {
                 {
                     use orpheus_apps::services::playlist_event as ev;
                     let gone = Own(crate::rec::delete(vol, f)).await;
+                    // Not a recording: a picture (AU-14b)?
+                    #[cfg(feature = "photos")]
+                    let gone = gone || Own(crate::photos::delete(vol, f)).await;
                     // The file may be queued: Up next titles are looked up
                     // again.
                     self.titles_stale();
@@ -1308,6 +1319,10 @@ impl Server {
             // While a track is loaded (the idle loop serves pictures with
             // the whole arena itself): album art from the cache only.
             Req::Picture(j) => {
+                #[cfg(feature = "photos")]
+                if Own(crate::photos::wallpaper_job(vol, &j)).await {
+                    return true;
+                }
                 Own(crate::pictures::serve_playing(vol, self, &j)).await;
                 true
             }

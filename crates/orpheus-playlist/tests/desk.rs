@@ -682,3 +682,17 @@ fn power_cut_while_deleting() {
         }
     }
 }
+
+/// The playlists' `finish` and `queue` polled every 200 µs on the RT
+/// executor while a notice waited for the UI (thread mode) to make room in
+/// its queue: RAM-1's starvation again (found 2026-12-25 by the check of the
+/// short waits, PG-4; not seen on a player).
+#[test]
+fn regress_finish_polled_for_the_ui() {
+    use orpheus_playlist::desk::pause_us;
+    assert_eq!(pause_us(true, 0), 10_000);
+    assert_eq!(pause_us(true, 60_000), 15_000);
+    // Between two steps of work: a quarter of the last one.
+    assert_eq!(pause_us(false, 0), 200);
+    assert_eq!(pause_us(false, 4_000), 1_000);
+}

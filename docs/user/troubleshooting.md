@@ -57,9 +57,9 @@ works either way.
 
 ## A file does not play
 
-Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex and MIDI. Other
-formats (AAC/M4A, ALAC, WavPack, APE, WMA) are **in progress** and do not
-play yet. In [Battery saver](power.md) some files are too much
+Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex and MIDI. AAC/M4A,
+ALAC, WavPack and APE are new and not yet checked on the player. WMA does
+not play. In [Battery saver](power.md) some files are too much
 for the slow processor and stutter or stop: switch Power mode to Automatic.
 
 A heavy MIDI file can sound thinner: at 288 MHz the player leaves out

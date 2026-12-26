@@ -204,6 +204,7 @@ pub fn image(seed: u8, res: u32, pages: u32) -> Vec<u8> {
         verified: 0xFFFF_FFFF,
         build_id,
         rodata_code_pages: 0,
+        ..Default::default()
     };
     img[..128].copy_from_slice(&h.to_bytes());
     img

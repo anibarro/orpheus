@@ -512,6 +512,34 @@ fn incremental_update_equals_a_fresh_build() {
     only_slot_files(&store);
 }
 
+/// Regression (2026-12-25, PG-4): libraries of firmware without MP4 list
+/// `.m4a` files by their names, and an update keeps the row of a file whose
+/// size and date are the same: switched on, their tags would never have
+/// been read. A library of version 2 must not be taken; the build that
+/// follows reads every file's tags.
+#[test]
+fn regress_mp4_files_would_have_kept_their_rows_without_tags() {
+    let mut r = Rng(77);
+    let mut card = random_card(&mut r, 300);
+    let mut store = MemStore::new();
+    let l = build(&mut store, &mut card, cfg());
+    let rows = dump(&l, &mut store, true);
+    // The file as that firmware left it: its header says 2.
+    let slot = store.files.values_mut().find(|v| v.starts_with(b"YLIB")).unwrap();
+    slot[4..6].copy_from_slice(&2u16.to_le_bytes());
+    let crc = orpheus_index::crc32_update(0, &slot[..508]);
+    slot[508..512].copy_from_slice(&crc.to_le_bytes());
+    assert_eq!(Library::open(&mut store).unwrap(), None);
+    let (again, _, st) =
+        build_with(&mut store, &mut card, Config { now: 300_000, ..cfg() }, 12 * 1024, 64, 0, &mut r)
+            .unwrap();
+    assert_eq!(st.reused, 0, "{st:?}");
+    assert!(st.read > 0);
+    assert_eq!(again.tracks(), l.tracks());
+    assert_eq!(dump(&again, &mut store, true), rows);
+    only_slot_files(&store);
+}
+
 fn check_recent_after_update(l: &Library, s: &mut MemStore) {
     let mut prev = u32::MAX;
     let mut ids = Vec::new();

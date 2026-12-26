@@ -97,6 +97,30 @@ fn regress_a_long_job_leaves_thread_mode_its_turns() {
     }
 }
 
+/// AU-14b, 2026-12-25: thumbnails were made one after the other without a
+/// rest around their card work, and one that took seconds held up an alert,
+/// speech and a book read aloud. Found by reading; the feature `photos` was
+/// off in the firmware.
+#[test]
+fn regress_thumbnails_rest_and_give_way() {
+    let src = |f: &str| std::fs::read_to_string(crate::util::root().join("fw/firmware/src").join(f)).unwrap();
+    let (_, after) =
+        src("audio.rs").split_once("photos::build(").map(|(a, b)| (a.len(), b.to_owned())).unwrap();
+    let pass = after.split("continue;").next().unwrap();
+    assert!(pass.contains("rest_us("), "the idle loop's pass after a thumbnail");
+    let photos = src("photos.rs");
+    let body = |name: &str| {
+        let at = photos.find(name).unwrap_or_else(|| panic!("no {name}"));
+        photos[at..].split("\n}\n").next().unwrap().to_owned()
+    };
+    for f in ["fn thumbs(", "fn build(", "fn set_turns(", "fn keep(", "fn wallpaper("] {
+        assert!(body(f).contains("rest(&mut t0).await"), "{f}");
+    }
+    for what in ["work_waiting()", "ALERT", "speaking()", "wants_idle()"] {
+        assert!(body("fn waiting()").contains(what), "{what}");
+    }
+}
+
 fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();

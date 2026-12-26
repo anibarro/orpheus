@@ -94,6 +94,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bringup-bankjump"
+version = "0.1.0"
+dependencies = [
+ "atj2157-hal",
+ "embassy-executor",
+ "embassy-sync",
+ "embassy-time",
+ "orpheus-pager",
+ "orpheus-proto",
+ "static_cell",
+]
+
+[[package]]
 name = "bringup-charge"
 version = "0.1.0"
 dependencies = [
@@ -678,6 +691,7 @@ dependencies = [
  "orpheus-input",
  "orpheus-jack",
  "orpheus-library",
+ "orpheus-meas",
  "orpheus-meta",
  "orpheus-midi",
  "orpheus-otp",
@@ -1072,6 +1086,16 @@ dependencies = [
  "orpheus-index",
  "orpheus-meta",
  "orpheus-player",
+]
+
+[[package]]
+name = "orpheus-meas"
+version = "0.1.0"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-input",
+ "orpheus-power",
+ "orpheus-proto",
 ]
 
 [[package]]

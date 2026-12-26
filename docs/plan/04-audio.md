@@ -683,7 +683,7 @@ via the stored seed. "Play next" and "Add to queue" edit the file.
 ### 6.6 Playlists
 
 **As built (AU-12/UI-4b, 2026-12-25; host, simulator; in the firmware the
-feature `playlists`, off until package PG-4 makes room for its code; not
+feature `playlists`, on since package PG-4; not
 run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
 
 * **Formats** (`scan`): `.m3u`/`.m3u8` (extended or not), `.pls` (its
@@ -748,10 +748,40 @@ thumbnail file). None holds a full image.
 | BMP, QOI | Row streaming | 1 line |
 | Scaler | Box filter down-scaling with per-column accumulators; bilinear up-scaling for small images; EXIF orientation applied at the sink | 2 KiB |
 
+**Limits (as built, AU-14b, 2026-12-25).** A header may claim any size, so
+work follows the data and not the claim: where a scan's data ends (a marker
+or the end of the file) its decoding ends, and a cut picture keeps what it
+showed and reports "damaged or incomplete". Pictures of more than 2^28 pixels
+(268 MP) as JPEG or 100 MP in the other formats are refused at the header
+("too large for the player"); cameras reach 200 MP, all in JPEG, and the
+other formats cost several times the work per pixel. A stored progressive
+JPEG has at most 100 scans read. No step is longer than 1,024 JPEG blocks or
+16 rows, and the card task looks for a key between two, so Back leaves any
+picture; a cover that takes more than 10 s to make while a track opens counts
+as none.
+
 With audio playing, the picture viewer has only the codec arena's lendable
 remainder; images that need more show at reduced size or wait with a "pause
 music to view" hint (PNG wider than the remainder allows, animated GIF).
 Thumbnails use the JPEG DC path and are cached as RGB565 files.
+
+**Parts and caches (as built, AU-14b, 2026-12-25).**
+
+* *Full size* (`Fit::Actual`): only the rows and columns of the 128 × 128
+  part are kept, so memory does not grow with the picture. A baseline
+  JPEG's row marks (file position and decoder state every few rows, at the
+  end of the arena, for one file) let the next part start near its first
+  row; without them, and in every other format, decoding starts at the top.
+  A PNG is inflated from its start every time. A progressive JPEG has only
+  its DC scan.
+* *Thumbnails*: `/.orpheus/cache/thumbs`, 64 bucket files of 64 slots, at
+  most 10,354,688 B with the rotations; a full bucket drops its oldest. The
+  key is the volume's serial number and the file's place, size and time, so
+  a changed file is another key. Every slot has a CRC-32: a damaged or cut
+  one counts as missing. The directory may be deleted at any time.
+* *Wallpaper*: `/.orpheus/wallpaper.ywp`, two halves, each with a CRC; the
+  new picture goes into the half not in use and its head is written last,
+  so a power cut leaves the old one or the new one.
 
 ## 8. Speech synthesis (M15; owner's requirement 2026-11-25)
 

@@ -542,11 +542,15 @@ pub async fn queue(
             Did::Done(_) | Did::Idle => return None,
             _ => {}
         }
-        // Thread mode (the screen, USB) gets its turns.
-        let took = u64::from(crate::audio::now32().wrapping_sub(t0));
-        // WAITS: rest
-        embassy_time::Timer::after_micros((took / 4).max(200)).await;
+        rest(crate::audio::now32().wrapping_sub(t0)).await;
     }
+}
+
+/// Thread mode (the screen, USB) gets its turns after a step of `took_us`.
+async fn rest(took_us: u32) {
+    let notice = matches!(state(), Some(Some(s)) if s.tell != 0);
+    // WAITS: rest (10 ms while the UI has a notice to take)
+    embassy_time::Timer::after_micros(desk::pause_us(notice, took_us).into()).await;
 }
 
 /// Finish what is being changed on the card (before the card or the power
@@ -561,8 +565,7 @@ pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8]) {
             let _ = media::PLAY.try_receive();
         }
         step(vol, srv, mem).await;
-        // WAITS: rest
-        embassy_time::Timer::after_micros(200).await;
+        rest(0).await;
     }
 }
 

@@ -40,8 +40,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use object::{Object, ObjectSection, SectionKind};
 use orpheus_pager::{
-    ALIAS_BLOCK, CODE_WIN, LINE_SIZE, MAX_CODE_PAGES, MAX_RO_PAGES, PAGE_SIZE, RO_GROUP_SIZE, code_page_va,
-    ro_page_va,
+    ALIAS_BLOCK, Banks, CODE_WIN, LINE_SIZE, MAX_CODE_PAGES, MAX_RO_PAGES, PAGE_SIZE, RO_GROUP_SIZE, bank_va,
+    code_page_va, ro_page_va,
 };
 use orpheus_proto::hash::{crc32, sum32};
 use orpheus_proto::slot::{LAYOUT_DUAL, LAYOUT_FULL, SlotHeader};
@@ -49,6 +49,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::args::Args;
+use crate::banks::{self, Bank, BankInfo};
 use crate::linkgraph::{Graph, Kind, crate_of};
 use crate::linkmap;
 use crate::rules::{self, Cluster, Rules};
@@ -100,6 +101,9 @@ pub struct Layout {
     pub elf: String,
     pub map: String,
     pub build_id: String,
+    /// Cargo features of the binary, the defaults included.
+    #[serde(default)]
+    pub features: Vec<String>,
     pub slot: SlotInfo,
     pub resident: ResidentInfo,
     pub pages: PagesInfo,
@@ -182,6 +186,17 @@ pub struct PagesInfo {
     pub rodata_free: u32,
     #[serde(default)]
     pub code_room: u32,
+    /// Code banks (PG-4): pages of the code window they share (not in
+    /// `code_max`), the banks, the branches out of them that were encoded
+    /// for the window, and the long branches decoded there again.
+    #[serde(default)]
+    pub bank_window: u32,
+    #[serde(default)]
+    pub banks: Vec<BankInfo>,
+    #[serde(default)]
+    pub bank_branches: u32,
+    #[serde(default)]
+    pub bank_checked: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -252,6 +267,8 @@ pub enum Place {
     Ram,
     Resident(String),
     Paged(String),
+    /// Paged code of a code bank (PG-4), by its name.
+    Bank(String),
 }
 
 /// `hot.toml` `resident_constants` (PG-2b): the small plain constants a
@@ -342,7 +359,7 @@ fn unmovable(g: &Graph, n: usize, unique: &BTreeMap<&str, usize>) -> Option<&'st
 /// literals, `.rodata.str*`; constant pools, `.rodata.cst*`): one
 /// linker-generated section per name, which a pass-2 script rule places
 /// whole like any other input section.
-fn merged(s: &crate::linkmap::InputSection) -> bool {
+pub fn merged(s: &crate::linkmap::InputSection) -> bool {
     s.file == "<internal>" && (s.name.starts_with(".rodata.str") || s.name.starts_with(".rodata.cst"))
 }
 
@@ -506,6 +523,9 @@ pub struct Plan {
     /// Bytes of constants at the start of each of the first cold groups
     /// (shared constants' groups, [`pack_cold_sharing`]); empty for none.
     pub shared: Vec<u32>,
+    /// The code banks (02 §3.7) and their map for the pager.
+    pub bank_code: Vec<Bank>,
+    pub banks: Banks,
 }
 
 impl Plan {
@@ -518,6 +538,11 @@ impl Plan {
         for (g, (secs, _)) in self.all_groups().enumerate() {
             for &(n, off) in secs {
                 m.insert(n, ro_page_va(2 * g as u32) + off);
+            }
+        }
+        for (b, bank) in self.bank_code.iter().enumerate() {
+            for &(n, off) in &bank.code {
+                m.insert(n, bank_va(b as u32) + off);
             }
         }
         m
@@ -708,6 +733,13 @@ pub fn place_cold(
     Ok(p)
 }
 
+/// Pages of the code window for common code: all but the bank window, when
+/// a bank has code.
+fn code_pages_max(places: &[Place], rules: &Rules) -> u32 {
+    let banked = places.iter().any(|p| matches!(p, Place::Bank(_)));
+    MAX_CODE_PAGES - if banked { rules.banks.window_pages } else { 0 }
+}
+
 /// [`place_cold`] with `reserve` code pages kept free (and a constants'
 /// group shared with cold code when `share`).
 #[allow(clippy::too_many_arguments)]
@@ -721,12 +753,13 @@ fn place_cold_reserving(
     reserve: u32,
     share: bool,
 ) -> Result<(Plan, BTreeSet<usize>)> {
+    let max = code_pages_max(places, rules);
     let pack_cold =
         |g: &Graph, places: &[Place], hot: &[Cluster], crates: &[String], cold: &BTreeSet<usize>| {
-            pack_cold_sharing(g, places, hot, crates, cold, share)
+            pack_cold_sharing(g, places, hot, crates, cold, share, max)
         };
     let mut plan = pack_cold(g, places, hot, crates, cold)?;
-    let cap = (MAX_CODE_PAGES - reserve) * PAGE_SIZE;
+    let cap = (max - reserve) * PAGE_SIZE;
     let rank = |n: usize| rules.cold.symbol_rank(&g.nodes[n]).unwrap_or(0);
     let mut warm: Vec<usize> = cold.iter().copied().collect();
     warm.sort_by(|&a, &b| rank(b).cmp(&rank(a)).then(g.nodes[a].addr.cmp(&g.nodes[b].addr)));
@@ -820,7 +853,7 @@ pub fn pack_cold(
     crates: &[String],
     cold: &BTreeSet<usize>,
 ) -> Result<Plan> {
-    pack_cold_sharing(g, places, hot, crates, cold, false)
+    pack_cold_sharing(g, places, hot, crates, cold, false, MAX_CODE_PAGES)
 }
 
 /// [`pack_cold`]; with `share`, the constants' group with the most room
@@ -837,6 +870,7 @@ pub fn pack_cold_sharing(
     crates: &[String],
     cold: &BTreeSet<usize>,
     share: bool,
+    max_code_pages: u32,
 ) -> Result<Plan> {
     let paged = |k: Kind| -> Vec<usize> {
         (0..g.nodes.len())
@@ -937,12 +971,13 @@ pub fn pack_cold_sharing(
     }
     plan.code_size = cur;
     plan.ncode = cur.div_ceil(PAGE_SIZE);
-    if plan.ncode > MAX_CODE_PAGES {
+    if plan.ncode > max_code_pages {
         bail!(
-            "paged code needs {} pages ({} B), the code window holds {MAX_CODE_PAGES} ({} B)",
+            "paged code needs {} pages ({} B, {} of it left empty before starts_over clusters: does a filling cluster of hot.toml still fit its hole?), the code window holds {max_code_pages} ({} B) beside the banks",
             plan.ncode,
             cur,
-            MAX_CODE_PAGES * PAGE_SIZE
+            plan.padding,
+            max_code_pages * PAGE_SIZE
         );
     }
     // Small constants that refer to each other (a table of pointers and
@@ -1181,6 +1216,15 @@ pub fn script(g: &Graph, plan: &Plan, script_dir: &Path, bin: &str) -> String {
         }
         s.push_str("    } > PAGED_RO\n");
     }
+    for (b, bank) in plan.bank_code.iter().enumerate() {
+        let name = banks::section_name(b);
+        let base = bank_va(b as u32);
+        let _ = writeln!(s, "    /* bank {} */\n    {name} {base:#010x} :\n    {{", bank.name);
+        for &(n, off) in &bank.code {
+            let _ = writeln!(s, "        . = {:#010x};\n        *(\"{}\")", base + off, g.nodes[n].name);
+        }
+        s.push_str("    } > PAGED_BANK\n");
+    }
     s.push_str("}\n");
     let _ = writeln!(s, "INCLUDE \"{}\"", script_dir.join("layout.ld").display());
     if !plan.code.is_empty() {
@@ -1188,6 +1232,14 @@ pub fn script(g: &Graph, plan: &Plan, script_dir: &Path, bin: &str) -> String {
             s,
             "ASSERT(SIZEOF({CODE_OUT}) == {:#x}, \"pagelink: {CODE_OUT} differs from the plan\");",
             plan.code_size
+        );
+    }
+    for (b, bank) in plan.bank_code.iter().enumerate() {
+        let name = banks::section_name(b);
+        let _ = writeln!(
+            s,
+            "ASSERT(SIZEOF({name}) == {:#x}, \"pagelink: {name} differs from the plan\");",
+            bank.size
         );
     }
     for (gi, (secs, used)) in plan.all_groups().enumerate() {
@@ -1214,6 +1266,8 @@ pub struct Extracted {
     pub entry: u32,
     pub code: Vec<u8>,
     pub groups: BTreeMap<u32, Vec<u8>>,
+    /// The code banks' bytes, by number.
+    pub banks: BTreeMap<usize, Vec<u8>>,
     pub text: u32,
     pub rodata: u32,
     pub data: u32,
@@ -1248,6 +1302,8 @@ pub fn extract(elf: &Path) -> Result<Extracted> {
             chunks.push((addr, sec.data()?.to_vec()));
         } else if name == CODE_OUT {
             x.code = sec.data()?.to_vec();
+        } else if let Some(b) = name.strip_prefix(".pb_b") {
+            x.banks.insert(b.parse().context("bank number")?, sec.data()?.to_vec());
         } else if let Some(gi) = name.strip_prefix(".pr_g").or_else(|| name.strip_prefix(".px_g")) {
             // A shared group (`pack_cold_sharing`) comes as two sections,
             // its constants and its code: each at its offset in the group.
@@ -1275,9 +1331,10 @@ pub fn extract(elf: &Path) -> Result<Extracted> {
     Ok(x)
 }
 
-/// Page store: code pages, then rodata pages; unused bytes 0xFF.
-pub fn page_store(x: &Extracted, ncode: u32, nro: u32) -> Result<Vec<u8>> {
-    let mut store = vec![0xFFu8; ((ncode + nro) * PAGE_SIZE) as usize];
+/// Page store: code pages, rodata pages, then each bank's; unused bytes
+/// 0xFF.
+pub fn page_store(x: &Extracted, ncode: u32, nro: u32, banks: &Banks) -> Result<Vec<u8>> {
+    let mut store = vec![0xFFu8; ((ncode + nro + banks.total()) * PAGE_SIZE) as usize];
     if x.code.len() > (ncode * PAGE_SIZE) as usize {
         bail!("{CODE_OUT} is {} bytes, more than {ncode} pages", x.code.len());
     }
@@ -1290,6 +1347,14 @@ pub fn page_store(x: &Extracted, ncode: u32, nro: u32) -> Result<Vec<u8>> {
         }
         store[off..end].copy_from_slice(data);
     }
+    for (&b, data) in &x.banks {
+        let pages = banks.size.get(b).map_or(0, |&p| u32::from(p));
+        if data.len() > (pages * PAGE_SIZE) as usize {
+            bail!("bank {b} is {} bytes, more than {pages} pages", data.len());
+        }
+        let off = (orpheus_pager::Page::Bank(b as u8, 0).store_index(ncode, nro, banks) * PAGE_SIZE) as usize;
+        store[off..off + data.len()].copy_from_slice(data);
+    }
     Ok(store)
 }
 
@@ -1300,6 +1365,7 @@ pub fn slot_image(
     entry: u32,
     store: &[u8],
     (ncode, nro, nro_code): (u32, u32, u32),
+    banks: &Banks,
     layout: u32,
 ) -> (Vec<u8>, SlotHeader) {
     let resident_off = SECTOR;
@@ -1326,6 +1392,9 @@ pub fn slot_image(
         verified: 0xFFFF_FFFF,
         build_id,
         rodata_code_pages: nro_code,
+        bank_first: banks.first,
+        bank_window: banks.pages,
+        bank_pages: banks.size,
     };
     let mut img = vec![0xFFu8; pages_off as usize + store.len()];
     img[..orpheus_proto::slot::HEADER_SIZE].copy_from_slice(&h.to_bytes());
@@ -1354,7 +1423,12 @@ pub fn run(o: &Options) -> Result<Layout> {
     let g1 = Graph::load(&a.flat_elf, map1)?;
     let mut rules = Rules::load(&root().join("resident.toml"), &o.bin)?;
     rules.paged.symbols.extend(o.force_paged.iter().cloned());
-    let hot = rules::load_hot(&root().join("hot.toml"), &o.bin)?;
+    let mut hot = rules::load_hot(&root().join("hot.toml"), &o.bin)?;
+    for (c, n, bytes) in rules::resolve_constants(&g1, &mut hot) {
+        log(&format!(
+            "  cluster {c}: {n} constants of its code and tables ({bytes} B, hot.toml constants_of)"
+        ));
+    }
     let roots = resolve_roots(&g1, &rules);
     let (mut places, mut warnings) = classify(&g1, &rules, &roots);
     let (nc, nc_bytes) = cluster_constants(&g1, &mut places, &hot);
@@ -1382,10 +1456,14 @@ pub fn run(o: &Options) -> Result<Layout> {
             g1.unresolved[0]
         ));
     }
+    let (bank_code, bank_warnings) = banks::assign(&g1, &mut places, &rules, &hot)?;
+    warnings.extend(bank_warnings);
     let crates1 = crates(&g1);
     let (cold_all, cold_warnings) = cold_set(&g1, &places, &rules, &hot);
     warnings.extend(cold_warnings);
-    let (plan, cold) = place_cold(&g1, &places, &hot, &crates1, &rules, &cold_all)?;
+    let (mut plan, cold) = place_cold(&g1, &places, &hot, &crates1, &rules, &cold_all)?;
+    plan.banks = banks::map(&bank_code, &rules.banks);
+    plan.bank_code = bank_code;
     warnings.extend(fit_warnings(&hot, &plan.clusters));
 
     // Pass 2.
@@ -1436,10 +1514,19 @@ pub fn run(o: &Options) -> Result<Layout> {
     }
 
     // Images.
-    let x = extract(&a.elf)?;
-    let store = page_store(&x, plan.ncode, plan.nro)?;
-    let (slot, header) =
-        slot_image(&x.resident, x.entry, &store, (plan.ncode, plan.nro, plan.nro_code), o.layout);
+    let mut x = extract(&a.elf)?;
+    let bank_branches = banks::patch(&a.elf, &plan.banks, &mut x.banks)?;
+    let bank_checked = banks::verify(&g2, &plan.banks, &x.banks)?;
+    warnings.extend(banks::cross_calls(&g2));
+    let store = page_store(&x, plan.ncode, plan.nro, &plan.banks)?;
+    let (slot, header) = slot_image(
+        &x.resident,
+        x.entry,
+        &store,
+        (plan.ncode, plan.nro, plan.nro_code),
+        &plan.banks,
+        o.layout,
+    );
     std::fs::write(&a.resident, &x.resident)?;
     std::fs::write(&a.pages, &store)?;
     std::fs::write(&a.yfw, &slot)?;
@@ -1467,19 +1554,20 @@ pub fn run(o: &Options) -> Result<Layout> {
                     ("paged", format!("{tag}:{r}"))
                 }
                 Some(Place::Paged(r)) => ("paged", r.clone()),
+                Some(Place::Bank(b)) => ("paged", format!("bank:{b}")),
                 Some(Place::Resident(r)) => ("resident", r.clone()),
                 Some(Place::Ram) | None if kind == Kind::Ram => ("ram", String::new()),
                 _ => ("resident", "fixed:not in pass 1".into()),
             };
-            let (page, store_offset) = match orpheus_pager::Page::of(s.addr) {
-                Some(p @ orpheus_pager::Page::Code(n)) => {
-                    (Some(u32::from(n)), Some(p.store_index(plan.ncode) * PAGE_SIZE + (s.addr - p.va())))
-                }
-                Some(p @ orpheus_pager::Page::Rodata(n)) => {
-                    (Some(u32::from(n)), Some(p.store_index(plan.ncode) * PAGE_SIZE + (s.addr - p.va())))
-                }
-                None => (None, None),
+            let at = orpheus_pager::Page::of(s.addr);
+            // A bank's page: counted over all banks, as in the store.
+            let number = |p: orpheus_pager::Page| match p {
+                orpheus_pager::Page::Code(n) | orpheus_pager::Page::Rodata(n) => u32::from(n),
+                b @ orpheus_pager::Page::Bank(..) => b.store_index(0, 0, &plan.banks),
             };
+            let page = at.map(number);
+            let store_offset =
+                at.map(|p| p.store_index(plan.ncode, plan.nro, &plan.banks) * PAGE_SIZE + (s.addr - p.va()));
             SectionInfo {
                 section: s.name.clone(),
                 symbol: g2.label(m),
@@ -1494,6 +1582,7 @@ pub fn run(o: &Options) -> Result<Layout> {
             }
         })
         .collect();
+    let code_max = MAX_CODE_PAGES - u32::from(plan.banks.pages);
     let mut groups = Vec::new();
     if !plan.code.is_empty() {
         groups.push(GroupInfo {
@@ -1501,7 +1590,7 @@ pub fn run(o: &Options) -> Result<Layout> {
             kind: "code".into(),
             va: code_page_va(0),
             size: plan.code_size,
-            capacity: MAX_CODE_PAGES * PAGE_SIZE,
+            capacity: code_max * PAGE_SIZE,
             first_page: 0,
             pages: plan.ncode,
         });
@@ -1531,7 +1620,7 @@ pub fn run(o: &Options) -> Result<Layout> {
         .filter(|&&(n, _)| g1.kinds[n] == Kind::Code)
         .map(|&(n, _)| g1.nodes[n].size)
         .sum();
-    let code_free = (MAX_CODE_PAGES * PAGE_SIZE).saturating_sub(plan.code_size);
+    let code_free = (code_max * PAGE_SIZE).saturating_sub(plan.code_size);
     let cold_back: u32 = cold_all.difference(&cold).map(|&n| g1.nodes[n].size).sum();
     let rodata_used: u32 = plan.all_groups().map(|(_, u)| *u).sum();
     let rodata_free = (MAX_RO_GROUPS * RO_GROUP_SIZE).saturating_sub(rodata_used);
@@ -1542,6 +1631,7 @@ pub fn run(o: &Options) -> Result<Layout> {
         elf: a.elf.display().to_string(),
         map: a.map.display().to_string(),
         build_id: hex_id(&header.build_id),
+        features: saved.features.clone(),
         slot: SlotInfo {
             layout: if o.layout == LAYOUT_FULL { "full".into() } else { "dual".into() },
             bytes: slot.len() as u32,
@@ -1564,7 +1654,7 @@ pub fn run(o: &Options) -> Result<Layout> {
         pages: PagesInfo {
             code: plan.ncode,
             rodata: plan.nro,
-            code_max: MAX_CODE_PAGES,
+            code_max,
             rodata_max: MAX_RO_PAGES,
             code_bytes,
             rodata_bytes,
@@ -1579,6 +1669,10 @@ pub fn run(o: &Options) -> Result<Layout> {
             cold_back,
             rodata_free,
             code_room,
+            bank_window: u32::from(plan.banks.pages),
+            banks: banks::report(&g2, &plan.bank_code, &rules.banks),
+            bank_branches,
+            bank_checked,
         },
         groups,
         clusters: plan.clusters.clone(),
@@ -1632,6 +1726,31 @@ pub fn print_summary(l: &Layout) {
             l.pages.code_room
         ));
     }
+    if l.bin == "firmware" {
+        log(&crate::size::slot_line(l));
+        log(&crate::size::common_line(l));
+    }
+    for b in &l.pages.banks {
+        let from: Vec<String> = b.calls_from.iter().map(|(w, n)| format!("{n} from {w}")).collect();
+        log(&format!(
+            "  bank {}: {} B of {} ({} named, {} only they reach), {} B free; {} entries ({} through tables), direct calls {}",
+            b.name,
+            b.bytes,
+            l.pages.bank_window * PAGE_SIZE,
+            b.named,
+            b.absorbed,
+            b.free,
+            b.entries.len(),
+            b.pointers.len(),
+            if from.is_empty() { "none".into() } else { from.join(", ") }
+        ));
+    }
+    if l.pages.bank_window > 0 {
+        log(&format!(
+            "  banks: {} branches encoded for the bank window, {} checked there",
+            l.pages.bank_branches, l.pages.bank_checked
+        ));
+    }
     if l.pages.cold > 0 {
         log(&format!(
             "  cold code in the rodata window: {} pages ({} B, {} sections share a line with a constant they use; {} of {} loads cannot be bounced)",
@@ -1672,15 +1791,29 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let force_paged: Vec<String> =
         args.value("paged").map(|p| p.split(',').map(str::to_string).collect()).unwrap_or_default();
     let features = args.value("features");
+    // (Without a build the image is as old as the binary.)
+    let compiled = crate::savedlink::profile_dir(release).join(&bin).metadata().and_then(|m| m.modified());
+    if no_build && features.is_some() {
+        bail!("--no-build links what was compiled last; --features needs a build");
+    }
+    // A failed build leaves no older image to stage.
+    let _ = std::fs::remove_file(artefacts(&bin).yfw);
+    let building = crate::buildstate::begin(&bin, compiled.ok().filter(|_| no_build))?;
     if !no_build {
         let pkg = if bin == "firmware" { "firmware".to_string() } else { bin.clone() };
-        crate::build::cargo_build(&pkg, &bin, release, features.as_deref())?;
+        crate::buildstate::build(&pkg, &bin, release, features.as_deref())?;
     }
+    let inputs = crate::buildstate::inputs(&bin, release)?;
     let l = run(&Options { bin, release, layout, force_paged, name: None })?;
     print_summary(&l);
+    building.done(inputs)?;
     Ok(format!(
-        "ok, resident {} B, {} code + {} rodata pages, slot {} B",
-        l.resident.image_bytes, l.pages.code, l.pages.rodata, l.slot.bytes
+        "ok, resident {} B, {} code + {} rodata pages, slot {} B; features {}",
+        l.resident.image_bytes,
+        l.pages.code,
+        l.pages.rodata,
+        l.slot.bytes,
+        if l.features.is_empty() { "none".into() } else { l.features.join(",") }
     ))
 }
 
@@ -1901,6 +2034,7 @@ sections = [".rodata.cst4"]
         let reason = |i: usize| match &p[i] {
             Place::Resident(s) | Place::Paged(s) => s.clone(),
             Place::Ram => "ram".into(),
+            Place::Bank(b) => format!("bank {b}"),
         };
         assert_eq!(reason(0), "closure:root_fn");
         assert_eq!(reason(1), "closure:root_fn -> app::helper");
@@ -2037,7 +2171,7 @@ sections = [".rodata.cst4"]
     fn slot_image_layout() {
         let resident = vec![7u8; 5000];
         let store = vec![1u8; 3 * PAGE_SIZE as usize];
-        let (img, h) = slot_image(&resident, 0x10_0001, &store, (2, 1, 0), LAYOUT_DUAL);
+        let (img, h) = slot_image(&resident, 0x10_0001, &store, (2, 1, 0), &Banks::default(), LAYOUT_DUAL);
         assert_eq!(h.resident_off, 0x1000);
         assert_eq!(h.pages_off, 0x3000);
         assert_eq!(img.len(), 0x3000 + 3 * 0x2000);
@@ -2048,17 +2182,20 @@ sections = [".rodata.cst4"]
         assert!(img[HEADER_SIZE..0x1000].iter().all(|&b| b == 0xFF));
         assert!(img[0x1000 + 5000..0x3000].iter().all(|&b| b == 0xFF));
         // Deterministic build id.
-        assert_eq!(slot_image(&resident, 0x10_0001, &store, (2, 1, 0), LAYOUT_DUAL).1.build_id, h.build_id);
+        assert_eq!(
+            slot_image(&resident, 0x10_0001, &store, (2, 1, 0), &Banks::default(), LAYOUT_DUAL).1.build_id,
+            h.build_id
+        );
     }
 
     #[test]
     fn page_store_places_groups() {
-        let x = Extracted {
+        let mut x = Extracted {
             code: vec![0xAA; 0x2100],
             groups: [(0, vec![0xBB; 0x2004]), (1, vec![0xCC; 4])].into_iter().collect(),
             ..Default::default()
         };
-        let s = page_store(&x, 2, 3).unwrap();
+        let s = page_store(&x, 2, 3, &Banks::default()).unwrap();
         assert_eq!(s.len(), 5 * 0x2000);
         assert_eq!(s[0x20FF], 0xAA);
         assert_eq!(s[0x2100], 0xFF);
@@ -2066,7 +2203,20 @@ sections = [".rodata.cst4"]
         assert_eq!(s[0x6003], 0xBB); // rodata page 1
         assert_eq!(s[0x6004], 0xFF);
         assert_eq!(s[0x8000], 0xCC); // rodata page 2 (group 1)
-        assert!(page_store(&x, 1, 3).is_err());
+        assert!(page_store(&x, 1, 3, &Banks::default()).is_err());
+        // PG-4: the banks' pages follow, packed, each bank from a page of
+        // its own; one larger than its pages is refused.
+        let mut m = Banks { first: 112, pages: 16, ..Banks::default() };
+        m.size[..2].copy_from_slice(&[2, 1]);
+        x.banks = [(0, vec![0xB0; 9000]), (1, vec![0xB1; 10])].into();
+        let with = page_store(&x, 2, 3, &m).unwrap();
+        assert_eq!(with[..s.len()], s[..]);
+        assert_eq!(with.len(), 8 * PAGE_SIZE as usize);
+        let at = |p: u32| with[(p * PAGE_SIZE) as usize];
+        assert_eq!((at(5), at(6), at(7)), (0xB0, 0xB0, 0xB1));
+        assert_eq!(with[(5 * PAGE_SIZE) as usize + 9000], 0xFF);
+        m.size[1] = 0;
+        assert!(page_store(&x, 2, 3, &m).is_err());
     }
 
     /// Cold code (PG-2): its own groups after the constants', executable

@@ -260,3 +260,73 @@ fn regress_truncation_cut_left_a_link_to_a_free_cluster() {
         },
     );
 }
+
+/// AU-14b, Pictures' Delete: a power cut at every write of it leaves the
+/// file whole or gone, and every other file as it was.
+#[test]
+fn powercut_delete_a_picture() {
+    use orpheus_fs::{DirEntry, Error};
+    let name = |i: usize| format!("IMG {i} – a photo.jpg");
+    let data = |i: usize| Rng(i as u64 + 9).bytes(9_000 + 700 * i);
+    for fmt in [Fmt::Fat(16, 2, 32), Fmt::Fat(32, 1, 64), Fmt::ExFat(4096, 64)] {
+        let dir = scratch(&format!("powercut-delete-{}", fmt.label()));
+        make_image(&dir.join("fs.img"), fmt);
+        let mut c = vec![CacheSlot::EMPTY; 4];
+        let base = RamDisk::load(&dir.join("fs.img")).unwrap();
+        let mut vol = block_on(Volume::mount(base, &mut c, MountOptions::default())).unwrap();
+        let loc = block_on(async {
+            vol.create_dir("/DCIM").await?;
+            for i in 0..5 {
+                let mut f = vol.open(&format!("/DCIM/{}", name(i)), OpenMode::CreateNew).await?;
+                vol.write(&mut f, &data(i)).await?;
+                vol.close(f).await?;
+            }
+            let mut e = DirEntry::new();
+            vol.stat(&format!("/DCIM/{}", name(2)), &mut e).await?;
+            vol.flush().await?;
+            Ok::<_, Error<HostError>>(e.locator())
+        })
+        .unwrap();
+        let base = vol.into_device();
+        let run = |cut: Option<u64>| {
+            let mut c = vec![CacheSlot::EMPTY; 4];
+            let dev = FaultyDisk::new(base.clone(), cut);
+            let mut vol = block_on(Volume::mount(dev, &mut c, MountOptions::default())).unwrap();
+            // Another name, a folder, a write prefix: nothing is written.
+            assert!(block_on(vol.remove_file_at(loc, &name(3))).is_err());
+            vol.set_write_prefix(Some("/.orpheus"));
+            assert!(matches!(block_on(vol.remove_file_at(loc, &name(2))), Err(Error::OutsidePrefix)));
+            vol.set_write_prefix(None);
+            let r = block_on(async {
+                vol.remove_file_at(loc, &name(2)).await?;
+                vol.flush().await
+            });
+            let d = vol.into_device();
+            (r.is_ok(), d.writes_done, d.inner)
+        };
+        let (ok, total, _) = run(None);
+        assert!(ok && total > 1);
+        let mut gone = 0;
+        for n in 0..total {
+            let (ok, _, disk) = run(Some(n));
+            assert!(!ok);
+            check_after(disk.clone(), fmt.is_exfat(), &dir.join("cut.img"));
+            let mut c = vec![CacheSlot::EMPTY; 4];
+            let mut vol = block_on(Volume::mount(disk, &mut c, MountOptions::default())).unwrap();
+            for i in 0..5 {
+                let r = block_on(async {
+                    let mut f = vol.open(&format!("/DCIM/{}", name(i)), OpenMode::Read).await?;
+                    let mut b = vec![0; f.size() as usize];
+                    vol.read_exact_or_eof(&mut f, &mut b).await?;
+                    Ok::<_, Error<HostError>>(b)
+                });
+                match r {
+                    Ok(b) => assert!(b == data(i), "{} cut at {n}: {i}", fmt.label()),
+                    Err(Error::NotFound) if i == 2 => gone += 1,
+                    Err(e) => panic!("{} cut at {n}: {i}: {e:?}", fmt.label()),
+                }
+            }
+        }
+        assert!(gone > 0 && gone < total, "{gone} of {total}");
+    }
+}

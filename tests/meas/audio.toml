@@ -1,0 +1,59 @@
+# The output's figures (AQ-1): about five minutes, recorded.
+title = "Audio figures"
+delay_s = 60
+
+[[step]]
+name = "response"
+signal = "response"
+volume = 20
+
+[[step]]
+name = "thd-level"
+signal = "thd-level"
+volume = 20
+
+[[step]]
+name = "thd-frequency"
+signal = "thd-frequency"
+volume = 20
+
+[[step]]
+name = "dynamic"
+signal = "dynamic"
+bits = 24
+volume = 20
+
+[[step]]
+name = "noise"
+signal = "noise"
+signal_s = 30
+volume = 20
+
+[[step]]
+name = "noise, screen on"
+signal = "noise"
+signal_s = 30
+volume = 20
+backlight = 6
+
+[[step]]
+name = "imd"
+signal = "imd"
+volume = 20
+
+[[step]]
+name = "crosstalk"
+signal = "crosstalk"
+volume = 20
+
+[[step]]
+name = "clock"
+signal = "clock"
+signal_s = 30
+volume = 20
+
+[[step]]
+name = "response 48 kHz"
+signal = "response"
+rate = 48000
+volume = 20

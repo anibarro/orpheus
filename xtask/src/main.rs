@@ -5,9 +5,12 @@
 //! one-line verdict last.
 
 mod args;
+mod bank_run;
+mod banks;
 mod brand;
 mod bt_controller;
 mod build;
+mod buildstate;
 mod cover;
 mod demo;
 mod dev;
@@ -17,6 +20,7 @@ mod hot;
 mod jackmeas;
 mod linkgraph;
 mod linkmap;
+mod meas;
 mod metrics;
 mod ofw;
 mod pagelink;
@@ -66,6 +70,12 @@ usage: cargo xtask <command> [options]
                                    in total with interrupt nesting (stack.toml);
                                    --check enforces budgets.toml's margin and the
                                    line budgets of hot.toml clusters with `from`
+  bank-run [--static] [--python PATH] [--unbanked DIR] [--rounds N] [--seed N]
+                                   the code banks in the finished slot image (02 §3.7):
+                                   every branch against the ELF, then the image run in
+                                   an emulated Cortex-M4 (tools/bankrun, needs Python
+                                   with `unicorn`); --unbanked: target/orpheus of a
+                                   build without banks, for the change of slot
   hot [--name NAME] [--from PATTERN]… [--stop PATTERN]… [--lines N] [--fits-with A,B]
       [--top N] [--write]          the paged code reachable from PATTERN (static call
                                    graph): size by crate and cluster, the largest
@@ -119,6 +129,30 @@ usage: cargo xtask <command> [options]
                                    droop from a line-input recording of
                                    tests/jack/output.txt (U-AUD-15, 07 §5.11; reads the
                                    file, talks to no player)
+  meas run PLAN.toml [--input NAME [--rate HZ]] [--run N] [--rig FILE]
+                                   a measurement run with the cable out (07
+                                   §5.11, docs/dev/how-to/measure.md): arms the player,
+                                   says when to swap which cable, records the
+                                   named input after a typed yes, fetches the
+                                   log and analyses it
+  meas pull N                      fetch the log of run N (after a run that
+                                   was cut off) and analyse what there is
+  meas analyse DIR [--rig FILE]    a run's files once more
+  meas report DIR [--record [--accept]]
+                                   its HTML page; --record: into
+                                   metrics/meas/history.csv, --accept: what
+                                   later runs are compared with
+  meas plan PLAN.toml              check a plan, say what it does
+  meas signals DIR                 the signals as WAV files
+  meas signal NAME REC.wav [--rig FILE]
+                                   the figures of one signal in any recording
+                                   (the reference player's, played by hand)
+  meas rig-check --signal OUT.wav | REC.wav --input NAME [--out FILE] |
+             --input NAME --output NAME [--rate HZ]
+                                   what the recording chain itself does, as a
+                                   correction file (local/meas/rig.json); the
+                                   last form plays and records, after a typed
+                                   yes
   settings-matrix [--check] [--strict] [--manifest PATH]
                                    setting -> effect coverage (VER-13, 07 §5.12): every
                                    setting of the tree against tests/settings/effects.toml
@@ -147,6 +181,7 @@ fn main() -> ExitCode {
         "check-resident" => resident::cmd(&mut args),
         "size" => size::cmd(&mut args),
         "stack" => stack::cmd(&mut args),
+        "bank-run" => bank_run::cmd(&mut args),
         "hot" => hot::cmd(&mut args),
         "test" => test::cmd(&mut args),
         "gate" => gate::cmd(&mut args),
@@ -161,6 +196,7 @@ fn main() -> ExitCode {
         "demo-card" => demo::cmd(&mut args),
         "tts-lexicon" => tts::cmd(&mut args),
         "jack-measure" => jackmeas::cmd(&mut args),
+        "meas" => meas::cmd(&mut args),
         "settings-matrix" => settings_matrix::cmd(&mut args),
         // `settings coverage` is the same report (VER-13).
         "settings" if args.next_positional().as_deref() == Some("coverage") => {

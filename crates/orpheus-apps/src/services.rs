@@ -1978,6 +1978,10 @@ pub mod data {
     pub const PICTURE: u16 = 5;
     /// Rows of the current music-library list arrived (`LibraryService`).
     pub const LIBRARY: u16 = 6;
+    /// A thumbnail of the grid last asked for was made
+    /// (`PicSource::Thumbs`): ask for the missing ones again.
+    #[cfg(feature = "photos")]
+    pub const THUMBS: u16 = 7;
 }
 
 /// `ServiceEvent::Other { kind, .. }` kinds the services send.
@@ -2159,6 +2163,9 @@ pub trait BrowseService {
     /// Name of a directory (`""` for the root).
     fn dir_name(&self, dir: DirId) -> &str;
     fn file_op(&mut self, op: FileOp) -> bool;
+    /// List the current folder again (a file of it was deleted).
+    #[cfg(feature = "photos")]
+    fn refresh(&mut self);
 }
 
 /// Plain-text files for the text viewer, read through a window.
@@ -2604,6 +2611,17 @@ pub enum PicSource {
     File(FileRef),
     /// The current track's album art.
     Art(ArtSize),
+    /// Thumbnails of the current listing's rows from `first` on into the
+    /// grid's cells ([`crate::photos::cell`], the box is the whole grid): the
+    /// cells of `need` whose thumbnail is in the cache are drawn, the others
+    /// made in the background (`data::THUMBS` says when there is a new one).
+    /// Answered with [`PicState::Thumbs`], also while music plays.
+    #[cfg(feature = "photos")]
+    Thumbs { first: u32, need: u16 },
+    /// The wallpaper: the box shows its part of the screen, each pixel mixed
+    /// into `bg` ([`crate::photos::tint`]).
+    #[cfg(feature = "photos")]
+    Wallpaper { bg: orpheus_ui::Color, alpha: u8 },
 }
 
 /// A picture to show in a box of the screen.
@@ -2612,14 +2630,40 @@ pub struct PicReq {
     pub src: PicSource,
     /// Crop to fill the box (else the whole picture, letterboxed).
     pub fill: bool,
-    /// User rotation in quarter turns clockwise, after the EXIF orientation.
+    /// User rotation in quarter turns clockwise, after the EXIF orientation;
+    /// [`KEPT_TURNS`] for a file: what was last chosen for it (a rotation
+    /// asked for is remembered).
     pub turns: u8,
+    /// A part of the picture at full size: the place of the box's top left
+    /// corner in the picture as shown (turned).
+    #[cfg(feature = "photos")]
+    pub at: Option<(u32, u32)>,
+    /// Make what is shown the wallpaper ([`PicInfo::stored`]).
+    #[cfg(feature = "photos")]
+    pub keep: bool,
 }
+
+/// [`PicReq::turns`]: the remembered rotation of the file.
+#[cfg(feature = "photos")]
+pub const KEPT_TURNS: u8 = 4;
 
 impl PicReq {
     #[must_use]
     pub const fn art(size: ArtSize) -> PicReq {
-        PicReq { src: PicSource::Art(size), fill: true, turns: 0 }
+        PicReq::of(PicSource::Art(size), true, 0)
+    }
+
+    #[must_use]
+    pub const fn of(src: PicSource, fill: bool, turns: u8) -> PicReq {
+        PicReq {
+            src,
+            fill,
+            turns,
+            #[cfg(feature = "photos")]
+            at: None,
+            #[cfg(feature = "photos")]
+            keep: false,
+        }
     }
 }
 
@@ -2647,7 +2691,7 @@ impl PicFormat {
 }
 
 /// What was shown.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct PicInfo {
     /// Stored size of the picture.
     pub width: u32,
@@ -2655,6 +2699,15 @@ pub struct PicInfo {
     pub format: Option<PicFormat>,
     /// Shown at reduced detail (progressive JPEG, interlaced PNG or GIF).
     pub reduced: bool,
+    /// The EXIF orientation turns the picture on its side.
+    #[cfg(feature = "photos")]
+    pub sideways: bool,
+    /// The user rotation it was shown with.
+    #[cfg(feature = "photos")]
+    pub turns: u8,
+    /// It is the wallpaper now ([`PicReq::keep`]).
+    #[cfg(feature = "photos")]
+    pub stored: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2683,6 +2736,14 @@ pub enum PicState {
     /// loaded (playing or paused): stop playback to view pictures.
     Busy,
     Failed(PicError),
+    /// Cells of the grid (bit n: row `first + n`): their thumbnail is in the
+    /// box; they have none (not a picture that can be read). The rest of
+    /// those asked for is being made.
+    #[cfg(feature = "photos")]
+    Thumbs {
+        shown: u16,
+        none: u16,
+    },
 }
 
 /// Pictures are decoded by the service straight into the screen; nothing
@@ -2701,6 +2762,12 @@ pub trait PictureService {
     /// The outcome of the last `show_picture` (after `Event::Data(PICTURE)`;
     /// `Pending` before).
     fn picture_state(&self) -> PicState;
+    /// Pictures has its grid. The simulator can say no: the player's suite
+    /// compares its screens with a firmware built without `photos`.
+    #[cfg(feature = "photos")]
+    fn photos_built(&self) -> bool {
+        true
+    }
     /// The folder Pictures opens at (05 §7.6): the first of
     /// [`crate::browse::PICTURE_DIRS`] on the card, [`DirId::ROOT`] when
     /// there is none. The firmware looks them up when the card mounts and

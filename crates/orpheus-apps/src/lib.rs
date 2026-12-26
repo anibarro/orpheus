@@ -21,6 +21,8 @@ mod id_tests;
 pub mod ir;
 #[cfg(feature = "jack")]
 pub mod jack;
+#[cfg(feature = "photos")]
+pub mod photos;
 #[cfg(feature = "read-aloud")]
 pub mod read_aloud;
 #[cfg(feature = "remote")]

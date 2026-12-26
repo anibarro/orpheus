@@ -182,6 +182,11 @@ pub struct LockScreen {
     lang: Lang,
     /// Minute, battery percent and title (its hash) on the panel.
     drawn: Option<(u8, u8, u32)>,
+    /// The wallpaper was asked for; it is in the frame buffer.
+    #[cfg(feature = "photos")]
+    asked: bool,
+    #[cfg(feature = "photos")]
+    arrived: bool,
 }
 
 /// Append the date in the configured format.
@@ -224,6 +229,18 @@ impl<S: Services + ?Sized> Screen<S> for LockScreen {
                 cx.svc.power(PowerRequest::LockNoticeDone);
                 Nav::Pop
             }
+            #[cfg(feature = "photos")]
+            Event::Data(d) if d.tag == crate::services::data::PICTURE && self.asked => {
+                use crate::services::PicState;
+                self.asked = false;
+                match cx.svc.picture_state() {
+                    // (Failed: perhaps in the middle; the text over it.)
+                    PicState::Shown(_) | PicState::Failed(_) => self.arrived = true,
+                    PicState::Pending => cx.ui.redraw(),
+                    _ => {}
+                }
+                Nav::Stay
+            }
             _ => Nav::Stay,
         }
     }
@@ -233,12 +250,35 @@ impl<S: Services + ?Sized> Screen<S> for LockScreen {
         let b = cx.svc.battery();
         let playing = cx.svc.playing();
         let now = (t.minute, b.percent, playing.as_ref().map_or(0, |p| super::player::hash(p.title)));
-        if dirty == Dirty::Changed && self.drawn == Some(now) {
+        #[cfg(feature = "photos")]
+        let over = core::mem::take(&mut self.arrived) && dirty == Dirty::Changed;
+        #[cfg(not(feature = "photos"))]
+        let over = false;
+        if dirty == Dirty::Changed && self.drawn == Some(now) && !over {
             return;
         }
-        g.clear(Role::Bg);
+        if !over {
+            g.clear(Role::Bg);
+        }
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
+        // Over the wallpaper all text is in the text colour: the dim one
+        // would not have the contrast.
+        #[cfg(feature = "photos")]
+        let dim = {
+            use crate::photos;
+            let (r, alpha) = (g.bounds(), photos::wallpaper(cx.svc));
+            let there = over
+                || alpha != 0 && (dirty == Dirty::All || !self.asked) && {
+                    let st = photos::show_wallpaper(cx.svc, g, r, alpha);
+                    self.asked = st == crate::services::PicState::Pending;
+                    matches!(st, crate::services::PicState::Shown(_))
+                };
+            if over {
+                g.mark(r);
+            }
+            if there { text } else { dim }
+        };
         // Top: lock and battery.
         g.icon(6, 5, &ui_icons::LOCK, dim);
         let mut pct = StrBuf::<8>::new();

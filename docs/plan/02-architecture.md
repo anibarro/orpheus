@@ -335,10 +335,12 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
            resident: offset, length, load address (0x100000), entry, sum32
            pages:    offset, code page count, rodata page count, crc32
            resources: directory offset/length (fonts, icons, language packs, external references)
+           banks:    +0x54 first code page and pages of the bank window, +0x58 pages of
+                     each of up to 15 banks; 0 without banks (PG-4, §3.7)
            verified: 0xFFFFFFFF until the firmware has checked the page CRC once, then programmed to 0
            header crc32
 +0x1000  resident image (flat binary)
-+…       page store: code pages, then rodata pages, 8 KiB each, sector aligned
++…       page store: code pages, rodata pages, then the banks' pages, 8 KiB each, sector aligned
 +…       resources
 ```
 
@@ -529,7 +531,8 @@ rodata page q : VA = 0x300000 + (q >> 1) * 0x8000 + (q & 1) * 0x2000     slot = 
 Up to 128 code pages (1 MiB) and 64 rodata pages (512 KiB) can exist. The
 last rodata pages may hold cold code (§3.6).
 
-MPU region 0 denies `0x200000–0x3FFFFF`, all of it; region 7 grants
+MPU region 0 denies `0x200000–0x7FFFFF`, all of it (from `0x400000` on the
+code banks' link addresses, §3.7); region 7 grants
 SRAM3's RAM half at its first alias, `0x304000–0x307FFF`, as plain RAM
 (read/write, execute-never). Until PG-2 (2026-11-27) region 0's
 sub-region `0x300000–0x33FFFF` was disabled instead, so SRAM3 was plain RAM
@@ -697,7 +700,9 @@ were resident only because pagelink could not place them:
   `resident.toml` rule: the per-frame decoders read them and one merged
   section cannot be placed per user (paged, it would compete with the
   Opus tables and the wavetable for the 16-line rodata cache); `main`
-  reads `cst32` before the pager runs.
+  reads `cst32` before the pager runs. A text or array of exactly 4, 8, 16
+  or 32 bytes ends up there too: `orpheus-apps`' string table gives such
+  texts one byte more (AU-14b, 2026-12-25: 1,132 B of UI texts were resident).
 
 What is left: the MP3 decoder (13.9 KB, by rule for its per-frame path),
 compiler builtins (5.0 KB, the whole archive by rule), the DSP stages'
@@ -856,6 +861,149 @@ now runs from the rodata window instead:
   `FontId::font`'s switch table (the faces' addresses) into another group
   than the `Font`s, at the same offset: every glyph loaded both lines in
   turn (MIDI under the Home marquee 3,710 line loads/s instead of 3,280).
+
+### 3.7 Code banks (PG-4, 2026-12-25)
+
+**State.** Built and in the firmware since 2026-12-25. The mechanism ran on
+the player as `fw/bringup/bankjump` (01 §9 U-MEM-6); the firmware with banks
+has not run there yet.
+
+**The need.** Paged code can be linked into 128 code pages and what the
+constants leave of 64 rodata pages, 1.5 MiB together. With AU-11 (WavPack,
+APE) and RAM-1 merged the room for code is 10,273 B, below the 16 KiB floor;
+finished features need 250–350 KB more. The NOR slot has the space
+(1,630,208 of 2,093,056 B used).
+
+**Cheaper means, measured on that image** (1,225,662 B of paged code,
+330,559 B of constants):
+
+| Means | Gives | Verdict |
+|---|---|---|
+| Built-in fonts (70 KB) and the speech lexicon (32 KB) read from the store through a function instead of mapped | at most 103 KB, as room for cold code only | needs a RAM cache and changes to the UI's text drawing and the lexicon's lookup; not needed with banks, which free the same window |
+| Opt-level "z" for more code | nothing left without a deadline: PG-3 did it; what is "s" are codecs, DSP, synth, file system, USB, executor | done |
+| The machine outliner | 169–215 KB (PG-3's measurement) | refused in PG-3: resident image over budget, clusters scattered, frames hidden from `xtask stack` |
+| Identical functions folded by the linker (`--icf=all`) | 5,144 B (`--icf=safe`: 0) | not worth two names for one address in `hot.toml` and the profiler |
+| Several instances of one generic with one name | 1,746 B | nothing |
+| Developer-channel code out of the image | 40 KB | the tools the tests need; it goes into a bank |
+
+**The mechanism.** The end of the code window, the **bank window**, is shared
+by up to 15 groups of code, the banks. Which bank is in it is the pager's
+state. The question is what makes a stale reference impossible: a function
+pointer, a vtable, a future's `drop`, a return address, held while another
+bank is in the window. The answer is that **no address in the bank window is
+ever given out**:
+
+* Every bank is *linked* at addresses of its own, `0x400000 + bank * 256 KiB`,
+  where there is no memory and the MPU denies everything (region 0 is 8 MiB
+  from 0 now, with the two sub-regions below `0x200000` disabled). So every
+  function has one address for all time, and the ELF, the profiler, the
+  stack check and `addr2line` see an ordinary program.
+* A call from outside, a function pointer or a vtable entry leads to the link
+  address. The fetch faults; the handler makes the bank current, writes the
+  **run address** in the window into the stacked PC and returns
+  (`PagerCore::jump`). No NOR access: the line's own fault follows if it is
+  not loaded.
+* Inside a bank, calls are relative and work at the run address. Calls out of
+  a bank (`BL`, `B.W`) are relative too and would miss by the distance between
+  link and run address: `pagelink` moves exactly those in the page store
+  (every one has a relocation). Absolute references need no change.
+* **Returns.** What a call left in the window must be there again when it
+  returns. When a call changes the bank, the pager keeps its return address
+  and the bank that leaves, and puts a **gate** into LR: an address in the
+  denied region. The return faults there, the bank of before comes back, and
+  the call returns where it should. All code runs on one stack, interrupts
+  and the RT executor included, so calls nest and the last gate is the first
+  used; the gate's number is checked. A tail call out of a bank finds a gate
+  in LR and makes no new entry.
+* A call by link address into the bank that is current costs one exception
+  (no change of bank); direct calls inside a bank and out of it cost nothing.
+  Common code is in no bank, so **each call from it into a bank is a change
+  and a change back**, also when the same bank was called just before.
+
+**What it costs**, measured with `bankjump` on the player, line loads left out:
+
+| Core clock | Call by link address, bank current | Change of bank and back |
+|---|---|---|
+| 24 MHz | 14.0 µs | 96.1 µs |
+| 48 MHz | 7.0 µs | 48.1 µs |
+| 96 MHz | 3.5 µs | 24.0 µs |
+| 144 MHz | 2.3 µs | 16.0 µs |
+| 288 MHz | 1.2 µs | 8.0 µs |
+
+That is about 340 and 2,300 cycles. A line that is not in the cache costs
+about 180 µs more. The limits for a screen are 20 changes and 200 calls by
+link address per frame. Counted in the simulator under callgrind, each
+function placed where the firmware has it: one change per pass of the UI loop
+that draws a banked screen and one per event it gets, at most 3; none on
+Home, Now Playing, Files, Settings and the quick panel. A picture makes one
+call by link address per row handed to the scaler (160 for the test picture),
+in the card task and spread over the decoding. What is asked for in every
+loop or for every row is kept out of the banks (`[banks] common` in
+`resident.toml`).
+
+**Why it is sound**, for each thing that could break it:
+
+| Hazard | Why it cannot happen |
+|---|---|
+| Function pointers, vtables, wakers and futures (also their drop code) that outlive the switch | they hold link addresses, valid always; using one brings the bank in |
+| An interrupt or the RT executor uses another bank while thread mode is in one | its call pushes the bank and its return restores it, before thread mode runs again |
+| A return into a bank that left | the call that made it leave restores it first (gates, last in first out) |
+| Generic instances used by several banks | reached from two banks: they stay in the common window (`pagelink`) |
+| A fault while switching | the switch is one run of the MemManage handler at priority 0 |
+| Data in the window (literal pools, jump tables) | read PC-relative by the running function only; `pagelink` refuses an absolute reference to it and keeps functions that take an address in themselves (`ADR` other than for a jump table) out of banks |
+| A bug in all this | a fetch in the window beyond the current bank, a link address with no bank, a gate out of turn, more than 16 nested changes: each a fatal fault of its own kind, recorded |
+
+**The RT executor and the banks.** The card task may call into a bank (Books'
+card work, pictures, updates, storage care). It preempts thread mode, and
+what it changed is changed back before thread mode goes on: an interrupt
+executor runs a poll to its end, all its calls have returned by then, and the
+return of each call that changed the bank goes through its gate. A future
+that waits holds no return address, only link addresses. `stack --check`
+holds this up:
+
+* Only the contexts marked `banks = true` in `stack.toml` (start-up, thread
+  mode, RT executor) may reach a bank; an interrupt handler that does fails
+  the check.
+* The functions in `bank_free` have an audio deadline and may not reach one:
+  the block loop, the decoders, the synthesiser, the speech output, recording
+  and taping, the Jack tools' engine and the USB sound card. The walk stops
+  at `bank_jobs`, the card's jobs between two blocks (`audio::chores`,
+  `Server::serve`), so what those reach is not covered. `chore_due` starts a
+  chore when it fits the PCM ring's headroom, or with a short budget when it
+  has waited too long.
+* The changes nested in the worst case are counted and must stay within the
+  16 the pager keeps (now 4).
+
+**Line loads while the NOR is busy.** A line of a bank is loaded by the same
+function as every other line (`page_fault`, `read_line`); a change of bank
+itself does not touch the NOR. `nor::erase_sector` and `nor::program_page`
+are resident and hold a critical section until the chip is ready again, so no
+code that could fault runs while it is busy, whichever window its lines are
+in. An update or storage care that runs from a bank is therefore no different
+from one that ran from common code.
+
+**Codecs.** All of every decoder is common code, the cold parts too (opening,
+headers, seek tables). The card task opens the next file while the last one
+still plays, for the gapless join, so that work has a deadline.
+
+**Checked on every build's image.** `xtask bank-run` compares the banks in the
+finished slot with the ELF: only long branches may differ, and each must lead
+at its run address where the linker's leads at its link address. Then it runs
+the image in an emulated Cortex-M4 (`tools/bankrun`, needs Unicorn; 07 §2):
+start-up, every banked function from thread mode and back, preemption inside
+a bank, 16 nested changes, wrong jumps up to the fault record, and the change
+to a slot without banks and back. The emulator has no timing and no interrupts
+of its own, so it does not replace the player.
+
+**What it does not do.** Two banks do not run faster than one: they share the
+same 32 lines. Code of a deadline or a `hot.toml` cluster never goes into a
+bank (`stack --check`), so steady playback never changes the bank. The next
+limit is the common code, 112 pages (`common_pages_free_min` in
+`budgets.toml`), then the slot, 2,093,056 B (`slot_room_min_bytes`). Stage 2 does
+not change: the header's reserved bytes describe the banks, their pages
+follow the rodata pages, and an installed firmware's update check accepts
+the image (it bounds the pages it knows and compares the whole file's
+SHA-256).
 
 ### 4.1 Priority levels
 

@@ -114,6 +114,7 @@ pub async fn release() {
     WAKE.signal(());
     let idle = async {
         while link() == Link::Live && !keys(|k| k.idle()) {
+            // WAITS: same executor (`pump`; the UI and the USB task are thread mode)
             Timer::after_millis(2).await;
         }
     };

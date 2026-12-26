@@ -57,8 +57,7 @@ become the beginning of the file, in the quality of WAV ADPCM whatever the
 format. If the app was open for less, you get what there is.
 
 **Monitor**: headphones close to the microphone can howl, so Recorder asks
-first and plays quietly. Start with a low volume and keep the headphones away
-from the player. If it howls, Recorder switches it off ("Monitor howled");
+first and plays quietly. Keep the headphones away from the player. If it howls, Recorder switches it off ("Monitor howled");
 switch it off and on to try again. The recording is not changed.
 
 ![Monitor question](../shots/recorder_monitor_ask_dark_latin.png)
@@ -84,10 +83,8 @@ Menu offers **Play folder**, **Properties** and **Delete…**, which asks
 
 ## What has been tested
 
-On the player, recording from the microphone works (levels measured,
-WAV files written), and Recordings lists `/Recordings` and deletes after
-the question. Listening to the recordings has not yet been checked by a
-person (user check 25 in
+On the player: recording from the microphone, listing and deleting.
+Nobody has listened to the recordings yet (user check 25 in
 [USER-CHECKS.md](../USER-CHECKS.md)).
 
 ## Not yet

@@ -114,3 +114,37 @@ nothing needs the owner to speak.
   menu come from the simulator, which has the feature's rows. Only the length of
   the scroll bar differs; it is masked. Take the masks out when `voice-rec` is on.
 * Split on mark, rename and the 2 GiB split are not built. MP3 stays out.
+
+## 2026-12-26: files before 2 GiB, small things
+
+Host and simulator only; the firmware is built and checked, not run.
+
+* **No file reaches 2 GiB** (all builds): the recording goes on in the next file
+  with the next sample; the capture does not stop, also at the Auto split time,
+  where the default build had a gap before. In the simulator a recording in
+  many files has exactly the samples of the same one in a single file. What
+  happened before, by reading: on FAT32 a card error at 4 GiB, without the last
+  header; on exFAT a file longer than a WAV header can say. If the card needs
+  longer for the change of files than the write-behind ring holds, the gap is
+  counted and marked as with any late card: to be measured.
+* An empty recording with a mark played the mark as 33 samples of noise: fixed.
+* The monitor's messages and Pre-record in the Russian and Japanese test packs;
+  "−2 s" is a string of its own and always whole ("Ready" gives way).
+* Pre-recorded seconds in full quality do **not** fit: 64 KB at 16 kHz and
+  192 KB at 48 kHz, where queue and ring have about 59 KB. The manual says so.
+
+| Budget | `561f5d89` | here, `voice-rec` off | on |
+|---|---|---|---|
+| Resident image | 59,400 B | 59,400 B | 59,976 B |
+| `.bss` | 139,752 B | 139,808 B | 140,616 B |
+| Stack margin (floor 4,096 B) | 13,380 B | 13,012 B | 11,356 B |
+| Room for code (floor 16,384 B) | 48,678 B | 41,224 B | 25,292 B |
+| Common code pages free (4 must stay) | 5 | 5 | **3: `size --check` fails** |
+| Slot (2,093,056 B) | 1,818,624 B | 1,826,816 B | 1,867,776 B |
+
+`voice-rec` therefore needs one common page (8 KB) from somewhere before it can
+be switched on.
+
+Device step: `rec start mic wav 0` cannot reach 2 GiB in a session; record with
+Auto split 15 min across one split: `drops=0`, and the two files joined have
+no gap. Watch `ring_peak` in `rec saved … why=split`.

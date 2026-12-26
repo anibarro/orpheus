@@ -19,8 +19,14 @@ leaves is in `crates/orpheus-fs/README.md`, "Write ordering and power cuts".
 | all formats: a folder that goes on in a lower cluster, or a folder's sector evicted early: the later sector was written first | entries behind the folder's end mark; the next new file brings them back |
 | FAT12: an entry in two sectors | a link into another file or out of range |
 
+**Firmware** (default features, against `561f5d89`): room for code 46,498 B
+(was 48,678), 5 common pages free (5), resident 59,400 B (59,400), `.bss`
+139,808 B (139,752), stack margin 13,020 B (13,380). The commits `be910bde`
+and `28b5b864` alone are no firmware: they cost 37 KB of the code window and
+fail the size, resident and stack checks; `835bc668` puts that right.
+
 **Tests**: `tests/powercut_every.rs`, about 56,000 cuts of a fixed script and
-44,000 of random ones on FAT12/16/32 and exFAT with 2 to 8 cache slots, files
+44,000 of random ones (656,000 once, before `835bc668`) on FAT12/16/32 and exFAT with 2 to 8 cache slots, files
 in one piece and in many. A reader without any code of the crate checks the
 card; cut cards are also mounted and used further, and some go to `fsck -n`.
 

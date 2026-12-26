@@ -356,14 +356,14 @@ fn per_block(a: &(u32, Counts), b: &(u32, Counts)) -> Result<BTreeSet<String>> {
         .collect())
 }
 
-/// The example with the firmware's profile (`fw/Cargo.toml`).
-fn build() -> Result<std::path::PathBuf> {
+/// An example with the firmware's profile (`fw/Cargo.toml`).
+pub(crate) fn build_example(package: &str, example: &str) -> Result<std::path::PathBuf> {
     let fw: toml::Table = toml::from_str(&std::fs::read_to_string(root().join("fw/Cargo.toml"))?)?;
     let release =
         fw.get("profile").and_then(|p| p.get("release")).context("fw/Cargo.toml: [profile.release]")?;
     let level = |t: &toml::Value| t.get("opt-level").map(ToString::to_string);
     let mut c = cargo();
-    c.args(["build", "--release", "--quiet", "-p", "orpheus-codec-conformance", "--example", "per_block"]);
+    c.args(["build", "--release", "--quiet", "-p", package, "--example", example]);
     let mut set = |k: &str, v: &str| {
         c.args(["--config", &format!("profile.release.{k}={v}")]);
     };
@@ -383,7 +383,7 @@ fn build() -> Result<std::path::PathBuf> {
     // As fw/.cargo/config.toml.
     c.env("RUSTFLAGS", "-C llvm-args=-inline-threshold=50").env("CARGO_INCREMENTAL", "0");
     crate::util::run(&mut c)?;
-    Ok(dir.join("release/examples/per_block"))
+    Ok(dir.join("release/examples").join(example))
 }
 
 /// `cargo xtask per-block [--update] [--bin NAME | --elf FILE]`.
@@ -414,7 +414,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let rules: Rules = read("rules.toml")?;
     let old: Counted = read("counted.toml").unwrap_or_default();
     let funcs = functions(&an);
-    let exe = build()?;
+    let exe = build_example("orpheus-codec-conformance", "per_block")?;
     let host = host_names(&exe)?;
     let tmp = root().join("target/per-block");
     let mut new = Counted::default();

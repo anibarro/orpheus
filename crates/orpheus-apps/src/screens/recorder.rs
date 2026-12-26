@@ -394,7 +394,12 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
             }
             Event::Key(Key::Ok, KeyPhase::Up { held: false }) => {
                 match info.phase {
-                    RecPhase::Off | RecPhase::Armed => cx.svc.rec_request(RecRequest::Start),
+                    RecPhase::Off | RecPhase::Armed => {
+                        // The radio's tape.
+                        if super::end_capture(cx) {
+                            cx.svc.rec_request(RecRequest::Start);
+                        }
+                    }
                     RecPhase::Recording | RecPhase::Waiting => cx.svc.rec_request(RecRequest::Pause),
                     RecPhase::Paused => cx.svc.rec_request(RecRequest::Resume),
                     RecPhase::Saving => {}

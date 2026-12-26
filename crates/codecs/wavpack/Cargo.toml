@@ -14,4 +14,5 @@ bytemuck = { version = "1.25", default-features = false, features = ["derive", "
 workspace = true
 
 [dev-dependencies]
+orpheus-codec-conformance = { path = "../conformance" }
 md-5 = "0.10"

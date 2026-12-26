@@ -9,5 +9,8 @@ rust-version.workspace = true
 [dependencies]
 orpheus-audio = { path = "../../orpheus-audio" }
 
+[dev-dependencies]
+orpheus-codec-conformance = { path = "../conformance" }
+
 [lints]
 workspace = true

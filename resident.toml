@@ -490,6 +490,17 @@ common = [
     "firmware::photos::due",
     "firmware::photos::waiting",
     "firmware::photos::rest::*",
+    # The library's build reads tags through it, and so do the decoders and
+    # the player, by pointer.
+    "<orpheus_meta::window::*",
+    # The playback asks after every block whether a chore waits.
+    "firmware::playlists::busy",
+    # Called through pointers in a loop: how the library's sort compares two
+    # rows, and whether the playlists' step may go on.
+    "orpheus_library::build::pre::*",
+    "orpheus_library::build::str_cmp",
+    "orpheus_library::format::be32",
+    "firmware::playlists::left",
     # Every UI loop asks for a list's title (`AppScreen::wants`): 2-3
     # changes of the bank per loop in the simulator's count (PG-4).
     "<orpheus_apps::screens::books::BookListScreen>::title",
@@ -505,10 +516,48 @@ symbols = [
     "*orpheus_apps::screens::books::*",
     "firmware::services::Fw>::read_awake",
 ]
+# The code of the card work's steps, whose functions call each other for every
+# piece of text: in this order, with `text-steps` and `name-check` of hot.toml
+# on their lines, a step loads hardly more lines than it has (`xtask
+# per-step`). Found by a search over the order of the groups; move a group and
+# look at the figures.
+first = [
+    "<orpheus_books::convert::Converter>::feed_watched",
+    "<orpheus_books::convert::Parser>::char::*",
+    "<orpheus_books::fb2::Parse>::*::<orpheus_books::convert::Watched>",
+    "<orpheus_books::fb2::Parse>::para_kind",
+    "<orpheus_books::xml::Xml<8>>::*::<orpheus_books::fb2::On<orpheus_books::convert::Watched>>",
+    "orpheus_books::fb2::element",
+    "<orpheus_books::norm::Writer>::*",
+    "<orpheus_books::norm::TocEntry>::*",
+    "<orpheus_books::txt::Txt>::*::<orpheus_books::convert::Watched>",
+    "orpheus_books::txt::*",
+    "<orpheus_books::md::Md>::*::<orpheus_books::convert::Watched>",
+    "orpheus_books::md::*",
+    "<orpheus_books::opf::*",
+    "orpheus_books::opf::*",
+    "orpheus_books::zip::name_hash",
+    "<orpheus_books::inflate::Inflate>::*",
+    "orpheus_books::inflate::*",
+    "<orpheus_books::fb2::MetaText<*>>::*",
+    "<orpheus_books::epub::Epub>::step::*",
+    "<orpheus_books::xml::Xml<256>>::*",
+    "<orpheus_books::shelf::Desk>::work_step::*",
+    "<orpheus_books::convert::MetaReader>::*",
+    "<[u8]>::trim_ascii*",
+    "<orpheus_books::xhtml::On<orpheus_books::convert::Watched> as *",
+    "<orpheus_books::xhtml::Parse>::*::<orpheus_books::convert::Watched>",
+    "<orpheus_books::xml::Xml<64>>::*::<orpheus_books::xhtml::On<orpheus_books::convert::Watched>>",
+    "orpheus_books::xhtml::*",
+    "*slice::iter::Iter<orpheus_books::xhtml::El>*",
+]
 
 [[bin.firmware.banks.bank]]
 name = "games"
 symbols = [
+    # An answer of the card task, or an operation to send: `games_poll`,
+    # which every UI loop asks, stays outside.
+    "firmware::services::Fw>::games_due",
     "*orpheus_games::*",
     "*firmware::games::*",
     "*orpheus_apps::screens::game*",
@@ -564,7 +613,6 @@ symbols = [
     "*orpheus_apps::screens::steps::*",
     "*orpheus_apps::screens::edit::*",
     "*orpheus_apps::screens::soundcard::*",
-    "*orpheus_apps::screens::recorder::*",
     # The USB sound card's device: set-up, class requests and what its
     # screen asks for (thread mode, no deadline). Not its packets
     # (resident) nor the card task's loop (`uac::converters`).
@@ -583,6 +631,26 @@ symbols = [
 [[bin.firmware.banks.bank]]
 name = "jack"
 symbols = ["*orpheus_apps::screens::jack::*"]
+
+# Playlists (read, written, searched) and the build of the library: chores of
+# the card task, one step per turn, beside music too. The bank changes once
+# per turn, not per row: the rows are read inside it.
+[[bin.firmware.banks.bank]]
+name = "lists"
+symbols = [
+    "*orpheus_playlist::*",
+    "*firmware::playlists::*",
+    "*orpheus_library::build::*",
+]
+
+# The screens of the radio, its presets and the recorder. What tunes, plays
+# and records is common.
+[[bin.firmware.banks.bank]]
+name = "radio"
+symbols = [
+    "*orpheus_apps::screens::radio::*",
+    "*orpheus_apps::screens::recorder::*",
+]
 
 # The Sequencer's screens and files (feature `seq`). Its player
 # (`orpheus_seq::player`), the synthesiser and `firmware::audio::seq` make

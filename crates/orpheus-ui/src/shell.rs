@@ -183,6 +183,8 @@ pub struct Shell<T, S: ?Sized> {
     ui: UiRequests,
     sheet: Option<MenuSheet>,
     dialog: Option<Dialog>,
+    /// What the open dialog asks about ([`UiRequests::ask`]).
+    asked: Option<Event>,
     toast: Option<Toast>,
     toast_drawn: bool,
     volume: Option<VolumeOverlay>,
@@ -250,6 +252,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             ui: UiRequests::default(),
             sheet: None,
             dialog: None,
+            asked: None,
             toast: None,
             toast_drawn: false,
             volume: None,
@@ -459,8 +462,17 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         if let Some(d) = self.dialog.as_mut() {
             if let DialogResult::Done(b) = d.handle(&ev) {
                 let id = d.spec.id;
+                let asked = self.asked.take();
                 self.close_modal();
-                self.deliver(svc, Event::Ui(UiEvent::Dialog { id, button: b }), now);
+                match asked {
+                    Some(ev) if b == 1 => {
+                        self.ui.agreed = true;
+                        self.deliver(svc, ev, now);
+                        self.ui.agreed = false;
+                    }
+                    Some(_) => {}
+                    None => self.deliver(svc, Event::Ui(UiEvent::Dialog { id, button: b }), now),
+                }
             }
             return;
         }
@@ -641,6 +653,9 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             let mut cx = Cx { svc: &mut *svc, ui: &mut self.ui, now, roll: self.roll };
             self.top.event(&mut cx, &ev)
         };
+        if self.ui.dialog.is_some() {
+            self.asked = core::mem::take(&mut self.ui.ask).then_some(ev);
+        }
         // The screen under an open menu or dialog may show what this event
         // changed (a toggle picked in a menu that stays open, rows that
         // arrived): it is drawn again, with the scrim and the menu (F-UI-5).
@@ -699,6 +714,9 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.sheet = None;
         self.dialog = None;
         self.modal_fresh = false;
+        // Asked on being entered: OK is what it would have done.
+        self.asked =
+            core::mem::take(&mut self.ui.ask).then_some(Event::Key(Key::Ok, KeyPhase::Up { held: false }));
     }
 
     #[inline(never)]

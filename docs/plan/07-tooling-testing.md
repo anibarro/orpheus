@@ -46,6 +46,7 @@ talk to the player.
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
 | `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` and `hot.toml` must match something or start with `?` (with the reason), and none of `hot.toml` may name an anonymous constant (`constants_of` names what refers to it); the resident per-block code has no unlisted paged neighbour (§4.3) |
 | `xtask per-block [--update]` | Every function that runs per block of a codec, of the DSP chain, the time stretch or the synth has its place in the code cache (§5.6); `--update` counts them anew on the host (valgrind); `stack --check` runs the check |
+| `xtask per-step [--update] [--elf FILE] [--places FILE]` | Line loads of every kind of step of the books' card work and of a gapless join per format, from the order the functions ran in on the host and the image's addresses, against a budget (§5.6); `--update` traces them anew (valgrind, `mkfs.fat`); `stack --check` runs the check |
 | `xtask bank-run [--static] [--unbanked DIR]` | The code banks of the finished slot image (02 §3.7): every long branch against the ELF, then the image run in an emulated Cortex-M4 by `tools/bankrun/bankrun.py`. Needs a Python with Unicorn (docs/dev/how-to/bank-run.md; GPL-2.0, a tool only, nothing of it is in Orpheus); `--static` does not. `--unbanked`: `target/orpheus` of a build without banks, for the change of slot |
 | `python3 tests/banks/frames.py` | Changes of code bank per drawn frame, counted in the simulator under valgrind's callgrind (cases in `tests/banks/cases.txt`; first `cargo build -p orpheus-sim` and `cargo xtask build`). Run it for a screen that goes into a bank; limit about 20 a frame |
 | `xtask sim [--script file] [--shot dir]` | Run the desktop simulator, optionally scripted and headless |
@@ -830,6 +831,30 @@ driver exists because it is much faster than reboot cycles.
   hand. **Limits**: a path none of the 30 cases takes is not counted, but
   its functions are in the list of known calls (`known`), which
   `--update` prints: read it when it grows. Constants are not checked.
+* **Per-step check** (`xtask per-step`, part of `xtask stack --check`;
+  PG-4, 2026-12-26). A step of card work beside music, or the opening of
+  the next track, runs far more code than a block, most of it once. What
+  makes it slow is two functions on one line that call each other in a loop:
+  1,614 loads in a conversion step of an EPUB whose code has 52 lines.
+  `tests/per-step/traces.gz` holds the order in which the functions ran on
+  the host (`steps` of orpheus-books over a real FAT32 image, `join` of the
+  codecs' conformance crate; valgrind; the firmware's optimisation levels),
+  for a few steps of each kind that between them show every pair that
+  alternates. The check runs them through a direct-mapped cache at the
+  image's addresses, constants (known by their bytes) and literals included,
+  and fails above the budget of `tests/per-step/rules.toml`: 60 loads for a
+  step, 150 for a join, `[[over]]` with a reason where the code alone is
+  more. It names the pairs and proposes the line where the smaller function of
+  the worst pair does least harm. The remedies: `first` of a bank (resident.toml),
+  a cluster with `at_lines` (hot.toml). It also counts the faults that only
+  map a page again: code in turns on more than the pager's six regions.
+  When the image has lost functions that the traces need, the check says so:
+  `--update` (some minutes). **Limits**: other tasks that run while a step
+  waits for the card, and the firmware's own code around a step or a join,
+  are not in it; of the chores only the books' are traced, not the listings
+  (`count` to `games`) and the playlists'. Compared with the player: joins
+  from M4A to M4A rose by 546 loads in the model between two images, by 550
+  to 690 on the player.
 * **What it cannot measure**: the profile is a sample (500 PCs / 250
   faults per capture: a function under ~1 % of the time or faults may not
   appear; distinct-line counts of a thinned capture are lower bounds, take

@@ -529,11 +529,12 @@ impl<'a> Decoder<'a> for AacDecoder<'a> {
             Frames::Adts(a) => {
                 // From header to header, from here or from the start.
                 if a.walk != Some(first) {
-                    a.walk = Some(first);
+                    a.walk = None;
                     if a.frame > first || a.blocks > 0 {
                         src.seek(a.start)?;
                         (a.frame, a.blocks, a.locked) = (0, 0, false);
                     }
+                    a.walk = Some(first);
                 }
                 while a.frame < first {
                     let h = match a.header(src) {

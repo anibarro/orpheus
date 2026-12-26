@@ -126,6 +126,7 @@ struct Emit {
     /// part handed out.
     k: usize,
     hi: usize,
+    /// There is such a part (`k < hi`).
     active: bool,
 }
 
@@ -290,9 +291,6 @@ impl VorbisDecoder<'_> {
 
     /// Keep what the next overlap needs of the current block.
     fn finish_packet(&mut self) {
-        if !self.emit.active {
-            return;
-        }
         let ch = usize::from(self.id.channels);
         let blk = self.emit.blk;
         let stride = self.bufs.buf.len() / ch;
@@ -342,7 +340,7 @@ impl VorbisDecoder<'_> {
     /// The decode loop without the PCM borrow; `Some(n)`: n samples ready.
     fn step(&mut self, src: &mut dyn ByteSource) -> Result<Result<usize, Step<'static>>, DecodeError> {
         loop {
-            if self.emit.active && self.emit.k < self.emit.hi {
+            if self.emit.active {
                 return Ok(Ok(self.emit_chunk()));
             }
             if self.phase == Phase::End {
@@ -380,7 +378,7 @@ impl VorbisDecoder<'_> {
                     self.audio_at = Some((src.position(), self.ogg));
                     self.phase = Phase::Audio;
                 }
-                Phase::Audio => {
+                _ => {
                     let ok = self.audio_packet(View::of(src), &p);
                     self.ogg.commit(src, &p);
                     if !ok {
@@ -388,7 +386,6 @@ impl VorbisDecoder<'_> {
                         self.prev = None;
                     }
                 }
-                Phase::End => {}
             }
         }
     }
@@ -397,6 +394,7 @@ impl VorbisDecoder<'_> {
         &mut self,
         src: &mut dyn SeekSource,
         at: Option<u64>,
+        start: (u64, Reader),
         target: u64,
     ) -> Result<SeekStep, DecodeError> {
         self.reset_audio();
@@ -410,9 +408,8 @@ impl VorbisDecoder<'_> {
                 self.pos = None;
             }
             None => {
-                let (off, r) = self.audio_at.unwrap_or((0, Reader::new()));
-                src.seek(off)?;
-                self.ogg = r;
+                src.seek(start.0)?;
+                self.ogg = start.1;
                 self.pos = Some(0);
             }
         }
@@ -455,17 +452,11 @@ impl<'a> Decoder<'a> for VorbisDecoder<'a> {
         math::window(w0);
         math::window(w1);
         let mut ogg = Reader::new();
-        // The identification packet.
-        loop {
-            match ogg.next(src) {
-                Next::Packet(p) => {
-                    ogg.commit(src, &p);
-                    break;
-                }
-                Next::Corrupt => {}
-                Next::NeedData(n) => return Err(OpenError::NeedData(n)),
-                Next::End => return Err(Unsupported::BadHeader.into()),
-            }
+        // The identification packet (which was looked at above).
+        match ogg.next(src) {
+            Next::Packet(p) => ogg.commit(src, &p),
+            Next::NeedData(n) => return Err(OpenError::NeedData(n)),
+            _ => return Err(Unsupported::BadHeader.into()),
         }
         let d = VorbisDecoder {
             arena: ar,
@@ -499,18 +490,18 @@ impl<'a> Decoder<'a> for VorbisDecoder<'a> {
 
     fn seek(&mut self, src: &mut dyn SeekSource, frame: u64) -> Result<SeekStep, DecodeError> {
         // The headers must be read first.
-        while self.phase != Phase::Audio && self.phase != Phase::End {
-            match self.step(src)? {
-                Ok(_) => {}
-                Err(Step::NeedData(n)) => return Ok(SeekStep::NeedData(n)),
-                Err(_) => return Ok(SeekStep::Done(frame)),
+        let start = loop {
+            if let Some(a) = self.audio_at {
+                break a;
             }
-        }
-        let Some((audio_off, _)) = self.audio_at else { return Ok(SeekStep::Done(frame)) };
-        let Some(serial) = self.ogg.serial() else { return Ok(SeekStep::Done(frame)) };
+            if let Err(Step::NeedData(n)) = self.step(src)? {
+                return Ok(SeekStep::NeedData(n));
+            }
+        };
+        let serial = self.ogg.serial().unwrap_or(0);
         let mut b = match self.seek {
             Some(b) if b.target() == frame => b,
-            _ => Bisect::new(audio_off, src.len().unwrap_or(u64::MAX), frame, serial),
+            _ => Bisect::new(start.0, src.len().unwrap_or(u64::MAX), frame, serial),
         };
         match b.step(src)? {
             orpheus_ogg::SeekStep::NeedData(n) => {
@@ -521,7 +512,7 @@ impl<'a> Decoder<'a> for VorbisDecoder<'a> {
             // position nothing: start from the first audio packet instead.
             orpheus_ogg::SeekStep::Done(found) => {
                 let at = found.filter(|&(_, g)| g > 0).map(|(off, _)| off);
-                self.land(src, at, frame)
+                self.land(src, at, start, frame)
             }
         }
     }

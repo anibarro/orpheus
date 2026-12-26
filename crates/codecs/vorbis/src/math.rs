@@ -91,9 +91,6 @@ fn turn((c, s): (f32, f32), b: C) -> C {
 #[inline(never)]
 fn fft(z: &mut [C], q: &[f32], unit: usize) {
     let l = z.len();
-    if l <= 1 {
-        return;
-    }
     let bits = l.trailing_zeros();
     for i in 0..l {
         let j = i.reverse_bits() >> (usize::BITS - bits);
@@ -126,7 +123,7 @@ fn fft(z: &mut [C], q: &[f32], unit: usize) {
             let w2 = (w1.0 * w1.0 - w1.1 * w1.1, 2.0 * w1.0 * w1.1);
             let w3 = (w1.0 * w2.0 - w1.1 * w2.1, w1.0 * w2.1 + w1.1 * w2.0);
             for b in z.chunks_exact_mut(4 * h) {
-                let Some(b) = b.get_mut(j..=j + 3 * h) else { return };
+                let b = &mut b[j..=j + 3 * h];
                 let s = turn(w2, b[h]);
                 let (x, y) = (add(b[0], s), sub(b[0], s));
                 let (c, d) = (turn(w1, b[2 * h]), turn(w3, b[3 * h]));
@@ -201,5 +198,7 @@ mod tests {
         assert!((sin_q(FRAC_PI_2) - 1.0).abs() < 1e-7);
         assert_eq!(ldexp(3.0, 4), 48.0);
         assert_eq!(ldexp(1.0, -130), f32::from_bits(1 << 19));
+        assert_eq!(ldexp(1.0, 120), f32::from_bits((120 + 127) << 23));
+        assert_eq!((ldexp(1.0, 235), ldexp(-0.0, 235)), (f32::INFINITY, 0.0));
     }
 }

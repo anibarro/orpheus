@@ -40,37 +40,36 @@ impl Enc {
     }
 }
 
-/// Convert one sample of `bytes.len()` bytes to `i16` (narrow encodings).
+/// Convert one sample to `i16` (narrow encodings; the caller has 16-bit
+/// little-endian ones).
 #[inline]
 pub(crate) fn to_i16(enc: Enc, s: &[u8]) -> i16 {
     match enc {
         Enc::Int { bytes: 1, unsigned: true, .. } => (i16::from(s[0]) - 128) << 8,
         Enc::Int { bytes: 1, .. } => i16::from(s[0] as i8) << 8,
-        Enc::Int { be: true, .. } => i16::from_be_bytes([s[0], s[1]]),
-        Enc::Int { .. } => i16::from_le_bytes([s[0], s[1]]),
+        Enc::Int { .. } => i16::from_be_bytes([s[0], s[1]]),
         Enc::ALaw => alaw(s[0]),
-        Enc::MuLaw => ulaw(s[0]),
-        _ => 0,
+        _ => ulaw(s[0]),
     }
 }
 
-/// Convert one sample to left-justified `i32` (wide encodings).
+/// Convert one sample to left-justified `i32` (wide encodings; the caller
+/// has 24-bit little-endian ones).
 #[inline]
 pub(crate) fn to_i32(enc: Enc, s: &[u8]) -> i32 {
     match enc {
-        Enc::Int { bytes: 3, be: false, .. } => i32::from_le_bytes([0, s[0], s[1], s[2]]),
-        Enc::Int { bytes: 3, be: true, .. } => i32::from_be_bytes([s[0], s[1], s[2], 0]),
+        Enc::Int { bytes: 3, .. } => i32::from_be_bytes([s[0], s[1], s[2], 0]),
         Enc::Int { be: false, .. } => i32::from_le_bytes([s[0], s[1], s[2], s[3]]),
         Enc::Int { be: true, .. } => i32::from_be_bytes([s[0], s[1], s[2], s[3]]),
         Enc::Float { bytes: 4, be } => {
             let b = [s[0], s[1], s[2], s[3]];
             f32_bits_to_i32(if be { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
         }
-        Enc::Float { be, .. } => {
+        _ => {
+            let be = matches!(enc, Enc::Float { be: true, .. });
             let b = [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]];
             f64_bits_to_i32(if be { u64::from_be_bytes(b) } else { u64::from_le_bytes(b) })
         }
-        _ => 0,
     }
 }
 
@@ -211,7 +210,11 @@ mod tests {
             assert_eq!(f32_bits_to_i32(s), reference(x), "{x}");
         }
         assert_eq!(f32_bits_to_i32(f32::NAN.to_bits()), 0);
-        assert_eq!(f32_bits_to_i32(f32::NEG_INFINITY.to_bits()), i32::MIN);
+        assert_eq!(f64_bits_to_i32(f64::NAN.to_bits()), 0);
+        for (inf, want) in [(f64::INFINITY, i32::MAX), (f64::NEG_INFINITY, i32::MIN)] {
+            assert_eq!(f64_bits_to_i32(inf.to_bits()), want);
+            assert_eq!(f32_bits_to_i32((inf as f32).to_bits()), want);
+        }
     }
 
     #[test]

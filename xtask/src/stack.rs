@@ -1257,6 +1257,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         let layout = crate::pagelink::Layout::load(&layout)?;
         errors.extend(crate::pagelink::decoder_overlaps(&layout));
         errors.extend(crate::perblock::check(&an, &layout)?);
+        errors.extend(crate::perstep::check(&elf, &layout)?);
     }
     if check {
         let b: toml::Table = toml::from_str(&std::fs::read_to_string(root().join("budgets.toml"))?)?;

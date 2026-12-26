@@ -98,7 +98,20 @@ impl GamesRam {
         self.out.is_some() || self.io.busy()
     }
 
-    /// Every UI loop (and after each request): apply the answer of the job
+    /// [`GamesRam::pump`] has something to do: an answer, a job that never
+    /// started, an operation to send.
+    #[must_use]
+    pub fn due(&self, now_ms: u64) -> bool {
+        match self.out {
+            Some((seq, since)) => match SLOT.load(Ordering::Acquire) {
+                0 => true,
+                s => s == seq && now_ms.saturating_sub(since) > START_TIMEOUT_MS,
+            },
+            None => self.io.busy(),
+        }
+    }
+
+    /// When [`GamesRam::due`]: apply the answer of the job
     /// out, take back one that never started, send the next. Without a
     /// mounted card the operations fail at once (a read starts a new
     /// game, a save is not marked saved). True if the hub changed.

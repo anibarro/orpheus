@@ -1025,6 +1025,9 @@ follow the rodata pages, and an installed firmware's update check accepts
 the image (it bounds the pages it knows and compares the whole file's
 SHA-256).
 
+`first` of a bank puts code at its start in the order given, for functions that
+call each other in turns (`xtask per-step`, 07 §5.6).
+
 ### 3.8 Code in lent RAM: the overlay (UAC-B, 2026-12-25)
 
 **State.** Runtime side built and tested on the host against a model of the

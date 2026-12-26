@@ -13,12 +13,14 @@
 
 pub mod aacgen;
 pub mod alacgen;
+pub mod card;
 pub mod checks;
 pub mod compare;
 pub mod drive;
 pub mod fuzz;
 pub mod join;
 pub mod mp4gen;
+pub mod ogggen;
 pub mod rng;
 
 use std::cell::RefCell;

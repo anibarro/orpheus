@@ -299,7 +299,7 @@ mod tests {
 
     fn card(kind: FsKind) -> RamDisk {
         let mut d = RamDisk::new((300 << 20) / SECTOR_SIZE as u32);
-        let mut buf = vec![[0u8; SECTOR_SIZE].into(); 64];
+        let mut buf = vec![[0u8; SECTOR_SIZE]; 64];
         block_on(orpheus_fs::format::format(&mut d, Some(kind), 7, &mut buf)).expect("format");
         d
     }

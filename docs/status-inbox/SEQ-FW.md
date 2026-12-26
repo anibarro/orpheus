@@ -86,7 +86,34 @@ project is there, whole.
 
 ## Numbers
 
-@@SEQ@@
+Merged with integration-2026-12 at a5eacb9e; measured at commit 3eaa83be
+(after it only a test, two goldens and documents changed). Budgets not
+touched.
+
+| | Budget | Both off | `game-sound` | `seq` | Both on |
+|---|---|---|---|---|---|
+| Resident | ≤ 61,440 B | 59,336 | 59,488 | 59,624 | 59,784 |
+| `.bss` | ≤ 147,456 B | 139,712 | 139,920 | 140,424 | 140,624 |
+| Stack margin | ≥ 4,096 B | 13,380 | 13,132 with the line of GAME-SND.md, else fails | 12,364 | not judged (below) |
+| Room for code | ≥ 16,384 B | 58,236 | 56,668 | 34,018 | **674: fails** |
+| Common code pages free | ≥ 4 | 7 | 6 | **4: none to spare** | **0: fails** |
+| Slot | 2,093,056 B | 1,810,432 | 1,810,432 | 1,916,928 | 1,949,696 |
+| Changes of bank nested | ≤ 16 | 4 | 4 | 5 | 5 |
+
+* The default image against a5eacb9e: +40 B resident, −8 B of stack margin,
+  +718 B of room for code (MIDI without the delay line's code).
+* Bank `seq`: 63,662 of 131,072 B.
+* **Both on do not fit.** Most of that is not code: 41,984 B of the code window
+  stay empty before clusters that start at a line of their own
+  (`starts_over`), 11,264 B with `seq` alone. The order of the clusters in
+  `hot.toml` decides that. A build with both also fails `stack --check` for
+  the reason in GAME-SND.md.
+* Two of the bank's functions stay common (`KeysScreen`'s events, 1,448 B;
+  `push_lock`, 356 B): the linker step cannot move them.
+* Changes of bank a frame (`tests/banks/frames.py`; limit 20): list 10, grid
+  16, grid while playing 13, keys 8, transport 16.
+* The first link had a stack margin of 5,164 B: the MIDI export (1 KB) was
+  moved by value six times in one frame. It stays in place now.
 
 ## For whoever owns `hot.toml`
 
@@ -101,7 +128,20 @@ MIDI part. `latch` and `scaled_frames` run once a step, not once a piece.
 
 ## Checks
 
-@@CHECKS@@
+Both packages, on the merged branch.
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace` (goldens without bless) | 3,230 passed, 0 failed, 14 ignored |
+| After it: golden `seq_exporting` added (looked at), goldens again; xtask's tests | 3 passed; 239 passed |
+| fmt and clippy, workspace and `fw`; `orpheus-apps` with `seq`, `game-sound`, both; firmware with both features | pass |
+| `settings-matrix --check`, `site --check` | pass |
+| `size --check`, `stack --check`, `check-resident`: both off, `seq` | pass |
+| The same with `game-sound` | `stack --check` **fails** without the line in GAME-SND.md, the rest pass |
+| The same with both features | `size` and `stack` **fail** |
+| `bank-run` with `seq`, Unicorn 2.1.4 | pass: 849 functions of 6 banks, 423 preemption points. "The other slot" not run (no `--unbanked` image) |
+| Fuzz `seq_load`, 150 s | no finding, 160,279 runs (nightly-2026-11-05) |
+| On the player; the complete gate; ASan, Miri, coverage | **not run** |
 
 ## For the lead: on the player (volume low; no recording of the room)
 

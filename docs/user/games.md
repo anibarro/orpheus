@@ -32,32 +32,26 @@ from the next game ("From the next game"); the others at once.
 
 ## Sounds
 
-**In progress**: works in the simulator and in the browser's settings; not
-in the player's firmware yet.
+**In progress**: only in the simulator; not in the player's firmware yet.
 
-What happens in a game sounds: tiles that slide and join, pieces that
-land, rows that go, cards, shots and explosions, the ball and the bricks,
-and the end of a game. The sounds are made by the player itself and play
-over your music, or alone. **Back**, then **Sounds** has the settings, one
-set for all games:
+Moves, joins, shots, bricks and the end of a game sound, over your music
+or alone. **Back**, then **Sounds** has the settings, one set for all games:
 
 | Setting | What it does |
 |---|---|
 | Sound effects | On or off |
 | Volume | Low, Medium or High, next to the music; the volume keys change both |
-| Lower music | Makes the music quieter while you play; it comes back when you pause or leave the game, and ten seconds after your last slide in 4096 |
+| Lower music | Makes the music quieter while you play, until you pause or leave (in 4096: ten seconds after your last slide) |
 
 ![Sounds](../shots/games_sounds_dark.png)
 
-There are no effects while the screen reader speaks, while the radio
-plays, and while the microphone, the jack tools or the USB sound card are
-in use.
+There are none while the screen reader speaks, or with the radio, the
+microphone, the jack tools or the USB sound card.
 
 ## Saves and scores
 
-The game in progress is saved when you pause or quit, when you switch the
-player off, and before the card goes to a computer over USB; it survives a
-restart. When a game ends its save is removed and the result goes into the
+The game in progress is saved when you pause or quit, switch the player
+off, or give the card to a computer over USB. When a game ends its save is removed and the result goes into the
 score table, kept per game and per combination of rule settings. Files are
 in `/.orpheus/games/` on the card. Opening or quitting a game while music
 plays causes no dropouts (measured on the player).

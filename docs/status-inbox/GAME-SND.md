@@ -34,7 +34,19 @@ docs/plan/05-ui-apps.md §7.13; for the owner: docs/user/games.md.
 
 ## Numbers
 
-@@GAME@@
+In the table of SEQ-FW.md: +152 B resident, +208 B `.bss`, 1,568 B of room
+for code, one common page (6 free).
+
+**`stack --check` fails with the feature on**: the effects can be reached from
+every piece of a MIDI file, and count into the cluster `synth-render` (23
+lines, budget 18). They run only while a game sounds, as the key click and the
+speech do, which `hot.toml` leaves out by name. It needs this line in the
+cluster's `stop` list, beside `"?*firmware::audio::speech::*"`:
+
+    "?*firmware::audio::effects::*",
+
+`hot.toml` was not mine to edit. Tried with the line in a
+local copy: `stack --check` passes, margin 13,132 B; the file is as it was.
 
 ## Checks
 

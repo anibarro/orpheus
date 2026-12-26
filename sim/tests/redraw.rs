@@ -70,3 +70,25 @@ fn regress_f_ui_1_volume_corners_compounded() {
         same_as_a_full_repaint(s);
     }
 }
+
+/// Found by `ui_keys` on 2026-12-25: the Lock screen was drawn again only when
+/// the minute changed, so a station tuned while it came up (or the next
+/// track's title) stayed wrong for up to its two seconds.
+#[test]
+fn regress_lock_screen_kept_the_old_station() {
+    same_at_the_end("goto:Radio ok next next next next power hold:back:1168");
+    same_at_the_end("goto:Music ok power down set:battery=41 wait:50");
+}
+
+/// Found by `ui_keys` on 2026-12-25: the letter shown while jumping through a
+/// list (held Next) was blended over itself with each redraw of the list
+/// under it, as the volume overlay in F-UI-1.
+#[test]
+fn regress_letter_box_corners_compounded() {
+    for s in [
+        "press:next ok release:up hold:back:700 back up ok ok ok ok up up up",
+        "goto:Files press:next wait:700 down down up",
+    ] {
+        same_at_the_end(s);
+    }
+}

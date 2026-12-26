@@ -43,6 +43,8 @@ then passed with it).
 | F-UI-1: the volume overlay's corners grew darker with each step | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_1_volume_corners_compounded`; `tests/regress/ui_keys/volume-overlay-corners` | new, R |
 | F-UI-4: Now Playing's bar moved up to a second late (two roundings) | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_4_now_playing_bar_rounded_two_ways`; `tests/regress/ui_keys/now-playing-redraw-left-of-elapsed-time` | new, R |
 | F-UI-5: a toggle picked in an open menu left the list under it stale | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_5_menu_pick_left_the_screen_under_it_stale`; `tests/regress/ui_keys/files-first-row-stale-after-menu` | new, R |
+| The Lock screen kept the old station (or title, or battery) until the minute changed | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_lock_screen_kept_the_old_station`; `tests/regress/ui_keys/lock-screen-kept-the-old-station` | new, R |
+| The letter shown while jumping through a list: corners grew darker with each step (as F-UI-1) | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_letter_box_corners_compounded`; `tests/regress/ui_keys/letter-box-corners` | new, R |
 | Screen under an open menu redrawn with a moved marquee | 11-24 | `9d9cdfa6` | `tests/regress/ui_keys/menu-underlay-marquee-moved` (corpus input `58133401…`, kept) | covered (corpus) |
 | Stopwatch: the Prev release paged the alarm list | 11-24 | `9d9cdfa6` | `sim/tests/tools.rs::alarm_list_edits` | covered |
 | Rolling round hid a settings group's title | 11-24 | `9d9cdfa6` | `orpheus_ui::widgets::list::rolling_to_the_top_shows_the_header_above` | covered |

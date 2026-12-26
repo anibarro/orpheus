@@ -272,6 +272,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.sheet.is_some()
     }
 
+    /// The first panel row the open menu sheet covers.
+    #[must_use]
+    pub fn menu_top(&self) -> Option<i16> {
+        self.sheet.as_ref().map(|s| SCREEN.h - s.height(self.text))
+    }
+
     #[must_use]
     pub fn dialog_open(&self) -> bool {
         self.dialog.is_some()

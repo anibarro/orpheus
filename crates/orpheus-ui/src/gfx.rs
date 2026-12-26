@@ -437,7 +437,8 @@ impl<'a> Gfx<'a> {
 
     /// [`Gfx::fill_round`] with whole pixels at the corners: each is the
     /// colour or left alone, never blended. For what is drawn over content
-    /// it does not own and drawn again over itself (the volume overlay):
+    /// it does not own and drawn again over itself (the volume overlay,
+    /// a list's letter):
     /// any number of drawings give the same pixels.
     pub fn fill_round_whole(&mut self, rect: Rect, r: i16, c: Color) {
         let r = r.clamp(0, rect.w.min(rect.h) / 2);

@@ -71,7 +71,7 @@ fn push_time<const N: usize>(b: &mut StrBuf<N>, ms: u32) {
     b.push_duration(ms / 1000);
 }
 
-fn hash(s: &str) -> u32 {
+pub(super) fn hash(s: &str) -> u32 {
     s.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 

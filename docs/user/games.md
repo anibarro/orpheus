@@ -32,7 +32,7 @@ from the next game ("From the next game"); the others at once.
 
 ## Sounds
 
-**In progress**: only in the simulator; not in the player's firmware yet.
+**Not on the player yet**: they sound in the simulator.
 
 Moves, joins, shots, bricks and the end of a game sound, over your music
 or alone. **Back**, then **Sounds** has the settings, one set for all games:

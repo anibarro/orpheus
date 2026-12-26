@@ -94,5 +94,4 @@ sounds have not yet been checked by a person (user check 20 in
 
 ## Not yet
 
-**In progress**: renaming presets; a question before music or the USB
-drive stops a tape (they stop it at once, keeping what is finished).
+**In progress**: renaming presets.

@@ -42,8 +42,7 @@ See [keys](keys.md).
 
 Settings › Display › Theme has **White/black** and **Black/white**.
 All text is drawn at a contrast of at least 7:1; the accent colour setting
-is ignored. In the Dark and Light themes the value in a highlighted row is
-fainter; choose a high-contrast theme if it is hard to read.
+is ignored. The other themes have at least 4.5:1 for every text.
 
 ![Settings in Black/white](../shots/a11y_settings_contrast_light.png)
 

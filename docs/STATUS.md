@@ -9,10 +9,10 @@ of every session. Newest entries first in §3.
 |---|---|
 | Plan | `docs/PLAN.md`, `docs/plan/`. **D-2 decided 2026-11-24 by the user: full-flash layout** ("wipe the original firmware and take over the full player hardware") |
 | Code | Host workspace (`crates/*`, `sim`, `xtask`) and device workspace (`fw/`: `atj2157-hal`, `yoton-bsp`, `firmware`, `boot/stage2`, `payloads/norprog`, `bringup/*`) |
-| Player | **Runs Orpheus from NOR, full layout.** Stock firmware and the Rockbox port are erased. Card: **since 2026-11-27 a test card the owner says is safe to format** (permission to format given; CLAUDE.md rule 5); before that the owner's music card (exFAT/FAT, 238.3 GB), read only except `/.orpheus/` |
+| Player | **Runs Orpheus from NOR, full layout.** Stock firmware and the Rockbox port are erased. Card: **since 2026-11-27 a test card the owner says is safe to format** (permission to format given; CLAUDE.md rule 5); before that the owner's music card (exFAT/FAT, 238.3 GB), read only except `/.orpheus/`. Since 2026-12-25 another card of the owner's, 1.9 GB, FAT16, "No data on it need be saved" |
 | NOR | Sector 0: Rockbox-port stage 1 (unchanged). `0x001000`: full slot A (Orpheus, 544,768 B). `0x7DA000` settings, `0x7DE000` vault, `0x7DF400` Rust stage 2 (876 B, tries full A, full B, dual slot; no stock-firmware path; the T-6 fallback stage 2 (964 B) **installed and crash-tested 2026-11-24**; since UPD-1 two full slots A (`0x001000`) and B, 2,093,056 B each (image 1,605,632 B on 2026-11-27)). `0x7E0000–0x7FFFFF` vendor data, untouched. Backups: `yoton/dumps/nor_backup_8m.bin` (stock, verified), `local/nor-before-full.bin` (the chip just before the switch), `local/rockbox-nor-0x762000.bin`, `local/stage2-previous.bin`. Way back: `xtask dev restore vendor --i-have-a-backup` (`--verify` compares) |
 | Host | Fedora 43, Rust 1.98.1 pinned. Disk ≈ 60 GB free (2026-11-27; worker `target/` dirs deleted after each merge) |
-| Current milestone | (2026-11-27) On the player: Music, Files, Now Playing, Pictures, Bluetooth, Settings, Radio, Recorder, Steps, Tools, Authenticator, Games, MIDI, Books, speech and the screen reader (on-device suite 28/28 with BOOK-1/2b). Open: M13 measurements (owner's cables), M16 USB audio, M18 jack tools, BOOK-3, UI-6b, the VER packages, REL |
+| Current milestone | (2026-12-26) New in the firmware since December: playlists, AAC, ALAC, WavPack, Monkey's Audio, speed, read aloud, the rest of Pictures. Built and off: Sequencer, Jack tools and IR remote, USB sound card, Remote, the games' sounds, text entry in the Authenticator (docs/status-inbox/INTEGRATION.md). (2026-11-27) On the player: Music, Files, Now Playing, Pictures, Bluetooth, Settings, Radio, Recorder, Steps, Tools, Authenticator, Games, MIDI, Books, speech and the screen reader (on-device suite 28/28 with BOOK-1/2b). Open: M13 measurements (owner's cables), the features that are off, the VER packages, REL |
 
 ## 2. Work packages
 
@@ -40,9 +40,9 @@ of every session. Newest entries first in §3.
 | FS-2 / AU-5 firmware | first cut on the player; **`orpheus-player` wired in; gapless hand-over and queue edits (built, not yet run on the player)** | Files lists the card (sorted through the directory index since AU-12 firmware), text viewer window, Now Playing. The card task drives `orpheus_player::Player`: folder queue in RAM and `/.orpheus/queue.bin`, resume record and bookmarks in `/.orpheus/player.bin`, seek, shuffle/repeat (settings), A–B, sleep timer, Up next. Gapless read-ahead (`orpheus_audio::StreamRing`) and decoder re-open with the DAC running; Up next remove/move, Play next, Add to queue (256 max). Not done: fades. User checks 13, 17 |
 | UI-1, UI-2, UI-3, UI-4 | done (host); running on the player | 457 golden images |
 | AU-1…AU-4, AU-7, AU-8, AU-9 | done (host); on the player: MP3/FLAC/WAV and Speex at 48 MHz, Vorbis at 144 MHz (clock floor), **Opus too slow (fix built, not yet run on the player)** | Opus fix (AU-8, 2026-11-24): Ogg pages above 8 KiB read packet by packet (16 KiB ring); Opus frame code and tables packed in `hot.toml` clusters `opus-celt`/`opus-frame`/`opus-silk` and compacted: decoder alone 61.5 → 0 NOR line loads per CELT frame (emulator + pager replay). Hybrid (SILK + CELT) still pages (~17–52 loads per frame). `status` shows `dec:` (decoder µs and line loads per track) |
-| AU-6 | done (host); **working on the player** | `orpheus-dsp` chain between decoder and DAC, fed by the Sound settings; works on a scratch copy of the decoder output; while any stage is active during playback the clock floor is 96 MHz (EQ + bass + crossfeed: 0 underruns, ≈ 90 % idle). WSOLA not done; Levels meter not wired |
+| AU-6 | done (host); **working on the player** | `orpheus-dsp` chain between decoder and DAC, fed by the Sound settings; works on a scratch copy of the decoder output; while any stage is active during playback the clock floor is 96 MHz (EQ + bass + crossfeed: 0 underruns, ≈ 90 % idle). Speed and Levels: row "AU-6 (rest)" below |
 | AU-12 (directory index, music library) | host done; **firmware wired in (built, not yet run on the player)**; UI-5e added `find_song` (`SONGKEY`), the journal `library.add` and the `PARTIAL` flag (format version 2) | `orpheus-index` + its `card` adapters over `orpheus-fs` (host-tested on FAT32/exFAT images). Files/Music › Folders sorted (Name/Date/Size, hidden per setting), letter jump from the index's letter runs, play queue in listing order. **Music library** (`orpheus-library`) built in the card task's idle loop, Music › Artists/Albums/Songs/Genres/Recently added, Play/Shuffle, Shuffle all from the library, Go to album/artist. Playlists, Favourites: not started. User check 16 |
-| AU-14 | done (host); **device: Pictures app and album art (built, not yet run on the player)** | `orpheus-img`. Pictures (folders + pictures, list mode), viewer (fit/fill, rotate, next/prev, slideshow), album art made at track open and cached in `/.orpheus/cache/art`. Not done: thumbnail grid, 100 % + pan, wallpaper, delete, per-file rotation memory. User check 14. **UI-PIC (2026-11-28, built, not yet on the player): Pictures opens at `/Pictures`, `/Photos` or `/DCIM` (case-insensitive), Back → Home** |
+| AU-14 | done (host); **device: Pictures app and album art (built, not yet run on the player)** | `orpheus-img`. Pictures (folders + pictures, list mode), viewer (fit/fill, rotate, next/prev, slideshow), album art made at track open and cached in `/.orpheus/cache/art`. The thumbnail grid, full size, wallpaper, Delete and the kept rotation: row AU-14b. User check 14. **UI-PIC (2026-11-28, built, not yet on the player): Pictures opens at `/Pictures`, `/Photos` or `/DCIM` (case-insensitive), Back → Home** |
 | OTP-1, BT-1 | done (host) | `orpheus-otp`, `orpheus-bt` |
 | USB-6 | **built (host + firmware), not yet run on the player** | MMC/CD-ROM and the extent mapper (host, earlier); export rules and `map_file` (`orpheus_usb::msc::image`); firmware `crate::drive` + image personality (`usb image <path> [cd\|disk\|fixed] [ro\|rw]`, `usb image status`); card hand-over as the card reader; read-only always for CD, writable only for `/.orpheus/` images in test mode; `xtask dev usbimage-test` (put → present → read the block device → SHA-256 → detach; `--rw`, `--qemu`). User check 26 |
 | UI-6 (USB Drive) | **built (host + firmware), not yet run on the player** | USB Drive app (Images / Test images / Choose file…, options, status with counters, Back disconnects, refusal reasons), Files and the USB dialog open it; simulator back end with a fake computer; 94 goldens; no app is "not available yet" any more |
@@ -94,8 +94,434 @@ of every session. Newest entries first in §3.
 | VER-4 (settings store keys) | **done, on the player** (store mounts on every boot since the 2026-11-26 read-race fix; owner's settings intact) | Store index 128 → 192 keys at 4 B a slot (was 8), same NOR format both ways (fixture from the old code, byte-equal images); cache write marks unlimited; 131 keys in use with every app (61 free), firmware 129; sector ceiling ≈ 209 settings keys (256 cannot fit one sector); .bss −1,248 B, stack margin 5,664 B; compaction no longer re-blesses a rotted value (session entry 2026-11-26 "VER-4: settings store index") |
 | UI-NP | **done (host + simulator + firmware built), not yet on the player** (2026-11-28) | Now Playing (owner 2026-11-28): the file's type and properties (codec + queue place, sample rate, bit depth, bit rate) right of the art; "Artist – Title" on one full-width line above the progress bar, a marquee when too wide (still, with "…", under reduced motion); album no longer on the normal-size Standard view. 12 new and 24 changed goldens; code window 10 B free |
 | FM-2 | **done (host + firmware built); merged with PG-3, in the image on the player (suite `radio` passes); RT+ on air not yet seen** (2026-11-28) | `orpheus-fm`: RadioText Plus (3A, ODA `0x4BD7`, tags in any carrier group; title, artist, album, band; item toggle and running), stable radio text (every character confirmed since the last change), RadioText patterns with slogan learning (8 texts per station), PTY with RDS/RBDS names by Region; `fm status` line `item rtp= pty= item= src= running= title= artist= album= stable= slogans=`; `Rds` 112 → 256 B, the UI's radio text moved to SRAM0; fuzz target `fm_groups`; user check 41 (which stations send RT+) |
+| UI-7, UIFIX | **done (simulator)** | Screens against plan and manual; contrast 4.5:1; cut texts; drawing bugs. Larger gaps listed in the entry of 2026-12-26 |
+| AU-10, AU-11 | **on in the firmware**; checksums right on the player; user check 43 | AAC-LC, ALAC, WavPack, Monkey's Audio |
+| AU-12b, UI-4b | **on in the firmware**; most of it seen on the player; user check 44 | Playlists, CUE sheets, Delete, Go to folder |
+| AU-6 (rest), DSP-96 | **on in the firmware**; speed and 96/192 kHz measured on the player; user checks 45, 46 | Speed 0.5× to 2×, fades, Levels; refusal or slowing down of what is too much |
+| AU-14b | **on in the firmware**, not run on the player; user check 47 | Thumbnails, full size, wallpaper, Delete |
+| BOOK-3 | **on in the firmware**, not run on the player; user check 48 | Read aloud |
+| BOOK-GAP | **on the player**; `card-late` off, not run | Book steps bounded beside music |
+| RAM-1 | **on the player**; user check 49 | One owner at a time for shared memory |
+| FS-CUT | **done (host)**; write speed on the player not compared | Power cuts at any sector write |
+| OTP-2b | Journal on in the firmware, not run on the player; `otp-entry` off; user checks 50, 51 | Text entry, accounts by hand, passphrase |
+| UI-6b | **done (simulator)**, feature `remote` off; user check 52 | Presentation remote over USB |
+| JACK-0, 1, 3; JACK-2 | **done (simulator)**, features `jack`, `ir` off; user checks 53 to 55 | Generator, Peripherals, IR remote |
+| UAC-0 | **done on the player** (2026-12-25) | Bring-up: OUT, feedback and IN work at once |
+| UAC-1…4, UAC-B | **done (host)**, feature `usb-audio` off: the loader is missing; user check 56 | USB sound card |
+| GAME-SND | **done (simulator)**, feature `game-sound` off; user check 57 | Sound effects of the games |
+| MEAS-1, 2, 4 | **done (host)**, feature `meas` off; user checks 58, 59 | Measuring runs for M13 |
 
 ## 3. Session log
+
+### 2026-12-26 — The December packages, collected from the inbox
+
+The entries below replace the files of the same names in
+`docs/status-inbox/`. Left out: image sizes of trees between two merges, the
+notes for merges that are done, and lists of checks that passed. The full
+texts are in git (`git show be5422cf:docs/status-inbox/AU-6.md`). Still in the
+inbox: PG-4, AU-13c, VER-2, SAFE-SAVE, SEQ-FW, the log of the player sessions
+(DEVICE-2026-12-25), what is switched off in the firmware (INTEGRATION), and
+the steps for the player (UAC-0, UAC-2, UI-6b).
+
+"On" and "off" mean the firmware's default features at be5422cf. **On**: speech, books,
+read-aloud, playlists, wavpack, ape, alac, aac, speed, photos. **Off**:
+game-sound, seq, jack, ir, usb-audio, remote, otp-entry, voice-rec, meas,
+card-late.
+
+What the player has shown of the packages that are on (DEVICE-2026-12-25 has
+the figures; the last merged image in it is `885c9252`, and nothing in it is
+from 1f8cb6f7 or later):
+
+| | Shown on the player | Not yet |
+|---|---|---|
+| AAC, ALAC, WavPack, APE | 19 files with the host's checksums, 0 underruns; seeking; APE Extra High refused with its text; gapless joins | Joins into an M4A lose 2 to 3 halves (`885c9252`); listening |
+| Playlists | An album to a list and a track to Favourites; 1,999 tracks into a list; 2,000 to the queue (stops at 256); Up next; a CUE sheet's third track; Delete in Files | A list made on a computer; listening |
+| Speed | 0.5×, 1.5×, 2× with MP3, FLAC and Vorbis | Listening |
+| 96 and 192 kHz | WAV 96 and 192, FLAC 96: no underruns in 60 s, flat | ALAC, WavPack and APE at 96 kHz on the image with DSP-96; the notice |
+| Read aloud, Pictures' grid, full size and wallpaper, Levels, fades | — | All of it |
+
+### 2026-12-26 — UI-7: the screens against the plan and the manual (simulator)
+
+Every app of 05 and every page of `docs/user` compared with what the simulator
+draws; faults and small gaps fixed, each with a `regress_` test
+(docs/regressions.md, UI-7).
+
+* **Lost function**: a time, date, alarm or timer being set was the old one
+  again after the quick panel, an alert or the USB question; Up next's row,
+  the equaliser's band and a picture at full size likewise. A tape or a
+  recording ended without a question. Short presses under load counted as
+  holds. "Not available yet" stood where the function exists (Now Playing in
+  the quick panel, Music without a library, an update file in Files).
+* **Texts**: 41 that never scroll, about 30 setting names in English and 116
+  in lists and joined lines of the Russian and Japanese packs were cut. In
+  large text a dialog or hint that does not fit is drawn in the normal size;
+  a focused row shows its value whole. `sim/tests/golden.rs` draws every
+  golden scene in three languages and fails on a cut text of the table.
+* **Contrast**: every text of the golden scenes and every pairing of the
+  theme with every accent has 4.5:1 in the five themes. Before, in Dark: a
+  focused row's value 3.6, "FM" and "MIC" 4.0, red buttons 3.7 (3.0 with the
+  focus); the screen saver in the light themes 1.8. Not yet: the Sequencer's
+  grid and keys.
+* **Long titles** rest after three rounds. On the player (`5cec0ca5`) Now
+  Playing comes to rest after about 16 s: 288 MHz and 3,200 line loads/s
+  before, 144 MHz and 850 after (Vorbis).
+* **Translations**: 573 of 1,280 texts have no Russian and 610 no Japanese
+  one and show in English; not translated now (lead, 2026-12-26).
+  `sim/tests/packs.rs` fails when the number grows.
+* `cargo xtask screens` writes `docs/screens/`, an index by app of the goldens.
+
+**Open**: the Authenticator's account form (off) comes back at its first row
+after the quick panel; to be done before `otp-entry` is switched on.
+**Larger gaps, not started** (sizes are guesses, not measurements: S under
+2 KB of paged code, M 2 to 8 KB, L more): rename and New folder M; Steps'
+Month tab M; alarm actions and volume ramp M; full Diagnostics M; language
+packs on the player L; lyrics on the player M; animated GIF M; slideshow over
+music S; slide animation between screens M; stopwatch across a restart S;
+Recorder's new file at a mark S; USB Drive while holding Next and recent
+images S; order of Home's icons S; Remote over Bluetooth and pointer L; fade
+around a skip S; file info in the queue's entries S.
+
+### 2026-12-26 — BOOK-GAP: book steps beside music (host)
+
+Two causes of lost sound found and fixed: music started into a conversion made
+the job begin again, up to 4 card writes in a step (`bconv`); two functions of
+the layout shared a line of the code cache, about 1,000 line loads a step
+(`blay`). Every step is bounded now (05 §7.15). Most card writes in one step,
+before → after: bwrite 15 → 2, bscan 13 → 2, bconv 9 (10 when music starts)
+→ 2, bindex 2 → 2. Characters asked of the fonts in a layout step: 512 → 22.
+A 900 KB book has as many steps and writes as before (about 1,720 writes).
+
+On the player (`885c9252`): a plain text of 1 MB opened and converted beside an
+MP3, 3 runs, 0 halves lost (`ced6deae`: 7). **Beside a loaded track an EPUB is
+not converted at all; it waits.** Runs called "EPUB beside music" were made
+with a .txt.
+
+**`card-late`** (off, tried on no player): the driver leaves a write's busy
+time to the next command (03 §9). Resident +40 B, `.bss` +40 B, code +4.3 KB;
+`stack --check` fails with it until `games-io` has places in `hot.toml`. First
+on the player: `card bench late 1000` (`bad=0 err=0 stuck=0` wanted), then
+`card bench 16` and `msc-bench` with and without it.
+
+**Open**: one card write can take 200 ms and more; a conversion and the
+reading state stay exposed to that until late writes are on. With 512 B clusters a read can walk
+16 to 21 FAT sectors.
+
+### 2026-12-26 — DSP-96: 96 kHz files and fast playback (host)
+
+Cycles are counted on an emulated Cortex-M4 whose memory never waits; a 96 kHz
+WAV on the player needs 2.1 to 2.4 times as many. Per input frame, before →
+after: 2:1 filter 278 → 188, FLAC 739 → 254, ALAC 1,050 → 523, Vorbis 1,504
+→ 727, WavPack −146, APE −360; 96 kHz flat as a whole WAV 417 → 327, FLAC
+1,030 → 542, ALAC 1,340 → 813 (04 §4.3).
+
+* The equaliser runs behind the time stretch, once for what is heard.
+* FLAC frames larger than the 16 KiB ring are decoded channel by channel;
+  files above about 3 Mbit/s at 96 kHz/24 bits never played before.
+* A track above 48 kHz or above 1× is measured from its first blocks: refused
+  ("Sample rate too high") or slowed down ("Too fast, now 1.5×") when it is
+  16 ms behind (`orpheus_power::trial`).
+* After the first run on the player (`5cec0ca5`): 192 MHz is allowed up to 70 % load above
+  48 kHz; four losses at the full clock slow a track above 1× down.
+
+On the player: WAV 96 at 288 MHz with 49 % idle, WAV 192 with 0 to 7 %, FLAC 96
+with 51 % (192 MHz without a status read each second), no underruns in 60 s.
+Vorbis at 2× with the equaliser (before the last change): 54 halves lost in the
+first 4 to 5 s, then 1.5× and none more.
+
+**To check on the player**: ALAC, WavPack and APE at 96 kHz play or are refused
+with the notice; a loud FLAC of 3 Mbit/s; ten starts of a 96 kHz file while
+browsing (no refusal without need); Battery saver refuses at once.
+**Open**: 2× Vorbis with the equaliser and WavPack -hh at 96 kHz are not
+promised. At 88.2 kHz the pass band ends at 18.7 kHz.
+
+### 2026-12-26 — FS-CUT: power cuts in orpheus-fs (host)
+
+Every operation that changes the card keeps three rules after a cut between any
+two sector writes: no file loses data it had, no cluster is both free and in a
+chain, none is in two chains (`crates/orpheus-fs/README.md`). Five faults
+fixed: two files could share a cluster (exFAT's FAT link before the bitmap; a
+growing folder), an exFAT file could vanish (entry set across two sectors),
+entries came back behind a folder's end mark, a FAT12 entry across two sectors.
+`rename` keeps the file whole under one name or both.
+
+Tests: `powercut_every.rs`, about 100,000 cuts a run on FAT12/16/32 and exFAT
+with 2 to 8 cache slots, 60,155 for rename; once 656,000 and 613,805 random
+ones. A reader without code of the crate checks the card.
+
+Cost, sector writes beside the data for 512 MB in 64 KB blocks, 8 slots (host
+count), at `fefabd3d` → now: FAT32 32 KB clusters 264 → 300 in one piece, 520
+→ 592 in many; FAT32 64 KB 136 → 154 and 264 → 300; exFAT 32 KB 8 → 8 and 269
+→ 355; exFAT 128 KB 5 → 5 and 71 → 93. Writing into gaps read about a million
+sectors for 512 MB; now 259 (FAT32) and 268 (exFAT).
+
+**Open**: write speed on the player before and after (06 §2.4); a FAT12 chain
+that another computer ended on an entry across two sectors.
+
+### 2026-12-26 — MEAS-1, 2, 4: the tooling for M13 (host, simulated player)
+
+`crates/orpheus-meas` (plan, engine with its interlocks, log), `cargo xtask meas
+run | pull | analyse | report | plan | signals | signal | rig-check`, five plans in
+`tests/meas/`, the owner's page `docs/dev/how-to/measure.md`; as built 07 §5.11.
+Feature `meas`, **off**: resident +40 B, `.bss` +1,080 B, room for code
+−16,838 B, stack margin 12,292 B. Interlocks, each with a test: USB and the
+amplifier never on together, no charger or regulator call, writes only under
+`/.orpheus/meas/`, nothing sent to another device, no recording without a
+typed yes.
+
+To know: the emergency cut of the amplifier may click; a music folder in a plan
+changes the queue and the resume point; milliamperes and hours are estimates
+until a discharge run.
+
+**First steps on the player** (nothing in the jack; ordinary image again
+afterwards):
+
+1. `dev backup-verify`; build with `--features meas`, stage it.
+2. `cargo xtask meas run` with a copy of `tests/meas/first.toml` that has
+   `capture = false`. Armed: `dev cmd 'meas status'` says `amp=0`; the jack's
+   sleeve against USB ground 0 V (owner, with a meter).
+3. USB left in: `off` after 30 minutes, sound again after a restart.
+4. USB out for about 3 minutes, then in: restarts by itself within 10 s, the
+   log is fetched, the report has three steps.
+5. USB in during a step: ends as `cable`; note the time to the cut. Back held
+   1.5 s during a step: `stopped`, no menu.
+6. A step each with `radio_mhz`, `record = "mic"`, `bluetooth = "stream"`;
+   underruns 0 while the log is written.
+
+**Not built**: resampler aliasing and the chain against its design (AQ-1),
+pops at pause, stop and volume change, port switching, MEAS-3.
+
+### 2026-12-25 — UAC-0…4, UAC-B: the USB sound card (bring-up on the player; the feature on the host)
+
+**UAC-0, on the player** (image `fw/bringup/uac` from RAM, high speed, busy
+workstation): a sound card is possible.
+
+| Question | Verdict |
+|---|---|
+| U-USB-12: isochronous OUT, feedback and IN at once | Yes; one DMA per packet (one over many packets ends early with wrong data) |
+| U-USB-15: frame counter | Yes, microframes (`dt` 119 to 126 µs) |
+| U-AUD-14: DAC and ADC together | Yes, also at different rates: 48,001.7 and 44,099.5 Hz, ADC 16,000.6 Hz at 16 kHz |
+| U-USB-16: two interrupt endpoints on one FIFO | No (227 reports wrong) |
+
+20 s of OUT: about 20,000 packets, 0 failed, 0 broken, interrupt at most 49 µs;
+gaps up to 75 ms came from the host. Without feedback the fill falls 1.6 frames
+a second (33 ppm). 60 s of everything: 0 failed, 0 ramp breaks, one xrun in the
+first 30 s. ALSA loop at 44.1 and 48 kHz: 0 xruns, 5 LSB residual. Full speed:
+enumerates; no stream tried. The analogue output and the microphone were not
+part of it.
+
+**The feature `usb-audio`, off; nothing of it has run on a player.** USB Audio
+2.0 and 1.0 (`orpheus_usb::uac`), the personality (`fw/firmware/src/uac.rs`), the
+app, the screen reader over the computer's sound, and "A computer is
+recording the microphone" said aloud and shown as a red microphone on every
+screen. As built: 06 §2.7. One interrupt endpoint only, so the volume keys go
+to the computer as media keys (the owner can reverse it).
+
+**UAC-B**: a loan of 22 KiB for the sound card (the card task keeps 58,272 B and
+goes on with books and playlists); the packet handler is closed (4,312 B in
+`.text.ovl_uac.*`) and ready to be loaded into lent RAM (02 §3.8). The link step
+and the loader are missing.
+
+| | Off | On, now | On with the loader (calculated) | Budget |
+|---|---|---|---|---|
+| Resident | 59,400 B | 63,992 B | 59,968 B | 61,440 B |
+| `.bss` | 139,712 B | 139,820 B | 139,820 B | 147,456 B |
+| Stack margin | 13,388 B | 8,212 B | 12,268 B | ≥ 4,096 B |
+| Room for code | 57,362 B | 44,370 B | 44,160 B | |
+
+**Do not install an image with it before the loader is in.** When it is switched
+on: `set:uacbuilt=0` out of `tests/suite/journeys.toml` with its frames renewed,
+and the manual's "not in the released firmware" out.
+
+**Open**: with the radio as the source, is the computer still heard? Full speed,
+drift over 5 minutes, the microphone's path. Steps: `UAC-2-device.md`.
+
+### 2026-12-25 — UI-6b, BT-4 host part: Remote (simulator)
+
+`orpheus-hid`: nine profiles and Custom, every press released by itself (leaving
+the app, cable, sleep, another USB use, power-off: tests in
+`sim/tests/remote.rs`); nothing is sent before Connect, from the lock screen or
+with the screen dark and no show running. A row in the Bluetooth app, over the
+USB cable. Feature `remote`, **off**: 16,960 B of code, resident +180 B, `.bss`
++68 B, stack margin −256 B. Never typed into a real computer; the keys come from
+the makers' documentation.
+
+**Open**: BT-3 (the command that makes the module send its reports); Google
+Slides has no "from the beginning" key on a PC; the udev rule covers
+`1209:0001` only. Steps: `UI-6b-device.md`.
+
+### 2026-12-25 — UIFIX: open drawing bugs (simulator)
+
+Eight faults (F-UI-1, F-UI-4, F-UI-5 and five found on the way), each with a
+test in `sim/tests/redraw.rs`: overlays' corners darkened with each step, Now
+Playing's bar a second late, a list under an open menu stale, the status bar
+over a tall dialog and its edge left behind, a slideshow standing under its menu,
+the lock screen's old station. `ui_keys` knows 05's key grammar now; the last run
+(739 s, 17,082 inputs) had no crash.
+
+### 2026-12-25 — OTP-2b: text entry, accounts by hand, the vault's journal (host)
+
+* **In every firmware**: a change of the vault goes to a journal at NOR `0x7D9000`
+  first; before, a power cut during an import, Next code, PIN change, move or
+  delete lost all accounts. A mark in the vault sector proves the journal is ours;
+  without proof the log says `vault: 0x7D9000 is not ours` and changes work as
+  before. An older image in the other slot can say "Vault damaged" after a cut;
+  this firmware's next start brings the accounts back. A new PIN needs the
+  present one first; a wrong one locks. `tests/powercut.rs` cuts every NOR write
+  in five ways; six deliberate faults are caught.
+* **Feature `otp-entry`, off** (`set:otpentry=on` in the simulator): an on-screen
+  keyboard (`TextEntry`, no authenticator types in it), Add by hand, Rename, a
+  passphrase. Resident +80 B, `.bss` +368 B, stack margin −584 B, room for code
+  −1,252 B, bank "system" −12,560 B, slot −32 KB. It fits.
+
+**To check on the player** (test vault only, after `backup-verify`): `0x7D9000`
+blank before and after a change, `7D9000=J` at `0x7DE060`; import, Next code,
+PIN change, reboot; Next code while music plays (two sector erases with
+interrupts masked); the time of a derivation. **Open**: 6,000 PBKDF2 iterations
+until that is measured. No journal in the dual-boot layout.
+
+### 2026-12-25 — JACK-0, 1, 3 and JACK-2: Jack tools and the IR remote (simulator)
+
+**Nothing has run on a player, no adapter has been built.** Features `jack` and
+`ir` (needs `jack`), both **off**: together 113 of the 112 common pages;
+INTEGRATION has the plan. `jack` adds 696 B resident, 112 B `.bss`, 47,862 B of
+code; `ir` 24 B `.bss` and 37,840 B of code. State is lent from the arena while a
+tool is open (5,008 B and 22,424 B).
+
+* **Generator and Peripherals** (`crates/orpheus-jack`), on the host at 48 kHz:
+  frequency within 0.0005 Hz (440 Hz to 20 kHz), level within 0.01 dB, phase within
+  0.01°, THD −110 to −129 dB, noise −93.3 dBFS.
+* **IR** (`crates/orpheus-ir`): twelve protocols, Pronto, LIRC, CSV, own format,
+  macros, search. Carrier error under 0.0001 Hz before the DAC clock (0.6 Hz at
+  38 kHz with it), at most 43,200 Hz; spurs below −97 dB; edges within 10.4 µs.
+  Encoder and test decoder have one author; published captures are the outside
+  check.
+
+**To confirm**: until U-AUD-15/16 are measured no constant level, no 96 kHz,
+nothing above music's level at volume step 30; any cable ends the output (charger
+and computer look alike). A 16th app does not fit the Home mask `0x0107`.
+**To check on the player** (nothing in the jack first): suite journey
+`jack_tools`; `jack status` with `underruns=0` and `block_us` below 2,667; the
+measurement of 07 §5.11; a code of each protocol recorded and read by
+`orpheus_ir::receiver`; music goes on after the generator, held Back is silent at
+once.
+
+### 2026-12-25 — GAME-SND: the games' sound effects (simulator)
+
+Three voices made by code (`orpheus_dsp::effects`), events of all five games,
+settings `0x0EC1` to `0x0EC3`; into the output after the DSP chain, before
+speech. Feature `game-sound`, **off**: resident +152 B, `.bss` +208 B, 1,568 B of
+code, one common page. It needs `"?*firmware::audio::effects::*"` in the `stop`
+list of `synth-render` (`hot.toml`), else `stack --check` fails. The browser
+build does not sound them.
+
+**To check on the player**: pops when the output starts and stops with no music
+(the DAC starts about 70 ms after the first effect and stops 1 s after the
+last); effects over music, lowered music; none over speech, the radio or an
+alert; Bricks for 5 minutes over MP3 and 24-bit FLAC without new underruns.
+
+### 2026-12-25 — AU-14b: the rest of Pictures (host; on in the firmware)
+
+Thumbnail grid (cache at most 10,354,688 B), full size with panning, remembered
+rotation, wallpaper, Delete, shuffle and repeat (05 §7.6). While a track is
+loaded no thumbnail is made: the decoder has the memory. Pictures above 2^28
+pixels (JPEG) or 100 MP (others) are refused at the header; a 4 KiB file that
+claimed 26,982 × 29,039 pixels took 19 s before. `photos`: about 19 KB of code,
+48 B resident, 128 B `.bss`. 1,080 B of resident memory came back from UI texts of
+4, 8, 16 and 32 bytes.
+
+**Not run on the player.** To check: `tests/regress/decode/slow-progressive-26982x29039`
+(without its first byte, as .jpg): seconds to the message and Back meanwhile;
+an alarm during thumbnails; seconds per thumbnail and first page; full size of a
+12 MP JPEG near the top and the bottom; no underruns with the wallpaper.
+**Not built**: animated GIF, slideshow over music.
+
+### 2026-12-25 — AU-12b, UI-4b: playlists (host; on in the firmware)
+
+`crates/orpheus-playlist` reads M3U, M3U8, PLS and CUE and edits lists safely
+against power cuts (04 §6.6, 05 §7.1). The player's lists are in `/Playlists` in
+the card's root, not in the cache folder. The first 64 lists by name are shown. A
+step reads at most 4 sectors, or reads 4 and writes 11. 25.6 KB of code.
+
+Found on the way: Delete could remove another song than its question named (in
+the shipped image a recording); missing entries counted as places in the queue;
+while a MIDI file played, books got no card work; a long list job kept the
+screen, USB and the watchdog from running. All fixed. On the player hidden
+folders were left out of the search, so 2,000 tracks to a new list never ended;
+fixed (`52f1b963`) and seen working.
+
+**To check on the player** (`lists test on` first): the times of `job:lread`,
+`lwrite`, `lfolder`; a folder on 128 KiB clusters; a list with 1,000 missing
+entries; reading aloud while hundreds of songs are added; a book beside a dense
+MIDI file. **Open for the owner**: is `/Playlists` the right place, are 64 lists
+enough?
+
+### 2026-12-25 — BOOK-3: read aloud (host; on in the firmware)
+
+Reads from the page on, marks the sentence, turns pages, with the screen off, a
+sleep timer and its own speed and voice (05 §7.15, 04 §8). About 10.6 KB of code.
+In the model (`sim/tests/read_aloud_gaps.rs`) whole books at 1×, 4× and 10× have
+no gap if a page draws in 95 ms alone or 50 ms over music.
+
+**Not run on the player.** To check: suite journey `read_aloud`; 10 minutes at 1×
+and 4×, alone and over an MP3: `late=` must not rise at page turns, drawing at
+most 50 ms, 0 underruns. **Open**: the first batch over music took 205 ms (TTS-3b);
+lists without blank lines are read as one paragraph.
+
+### 2026-12-25 — AU-10, AU-11: AAC, ALAC, WavPack, Monkey's Audio (host; on in the firmware)
+
+| | Plays | Refused | Against the reference | Arena |
+|---|---|---|---|---|
+| AAC-LC | MP4 and ADTS | above two channels | within −114 dBFS rms, 1 LSB (9 LSB in one made stream) | 33,476 B, ADTS 30,404 B |
+| ALAC | MP4 | above two channels | bit-exact, 26 files | 36,864 B |
+| WavPack | all lossless modes; hybrid without .wvc | DSD, above two channels, before 4.02 | bit-exact, 53 files (32 bit and float to 24 bits) | 5,444 B |
+| APE | Fast, Normal, High, 3.99 on | Extra High, Insane, float, 32 bit | bit-exact, 42 files | 9 to 25 KiB |
+
+Spec 04 §4.5 and §4.6; sources and licences in THIRD-PARTY.md. No format takes
+another's files (`conformance/tests/probing.rs`). The first start with these
+formats builds the music library again.
+
+**Open**: an MP4's tables are read at the gapless join itself; a loud 24-bit APE
+file of versions 5.01 to 8.51 can play its first affected frame (2 to 7 s) as
+noise; a WavPack file with a WAV header above about 16 KiB does not open;
+intensity stereo under "all bands" follows ffmpeg, not the specification.
+**To check on the player**: seek in a one-hour .m4a; clock levels of AAC
+256 kbit/s, ALAC, `wavpack -hh` and `mac -c3000`.
+
+### 2026-12-25 — AU-6 (rest): speed, fades, levels (host; `speed` on in the firmware)
+
+* **Speed** 0.5× to 2× with the pitch kept (`orpheus_dsp::stretch`, 04 §5.1), its
+  state in what the decoder leaves free (2,336 to 4,096 B). 1.0× only: MIDI, FLAC
+  in stereo with blocks of 7,312 to 7,604, Vorbis with a set-up of 60,041 to
+  62,384 B, and stereo Opus while `playlists` is on. Tones below 60 Hz (44.1 kHz)
+  warble; at 2× one click of 40 is lost.
+* **Fades** of 10 ms at a seek or skip, 5 ms around an underrun. A late decoder no
+  longer repeats the last 64 ms.
+* **Levels** read the PCM ring, only while visible.
+* `check-resident` refuses a pattern that matches nothing and checks the calls
+  over the resident border: 5,916 B of per-sample code had been paged unseen.
+
+Halves lost in about 8 s on the player at 1.5× / 2×, `27445aec`, before DSP-96: MP3
+0 / 0, FLAC 0 / 0, Vorbis 0 / 22; with equaliser MP3 0 / 3, FLAC 0 / 45, Vorbis 21
+/ 41 (FLAC and Vorbis at 2× fell back to 1.0× there). At 0.5× none.
+
+### 2026-12-25 — RAM-1: room in the static RAM (host, then the player)
+
+| | Before (`671c142a`) | After (`139318d1`) |
+|---|---|---|
+| Resident | 61,340 B | 59,828 B |
+| `.bss` | 146,944 B | 139,464 B |
+| Stack margin | 4,112 B | 13,324 B |
+| Stack free, on the player (`850cbf13`) | 4,896 B | 13,240 B |
+
+Memory reserved for uses that never meet has one owner at a time
+(`orpheus_audio::pool`, 02 §1.3). Four faults found and fixed on the way: an
+upload's DMA wrote after its end; a cut upload hung the player (4 of 4; 12 of 12
+pass now); `prof off` twice wrote into the text viewer; a card that does not mount
+could not be formatted.
+
+**Still to check on the player**: album art from cache, file and folder while playing; the
+Authenticator's list while music plays; a book open across a card reader session.
+**Open**, by reading only: stopping a bulk USB DMA also stops EP0's.
 
 ### 2026-11-30 — ATS2851 answers Configuration Requests that arrive before connection
 

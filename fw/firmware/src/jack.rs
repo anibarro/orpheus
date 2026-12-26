@@ -8,7 +8,7 @@
 //! ```
 //!
 //! * **Only with the cargo feature `jack`, which is off**: the firmware
-//!   has no room for it (docs/status-inbox/JACK-0-1-3.md has the numbers).
+//!   has no room for it (docs/STATUS.md, 2026-12-25, JACK, has the numbers).
 //!   Nothing here has run on a player.
 //! * The mode takes the output for itself: the UI stops the music first
 //!   (its place is kept: Play goes on there; the paused track's decoder

@@ -490,6 +490,17 @@ common = [
     "firmware::photos::due",
     "firmware::photos::waiting",
     "firmware::photos::rest::*",
+    # The library's build reads tags through it, and so do the decoders and
+    # the player, by pointer.
+    "<orpheus_meta::window::*",
+    # The playback asks after every block whether a chore waits.
+    "firmware::playlists::busy",
+    # Called through pointers in a loop: how the library's sort compares two
+    # rows, and whether the playlists' step may go on.
+    "orpheus_library::build::pre::*",
+    "orpheus_library::build::str_cmp",
+    "orpheus_library::format::be32",
+    "firmware::playlists::left",
     # Every UI loop asks for a list's title (`AppScreen::wants`): 2-3
     # changes of the bank per loop in the simulator's count (PG-4).
     "<orpheus_apps::screens::books::BookListScreen>::title",
@@ -509,6 +520,9 @@ symbols = [
 [[bin.firmware.banks.bank]]
 name = "games"
 symbols = [
+    # An answer of the card task, or an operation to send: `games_poll`,
+    # which every UI loop asks, stays outside.
+    "firmware::services::Fw>::games_due",
     "*orpheus_games::*",
     "*firmware::games::*",
     "*orpheus_apps::screens::game*",
@@ -564,7 +578,6 @@ symbols = [
     "*orpheus_apps::screens::steps::*",
     "*orpheus_apps::screens::edit::*",
     "*orpheus_apps::screens::soundcard::*",
-    "*orpheus_apps::screens::recorder::*",
     # The USB sound card's device: set-up, class requests and what its
     # screen asks for (thread mode, no deadline). Not its packets
     # (resident) nor the card task's loop (`uac::converters`).
@@ -583,6 +596,26 @@ symbols = [
 [[bin.firmware.banks.bank]]
 name = "jack"
 symbols = ["*orpheus_apps::screens::jack::*"]
+
+# Playlists (read, written, searched) and the build of the library: chores of
+# the card task, one step per turn, beside music too. The bank changes once
+# per turn, not per row: the rows are read inside it.
+[[bin.firmware.banks.bank]]
+name = "lists"
+symbols = [
+    "*orpheus_playlist::*",
+    "*firmware::playlists::*",
+    "*orpheus_library::build::*",
+]
+
+# The screens of the radio, its presets and the recorder. What tunes, plays
+# and records is common.
+[[bin.firmware.banks.bank]]
+name = "radio"
+symbols = [
+    "*orpheus_apps::screens::radio::*",
+    "*orpheus_apps::screens::recorder::*",
+]
 
 # The Sequencer's screens and files (feature `seq`). Its player
 # (`orpheus_seq::player`), the synthesiser and `firmware::audio::seq` make

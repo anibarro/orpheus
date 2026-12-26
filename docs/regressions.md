@@ -185,6 +185,7 @@ then passed with it).
 | After a failed seek the next one landed at the old target (MP3) or did not move (AAC in ADTS) | 12-26 | VER-2 | `orpheus-codec-conformance` `tests/recovery.rs::regress_a_seek_after_a_failed_one_went_elsewhere` | new |
 | A FLAC file whose seek table is wrong (cut without rewriting it): a seek landed where the table said, too late or at the end | 12-26 | VER-2 | `orpheus-codec-flac` `tests::made::regress_a_wrong_seek_table_was_believed` | new |
 | A FLAC seek into a damaged frame cut the start of the next one | 12-26 | VER-2 | `orpheus-codec-flac` `tests::made::regress_a_seek_into_a_damaged_frame_cut_the_next` | new |
+| A damaged ALAC element that puts all 16 bits of a sample among its low ones was decoded with shifts by 32 (noise) | 12-26 | VER-2 | `orpheus-codec-alac` `tests/frames.rs::regress_nonsense_in_an_element_costs_that_frame` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

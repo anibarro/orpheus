@@ -66,9 +66,7 @@ struct Config {
 
 fn config(t: &Mp4Track) -> Result<(Config, StreamInfo), Unsupported> {
     let c = View::new(t.config(), &[]);
-    if c.len() < 24 {
-        return Err(Unsupported::BadHeader);
-    }
+    // (A short one, which the container's reader refuses, has rate 0.)
     let frame = c.u32_be(0).unwrap_or(0);
     let [version, depth, pb, mb, kb, channels] = c.array::<6>(4).unwrap_or_default();
     let rate = c.u32_be(20).unwrap_or(0);
@@ -240,7 +238,13 @@ impl AlacDecoder<'_> {
         let plain = r.field(1) != 0;
         let samples = if partial { r.field(32) } else { self.cfg.frame };
         // Every element of a frame has the same samples.
-        if low > 16 || samples == 0 || samples > self.cfg.frame || self.done > 0 && samples != self.samples {
+        // (16 low bits of 16 would leave none to code.)
+        if low > 16
+            || low >= self.cfg.depth
+            || samples == 0
+            || samples > self.cfg.frame
+            || self.done > 0 && samples != self.samples
+        {
             return None;
         }
         self.samples = samples;

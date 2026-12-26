@@ -241,7 +241,7 @@ impl RadioScreen {
     fn draw_all<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, info: &RadioInfo, sh: &Shown) {
         let (w, _) = g.size();
         g.clear(Role::Bg);
-        let acc = g.c(Role::Accent);
+        let acc = g.pal.accent_text();
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
         let on = info.phase.is_on();

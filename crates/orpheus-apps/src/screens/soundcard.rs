@@ -174,7 +174,7 @@ impl SoundCardScreen {
         let l = self.lang;
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
-        let acc = g.c(Role::Accent);
+        let acc = g.pal.accent_text();
         let warn = g.c(Role::Warning);
         for (y, h) in [(0, 29), (47, 15), (76, 20)] {
             g.fill_role(Rect::new(0, y, w, h), Role::Bg);

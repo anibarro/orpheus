@@ -502,6 +502,12 @@ fn propose(t: &Traces, place: &[Place], l: &Loads) -> Option<String> {
     };
     let f = [*a, *b].into_iter().filter(|&f| size(f).is_some()).min_by_key(|&f| size(f))?;
     let Place::At(addr, size, _) = place[f] else { return None };
+    if (orpheus_pager::RO_WIN..orpheus_pager::FAR).contains(&addr) {
+        return Some(format!(
+            "{} ({size} B) is cold code among the constants, on 16 lines: nearer to the end of `[cold]` (resident.toml) it is back in the code window",
+            t.names[f]
+        ));
+    }
     let steps: Vec<&Step> =
         t.step.iter().filter(|s| s.visits.iter().any(|v| (v / PARTS) as usize == f)).collect();
     let total = |p: &[Place]| steps.iter().map(|s| simulate(&s.visits, p).loads).sum::<u32>();
@@ -564,7 +570,51 @@ fn traces() -> Result<Traces> {
 
 /// For `xtask stack --check`.
 pub fn check(elf: &Path, layout: &Layout) -> Result<Vec<String>> {
-    Ok(problems(&rules()?, &traces()?, &Image::load(elf)?, &layout.features))
+    let (rules, traces, image) = (rules()?, traces()?, Image::load(elf)?);
+    let mut out = problems(&rules, &traces, &image, &layout.features);
+    let fixed: Vec<(u32, u32)> = layout.clusters.iter().map(|c| (c.va, c.va + c.bytes)).collect();
+    out.extend(unplaced(&traces, &places(&traces, &rules, &image).0, &fixed));
+    Ok(out)
+}
+
+/// A paged function called this often in one step needs a place of its own:
+/// without one, any link may put it on the line of its caller.
+const CALLED_OFTEN: u32 = 100;
+
+/// The functions called often that lie in no cluster and no bank.
+fn unplaced(t: &Traces, place: &[Place], fixed: &[(u32, u32)]) -> Vec<String> {
+    let mut most: BTreeMap<usize, (u32, &Step)> = BTreeMap::new();
+    for s in &t.step {
+        let mut calls: BTreeMap<usize, u32> = BTreeMap::new();
+        let mut last = None;
+        for f in s.visits.iter().map(|v| (v / PARTS) as usize) {
+            if last != Some(f) {
+                *calls.entry(f).or_default() += 1;
+                last = Some(f);
+            }
+        }
+        for (f, n) in calls {
+            let e = most.entry(f).or_insert((n, s));
+            if n > e.0 {
+                *e = (n, s);
+            }
+        }
+    }
+    let window = orpheus_pager::CODE_WIN_END - 0x10_0000..orpheus_pager::FAR;
+    most.into_iter()
+        .filter(|(f, (n, _))| *n > CALLED_OFTEN && !t.names[*f].starts_with('='))
+        .filter_map(|(f, (n, s))| match &place[f] {
+            Place::At(a, size, _)
+                if window.contains(a) && !fixed.iter().any(|&(from, to)| (from..to).contains(a)) =>
+            {
+                Some(format!(
+                    "per step ({}, {}): {} ({size} B) runs {n} times and has no place: into a cluster of hot.toml, clear of what calls it",
+                    s.run, s.kind, t.names[f]
+                ))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Visits of one step, and of a run: (number, kind, visits).
@@ -1028,9 +1078,28 @@ mod tests {
             "{p:?}"
         );
         assert!(p[0].ends_with("(hot.toml)"), "{p:?}");
+        // Cold code and a constant.
+        let img = image(&[("a", 0x30_0000, 4000), ("b", 0x30_4000, 80), ("c", 0x20_1400, 100)]);
+        let p = problems(&rules(), &t, &img, &books);
+        assert!(p[0].contains("b (80 B) is cold code among the constants"), "{p:?}");
         // Against itself, a larger function than the cache: nothing to say.
         let l = simulate(&[0, PARTS - 1, 0], &[at(0x20_0000, 34 * 1024)]);
         assert_eq!(propose(&t, &[at(0x20_0000, 34 * 1024)], &l), None);
+    }
+
+    /// Merges of 2026-12-26: `Bits::float32`, 260 calls in a join and in
+    /// no cluster, came to lie on `setup::book`'s line: 249 loads.
+    #[test]
+    fn regress_a_function_called_often_had_no_place() {
+        let t = one(&["a", "b", "=00"], (0..303).map(|i| (i % 3) * PARTS).collect());
+        let p = [at(0x20_0000, 64), at(0x20_8000, 64), at(0x30_0000, 1)];
+        let e = unplaced(&t, &p, &[(0x20_0000, 0x20_0400)]);
+        assert!(e.len() == 1 && e[0].contains("b (64 B) runs 101 times"), "{e:?}");
+        assert!(unplaced(&t, &p, &[(0x20_0000, 0x20_9000)]).is_empty());
+        // In a bank, or resident.
+        assert!(unplaced(&t, &[at(0x40_0000, 64), at(0x10_0000, 64), at(0x30_0000, 1)], &[]).is_empty());
+        let few = one(&["a", "b"], (0..200).map(|i| (i % 2) * PARTS).collect());
+        assert!(unplaced(&few, &p, &[]).is_empty());
     }
 
     #[test]

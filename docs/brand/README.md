@@ -51,7 +51,7 @@ Roles, not colours: everything (firmware, CSS, diagrams) asks for a role.
 | `link` | `#6ea8ff` | `#005cc8` | Links (web only) |
 | `accent` | `#ffb800` | `#8a5a00` | Highlights, "in progress" (web only) |
 | `warning` | `#ff6058` | `#c42020` | Errors, destructive actions |
-| `good` | `#48cc78` | `#108040` | Success, charging, "works" |
+| `good` | `#48cc78` | `#0c7438` | Success, charging, "works" |
 
 **Contrast** (checked by `xtask brand`): text, text-dim, link, warning,
 good and accent on their backgrounds, and on-primary on primary, at least

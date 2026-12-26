@@ -989,7 +989,7 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
         let (w, h) = g.size();
         g.fill(Rect::new(0, 0, w, h), bg);
         let b = &cx.svc.books().book;
-        let dim = orpheus_ui::color::blend(bg, fg, 110);
+        let dim = orpheus_ui::color::blend(bg, fg, 160);
         match b.phase {
             Phase::Ready => {}
             Phase::Converting | Phase::Opening => {

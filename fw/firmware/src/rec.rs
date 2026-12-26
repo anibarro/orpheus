@@ -32,10 +32,10 @@
 //!   meter <src>` (the meters without a file) and `rec fm A D I|off` (the
 //!   FM front end by hand, AU-13b).
 //!
-//! With the feature `voice-rec` (off: no room for its code until PG-4) the
+//! With the feature `voice-rec` (off until it has run on a player) the
 //! mode is [`voice`]'s: Speex, pre-record, room reserved ahead of the
-//! writes, and the microphone in the headphones ([`monitor`]). It has not
-//! run on a player. Not built: split on mark.
+//! writes, and the microphone in the headphones ([`monitor`]).
+//! Not built: split on mark.
 
 #[path = "rec/monitor.rs"]
 #[cfg(feature = "voice-rec")]
@@ -734,6 +734,16 @@ impl Capture {
         self.bytes() / 2 / if self.w32 { 4 } else { 2 } / self.channels
     }
 
+    /// [`Capture::next`] once the monitor has read past the half, which is
+    /// processed in place. Nothing is taken before that: it may be dropped
+    /// at any wait. (Apart: the tape's cluster has no room for it.)
+    #[cfg(feature = "voice-rec")]
+    async fn next_heard(&mut self) -> (&mut [i16], u64) {
+        let _ = self.ch.wait_events(self.base.wrapping_add(self.taken)).await;
+        monitor::let_by().await;
+        self.next().await
+    }
+
     /// The next finished half and the frames lost before it (the DMA
     /// lapped this reader).
     pub(crate) async fn next(&mut self) -> (&mut [i16], u64) {
@@ -741,10 +751,6 @@ impl Capture {
         if e == self.taken {
             e = self.ch.wait_events(self.base.wrapping_add(self.taken)).await.wrapping_sub(self.base);
         }
-        // The half is processed in place: not before the monitor has read
-        // past it.
-        #[cfg(feature = "voice-rec")]
-        monitor::let_by().await;
         let half = self.bytes() / 4;
         let mut lost = 0;
         if e.wrapping_sub(self.taken) >= 2 {

@@ -22,7 +22,7 @@ use crate::media::Media;
 /// The write-behind ring (the firmware's is about this size).
 pub const RING: usize = 40 * 1024;
 /// With pre-record: what its two seconds leave of the firmware's memory.
-pub const RING_PRE: usize = 16 * 1024;
+pub const RING_PRE: usize = 10 * 1024;
 /// The recordings folder.
 pub const FOLDER: &str = name::FOLDER;
 

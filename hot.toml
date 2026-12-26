@@ -903,7 +903,7 @@ symbols = [
     "firmware::tape::poll_at::<firmware::tape::run::*",
     "firmware::tape::poll_at::<firmware::tape::card_loop::*",
     "firmware::tape::poll_at::<firmware::tape::capture::*",
-    "embassy_futures::select::Select<<firmware::rec::Capture>::next::*>::poll",
+    "?embassy_futures::select::Select<<firmware::rec::Capture>::next::*>::poll",
     "embassy_sync::channel::ReceiveFuture<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, firmware::rec::Cmd, 2> as *>::poll",
     "firmware::rec::Capture>::next::*",
     "firmware::tape::count",

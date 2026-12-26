@@ -518,7 +518,7 @@ pre-allocation, monitoring the microphone in the headphones (the radio is heard
 through its bypass while recording it).
 
 **As built (AU-13c, 2026-12-25; the simulator has it, the firmware behind the
-feature `voice-rec`, off until PG-4; not yet run on a player).** MP3 stays out.
+feature `voice-rec`, off until it has run on a player).** MP3 stays out.
 
 *Voice format: Speex in Ogg* (`.spx`, 16 kHz mono; Quality picks 12.8, 20.6 or
 27.8 kbit/s, 5.9, 9.4 or 12.7 MB an hour). Speex and not Opus because of what an
@@ -547,8 +547,9 @@ file begins two seconds earlier; the time shown counts them. The same queue
 takes the audio while the card or the encoder is late, and holds it from one
 file to the next at an automatic split (no gap). The price: audio that waited
 in the queue went through ADPCM once (the two seconds, and what a late card
-delays); the rest goes to the encoder untouched. The memory comes
-from the stream ring, which nothing uses while recording.
+delays); the rest goes to the encoder untouched. Its memory comes
+from the stream ring, which nothing uses while recording; at 48 kHz that leaves
+10 KiB for the write-behind ring (card writes of 4 KiB), at 16 kHz about 43 KiB.
 
 *Deadline.* One half of the capture ring must be taken before the next is
 full: 43 ms at 48 kHz and 128 ms at 16 kHz with pre-record, 85 and 256 ms

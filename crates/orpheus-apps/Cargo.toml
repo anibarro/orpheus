@@ -106,7 +106,7 @@ remote = ["dep:orpheus-hid", "orpheus-ui/key-rules"]
 # AU-13c voice recordings (05 §7.5): the recorder's Speex format, pre-record
 # (0x080B) and the microphone in the headphones (0x0808). On in the
 # simulator and the browser build; off in the firmware (its feature
-# `voice-rec`) until PG-4 makes room.
+# `voice-rec`) until it has run on a player.
 voice-rec = ["orpheus-rec/voice", "orpheus-rec/preroll", "orpheus-rec/monitor"]
 
 [lints]

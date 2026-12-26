@@ -28,7 +28,6 @@ use core::sync::atomic::Ordering::Relaxed;
 use atj2157_hal::adc::{self, Width};
 use embassy_futures::join::join;
 use embassy_futures::select::{Either, Either3, select, select3};
-use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
@@ -148,7 +147,7 @@ impl Kept {
     /// The next captured half through the processing into the queue.
     async fn hear(&mut self) {
         let rate_keep = self.keep();
-        let (half, lost) = self.cap.next().await;
+        let (half, lost) = self.cap.next_heard().await;
         self.chain.process(half);
         if let Some(p) = &mut self.pre {
             if lost > 0 {
@@ -352,7 +351,7 @@ impl Mode {
             follow(&cap, &s);
             let frames_per_half = cap.frames_per_half() as u64;
             loop {
-                match select(cap.next(), REQ.receive()).await {
+                match select(cap.next_heard(), REQ.receive()).await {
                     Either::First((half, lost)) => {
                         let mut ss = cell.borrow_mut();
                         if lost > 0 {
@@ -406,7 +405,7 @@ impl Mode {
                 return None;
             }
             // On into the next file's queue while this one is closed.
-            while let Either::First((half, _)) = select(cap.next(), CLOSED.wait()).await {
+            while let Either::First((half, _)) = select(cap.next_heard(), CLOSED.wait()).await {
                 cell.borrow_mut().feed(half, now_ms(), &mut put);
             }
             Some(cap)
@@ -437,7 +436,7 @@ impl Mode {
                     State::Closing => {
                         // The rest of the queue, the captured halves between.
                         cell.borrow_mut().work(CLOSING, t, &mut put);
-                        yield_now().await;
+                        Timer::after_ticks(1).await;
                         continue;
                     }
                     _ => {}

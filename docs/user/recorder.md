@@ -13,8 +13,7 @@ before you start. The top line shows the state (Ready, Recording, Paused,
 Waiting for sound) and the source (MIC); below
 are the time, the meter with its peak in dB (red when it clips), the
 format and how much recording time the card has left. If the card could
-not keep up, "N dropped" appears instead; the gaps are marked in WAV
-files.
+not keep up, "N dropped" appears instead; WAV files mark the gaps.
 
 ![Recording](../shots/recorder_recording_dark_latin.png)
 
@@ -41,7 +40,7 @@ music. See also [keys](keys.md).
 | **Automatic gain** | On (the default) keeps the level even; off, Up/Down set it |
 | **Voice activation** | Off, −50, −40, −30 dB: writes only while the sound is above the level, and 2 s after |
 | **Auto split** | Off, 15, 30, 60 min: then a new file starts |
-| **Pre-record 2 s*** | Starts the file two seconds before you press OK, or before the sound that voice activation waited for |
+| **Pre-record 2 s*** | Starts the file two seconds before OK, or before the sound voice activation waited for |
 | **Monitor in headphones*** | You hear the microphone in the headphones |
 | **Low-cut filter** | Cuts rumble below about 100 Hz |
 | **Recordings…** | The list below |
@@ -51,25 +50,16 @@ and Low-cut filter. With voice activation the screen says "Waiting for
 sound" in quiet passages and the time stops. The same settings, and the
 folder, are in [Settings](settings.md) › Recording.
 
-\* In the [simulator](../../README.md); the player's firmware does not have
-these yet.
+\* In the simulator; the player does not have these yet.
 
-### Pre-record
+**Pre-record**: while "−2 s" shows, Recorder keeps the last two seconds. They
+become the beginning of the file. If the app was open for less, you get what
+there is.
 
-While Recorder is open and shows "−2 s", it keeps the last two seconds. When
-you start, they are the beginning of the file, and the time starts at 0:02. If
-the app has been open for less than that, you get what there is. These two
-seconds are stored in a slightly rougher form than the rest.
-
-### Listening to the microphone
-
-Off at first, and Recorder asks before it switches it on: headphones close to
-the microphone can howl. The sound is quiet on purpose and rises slowly. Start
-with a low volume and keep the headphones away from the player. If it howls
-anyway, Recorder switches it off after half a second and says "Monitor
-howled"; switch the item off and on to try again. The headphones beside MIC show
-that it is on. It stops when you leave Recorder, and it does not change the
-recording.
+**Monitor**: headphones close to the microphone can howl, so Recorder asks
+first and plays quietly. Start with a low volume and keep the headphones away
+from the player. If it howls, Recorder switches it off ("Monitor howled");
+switch it off and on to try again. The recording is not changed.
 
 ![Monitor question](../shots/recorder_monitor_ask_dark_latin.png)
 
@@ -100,6 +90,5 @@ person (user check 25 in
 
 ## Not yet
 
-On the player: Speex, pre-record and the monitor (they work in the
-simulator). Nowhere yet: a mark that starts a new file, and renaming
-recordings. MP3 recording is not planned.
+On the player: Speex, pre-record and the monitor. Nowhere: a mark that starts
+a new file, renaming recordings, MP3.

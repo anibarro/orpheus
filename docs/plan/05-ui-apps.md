@@ -1073,7 +1073,7 @@ tape (§7.3.1). The menu reads Format, Quality, Automatic gain, Voice
 activation, Auto split, Monitor, Low-cut, Recordings…; Recordings… lists
 the tapes' folder `Radio` too and deletes their songs.
 **Changed (AU-13c, 2026-12-25; 04 §5.2; simulator, firmware feature `voice-rec`
-off until PG-4):** Format has Speex (16 kHz, Quality is its bit rate); the menu
+off until it has run on a player):** Format has Speex (16 kHz, Quality is its bit rate); the menu
 has Pre-record 2 s before Monitor. Ready with pre-record says "−2 s" beside
 the state, and the time starts at what was kept. Switching Monitor on asks
 "Monitor?" with the reason it is quiet;

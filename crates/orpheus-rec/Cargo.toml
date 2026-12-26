@@ -10,7 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# AU-13c, off in the firmware until it has room for the code (PG-4):
+# AU-13c, off in the firmware until it has run on a player:
 # the pre-record buffer, Speex in Ogg (voice recordings), the microphone in
 # the headphones.
 preroll = []

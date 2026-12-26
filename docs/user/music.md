@@ -46,6 +46,12 @@ card is changed.
 * **Monkey's Audio** (`.ape`): levels Fast, Normal and High, made with version
   3.99 or later. Extra High and Insane need more than the player has and are
   skipped. Seeking is slower than in other formats.
+* **High sample rates** (88.2, 96, 176.4 and 192 kHz) play at half or a quarter
+  of their rate, which is what the player's output takes. WAV, FLAC and ALAC
+  are meant to play up to 96 kHz with any sound setting. The strongest WavPack
+  setting (-hh) and Monkey's Audio are too much work at 96 kHz, as are most
+  files at 192 kHz: the player says "kHz rate too high" and goes on with the
+  next track. New, not yet checked on the player.
 * **Gapless**: consecutive tracks join without a gap. MP3 joins are clean;
   the first FLAC join after a queue starts can tick (known issue).
 * **Resume**: the player remembers the queue and the position when it is

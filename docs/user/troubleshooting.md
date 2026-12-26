@@ -61,6 +61,8 @@ Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex and MIDI. AAC/M4A,
 ALAC, WavPack and APE are new and not yet checked on the player. WMA does
 not play. In [Battery saver](power.md) some files are too much
 for the slow processor and stutter or stop: switch Power mode to Automatic.
+"kHz rate too high" means that the player cannot decode a file of that sample
+rate in time and has skipped it ([Music](music.md#playing)).
 
 A heavy MIDI file can sound thinner: at 288 MHz the player leaves out
 effects and some notes rather than stop ([MIDI files](music.md#midi-files)).

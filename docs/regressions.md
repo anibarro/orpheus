@@ -175,6 +175,10 @@ then passed with it).
 | The WAV decoder was in no code cluster: the clock its files needed changed with every link | 12-25 | PG-4 | `xtask` `pagelink::tests::regress_wav_decoder_in_no_cluster`; `xtask stack --check` (the built layout) | new |
 | 96 kHz ALAC lost two halves a second at 144 MHz and stayed there: the governor went by idle time alone | 12-25 | PWR-2 | `orpheus-power` `governor::tests::regress_lost_halves_left_the_clock_where_it_was` | new |
 | Vorbis went from 192 to 288 MHz with a merge that did not touch it: its decoder was in no cluster and came to lie on `play-block`'s lines | 12-25 | PG-4 | `xtask` `pagelink` `regress_wav_decoder_in_no_cluster` (Vorbis no longer excepted), `xtask stack --check` on the built layout | new |
+| 96 kHz WavPack -hh and APE High played broken sound for some seconds before they were given up, and nothing said why | 12-26 | DSP-96 | `orpheus-power` `trial::tests::regress_too_heavy_is_refused_before_the_sound_breaks` | new |
+| At 1.5× and 2× with the equaliser 22 to 80 halves were lost, then the track fell to 1×: the equaliser ran before the time stretch, and only lost sound was counted | 12-26 | DSP-96 | `orpheus-power` `trial::tests::regress_the_nearest_speed_that_works`; `orpheus-dsp` `tests/stretch.rs::tempo_feeds_blocks_through_the_chain` | new |
+| FLAC with frames above the 16 KiB ring (96 kHz/24-bit from 3 Mbit/s on, 24-bit ones of unknown frame size) ended at once: "stream needs a larger ring" | 12-26 | DSP-96 | `orpheus-codec-flac` `tests::regress_frames_larger_than_the_ring` | new |
+| A repeated folder of tracks that open and are then given up went round for ever | 12-26 | DSP-96 | `orpheus-player` `tests::regress_refused_tracks_repeated_for_ever` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

@@ -596,10 +596,11 @@ struct Loop<'a> {
 
 impl TempoSink for Loop<'_> {
     fn source(&mut self, from: usize, dst: &mut [i16]) -> (usize, usize) {
-        self.chain.process_to16(&self.block, from, dst)
+        self.chain.to16(&self.block, from, dst)
     }
     fn piece(&mut self, s: &mut [i16]) {
         assert!(!s.is_empty());
+        self.chain.after_stretch(s);
         self.pieces += s.len();
     }
     fn frame(&mut self, f: &[i16]) -> bool {
@@ -609,8 +610,8 @@ impl TempoSink for Loop<'_> {
     }
 }
 
-/// The chain and the stretch in the firmware's block loop give what they
-/// give one after the other, whatever the block, the wait and the scratch;
+/// The stretch and the chain behind it in the firmware's block loop give what
+/// they give one after the other, whatever the block, the wait and the scratch;
 /// 24-bit and 96 kHz sources come out in 16 bits at the DAC's rate.
 #[test]
 fn tempo_feeds_blocks_through_the_chain() {
@@ -629,15 +630,14 @@ fn tempo_feeds_blocks_through_the_chain() {
         let mut c = Chain::new(OutWidth::Bits16, false);
         let out_rate = fmt(&mut c);
         assert_eq!(out_rate, 48_000);
-        // The chain in place, as at 1×.
-        let done: Vec<i16> = if wide {
+        // The source in 16 bits at the output rate.
+        let done: Vec<i16> = {
             let mut y: Vec<i32> = x.iter().map(|&v| i32::from(v) << 16).collect();
-            let n = c.process_i32(&mut y);
-            y[..n].iter().map(|&v| (v >> 16) as i16).collect()
-        } else {
-            let mut y = x.clone();
-            c.process_i16(&mut y);
-            y
+            let mut o = vec![0i16; x.len()];
+            let (used, made) = c.to16(&PcmBlock::I32(&mut y), 0, &mut o);
+            assert_eq!(used, x.len());
+            o.truncate(made);
+            o
         };
         for (sp, block, every, scratch) in
             [(50, 2304, 1536, 1024), (150, 1152, 7, 1024), (200, 8192, 1536, 1024), (75, 2304, 1, 60)]
@@ -656,8 +656,14 @@ fn tempo_feeds_blocks_through_the_chain() {
                 while t.run(&mut s, &mut buf, &mut l) == Fed::Wait {}
                 assert_eq!(l.pieces, l.n * 2);
             }
-            out.extend(finish(&mut s, 2));
-            assert!(out == run(&done, out_rate, 2, sp), "{rate} {wide} {sp}");
+            let mut end = finish(&mut s, 2);
+            c.after_stretch(&mut end);
+            out.extend(end);
+            let mut want = run(&done, out_rate, 2, sp);
+            let mut c = Chain::new(OutWidth::Bits16, false);
+            fmt(&mut c);
+            c.after_stretch(&mut want);
+            assert!(out == want, "{rate} {wide} {sp}");
         }
     }
 }

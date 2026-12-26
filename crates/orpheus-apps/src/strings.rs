@@ -1263,6 +1263,8 @@ strings! {
     TapeCardFullShort = "Card full",
     TapeCardErrorShort = "Card error",
     ApeLevelTooHigh = "APE level too high",
+    RateTooHigh = "kHz rate too high",
+    TooFastNow = "Too fast, now",
     // M18 Jack tools (JACK-1, JACK-3; 05 §7.17, §7.19).
     #[cfg(feature = "jack")]
     AppJackTools = "Jack tools",

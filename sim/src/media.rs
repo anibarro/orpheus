@@ -286,6 +286,8 @@ pub struct Media {
     /// The current track plays at 1× only: what the audio output found (the
     /// browser build), else as far as its kind says (`fixed_speed`).
     pub fixed: Option<bool>,
+    /// The most percent the current track plays at (`set:speedcap`; 0: any).
+    pub speed_cap: u8,
     /// The sound at the position (stereo, 64 ms), from the audio output.
     pub heard: Option<Vec<i16>>,
     hold: std::cell::Cell<orpheus_dsp::spectrum::Hold>,
@@ -395,6 +397,7 @@ impl Media {
             speed: 100,
             pos_frac: 0,
             fixed: None,
+            speed_cap: 0,
             heard: None,
             hold: std::cell::Cell::default(),
         }
@@ -506,7 +509,11 @@ impl Media {
     /// The speed the current track plays at, percent.
     #[must_use]
     pub fn speed(&self) -> u16 {
-        if self.fixed_speed() { 100 } else { self.speed }
+        match (self.fixed_speed(), self.speed_cap) {
+            (true, _) => 100,
+            (_, 0) => self.speed,
+            (_, cap) => self.speed.min(u16::from(cap)),
+        }
     }
 
     /// The automatic bookmarks (path, ms), the most recently left last.
@@ -1501,6 +1508,7 @@ impl Media {
             buffer_pct: 87,
             cpu_pct: 23,
             fixed_speed: self.fixed_speed(),
+            max_speed: self.speed_cap,
             art: self.art_for.map_or(0, |s| s.max(1)),
         }
     }

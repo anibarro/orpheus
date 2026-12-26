@@ -229,22 +229,23 @@ pub fn scaled(frame: u32, num: u32, den: u32) -> u32 {
 pub enum TooSlow {
     /// Not (yet) so many halves lost.
     No,
-    /// Play the rest of the track at 1×: it asks less of the decoder.
-    PlainSpeed,
+    /// Play the rest of the track at a lower speed: it asks less of the
+    /// decoder.
+    Slower,
     /// Give the track up rather than starve the rest of the system.
     GiveUp,
 }
 
 /// `lost` halves the DAC finished before the writer, of `most` allowed;
 /// `speed` in percent if the track is being stretched, else 100. Only above
-/// 1× does dropping the stretch help: below it the decoder has more time
+/// 1× does a lower speed help: below it the decoder has more time
 /// for each second heard than at 1×.
 #[must_use]
 pub const fn too_slow(lost: u32, most: u32, speed: u16) -> TooSlow {
     if lost < most {
         TooSlow::No
     } else if speed > 100 {
-        TooSlow::PlainSpeed
+        TooSlow::Slower
     } else {
         TooSlow::GiveUp
     }
@@ -895,8 +896,8 @@ mod tests {
             assert_eq!(too_slow(0, 8, speed), TooSlow::No);
             assert_eq!(too_slow(7, 8, speed), TooSlow::No);
         }
-        assert_eq!(too_slow(8, 8, 200), TooSlow::PlainSpeed);
-        assert_eq!(too_slow(20, 8, 110), TooSlow::PlainSpeed);
+        assert_eq!(too_slow(8, 8, 200), TooSlow::Slower);
+        assert_eq!(too_slow(20, 8, 110), TooSlow::Slower);
         assert_eq!(too_slow(8, 8, 100), TooSlow::GiveUp);
         assert_eq!(too_slow(8, 8, 50), TooSlow::GiveUp, "1x would ask more of it");
     }

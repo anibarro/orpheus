@@ -90,7 +90,7 @@ fn wav_export_hash() {
     assert_eq!(fnv(&wav(&q, 22_050, &[1000]).1), h);
 }
 
-const WAV_HASH: u64 = 0xf3cd_9d8f_0d17_6097;
+const WAV_HASH: u64 = 0x4730_5f0c_a127_1056;
 
 // ------------------------------------------------------------ MIDI
 

@@ -249,7 +249,8 @@ pub fn gm_program(name: &str, st: usize) -> u8 {
         "organ" => 16,
         "vocal" => 54,
         "pluck" => 45,
-        "fm-epiano" => 4,
+        // (… and the demo song's.)
+        "fm-epiano" | "small-piano" => 4,
         "fm-bell" => 14,
         "sweep-fx" => 95,
         "noise-hit" => 127,

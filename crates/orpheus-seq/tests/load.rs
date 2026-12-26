@@ -32,6 +32,11 @@ struct Load {
 
 /// `seconds` of `p` under the governor (or, without, the plain cost).
 fn play(p: &Project, seconds: u32, governed: bool) -> Load {
+    play_at(p, seconds, governed, 100)
+}
+
+/// … on a player that needs `more` per cent of the table's cycles.
+fn play_at(p: &Project, seconds: u32, governed: bool, more: u32) -> Load {
     let mut s = Sequencer::new(RATE);
     let mut e = Box::new(Engine::new(RATE, 1));
     let _ = e.chorus_memory();
@@ -69,7 +74,7 @@ fn play(p: &Project, seconds: u32, governed: bool) -> Load {
         let after = e.estimate(&load::PLAYER).total();
         let cost = before.total().max(after);
         if governed {
-            g.measured(&before, after, n as u32, cost * n as u32, 0);
+            g.measured(&before, after, n as u32, cost * n as u32 * more / 100, 0);
             l.mhz = l.mhz.max(g.mhz());
             if g.level() as u8 > l.level as u8 {
                 l.level = g.level();
@@ -121,27 +126,28 @@ fn the_demo_beat_plays_whole() {
     assert_eq!((l.level, l.voices, l.cut), (Level::Full, 16, 0));
 }
 
-/// The demo song does not: at its fullest it costs more than the highest
-/// clock has (its chords' releases hold 15 voices). The governor sheds at
-/// every such peak and gives back only after a calm stretch, so by this
-/// table the song has no reverb for nearly all of its length and fewer
-/// voices for most of it, at a mean cost the clock could carry.
+/// The demo song is arranged to play whole too (it did not until 2026-12-26:
+/// 112 % of the highest clock at its fullest, without reverb for nearly all
+/// of its length and with fewer voices for most of it): under 90 % of
+/// 288 MHz at its fullest, and nothing shed even if the player needs a tenth
+/// more than the table says.
 #[test]
-fn the_demo_song_is_thinned_at_its_fullest() {
+fn the_demo_song_plays_whole() {
     let mut p = Box::new(Project::NEW);
     demo::song(&mut p);
     let plain = play(&p, 60, false);
     show("plain", &p, &plain);
-    assert!(u64::from(plain.most) * u64::from(RATE) > 288_000_000);
-    let l = play(&p, 60, true);
-    show("governed", &p, &l);
-    assert_eq!((l.mhz, l.level), (288, Level::Voices));
-    assert!(l.voices >= 4, "{}", l.voices);
+    assert!(u64::from(plain.most) * u64::from(RATE) < 288_000_000 * 9 / 10);
+    for more in [100, 110] {
+        let l = play_at(&p, 60, true, more);
+        show("governed", &p, &l);
+        assert_eq!((l.level, l.voices, l.cut), (Level::Full, 16, 0), "at {more} % of the table");
+    }
 }
 
 /// The most a project can ask for: every step of every drum track with four
 /// ratchets, chords with a long gate on both synth tracks, 240 BPM,
-/// with the demo song's sounds and sends. The governor gets there without giving up.
+/// with the demo song's kits and bass, the four-operator piano and the reverb. The governor gets there without giving up.
 #[test]
 fn the_densest_project_is_shed_not_late() {
     let mut p = Box::new(Project::NEW);
@@ -159,6 +165,10 @@ fn the_densest_project_is_shed_not_late() {
         }
     }
     p.set_tempo(24_000);
+    p.set_preset(1, 7); // fm-epiano
+    p.set_synth_sends(1, 30, 40);
+    p.set_synth_sends(0, 0, 8);
+    p.set_drum_sends(0, 12);
     show("plain", &p, &play(&p, 20, false));
     let l = play(&p, 20, true);
     show("governed", &p, &l);

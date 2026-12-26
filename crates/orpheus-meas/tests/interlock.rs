@@ -52,7 +52,7 @@ fn usb_during_a_run_cuts_the_amplifier_and_ends_it() {
         s.hw.usb = true;
         s.second();
         assert!(!s.hw.amp && !s.shorted, "at {at}");
-        assert_eq!(s.engine.phase(), Phase::Ended(End::Cable), "at {at}");
+        assert_eq!(s.engine.phase(), Phase::Pull, "at {at}");
         s.seconds(3);
         assert!(!s.hw.restarted, "the jack is in: time to pull it");
         s.hw.jack = false;
@@ -83,7 +83,9 @@ fn a_flicker_of_usb_ends_the_run() {
     }
     s.second();
     assert!(!s.hw.amp);
-    assert_eq!(s.engine.phase(), Phase::Ended(End::Cable));
+    assert_eq!(s.engine.phase(), Phase::Pull);
+    s.second();
+    assert!(s.log_text(12).contains("end cable"));
 }
 
 /// Every end but the cable's: silent, amplifier off, dark, everything a
@@ -123,9 +125,12 @@ fn every_end_is_silent_dark_and_restarts_on_usb() {
         s.seconds(24 * 3600 / 8);
         assert_eq!(s.hw.did.len(), did, "{end:?}: it waits, nothing else");
         assert!(!s.hw.restarted && !s.hw.amp && !s.shorted);
-        s.hw.jack = false;
+        // USB first, the jack still in: not yet.
         s.hw.usb = true;
-        s.seconds(7);
+        s.seconds(20);
+        assert!(!s.hw.restarted && s.engine.phase() == Phase::Pull, "{end:?}");
+        s.hw.jack = false;
+        s.seconds(4);
         assert!(s.hw.restarted, "{end:?}");
     }
 }
@@ -214,6 +219,7 @@ fn back_held_ends_the_run() {
     assert_eq!(s.engine.phase(), Phase::Ended(End::Stopped));
     assert!(!s.hw.restarted && !s.hw.amp);
     let t = s.hw.ms;
+    s.hw.jack = false;
     assert!(s.engine.owner_key(Key::Back, false, t) && s.engine.owner_key(Key::Back, true, t + 100));
     s.seconds(3);
     assert!(s.hw.restarted);
@@ -230,6 +236,17 @@ fn armed_and_forgotten() {
     assert!(!s.hw.restarted);
     s.seconds(10);
     assert!(s.hw.restarted);
+}
+
+/// The card task hangs at any second of a run of timed steps: it ends.
+#[test]
+fn a_hanging_card_task_ends_the_run() {
+    for at in 0..90 {
+        let mut s = away(&header(), &[song(20), (Step { secs: 15, ..step(Kind::Radio(98_000)) }, "")]);
+        s.seconds(at);
+        s.hw.hung = true;
+        assert!(s.until(120, over), "at {at}: {:?}", s.engine.phase());
+    }
 }
 
 /// The amplifier does not come on: no run, and no hang.

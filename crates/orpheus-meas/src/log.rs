@@ -164,10 +164,11 @@ impl Default for Log {
     }
 }
 
-/// A write in the making ([`Log::begin`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A write in the making: [`Log::more`] into it until it says no.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Batch {
     pub len: usize,
+    begun: bool,
     upto: u32,
     lost: u32,
 }
@@ -261,32 +262,39 @@ impl Log {
         self.wait = self.wait.saturating_sub(1);
     }
 
-    /// What waits, as text into `out` (as much as fits); nothing is
-    /// forgotten before [`Log::end`]. `head`: the file's first line's
-    /// numbers.
+    /// The next line of what waits, as text into `out` behind what `b` has
+    /// already; false: that is all, or `out` is full. A line at a time: the
+    /// firmware holds interrupts off for each. Nothing is forgotten before
+    /// [`Log::end`].
     #[must_use]
-    pub fn begin(&self, head: &crate::plan::Header, crc: u32, out: &mut [u8]) -> Batch {
-        let room = out.len();
+    pub fn more(&self, b: &mut Batch, head: &crate::plan::Header, crc: u32, out: &mut [u8]) -> bool {
+        let Some(out) = out.get_mut(b.len..).filter(|o| o.len() >= 2 * LINE_MAX) else { return false };
         let mut w = Writer::new(out);
-        if self.torn {
-            w.b(b'\n');
+        if !b.begun {
+            *b = Batch { len: 0, begun: true, upto: self.written, lost: self.lost };
+            if self.torn {
+                w.b(b'\n');
+            }
+            if !self.header {
+                w.s(b"# orpheus meas log v1 run=").u(u32::from(head.run)).s(b" plan=").u(crc);
+                w.s(b" steps=").u(u32::from(head.steps)).s(b" floor=").u(u32::from(head.floor_mv));
+                w.b(b'\n').s(COLUMNS.as_bytes()).b(b'\n');
+            }
+            if self.lost > 0 {
+                w.s(b"# lost ").u(self.lost).b(b'\n');
+            }
         }
-        if !self.header {
-            w.s(b"# orpheus meas log v1 run=").u(u32::from(head.run)).s(b" plan=").u(crc);
-            w.s(b" steps=").u(u32::from(head.steps)).s(b" floor=").u(u32::from(head.floor_mv)).b(b'\n');
-            w.s(COLUMNS.as_bytes()).b(b'\n');
-        }
-        if self.lost > 0 {
-            w.s(b"# lost ").u(self.lost).b(b'\n');
-        }
-        let mut upto = self.written;
-        while upto < self.taken && w.len() + LINE_MAX <= room {
-            if let Some(e) = &self.held[upto as usize % HELD] {
+        // (The full ring may have pushed some out since the last line.)
+        b.upto = b.upto.max(self.written);
+        let any = b.upto < self.taken;
+        if any {
+            if let Some(e) = &self.held[b.upto as usize % HELD] {
                 line(&mut w, e);
             }
-            upto += 1;
+            b.upto += 1;
         }
-        Batch { len: w.len(), upto, lost: self.lost }
+        b.len += w.len();
+        any
     }
 
     /// The write of `b` is over.
@@ -348,7 +356,11 @@ fn line(w: &mut Writer<'_>, e: &Entry) {
                 Event::Failed => w.s(b"failed"),
                 Event::End(x) => w.s(b"end ").s(x.word()),
             };
-            w.s(b" mv=").u(u32::from(*mv)).b(b'\n');
+            w.s(b" mv=").u(u32::from(*mv));
+            if matches!(e, Event::End(End::Floor | End::Weak | End::Battery)) {
+                w.s(b" (no charging: USB is out)");
+            }
+            w.b(b'\n');
         }
     }
 }

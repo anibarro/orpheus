@@ -17,7 +17,7 @@ use orpheus_power::clock::Level;
 
 use crate::card::{self, Path, Unusable};
 use crate::engine::{Engine, NotArmed, Now, Player, Sound, Work};
-use crate::log::{Counters, Sample};
+use crate::log::{Batch, Counters, Sample};
 use crate::plan::{Bt, Look, MAX_FILE, Source};
 
 pub type Disk = FaultyDisk<RamDisk>;
@@ -297,8 +297,7 @@ impl Sim {
             let mut buf = [0; MAX_FILE + 1];
             let p = block_on(card::plan(&mut self.vol, &mut buf)).ok();
             let step = p.filter(|p| p.crc == self.engine.crc()).and_then(|p| p.step(i));
-            let now = self.now();
-            self.engine.loaded(i, step, &now, &mut self.hw);
+            self.engine.loaded(i, step);
         }
         if let Some((i, marker)) = self.hw.asked.take() {
             let mut buf = [0; MAX_FILE + 1];
@@ -335,7 +334,8 @@ impl Sim {
     pub fn flush(&mut self) {
         let mut buf = vec![0; 2048];
         let (h, crc) = (*self.engine.header(), self.engine.crc());
-        let b = self.engine.log.begin(&h, crc, &mut buf);
+        let mut b = Batch::default();
+        while self.engine.log.more(&mut b, &h, crc, &mut buf) {}
         let ok = block_on(card::append(&mut self.vol, h.run, &buf[..b.len]));
         self.engine.wrote(b, ok);
     }

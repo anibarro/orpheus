@@ -37,6 +37,7 @@ orpheus-otp = { path = "../../crates/orpheus-otp" }
 orpheus-update = { path = "../../crates/orpheus-update" }
 orpheus-rec = { path = "../../crates/orpheus-rec" }
 orpheus-tape = { path = "../../crates/orpheus-tape" }
+orpheus-meas = { path = "../../crates/orpheus-meas", optional = true }
 orpheus-jack = { path = "../../crates/orpheus-jack", optional = true }
 orpheus-synth = { path = "../../crates/orpheus-synth", default-features = false }
 orpheus-midi = { path = "../../crates/orpheus-midi", default-features = false }
@@ -100,6 +101,11 @@ usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso"]
 # floor of 16,384 B. On again with PG-4 (code banks, 02 §3.7).
 wavpack = ["orpheus-codecs/wavpack"]
 ape = ["orpheus-codecs/ape"]
+
+# Measurement runs with the cable out (M13, MEAS-2, `src/meas.rs`, 07
+# §5.11). Off: a tool, and no room for code until PG-4
+# (docs/status-inbox/MEAS.md has the bytes).
+meas = ["dep:orpheus-meas"]
 
 [lints]
 workspace = true

@@ -516,6 +516,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
     }
 
+    /// A line over the strip for `ms` milliseconds that no screen asked for
+    /// (the firmware's own, e.g. a measurement run's).
+    pub fn notice(&mut self, svc: &mut S, text: &str, ms: u16, now: Instant) {
+        self.ui.toast_for(text, ms);
+        self.apply_requests(svc, now);
+    }
+
     /// Timers: overlay expiry, marquee, and `Event::Tick` for screens that
     /// asked for it.
     pub fn tick(&mut self, svc: &mut S, now: Instant) -> Requests {

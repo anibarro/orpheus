@@ -154,6 +154,35 @@ pub fn power_up(rate: u32, volume: u8) {
     FIFOCTL.set_bits(atj2157_pac::dac::FIFOCTL_DMA_16);
 }
 
+/// The amplifier and its virtual ground (the jack's return) off at once,
+/// for the measurement runs' interlock (07 §5.11): muted, then the output
+/// stage's bits in the order of the vendor's direct-drive power-down
+/// (audio.md §2.5, B5:0x0D8A06BE), without its ramps, so with a click. Only
+/// the volume, `PA_CTL` and `PA_ANTIPOP` are touched: a running DMA keeps
+/// draining into the FIFO. In a critical section: another task's volume or
+/// gain change must not put a bit back.
+pub fn amp_cut() {
+    critical_section::with(|_| {
+        set_volume(0, 0);
+        for b in [0x300, 0x28, 0x03, 0x3C, 0x40, 0x80] {
+            PA_CTL.clear_bits(b);
+        }
+        PA_ANTIPOP.clear_bits(0x1F1F);
+    });
+}
+
+/// After [`amp_cut`]: [`power_up`] again, silent. Nothing may be playing.
+pub fn amp_up(rate: u32) {
+    PA_ANTIPOP.clear_bits(0x1F1F);
+    power_up(rate, 0);
+}
+
+/// Any part of the output stage or the virtual ground is on.
+#[must_use]
+pub fn amp_on() -> bool {
+    PA_CTL.read() & 0x3FF != 0
+}
+
 /// Digital volume per channel (0 = mute, 0xBF = 0 dB), with the vendor's
 /// soft-step / zero-cross settings (`0x33700`).
 pub fn set_volume(left: u8, right: u8) {

@@ -136,7 +136,9 @@ enum State {
     Settle {
         waited: u8,
     },
-    Mark,
+    Mark {
+        waited: u8,
+    },
     Run,
     /// Over; waiting for silence.
     Quiet {
@@ -150,7 +152,7 @@ enum State {
         notice: u8,
         back: u8,
     },
-    /// USB came during the run.
+    /// USB is there and so is the jack (or USB came during the run).
     Pull {
         left: u8,
         out: u8,
@@ -169,6 +171,8 @@ pub enum Phase {
     Delay(u16),
     Step(u8),
     Ended(End),
+    /// USB is back: pull the jack.
+    Pull,
 }
 
 #[derive(Clone, Debug)]
@@ -256,6 +260,7 @@ impl Engine {
             State::Off => Phase::Off,
             State::Armed { .. } => Phase::Armed,
             State::Delay { left, .. } => Phase::Delay(left),
+            State::Pull { .. } => Phase::Pull,
             _ => match self.end {
                 Some(e) => Phase::Ended(e),
                 None => Phase::Step(self.at),
@@ -351,13 +356,14 @@ impl Engine {
     }
 
     /// The step asked for, or `None`: the plan is not the one armed any
-    /// more, or cannot be read.
-    pub fn loaded(&mut self, i: u8, s: Option<(Step, &str)>, now: &Now, p: &mut impl Player) {
+    /// more, or cannot be read. (The card task's: the player is only acted
+    /// on in [`Engine::second`].)
+    pub fn loaded(&mut self, i: u8, s: Option<(Step, &str)>) {
         if !matches!(self.state, State::Load { .. }) || i != self.at {
             return;
         }
         let Some((s, text)) = s else {
-            self.finish(End::Fault, now, p);
+            self.state = State::Load { waited: PATIENCE_S };
             return;
         };
         let t = text.as_bytes();
@@ -365,15 +371,13 @@ impl Engine {
         self.script[..n].copy_from_slice(&t[..n]);
         self.script_len = n as u8;
         self.step = Some(s);
-        p.look(Some(Look { volume: MARK_VOLUME, ..Look::DARK }));
-        p.bt(s.bt);
         self.state = State::Settle { waited: 0 };
     }
 
     /// What was asked for with [`Player::play`] begins to sound now.
     pub fn sounds(&mut self, ms: u32, mv: u16) {
         match self.state {
-            State::Mark => self.log.event(ms, self.at, mv, Event::Mark),
+            State::Mark { .. } => self.log.event(ms, self.at, mv, Event::Mark),
             State::Run => {
                 let e = if self.begun { Event::Again } else { Event::Begin };
                 self.begun = true;
@@ -476,7 +480,7 @@ impl Engine {
             State::Armed { gone, left } => {
                 let gone = if usb { 0 } else { gone + 1 };
                 if self.stop || left == 0 {
-                    self.restart(p);
+                    self.leave(now, p);
                 } else if gone >= GONE_S {
                     self.state = State::Delay { left: self.header.delay_s, late: 0 };
                 } else {
@@ -491,9 +495,14 @@ impl Engine {
                     self.state = State::Load { waited: waited + 1 };
                 }
             }
+            State::Settle { waited: 0 } => {
+                p.look(Some(Look { volume: MARK_VOLUME, ..Look::DARK }));
+                p.bt(self.step.map_or(Bt::Off, |s| s.bt));
+                self.state = State::Settle { waited: 1 };
+            }
             State::Settle { waited } => {
                 if now.bt {
-                    self.state = State::Mark;
+                    self.state = State::Mark { waited: 0 };
                     self.still = 0;
                     p.play(self.at, true);
                 } else if waited >= LINK_S {
@@ -503,9 +512,13 @@ impl Engine {
                     self.state = State::Settle { waited: waited + 1 };
                 }
             }
-            State::Mark => {
+            State::Mark { waited } => {
                 if self.is_still(now) {
                     self.begin(now, p);
+                } else if waited >= PATIENCE_S {
+                    self.finish(End::Fault, now, p);
+                } else {
+                    self.state = State::Mark { waited: waited + 1 };
                 }
             }
             State::Run => self.run(now, p),
@@ -535,7 +548,7 @@ impl Engine {
             State::Ended { notice, back } => {
                 let back = if usb { back + 1 } else { 0 };
                 if back >= BACK_S || self.stop {
-                    self.restart(p);
+                    self.leave(now, p);
                     return;
                 }
                 match notice {
@@ -554,6 +567,16 @@ impl Engine {
                     self.state = State::Pull { left: left - 1, out };
                 }
             }
+        }
+    }
+
+    /// Restart; with something in the jack only once it is out, or after
+    /// [`PULL_S`].
+    fn leave(&mut self, now: &Now, p: &mut impl Player) {
+        if now.jack {
+            self.state = State::Pull { left: PULL_S, out: 0 };
+        } else {
+            self.restart(p);
         }
     }
 

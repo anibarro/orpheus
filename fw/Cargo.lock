@@ -678,6 +678,7 @@ dependencies = [
  "orpheus-input",
  "orpheus-jack",
  "orpheus-library",
+ "orpheus-meas",
  "orpheus-meta",
  "orpheus-midi",
  "orpheus-otp",
@@ -1071,6 +1072,16 @@ dependencies = [
  "orpheus-index",
  "orpheus-meta",
  "orpheus-player",
+]
+
+[[package]]
+name = "orpheus-meas"
+version = "0.1.0"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-input",
+ "orpheus-power",
+ "orpheus-proto",
 ]
 
 [[package]]

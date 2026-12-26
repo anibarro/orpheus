@@ -26,6 +26,11 @@ macro_rules! nap {
         }
     };
 }
+use core::cell::RefCell;
+use critical_section::Mutex;
+#[cfg(feature = "late-write")]
+use orpheus_sdcard::late::Failed;
+use orpheus_sdcard::late::Late;
 use orpheus_sdcard::{self as card, Cid, Csd, Ocr, R128, Status, cmd};
 
 /// Delay chains of every command (`CTL` RDELAY/WDELAY): the port's by
@@ -110,6 +115,48 @@ const NO_SLEEP: u8 = 2;
 /// `Sd::flags`: `STATE.DAT0S` reads the card's DAT0 line (high on an idle
 /// card after `init_card`'s select), so busy waits poll it (U-SD-4).
 const DAT0_OK: u8 = 4;
+/// Late writes are built in (feature `late-write`; the firmware's
+/// `card-late`). Without it the driver is the one it was: tests of this are
+/// constants, and what awaits is left out by `cfg` (a state machine keeps
+/// the states behind a constant test: 270 B on the write path).
+pub const LATE_WRITES: bool = cfg!(feature = "late-write");
+/// `Sd::flags`: the next write may be a late one ([`Sd::set_late`]).
+const LATE: u8 = 8;
+/// `Sd::flags`: the last write's end was not waited for; every command
+/// that is not part of that write settles it first ([`Sd::settle`]).
+const BUSY: u8 = 16;
+/// `Sd::flags`: a late write failed; the next write returns it.
+#[cfg(feature = "late-write")]
+const FAILED: u8 = 32;
+
+/// The late write of the one SD host, and the failure of one that no `sync`
+/// has returned (a static: a byte more in [`Sd`] cost the stack 256 B).
+static LATE_WRITE: Mutex<RefCell<Late<Error>>> = Mutex::new(RefCell::new(Late::new()));
+
+fn late<R>(f: impl FnOnce(&mut Late<Error>) -> R) -> R {
+    critical_section::with(|cs| f(&mut LATE_WRITE.borrow_ref_mut(cs)))
+}
+
+fn now_ms() -> u32 {
+    (crate::time::now_us() / 1000) as u32
+}
+
+/// Is the card busy with a late write? One register read; a hint, see
+/// [`Late::busy`]. What is known of the line (01-hardware §9, U-SD-4):
+/// `STATE.DAT0S` rises by itself some time after a write, with no command
+/// in between, on the owner's card; the data sheet says nothing about the
+/// clock between commands ("send continuous clock to support SDIO card" is
+/// a control bit we leave clear), so a card may need the clocks of a
+/// command to let go of the line: the hint ends after a second, and the
+/// next command's status poll clocks the card.
+#[must_use]
+pub fn card_busy() -> bool {
+    if !LATE_WRITES {
+        return false;
+    }
+    let low = sd::STATE.read() & sd::state::DAT0S == 0;
+    late(|l| l.busy(low, now_ms()))
+}
 
 /// Identification clock and fast clock words of `CMU_SD0CLK` [HW].
 pub const CLK_IDENT: u32 = 0x41;
@@ -117,6 +164,21 @@ pub const CLK_FAST: u32 = 0x00;
 
 /// Largest blocks per multi-block transfer this driver issues.
 pub const MAX_BLOCKS: u32 = 128;
+
+/// A late write's failure as the driver's error, logged with its blocks:
+/// the caller that gets it may be another one than the write's.
+#[cfg(feature = "late-write")]
+#[inline(never)]
+fn failed(f: Failed<Error>) -> Error {
+    let mut l = crate::log::LineBuf::new();
+    l.push_str("sd: late write of ")
+        .push_u32(f.blocks)
+        .push_str(" blocks at ")
+        .push_u32(f.lba)
+        .push_str(" failed");
+    l.emit();
+    f.why
+}
 
 impl Sd {
     /// Power the controller and send the initialisation clocks.
@@ -226,7 +288,8 @@ impl Sd {
             return Err(Error::Timeout);
         }
         self.check_state(resp)?;
-        if resp == Resp::R1b {
+        // (A late multi-block write's CMD12: its busy time is left.)
+        if resp == Resp::R1b && !(LATE_WRITES && self.flags & BUSY != 0) {
             self.wait_dat0().await;
         }
         Ok(if resp == Resp::None { 0 } else { Self::short_resp() })
@@ -320,6 +383,8 @@ impl Sd {
 
     /// The card's status word (CMD13), for diagnostics.
     pub async fn card_status(&mut self) -> Result<Status, Error> {
+        #[cfg(feature = "late-write")]
+        self.settle().await;
         self.command(cmd::SEND_STATUS, self.rca, Resp::R1).await.map(Status)
     }
 
@@ -404,7 +469,58 @@ impl Sd {
         self.set_flag(NO_SLEEP, on);
     }
 
+    /// The next writes may be late ones: `write` returns `Ok` when the card
+    /// has the data and leaves it busy. The wait, the status (CMD13) and a
+    /// failure come later: `orpheus_sdcard::late` has the rules. Without
+    /// effect on a card whose DAT0 does not show it ([`DAT0_OK`]).
+    pub fn set_late(&mut self, on: bool) {
+        if LATE_WRITES {
+            self.set_flag(LATE, on && self.flags & DAT0_OK != 0);
+        }
+    }
+
+    /// The card has the data of `n` blocks at `lba`: its busy time is left
+    /// to the next command.
+    #[inline(never)]
+    fn leave(&mut self, lba: u32, n: u32) {
+        self.set_flag(BUSY, true);
+        late(|l| l.left(lba, n, now_ms()));
+    }
+
+    /// The end of a late write: wait until the card is ready, with the
+    /// limits of any other write, and note what its status says.
+    #[cfg(feature = "late-write")]
+    pub async fn settle(&mut self) {
+        if self.flags & BUSY == 0 {
+            return;
+        }
+        self.wait_dat0().await;
+        let r = self.wait_ready().await;
+        self.set_flag(BUSY, false);
+        self.set_flag(FAILED, r.is_err());
+        late(|l| l.settled(r));
+    }
+
+    /// [`Sd::settle`], and before a write the failure it found.
+    #[cfg(feature = "late-write")]
+    async fn before_write(&mut self) -> Result<(), Error> {
+        self.settle().await;
+        self.set_flag(FAILED, false);
+        late(Late::before_write).map_err(failed)
+    }
+
+    /// Every write so far is stored, or the first that is not.
+    #[cfg(feature = "late-write")]
+    pub async fn sync(&mut self) -> Result<(), Error> {
+        self.settle().await;
+        late(Late::sync).map_err(failed)
+    }
+
     pub async fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
+        #[cfg(feature = "late-write")]
+        if self.flags & BUSY != 0 {
+            self.settle().await;
+        }
         let mut done = 0u32;
         let total = (buf.len() / 512) as u32;
         while done < total {
@@ -434,6 +550,14 @@ impl Sd {
             let n = (total - done).min(MAX_BLOCKS);
             let p = buf[(done * 512) as usize..].as_ptr().cast_mut();
             let a = self.addr(lba + done);
+            // One write after the other, late ones too: the order the file
+            // system writes in is the order on the card.
+            // (One test of a byte when there was none: this is the path of
+            // the USB card reader too.)
+            #[cfg(feature = "late-write")]
+            if self.flags & (BUSY | FAILED) != 0 {
+                self.before_write().await?;
+            }
             if n == 1 {
                 self.data_command(cmd::WRITE_SINGLE, a, p, 1, 512, true).await?;
             } else {
@@ -448,12 +572,20 @@ impl Sd {
                     let _ = self.command(cmd::ACMD_SET_WR_BLK_ERASE_COUNT, n, Resp::R1).await;
                 }
                 let r = self.data_command(cmd::WRITE_MULTIPLE, a, p, n, 512, true).await;
+                if LATE_WRITES && self.flags & LATE != 0 {
+                    self.leave(lba + done, n);
+                }
                 let stop = self.command(cmd::STOP_TRANSMISSION, 0, Resp::R1b).await;
                 r?;
                 stop?;
             }
-            self.wait_dat0().await;
-            self.wait_ready().await?;
+            if LATE_WRITES && self.flags & (LATE | BUSY) == LATE {
+                self.leave(lba + done, n);
+            }
+            if !(LATE_WRITES && self.flags & BUSY != 0) {
+                self.wait_dat0().await;
+                self.wait_ready().await?;
+            }
             self.stats.blocks_written += n;
             done += n;
         }
@@ -470,6 +602,9 @@ impl Sd {
         if self.csd.is_none_or(|c| c.ccc & card::CCC_SWITCH == 0) {
             return Ok(false);
         }
+        // Not while it is busy: the clock changes under it.
+        #[cfg(feature = "late-write")]
+        self.settle().await;
         self.data_command(cmd::SWITCH_FUNC, card::SWITCH_HIGH_SPEED, status.as_mut_ptr(), 1, 64, false)
             .await?;
         if !card::switched_high_speed(status) {

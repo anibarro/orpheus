@@ -431,9 +431,5 @@ pub fn write(media: &mut Media, path: &str, data: &[u8]) -> bool {
     let vol = media.volume();
     let _ = block_on(vol.create_dir("/.orpheus"));
     let _ = block_on(vol.create_dir(DIR));
-    let Ok(mut f) = block_on(vol.open(path, OpenMode::Truncate)) else { return false };
-    let ok = block_on(vol.write(&mut f, data)).is_ok_and(|n| n == data.len());
-    let _ = block_on(vol.close(f));
-    let _ = block_on(vol.flush());
-    ok
+    block_on(vol.save(path, data)).is_ok()
 }

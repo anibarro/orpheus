@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use check::{Found, Node, check};
 use common::*;
 use orpheus_fs::host::{HostError, OverlayDisk, block_on};
-use orpheus_fs::{BlockDevice, CacheSlot, DirEntry, Error, MountOptions, OpenMode, Sector, Volume};
+use orpheus_fs::{BlockDevice, CacheSlot, DirEntry, Error, MountOptions, OpenMode, Save, Sector, Volume};
 
 /// A card that remembers its writes.
 struct Log {
@@ -152,6 +152,8 @@ struct Step {
     to: usize,
     /// A rename: the old path and the new one.
     moved: Option<(String, String)>,
+    /// A save: this file is the old one or the new one, nothing between.
+    whole: Option<String>,
 }
 
 /// What a run found, each kind once with the first place it was seen at.
@@ -186,7 +188,12 @@ impl Script<'_, '_> {
         block_on(f(self.vol)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         block_on(self.vol.flush()).unwrap();
         let to = self.vol.device().log.len();
-        self.steps.push(Step { name, from, to, moved: None });
+        self.steps.push(Step { name, from, to, moved: None, whole: None });
+    }
+
+    fn save(&mut self, what: &str, path: &str, data: &[u8]) {
+        self.step(format!("save, {what}"), async |v| v.save(path, data).await);
+        self.steps.last_mut().unwrap().whole = Some(path.into());
     }
 
     fn rename(&mut self, what: &str, from: &str, to: &str) {
@@ -401,6 +408,12 @@ fn judge(faults: &mut Faults, s: &Step, at: &str, old: &Tree, now: &Found, new: 
         && let Err(e) = renamed(old, &now.nodes, m)
     {
         faults.add(step, e, at.into());
+    }
+    if let Some(p) = &s.whole {
+        let n = now.nodes.get(p);
+        if n != old.get(p) && n != new.get(p) {
+            faults.add(step, "neither old nor new", format!("{at}: {:?} bytes", n.map(|n| n.data.len())));
+        }
     }
     for (a, b) in &now.twins {
         // (One of them may have lost its long name already.)
@@ -634,6 +647,79 @@ fn renames(s: &mut Script<'_, '_>) {
     }
 }
 
+/// Every kind of save (`Volume::save`).
+fn saves(s: &mut Script<'_, '_>) {
+    furnish(s);
+    let cl = s.vol.cluster_size() as usize;
+    let (small, big, many) =
+        ("/keep/small.bin", "/keep/a save with a long name.bin", "/keep/thread one of two.bin");
+    s.save("a new file", small, &text(50, 300));
+    s.save("as long, one sector", small, &text(51, 300));
+    s.save("shorter", small, &text(52, 41));
+    s.save("longer", small, &text(53, 512));
+    s.save("as long, the whole sector", small, &text(54, 512));
+    s.save("empty", small, &[]);
+    s.save("empty still", small, &[]);
+    s.save("from empty", small, &text(55, 100));
+    s.save("a new file of some clusters", big, &text(56, 2_068));
+    s.save("as long, some sectors", big, &text(57, 2_068));
+    s.save("clusters", big, &text(58, 5 * cl + 9));
+    s.save("over a file in many pieces", many, &text(59, 3 * cl));
+    let mut data = text(60, 680);
+    s.save("the store", "/keep/player.bin", &data);
+    for (what, r) in [
+        ("a part in one sector", 64..128),
+        ("a part across two", 128..588),
+        ("a part in the second", 588..680),
+        ("the last byte of one and the first of the next", 511..513),
+    ] {
+        data[r.clone()].fill(what.len() as u8);
+        s.step(format!("save, {what}"), async |v| v.save_range("/keep/player.bin", &data, r).await);
+        s.steps.last_mut().unwrap().whole = Some("/keep/player.bin".into());
+    }
+    // In steps, and something else is written between them.
+    s.step("furnish: a log", async |v| add(v, "/keep/log.txt", 61, 10).await);
+    for i in 0..6u64 {
+        let data = text(70 + i, 200 + 450 * i as usize);
+        s.step("save, in steps beside a log", async |v| {
+            let (mut st, mut k) = (Save::Start, 0);
+            while !v.save_step(&mut st, big, &data, 0..data.len()).await? {
+                k += 1;
+                if k % 2 == i % 2 {
+                    add(v, "/keep/log.txt", 80 + k, 30).await?;
+                }
+            }
+            Ok(())
+        });
+        s.steps.last_mut().unwrap().whole = Some(big.into());
+    }
+    s.step("save, in pieces", async |v| {
+        let mut r = v.replace();
+        v.replace_write(&mut r, &text(90, cl + 3)).await?;
+        add(v, "/keep/log.txt", 91, 600).await?;
+        v.replace_write(&mut r, &text(92, 2 * cl)).await?;
+        let end = r.position();
+        r.set_position(4);
+        v.replace_write(&mut r, b"size").await?;
+        r.set_position(end);
+        v.replace_done(r, big).await
+    });
+    s.steps.last_mut().unwrap().whole = Some(big.into());
+    s.step("a save given up", async |v| {
+        let mut r = v.replace();
+        v.replace_write(&mut r, &text(93, 3 * cl)).await?;
+        v.replace_drop(r).await
+    });
+    // Its folder grows at some of these.
+    for i in 0..20 {
+        s.save(
+            "a new file in a folder that grows",
+            &format!("/keep/{i} {}", "n".repeat(3 * i + 1)),
+            &text(100, 60),
+        );
+    }
+}
+
 const FMTS: [Fmt; 5] =
     [Fmt::Fat(12, 1, 1), Fmt::Fat(16, 1, 4), Fmt::Fat(32, 1, 34), Fmt::ExFat(512, 4), Fmt::ExFat(4096, 24)];
 
@@ -673,12 +759,12 @@ each! {
     every_cut_exfat_4k_four_slots: 4, 4;
 }
 
-/// The rename's own script, with every number of cache slots from 2 to 8.
-fn all_renames(fmt: Fmt) {
-    let base = image(fmt, "renames");
+/// A script of its own, with every number of cache slots from 2 to 8.
+fn all_slots(fmt: Fmt, name: &str, script: fn(&mut Script<'_, '_>)) {
+    let base = image(fmt, name);
     let mut cuts = 0;
     for slots in 2..=8 {
-        let run = record(fmt, &base, slots, renames);
+        let run = record(fmt, &base, slots, script);
         cuts += run.log.len();
         let f = run.cut(3, 60);
         report(&format!("{}, {slots} slots", fmt.label()), &f);
@@ -687,20 +773,25 @@ fn all_renames(fmt: Fmt) {
     eprintln!("{}: {cuts} cuts", fmt.label());
 }
 
-macro_rules! each_rename {
-    ($($name:ident: $i:expr;)*) => {$(
+macro_rules! each_script {
+    ($($name:ident: $i:expr, $script:ident;)*) => {$(
         #[test]
         fn $name() {
-            all_renames(FMTS[$i]);
+            all_slots(FMTS[$i], stringify!($script), $script);
         }
     )*};
 }
-each_rename! {
-    every_cut_of_a_rename_fat12: 0;
-    every_cut_of_a_rename_fat16: 1;
-    every_cut_of_a_rename_fat32: 2;
-    every_cut_of_a_rename_exfat: 3;
-    every_cut_of_a_rename_exfat_4k: 4;
+each_script! {
+    every_cut_of_a_rename_fat12: 0, renames;
+    every_cut_of_a_save_fat12: 0, saves;
+    every_cut_of_a_rename_fat16: 1, renames;
+    every_cut_of_a_save_fat16: 1, saves;
+    every_cut_of_a_rename_fat32: 2, renames;
+    every_cut_of_a_save_fat32: 2, saves;
+    every_cut_of_a_rename_exfat: 3, renames;
+    every_cut_of_a_save_exfat: 3, saves;
+    every_cut_of_a_rename_exfat_4k: 4, renames;
+    every_cut_of_a_save_exfat_4k: 4, saves;
 }
 
 /// Random operations on a few files, several open at once.
@@ -719,7 +810,7 @@ fn wild(s: &mut Script<'_, '_>, seed: u64) {
     });
     for i in 0..45u64 {
         let cl = u64::from(s.vol.cluster_size());
-        let what = r.below(13);
+        let what = r.below(15);
         let p = name(&mut r);
         let size = [r.below(cl * 3), r.below(cl * 40), r.below(cl * 260)][r.below(3) as usize] + 1;
         let there = block_on(s.vol.exists(&p)).unwrap();
@@ -761,6 +852,7 @@ fn wild(s: &mut Script<'_, '_>, seed: u64) {
             11 if there => {
                 s.rename(&format!("{p} to a new name"), &p, &format!("/d/{i} {}", "n".repeat(1 + n % 50)));
             }
+            12 | 13 => s.save(&p, &p, &text(i, n % (3 * cl as usize))),
             _ => s.step(format!("small files {i}"), async |v| {
                 for k in 0..6 {
                     let f = v.open(&format!("/d/{i} {k} n{}", "y".repeat(n % 40)), OpenMode::Create).await?;
@@ -1000,6 +1092,9 @@ fn regress_exfat_set_of_another_computer_parted_by_a_power_cut() {
                 s.rename("it", "/d/Zuletzt", "/d/anders");
                 s.rename("back", "/d/anders", "/d/Zuletzt");
             }
+            for i in 0..if folder { 0 } else { 3 } {
+                s.save("over it", "/d/Zuletzt", &text(60 + i, 1_000 + i as usize));
+            }
         });
         let (steps, log) = (run.steps, run.log);
         let (mut parted, mut both) = (0, 0);
@@ -1014,6 +1109,9 @@ fn regress_exfat_set_of_another_computer_parted_by_a_power_cut() {
                 let now = ours(&img);
                 for p in old.keys() {
                     assert!(between(old.get(p), now.get(p), new.get(p)), "{}: {p}", s.name);
+                }
+                if let Some(p) = &s.whole {
+                    assert!([old.get(p), new.get(p)].contains(&now.get(p)), "{}", s.name);
                 }
                 if let Some(m) = &s.moved {
                     assert_eq!(renamed(&old, &now, m), Ok(()), "{}", s.name);

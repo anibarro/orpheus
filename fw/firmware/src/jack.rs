@@ -395,15 +395,7 @@ async fn presets(vol: &mut Vol, buf: &mut [u8]) {
     if let Some(x) = s.get_mut(usize::from(i)) {
         *x = c;
     }
-    let data = preset::write(&s);
-    let _ = vol.create_dir(PRESET_DIR).await;
-    let ok = match vol.open(PRESET_FILE, OpenMode::Truncate).await {
-        Ok(mut f) => {
-            let w = vol.write(&mut f, &data).await.is_ok_and(|n| n == data.len());
-            vol.close(f).await.is_ok() && w && vol.flush().await.is_ok()
-        }
-        Err(_) => false,
-    };
+    let ok = orpheus_apps::jack::save_presets(vol, &s).await;
     // What the card has is what the list shows.
     if ok {
         mail(|m| m.slots = s);

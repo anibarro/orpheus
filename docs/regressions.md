@@ -196,6 +196,11 @@ then passed with it).
 | IR remote: removing a favourite deleted the list before the new one had its name | 12-26 | `5409bff7` | `orpheus_apps::ir::tests::regress_favourites_lost_by_a_power_cut` | new |
 | Tape: a song recorded again was deleted before the new one had its name | 12-26 | `5409bff7` | the rename test above (a `….part` over a song); no test of its own | covered |
 | Sequencer: a save cut off lost the project (2 of 27 places on FAT32, 1 of 19 on exFAT) | 12-26 | `17f17dba` | `orpheus_apps::seq::card::tests::regress_a_save_cut_off_loses_the_project` | new |
+| A power cut while the queue was saved left it empty or cut short (truncated, then written) | 12-26 | SAFE-SAVE | `crates/orpheus-player/tests/card.rs::regress_queue_lost_by_a_power_cut` | new |
+| The same for bookmarks and the resume place (`player.bin`) | 12-26 | SAFE-SAVE | `crates/orpheus-player/tests/card.rs::regress_bookmarks_lost_by_a_power_cut` | new |
+| The same for the step history | 12-26 | SAFE-SAVE | `crates/orpheus-player/tests/card.rs::regress_step_history_lost_by_a_power_cut` | new |
+| The same for the Jack generator's presets | 12-26 | SAFE-SAVE | `crates/orpheus-apps/tests/jack_presets.rs::regress_jack_presets_lost_by_a_power_cut` | new |
+| The same for a game's save and the score table; a failed save was also taken for a save | 12-26 | SAFE-SAVE | `orpheus_apps::games::tests::regress_game_save_lost_by_a_power_cut`, `a_game_not_saved_is_told_once` | new |
 | exFAT: the FAT link to a new cluster could reach the card before the bitmap; after a power cut the cluster was free and in a file, and the next file was given it | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_exfat_link_reached_the_card_before_the_bitmap` | new, R |
 | A growing folder was linked to a cluster still free: a power cut, and folder and next file shared it | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_folder_growth_cut_left_a_link_to_a_free_cluster`, `powercut.rs::regress_a_folder_grown_into_a_free_cluster` | new, R |
 | exFAT entry set over two sectors (1 of 16): a power cut between them, and the file was gone | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_exfat_entry_set_parted_by_a_power_cut`, `regress_exfat_set_of_another_computer_parted_by_a_power_cut` | new, R |

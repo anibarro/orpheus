@@ -114,6 +114,8 @@ pub struct Status {
     pub dropped_frames: u64,
     pub lost_frames: u64,
     pub dropouts: u32,
+    /// Drop runs of the whole recording, the files before a split included.
+    pub gaps: u32,
     pub marks: u32,
     /// Ring: bytes waiting, capacity, highest fill.
     pub ring_fill: u32,
@@ -158,6 +160,8 @@ pub struct Session<B, S> {
     ncues: usize,
     marks: u32,
     dropouts: u32,
+    /// Those of the files before.
+    gaps_before: u32,
     dropping: bool,
     dropped_blocks: u32,
     dropped_frames: u64,
@@ -215,6 +219,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
             ncues: 0,
             marks: 0,
             dropouts: 0,
+            gaps_before: 0,
             dropping: false,
             dropped_blocks: 0,
             dropped_frames: 0,
@@ -583,6 +588,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
         self.card_free = self.card_free.saturating_sub(status.produced + CLOSE_MARGIN);
         self.enc.restart();
         self.before += self.position;
+        self.gaps_before = self.gaps_before.saturating_add(self.dropouts);
         (self.position, self.ncues, self.marks, self.dropouts) = (0, 0, 0, 0);
         for (to, c) in self.cues.iter_mut().zip(later) {
             *to = Cue { frame: c.frame.saturating_sub(u32::try_from(at).unwrap_or(u32::MAX)), kind: c.kind };
@@ -731,6 +737,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
             dropped_frames: self.dropped_frames,
             lost_frames: self.lost_frames,
             dropouts: self.dropouts,
+            gaps: self.gaps_before.saturating_add(self.dropouts),
             marks: self.marks,
             ring_fill: u32::try_from(self.ring.fill()).unwrap_or(u32::MAX),
             ring_cap: u32::try_from(self.ring.capacity()).unwrap_or(u32::MAX),

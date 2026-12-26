@@ -98,7 +98,7 @@ fn main() {
             1 => words(i).split(' ').map(|w| format!("\u{ab}{w}\u{bb} caf\u{e9}\r\n")).collect(),
             2 => words(i).split(' ').map(|w| format!("    {w}\r\n")).collect(),
             _ => format!("{}\r\n\r\n", words(i)),
-        })
+        });
     });
     // One byte a letter: Windows-1252.
     let text: Vec<u8> = text.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect();

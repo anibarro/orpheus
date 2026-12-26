@@ -298,6 +298,17 @@ loads, gaps over 100 ms 39 instead of 117, the conversion 2.3 times as fast.
 * **The new order**: EPUB 193 (books with markup, order before) -> 107 loads.
   The search had promised 84: the file system's functions moved with the link.
 
+* **The recorder** (REC-FIX, merged with this): its block path had no place.
+  Traced now (`rec-flac`, `rec-adpcm`, `rec-wav`: half a capture ring) and in the
+  cluster `rec-block`: 8 loads a block for FLAC, its own 8 lines; budget 12.
+  Its capture loop (`firmware::rec::run`, 11.4 KB) is not traced.
+
+* **With the player's book** (two chapters of it) the worst step has 112 loads,
+  300 with 885c9252; the usual step of the conversion about 80 instead of 215.
+* **Cost**: the order and the cluster `mp4-head` 736 B of room, `rec-block`
+  none. Merged with 468d1ef4: room 70,112 B, 8 common pages free, resident
+  59,580 B, stack margin 12,132 B.
+
 ### Whose loads they are (2026-12-26)
 
 The log line of a slow step has two numbers more: `books: bconv 41 ms r=1 w=4

@@ -8,6 +8,11 @@
 kinds = ["join"]
 loads = 150
 
+# Half a capture ring of a recording: a deadline, unlike the steps.
+[[budget]]
+kinds = ["rec"]
+loads = 12
+
 [[budget]]
 kinds = ["*"]
 loads = 60
@@ -134,6 +139,24 @@ example = "join"
 file = "crates/codecs/wavpack/tests/data/sine_44100_2.wv"
 feature = "wavpack"
 
+[[run]]
+name = "rec-flac"
+package = "orpheus-rec"
+example = "block"
+args = ["flac"]
+
+[[run]]
+name = "rec-adpcm"
+package = "orpheus-rec"
+example = "block"
+args = ["adpcm"]
+
+[[run]]
+name = "rec-wav"
+package = "orpheus-rec"
+example = "block"
+args = ["wav"]
+
 # --- what the player has instead of the host's parts
 
 [[rename]]
@@ -175,4 +198,15 @@ host = "<orpheus_audio::source::SliceSource as orpheus_audio::source::ByteSource
 player = [
     "<firmware::audio::Ring as orpheus_audio::source::ByteSource>::peek",
     "<orpheus_audio::ring::StreamRing as orpheus_audio::source::ByteSource>::peek",
+]
+
+# Inlined on the host.
+[[stand_in]]
+host = "<orpheus_rec::session::Session<&mut [i16], &mut [u8]>>::flush_block"
+player = [
+    "<orpheus_rec::session::Session<&mut [i16], &mut [u8]>>::flush_block",
+    "<orpheus_rec::encoder::Encoder<&mut [i16]>>::encode",
+    "<orpheus_rec::encoder::Encoder<&mut [i16]>>::push",
+    "<orpheus_rec::chain::Chain>::process",
+    "orpheus_rec::meter::amp",
 ]

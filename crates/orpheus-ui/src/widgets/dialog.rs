@@ -283,9 +283,12 @@ impl Dialog {
             let danger = self.spec.danger == Some(idx);
             g.fill_role(r, Role::Surface);
             let (bg, fg) = if focused {
-                (g.c(if danger { Role::Warning } else { Role::Accent }), g.c(Role::OnAccent))
+                // (White on the dark theme's red would be 3:1.)
+                let (bg, fg) =
+                    if danger { (Role::Warning, Role::Bg) } else { (Role::Accent, Role::OnAccent) };
+                (g.c(bg), g.c(fg))
             } else {
-                let fg = if danger { g.c(Role::Warning) } else { g.c(Role::Text) };
+                let fg = if danger { g.pal.danger_text() } else { g.c(Role::Text) };
                 (g.pal.mix(Role::Surface, Role::Text, 28), fg)
             };
             g.fill_round(r, 6, bg);

@@ -843,7 +843,7 @@ driver exists because it is much faster than reboot cycles.
   alternates. The check runs them through a direct-mapped cache at the
   image's addresses, constants (known by their bytes) and literals included,
   and fails above the budget of `tests/per-step/rules.toml`: 60 loads for a
-  step, 150 for a join, `[[over]]` with a reason where the code alone is
+  step, 150 for a join, 12 for a block of a recording, `[[over]]` with a reason where the code alone is
   more. It names the pairs and proposes the line where the smaller function of
   the worst pair does least harm. A paged function called more than 100 times in a step
   must lie in a cluster or a bank: elsewhere each link puts it on another

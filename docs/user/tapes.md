@@ -37,7 +37,8 @@ what you asked for, **Cancel** goes on taping.
 
 Radio › Menu › **Tape settings…** (also in [Settings](settings.md) ›
 Radio):
-**Format** (WAV, WAV ADPCM, FLAC), **Quality** (16, 44.1, 48 kHz stereo),
+**Format** (WAV, WAV ADPCM, FLAC; in Battery saver a format that needs a
+higher clock than it allows is saved as WAV), **Quality** (16, 44.1, 48 kHz stereo),
 **Auto gain** (off: broadcasts are levelled already), **Keep** (Songs
 only, or Everything: talk too), **Partial songs**, **Tape length** (C60,
 C90, C120, Unlimited), **Buffer** (2–60 minutes of radio kept on the card

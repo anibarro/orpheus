@@ -1220,6 +1220,26 @@ symbols = [
     "orpheus_codec_aac::adts_info",
 ]
 
+# A block of a recording: processed, encoded, into the ring (`xtask per-step`,
+# `rec-*`; a half of the capture ring lasts 46 ms). Had no place until
+# 2026-12-26; clear of `tape-work`, which holds the capture loop's waits.
+[[cluster]]
+name = "rec-block"
+bins = ["firmware"]
+at_lines = [1, 8]
+symbols = [
+    "<orpheus_rec::session::Session<*>>::flush_block",
+    "<orpheus_rec::session::Session<*>>::emit",
+    "<orpheus_rec::encoder::Encoder<*>>::encode",
+    "<orpheus_rec::encoder::Encoder<*>>::push",
+    "<orpheus_rec::chain::Chain>::process",
+    "orpheus_rec::meter::amp",
+    "orpheus_rec::meter::log2_q8",
+    "orpheus_rec::flac::*",
+    "*orpheus_rec::flac::plan::*",
+    "<orpheus_rec::bits::BitWriter>::*",
+]
+
 # The boxes of an MP4 walked while the last track plays (`Head`, and the
 # window it reads through): 145 calls of `step_some`, 179 of `look_at` for a
 # short file (`xtask per-step`, `prepare`; on the player's captures of

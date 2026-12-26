@@ -1237,6 +1237,8 @@ pub(crate) struct PcmOut {
     lag: u16,
     /// The most percent this track plays at (`slow_down`; [`NO_CAP`]).
     cap: u8,
+    /// Whether the player keeps up with this track ([`measure`]).
+    keep: Keep,
     running: bool,
     crc: u32,
     /// When the loop last waited for room (`now32`): thread mode ran then
@@ -1247,12 +1249,50 @@ pub(crate) struct PcmOut {
     /// Thread mode's share of the loop.
     share: pace::Share,
     /// Time waited for room, µs (wrapping): no work of the track's
-    /// ([`Blk::rest_us`]).
+    /// ([`Keep::rest`]).
     idle: u32,
+    /// When the last block was written ([`PcmOut::keep_up`]).
+    fed: u32,
 }
 
 /// [`PcmOut::cap`]: any speed.
 const NO_CAP: u8 = 0xFF;
+
+/// Whether the player keeps up with a track, measured from its first blocks
+/// at the full clock (`orpheus_power::trial`). [`TRYING`] says while that is
+/// asked: an ordinary track (up to 48 kHz, at 1×) pays one look at it a
+/// block.
+struct Keep {
+    trial: Trial,
+    /// The track may still be refused: its first trial is not over.
+    may_refuse: bool,
+    /// The codec's clock floor at 1×.
+    floor: u8,
+    /// Source rate.
+    rate: u32,
+    /// The speed asked for when last looked at.
+    asked: u16,
+    /// `Blk::decode_us` at the last block.
+    decoded: u32,
+    /// When the last block was measured, and [`PcmOut::idle`] then: until
+    /// [`PcmOut::fed`] it went through the chain and the stretch into the
+    /// ring.
+    at: u32,
+    idle: u32,
+}
+
+impl Keep {
+    const fn new(rate: u32, floor: u8) -> Self {
+        Self { trial: Trial::new(), may_refuse: true, floor, rate, asked: 100, decoded: 0, at: 0, idle: 0 }
+    }
+}
+
+/// [`Keep`]: [`TRY_NOT`], [`TRY_ON`] (every block is measured) or
+/// [`TRY_NEW`] (a new sound or speed: [`try_out`] decides).
+static TRYING: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(TRY_NOT);
+const TRY_NOT: u8 = 0;
+const TRY_ON: u8 = 1;
+const TRY_NEW: u8 = 2;
 
 /// The fade-out before a seek or a skip, the fade-in after a seek or at a
 /// start inside a track, ms.
@@ -1294,12 +1334,14 @@ impl PcmOut {
             tempo: false,
             lag: 0,
             cap: NO_CAP,
+            keep: Keep::new(0, 0),
             running: false,
             crc: 0xFFFF_FFFF,
             waited: now,
             chored: false,
             share: pace::Share::new(now),
             idle: 0,
+            fed: now,
         }
     }
 
@@ -1502,8 +1544,10 @@ impl PcmOut {
     /// A stream the clock level cannot carry: raised here, since the
     /// governor gets no time to do it (`governor::stuck`; not in Battery
     /// saver, nor with the governor off).
-    fn keep_up(&self) {
-        if self.running && orpheus_power::governor::stuck(self.busy_us(), self.chored) {
+    fn keep_up(&mut self) {
+        let now = now32();
+        self.fed = now;
+        if self.running && orpheus_power::governor::stuck(now.wrapping_sub(self.waited), self.chored) {
             crate::raise_to_floor(4);
         }
     }
@@ -1969,7 +2013,6 @@ struct Shown {
     channels: u8,
     bits: u8,
     fixed_speed: bool,
-    speed_cap: u8,
     size: u64,
     kbps: u16,
 }
@@ -1984,7 +2027,6 @@ impl Shown {
         p.channels = self.channels;
         p.bits = self.bits;
         p.fix_speed(self.fixed_speed);
-        p.cap_speed(self.speed_cap);
         p.size = self.size;
         p.kbps = self.kbps;
         p.track_ready = has_track;
@@ -2016,20 +2058,6 @@ struct Blk<'m> {
     /// The time stretch's state, at the arena's end (`tempo`; none beside a
     /// decoder that leaves it no room).
     stretch: tempo::Held<'m>,
-    /// The codec's clock floor at 1× (`NO_FLOOR`: the synth's own).
-    floor: u8,
-    /// Whether the player keeps up, measured from the first blocks at the
-    /// full clock ([`try_out`]).
-    trial: Trial,
-    trying: bool,
-    /// The track may still be refused: its first trial is not over.
-    may_refuse: bool,
-    /// The last block's work after its decoding (chain, stretch, ring), µs.
-    rest_us: u32,
-    /// The decoder's time since the last block, µs.
-    step_us: u32,
-    /// The speed asked for when last looked at.
-    asked: u16,
     /// Frames written to the PCM ring.
     frames: u32,
     flow: Flow,
@@ -2196,7 +2224,6 @@ fn pause_fades(b: &mut Blk<'_>, out: &PcmOut, chain: &mut orpheus_dsp::Chain) ->
 /// lines are the per-block code's (hot.toml `play-block`).
 #[inline(never)]
 fn resumed(b: &mut Blk<'_>, chain: &mut orpheus_dsp::Chain) {
-    b.trial.jumped();
     if b.held {
         b.held = false;
         set_paused(false);
@@ -2207,6 +2234,14 @@ fn resumed(b: &mut Blk<'_>, chain: &mut orpheus_dsp::Chain) {
         b.fading = false;
         chain.fade_in(orpheus_dsp::PAUSE_FADE_MS);
     }
+}
+
+/// The decoder found damaged data. False: too much of it for one track.
+#[cold]
+#[inline(never)]
+fn damaged(out: &mut PcmOut) -> bool {
+    out.keep.trial.jumped();
+    CORRUPT.fetch_add(1, Ordering::Relaxed) < 10
 }
 
 /// A track starts fresh: the output at full level (a pause's fade-out may
@@ -2222,6 +2257,8 @@ fn full_level(chain: &mut orpheus_dsp::Chain) {
 #[inline(never)]
 fn sound_change(chain: &mut orpheus_dsp::Chain) {
     let (t0, l0) = (now32(), pager_loads());
+    // It may be more work, and the speed is one of them.
+    TRYING.store(TRY_NEW, Ordering::Relaxed);
     dsp_clock_floor(sound_active());
     mark(7);
     media::apply_sound(chain);
@@ -2257,53 +2294,101 @@ fn begin_block(b: &mut Blk<'_>, chain: &mut orpheus_dsp::Chain) {
     }
 }
 
-/// [`Blk::floor`] of a synth source: its governor sets the clock.
-const NO_FLOOR: u8 = 0xFF;
-
 /// The speed this track plays at, percent.
 fn track_speed(b: &Blk<'_>, out: &PcmOut) -> u16 {
     if tempo::is_some(&b.stretch) { out.speed() } else { 100 }
 }
 
-/// Whether the player keeps up is measured first ([`measure`]): above 1×,
-/// and for sources the chain decimates.
-fn on_trial(rate: u32, speed: u16) -> bool {
-    speed > 100 || rate > 48_000
-}
-
-/// A track starts, or its sound or speed changed: what follows is measured
-/// ([`on_trial`]), at the full clock from its first block on
-/// ([`dsp_clock_floor`] applies it).
+/// A track's clock, and its codec's name: measured from the first block on
+/// at the full clock, or what its codec needs.
 #[cold]
 #[inline(never)]
-fn try_out(b: &mut Blk<'_>, out: &PcmOut) {
-    let (asked, speed) = (media::speed(), track_speed(b, out));
-    if asked != b.asked && asked > speed && tempo::is_some(&b.stretch) {
-        // Too fast for this track, as found before.
-        media::player_update(|p| p.say(out.cap));
-    }
-    b.asked = asked;
-    b.trying = on_trial(b.info.rate, speed);
-    b.trial = Trial::new();
-    let own = orpheus_power::governor::tempo_floor(b.floor, speed);
-    CODEC_FLOOR.store(if b.trying { 4 } else { own }, Ordering::Relaxed);
+fn track_starts(
+    out: &mut PcmOut,
+    info: &orpheus_audio::StreamInfo,
+    ext: Option<&[u8]>,
+    room: bool,
+) -> &'static str {
+    // Vorbis and Opus need High at the moment (paged decoders), and so do
+    // the sources the chain decimates (TTS-3b: a 96 kHz FLAC was given up
+    // at Base); FLAC needs Mid (AQ-0: it underran at Base). WavPack and
+    // Monkey's Audio by estimate (AU-11, 04 §4.3): up to about 1,000 and
+    // 1,700 cycles per frame.
+    use orpheus_power::governor::{Decoding, track_floor};
+    // An .m4a may hold either codec.
+    let codec = match info.codec {
+        orpheus_audio::CodecId::Alac => "ALAC",
+        _ => codec_name(ext),
+    };
+    let d = match codec {
+        "Vorbis" | "Opus" | "AAC" | "APE" => Decoding::Paged,
+        "FLAC" | "ALAC" | "WavPack" => Decoding::Blocky,
+        _ => Decoding::Light,
+    };
+    // A new track, any speed again.
+    out.cap = NO_CAP;
+    out.keep = Keep::new(info.rate, track_floor(d, info.rate));
+    media::player_update(|p| p.cap_speed(NO_CAP));
+    critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
+    out.keep.asked = media::speed();
+    try_out(out, if room { out.speed() } else { 100 }, 0);
+    dsp_clock_floor(sound_active());
+    codec
 }
 
-/// A block of `samples` is decoded, in `step_us`, and not written yet:
-/// does the player keep up (`orpheus_power::trial`)? If not, the track goes
-/// on at the nearest speed that works, before the sound breaks. False: there
-/// is none.
+/// A track starts, or its sound or speed changed: above 1×, and for sources
+/// the chain decimates, what follows is measured ([`measure`]), at the full
+/// clock from its first block on ([`dsp_clock_floor`] applies it).
+#[cold]
 #[inline(never)]
-fn measure(b: &mut Blk<'_>, out: &mut PcmOut, samples: usize) -> bool {
-    let speed = track_speed(b, out);
+fn try_out(out: &mut PcmOut, speed: u16, decoded: u32) {
+    let trying = DSP_ON.load(Ordering::Relaxed) && (speed > 100 || out.keep.rate > 48_000);
+    out.keep.trial = Trial::new();
+    out.keep.decoded = decoded;
+    let own = orpheus_power::governor::tempo_floor(out.keep.floor, speed);
+    CODEC_FLOOR.store(if trying { 4 } else { own }, Ordering::Relaxed);
+    TRYING.store(if trying { TRY_ON } else { TRY_NOT }, Ordering::Relaxed);
+}
+
+/// While [`TRYING`]: a block is decoded and not written yet. Does the player
+/// keep up (`orpheus_power::trial`)? If not, the track goes on at the
+/// nearest speed that works, before the sound breaks. False: there is none.
+#[inline(never)]
+fn measure(b: &mut Blk<'_>, out: &mut PcmOut, block: &PcmBlock<'_>) -> bool {
+    let (speed, decoded) = (track_speed(b, out), b.decode_us as u32);
+    if TRYING.load(Ordering::Relaxed) == TRY_NEW {
+        let asked = media::speed();
+        if asked != out.keep.asked && asked > speed && tempo::is_some(&b.stretch) {
+            // Too fast for this track, as found before.
+            media::player_update(|p| p.say(out.cap));
+        }
+        out.keep.asked = asked;
+        try_out(out, speed, decoded);
+        dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    }
+    let samples = match block {
+        PcmBlock::I16(s) => s.len(),
+        PcmBlock::I32(s) => s.len(),
+    };
     let sound = (samples / b.ch) as u32 * 10_000 / (b.info.rate / 100).max(1);
-    match b.trial.block(sound, b.step_us, b.rest_us, speed) {
-        trial::Verdict::Open => return true,
+    // Decoding with the steps that only took data in (a FLAC frame larger
+    // than the ring is decoded in several), and what the block before cost
+    // after it.
+    let k = &mut out.keep;
+    let step = decoded.wrapping_sub(k.decoded);
+    let rest = out.fed.wrapping_sub(k.at).saturating_sub(out.idle.wrapping_sub(k.idle));
+    k.decoded = decoded;
+    let v = k.trial.block(sound, step, rest, speed);
+    let mut on = true;
+    match v {
+        trial::Verdict::Open => {}
         trial::Verdict::Fits(floor) => {
-            b.may_refuse = false;
+            k.may_refuse = false;
             // Above 1× it may still go slower later.
-            b.trying = speed > 100;
-            let own = orpheus_power::governor::tempo_floor(b.floor, speed);
+            if speed <= 100 {
+                TRYING.store(TRY_NOT, Ordering::Relaxed);
+            }
+            let own = orpheus_power::governor::tempo_floor(k.floor, speed);
             CODEC_FLOOR.store(own.max(floor), Ordering::Relaxed);
         }
         trial::Verdict::Short => {
@@ -2311,37 +2396,39 @@ fn measure(b: &mut Blk<'_>, out: &mut PcmOut, samples: usize) -> bool {
             crate::raise_to_floor(4);
             if atj2157_hal::clock::current() != at {
                 // Not at the full clock: there from now on, and measured again.
-                b.floor = 4;
-                try_out(b, out);
+                k.floor = 4;
+                try_out(out, speed, decoded);
             } else if speed > 100 {
                 slow_down(b, out, speed);
-            } else if b.may_refuse {
-                return false;
+            } else if k.may_refuse {
+                on = false;
             } else {
                 // Another sound asks too much of a track that played: the
                 // lost halves decide.
-                b.trying = false;
+                TRYING.store(TRY_NOT, Ordering::Relaxed);
             }
         }
     }
-    dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
-    true
+    if v != trial::Verdict::Open {
+        dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    }
+    (out.keep.at, out.keep.idle) = (now32(), out.idle);
+    on
 }
 
 /// The nearest speed below `speed` that the player keeps up with, for the
 /// rest of the track; the user hears why.
 #[cold]
 #[inline(never)]
-fn slow_down(b: &mut Blk<'_>, out: &mut PcmOut, speed: u16) {
-    let to = b.trial.slower(speed, &orpheus_apps::settings::SPEEDS).min(200) as u8;
+fn slow_down(b: &Blk<'_>, out: &mut PcmOut, speed: u16) {
+    let to = out.keep.trial.slower(speed, &orpheus_apps::settings::SPEEDS).min(200) as u8;
     out.cap = to;
-    b.show.speed_cap = to;
     SLOW_UNDERRUNS.store(0, Ordering::Relaxed);
     media::player_update(|p| {
         p.cap_speed(to);
         p.say(to);
     });
-    try_out(b, out);
+    try_out(out, u16::from(to), b.decode_us as u32);
 }
 
 /// After a block's frames are written: the position (UI, player), the
@@ -2579,8 +2666,7 @@ async fn head(
                     out.edge.rise(fade_frames(EDGE_MS));
                     b.pos = at;
                     b.reader_end = false;
-                    b.trial.jumped();
-                    b.step_us = 0;
+                    out.keep.trial.jumped();
                     let (rate, pos) = (b.rate, b.pos);
                     media::player_update(|p| p.position_ms = ms_at(rate, pos));
                 }
@@ -2826,6 +2912,7 @@ async fn play_block(
         }
     }
     if b.held || b.fading && !b.paused {
+        out.keep.trial.jumped();
         resumed(b, chain);
     }
     if SLOW_UNDERRUNS.load(Ordering::Relaxed) >= MAX_UNDERRUNS && !slower(b, out) {
@@ -2836,25 +2923,12 @@ async fn play_block(
     out.turn().await;
     let (step, dt) = decode_timed(dec, ring);
     b.decode_us += dt;
-    // With the steps that only took data in (a FLAC frame larger than the
-    // ring is decoded in several).
-    b.step_us = b.step_us.saturating_add(dt as u32);
     match step {
         Ok(Step::Pcm(block)) => {
-            if media::SOUND_GEN.load(Ordering::Acquire) != b.sound_gen {
-                try_out(b, out);
-            }
             begin_block(b, chain);
-            if b.trying {
-                let n = match &block {
-                    PcmBlock::I16(s) => s.len(),
-                    PcmBlock::I32(s) => s.len(),
-                };
-                if !measure(b, out, n) {
-                    return refused(b, srv, TOO_SLOW);
-                }
+            if TRYING.load(Ordering::Relaxed) != TRY_NOT && !measure(b, out, &block) {
+                return refused(b, srv, TOO_SLOW);
             }
-            let (t0, idle) = (now32(), out.idle);
             let (dsp, stereo, ch) = (b.dsp, b.stereo, b.ch);
             let block = if tempo::wanted(out, &b.stretch) {
                 Apart(tempo::block(out, chain, &mut b.stretch, spare, block, &mut b.frames)).await
@@ -2883,8 +2957,6 @@ async fn play_block(
                     s.len()
                 }
             };
-            b.step_us = 0;
-            b.rest_us = now32().wrapping_sub(t0).wrapping_sub(out.idle.wrapping_sub(idle));
             out.tail();
             out.keep_up();
             if after_block(b, ring, srv, samples, out.lag) {
@@ -2973,10 +3045,7 @@ async fn play_block(
             Went::End(Ok(End::Idle))
         }
         Err(_) => {
-            b.trial.jumped();
-            b.step_us = 0;
-            CORRUPT.fetch_add(1, Ordering::Relaxed);
-            if CORRUPT.load(Ordering::Relaxed) > 10 {
+            if !damaged(out) {
                 return Went::End(failed(srv, b.driven, b"too many corrupt frames"));
             }
             Went::On
@@ -3162,30 +3231,7 @@ async fn play_file(
         })
         .map_err(|_| &b"rate not supported"[..])?;
     let sound_gen = media::SOUND_GEN.load(Ordering::Acquire);
-    // Vorbis and Opus need High at the moment (paged decoders), and so do
-    // the sources the chain decimates (TTS-3b: a 96 kHz FLAC was given up
-    // at Base); FLAC needs Mid (AQ-0: it underran at Base). WavPack and
-    // Monkey's Audio by estimate (AU-11, 04 §4.3): up to about 1,000 and
-    // 1,700 cycles per frame.
-    use orpheus_power::governor::{Decoding, track_floor};
-    // An .m4a may hold either codec.
-    let codec = || match info.codec {
-        orpheus_audio::CodecId::Alac => "ALAC",
-        _ => codec_name(ext),
-    };
-    let d = match codec() {
-        "Vorbis" | "Opus" | "AAC" | "APE" => Decoding::Paged,
-        "FLAC" | "ALAC" | "WavPack" => Decoding::Blocky,
-        _ => Decoding::Light,
-    };
-    let floor = track_floor(d, info.rate);
-    // A new track, any speed again.
-    out.cap = NO_CAP;
-    let speed = if room { out.speed() } else { 100 };
-    // Measured from the first block on, at the full clock ([`measure`]).
-    let trying = DSP_ON.load(Ordering::Relaxed) && on_trial(info.rate, speed);
-    track_clock(if trying { 4 } else { orpheus_power::governor::tempo_floor(floor, speed) });
-    dsp_clock_floor(sound_active());
+    let codec = track_starts(out, info, ext, room);
     // Start inside the track (resume, bookmark): before any output.
     let mut pos = 0u64;
     if st.frame > 0 {
@@ -3219,12 +3265,11 @@ async fn play_file(
         paused: st.paused,
         start_ms: ms_at(rate, pos),
         duration_ms,
-        codec: codec(),
+        codec,
         rate: info.rate,
         channels: info.channels,
         bits: info.bits,
         fixed_speed: !room,
-        speed_cap: NO_CAP,
         size,
         // The decoder's average, else size over duration (a 48 kHz MP3
         // showed 0 kbit/s, 2026-11-24).
@@ -3262,13 +3307,6 @@ async fn play_file(
         driven,
         pos,
         stretch,
-        floor,
-        trial: Trial::new(),
-        trying,
-        may_refuse: true,
-        rest_us: 0,
-        step_us: 0,
-        asked: media::speed(),
         frames: 0,
         flow,
         sound_gen,

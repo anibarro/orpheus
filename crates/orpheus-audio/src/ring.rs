@@ -104,10 +104,11 @@ impl<'a> StreamRing<'a> {
     }
 
     /// A new current stream of `len` bytes from offset 0; the ring is
-    /// emptied and a next stream forgotten.
+    /// emptied and a next stream forgotten. The next [`Space::seek`] asks
+    /// for offset 0: the file may have been read before.
     pub fn reset(&mut self, len: Option<u64>) {
         self.base = 0;
-        self.cur = Part::new(len);
+        self.cur = Part { reseek: true, ..Part::new(len) };
         self.limit = u64::MAX;
         self.next = None;
     }
@@ -120,6 +121,7 @@ impl<'a> StreamRing<'a> {
     pub fn lend(&mut self) -> &mut [u8] {
         self.reset(Some(0));
         self.cur.eof = true;
+        self.cur.reseek = false;
         &mut *self.buf
     }
 
@@ -447,6 +449,29 @@ mod tests {
 
     fn data(n: usize, salt: u8) -> Vec<u8> {
         (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(salt ^ (i >> 8) as u8)).collect()
+    }
+
+    /// Bug (2026-12-26): every thumbnail in Pictures was the broken-picture
+    /// sign. The file had been searched for the camera's own thumbnail, and
+    /// after `reset` the ring read on from there instead of from offset 0.
+    /// The second try at a folder's cover (without the big copy) had the
+    /// same fault.
+    #[test]
+    fn regress_reset_read_on_from_where_the_file_was() {
+        let d = data(300, 5);
+        let mut buf = [0u8; 256];
+        let mut r = StreamRing::new(&mut buf);
+        let mut f = Files { cur: &d, next: None, pos: [77, 0], chunk: 64 };
+        for _ in 0..2 {
+            r.reset(Some(d.len() as u64));
+            f.fill(&mut r);
+            assert_eq!(r.position(), 0);
+            let (a, b) = r.peek(200).unwrap();
+            assert_eq!([a, b].concat(), d[..200]);
+        }
+        // Lent out: at its end, nothing to go back to.
+        r.lend();
+        assert!(r.eof() && !r.reseek_pending());
     }
 
     /// Consume everything of the current stream in `step`-byte reads.

@@ -275,6 +275,7 @@ then passed with it).
 | Recording FLAC in stereo (`rec start fm flac`) reset the player: the encoder needed more time than the sound lasts, the capture loop never waited, and neither the writer nor the clock governor nor the watchdog's task ran | 12-26 | REC-FIX | `orpheus-power` `pace::tests::regress_no_recording_holds_thread_mode` | new |
 | A WAV or AIFF file with a chunk that says it has nearly 4 GiB (0xFFFFFFF8) hung the library's scan and the decoder: the sum wrapped to 0 in 32 bits, the walk stayed on the chunk. Hosts with 64 bits never showed it; seen with Miri as i686 | 12-26 | VER-2 | `orpheus-meta` `length::tests::regress_a_chunk_of_4_gib_was_walked_in_circles`, `orpheus-codec-wav` `tests::` same name | new |
 | A WAV's or AIFF's own texts (`INFO`, `NAME`), written in UTF-8 as most programs do, shown in the code page: "GymnopÃ©die" in the song list | 12-26 | META | `orpheus-meta` `tests::regress_utf8_in_a_wavs_info_was_read_as_latin1` | new |
+| Every thumbnail in Pictures was the broken-picture sign: after the search for the camera's own thumbnail the picture was read on from there, not from its start. The second try at a folder's cover (without the big copy) had the same fault | 12-26 | AU-14b | `orpheus-audio` `ring::tests::regress_reset_read_on_from_where_the_file_was` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

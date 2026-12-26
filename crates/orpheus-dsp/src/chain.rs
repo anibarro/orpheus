@@ -110,7 +110,7 @@ pub const PAUSE_FADE_MS: u32 = 60;
 /// decimator → gain (ReplayGain, pre-amps) → equaliser → bass/treble →
 /// crossfeed → channel mode and balance → limiter → fade → 16/24-bit
 /// output (dither) → meter.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Chain<E: BiquadCascade = SoftCascade<MAX_BANDS>> {
     fmt: Format,
     out_rate: u32,

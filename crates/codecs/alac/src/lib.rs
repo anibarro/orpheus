@@ -195,18 +195,18 @@ impl AlacDecoder<'_> {
 
     /// An element's header. `Some(true)`: the frame's end.
     fn header(&mut self, r: &mut BitReader<'_>) -> Option<bool> {
-        let tag = r.read(3);
+        let tag = r.field(3);
         let channels = match tag {
             // Single channel, low-frequency channel.
             0 | 3 => 1,
             1 => 2,
             // Data stream: skipped.
             4 => {
-                r.read(4);
-                let align = r.bit();
-                let mut n = r.read(8);
+                r.field(4);
+                let align = r.field(1) != 0;
+                let mut n = r.field(8);
                 if n == 255 {
-                    n += r.read(8);
+                    n += r.field(8);
                 }
                 if align {
                     r.align();
@@ -215,9 +215,9 @@ impl AlacDecoder<'_> {
             }
             // Fill: skipped.
             6 => {
-                let mut n = r.read(4);
+                let mut n = r.field(4);
                 if n == 15 {
-                    n += r.read(8) - 1;
+                    n += r.field(8) - 1;
                 }
                 return self.skip(r, n);
             }
@@ -231,14 +231,14 @@ impl AlacDecoder<'_> {
             return None;
         }
         // Instance, unused bits.
-        r.read(4);
-        if r.read(12) != 0 {
+        r.field(4);
+        if r.field(12) != 0 {
             return None;
         }
-        let partial = r.bit();
-        let low = 8 * r.read(2);
-        let plain = r.bit();
-        let samples = if partial { r.read(32) } else { self.cfg.frame };
+        let partial = r.field(1) != 0;
+        let low = 8 * r.field(2);
+        let plain = r.field(1) != 0;
+        let samples = if partial { r.field(32) } else { self.cfg.frame };
         // Every element of a frame has the same samples.
         if low > 16 || samples == 0 || samples > self.cfg.frame || self.done > 0 && samples != self.samples {
             return None;
@@ -253,14 +253,14 @@ impl AlacDecoder<'_> {
         let e = &mut self.element;
         e.low = low;
         e.bits = self.cfg.depth - low + channels as u32 - 1;
-        e.mix_bits = r.read(8);
-        e.mix = i32::from(r.read(8) as u8 as i8);
+        e.mix_bits = r.field(8);
+        e.mix = i32::from(r.field(8) as u8 as i8);
         if e.mix_bits > 31 {
             return None;
         }
         let rice = self.cfg.rice;
         for (p, res) in self.predictor.iter_mut().zip(&mut self.residual).take(channels) {
-            let (mode, den, factor, order) = (r.read(4), r.read(4), r.read(3), r.read(5));
+            let (mode, den, factor, order) = (r.field(4), r.field(4), r.field(3), r.field(5));
             *p = Predictor::new(mode, den, order, r);
             *res = Residual::new(Rice { pb: rice.pb * factor / 4, ..rice });
         }
@@ -294,11 +294,23 @@ impl AlacDecoder<'_> {
                 Stage::Low(at) => {
                     let to = (at + PIECE as u32).min(n);
                     self.bits(src, PIECE_BYTES, |d, r| {
+                        let p = d.planar.get_mut(e.at * stride..(e.at + e.channels) * stride)?;
+                        let mut w = r.words();
                         for i in at..to {
-                            for c in e.at..e.at + e.channels {
-                                *d.planar.get_mut(c * stride + i as usize)? = r.read(e.low) as i32;
+                            for p in p.chunks_exact_mut(stride) {
+                                let v = if let Some(v) = w.word() {
+                                    w.skip(e.low);
+                                    v >> (32 - e.low)
+                                } else {
+                                    r.resume(&w);
+                                    let v = r.read(e.low);
+                                    w = r.words();
+                                    v
+                                };
+                                *p.get_mut(i as usize)? = v as i32;
                             }
                         }
+                        r.resume(&w);
                         Some(())
                     })?;
                     self.stage = if to < n { Stage::Low(to) } else { Stage::Coded(0, 0) };
@@ -381,6 +393,15 @@ impl AlacDecoder<'_> {
         let n = (self.end - self.cursor).min(cap);
         let stride = self.cfg.frame as usize;
         let shift = 32 - self.cfg.depth;
+        if wide && ch == 2 {
+            let (l, r) = self.planar.split_at(stride);
+            let (l, r) = (l.iter().skip(self.cursor), r.iter().skip(self.cursor));
+            for ((o, &a), &b) in self.out.as_chunks_mut::<2>().0.iter_mut().take(n).zip(l).zip(r) {
+                *o = [a << shift, b << shift];
+            }
+            self.cursor += n;
+            return n * ch;
+        }
         for (c, p) in self.planar.chunks_exact(stride).enumerate() {
             let p = p.get(self.cursor..self.cursor + n).unwrap_or_default();
             if wide {

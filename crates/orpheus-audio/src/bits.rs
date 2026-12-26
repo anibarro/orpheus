@@ -80,6 +80,12 @@ impl<'a> BitReader<'a> {
         v
     }
 
+    /// [`read`](Self::read) for headers: a call, not a copy of the refill.
+    #[inline(never)]
+    pub fn field(&mut self, n: u32) -> u32 {
+        self.read(n)
+    }
+
     /// Read `n` (1..=32) bits as a two's complement number.
     #[inline]
     pub fn read_signed(&mut self, n: u32) -> i32 {
@@ -159,37 +165,49 @@ impl<'a> BitReader<'a> {
         ((u >> 1) as i32) ^ -((u & 1) as i32)
     }
 
+    /// The bits from here on as whole words (see [`Words`]). Go on with the
+    /// reader through [`resume`](Self::resume).
+    #[inline]
+    #[must_use]
+    pub fn words(&self) -> Words<'a> {
+        let at = self.bit_pos();
+        let skip = self.a.len() * 8;
+        let (half, base) = if at < skip { (self.a, 0) } else { (self.b, skip) };
+        Words { half, base, p: at - base }
+    }
+
+    /// Continue where `w` got to.
+    #[inline(never)]
+    pub fn resume(&mut self, w: &Words<'a>) {
+        let at = w.base + w.p;
+        if at != self.bit_pos() {
+            self.pos = at / 8;
+            (self.cache, self.nbits) = (0, 0);
+            self.field((at % 8) as u32);
+        }
+    }
+
     /// [`rice`](Self::rice) for all of `out`. The residuals of a lossless
-    /// stream are most of its bits: here each value is taken from one 32-bit
-    /// word at its place (at least 25 bits of it), without a cache to refill,
-    /// about 25 instructions instead of 110 on the M4.
+    /// stream are most of its bits: about 35 instructions a value instead of
+    /// 110 on the M4.
     pub fn rice_run(&mut self, k: u32, out: &mut [i32]) {
         let k = k & 31;
-        // At least 25 bits from bit `p` of `half`, left-aligned.
-        let word = |half: &[u8], p: usize| {
-            let w = half.get(p / 8..)?.first_chunk::<4>()?;
-            Some(u32::from_be_bytes(*w) << (p % 8))
-        };
         let mut out = out.iter_mut();
         loop {
-            // The half of the ring the next bit is in, and the place in it.
-            let at = self.bit_pos();
-            let skip = self.a.len() * 8;
-            let (half, base) = if at < skip { (self.a, 0) } else { (self.b, skip) };
-            let mut p = at - base;
+            let mut words = self.words();
             let mut slow = None;
             for x in out.by_ref() {
-                let Some(w) = word(half, p) else {
+                let Some(w) = words.word() else {
                     slow = Some(x);
                     break;
                 };
                 let q = w.leading_zeros();
                 // The bits behind the one; `>> 1` below as `k` may be 0.
-                let low = if q + 1 + k <= 25 {
+                let low = if q + 1 + k <= Words::SURE {
                     w << 1 << q
-                } else if q < 25
-                    && k <= 25
-                    && let Some(w) = word(half, p + q as usize + 1)
+                } else if q < Words::SURE
+                    && k <= Words::SURE
+                    && let Some(w) = words.after(q + 1)
                 {
                     w
                 } else {
@@ -198,9 +216,9 @@ impl<'a> BitReader<'a> {
                 };
                 let u = (q << k) | (low >> 1 >> (31 - k));
                 *x = ((u >> 1) as i32) ^ -((u & 1) as i32);
-                p += (q + 1 + k) as usize;
+                words.skip(q + 1 + k);
             }
-            self.go(base + p);
+            self.resume(&words);
             // Across the ring's seam, near the end, or a long code.
             match slow {
                 Some(x) => *x = self.rice(k),
@@ -209,18 +227,9 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Continue at bit `at`.
-    fn go(&mut self, at: usize) {
-        if at != self.bit_pos() {
-            self.pos = at / 8;
-            (self.cache, self.nbits) = (0, 0);
-            self.read((at % 8) as u32);
-        }
-    }
-
     /// FLAC's UTF-8-like coded number (up to 36 bits). `None` if invalid.
     pub fn utf8_u64(&mut self) -> Option<u64> {
-        let first = self.read(8);
+        let first = self.field(8);
         let (mut v, extra) = match first {
             0x00..=0x7F => return Some(u64::from(first)),
             0xC0..=0xDF => (first & 0x1F, 1),
@@ -233,7 +242,7 @@ impl<'a> BitReader<'a> {
         };
         let mut v64 = u64::from(v);
         for _ in 0..extra {
-            let b = self.read(8);
+            let b = self.field(8);
             if b & 0xC0 != 0x80 {
                 return None;
             }
@@ -241,6 +250,46 @@ impl<'a> BitReader<'a> {
             v64 = (v64 << 6) | u64::from(v);
         }
         Some(v64)
+    }
+}
+
+/// A place in one half of the ring from which 32-bit words are read at any
+/// bit, without a cache to refill: what the inner loops of the lossless
+/// decoders take their codes from. In the last bytes of the half there is
+/// no word: the [`BitReader`] takes over there.
+#[derive(Debug, Clone)]
+pub struct Words<'a> {
+    half: &'a [u8],
+    /// Bits before the half.
+    base: usize,
+    /// Bits of the half used.
+    p: usize,
+}
+
+impl Words<'_> {
+    /// Valid bits of a word, at least.
+    pub const SURE: u32 = 25;
+
+    /// The next [`SURE`](Self::SURE) or more bits, left-aligned.
+    #[inline(always)]
+    #[must_use]
+    pub fn word(&self) -> Option<u32> {
+        self.after(0)
+    }
+
+    /// The bits after the next `n`.
+    #[inline(always)]
+    #[must_use]
+    pub fn after(&self, n: u32) -> Option<u32> {
+        let p = self.p + n as usize;
+        let w = self.half.get(p / 8..)?.first_chunk::<4>()?;
+        Some(u32::from_be_bytes(*w) << (p % 8))
+    }
+
+    /// `n` bits are used.
+    #[inline(always)]
+    pub fn skip(&mut self, n: u32) {
+        self.p += n as usize;
     }
 }
 

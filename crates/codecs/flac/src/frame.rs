@@ -42,15 +42,15 @@ pub(crate) fn is_sync(v: &View<'_>, at: usize) -> bool {
 /// start of `v`. `None`: not a valid header (or not all of it buffered).
 pub(crate) fn header(v: &View<'_>, p: &Params) -> Option<FrameHeader> {
     let mut br = BitReader::new(v.take(16));
-    if br.read(15) != 0x7FFC {
+    if br.field(15) != 0x7FFC {
         return None;
     }
-    let variable = br.bit();
-    let bs_code = br.read(4);
-    let sr_code = br.read(4);
-    let assign = br.read(4) as u8;
-    let ss_code = br.read(3);
-    if br.bit() {
+    let variable = br.field(1) != 0;
+    let bs_code = br.field(4);
+    let sr_code = br.field(4);
+    let assign = br.field(4) as u8;
+    let ss_code = br.field(3);
+    if br.field(1) != 0 {
         return None;
     }
     let num = br.utf8_u64()?;
@@ -58,8 +58,8 @@ pub(crate) fn header(v: &View<'_>, p: &Params) -> Option<FrameHeader> {
         0 => return None,
         1 => 192,
         2..=5 => 576 << (bs_code - 2),
-        6 => br.read(8) + 1,
-        7 => br.read(16) + 1,
+        6 => br.field(8) + 1,
+        7 => br.field(16) + 1,
         _ => 256 << (bs_code - 8),
     };
     let rate = match sr_code {
@@ -75,9 +75,9 @@ pub(crate) fn header(v: &View<'_>, p: &Params) -> Option<FrameHeader> {
         9 => 44100,
         10 => 48000,
         11 => 96000,
-        12 => br.read(8) * 1000,
-        13 => br.read(16),
-        14 => br.read(16) * 10,
+        12 => br.field(8) * 1000,
+        13 => br.field(16),
+        14 => br.field(16) * 10,
         _ => return None,
     };
     let bps = match ss_code {
@@ -143,7 +143,7 @@ pub(crate) fn decode(
     }
     br.align();
     let body = br.byte_pos();
-    let crc = br.read(16) as u16;
+    let crc = br.field(16) as u16;
     if br.overrun() {
         return Err(FrameError::Short);
     }
@@ -188,11 +188,11 @@ fn decorrelate(h: &FrameHeader, planar: &mut [i32], stride: usize) {
 }
 
 fn subframe(br: &mut BitReader<'_>, out: &mut [i32], bps: u32) -> Result<(), FrameError> {
-    if br.bit() {
+    if br.field(1) != 0 {
         return Err(FrameError::Corrupt);
     }
-    let kind = br.read(6);
-    let wasted = if br.bit() { br.unary() + 1 } else { 0 };
+    let kind = br.field(6);
+    let wasted = if br.field(1) != 0 { br.unary() + 1 } else { 0 };
     if wasted >= bps {
         return Err(FrameError::Corrupt);
     }
@@ -216,7 +216,7 @@ fn subframe(br: &mut BitReader<'_>, out: &mut [i32], bps: u32) -> Result<(), Fra
         32..=63 => {
             let order = (kind - 31) as usize;
             warmup(br, out, order, bps)?;
-            let precision = br.read(4) + 1;
+            let precision = br.field(4) + 1;
             if precision == 16 {
                 return Err(FrameError::Corrupt);
             }
@@ -253,13 +253,13 @@ fn warmup(br: &mut BitReader<'_>, out: &mut [i32], order: usize, bps: u32) -> Re
 
 /// Rice-coded residual into `out[order..]`.
 fn residual(br: &mut BitReader<'_>, out: &mut [i32], order: usize) -> Result<(), FrameError> {
-    let method = br.read(2);
+    let method = br.field(2);
     let (pbits, escape) = match method {
         0 => (4, 15),
         1 => (5, 31),
         _ => return Err(FrameError::Corrupt),
     };
-    let porder = br.read(4);
+    let porder = br.field(4);
     let bs = out.len();
     let parts = 1usize << porder;
     if !bs.is_multiple_of(parts) {
@@ -272,9 +272,9 @@ fn residual(br: &mut BitReader<'_>, out: &mut [i32], order: usize) -> Result<(),
     let mut i = order;
     for p in 0..parts {
         let end = (p + 1) * plen;
-        let k = br.read(pbits);
+        let k = br.field(pbits);
         if k == escape {
-            let n = br.read(5);
+            let n = br.field(5);
             for x in &mut out[i..end] {
                 *x = br.read_signed(n);
             }
@@ -325,12 +325,13 @@ fn fixed(x: &mut [i32], order: usize) {
 
 /// Linear prediction with 64-bit accumulation (exact for every valid
 /// stream; LLVM lowers the product-sum to `smlal` on the M4). The order is
-/// rounded up to the next loop below, the taps that adds are zero.
+/// rounded up to 8 (up to encoder level 5), 12 (level 8) or a multiple of 4
+/// (none that known encoders write); the taps that adds are zero.
 fn lpc(x: &mut [i32], coef: &[i32], shift: u32) {
     // Oldest sample first, as the samples lie.
     let mut c = [0i32; 32];
     let order = coef.len().min(32);
-    let taps = if order <= 12 { order.next_multiple_of(2) } else { order.next_multiple_of(4) };
+    let taps = if order <= 8 { 8 } else { order.next_multiple_of(4) };
     for (c, &k) in c[..taps].iter_mut().rev().zip(coef) {
         *c = k;
     }
@@ -340,11 +341,7 @@ fn lpc(x: &mut [i32], coef: &[i32], shift: u32) {
         x[i] = x[i].wrapping_add(shr(sum, shift));
     }
     match taps {
-        2 => predict::<2>(x, &c, shift),
-        4 => predict::<4>(x, &c, shift),
-        6 => predict::<6>(x, &c, shift),
         8 => predict::<8>(x, &c, shift),
-        10 => predict::<10>(x, &c, shift),
         12 => predict::<12>(x, &c, shift),
         _ => {
             for i in taps..x.len() {

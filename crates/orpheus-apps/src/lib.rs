@@ -301,6 +301,8 @@ mod tests {
             Str::AddedToQueue,
             Str::ApeLevelTooHigh,
             Str::BookmarkAdded,
+            Str::BookmarksNotSaved,
+            Str::GameNotSaved,
             Str::BooksBookmarkAdded,
             Str::BooksBookmarksFull,
             Str::BooksEnd,

@@ -1285,6 +1285,7 @@ version = "0.1.0"
 dependencies = [
  "orpheus-fs",
  "orpheus-proto",
+ "orpheus-steps",
  "proptest",
 ]
 

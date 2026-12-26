@@ -16,9 +16,8 @@
 //! `jackcapture=on|off` keeps the rendered samples; `jackfail=on|off`
 //! makes card writes fail.
 
-use orpheus_apps::jack::{CODE_SEGMENTS, JackState, Opened, PRESET_DIR, PRESET_FILE, PROFILE_DIR, RATE};
+use orpheus_apps::jack::{CODE_SEGMENTS, JackState, Opened, PRESET_FILE, PROFILE_DIR, RATE};
 use orpheus_apps::services::DirId;
-use orpheus_fs::OpenMode;
 use orpheus_fs::host::block_on;
 use orpheus_jack::generator::Config;
 use orpheus_jack::limits::Limits;
@@ -85,11 +84,7 @@ impl Default for SimJack {
 fn write(media: &mut Media, dir: &str, path: &str, data: &[u8]) -> bool {
     let vol = media.volume();
     let _ = block_on(vol.create_dir(dir));
-    let Ok(mut f) = block_on(vol.open(path, OpenMode::Truncate)) else { return false };
-    let ok = block_on(vol.write(&mut f, data)).is_ok_and(|n| n == data.len());
-    let _ = block_on(vol.close(f));
-    let _ = block_on(vol.flush());
-    ok
+    block_on(vol.save(path, data)).is_ok()
 }
 
 impl SimJack {
@@ -192,7 +187,7 @@ impl SimJack {
         if let Some(s) = p.get_mut(i) {
             *s = c;
         }
-        self.saved = !self.fail && write(media, PRESET_DIR, PRESET_FILE, &preset::write(&p));
+        self.saved = !self.fail && block_on(orpheus_apps::jack::save_presets(media.volume(), &p));
         if self.saved {
             self.presets = Some(p);
         }

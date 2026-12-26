@@ -6,7 +6,7 @@ use crate::dir::{
     ATTR_ARCHIVE, ATTR_RO, DirEntry, DirSpec, EntryInfo, EntryLoc, Locator, NewEntry, TWIN_EXFAT, TWIN_FAT,
 };
 use crate::volume::{Link, Volume, ZERO};
-use crate::{Error, Result};
+use crate::{Error, Result, SECTOR_SIZE};
 
 pub mod replace;
 
@@ -64,7 +64,7 @@ pub struct File {
     loc: EntryLoc,
     flags: u8,
     attr: u8,
-    /// `Volume::stamp` when the clusters above were known to be this file's.
+    /// `Volume::replaced`'s stamp when the clusters above were known to be this file's.
     stamp: u16,
 }
 
@@ -191,7 +191,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                 if write && info.attr & ATTR_RO != 0 {
                     return Err(Error::ReadOnly);
                 }
-                let mut f = File::from_info(&info, cbits, exfat, write, self.stamp);
+                let mut f = File::from_info(&info, cbits, exfat, write, self.replaced.stamp);
                 if mode == OpenMode::Truncate && f.size != 0 {
                     self.set_len(&mut f, 0).await?;
                 }
@@ -217,7 +217,7 @@ impl<D: BlockDevice> Volume<'_, D> {
             twin: false,
         };
         let info = self.create_entry(&mut parent, name, ne, EntryLoc::NONE).await?;
-        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true, self.stamp))
+        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true, self.replaced.stamp))
     }
 
     /// Open a file by path, read-only, and say where its entry is: a
@@ -234,7 +234,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
         let loc =
             Locator { dir: w.parent.first, index: info.index | if w.parent.contig { 1 << 31 } else { 0 } };
-        Ok((File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false, self.stamp), loc))
+        Ok((File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false, self.replaced.stamp), loc))
     }
 
     /// Open, read-only, the file whose entry `loc` points at, if it is
@@ -250,7 +250,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         if info.is_dir() {
             return Err(Error::IsADirectory);
         }
-        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false, self.stamp))
+        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false, self.replaced.stamp))
     }
 
     /// Open a file found by `read_dir`/`stat`, read-only.
@@ -258,7 +258,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         if e.is_dir() {
             return Err(Error::IsADirectory);
         }
-        Ok(File::from_info(&e.info, self.g.cbits(), self.g.is_exfat(), false, self.stamp))
+        Ok(File::from_info(&e.info, self.g.cbits(), self.g.is_exfat(), false, self.replaced.stamp))
     }
 
     /// Cluster holding file cluster index `idx`; updates the run cache.
@@ -391,8 +391,8 @@ impl<D: BlockDevice> Volume<'_, D> {
     /// `NotFound`: the file's content was replaced ([`Volume::save`]) since
     /// it was opened; open it again.
     pub async fn read(&mut self, f: &mut File, buf: &mut [u8]) -> Result<usize, D::Error> {
-        if f.stamp != self.stamp {
-            self.still_there(f).await?;
+        if f.stamp != self.replaced.stamp {
+            self.still_there(f)?;
         }
         if f.pos >= f.size {
             return Ok(0);
@@ -523,8 +523,9 @@ impl<D: BlockDevice> Volume<'_, D> {
         if buf.is_empty() {
             return Ok(0);
         }
-        if f.stamp != self.stamp {
-            self.still_there(f).await?;
+        // (New content that no entry names yet is nobody else's.)
+        if f.stamp != self.replaced.stamp && f.loc != EntryLoc::NONE {
+            self.still_there(f)?;
         }
         let end = f.pos.checked_add(buf.len() as u64).ok_or(Error::FileTooLarge)?;
         if !self.g.is_exfat() && end > FAT_MAX {
@@ -540,28 +541,25 @@ impl<D: BlockDevice> Volume<'_, D> {
         Ok(buf.len())
     }
 
-    /// Replace the whole content of `f` with `data` inside the clusters it
-    /// has, when they are as many as `data` needs (at least one): nothing
-    /// is freed or allocated, no data sector is read (the old content is
-    /// not kept), the size (exFAT: and the valid-data length) becomes
-    /// `data.len()`. The entry changes in `f` only: [`Volume::write_entry`]
-    /// or [`Volume::close`] after it. `Ok(false)`, with nothing changed,
-    /// when the clusters do not fit `data` (truncate and write instead).
+    /// Write `data` over the whole content of `f`, if that is safe: it is as
+    /// long and lies in one sector, so a power cut leaves the old content or
+    /// the new one. (A card may still damage the sector it writes when the
+    /// power goes: the file's own check, a CRC, stays needed.) Nothing is
+    /// freed or allocated, and the old sector is not read. The entry (the
+    /// time) changes in `f` only: [`Volume::write_entry`] or
+    /// [`Volume::close`] after it. `Ok(false)`, with nothing changed, when it
+    /// would not be safe: [`Volume::save`].
     ///
-    /// Where truncating and writing frees the old clusters and allocates
-    /// new ones (on a large, full card a search of the allocation table:
-    /// a games save was 452 bitmap reads on the owner's card, 2026-11-25),
-    /// this costs the data sectors and the entry. A power cut leaves the
-    /// old entry (size and time) with some or all of the new data sectors
-    /// (data reach the card before the entry): no cluster is ever in
-    /// question, the volume needs no repair; the file reads as the new
-    /// content cut or padded to the old size.
+    /// Where new content takes new clusters (on a large, full card a search
+    /// of the allocation table: a games save was 452 bitmap reads on the
+    /// owner's card, 2026-11-25), this costs the data sector and the entry.
     pub async fn rewrite(&mut self, f: &mut File, data: &[u8]) -> Result<bool, D::Error> {
         if f.flags & WRITE == 0 {
             return Err(Error::ReadOnly);
         }
-        let need = (data.len() as u64).div_ceil(u64::from(self.g.cluster_bytes()));
-        if data.is_empty() || f.first == 0 || u64::from(f.clusters) != need {
+        // (Two names of a rename cut off have the content together.)
+        let same = f.size == data.len() as u64 && f.flags & TWIN == 0;
+        if !same || data.len() > SECTOR_SIZE || f.first == 0 {
             return Ok(false);
         }
         self.begin_write().await?;
@@ -701,6 +699,9 @@ impl<D: BlockDevice> Volume<'_, D> {
 
     /// Write the file's directory entry (size, first cluster, flags, time).
     async fn update_entry(&mut self, f: &mut File) -> Result<(), D::Error> {
+        if f.stamp != self.replaced.stamp {
+            self.still_there(f)?;
+        }
         if f.flags & DIRTY == 0 {
             return Ok(());
         }

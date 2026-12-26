@@ -21,7 +21,7 @@ use orpheus_dsp::stretch::{self, SPEED_ONE, Stretch, Tempo, TempoSink};
 
 use super::{
     Beside, CHAIN, CLICK_AT, Fed, Ordering, PIECE_WORDS, PcmBlock, PcmOut, SPARE, Spare, beside_decoder,
-    click_mix, effects, media, speech,
+    click_mix, effects, speech,
 };
 
 /// Samples of the piece buffer the feeder uses (all of it).

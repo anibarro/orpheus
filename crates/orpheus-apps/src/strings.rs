@@ -433,6 +433,8 @@ strings! {
     AddedFavourites = "Added to Favourites",
     BookmarkHere = "Bookmark here",
     BookmarkAdded = "Bookmark added",
+    BookmarksNotSaved = "Bookmarks not saved. Card full?",
+    GameNotSaved = "Game not saved. Card full?",
     AbRepeat = "A–B repeat",
     SetA = "Set A",
     SetB = "Set B",

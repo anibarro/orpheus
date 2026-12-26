@@ -2252,6 +2252,13 @@ impl Fw {
                 value: 0,
             }));
         }
+        // Without a card nothing is saved, and nobody is told.
+        if self.games.io.take_not_saved() && crate::state::CARD_READY.load(Ordering::Relaxed) {
+            self.pending.push(Event::Service(ServiceEvent::Other {
+                kind: orpheus_apps::services::other::PLAYLIST,
+                value: orpheus_apps::services::playlist_event::GAME_NOT_SAVED,
+            }));
+        }
     }
 
     /// Games operations are queued or out (power-off and USB hand-over

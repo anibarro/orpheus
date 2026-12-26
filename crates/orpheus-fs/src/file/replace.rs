@@ -63,10 +63,10 @@ pub enum Save {
 }
 
 impl<D: BlockDevice> Volume<'_, D> {
-    /// Write `data` as the whole content of `path` (made if missing; its
-    /// folder must be there) and flush. After a power cut, and after an
-    /// error, it is the old file or the new one: the [module](self) says
-    /// how.
+    /// Write `data` as the whole content of `path` (made if missing, and its
+    /// folders) and flush. After a power cut, and after an error, it is the
+    /// old file or the new one: the [module](self) says how. (After an error
+    /// what was begun waits in the sector cache for the next flush.)
     pub async fn save(&mut self, path: &str, data: &[u8]) -> Result<(), D::Error> {
         self.save_range(path, data, 0..data.len()).await
     }
@@ -84,7 +84,8 @@ impl<D: BlockDevice> Volume<'_, D> {
     }
 
     /// One step of [`Volume::save_range`], a card write or two (the entry of
-    /// a file that is made may take more: its folder grows). `Ok(true)`: it
+    /// a file that is made may take more: its folder grows; a folder that is
+    /// made is a cluster of zeros). `Ok(true)`: it
     /// is on the card. `path` and `data` are the same in every step. An
     /// error is the end of it.
     pub async fn save_step(
@@ -98,9 +99,14 @@ impl<D: BlockDevice> Volume<'_, D> {
             Save::Start => {
                 // What cannot be saved writes nothing.
                 self.check_prefix(path)?;
-                self.walk(path).await?;
-                self.begin_write().await?;
-                *s = Save::Marked;
+                match self.walk(path).await {
+                    Ok(_) => {
+                        self.begin_write().await?;
+                        *s = Save::Marked;
+                    }
+                    Err(Error::NotFound) => self.make_folder(path).await?,
+                    Err(e) => return Err(e),
+                }
             }
             Save::Marked => {
                 *s = if self.save_in_place(path, data, changed).await? {
@@ -138,9 +144,21 @@ impl<D: BlockDevice> Volume<'_, D> {
         Ok(false)
     }
 
+    /// The first folder of `path` that is missing.
+    async fn make_folder(&mut self, path: &str) -> Result<(), D::Error> {
+        for (i, _) in path.match_indices('/') {
+            let folder = path.get(..i).unwrap_or("");
+            if folder.is_empty() || self.exists(folder).await? {
+                continue;
+            }
+            return self.create_dir(folder).await;
+        }
+        Err(Error::NotFound)
+    }
+
     /// The bytes `changed` of `data` over those of `path`, into the sector
-    /// cache, if the file is as long and they lie in one sector of it. False:
-    /// nothing is done.
+    /// cache, if the file is as long and they lie in one sector of it. False: nothing is
+    /// done.
     async fn save_in_place(
         &mut self,
         path: &str,
@@ -153,18 +171,24 @@ impl<D: BlockDevice> Volume<'_, D> {
         if info.is_dir() || info.attr & ATTR_RO != 0 {
             return Ok(false);
         }
-        let mut f = File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true, self.stamp);
+        let mut f = File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true, self.replaced.stamp);
         let Some(part) = data.get(changed.clone()).filter(|p| !p.is_empty()) else { return Ok(false) };
         if changed.start / SECTOR_SIZE != (changed.end - 1) / SECTOR_SIZE {
             return Ok(false);
         }
-        // (Two names of a rename cut off have the content together; bytes
-        // that were never written are not there to be written over.)
-        if f.size != data.len() as u64 || f.valid != f.size || f.flags & TWIN != 0 {
+        // All of it (the old sector is not read first), or a part: bytes that
+        // were never written are not there to be written over, and two names
+        // of a rename cut off have the content together.
+        if part.len() == data.len() {
+            if !self.rewrite(&mut f, data).await? {
+                return Ok(false);
+            }
+        } else if f.size == data.len() as u64 && f.valid == f.size && f.flags & TWIN == 0 {
+            f.pos = changed.start as u64;
+            self.write(&mut f, part).await?;
+        } else {
             return Ok(false);
         }
-        f.pos = changed.start as u64;
-        self.write(&mut f, part).await?;
         self.write_entry(&mut f).await?;
         Ok(true)
     }
@@ -172,7 +196,13 @@ impl<D: BlockDevice> Volume<'_, D> {
     /// Begin new content for a file, which [`Volume::replace_done`] names.
     /// Nothing is written.
     pub fn replace(&self) -> Replace {
-        Replace(File::from_info(&EntryInfo::EMPTY, self.g.cbits(), self.g.is_exfat(), true, self.stamp))
+        Replace(File::from_info(
+            &EntryInfo::EMPTY,
+            self.g.cbits(),
+            self.g.is_exfat(),
+            true,
+            self.replaced.stamp,
+        ))
     }
 
     /// Write `data` at the position of `r`.
@@ -248,6 +278,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         let exfat = self.g.is_exfat();
         f.loc = if exfat { info.start } else { info.main };
         f.flags |= DIRTY | MODIFIED;
+        f.stamp = self.replaced.stamp;
         let mut before = if exfat {
             self.exfat_pair(f.loc).await?
         } else {
@@ -272,7 +303,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
         // It is the new file from here on, whatever happens to the old
         // clusters. (Those of two names stay with the other.)
-        self.stamp = self.stamp.wrapping_add(1);
+        self.replaced.note(&f.loc);
         let _ = self.free_entry_clusters(&info).await;
         Ok(())
     }
@@ -285,30 +316,56 @@ impl<D: BlockDevice> Volume<'_, D> {
 
     /// `f` was opened before some file's content was replaced: refused if it
     /// was this one's (its clusters may be another file's by now).
-    pub(super) async fn still_there(&mut self, f: &mut File) -> Result<(), D::Error> {
-        if f.loc.cluster != EntryLoc::NONE.cluster {
-            let (first, size) = if self.g.is_exfat() {
-                let [_, s] = self.exfat_pair(f.loc).await?;
-                (word(&s, 20), u64::from(word(&s, 24)) | u64::from(word(&s, 28)) << 32)
-            } else {
-                let e = self.raw_at(f.loc.cluster, f.loc.off).await?;
-                let first = (word(&e, 18) & 0xFFFF_0000) | (word(&e, 26) & 0xFFFF);
-                (first, u64::from(word(&e, 28)))
-            };
-            let same = first == f.first && size == f.size;
-            // Its own writes are not in the entry yet.
-            let ahead = f.flags & DIRTY != 0 && (first == f.first || first == 0);
-            if !(same || ahead) {
-                return Err(Error::NotFound);
-            }
+    pub(super) fn still_there(&self, f: &mut File) -> Result<(), D::Error> {
+        let newer = |stamp: u16| stamp.wrapping_sub(f.stamp).cast_signed() > 0;
+        let r = &self.replaced;
+        if newer(r.forgotten) || r.last.iter().any(|g| (g.cluster, g.off) == at(&f.loc) && newer(g.stamp)) {
+            return Err(Error::NotFound);
         }
-        f.stamp = self.stamp;
+        f.stamp = r.stamp;
         Ok(())
     }
 }
 
-fn word(e: &[u8; 32], at: usize) -> u32 {
-    let mut b = [0; 4];
-    b.copy_from_slice(&e[at..at + 4]);
-    u32::from_le_bytes(b)
+/// Which entries got new content, for the handles from before.
+pub(crate) struct Replaced {
+    /// Counts the replacements.
+    pub stamp: u16,
+    last: [Gone; 16],
+    /// The newest that `last` has no room for: handles from before it are
+    /// refused, whatever their file is (one that nobody read from while 17
+    /// different files were saved).
+    forgotten: u16,
+}
+
+#[derive(Clone, Copy)]
+struct Gone {
+    cluster: u32,
+    off: u32,
+    stamp: u16,
+}
+
+fn at(l: &EntryLoc) -> (u32, u32) {
+    (l.cluster, l.off)
+}
+
+impl Replaced {
+    pub const NEW: Replaced = Replaced {
+        stamp: 0,
+        last: [Gone { cluster: EntryLoc::NONE.cluster, off: 0, stamp: 0 }; 16],
+        forgotten: 0,
+    };
+
+    /// The entry at `l` has new content.
+    fn note(&mut self, l: &EntryLoc) {
+        self.stamp = self.stamp.wrapping_add(1);
+        let now = self.stamp;
+        let age =
+            |g: &Gone| if (g.cluster, g.off) == at(l) { u32::MAX } else { now.wrapping_sub(g.stamp).into() };
+        let Some(g) = self.last.iter_mut().max_by_key(|g| age(g)) else { return };
+        if (g.cluster, g.off) != at(l) && g.cluster != EntryLoc::NONE.cluster {
+            self.forgotten = g.stamp;
+        }
+        *g = Gone { cluster: l.cluster, off: l.off, stamp: now };
+    }
 }

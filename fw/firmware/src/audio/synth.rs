@@ -859,7 +859,7 @@ pub(super) async fn play_midi(
     if let Some(track) = st.track {
         flow = srv.feed(Event::Opened { track, rate: RATE_HZ, frames: Some(duration) });
         if !out.running {
-            save_store(vol, srv, spare.bytes()).await;
+            super::Apart(save_store(vol, srv, spare.bytes())).await;
         }
     }
     PLAYING.store(true, Ordering::Relaxed);

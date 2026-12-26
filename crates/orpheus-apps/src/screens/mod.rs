@@ -535,6 +535,8 @@ fn playlist_toast(event: u32) -> Str {
         playlist_event::REMOVED => Str::RemovedFromPlaylist,
         playlist_event::DELETED => Str::Deleted,
         playlist_event::NOTHING => Str::NothingToPlay,
+        playlist_event::BOOKMARKS_NOT_SAVED => Str::BookmarksNotSaved,
+        playlist_event::GAME_NOT_SAVED => Str::GameNotSaved,
         _ => Str::CouldNotChange,
     }
 }

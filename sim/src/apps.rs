@@ -1418,6 +1418,20 @@ impl Host for HostServices {
             // Settings › Storage › Check card (VER-13): a file whose chain
             // is broken (`/Damaged.bin`, its first cluster's link freed).
             "cardbad" => self.media.damage_a_file(),
+            // Pictures come after the frame, as on the player (AU-14b), and
+            // the next n of them end in the middle.
+            // Another card: photographs (`crate::photo_card`).
+            #[cfg(not(target_arch = "wasm32"))]
+            "photocard" => {
+                self.media = Media::with_card(crate::photo_card::image()).expect("the card mounts");
+            }
+            // The wallpaper's file, made of a picture of the card, as Set as
+            // wallpaper leaves it (the setting stays as it is).
+            "wallpaper" => self.media.store_wallpaper(v)?,
+            "picio" => self.media.picio = v == "on",
+            // The folder screens of a firmware without `photos`.
+            "photosbuilt" => self.media.photos_built = v != "0",
+            "picdrop" => self.media.picdrop = v.parse()?,
             // Firmware update (UPD-1): which files the card holds.
             "upd" => {
                 self.update.mode = match v {
@@ -1890,6 +1904,21 @@ impl Host for HostServices {
         services::backlight(self, lit, flash, now_ms).map(orpheus_power::backlight::Duty::get)
     }
 
+    fn after_draw(&mut self, fb: &mut [u16], overlay: bool) -> bool {
+        let Some(st) = self.media.after_draw(fb, overlay) else { return false };
+        self.picture.set(st);
+        self.events.push(Event::Data(orpheus_ui::event::DataReady {
+            tag: services::data::PICTURE,
+            first: 0,
+            count: 0,
+        }));
+        true
+    }
+
+    fn unhold(&mut self, overlay: bool) -> bool {
+        self.media.unhold(overlay)
+    }
+
     fn advance(&mut self, ms: u64) {
         let repeat = self.settings.get(id::REPEAT);
         self.media_options();
@@ -2039,6 +2068,9 @@ impl BrowseService for HostServices {
             }
         }
     }
+    fn refresh(&mut self) {
+        self.media.relist();
+    }
 }
 
 impl TextService for HostServices {
@@ -2141,6 +2173,9 @@ impl PictureService for HostServices {
         let st = self.media.show_picture(g, r, req);
         self.picture.set(st);
         st
+    }
+    fn photos_built(&self) -> bool {
+        self.media.photos_built
     }
     fn picture_state(&self) -> PicState {
         self.picture.get()

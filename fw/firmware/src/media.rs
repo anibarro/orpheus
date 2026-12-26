@@ -152,6 +152,8 @@ pub enum Job {
 pub const LETTER_RUNS: usize = 80;
 
 pub mod tag {
+    #[cfg(feature = "photos")]
+    pub use orpheus_apps::services::data::THUMBS;
     pub use orpheus_apps::services::data::{BROWSE, LIBRARY, PICTURE, QUEUE, TEXT};
     /// The Authenticator's import file was read or deleted (`OtpJob`).
     pub const OTP: u16 = 0x100;
@@ -1250,6 +1252,9 @@ impl Server {
                 {
                     use orpheus_apps::services::playlist_event as ev;
                     let gone = Own(crate::rec::delete(vol, f)).await;
+                    // Not a recording: a picture (AU-14b)?
+                    #[cfg(feature = "photos")]
+                    let gone = gone || Own(crate::photos::delete(vol, f)).await;
                     // The file may be queued: Up next titles are looked up
                     // again.
                     self.titles_stale();

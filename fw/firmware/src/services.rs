@@ -1262,7 +1262,17 @@ impl BrowseService for Fw {
                 // UI-5e): the card task checks the folder again.
                 let inside = f.dir == dir || self.path[..self.depth].iter().any(|p| p.0.0 == dir);
                 // Any file with the playlists' desk (UI-4b).
-                if !cfg!(feature = "playlists") && (dir == 0 || !inside) {
+                let allowed = cfg!(feature = "playlists") || dir != 0 && inside;
+                // A picture in the folder listed (AU-14b; the card task
+                // checks that it is one).
+                #[cfg(feature = "photos")]
+                let allowed = allowed
+                    || self.browse.listing.complete && {
+                        let w = &self.browse;
+                        let row = w.rows[..w.n as usize].iter().find(|r| r.file == f);
+                        row.is_none_or(|r| r.kind == orpheus_apps::browse::EntryKind::Image)
+                    };
+                if !allowed {
                     return false;
                 }
                 // The track that plays gives way first (its file is read
@@ -1281,6 +1291,12 @@ impl BrowseService for Fw {
                 ok
             }
         }
+    }
+    #[cfg(feature = "photos")]
+    fn refresh(&mut self) {
+        self.browse.listing.complete = false;
+        let (dir, filter) = (self.browse.listing.dir, self.filter);
+        self.browse(dir, filter);
     }
 }
 
@@ -1535,6 +1551,8 @@ impl PictureService for Fw {
             // loaded.
             PicSource::File(_) if self.player.source != Source::Idle => PicState::Busy,
             PicSource::Art(_) if self.player.art == 0 || !card => PicState::Nothing,
+            #[cfg(feature = "photos")]
+            PicSource::Thumbs { .. } | PicSource::Wallpaper { .. } if !card => PicState::Nothing,
             _ => {
                 self.pic_want.set(Some((s, req)));
                 PicState::Pending

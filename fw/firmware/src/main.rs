@@ -39,6 +39,8 @@ mod jack;
 mod kbd;
 mod library;
 mod media;
+#[cfg(feature = "photos")]
+mod photos;
 mod pictures;
 #[cfg(feature = "playlists")]
 mod playlists;

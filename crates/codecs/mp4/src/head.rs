@@ -130,13 +130,24 @@ impl Head {
     /// Go on from what `src` holds. Never consumes: the caller moves the
     /// read position ([`HeadStep::Goto`]).
     pub fn step(&mut self, src: &dyn ByteSource) -> Result<HeadStep, OpenError> {
+        self.step_some(src, u32::MAX)
+    }
+
+    /// [`Head::step`] over at most `max` boxes (one or more), then
+    /// [`HeadStep::Goto`] the next one, wherever that is: a walk in pieces,
+    /// for a caller with little time at once.
+    pub fn step_some(&mut self, src: &dyn ByteSource, max: u32) -> Result<HeadStep, OpenError> {
         let bad = || OpenError::Unsupported(Unsupported::BadHeader);
+        let stop = self.boxes.saturating_add(max.max(1));
         loop {
             // Leave the boxes that end here.
             while self.depth > 0 && self.pos >= self.level().1 {
                 if self.leave() {
                     return self.finish();
                 }
+            }
+            if self.boxes >= stop {
+                return Ok(HeadStep::Goto(self.pos));
             }
             let len = src.len().unwrap_or(u64::MAX);
             let v = match self.look(src, 8) {

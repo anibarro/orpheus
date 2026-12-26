@@ -511,7 +511,7 @@ impl AuthScreen {
             }
             AuthOutcome::PinChanged => Some(Str::AuthPinChanged),
             #[cfg(feature = "otp-entry")]
-            AuthOutcome::Renamed => Some(Str::AuthRenamed),
+            AuthOutcome::Renamed => Some(Str::Renamed),
             #[cfg(feature = "otp-entry")]
             AuthOutcome::NoRoom => Some(Str::AuthNoRoom),
             AuthOutcome::Failed => Some(Str::AuthFailed),
@@ -1094,7 +1094,7 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                 }
                 #[cfg(feature = "otp-entry")]
                 if self.count > 0 && !code && offered(cx.svc) {
-                    out.action(M_RENAME, l.get(Str::AuthRename));
+                    out.action(M_RENAME, l.get(Str::Rename));
                 }
                 if self.count > 0 {
                     out.action(M_DELETE, l.get(Str::DeleteMenu));

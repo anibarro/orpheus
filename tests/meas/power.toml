@@ -1,0 +1,43 @@
+# What the player takes from the battery, by what it does: a little over
+# four hours, nothing recorded. Ends at the voltage floor at the latest.
+title = "Power by use"
+capture = false
+delay_s = 30
+max_minutes = 300
+
+[[step]]
+name = "standby"
+idle = true
+minutes = 40
+
+[[step]]
+name = "idle, screen on"
+idle = true
+minutes = 40
+backlight = 6
+
+[[step]]
+name = "music, screen off"
+play = "/Music/"
+minutes = 40
+volume = 12
+
+[[step]]
+name = "music, battery saver"
+play = "/Music/"
+minutes = 40
+volume = 12
+power = "saver"
+
+[[step]]
+name = "music, high performance"
+play = "/Music/"
+minutes = 40
+volume = 12
+power = "high"
+
+[[step]]
+name = "radio"
+radio_mhz = 98.5
+minutes = 40
+volume = 12

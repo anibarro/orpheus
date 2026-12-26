@@ -407,7 +407,15 @@ impl Ui {
                 }
             }
         }
+        #[cfg(feature = "meas")]
+        self.measuring();
         while let Some(a) = self.fw.actions.pop() {
+            // Not while a measurement run has the player (its key script
+            // may get anywhere in the menus).
+            #[cfg(feature = "meas")]
+            if crate::meas::holds() {
+                continue;
+            }
             if let Action::Usb(m) = a {
                 // The card goes to the computer: the game in progress is
                 // saved first (its file is written before the hand-over).
@@ -543,6 +551,8 @@ impl Ui {
         crate::books::save_for_shutdown(1000).await;
         // The battery log's last row goes out with the card task's flush.
         crate::drain::power_off();
+        #[cfg(feature = "meas")]
+        crate::meas::power_off();
         crate::media::SHUT_DOWN.store(false, core::sync::atomic::Ordering::Release);
         crate::media::play(crate::media::PlayReq::Shutdown);
         for _ in 0..100 {
@@ -550,6 +560,20 @@ impl Ui {
                 break;
             }
             Timer::after_millis(10).await;
+        }
+    }
+
+    /// The screen as a measurement run wants it, and its notices.
+    #[cfg(feature = "meas")]
+    #[inline(never)]
+    fn measuring(&mut self) {
+        if let Some(on) = crate::meas::screen() {
+            self.shell.gate.screen_on = on;
+            self.shell.gate.locked = false;
+            self.shell.gate.saver = false;
+        }
+        if let Some(t) = crate::meas::notice() {
+            self.shell.notice(&mut *self.fw, t, 60_000, now());
         }
     }
 
@@ -652,12 +676,23 @@ fn apply_backlight(ui: &mut Ui) {
     #[cfg(feature = "remote")]
     let ringing = ringing || orpheus_apps::remote::flash(&*ui.fw, now());
     let want = services::backlight(&*ui.fw, ui.screen_on, ringing, now().0);
+    #[cfg(feature = "meas")]
+    let want = crate::meas::light(want);
     let duty = want.map_or(0, Duty::get);
     let sh = crate::drain::shared();
     if sh.backlight.load(Relaxed) != duty {
         ui.bl.set(want);
         sh.backlight.store(duty, Relaxed);
     }
+}
+
+/// A measurement run has the player: no auto-off.
+fn measuring() -> bool {
+    #[cfg(feature = "meas")]
+    let on = crate::meas::holds();
+    #[cfg(not(feature = "meas"))]
+    let on = false;
+    on
 }
 
 /// The panel row the band `y0..y1` goes to, the band turned first when
@@ -1513,6 +1548,7 @@ pub async fn ui() {
                 && !st.cable
                 && t.saturating_sub(last_key_ms) >= mins * 60_000
                 && !crate::drain::stay()
+                && !measuring()
             {
                 atj2157_hal::log::line(b"pwr: auto-off");
                 ui.power_off().await;

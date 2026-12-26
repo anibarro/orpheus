@@ -20,6 +20,7 @@ mod hot;
 mod jackmeas;
 mod linkgraph;
 mod linkmap;
+mod meas;
 mod metrics;
 mod ofw;
 mod pagelink;
@@ -128,6 +129,30 @@ usage: cargo xtask <command> [options]
                                    droop from a line-input recording of
                                    tests/jack/output.txt (U-AUD-15, 07 §5.11; reads the
                                    file, talks to no player)
+  meas run PLAN.toml [--input NAME [--rate HZ]] [--run N] [--rig FILE]
+                                   a measurement run with the cable out (07
+                                   §5.11, docs/dev/how-to/measure.md): arms the player,
+                                   says when to swap which cable, records the
+                                   named input after a typed yes, fetches the
+                                   log and analyses it
+  meas pull N                      fetch the log of run N (after a run that
+                                   was cut off) and analyse what there is
+  meas analyse DIR [--rig FILE]    a run's files once more
+  meas report DIR [--record [--accept]]
+                                   its HTML page; --record: into
+                                   metrics/meas/history.csv, --accept: what
+                                   later runs are compared with
+  meas plan PLAN.toml              check a plan, say what it does
+  meas signals DIR                 the signals as WAV files
+  meas signal NAME REC.wav [--rig FILE]
+                                   the figures of one signal in any recording
+                                   (the reference player's, played by hand)
+  meas rig-check --signal OUT.wav | REC.wav --input NAME [--out FILE] |
+             --input NAME --output NAME [--rate HZ]
+                                   what the recording chain itself does, as a
+                                   correction file (local/meas/rig.json); the
+                                   last form plays and records, after a typed
+                                   yes
   settings-matrix [--check] [--strict] [--manifest PATH]
                                    setting -> effect coverage (VER-13, 07 §5.12): every
                                    setting of the tree against tests/settings/effects.toml
@@ -171,6 +196,7 @@ fn main() -> ExitCode {
         "demo-card" => demo::cmd(&mut args),
         "tts-lexicon" => tts::cmd(&mut args),
         "jack-measure" => jackmeas::cmd(&mut args),
+        "meas" => meas::cmd(&mut args),
         "settings-matrix" => settings_matrix::cmd(&mut args),
         // `settings coverage` is the same report (VER-13).
         "settings" if args.next_positional().as_deref() == Some("coverage") => {

@@ -31,15 +31,14 @@ loads = 88
 reason = "2026-12-26: 65 lines touched, 80 loads: makes the library's file and reads the first folder"
 
 # --- the runs: examples that call `orpheus_step_mark` around each step and
-# print `NUMBER KIND`. `card`: a freshly formatted image is the first
-# argument; `file`: a file, or one `join` generates (alac:, aac:).
+# print `NUMBER KIND`. The first argument is a freshly formatted image, the
+# second `file`: a file, or one `join` generates (alac:, aac:).
 
 [[run]]
 name = "books-search"
 package = "orpheus-books"
 example = "steps"
 args = ["search"]
-card = true
 feature = "books"
 
 [[run]]
@@ -47,7 +46,6 @@ name = "books-text"
 package = "orpheus-books"
 example = "steps"
 args = ["text"]
-card = true
 feature = "books"
 
 [[run]]
@@ -55,7 +53,6 @@ name = "books-markdown"
 package = "orpheus-books"
 example = "steps"
 args = ["markdown"]
-card = true
 feature = "books"
 
 [[run]]
@@ -63,7 +60,6 @@ name = "books-fb2"
 package = "orpheus-books"
 example = "steps"
 args = ["fb2"]
-card = true
 feature = "books"
 
 [[run]]
@@ -71,7 +67,6 @@ name = "books-epub"
 package = "orpheus-books"
 example = "steps"
 args = ["epub"]
-card = true
 feature = "books"
 
 [[run]]

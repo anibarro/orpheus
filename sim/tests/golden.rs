@@ -186,6 +186,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
     seq_cases(add);
     ir_cases(add);
     sound_card_cases(add);
+    remote_cases(add);
 }
 
 /// UAC-4: the USB sound card with the simulator's computer
@@ -248,6 +249,60 @@ fn sound_card_cases(add: &mut dyn FnMut(String, String)) {
             format!("soundcard_notice_text{size}"),
             format!("@apps theme:dark set:0x1001={size} goto:SoundCard wait:50"),
         );
+    }
+}
+
+/// UI-6b presenter remote with the fake computer (`sim/src/remote.rs`):
+/// the ways to a computer, the show with its timer and slides, what is
+/// said when the keys do not arrive, the Custom program's keys.
+fn remote_cases(add: &mut dyn FnMut(String, String)) {
+    let open = |set: &str| {
+        format!("set:0x0901=1 set:usb=host wait:100 {set} goto:Remote ok wait:600 expect-screen:Present")
+    };
+    let show = "ok next*11 wait:754000";
+    let journeys: &[(&str, String)] = &[
+        ("bluetooth", "goto:Bluetooth up".into()),
+        ("connect", "goto:Remote wait:50".into()),
+        ("connected", format!("{} back wait:50 down*4", open("set:0x1501=9 set:0x1502=1"))),
+        ("not_yet", "goto:Remote down ok wait:50".into()),
+        ("idle", open("")),
+        ("black", format!("{} ok next*2 down", open(""))),
+        ("countdown", format!("{} ok next*3", open("set:0x1502=1"))),
+        ("media", open("set:0x1501=8")),
+        ("lost", format!("{} ok next set:usb=off wait:100", open(""))),
+        ("asleep", format!("{} ok set:remotepc=asleep wait:100", open(""))),
+        ("menu", format!("{} menu", open("set:0x1502=1"))),
+        ("leave_ask", format!("{} ok back wait:50", open(""))),
+        ("keys", "goto:RemoteKeys wait:50".into()),
+        ("key", "goto:RemoteKeys wait:50 down*3 ok wait:50 expect-screen:RemoteKey".into()),
+    ];
+    for t in ["dark", "light"] {
+        for l in ["latin", "cyrillic", "cjk"] {
+            for (name, script) in journeys {
+                add(format!("remote_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+            }
+        }
+    }
+    let timed = open("set:0x1502=1 set:0x1503=0 set:0x1504=1");
+    for t in ["dark", "light", "amber", "contrast-dark", "contrast-light"] {
+        for (name, script) in [
+            ("show", format!("{} {show}", open(""))),
+            ("nearly_over", format!("{timed} ok next*7 wait:200000")),
+            ("over", format!("{timed} ok next*9 wait:330000")),
+        ] {
+            add(format!("remote_{name}_{t}"), format!("@apps theme:{t} {script}"));
+        }
+    }
+    add(
+        "remote_taken_dark".into(),
+        format!("@apps set:0x1405=1 {} goto:SoundCard wait:50 goto:Present wait:50", open("")),
+    );
+    // Ninety minutes and more, a three-digit slide.
+    add("remote_hours_dark".into(), format!("@apps {} ok next*110 wait:5405000", open("set:0x1501=4")));
+    for size in [1, 2] {
+        for (name, script) in [("connect", "goto:Remote wait:50".into()), ("idle", open(""))] {
+            add(format!("remote_{name}_text{size}"), format!("@apps theme:dark set:0x1001={size} {script}"));
+        }
     }
 }
 

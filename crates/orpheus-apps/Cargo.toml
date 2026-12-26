@@ -23,6 +23,7 @@ orpheus-books = { path = "../orpheus-books", optional = true }
 orpheus-seq = { path = "../orpheus-seq", optional = true }
 orpheus-jack = { path = "../orpheus-jack", optional = true }
 orpheus-ir = { path = "../orpheus-ir", optional = true }
+orpheus-hid = { path = "../orpheus-hid", optional = true }
 
 [dev-dependencies]
 orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
@@ -96,6 +97,12 @@ read-aloud = ["books", "screen-reader"]
 # browser build; not in the firmware's defaults (its feature `usb-audio`)
 # until the controller's isochronous endpoints are measured (UAC-0).
 sound-card = []
+# UI-6b presenter remote (05 §7.12): its screens (a row of the Bluetooth
+# app opens them), settings (the words 0x1580-0x1583), strings and
+# `RemoteService` over the reports of `orpheus-hid`. On in the simulator
+# and the browser build; off in the firmware (its feature `remote`) until
+# PG-4 makes room.
+remote = ["dep:orpheus-hid", "orpheus-ui/key-rules"]
 
 [lints]
 workspace = true

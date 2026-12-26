@@ -84,6 +84,7 @@ const BOOKS: &str = "set:books=on goto:Books wait:50 expect-screen:Books";
 const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen:Sequencer";
 const JACK: &str = "set:jack=on set:0x121D=1";
 const GRID: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 down ok wait:50 expect-screen:SeqGrid";
+const REMOTE: &str = "set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 expect-screen:Present";
 const DRIVE: &str = "down*2 next ok wait:100 expect-screen:UsbDrive";
 const GAMES: &str = "set:games=on set:gameseed=7 prev*3 ok wait:100 expect-screen:Games";
 
@@ -165,6 +166,11 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
             "sound card",
             "set:uachost=both goto:SoundCard wait:50 ok set:usb=host wait:200 expect-screen:SoundCard".into(),
         ),
+        ("remote", "goto:Remote wait:50 expect-screen:Remote".into()),
+        ("remote keys", "goto:RemoteKeys wait:50 expect-screen:RemoteKeys".into()),
+        ("remote key", "goto:RemoteKeys wait:50 ok wait:50 expect-screen:RemoteKey".into()),
+        ("presenting", format!("{REMOTE} ok next down wait:100 expect-screen:Present")),
+        ("presenting, no cable", format!("{REMOTE} ok set:usb=off wait:100 expect-screen:Present")),
         ("settings", "prev ok expect-screen:Settings".into()),
         ("choice", "prev ok down*2 ok down*3 ok expect-screen:Choice".into()),
         ("slider", "prev ok down*2 ok ok expect-screen:Slider".into()),

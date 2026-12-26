@@ -69,6 +69,8 @@ mod speech {
         });
     }
 }
+#[cfg(feature = "remote")]
+mod remote;
 mod state;
 mod tape;
 #[cfg(feature = "usb-audio")]

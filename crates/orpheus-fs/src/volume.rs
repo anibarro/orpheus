@@ -1134,6 +1134,17 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         Ok(true)
     }
 
+    /// Write back one dirty sector (with its FAT copies) and nothing else:
+    /// for a job that goes on writing and wants its later reads free of
+    /// write-backs. False if none was dirty. The volume stays marked dirty
+    /// until [`Volume::flush`] or [`Volume::flush_step`]'s last step.
+    pub async fn write_back_one(&mut self) -> Result<bool, D::Error> {
+        if self.read_only {
+            return Ok(false);
+        }
+        self.cache.flush_one(&mut self.dev).await
+    }
+
     /// Check the write prefix for a path.
     pub(crate) fn check_prefix(&self, path: &str) -> Result<(), D::Error> {
         if crate::dir::components(path).any(|c| c == "..") {

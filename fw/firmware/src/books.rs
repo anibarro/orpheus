@@ -17,7 +17,7 @@
 //! sectors read and ≤ 12 written, measured on FAT32 and exFAT images in
 //! `orpheus-books`): while a track plays, as chores of the card task with
 //! their measured needs (the [`Kind`]s are chore kinds `job:bwrite` …
-//! `job:blay`), each piece stopping at the chore's budget
+//! `job:blay`, `job:bindex`), each piece stopping at the chore's budget
 //! (`audio::piece_left` before each step), with no folder made (a folder's
 //! cluster is zeroed: 256 sectors on the owner's 128 KiB-cluster card; a
 //! missing folder waits for the music to stop) and no scratch (an EPUB

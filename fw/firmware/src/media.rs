@@ -110,11 +110,12 @@ pub const FIND_SETS: u32 = 16;
 /// unsorted folder, an Up next title, a games operation; then the Books
 /// card work's kinds from [`JOB_BOOKS`] on (`crate::books::kind`,
 /// `orpheus_books::shelf::Kind`: writes, the library search, reads, a
-/// conversion piece, a layout piece).
+/// conversion piece, a layout piece, the layout's index written).
 pub const JOB_KINDS: usize = 7 + orpheus_books::shelf::KINDS;
 pub const JOB_BOOKS: usize = 7;
 pub const JOB_NAMES: [&str; JOB_KINDS] = [
     "count", "index", "focus", "rows", "win", "qtitle", "games", "bwrite", "bscan", "bread", "bconv", "blay",
+    "bindex",
 ];
 const _: () = {
     let n = orpheus_books::shelf::KIND_NAMES;

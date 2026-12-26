@@ -687,19 +687,19 @@ impl<D: BlockDevice> Volume<'_, D> {
             let contig = f.flags & CONTIG != 0;
             let ts = (u32::from(d) << 16) | u32::from(t);
             let tenms = self.now.tenms();
-            self.exfat_set(f.loc, |e, s| {
-                s[1] = (s[1] & !3) | u8::from(first != 0) | if contig && first != 0 { 2 } else { 0 };
-                s[8..16].copy_from_slice(&valid.to_le_bytes());
-                s[20..24].copy_from_slice(&first.to_le_bytes());
-                s[24..32].copy_from_slice(&size.to_le_bytes());
-                if modified {
-                    e[4] |= ATTR_ARCHIVE;
-                    e[12..16].copy_from_slice(&ts.to_le_bytes());
-                    e[16..20].copy_from_slice(&ts.to_le_bytes());
-                    e[21] = tenms;
-                }
-            })
-            .await?;
+            let mut pair = self.exfat_pair(f.loc).await?;
+            let [e, s] = &mut pair;
+            s[1] = (s[1] & !3) | u8::from(first != 0) | if contig && first != 0 { 2 } else { 0 };
+            s[8..16].copy_from_slice(&valid.to_le_bytes());
+            s[20..24].copy_from_slice(&first.to_le_bytes());
+            s[24..32].copy_from_slice(&size.to_le_bytes());
+            if modified {
+                e[4] |= ATTR_ARCHIVE;
+                e[12..16].copy_from_slice(&ts.to_le_bytes());
+                e[16..20].copy_from_slice(&ts.to_le_bytes());
+                e[21] = tenms;
+            }
+            self.exfat_put(f.loc, &mut pair).await?;
         } else {
             let size32 = size.min(FAT_MAX) as u32;
             self.modify_entry(f.loc, |e| {

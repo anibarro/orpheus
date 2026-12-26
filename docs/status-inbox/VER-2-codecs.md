@@ -11,14 +11,14 @@ with the tests of the codec crates and the conformance crate.
 | Crate | Lines | Regions | Branches |
 |---|---|---|---|
 | mp3 | 89.4 → 99.4 | 89.9 → 99.9 | 80.9 → 98.3 |
-| alac | 93.1 → 99.4 | 93.4 → 98.8 | 77.7 → 96.4 |
+| alac | 93.1 → 99.4 | 93.4 → 98.8 | 77.7 → 96.3 |
 | flac | 91.0 → 98.8 | 91.1 → 99.9 | 78.9 → 99.6 |
 | speex | 88.0 → 97.7 | 89.4 → 99.2 | 80.4 → 100 |
 | wav | 94.4 → 99.9 | 91.1 → 100 | 84.4 → 100 |
 | vorbis | 95.4 → 98.8 | 92.4 → 98.8 | 81.6 → 96.0 |
-| wavpack | 95.8 → 99.5 | 94.9 → 100 | 90.3 → 100 |
+| wavpack | 95.8 → 99.5 | 94.9 → 99.9 | 90.3 → 99.7 |
 | ogg | 89.5 → 99.2 | 90.4 → 99.7 | 85.6 → 99.5 |
-| mp4 | 93.7 → 99.7 | 93.6 → 99.7 | 87.1 → 100 |
+| mp4 | 93.7 → 99.3 | 93.6 → 99.4 | 87.1 → 99.2 |
 | ape | 98.3 → 98.9 | 98.5 → 99.5 | 95.6 → 97.8 |
 | opus (container only) | 96.9 → 97.4 | 97.0 → 97.5 | 90.1 → 91.4 |
 | aac (not worked on) | 97.0 → 97.6 | 94.9 → 95.9 | 83.9 → 85.8 |
@@ -59,15 +59,31 @@ So no encoder's file here did. Seeks are not part of that comparison.
 
 ## Size and speed
 
-Both firmwares built, before → after, bytes of the per-block code:
-mp3-frame 9,034 → 8,868, flac-frame 6,242 → 6,254, vorbis-frame 10,820 →
-10,776, wavpack-frame 6,248 → 6,152, alac-frame 9,528 → 9,446, wav-frame
-6,786 → 6,522, opus-frame 3,658 → 3,622. The
-cycle model was **not** run again; the inner loops are the same source, except
-where a check that could never fail is gone.
+Bytes of the per-block code in the firmware, before → after: mp3-frame 9,034 →
+8,868, flac-frame 6,242 → 6,254, vorbis-frame 10,820 → 10,776, wavpack-frame
+6,248 → 6,234, alac-frame 9,528 → 9,478, wav-frame 6,786 → 6,522, opus-frame
+3,658 → 3,622, ape-frame 5,532 as before.
 
-Two guards in Vorbis' hot code that cannot fail stay: without them the bounds
-checks behind them come back, and the cluster grew by 126 B with 72 B free.
+Cycles a frame, decoding only, counted on the emulated Cortex-M4 of DSP-96
+(memory never waits; the player's figures decide), before → after:
+
+| File | Before | After |
+|---|---|---|
+| MP3, VBR q2, 44.1 kHz | 485.1 | 485.0 |
+| Vorbis q6, 48 kHz | 644.5 | 636.1 |
+| FLAC, blocks of 4,608 | 236.9 | 230.4 |
+| ALAC 16 bit / 24 bit, 96 kHz | 495.1 / 526.0 | 496.1 / 526.1 |
+| WavPack / hybrid 2.2 bit | 537.9 / 875.9 | 537.9 / 875.9 |
+| WAV 16 bit / 24 bit | 19.1 / 32.1 | 19.1 / 32.0 |
+| Speex wide band q10 | 1,181.5 | 1,166.2 |
+| Monkey's Audio fast, 16 bit | 552.8 | 552.8 |
+| A-law / µ-law WAV, 8 kHz mono | 30.4 / 26.5 | 34.3 / 32.5 |
+
+Slower: only A-law and µ-law, by 4 to 6 cycles a sample. The 16-bit ALAC
+file: 0.2 %. The measurement found two clean-ups that cost time although the
+code was smaller (WavPack 3 %, ALAC 24 bit 1 %); both are undone, and so are
+two in Vorbis that would have made its cluster 126 B larger, with 72 B free.
+Not counted: Opus (source as before) and Monkey's Audio at 24 bit.
 
 ## Not covered, and why
 
@@ -83,7 +99,9 @@ in that file:
 * mp3: `spill.get_mut` in `transpose_band_split` (the last band ends inside).
 * ogg `ranges`: `commit`'s missing page (a packet without a further header began
   on the current one); `?` in `peek_packets` (the header was just parsed).
-* mp4 `track`: `?` on the run just set; the arm `Want::Nothing`.
+* mp4 `track`: `?` on the run just set; the arm `Want::Nothing`; the ends of
+  `Want::Counts` without a run (`window` is only for a chunk there is).
+* wavpack `Pass::run`: `get_mut(c..)` with `c` below the channels.
 * ape: `table.get_mut` (the table has an entry for every stride); `first_chunk_mut`
   of a fixed array; `ended` with data left; `?` of the second quotient (reads
   zeros behind the end).

@@ -107,7 +107,7 @@ impl Pass {
         match *term {
             1..=18 => {
                 for (c, (w, h)) in [wa, wb].into_iter().zip(h).enumerate().take(ch) {
-                    let b = buf.get_mut(c..).unwrap_or_default();
+                    let Some(b) = buf.get_mut(c..) else { return };
                     if *term > 8 {
                         extrapolate(b, ch, *term == 18, w, d, h);
                     } else {

@@ -250,12 +250,12 @@ impl<'a> Track<'a> {
         Err(Go::Goto(pos))
     }
 
-    /// The next `stsc` run; [`Go::End`] if there is none.
-    fn next_run(&mut self, src: &dyn ByteSource) -> Result<(), Go> {
+    /// The next `stsc` run. `false`: there is none.
+    fn next_run(&mut self, src: &dyn ByteSource) -> Result<bool, Go> {
         let t = self.info.stsc;
         let r = self.run;
         if r.read >= t.count {
-            return Err(Go::End);
+            return Ok(false);
         }
         let last = r.read + 1 == t.count;
         let v = Self::entry(src, t.pos + 12 * u64::from(r.read), if last { 12 } else { 16 })?;
@@ -268,7 +268,7 @@ impl<'a> Track<'a> {
             per: v.u32_be(4).unwrap_or(0),
             before: r.before + u64::from(r.per) * u64::from(r.end - r.start),
         };
-        Ok(())
+        Ok(true)
     }
 
     /// Read on in the tables. `None`: go on.
@@ -297,7 +297,9 @@ impl<'a> Track<'a> {
                     self.window();
                     return Ok(());
                 }
-                self.next_run(src)?;
+                if !self.next_run(src)? {
+                    return Err(Go::End);
+                }
             },
             Want::Counts(mut k) => {
                 let total = self.info.stco.count - self.first.min(self.info.stco.count);
@@ -305,13 +307,17 @@ impl<'a> Track<'a> {
                     let c = self.first + k;
                     if c >= self.run.end {
                         self.want = Want::Counts(k);
-                        self.next_run(src)?;
+                        if !self.next_run(src)? {
+                            break;
+                        }
                         continue;
                     }
                     self.chunks[k as usize] = [0, self.run.per];
                     k += 1;
                 }
-                // (At least one: `window` is for a chunk there is.)
+                if k == 0 {
+                    return Err(Go::End);
+                }
                 self.have = k;
                 self.want = Want::Offsets(0);
             }

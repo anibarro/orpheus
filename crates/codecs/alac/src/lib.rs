@@ -239,8 +239,7 @@ impl AlacDecoder<'_> {
         let samples = if partial { r.field(32) } else { self.cfg.frame };
         // Every element of a frame has the same samples.
         // (16 low bits of 16 would leave none to code.)
-        if low > 16
-            || low >= self.cfg.depth
+        if low >= self.cfg.depth.min(17)
             || samples == 0
             || samples > self.cfg.frame
             || self.done > 0 && samples != self.samples

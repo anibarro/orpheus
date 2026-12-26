@@ -2412,7 +2412,7 @@ fn measure(b: &mut Blk<'_>, out: &mut PcmOut, block: &PcmBlock<'_>) -> bool {
         let asked = media::speed();
         if asked != out.keep.asked && asked > speed && tempo::is_some(&b.stretch) {
             // Too fast for this track, as found before.
-            media::player_update(|p| p.say(out.cap));
+            media::player_changed(|p| p.say(out.cap));
         }
         out.keep.asked = asked;
         try_out(out, speed, decoded);
@@ -2476,7 +2476,7 @@ fn slow_down(b: &Blk<'_>, out: &mut PcmOut, speed: u16) {
     let to = out.keep.trial.slower(speed, &orpheus_apps::settings::SPEEDS).min(200) as u8;
     out.cap = to;
     SLOW_UNDERRUNS.store(0, Ordering::Relaxed);
-    media::player_update(|p| {
+    media::player_changed(|p| {
         p.cap_speed(to);
         p.say(to);
     });
@@ -2931,7 +2931,7 @@ fn slower(b: &mut Blk<'_>, out: &mut PcmOut) -> bool {
 #[inline(never)]
 fn refused(b: &Blk<'_>, srv: &mut Server, why: &'static [u8]) -> Went {
     if b.info.rate > 48_000 {
-        media::player_update(|p| p.say(media::SAY_RATE));
+        media::player_changed(|p| p.say(media::SAY_RATE));
     }
     Went::End(failed(srv, b.driven, why))
 }
@@ -3224,7 +3224,7 @@ async fn play_file(
                         _ => 0,
                     };
                     if why != 0 && !st.gapless {
-                        media::player_update(|p| p.say(why));
+                        media::player_changed(|p| p.say(why));
                     }
                     return Err(u.reason().as_bytes());
                 }

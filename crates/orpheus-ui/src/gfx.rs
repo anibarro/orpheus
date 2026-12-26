@@ -12,6 +12,7 @@ use crate::color::{Color, blend};
 use crate::font::{
     FALLBACK_RECORD, FontId, Glyph, GlyphCache, GlyphSource, Style, TextSize, UI, fallback_glyph,
 };
+use crate::event::Instant;
 use crate::geom::Rect;
 use crate::icons::Icon;
 use crate::text::{for_each_visual, is_cjk, no_line_start};
@@ -180,6 +181,12 @@ pub struct Gfx<'a> {
     /// Off is also **reduced motion** (A11Y-2, 05 §7.14): the spinner
     /// stands still and blinking marks stay lit.
     pub motion: bool,
+    /// When a key last woke the screen: long texts go round again
+    /// ([`crate::widgets::marquee`]). Set by the shell's draw.
+    pub woke: Instant,
+    /// Under an open menu or dialog, which is not drawn again: nothing
+    /// moves there. Set by the shell's draw.
+    pub still: bool,
     /// UI text size (Settings › Accessibility › Text size, A11Y-2): the
     /// size lists, menus, dialogs, the strip and Now Playing draw in
     /// ([`Gfx::ui`]). Set by the shell's draw.
@@ -205,6 +212,8 @@ impl<'a> Gfx<'a> {
             fallback,
             pal,
             motion: true,
+            woke: Instant(0),
+            still: false,
             text: TextSize::Normal,
             org_x: 0,
             org_y: 0,
@@ -808,6 +817,8 @@ impl<'a> Gfx<'a> {
         let (mut ax, ay) = (x + self.org_x, y + self.org_y);
         let right = self.clip.right();
         let mut drawn = Rect::EMPTY;
+        #[cfg(feature = "text-trace")]
+        let under = self.trace_under(s, x, y, font);
         for_each_visual(s, |ch| {
             if ax >= right {
                 return false;
@@ -818,7 +829,29 @@ impl<'a> Gfx<'a> {
             true
         });
         self.dirty.add(drawn);
+        #[cfg(feature = "text-trace")]
+        if let Some((w, under)) = under {
+            let x0 = x + self.org_x;
+            let out = x0 < self.clip.x || x0 + w > self.clip.right() + 1;
+            crate::trace::add(s, font, drawn, self.clip, false, out, c, under);
+        }
         ax - self.org_x
+    }
+
+    /// The width of `s` and the colours under its start, middle and end.
+    #[cfg(feature = "text-trace")]
+    fn trace_under(&mut self, s: &str, x: i16, y: i16, font: FontId) -> Option<(i16, [Color; 3])> {
+        if !crate::trace::on() || s.trim().is_empty() {
+            return None;
+        }
+        let w = self.measure(s, font);
+        let (x0, y0) = (x + self.org_x, y + self.org_y);
+        let at = |g: &Self, dx: i16| {
+            let px = (x0 + dx).clamp(g.clip.x, g.clip.right() - 1);
+            let py = (y0 - 4).clamp(g.clip.y, g.clip.bottom() - 1);
+            g.px.get(Self::idx(px, py)).map_or(0, |p| *p)
+        };
+        Some((w, [at(self, 0), at(self, w / 2), at(self, w - 1)]))
     }
 
     /// Draw `s` aligned inside `[x, x + w)`; if it does not fit it is cut
@@ -840,6 +873,8 @@ impl<'a> Gfx<'a> {
         let (mut ax, ay) = (x + self.org_x, y + self.org_y);
         let mut drawn = Rect::EMPTY;
         let mut used = 0;
+        #[cfg(feature = "text-trace")]
+        let under = self.trace_under(s, x, y, font);
         for_each_visual(s, |ch| {
             let adv = self.advance_of(ch, font);
             if used + adv > budget {
@@ -853,6 +888,10 @@ impl<'a> Gfx<'a> {
         });
         let (_, r) = self.draw_char(ax, ay, '…', font, c);
         self.dirty.add(drawn.union(&r));
+        #[cfg(feature = "text-trace")]
+        if let Some((_, under)) = under {
+            crate::trace::add(s, font, drawn.union(&r), self.clip, true, false, c, under);
+        }
         used + ell
     }
 

@@ -31,7 +31,8 @@ use crate::widgets::bars::{
     mini_player_overflow,
 };
 use crate::widgets::dialog::{Dialog, DialogResult};
-use crate::widgets::list::{ListCx, marquee_offset};
+use crate::widgets::list::ListCx;
+use crate::widgets::marquee::{Marquee, text_id};
 use crate::widgets::overlay::{Toast, VOLUME_MS, VolumeOverlay};
 
 /// What the shell needs from the system, beyond what screens use.
@@ -125,10 +126,6 @@ enum StripKey {
     Mini { hash: u32, playing: bool, progress: u16, scroll: i16 },
 }
 
-fn hash(s: &str) -> u32 {
-    s.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
-}
-
 /// Ticks are delivered at this period while anything animates.
 pub const TICK_MS: u32 = 33;
 /// The UI looks at least this often.
@@ -197,9 +194,11 @@ pub struct Shell<T, S: ?Sized> {
     /// `mic_wanted` at the last [`Shell::mic_wakes`].
     mic_was: bool,
     strip_drawn: StripKey,
-    strip_since: Instant,
-    strip_hash: u32,
-    strip_scrolls: bool,
+    /// The mini player's title.
+    strip_title: Marquee,
+    /// When a key last woke the screen; a key came while it was dark.
+    woke: Instant,
+    dark_key: bool,
     modal_fresh: bool,
     now: Instant,
     /// [`System::list_roll_around`], read at each key.
@@ -260,9 +259,9 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             mic_drawn: false,
             mic_was: false,
             strip_drawn: StripKey::None,
-            strip_since: now,
-            strip_hash: 0,
-            strip_scrolls: false,
+            strip_title: Marquee::new(),
+            woke: now,
+            dark_key: false,
             modal_fresh: false,
             now,
             roll: svc.list_roll_around(),
@@ -356,7 +355,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             || self.toast.is_some()
             || self.volume.is_some()
             || self.sheet.as_ref().is_some_and(MenuSheet::wants_ticks)
-            || (self.strip_scrolls && svc.mini_player().is_some())
+            || (self.strip_title.runs() && svc.mini_player().is_some())
     }
 
     /// A key event from the [`KeyMapper`](crate::input::KeyMapper).
@@ -367,6 +366,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     #[inline(never)]
     pub fn key(&mut self, svc: &mut S, k: Key, p: KeyPhase, now: Instant) -> Requests {
         self.now = now;
+        self.dark_key |= !self.gate.screen_on;
         self.roll = svc.list_roll_around();
         let mut req = Requests::default();
         #[cfg(feature = "key-rules")]
@@ -688,6 +688,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.replace_top(e.id);
         let mut cx = Cx { svc, ui: &mut self.ui, now, roll: self.roll };
         self.top.enter(&mut cx, e.arg);
+        // Round again on the new screen, or not there at all (Now Playing).
+        self.strip_title = Marquee::new();
         if restore {
             self.top.restore(&mut cx, &e.resume);
         }
@@ -778,8 +780,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
         g.text = text;
         let now = self.now;
+        if core::mem::take(&mut self.dark_key) {
+            self.woke = now;
+        }
+        g.woke = self.woke;
         let wants = self.top.wants();
         let modal = self.sheet.is_some() || self.dialog.is_some();
+        g.still = modal;
         let full = wants.full_screen;
         let content = if full {
             SCREEN
@@ -849,6 +856,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             self.toast_drawn = false;
             self.volume_drawn = false;
         }
+        g.still = false;
         if let Some(s) = self.sheet.as_mut() {
             s.draw(g, now);
         }
@@ -933,21 +941,16 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         let mini = if is_player { None } else { svc.mini_player() };
         let key = match (&mini, use_) {
             (Some(m), _) => {
-                let h = hash(m.title);
-                if h != self.strip_hash {
-                    self.strip_hash = h;
-                    self.strip_since = now;
-                }
-                let over = if g.motion { mini_player_overflow(g, m.title) } else { 0 };
-                self.strip_scrolls = over > 0;
-                let scroll = marquee_offset(now.since(self.strip_since), over);
+                let h = text_id(m.title);
+                let over = mini_player_overflow(g, m.title);
+                let scroll = self.strip_title.show(g, h, over, now);
                 StripKey::Mini { hash: h, playing: m.playing, progress: m.progress, scroll }
             }
-            (None, StripUse::Hint(h)) => StripKey::Hint(hash(h)),
+            (None, StripUse::Hint(h)) => StripKey::Hint(text_id(h)),
             _ => StripKey::Blank,
         };
         if !matches!(key, StripKey::Mini { .. }) {
-            self.strip_scrolls = false;
+            self.strip_title.rest();
         }
         if key == self.strip_drawn {
             return;

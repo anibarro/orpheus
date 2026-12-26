@@ -125,7 +125,8 @@ option).
   vertically centred. Right: value text, chevron `›` for sub-levels, or a
   toggle/radio glyph. The focused row is a filled rounded rectangle in the
   accent colour with the text in the on-accent colour; long focused text
-  scrolls (marquee starts after 800 ms, 30 px/s, pauses 1 s at each end).
+  scrolls (marquee starts after 800 ms, 30 px/s, pauses 1 s at each end)
+  three times, then stands still at its beginning with "…" (UI-7, below).
   A 2 px scroll indicator on the right edge appears when the list overflows.
 * **Fonts** (see 02-architecture §"Fonts"):
   * UI: proportional bitmap, 12 px cap-to-descender box, Latin + Latin
@@ -156,6 +157,21 @@ option).
   mirrored panel rows and turned back (`orpheus_ui::gfx::turn_band`), so the
   frame buffer stays upright for drawing and screenshots; the key mapper
   swaps Up/Down and Prev/Next. Held off under a host test's look.
+
+**As built (UI-7, 2026-12-26): long texts rest.** One place decides
+whether a text moves, `orpheus_ui::widgets::marquee::Marquee`; the lists
+and menus, the mini player, Now Playing's names line and the radio's text
+line keep one each. A text goes round three times (`ROUNDS`), then stands
+still. It starts again when the text changes, its row gets the focus, the
+screen (or Now Playing's view) is entered, or a key wakes the screen
+(`Gfx::woke`). At rest nothing asks for `Event::Tick`, so the UI loop rests
+a second at a time (`shell::rest_ms`); nor does a text under an open menu or
+dialog, which is not redrawn (`Gfx::still`), a text with Animations off, or
+a mini player that the screen does not show. Before, any long title kept the
+loop at 30 ticks a second: 16–18 wake-ups and 2,100–2,900 code lines a second and
+288 MHz instead of 96 on the player with the screen on, paused as well.
+Tests: `sim/tests/marquee.rs` counts the ticks. Not yet measured on the
+player.
 
 ## 5. Toolkit (crate `orpheus-ui`)
 
@@ -525,8 +541,8 @@ point of the change. Swapping two UI elements."
   the bold face (the file name when the file has no title tag, as
   before); the title alone when there is no artist. Wider than 116 px it is
   a marquee with the list's timing (`marquee_offset`: starts 800 ms after
-  the track appears, 30 px/s, 1 s pauses at each end), restarted with each
-  track; at rest it ends in "…" (whole glyphs, `text_in` on the piece that
+  the track appears, 30 px/s, 1 s pauses at each end, three rounds),
+  restarted with each track; at rest it ends in "…" (whole glyphs, `text_in` on the piece that
   does not fit). With Animations off or Battery saver (reduced motion,
   §7.14) it stays at rest. Only the line (content y 57–75) is redrawn as
   it moves; the progress row is redrawn only when its second, bar or state

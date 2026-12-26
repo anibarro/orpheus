@@ -1034,13 +1034,13 @@ fn dot<const CH: usize, const N: usize>(a: &[i16], b: &[i16]) -> i64 {
 /// What [`Tempo`] feeds from and to (the firmware's block writer, the
 /// simulator's engine).
 pub trait TempoSink {
-    /// The block's samples from `from` on through the DSP chain as 16-bit
-    /// samples at the output rate into `dst`
-    /// ([`crate::Chain::process_to16`]): the samples used (0: the block is
-    /// over) and those written.
+    /// The block's samples from `from` on as 16-bit samples at the output
+    /// rate into `dst` ([`crate::Chain::to16`]): the samples used (0: the
+    /// block is over) and those written.
     fn source(&mut self, from: usize, dst: &mut [i16]) -> (usize, usize);
-    /// A piece of output before its frames are written (what is not to be
-    /// stretched is mixed here: speech, the key click).
+    /// A piece of output before its frames are written: the DSP chain
+    /// ([`crate::Chain::after_stretch`]), then what is not to be
+    /// stretched (speech, the key click).
     fn piece(&mut self, s: &mut [i16]);
     /// One frame. True: wait for room before the next one.
     fn frame(&mut self, f: &[i16]) -> bool;
@@ -1048,7 +1048,7 @@ pub trait TempoSink {
 
 /// Feeds one decoder block through a [`Stretch`] to the output, in the
 /// manner of `orpheus_audio::pcm::Feeder` (which it stands in for while the
-/// speed is not 1×): the scratch's first third holds processed source, the
+/// speed is not 1×): the scratch's first third holds source, the
 /// rest a piece of output. Slower than 1× a block makes more output than it
 /// has samples, so the scratch bounds the piece, not the block.
 ///
@@ -1057,7 +1057,7 @@ pub trait TempoSink {
 pub struct Tempo {
     /// Samples of the block taken so far.
     next: usize,
-    /// Processed source in the scratch, and how much of it is taken.
+    /// Source in the scratch, and how much of it is taken.
     got: usize,
     used: usize,
     /// Output in the scratch, and how much of it is written.

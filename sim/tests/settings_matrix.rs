@@ -77,7 +77,7 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("Radio", "next*2 ok wait:1100 expect-screen:Radio".into()),
         (
             "RadioPresets",
-            "set:presets=demo set:radio=94700 next*2 ok wait:1100 menu down ok wait:100 expect-screen:RadioPresets"
+            "set:presets=demo set:radio=94700 next*2 ok wait:1100 menu down ok wait:1300 expect-screen:RadioPresets"
                 .into(),
         ),
         ("Bluetooth", "next*3 ok wait:100 expect-screen:Bluetooth".into()),
@@ -790,6 +790,26 @@ mod effects {
         };
         assert_eq!(midi(7), midi(3), "MIDI at 1×");
         assert_eq!(midi(7).0, 3000);
+    }
+
+    /// A track the player cannot decode at the chosen speed goes on at the
+    /// nearest that works (DSP-96; `set:speedcap` stands for the player's
+    /// measurement): the place moves by that, the menu shows it, and slower
+    /// choices are as ever.
+    #[test]
+    fn a_speed_too_fast_for_the_track() {
+        let at = |v: i16, cap: &str| {
+            let mut s = sim(&format!("set:0x0206={v} set:queue=takk wait:200 {cap} set:pos=10000"));
+            run(&mut s, "wait:10000");
+            let at = s.sys.media.state().position_ms;
+            run(&mut s, "goto:NowPlaying wait:100 menu down*6 wait:300");
+            s.draw();
+            (at, fnv(s.fb.iter().copied()))
+        };
+        assert_eq!(at(7, "set:speedcap=150").0, 25_000);
+        for v in 0..8i16 {
+            assert_eq!(at(v, "set:speedcap=150"), at(v.min(6), ""), "{v}");
+        }
     }
 
     /// Settings › Playback › Auto-bookmark long files (0x0207): a podcast

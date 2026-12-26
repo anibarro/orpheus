@@ -125,7 +125,8 @@ option).
   vertically centred. Right: value text, chevron `›` for sub-levels, or a
   toggle/radio glyph. The focused row is a filled rounded rectangle in the
   accent colour with the text in the on-accent colour; long focused text
-  scrolls (marquee starts after 800 ms, 30 px/s, pauses 1 s at each end).
+  scrolls (marquee starts after 800 ms, 30 px/s, pauses 1 s at each end)
+  three times, then stands still at its beginning with "…" (UI-7, below).
   A 2 px scroll indicator on the right edge appears when the list overflows.
 * **Fonts** (see 02-architecture §"Fonts"):
   * UI: proportional bitmap, 12 px cap-to-descender box, Latin + Latin
@@ -156,6 +157,21 @@ option).
   mirrored panel rows and turned back (`orpheus_ui::gfx::turn_band`), so the
   frame buffer stays upright for drawing and screenshots; the key mapper
   swaps Up/Down and Prev/Next. Held off under a host test's look.
+
+**As built (UI-7, 2026-12-26): long texts rest.** One place decides
+whether a text moves, `orpheus_ui::widgets::marquee::Marquee`; the lists
+and menus, the mini player, Now Playing's names line and the radio's text
+line keep one each. A text goes round three times (`ROUNDS`), then stands
+still. It starts again when the text changes, its row gets the focus, the
+screen (or Now Playing's view) is entered, or a key wakes the screen
+(`Gfx::woke`). At rest nothing asks for `Event::Tick`, so the UI loop rests
+a second at a time (`shell::rest_ms`); nor does a text under an open menu or
+dialog, which is not redrawn (`Gfx::still`), a text with Animations off, or
+a mini player that the screen does not show. Before, any long title kept the
+loop at 30 ticks a second: 16–18 wake-ups and 2,100–2,900 code lines a second and
+288 MHz instead of 96 on the player with the screen on, paused as well.
+Tests: `sim/tests/marquee.rs` counts the ticks. Not yet measured on the
+player.
 
 ## 5. Toolkit (crate `orpheus-ui`)
 
@@ -217,6 +233,38 @@ pub trait Screen {
 | `VolumeOverlay` | Large number + bar, 1.2 s; draws over anything, including full-screen content |
 | `Tabs` | Up to 4 labelled tabs under the status bar; Prev/Next switch |
 | `BigValue` | Large-numeral field with unit and caption (clock, steps, frequency) |
+
+**As built (OTP-2b, 2026-12-25): `TextEntry`** (`orpheus_ui::widgets::
+text_entry`). The caller owns the text (`TextBuf<N>`, wiped when dropped,
+cleared or shortened) and passes it with each key and each draw; the widget
+holds only the cursor. It knows nothing of its caller, so playlist names and
+renamed files can use it (`Charset::FileName`; strings `Type…`, `Discard…`
+behind `orpheus-apps`' feature `text-entry`).
+
+* 4 × 10 keys. Letters (`a`–`z . - _ @`), numbers, symbols: every printable
+  ASCII character can be typed. Bottom row: shift (one letter; twice: lock;
+  on the other layers: back to letters), the other layer, space, caret left
+  and right, delete, cancel, done. Base32: one layer, `A`–`Z 2`–`7`.
+* Up/Down/Prev/Next move and go round the edges, also held; OK presses the
+  key; **hold OK = done** (on the delete key: delete everything); Back
+  deletes before the caret, on an empty field it cancels; Menu switches the
+  layer (`Wants::menu_key`). Hold Back and hold Menu stay the shell's.
+* Limits: bytes (the buffer), fewest characters (`min`). `FileName` dims and
+  refuses `" * / : < > ? \ |` and control characters, and at the end a name
+  that is empty or ends with a dot or a space (what `orpheus-fs` refuses;
+  a test compares the two).
+* Cancel tells the caller, which typed into a copy and keeps the old value;
+  changed text is asked about ("Discard the text?").
+* **Masked**: dots; the character just typed is shown for 1 s or until the
+  next key.
+* **Screen reader**: the prompt, the text (a masked one only as "5
+  characters", the revealed one included) and the key under the cursor. The
+  focused key **is** spoken in a masked field, as on the PIN pad: without it
+  the field cannot be used blind. Whoever listens hears where the cursor
+  goes, not which key is pressed; use earphones.
+* Large text: the 16 px face (both sizes: ten keys a row leave no more).
+* Not built: accented letters and other scripts (a text that has them keeps
+  them and is edited by the character).
 
 **As built (UI-8, 2026-11-24): list roll-around.** The setting is
 Settings › Display › List roll-around (`0x030C`, toggle, **on by default**,
@@ -494,8 +542,10 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   whose decoder leaves the stretch no memory (04 §5.1 lists them), play at 1×
   and the row then shows 1.0× (`PlayerState::fixed_speed`). In the firmware
   Speed is its feature `speed`, off by default until PG-4 (04 §5.1): the
-  player does not offer it yet. A decoder that does not keep up at a faster
-  speed plays the rest of its track at 1×, and the row says so.
+  player does not offer it yet. A track whose decoder does not keep up goes on
+  at the nearest lower speed that works, with a notice ("Too fast, now 1.5×"),
+  and the row shows that speed (`PlayerState::max_speed`; DSP-96). One whose
+  sample rate asks too much is skipped with "kHz rate too high".
   The setting is kept and applies to the next track that can be stretched.
 * **Skips and seeks** fade out and in over 10 ms.
 * **Levels** shows the sound being played, on the player and in the
@@ -525,8 +575,8 @@ point of the change. Swapping two UI elements."
   the bold face (the file name when the file has no title tag, as
   before); the title alone when there is no artist. Wider than 116 px it is
   a marquee with the list's timing (`marquee_offset`: starts 800 ms after
-  the track appears, 30 px/s, 1 s pauses at each end), restarted with each
-  track; at rest it ends in "…" (whole glyphs, `text_in` on the piece that
+  the track appears, 30 px/s, 1 s pauses at each end, three rounds),
+  restarted with each track; at rest it ends in "…" (whole glyphs, `text_in` on the piece that
   does not fit). With Animations off or Battery saver (reduced motion,
   §7.14) it stays at rest. Only the line (content y 57–75) is redrawn as
   it moves; the progress row is redrawn only when its second, bar or state
@@ -1288,6 +1338,23 @@ threat model in 06-connectivity §"Authenticator".
   the Time zone setting), labelled "UTC" (it showed the local time with
   that label until 2026-11-27, `regress_auth_time_check_shows_utc`);
   offset, synchronisation and drift are not shown.
+* *As built (OTP-2b, 2026-12-25), behind the feature `otp-entry`: off in the
+  firmware until the room plan is done, in the simulator with `set:otpentry=on`.*
+  Menu › **Add by hand…**: site, name, secret (masked; its characters are
+  counted; spaces and case do not matter), then a form with type, digits,
+  period and algorithm, then **the code, before anything is saved**, to
+  compare with another device or the site. Without a clock a time-based
+  account can be saved unchecked. A counter-based one shows the code of
+  counter 0 and is saved at 1 (a code is never shown twice); another start
+  is only possible by import. **Rename…** changes site and name. A twin or a
+  full vault is refused with the text kept.
+  **Passphrase**: set-up asks "PIN or passphrase?" (PIN focused); Menu › Use
+  passphrase… / New passphrase… / Use a PIN…, each after the present one. 12–64 ASCII characters, at
+  least 5 different ones, not digits only; typed twice. Same back-off and
+  relock as the PIN; the text typed is gone after a wrong one. What is typed
+  lives in the service (`orpheus_apps::auth_draft`), survives the quick
+  panel and Home, and is wiped when the vault locks, when the screen goes
+  off, after 60 s without a key and before a reboot into ADFU.
 * Codes depend on correct UTC. The clock can be set from the host tool, from
   RDS clock time, or by hand; the app shows a warning strip if the RTC lost
   power since the last set.

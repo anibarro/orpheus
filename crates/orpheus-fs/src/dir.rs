@@ -730,6 +730,13 @@ fn lfn_entry(name: &str, seq: u8, last: bool, cksum: u8) -> [u8; 32] {
 }
 
 /// Validate a new name; returns its UTF-16 length.
+/// `name` can be given to a file or directory (every operation that makes
+/// a name checks it): for a screen that lets the user type one.
+#[must_use]
+pub fn name_ok(name: &str) -> bool {
+    validate_name::<()>(name).is_ok()
+}
+
 fn validate_name<E>(name: &str) -> Result<usize, E> {
     if name.is_empty() || name == "." || name == ".." {
         return Err(Error::InvalidName);

@@ -17,7 +17,7 @@ golden images in `sim/golden/`.
 | `nav` | `Screen` and `ScreenSet` traits, `Nav`, `Cx`, `Wants`, `Dirty`, `Resume`, the 8-entry `NavStack`. |
 | `shell` | `Shell`: owns the stack, the top screen and the overlays; applies the global key grammar (05 §3); draws status bar, content, strip and overlays, only where something changed. `System` trait for what the shell needs from the firmware. |
 | `menu` | `MenuBuilder` (what a screen offers) and `MenuSheet` (the bottom sheet: actions, toggles, radio groups, sub-menus, value rows). |
-| `widgets` | `list::ListView` (virtual, `ListSource`, headers, icons, values, chevron/toggle/radio/check accessories, placeholders, marquee, letter jump, scroll indicator), `dialog::Dialog`, `overlay::{Toast, VolumeOverlay}`, `bars` (status bar, hint strip, mini-player), `misc` (`draw_progress`, `draw_spinner`, `draw_big_value`). `Slider`, `Picker`, `Tabs`, `Meter` and `TextEntry` are not written yet (UI-2…UI-6). |
+| `widgets` | `list::ListView` (virtual, `ListSource`, headers, icons, values, chevron/toggle/radio/check accessories, placeholders, marquee, letter jump, scroll indicator), `dialog::Dialog`, `overlay::{Toast, VolumeOverlay}`, `bars` (status bar, hint strip, mini-player), `misc` (`draw_progress`, `draw_spinner`, `draw_big_value`), `text_entry` (`TextEntry`, the on-screen keyboard over a caller-owned, wiped `TextBuf`). `Slider`, `Picker`, `Tabs` and `Meter` are not written yet (UI-2…UI-6). |
 
 ## API for wiring the firmware
 

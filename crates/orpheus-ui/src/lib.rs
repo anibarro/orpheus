@@ -25,6 +25,8 @@ pub mod nav;
 pub mod shell;
 pub mod text;
 pub mod theme;
+#[cfg(feature = "text-trace")]
+pub mod trace;
 pub mod widgets;
 
 pub use color::Color;

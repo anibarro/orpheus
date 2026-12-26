@@ -20,6 +20,9 @@ use adversarial::{config, seeds, sweep};
 const HEAD_OTP_URI: usize = 64;
 /// Head bytes swept for `otp_vault`.
 const HEAD_OTP_VAULT: usize = 64;
+/// Head bytes swept for `otp_journal`: the flags, the operations and the
+/// first fields of the journal's header (magic, version, parameters).
+const HEAD_OTP_JOURNAL: usize = 36;
 
 #[test]
 fn otp_uri_seeds_swept() {
@@ -34,5 +37,18 @@ fn otp_vault_seeds_swept() {
     for (name, s) in seeds("otp_vault") {
         eprintln!("{name}");
         sweep(&s, 0, HEAD_OTP_VAULT, bodies::otp_vault);
+    }
+}
+
+#[test]
+fn otp_journal_seeds_swept() {
+    // The fourteen `cut-*` seeds differ in one byte: one of them is enough
+    // (each run derives several keys).
+    for (name, s) in seeds("otp_journal") {
+        if name.contains("cut-") && !name.ends_with("cut-7") {
+            continue;
+        }
+        eprintln!("{name}");
+        sweep(&s, 0, HEAD_OTP_JOURNAL, bodies::otp_journal);
     }
 }

@@ -1,6 +1,8 @@
 //! Now Playing › Speed on the player (0x0206; AU-6; feature `speed`, whose
 //! stand-in without it is in `audio.rs`): the time stretch
-//! (`orpheus_dsp::stretch`) between the DSP chain and the PCM ring.
+//! (`orpheus_dsp::stretch`) between the decoder and the DSP chain, which works
+//! on what comes out of it (DSP-96: before it, the equaliser ran over twice
+//! the sound at 2×).
 //!
 //! Its state lives at the end of the decoder arena's spare part, up to
 //! 4 KiB; file I/O keeps `SPARE`. [`state`] is the one place that hands the
@@ -12,14 +14,14 @@
 //! [`PcmOut::tempo`] says that the state holds sound of the current output:
 //! it lives on across a gapless join (`play_file`), is played out where the
 //! output ends ([`run_out`]) and dropped where it stops (`PcmOut::stop`).
-//! Speech and the key click are mixed after the stretch, at their own
-//! speed.
+//! Speech and the key click are mixed after both, at their own speed.
 
+use orpheus_dsp::Chain;
 use orpheus_dsp::stretch::{self, SPEED_ONE, Stretch, Tempo, TempoSink};
 
 use super::{
-    Beside, CLICK_AT, Fed, Ordering, PIECE_WORDS, PcmBlock, PcmOut, SPARE, Spare, beside_decoder, click_mix,
-    media, speech,
+    Beside, CHAIN, CLICK_AT, Fed, Ordering, PIECE_WORDS, PcmBlock, PcmOut, SPARE, Spare, beside_decoder,
+    click_mix, speech,
 };
 
 /// Samples of the piece buffer the feeder uses (all of it).
@@ -62,38 +64,28 @@ pub(super) fn keeps(s: &mut Held<'_>) -> bool {
     Stretch::find(s).is_some()
 }
 
-/// No stretch for the rest of this track (`slower`: the decoder does not
-/// keep up). What it holds (under 0.1 s) is dropped: the output has just
-/// run dry.
-pub(super) fn give_up(out: &mut PcmOut, s: &mut Held<'_>) {
-    off(out);
-    *s = &mut [];
-}
-
 /// The next block goes through the stretch.
 #[inline(always)]
 pub(super) fn wanted(out: &PcmOut, s: &Held<'_>) -> bool {
-    is_some(s) && (out.tempo || media::speed() != SPEED_ONE)
+    is_some(s) && (out.tempo || out.speed() != SPEED_ONE)
 }
 
 struct Pieces<'a, 'b> {
     out: &'a mut PcmOut,
-    /// The decoder's block and the chain over it; none when the stretch only
-    /// plays out.
-    src: Option<(&'a mut orpheus_dsp::Chain, &'a PcmBlock<'b>)>,
+    chain: &'a mut Chain,
+    /// The decoder's block; none when the stretch only plays out.
+    src: Option<&'a PcmBlock<'b>>,
     stereo: bool,
     frames: &'a mut u32,
 }
 
 impl TempoSink for Pieces<'_, '_> {
     fn source(&mut self, from: usize, dst: &mut [i16]) -> (usize, usize) {
-        match &mut self.src {
-            Some((chain, block)) => chain.process_to16(block, from, dst),
-            None => (0, 0),
-        }
+        self.src.map_or((0, 0), |block| self.chain.to16(block, from, dst))
     }
 
     fn piece(&mut self, s: &mut [i16]) {
+        self.chain.after_stretch(s);
         let (n, ch) = (s.len(), 1 + usize::from(self.stereo));
         if CLICK_AT.load(Ordering::Relaxed) != u32::MAX {
             click_mix(s, n, ch, orpheus_dsp::click::mix_i16);
@@ -125,10 +117,10 @@ fn fresh(mem: &mut [u8]) -> Option<Stretch<'_>> {
 /// The stretch made ready for the next block (a new one when the speed has
 /// just left 1×). None: no memory, or a format it cannot take.
 #[inline(never)]
-fn ready<'m>(out: &mut PcmOut, chain: &orpheus_dsp::Chain, mem: &'m mut [u8]) -> Option<Stretch<'m>> {
+fn ready<'m>(out: &mut PcmOut, chain: &Chain, mem: &'m mut [u8]) -> Option<Stretch<'m>> {
     let mut s = if out.tempo { Stretch::find(mem) } else { fresh(mem) }?;
     out.tempo = s.set_format(chain.output_rate(), usize::from(chain.format().channels));
-    s.set_speed(media::speed());
+    s.set_speed(out.speed());
     out.tempo.then_some(s)
 }
 
@@ -137,7 +129,7 @@ fn ready<'m>(out: &mut PcmOut, chain: &orpheus_dsp::Chain, mem: &'m mut [u8]) ->
 /// the plain way (what the stretch held has been written).
 pub(super) async fn block<'b>(
     out: &mut PcmOut,
-    chain: &mut orpheus_dsp::Chain,
+    chain: &mut Chain,
     s: &mut Held<'_>,
     spare: &mut Spare<'_>,
     block: PcmBlock<'b>,
@@ -154,8 +146,8 @@ pub(super) async fn block<'b>(
         s.end();
     }
     let ratio = rate / chain.output_rate().max(1);
-    let src = if plain { None } else { Some((chain, &block)) };
-    run(&mut s, spare, &mut Pieces { out: &mut *out, src, stereo, frames }).await;
+    let src = if plain { None } else { Some(&block) };
+    run(&mut s, spare, &mut Pieces { out: &mut *out, chain, src, stereo, frames }).await;
     if plain {
         off(out);
         return Err(block);
@@ -184,33 +176,36 @@ async fn run(s: &mut Stretch<'_>, spare: &mut Spare<'_>, p: &mut Pieces<'_, '_>)
 
 /// The output ends (a track's end, a faded pause) or goes on without the
 /// stretch (a gapless next track that leaves it no room): what it holds is
-/// played.
-pub(super) async fn run_out(out: &mut PcmOut, s: &mut Held<'_>, spare: &mut Spare<'_>) {
+/// played, through the chain (whose format is still the track's).
+pub(super) async fn run_out(out: &mut PcmOut, chain: &mut Chain, s: &mut Held<'_>, spare: &mut Spare<'_>) {
     if !off(out) {
         return;
     }
     let Some(mut s) = Stretch::find(s) else { return };
     s.end();
     let stereo = s.channels() == 2;
-    run(&mut s, spare, &mut Pieces { out, src: None, stereo, frames: &mut 0 }).await;
+    run(&mut s, spare, &mut Pieces { out, chain, src: None, stereo, frames: &mut 0 }).await;
 }
 
 /// [`run_out`] between two decoders.
-pub(super) async fn run_out_in(out: &mut PcmOut, arena: &mut [u8]) {
+pub(super) async fn run_out_in(out: &mut PcmOut, chain: &mut Chain, arena: &mut [u8]) {
     if let Some((mut s, mut spare)) = alone(arena) {
-        run_out(out, &mut s, &mut spare).await;
+        run_out(out, chain, &mut s, &mut spare).await;
     }
 }
 
 /// The output's natural end: what the stretch holds, then
 /// [`PcmOut::finish`].
-pub(super) async fn finish(out: &mut PcmOut, s: &mut Held<'_>, spare: &mut Spare<'_>) {
-    run_out(out, s, spare).await;
+pub(super) async fn finish(out: &mut PcmOut, chain: &mut Chain, s: &mut Held<'_>, spare: &mut Spare<'_>) {
+    run_out(out, chain, s, spare).await;
     out.finish().await;
 }
 
 /// [`finish`] between two decoders.
 pub(super) async fn finish_in(out: &mut PcmOut, arena: &mut [u8]) {
-    run_out_in(out, arena).await;
+    // SAFETY: initialised at the start of the audio task, which is the only
+    // user; between two files nobody holds it.
+    let chain = unsafe { (*(&raw mut CHAIN)).assume_init_mut() };
+    run_out_in(out, chain, arena).await;
     out.finish().await;
 }

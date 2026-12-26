@@ -345,7 +345,10 @@ impl<const N: usize> SoftCascade<N> {
         let frames = (buf.len() / CH) as u32;
         let used = &mut buf[..frames as usize * CH];
         for s in &mut self.sec {
-            if s.left == 0 && s.k == ID_K {
+            // Spelled out: `==` on arrays calls `memcmp`, for all twelve
+            // sections of every chunk.
+            let [b0, b1, b2, a1, a2] = s.k;
+            if s.left == 0 && b0 == UNITY && b1 | b2 | a1 | a2 == 0 {
                 s.cold = true;
                 continue;
             }

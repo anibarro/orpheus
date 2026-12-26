@@ -34,11 +34,12 @@ const PYTHON: &str = "ORPHEUS_UNICORN_PYTHON";
 
 /// The banked functions the emulator runs to their end, with the results
 /// of the host's own versions (`bankrun.py`, `functions`).
-const REAL: [(&str, &str); 4] = [
+const REAL: [(&str, &str); 5] = [
     ("games_crc32", "orpheus_games::save::crc32"),
     ("pictures_ycc", "orpheus_img::jpeg::ycc"),
     ("books_name_hash", "orpheus_books::zip::name_hash"),
-    ("system_sha1_update", "sha1::Sha1 as digest::Update>::update"),
+    ("auth_sha1_update", "sha1::Sha1 as digest::Update>::update"),
+    ("system_sha256_update", "sha2::Sha256 as digest::Update>::update"),
 ];
 
 /// Where the long branch at `pc` leads, if it is one.

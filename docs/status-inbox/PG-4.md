@@ -5,9 +5,9 @@ Design and as-built description: docs/plan/02-architecture.md §3.7.
 ## What was done
 
 * **Code banks.** The last 16 of the 128 code pages are a window that up to 15
-  groups of code share. Five are used: `books`, `games`, `pictures`, `system`
-  (authenticator, updates, storage care, USB Drive, Bluetooth and clock
-  screens, steps) and `dev` (the developer channel's tests).
+  groups of code share. Six are used: `books`, `games`, `pictures`, `auth`
+  (authenticator, vault, USB keyboard), `system` (updates, storage care, USB
+  Drive, Bluetooth and clock screens, steps) and `dev` (the developer channel's tests).
 * **On in the firmware now**: `playlists`, `wavpack`, `ape`, `alac`, `aac`,
   `mp4`, `speed`, `photos`. Still off: `jack` with `ir` (see below), `remote`
   and `usb-audio`.
@@ -128,6 +128,67 @@ the level display; small functions that share a line.
 `wav-fill` had cost 7 KB: it held `create_entry` (7,780 B, `[cold]`) in the
 code window.
 
+## Step 1: the bank `auth` (2026-12-26)
+
+With `wp/otp2` at `89b76b5c` (the vault's journal always on; `otp-entry` a
+feature, off), `integration-2026-12` at `561f5d89` and `wp/device` at
+`c99e1b92`. The authenticator, its vault and the USB keyboard left `system`.
+
+| | Bytes | Pages of 16 |
+|---|---|---|
+| `auth` | 46,950 | 6 |
+| `system` | 49,534 | 7 |
+
+| | Before (`76ea3b41`) | Step 1 |
+|---|---|---|
+| Room for code | 66,124 B | 65,926 B |
+| Common code pages free | 8 | 8 |
+| Resident | 59,296 B | 59,408 B |
+| `.bss` | 139,752 B | 139,752 B |
+| Stack margin | 13,388 B | 13,604 B |
+| Slot | 1,810,432 B | 1,818,624 B |
+
+**The journal and an erased NOR.** Its code is all in the bank `auth`. What
+runs between the erase or program command and the chip's "ready" is
+`atj2157_hal::nor`, with interrupts masked. That module is a root of
+`check-resident`: all code and constants it reaches are resident, or the
+build's check fails. A page fault cannot happen while the NOR is busy,
+whatever bank the caller is in.
+
+`bank-run` runs SHA-1 (`auth`) and SHA-256 (`system`) to their end in the
+emulator, interrupted at each of the first 60 instructions and at random ones
+after them.
+
+## Merge of `wp/dsp96` at `59301f24` (2026-12-26)
+
+Placement in `hot.toml` for what DSP-96 changed:
+
+| Cluster | Lines | Bytes | What is new |
+|---|---|---|---|
+| `play-block` | 23 to 1 | 11,032 of 11,264 | the trial's state is out of the loop |
+| `trial` (new) | 17 | 1,000 of 1,024 | `measure`: per block above 1×, and in the first second above 48 kHz |
+| `vorbis-frame` | 4 to 17 | 14,264 of 14,336 | the new transform, `Book::add_pairs`, `Bits::refill` |
+| `flac-frame` | from 8 | 8,106 | `FlacDecoder::parts`, frames above 14 KiB |
+| `mp4-track` | 5 to 6 | 1,980 of 2,048 | `tempo::block`, once per block of the time stretch |
+| `bit-reader` (new) | 7 | 1,010 of 1,024 | the bit reader and CRC of FLAC, ALAC, AAC |
+
+`tempo::block` shares a line with the middle of `tempo-stretch`, once per
+block: `tempo-run` has no room for it (`[[share]]` in
+`tests/per-block/rules.toml`).
+
+| | Step 1 | With DSP-96 |
+|---|---|---|
+| Room for code | 65,926 B | 71,782 B |
+| Common code pages free | 8 | 8 |
+| Resident | 59,408 B | 59,480 B |
+| `.bss` | 139,752 B | 139,952 B |
+| Stack margin | 13,604 B | 13,068 B |
+| Slot | 1,818,624 B | 1,810,432 B |
+
+Outside every cluster, each call site read: `track_starts` (once a track),
+`try_out` (another sound or speed), `slow_down`, `slower`, `refused`,
+`damaged` (a trial that failed, damaged data), `PcmOut::new`.
+
 ## Per codec
 
 No decoder code is in a bank, cold parts included: MP3, FLAC, WAV, Vorbis,
@@ -189,7 +250,7 @@ targets, ASan, coverage, the browser build. Nothing ran on a player.
 4. Playlists with music playing: a big folder into a list, screen and USB
    responsive, no watchdog reset; then a list played, Delete file….
 5. `dev update` onto the inactive slot, and the on-player Update screen with
-   music playing: both run from the bank `system` while the NOR is erased.
+   music playing: both run from the bank `system` between the NOR's erases.
 6. The first start: the library is built again (version 3), so that `.m4a`
    files get their tags. Note how long it takes on the owner's card, with and
    without music playing. "Recently added" is by file date afterwards.

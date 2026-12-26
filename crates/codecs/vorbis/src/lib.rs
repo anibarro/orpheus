@@ -214,11 +214,45 @@ impl VorbisDecoder<'_> {
         let start = (blk.n / 4) as isize - e.prev.map_or(0, |p| p.n / 4) as isize;
         let lslope = blk.left_end - blk.left_start;
         let lwin = &self.bufs.win[usize::from(lslope != n0 / 2)];
-        for f in 0..n {
-            let k = e.k + f;
-            let t = start + k as isize;
-            for c in 0..ch {
-                let u = &self.bufs.buf[c * stride..c * stride + blk.n / 2];
+        let (buf, prev, wins) = (&*self.bufs.buf, &*self.bufs.prev, &self.bufs.win);
+        for c in 0..ch {
+            let u = &buf[c * stride..c * stride + blk.n / 2];
+            let mut f = 0;
+            while f < n {
+                let k = e.k + f;
+                let t = start + k as isize;
+                let out = self.out[f * ch + c..n * ch].iter_mut().step_by(ch);
+                // The overlap of two blocks (their windows are of one
+                // length in a sound stream) and the flat parts, in runs;
+                // the rest sample by sample.
+                let run = if t < 0 {
+                    0
+                } else if let Some(p) = e.prev {
+                    let up = &prev[c * qstride..c * qstride + p.n / 4];
+                    let (t, tp) = (t as usize, p.n / 2 + k);
+                    if (blk.left_start..blk.left_end).contains(&t) && (p.rs..p.re).contains(&tp) {
+                        let l = p.re - p.rs;
+                        let falling = &wins[usize::from(l != n0 / 2)];
+                        let (a, b) = (audio::run(u, blk.n, t), audio::run(up, p.n, tp));
+                        let rise = lwin.get(t - blk.left_start..lslope).unwrap_or(&[]);
+                        let fall = falling.get(..l - (tp - p.rs)).unwrap_or(&[]);
+                        audio::overlap(out, a, b, rise, fall)
+                    } else if t >= blk.left_end && tp >= p.re {
+                        audio::flat(out, audio::run(u, blk.n, t))
+                    } else if t < blk.left_start && tp < p.rs {
+                        let mut r = audio::run(up, p.n, tp);
+                        r.cut((p.rs - tp).min(blk.left_start - t));
+                        audio::flat(out, r)
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                if run > 0 {
+                    f += run;
+                    continue;
+                }
                 let mut v = 0.0f32;
                 if t >= blk.left_start as isize {
                     let t = t as usize;
@@ -232,20 +266,19 @@ impl VorbisDecoder<'_> {
                 if let Some(p) = e.prev {
                     let tp = p.n / 2 + k;
                     if tp < p.re {
-                        let up = &self.bufs.prev[c * qstride..c * qstride + p.n / 4];
+                        let up = &prev[c * qstride..c * qstride + p.n / 4];
                         let w = if tp < p.rs {
                             1.0
                         } else {
                             let l = p.re - p.rs;
-                            let win = &self.bufs.win[usize::from(l != n0 / 2)];
+                            let win = &wins[usize::from(l != n0 / 2)];
                             win.get(l - 1 - (tp - p.rs)).copied().unwrap_or(0.0)
                         };
                         v += w * audio::y(up, p.n, tp);
                     }
                 }
-                let x = v * 32768.0;
-                let r = if x >= 0.0 { (x + 0.5) as i32 } else { (x - 0.5) as i32 };
-                self.out[f * ch + c] = r.clamp(-32768, 32767) as i16;
+                self.out[f * ch + c] = audio::sample(v);
+                f += 1;
             }
         }
         self.emit.k += n;

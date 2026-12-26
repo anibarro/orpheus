@@ -1,6 +1,6 @@
 # OTP-2b: `TextEntry`, accounts by hand, rename, passphrase (2026-12-25, host only)
 
-Feature `otp-entry`: **off in the firmware** (no room, below), in the
+Feature `otp-entry`: **off in the firmware** (it fits, below), in the
 simulator behind `set:otpentry=on` (as the Jack tools: by default the
 simulator shows what the shipped firmware does, which the device suite
 compares). Nothing was run on a player.
@@ -56,35 +56,41 @@ into ADFU. No `defmt` or `Debug` output of any. A screenshot of a masked
 field shows at most the one revealed character. Goldens and tests use RFC
 4226/6238 secrets and made-up phrases.
 
-**Firmware, measured** (`xtask build`, default features):
+**Firmware, measured** (`xtask build`, default features, tree merged with
+a5eacb9e, the code banks):
 
-| | base 97f0756c | this, `otp-entry` off | budget |
+| | `otp-entry` off | on | budget |
 |---|---|---|---|
-| resident | 58,836 B | 58,844 B | 61,440 B |
-| `.bss` | 139,464 B | 139,464 B | 147,456 B |
-| stack margin | 14,356 B | 14,580 B | ≥ 4,096 B |
-| room for code | 7,818 B | 3,348 B | ≥ 16,384 B |
+| resident | 59,304 B | 59,384 B (2,056 B free) | 61,440 B |
+| `.bss` | 139,712 B | 140,080 B | 147,456 B |
+| stack margin | 13,596 B | 13,012 B | ≥ 4,096 B |
+| room for code | 56,922 B | 55,670 B | ≥ 16,384 B |
+| common code pages free | 6 | 6 | ≥ 4 |
+| bank "system" free | 34,398 B | 21,838 B | |
+| room in the slot | 282,624 B | 249,856 B | ≥ 65,536 B |
 
-4,470 B less room for the journal, the mark and the present PIN. Merged with
-97f0756c the image could not be packed at first (33 groups of 16 KiB, the
-window holds 32), so the vault's storage calls are plain functions now, not
-futures: 4.2 KB less code. `size --check` fails on the base too, until PG-4.
-With `otp-entry` on, the firmware compiles and passes clippy but **cannot be
-packed** (one group of 16 KiB too many, 11.1 KB of it used), so it has no
-figures.
+`size --check`, `check-resident`, `stack --check` and `bank-run --static`
+pass for both. With `otp-entry` on the image keeps what the lead asked for (4
+common pages, 500 B of resident memory, 32 KB of room for code). It stays
+**off**; the lead switches it on after the room plan. The build with it found
+a recursion in the app's screen (`typing_ready` and `begin`), which `stack
+--check` refuses: fixed.
 
-**For the code banks (PG-4).** All of the journal's code is in
-`orpheus_otp::vault` (functions of `Vault<NorVault>` and the `Storage` impl
-of `firmware::vault::NorVault`), paged, and matches `*orpheus_otp::*`, the
-pattern of the bank "system" on wp/room. None of it runs with interrupts
-masked. What does is the NOR driver, resident as before (`resident.toml`:
-`atj2157_hal::nor::*`): `nor::erase_sector` and `nor::program_page` for the
-whole operation, with `command`, `send`, `cs_low_continue`, `wait`,
-`wait_ready` and `status`; `nor::read` per read of the bus. `program_page`
-copies its data to the stack first, so it may lie in a bank or in paged
-read-only data.
+Before the banks, on 97f0756c, the journal and the mark made the image one
+group of 16 KiB too large. The vault's storage calls are plain functions
+since then, not futures: 4.2 KB less code.
 
-**Tests** (tree merged with 97f0756c).
+**Where the journal's code is.** In the authenticator's bank, which is called
+"system" (`resident.toml`; there is none called "authenticator"): all of
+`Vault<NorVault>`'s journal functions, the recovery inside
+`Authenticator::load`, and `NorVault`'s `Storage` functions. None of it runs
+with interrupts masked. What does is the NOR driver, resident as before:
+`nor::erase_sector` and `nor::program_page` for the whole operation, with
+`command`, `send`, `cs_low_continue`, `wait`, `wait_ready` and `status`;
+`nor::read` per read of the bus. `program_page` copies its data to the stack
+first, so that may lie in a bank or in paged read-only data.
+
+**Tests.**
 
 * Vault: `orpheus-otp/tests/powercut.rs`, 15 tests as the firmware has it
   and 18 with `otp-entry`: import, Next code, PIN change, add, delete, move,
@@ -109,11 +115,11 @@ read-only data.
   (`auth_entry.rs` 13, `auth.rs` 11), one with the display turned by 180°;
   the screen reader's lint over 12 more screens; 122 new goldens; six
   existing ones changed (`auth_change_pin_*`: "Current PIN").
-* Gate steps, run singly: fmt, clippy (both, and the firmware's with
-  `otp-entry`), `test host`, `test golden`, `settings-matrix --check`,
-  `brand --check`, `site --check`, `build`, `check-resident`,
-  `stack --check`: pass. `size --check`: fails, as the base.
-* Not run: anything on a player; the gate as a whole; coverage, ASan, Miri;
+* Gate steps, run singly on that tree: fmt and clippy (both, and the
+  firmware's with `otp-entry`), `test host`, `test golden`, `settings-matrix
+  --check`, `brand --check`, `site --check`, `build`, `size --check`,
+  `check-resident`, `stack --check`, `bank-run --static`: pass.
+* Not run: anything on a player; the gate as a whole; coverage, ASan, Miri; `bank-run`'s emulator part (no Unicorn here);
   `ui_keys` (it cannot reach the typed screens).
 * `cargo test -p orpheus-apps` alone passes since the merge of 97f0756c.
 

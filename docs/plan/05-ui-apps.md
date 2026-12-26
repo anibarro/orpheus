@@ -1310,7 +1310,7 @@ threat model in 06-connectivity §"Authenticator".
   that label until 2026-11-27, `regress_auth_time_check_shows_utc`);
   offset, synchronisation and drift are not shown.
 * *As built (OTP-2b, 2026-12-25), behind the feature `otp-entry`: off in the
-  firmware (no room for code), in the simulator with `set:otpentry=on`.*
+  firmware until the room plan is done, in the simulator with `set:otpentry=on`.*
   Menu › **Add by hand…**: site, name, secret (masked; its characters are
   counted; spaces and case do not matter), then a form with type, digits,
   period and algorithm, then **the code, before anything is saved**, to

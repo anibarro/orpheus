@@ -192,8 +192,7 @@ impl AuthScreen {
             VaultState::Working { .. } => {}
             VaultState::Unlocked { .. } if self.typing.then == Then::PhraseNow => {
                 self.typing.then = Then::No;
-                self.begin(svc, Purpose::Change);
-                return;
+                self.open_draft(svc, Purpose::Change);
             }
             VaultState::Unlocked { .. } => {}
             _ => self.typing.then = Then::No,
@@ -232,6 +231,13 @@ impl AuthScreen {
 
     /// Start typing for `p`.
     pub(super) fn begin<S: Services + ?Sized>(&mut self, svc: &mut S, p: Purpose) {
+        self.open_draft(svc, p);
+        self.typing_ready(svc);
+    }
+
+    /// [`begin`](Self::begin) before the keyboard has the field: what
+    /// [`typing_ready`](Self::typing_ready) itself may call.
+    fn open_draft<S: Services + ?Sized>(&mut self, svc: &mut S, p: Purpose) {
         let names = match p {
             Purpose::Rename(i) => svc.auth_entry(usize::from(i)),
             _ => None,
@@ -242,7 +248,6 @@ impl AuthScreen {
         self.error = None;
         self.typing.field = None;
         self.typing.form = ListView::new();
-        self.typing_ready(svc);
     }
 
     /// PIN or passphrase, with the honest limit of each (06 §5.2).

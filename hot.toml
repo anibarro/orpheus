@@ -515,6 +515,8 @@ stop = [
     "*orpheus_midi::seq::Sequencer>::handle",
     "*orpheus_midi::timing::Clock>::set_tempo",
     "*firmware::audio::head_log",
+    # Sound was lost: the clock raised for it (`governor::Losses`).
+    "*firmware::audio::lost_sound",
     "*firmware::audio::click_mix::*",
     "*firmware::media::apply_sound",
     "*firmware::audio::sound_change",

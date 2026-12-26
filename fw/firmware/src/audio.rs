@@ -435,17 +435,25 @@ fn dsp_clock_floor(dsp_active: bool) {
 }
 
 /// A track starts with its codec's floor, or ends (0): what the one before
-/// taught is gone. [`dsp_clock_floor`] applies it.
+/// taught is gone. [`dsp_clock_floor`] applies it. Not inline: it would
+/// push `play-block` over its cache lines.
+#[cold]
+#[inline(never)]
 fn track_clock(floor: u8) {
     critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
     CODEC_FLOOR.store(floor, Ordering::Relaxed);
 }
 
-/// Sound was lost, and not beside a request's or a chore's card work: a
-/// second time soon raises the track's floor (`governor::Losses`).
+/// Sound was lost. Unless a request's or a chore's card work was just
+/// before, a second time soon raises the track's floor
+/// (`governor::Losses`).
 #[cold]
 #[inline(never)]
-fn lost_sound(now_ms: u32) {
+fn lost_sound() {
+    let now_ms = now_ms();
+    if now_ms.wrapping_sub(LAST_SERVE_MS.load(Ordering::Relaxed)) <= 500 {
+        return;
+    }
     let up = critical_section::with(|cs| {
         let c = LOSSES.borrow(cs);
         let mut l = c.get();
@@ -1301,10 +1309,7 @@ impl PcmOut {
         if l.stale > 0 {
             critical_section::with(|cs| LEDGER.borrow(cs).borrow_mut().missed(l.stale, UB_DECODER));
             UNDERRUNS.fetch_add(l.stale, Ordering::Relaxed);
-            let now = now_ms();
-            if now.wrapping_sub(LAST_SERVE_MS.load(Ordering::Relaxed)) > 500 {
-                lost_sound(now);
-            }
+            lost_sound();
         } else if matches!(by, By::Half) {
             critical_section::with(|cs| LEDGER.borrow(cs).borrow_mut().kept_up());
         }

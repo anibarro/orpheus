@@ -226,6 +226,42 @@ the address of their own table (`ADR` + `TBB [PC, Rm]`). Such an address
 cannot leave the function; `banks.rs` now accepts exactly that case. A
 common `Run::sort` would have changed the bank several times per row.
 
+## Steps of card work and gapless joins (2026-12-26)
+
+`cargo xtask per-step` (07 §5.6), part of `stack --check`: line loads of a step
+from the order of its functions on the host and the addresses of the image.
+The model's figures; the worst step of each kind, from an empty cache.
+
+| | Its code, lines | 59a2f22f | Now | Budget |
+|---|---|---|---|---|
+| `bconv` EPUB | 64 | 155 | 95 | 60 (110) |
+| `bconv` FB2 | 72 | not traced then | 80 | 60 (110) |
+| `bconv` Markdown, text | 67 | 78 (text) | 75 | 60 (110) |
+| `bscan` | 62 | 142 | 76 | 60 (88) |
+| `bindex` | 55 | 63 | 65 | 60 (70) |
+| `blay`, `bread`, `bwrite` | 16 to 38 | 18 to 44 | 16 to 40 | 60 |
+| Join into Vorbis | 35 | 447 | 47 | 150 |
+| Join into Opus | 52 | 104 | 55 | 150 |
+| Join into M4A | 46 | 47 | 49 | 150 |
+| Join into AAC (ADTS) | 39 | 38 | 44 | 150 |
+| Other joins | 14 to 23 | 16 to 42 | 16 to 42 | 150 |
+
+* **In brackets**: the exceptions in `tests/per-step/rules.toml`. No place
+  gets these steps below 60: their code alone is 55 to 72 lines. The first step
+  of a conversion makes its files and converts; splitting it is the books
+  author's.
+* **What was wrong** was chance, another pair in each image: `ced6deae` 592
+  loads for a join into M4A, `5cec0ca5` up to 3,188 for an EPUB step.
+* **How the order was found**: a search over the order of 13 groups of
+  functions at the start of the bank `books` and the lines of two clusters.
+* **Against the player** (fault captures of the device worker, 5cec0ca5): the
+  code of the step itself loads 57 to 61 lines there, 60 to 74 in the model.
+  A step of 236 to 242 loads (ced6deae) is not explained by its own code; one
+  capture shows the UI's task in the middle of a step. No capture holds a
+  whole step.
+* The bank's order and the clusters are in `resident.toml` and `hot.toml`; room,
+  resident memory and the slot are as before.
+
 ## Per codec
 
 No decoder code is in a bank, cold parts included: MP3, FLAC, WAV, Vorbis,

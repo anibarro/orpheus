@@ -30,7 +30,9 @@ Removed as dead: `MetaError` (nothing raised it; `TagReader::step` and
 comment readers, `Text::clear`.
 
 The tests also ran as a 32-bit program (Miri, i686), except the random damage
-and corpus tests, which are too slow there.
+and corpus tests, which are too slow there. (Of the library only four short
+tests ran so: rows that do not exist, a damaged journal, formats, a song taped
+a fifth time.)
 
 ## orpheus-library (build, queries, journal)
 
@@ -131,3 +133,28 @@ changes its shape while it sounds, formats the chain refuses, filter values
 nobody can mean. Removed, no caller: `Chain::process_i32`, `seed_dither`,
 `equalizer`, `Equalizer::cascade`, `design_f32`, `Coeffs::from_f32`,
 `cross_level`. No function that runs per block was changed.
+
+## For the player (device worker; nothing of this has run there)
+
+Before = an image without b705acc9 and 7110f809, after = with them; the same
+card with its 1,999 tracks, music stopped.
+
+1. Settings, "Rebuild library": time of the whole scan, before and after. The
+   card is read and written as much as before; new is a check of every
+   catalogue item in three of the sort stages (its lengths and its UTF-8), so
+   a little more CPU time. Expected: no difference beyond the scatter of two
+   runs.
+2. The update right after it, nothing changed: time before and after. The
+   library of the old image must be taken over (no full scan at the first
+   start of the new one).
+3. Save a short recording while the scan of 1. runs: it is listed when the
+   scan and the one behind it are over, without a restart.
+4. The largest folder of the card opened in Files with its index removed: time
+   before and after (the merge has one comparison changed).
+
+## A test that failed by chance
+
+`crates/orpheus-library/tests/card.rs` wrote the image of each file system to
+one path for all its tests; with the test added in b705acc9 two tests could
+format the same file at the same time, and `mkfs.fat` then failed (seen once, in
+the host suite on 24132637). Each test has its own file now. Test code only.

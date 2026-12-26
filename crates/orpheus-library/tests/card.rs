@@ -26,15 +26,20 @@ fn have(tool: &str) -> bool {
     Command::new("sh").arg("-c").arg(format!("command -v {tool}")).output().is_ok_and(|o| o.status.success())
 }
 
+/// A file of the running test's own (the tests run at the same time).
+fn image_file(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("orpheus-library-card");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(format!("{name}-{:?}.img", std::thread::current().id()))
+}
+
 fn image(exfat: bool) -> Option<RamDisk> {
     let tool = if exfat { "mkfs.exfat" } else { "mkfs.fat" };
     if !have(tool) {
         eprintln!("{tool} missing: skipped");
         return None;
     }
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("orpheus-library-card");
-    std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join(if exfat { "exfat.img" } else { "fat32.img" });
+    let p = image_file(if exfat { "exfat" } else { "fat32" });
     let f = std::fs::File::create(&p).unwrap();
     f.set_len(64 << 20).unwrap();
     drop(f);
@@ -45,7 +50,9 @@ fn image(exfat: bool) -> Option<RamDisk> {
         c.args(["-F", "32", "-s", "1"]);
     }
     assert!(c.arg(&p).output().unwrap().status.success());
-    Some(RamDisk::from_bytes(std::fs::read(&p).unwrap()))
+    let disk = RamDisk::from_bytes(std::fs::read(&p).unwrap());
+    let _ = std::fs::remove_file(&p);
+    Some(disk)
 }
 
 fn fsck(disk: &RamDisk, exfat: bool) {
@@ -53,10 +60,10 @@ fn fsck(disk: &RamDisk, exfat: bool) {
     if !have(tool) {
         return;
     }
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("orpheus-library-card");
-    let p = dir.join(if exfat { "check-exfat.img" } else { "check-fat32.img" });
+    let p = image_file(if exfat { "check-exfat" } else { "check-fat32" });
     std::fs::write(&p, &disk.data).unwrap();
     let o = Command::new(tool).arg("-n").arg(&p).output().unwrap();
+    let _ = std::fs::remove_file(&p);
     assert!(
         o.status.success(),
         "{tool}: {}{}",

@@ -131,8 +131,10 @@ fn vault(journal: bool) -> Nor {
     nor
 }
 
+type Change = fn(&mut Auth<'_>) -> bool;
+
 /// The changes; `true` when the app would say it worked.
-const CHANGES: [(&str, fn(&mut Auth<'_>) -> bool); 5] = [
+const CHANGES: [(&str, Change); 5] = [
     ("import", |a| block_on(a.import(MORE, &mut vec![0; SCRATCH], 0)).is_ok()),
     ("delete", |a| block_on(a.delete(0, &mut vec![0; SCRATCH], 0)).is_ok()),
     ("move", |a| block_on(a.swap_next(1, &mut vec![0; SCRATCH], 0)).is_ok()),
@@ -382,7 +384,6 @@ fn a_journal_left_behind_does_not_come_back() {
             let mut wiped = n.clone();
             let mut v = Vault::new(&mut wiped);
             block_on(v.wipe()).unwrap();
-            drop(v);
             assert!(wiped.mem[..SECTOR].iter().all(|&b| b == 0xFF), "{at}");
             let a = start(&mut wiped);
             assert_eq!(a.state(0), State::Absent, "{at}");

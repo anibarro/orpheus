@@ -2181,8 +2181,9 @@ mod tests {
     fn a_header_no_vault_has() {
         let mut clean = Nor::new();
         three(&mut clean, &mut Rng(22));
+        type Loaded = Result<Status, VaultError<Cut>>;
         type Edit = fn(&mut [u8]);
-        let cases: [(&str, Edit, Result<Status, VaultError<Cut>>); 8] = [
+        let cases: [(&str, Edit, Loaded); 8] = [
             ("magic", |h| h[0] = b'X', Ok(Status::Damaged)),
             ("commit word", |h| h[O_COMMIT] = 1, Ok(Status::Damaged)),
             ("version", |h| h[O_VERSION] = 2, Err(VaultError::UnsupportedVersion)),

@@ -73,6 +73,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
 
 fn host() -> Result<String> {
     run(cargo().current_dir(root()).args(["test", "--workspace", "--quiet"]))?;
+    // The vault as the firmware has it: in the workspace the simulator turns
+    // `otp-entry` on for everyone (OTP-2b).
+    run(cargo().current_dir(root()).args(["test", "--package", "orpheus-otp", "--quiet"]))?;
     Ok("host tests passed".into())
 }
 
@@ -1613,6 +1616,8 @@ fn fuzz_seeds() -> Result<String> {
         run(cargo()
             .current_dir(root())
             .args(["test", "-p", pkg, "--test", test])
+            // The journal's seeds (OTP-2b).
+            .args(if pkg == "orpheus-otp" { &["--features", "otp-entry"][..] } else { &[] })
             .env("ORPHEUS_WRITE_SEEDS", "1"))?;
     }
     Ok(format!("fuzz seeds written: {codec} codec seeds, {} crates' seed tests", tests.len()))

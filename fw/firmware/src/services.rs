@@ -134,6 +134,9 @@ pub struct Fw {
     pub(crate) auth: &'static mut orpheus_otp::service::Authenticator<crate::vault::NorVault>,
     pub(crate) auth_outcome: orpheus_apps::services::AuthOutcome,
     pub(crate) auth_op: Option<crate::vault::AuthOp>,
+    /// What is being typed in the Authenticator (OTP-2b).
+    #[cfg(feature = "otp-entry")]
+    pub(crate) draft: &'static mut orpheus_apps::services::AuthDraft,
     /// A key derivation asked for (run in `Ui::after` after one frame of
     /// "Unlocking…"); the flag: that frame was drawn.
     pub(crate) auth_pending: Option<(orpheus_apps::services::VaultWork, orpheus_apps::services::Pin, bool)>,
@@ -322,6 +325,8 @@ impl Fw {
             auth: crate::vault::init(),
             auth_outcome: orpheus_apps::services::AuthOutcome::None,
             auth_op: None,
+            #[cfg(feature = "otp-entry")]
+            draft: crate::vault::draft(),
             auth_pending: None,
             otp_phase: crate::vault::OtpPhase::Idle,
             otp_seq: 0,
@@ -2351,6 +2356,8 @@ impl AuthService for Fw {
             }
             AuthRequest::Lock => {
                 self.auth.lock();
+                #[cfg(feature = "otp-entry")]
+                self.draft.clear();
                 self.pending.push(Event::Service(ServiceEvent::Other {
                     kind: other::AUTH,
                     value: auth_event::STATE,
@@ -2359,6 +2366,25 @@ impl AuthService for Fw {
             }
             AuthRequest::Type(i) => {
                 self.auth_type(i);
+                None
+            }
+            #[cfg(feature = "otp-entry")]
+            AuthRequest::Draft => {
+                use orpheus_apps::{auth_draft::Purpose, services::VaultWork};
+                let work = match self.draft.purpose() {
+                    Purpose::Unlock | Purpose::Prove { .. } => VaultWork::Unlock,
+                    Purpose::Create => VaultWork::Create,
+                    Purpose::Change => VaultWork::ChangePin,
+                    _ => {
+                        self.auth_op = Some(AuthOp::Draft);
+                        return;
+                    }
+                };
+                self.auth_pending = Some((work, orpheus_apps::services::Pin::default(), false));
+                self.pending.push(Event::Service(ServiceEvent::Other {
+                    kind: other::AUTH,
+                    value: auth_event::STATE,
+                }));
                 None
             }
             AuthRequest::Import => Some(AuthOp::Import),
@@ -2381,6 +2407,30 @@ impl AuthService for Fw {
     }
     fn provision_pending(&self) -> Option<AuthEntry> {
         crate::vault::provision_pending()
+    }
+    #[cfg(feature = "otp-entry")]
+    fn auth_typing(&self) -> bool {
+        true
+    }
+    #[cfg(feature = "otp-entry")]
+    fn auth_kind(&self) -> orpheus_apps::services::SecretKind {
+        self.auth.kind()
+    }
+    #[cfg(feature = "otp-entry")]
+    fn auth_can_switch(&self) -> bool {
+        self.auth.can_switch()
+    }
+    #[cfg(feature = "otp-entry")]
+    fn draft(&self) -> &orpheus_apps::services::AuthDraft {
+        self.draft
+    }
+    #[cfg(feature = "otp-entry")]
+    fn draft_mut(&mut self) -> &mut orpheus_apps::services::AuthDraft {
+        self.draft
+    }
+    #[cfg(feature = "otp-entry")]
+    fn draft_code(&mut self) -> Option<Code> {
+        self.draft_code_now()
     }
 }
 

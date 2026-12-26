@@ -80,6 +80,14 @@ pub fn set_level(n: u16, level: Level) {
     unsafe { core::ptr::write_volatile((NVIC_IPR + usize::from(n)) as *mut u8, level.byte()) }
 }
 
+/// Whether the critical section masks line `n` at its present level.
+#[must_use]
+pub fn masked_by_cs(n: u16) -> bool {
+    // SAFETY: byte read of the line's priority register.
+    let p = unsafe { core::ptr::read_volatile((NVIC_IPR + usize::from(n)) as *const u8) };
+    p >= CS_BASEPRI
+}
+
 /// Set every NVIC line to `Normal` and the system handlers to the plan:
 /// MemManage/BusFault/UsageFault at level 0, SVCall/PendSV/SysTick at 3.
 pub fn init_priorities() {

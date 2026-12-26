@@ -39,8 +39,31 @@ impl Spans {
     }
 
     /// Every frame's place in the ring, in order.
-    pub fn places(self) -> impl Iterator<Item = usize> {
-        self.0.into_iter().flat_map(|(at, n)| (at..at + n).map(|i| i as usize))
+    #[must_use]
+    #[inline(always)]
+    pub const fn places(self) -> Places {
+        Places(self)
+    }
+}
+
+/// See [`Spans::places`]. (A type of its own and not `flat_map`, whose
+/// `next` was one function for the packet handler and for thread mode: the
+/// handler is an overlay in the firmware, [`Player::poll`].)
+pub struct Places(Spans);
+
+impl Iterator for Places {
+    type Item = usize;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<usize> {
+        let [a, b] = &mut self.0.0;
+        if a.1 == 0 {
+            *a = core::mem::take(b);
+        }
+        let at = a.0;
+        a.1 = a.1.checked_sub(1)?;
+        a.0 += 1;
+        Some(at as usize)
     }
 }
 
@@ -93,6 +116,7 @@ impl Ring {
 
     /// The DAC is at frame `pos` of the ring. Must be called more than once
     /// per round. Returns the part just played.
+    #[inline(always)]
     pub fn played_to(&mut self, pos: u32) -> Spans {
         let pos = wrap(pos, self.len);
         let d = wrap(pos + self.len - self.r, self.len);
@@ -250,6 +274,10 @@ impl<'m> Player<'m> {
 
     /// Fade the newest `n` frames to silence; what was laid over them
     /// stays.
+    // Part of its callers (as `apply_level` and `poll`): the packet
+    // handler is an overlay in the firmware, which thread mode must not
+    // call into, so each side has code of its own.
+    #[inline(always)]
     fn fade_out(&self, n: u32) {
         let n = n.min(FADE);
         let (played, over) = (self.ring.played(), self.laid_to.wrapping_sub(self.ring.played()) as i32);
@@ -296,6 +324,7 @@ impl<'m> Player<'m> {
     }
 
     /// Bring the next [`LEAD`] frames to the computer's level.
+    #[inline(always)]
     fn apply_level(&mut self) {
         if self.level == FULL && self.goal == FULL {
             return;
@@ -324,6 +353,7 @@ impl<'m> Player<'m> {
 
     /// The DAC is at frame `pos`. Call at least every 2 ms, packets or
     /// not: silences what was played and catches the ring running dry.
+    #[inline(always)]
     pub fn poll(&mut self, pos: u32) {
         for at in self.ring.played_to(pos).places() {
             if let Some(c) = self.mem.get(at) {
@@ -338,6 +368,7 @@ impl<'m> Player<'m> {
     }
 
     /// The computer closed the stream: what is left ends without a click.
+    #[inline(never)]
     pub fn close(&mut self) {
         if self.state == State::Running {
             self.fade_out((self.ring.fill() - LATE as i32).max(0) as u32);

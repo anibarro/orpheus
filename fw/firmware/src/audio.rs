@@ -398,6 +398,11 @@ pub static WHERE: AtomicU32 = AtomicU32::new(0);
 /// out by [`dsp_clock_floor`].
 static CODEC_FLOOR: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
+/// What the current track's lost halves taught about the clock it needs
+/// (`governor::Losses`; the audio task only).
+static LOSSES: critical_section::Mutex<core::cell::Cell<orpheus_power::governor::Losses>> =
+    critical_section::Mutex::new(core::cell::Cell::new(orpheus_power::governor::Losses::new()));
+
 /// The DSP chain works (the last [`dsp_clock_floor`]'s argument).
 static DSP_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// A picture decodes (the card task, [`boost`]).
@@ -418,14 +423,47 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
 #[inline(never)]
 fn dsp_clock_floor(dsp_active: bool) {
     DSP_ACTIVE.store(dsp_active, Ordering::Relaxed);
+    let learnt = critical_section::with(|cs| LOSSES.borrow(cs).get()).floor();
     let floor = orpheus_power::governor::audio_floor(
-        CODEC_FLOOR.load(Ordering::Relaxed),
+        CODEC_FLOOR.load(Ordering::Relaxed).max(learnt),
         dsp_active,
         PAUSED.load(Ordering::Relaxed),
         BOOST.load(Ordering::Relaxed) || BOOKS_BOOST.load(Ordering::Relaxed),
     );
     crate::CLOCK_FLOOR.store(floor, Ordering::Relaxed);
     crate::raise_to_floor(floor);
+}
+
+/// A track starts with its codec's floor, or ends (0): what the one before
+/// taught is gone. [`dsp_clock_floor`] applies it. Not inline: it would
+/// push `play-block` over its cache lines.
+#[cold]
+#[inline(never)]
+fn track_clock(floor: u8) {
+    critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
+    CODEC_FLOOR.store(floor, Ordering::Relaxed);
+}
+
+/// Sound was lost. Unless a request's or a chore's card work was just
+/// before, a second time soon raises the track's floor
+/// (`governor::Losses`).
+#[cold]
+#[inline(never)]
+fn lost_sound() {
+    let now_ms = now_ms();
+    if now_ms.wrapping_sub(LAST_SERVE_MS.load(Ordering::Relaxed)) <= 500 {
+        return;
+    }
+    let up = critical_section::with(|cs| {
+        let c = LOSSES.borrow(cs);
+        let mut l = c.get();
+        let up = l.lost(now_ms, atj2157_hal::clock::current());
+        c.set(l);
+        up
+    });
+    if up {
+        dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    }
 }
 
 /// The track paused (`true`) or playing again: its floor released, or
@@ -446,7 +484,7 @@ pub(crate) fn boost(on: bool) {
 /// Clock floor Mid while the USB sound card is offered (M16).
 #[cfg(feature = "usb-audio")]
 pub(crate) fn uac_floor(on: bool) {
-    CODEC_FLOOR.store(u8::from(on), Ordering::Relaxed);
+    track_clock(u8::from(on));
     dsp_clock_floor(false);
 }
 
@@ -598,8 +636,8 @@ const SEED_US: [u32; KINDS] = [
     // reading state), the library search (16 entries or a 512-byte head),
     // reads (rows, an open, the 2 KiB window, an index chunk), a
     // conversion piece (a 512-byte read, up to two writes), a layout
-    // piece (a 512-byte read, or 512 bytes of index written)
-    20_000, 20_000, 15_000, 15_000, 15_000,
+    // piece (a 512-byte read), a sector of the layout's index written
+    20_000, 20_000, 15_000, 15_000, 15_000, 20_000,
     // playlists (`crate::playlists`, one step of the desk): reads (at most
     // 4 sectors in its smallest piece), writes (at most 11 written), the
     // lists' folder made once (a whole cluster zeroed)
@@ -645,6 +683,23 @@ pub(crate) fn piece_left() -> bool {
     })
 }
 
+/// The kind of a book's index writes: nobody waits for them.
+const K_BINDEX: usize = K_JOB + media::JOB_BOOKS + orpheus_books::shelf::Kind::Index as usize;
+/// They took longer than the PCM ring can hide (`chore::Aside`).
+static ASIDE: critical_section::Mutex<core::cell::Cell<chore::Aside>> =
+    critical_section::Mutex::new(core::cell::Cell::new(chore::Aside::new()));
+
+fn now_ms() -> u32 {
+    (time::now_us() / 1000) as u32
+}
+
+/// Books has card work that may run beside music.
+fn books_due() -> bool {
+    crate::books::wants()
+        && (K_JOB + media::JOB_BOOKS + crate::books::kind() != K_BINDEX
+            || critical_section::with(|cs| ASIDE.borrow(cs).get()).may(now_ms()))
+}
+
 /// A chore of a playback loop is running: it must not sleep.
 #[cfg(feature = "photos")]
 pub(crate) fn in_piece() -> bool {
@@ -671,6 +726,11 @@ fn piece_end(kind: usize, starved: bool) {
         let p = PIECE.borrow(cs).take()?;
         let s = p.end(now);
         COSTS.borrow(cs).borrow_mut().observe_piece(kind, s.unit, seed, p.worked(io));
+        if kind == K_BINDEX {
+            let mut a = ASIDE.borrow(cs).get();
+            a.ran(now_ms(), s.unit);
+            ASIDE.borrow(cs).set(a);
+        }
         Some(s)
     });
     if let Some(s) = s.filter(|s| s.over || starved) {
@@ -1249,6 +1309,7 @@ impl PcmOut {
         if l.stale > 0 {
             critical_section::with(|cs| LEDGER.borrow(cs).borrow_mut().missed(l.stale, UB_DECODER));
             UNDERRUNS.fetch_add(l.stale, Ordering::Relaxed);
+            lost_sound();
         } else if matches!(by, By::Half) {
             critical_section::with(|cs| LEDGER.borrow(cs).borrow_mut().kept_up());
         }
@@ -1837,7 +1898,7 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
 /// A future polled through a function of its own: its state machine is not
 /// inlined into the caller's (whose poll then stays small), and its code is
 /// one section `hot.toml` can pack (`<firmware::audio::Apart<…>>::poll`).
-struct Apart<F>(F);
+pub(crate) struct Apart<F>(pub(crate) F);
 
 impl<F: Future> Future for Apart<F> {
     type Output = F::Output;
@@ -2227,7 +2288,7 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
         (Chore::Prepare, K_PREP)
     } else if let Some(r) = req {
         (Chore::Serve, K_SERVE + r)
-    } else if !tail && chore::books_first(crate::books::wants(), srv.has_job(), srv.long_job(), b.job_ran) {
+    } else if !tail && chore::books_first(books_due(), srv.has_job(), srv.long_job(), b.job_ran) {
         books_boost(true);
         (Chore::Books, K_JOB + media::JOB_BOOKS + crate::books::kind())
     } else if srv.has_job() && !tail {
@@ -2239,6 +2300,8 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
         (Chore::Meta, if b.meta == 3 { K_ART } else { K_LIB })
     } else {
         b.chore_since = 0;
+        // The books' work set aside: no clock floor for it.
+        books_boost(false);
         return None;
     };
     let now = time::now_us();
@@ -2957,7 +3020,7 @@ async fn play_file(
         _ => Decoding::Light,
     };
     let floor = track_floor(d, info.rate);
-    CODEC_FLOOR.store(if room { tempo_floor(floor) } else { floor }, Ordering::Relaxed);
+    track_clock(if room { tempo_floor(floor) } else { floor });
     dsp_clock_floor(sound_active());
     // Start inside the track (resume, bookmark): before any output.
     let mut pos = 0u64;
@@ -2968,7 +3031,7 @@ async fn play_file(
                 out.edge.rise(info.rate.min(48_000) * EDGE_MS / 1000);
             }
             None => {
-                CODEC_FLOOR.store(0, Ordering::Relaxed);
+                track_clock(0);
                 dsp_clock_floor(false);
                 return Err(b"seek failed");
             }
@@ -3163,13 +3226,13 @@ async fn play_file(
     if gapless {
         // The top clock level for the hand-over (Vorbis sets up its
         // codebooks while the PCM ring plays out).
-        CODEC_FLOOR.store(2, Ordering::Relaxed);
+        track_clock(2);
         dsp_clock_floor(false);
     } else {
         PLAYING.store(false, Ordering::Relaxed);
         PAUSED.store(false, Ordering::Relaxed);
         hand_paused_cmd_on();
-        CODEC_FLOOR.store(0, Ordering::Relaxed);
+        track_clock(0);
         dsp_clock_floor(false);
     }
     end
@@ -3331,6 +3394,25 @@ async fn to_usb(
     }
 }
 
+/// The USB sound card (`crate::uac::run`): the pool's first bytes lent to
+/// the USB task, the rest for the requests served meanwhile.
+#[cfg(feature = "usb-audio")]
+async fn sound_card(
+    vol: &mut Volume<'static, Card>,
+    srv: &mut Server,
+    ring: &mut Ring,
+    arena: &mut &'static mut [u8],
+) {
+    let Some(mem) = pool::join(ring.s.take_buf(), core::mem::take(arena)) else { return };
+    let (lent, rest) = mem.split_at_mut(Use::SoundCard.bytes());
+    let lent = crate::uac::run(vol, srv, lent, rest).await;
+    if let Some(mem) = pool::join(lent, rest) {
+        let (r, a) = pool::split(mem);
+        ring.s = StreamRing::new(r);
+        *arena = a;
+    }
+}
+
 /// Frames the DSP processes per piece. The piece lies in the arena's spare
 /// bytes (`orpheus_audio::pool::Spare`), as `i16` or `i32` samples.
 const SCRATCH_FRAMES: usize = 256;
@@ -3398,7 +3480,7 @@ async fn run_player(
     PLAYING.store(false, Ordering::Relaxed);
     PAUSED.store(false, Ordering::Relaxed);
     hand_paused_cmd_on();
-    CODEC_FLOOR.store(0, Ordering::Relaxed);
+    track_clock(0);
     dsp_clock_floor(false);
     STOP.store(false, Ordering::Relaxed);
     media::player_update(|p| p.source = Source::Idle);
@@ -3880,6 +3962,10 @@ async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &
 
 /// Something for the idle loop is waiting.
 pub(crate) fn work_waiting() -> bool {
+    #[cfg(feature = "usb-audio")]
+    if crate::uac::leaving() {
+        return true;
+    }
     !CMDS.is_empty() || !media::REQS.is_empty() || !media::PLAY.is_empty() || !crate::rec::REQ.is_empty()
 }
 
@@ -4420,6 +4506,10 @@ enum Idle {
     /// The Jack tools (M18, `crate::jack`), polled as the tape is.
     #[cfg(feature = "jack")]
     Jack,
+    /// The USB sound card (M16, `crate::uac`): part of the pool is the USB
+    /// task's meanwhile.
+    #[cfg(feature = "usb-audio")]
+    SoundCard,
 }
 
 /// The card task (AU-PERF): start-up, then the idle loop and the player in
@@ -4452,6 +4542,8 @@ pub async fn audio() {
             Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
             #[cfg(feature = "jack")]
             Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
+            #[cfg(feature = "usb-audio")]
+            Idle::SoundCard => Apart(sound_card(v, srv, &mut ring, &mut arena)).await,
             Idle::Release { find_dirs, care, lend } => {
                 // The volume leaves its slot for `release` and comes back
                 // to it (`None` there: the remount failed).
@@ -4722,8 +4814,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             #[cfg(feature = "usb-audio")]
             Either3::Third(Either::Second(crate::rec::Cmd::SoundCard)) => {
                 speech::end_alone();
-                Apart(crate::uac::run(vol, srv, arena)).await;
-                continue;
+                return Idle::SoundCard;
             }
             Either3::Third(Either::Second(c)) => {
                 // Recording (AU-13): the arena is the recorder's until it

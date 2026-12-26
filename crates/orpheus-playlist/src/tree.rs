@@ -28,6 +28,12 @@ pub enum Visit {
     End,
 }
 
+/// A folder below `limit` was left out.
+const CUT: u8 = 1;
+/// Hidden folders too: the second time round for a goal that the others do
+/// not hold.
+const ALL: u8 = 2;
+
 /// A walk (about 500 bytes; keep it between steps).
 #[derive(Debug, Clone)]
 pub struct Tree {
@@ -38,8 +44,8 @@ pub struct Tree {
     depth: u8,
     /// Levels looked into this time round.
     limit: u8,
-    /// A folder below `limit` was left out.
-    cut: bool,
+    /// [`CUT`], [`ALL`].
+    flags: u8,
     goal: Option<u32>,
     sets: u32,
 }
@@ -52,7 +58,9 @@ impl Tree {
 
     /// The way to the folder whose first cluster is `dir`. Goes through the
     /// card level by level, and knows the folder when it reads its parent:
-    /// the many files of the level below are never read.
+    /// the many files of the level below are never read. The file browser
+    /// can show hidden folders, so the goal may be in one: they are looked
+    /// into when no other holds it.
     pub fn to<D: BlockDevice>(vol: &Volume<'_, D>, dir: u32) -> Self {
         Self::start(vol, Some(dir), 0)
     }
@@ -63,7 +71,7 @@ impl Tree {
         self.cur[0] = vol.root();
         self.depth = 0;
         self.limit = if goal.is_some() { 0 } else { DEPTH as u8 - 1 };
-        self.cut = false;
+        self.flags = 0;
         self.goal = goal;
         self.sets = 0;
     }
@@ -74,7 +82,7 @@ impl Tree {
             chain: [Locator { dir: 0, index: 0 }; DEPTH],
             depth: 0,
             limit,
-            cut: false,
+            flags: 0,
             goal,
             sets: 0,
         }
@@ -111,16 +119,20 @@ impl Tree {
             if !more {
                 if d > 0 {
                     self.depth -= 1;
-                } else if self.goal.is_some() && self.cut && usize::from(self.limit) + 1 < DEPTH {
+                } else if self.goal.is_some() && self.flags & CUT != 0 && usize::from(self.limit) + 1 < DEPTH
+                {
                     self.limit += 1;
-                    self.cut = false;
+                    self.flags &= !CUT;
+                    self.cur[0] = vol.root();
+                } else if self.goal.is_some() && self.flags & ALL == 0 {
+                    (self.flags, self.limit) = (ALL, 0);
                     self.cur[0] = vol.root();
                 } else {
                     return Ok(Visit::End);
                 }
                 continue;
             }
-            if hidden(e.name()) {
+            if self.flags & ALL == 0 && hidden(e.name()) {
                 continue;
             }
             if !e.is_dir() {
@@ -131,7 +143,7 @@ impl Tree {
             }
             let there = self.goal == Some(e.first_cluster());
             if d == usize::from(self.limit) && !there {
-                self.cut = true;
+                self.flags |= CUT;
                 continue;
             }
             let Ok(c) = vol.dir_cursor(e) else { continue };

@@ -58,6 +58,7 @@ const _: () = assert!(
 /// that a synth source (SYN-3) or the USB buffer can use both as one.
 #[repr(C, align(8))]
 struct Pool([u8; RING + ARENA]);
+#[unsafe(link_section = ".bss.pool")]
 static mut POOL: Pool = Pool([0; RING + ARENA]);
 static TAKEN: AtomicBool = AtomicBool::new(false);
 

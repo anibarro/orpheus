@@ -10,7 +10,7 @@
 //! `set:uacvolume=-12` and `set:uacmute=1` (from the computer),
 //! `set:uaclevel=-9` (dBFS, what it plays), `set:uacmic=-24`,
 //! `set:uacgaps=3`, `set:uackeys=0` (a computer that ignores the volume
-//! and mute keys).
+//! and mute keys), `set:uacbroken=1` (the player cannot offer the card).
 
 use anyhow::{Context as _, Result, bail};
 use orpheus_apps::soundcard::{self, Format, Info, MediaKey, Meter, Options, Phase, Request, Source};
@@ -36,6 +36,10 @@ pub struct SimSoundCard {
     pub built: bool,
     /// The card is offered.
     on: bool,
+    /// The player cannot offer it (`set:uacbroken=1`), and that the last
+    /// start failed for it.
+    broken: bool,
+    failed: bool,
     pub pc: Pc,
     pub format: Format,
     pub controls: Controls,
@@ -59,6 +63,8 @@ impl Default for SimSoundCard {
         Self {
             built: true,
             on: false,
+            broken: false,
+            failed: false,
             pc: Pc::Off,
             format: Format { rate: 48_000, bits: 16 },
             controls: Controls::DEFAULT,
@@ -106,6 +112,7 @@ impl SimSoundCard {
     pub fn info(&self, host: bool) -> Info {
         let pc = if host { self.pc } else { Pc::Off };
         let phase = match pc {
+            _ if self.failed => Phase::Failed,
             _ if !self.on => Phase::Off,
             Pc::Off => Phase::Waiting,
             Pc::Ready => Phase::Ready,
@@ -137,11 +144,12 @@ impl SimSoundCard {
     pub fn request(&mut self, r: Request, options: Options) {
         match r {
             Request::Start => {
-                self.on = true;
+                self.on = !self.broken;
+                self.failed = self.broken;
                 self.options = options;
-                self.enumerations += 1;
+                self.enumerations += u32::from(self.on);
             }
-            Request::Stop => self.on = false,
+            Request::Stop => (self.on, self.failed) = (false, false),
             Request::Key(k) => self.key(k),
             Request::Volume(d) => {
                 soundcard::volume_step(&mut self.controls, d);
@@ -202,6 +210,10 @@ impl SimSoundCard {
         Some(match key {
             "uacbuilt" => {
                 self.built = v == "1";
+                Ok(())
+            }
+            "uacbroken" => {
+                self.broken = v == "1";
                 Ok(())
             }
             "uachost" => match v {

@@ -33,6 +33,9 @@ bank-probe = ["code-banks"]
 # firmware's `usb-audio` feature (off) enable it; without it `usb`
 # compiles as before.
 usb-iso = []
+# UAC-B (02 §3.8): the packet handler as an overlay in lent RAM
+# (`overlay`), on the pager's last MPU region. The firmware's `usb-audio` only.
+overlay = ["paging", "usb-iso"]
 
 [dependencies]
 atj2157-pac = { path = "../../crates/atj2157-pac" }

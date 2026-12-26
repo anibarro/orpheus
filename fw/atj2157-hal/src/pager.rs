@@ -23,7 +23,8 @@ use orpheus_proto::fault::MemStatus;
 #[cfg(feature = "paging")]
 struct Shared(UnsafeCell<PagerCore>);
 // SAFETY: touched only from the MemManage handler (priority 0, never
-// preempted by anything that uses it) and from `init` before the MPU is on.
+// preempted by anything that uses it), from `init` before the MPU is on, and
+// from `lend_region` and its two companions, which cannot fault.
 #[cfg(feature = "paging")]
 unsafe impl Sync for Shared {}
 
@@ -191,6 +192,74 @@ pub fn init(store: u32, ncode: u32, nro: u32, ro_code: u32, banks: Banks) {
     for (n, rbar, rasr) in mpu::INITIAL {
         set_region(n, rbar, rasr);
     }
+    w(MPU_CTRL, mpu::CTRL_ON);
+    barrier();
+}
+
+/// Lend the pager's last pool region ([`orpheus_pager::LENT_REGION`], 6) and
+/// program it with `rbar` and `rasr` (`crate::overlay`). False, and nothing
+/// changed: it is lent already.
+///
+/// What decides about an address then: the highest-numbered region whose
+/// enabled sub-region holds it. Region 7 is SRAM3's RAM half
+/// ([`mpu::RAM_REGION`], `0x304000–0x307FFF`) and never overlaps SRAM0, where
+/// the overlay's 8 KiB lie; a disabled sub-region of region 6 falls through
+/// to regions 5–1 (page aliases, `0x200000` and up), to region 0 (its
+/// sub-region over SRAM0 is disabled) and so to the default map.
+///
+/// The critical section keeps the executors out; MemManage, which nothing
+/// masks, cannot come between the table's change and the region's: this
+/// function, all it calls and all it touches are resident (a root in
+/// resident.toml).
+#[cfg(feature = "overlay")]
+#[inline(never)]
+#[unsafe(link_section = ".text.resident.pager_lend")]
+pub fn lend_region(rbar: u32, rasr: u32) -> bool {
+    critical_section::with(|_| {
+        // SAFETY: MemManage is the only other user, and does not come here
+        // (above).
+        let ok = unsafe { &mut *CORE.0.get() }.lend_region();
+        if ok {
+            write_lent(rbar, rasr);
+        }
+        ok
+    })
+}
+
+/// The lent region with other rights.
+#[cfg(feature = "overlay")]
+#[inline(never)]
+#[unsafe(link_section = ".text.resident.pager_lend")]
+pub fn set_lent_region(rbar: u32, rasr: u32) {
+    critical_section::with(|_| {
+        // SAFETY: as in `lend_region`.
+        if unsafe { &*CORE.0.get() }.region_lent() {
+            write_lent(rbar, rasr);
+        }
+    });
+}
+
+/// Disable the lent region; the pager has it again.
+#[cfg(feature = "overlay")]
+#[inline(never)]
+#[unsafe(link_section = ".text.resident.pager_lend")]
+pub fn return_region() {
+    critical_section::with(|_| {
+        // SAFETY: as in `lend_region`.
+        let core = unsafe { &mut *CORE.0.get() };
+        if core.region_lent() {
+            write_lent(0, 0);
+            core.return_region();
+        }
+    });
+}
+
+#[cfg(feature = "overlay")]
+#[inline(always)]
+fn write_lent(rbar: u32, rasr: u32) {
+    w(MPU_CTRL, mpu::CTRL_OFF);
+    barrier();
+    set_region(orpheus_pager::LENT_REGION, rbar, rasr);
     w(MPU_CTRL, mpu::CTRL_ON);
     barrier();
 }

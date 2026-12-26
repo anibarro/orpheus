@@ -25,6 +25,7 @@ mod metrics;
 mod ofw;
 mod pagelink;
 mod perblock;
+mod perstep;
 mod profile;
 mod resident;
 mod rules;
@@ -80,6 +81,9 @@ usage: cargo xtask <command> [options]
                                    build without banks, for the change of slot
   per-block [--update]             every function that runs per block has its place in
                                    the code cache; --update counts them anew (valgrind)
+  per-step [--update]              no step of card work and no gapless join loads lines of
+                                   the code cache over its budget; --update traces them
+                                   anew (valgrind, mkfs.fat)
   hot [--name NAME] [--from PATTERN]… [--stop PATTERN]… [--lines N] [--fits-with A,B]
       [--top N] [--write]          the paged code reachable from PATTERN (static call
                                    graph): size by crate and cluster, the largest
@@ -194,6 +198,7 @@ fn main() -> ExitCode {
         "bank-run" => bank_run::cmd(&mut args),
         "hot" => hot::cmd(&mut args),
         "per-block" => perblock::cmd(&mut args),
+        "per-step" => perstep::cmd(&mut args),
         "test" => test::cmd(&mut args),
         "gate" => gate::cmd(&mut args),
         "cover" => cover::cmd(&mut args),

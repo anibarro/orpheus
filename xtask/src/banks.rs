@@ -50,13 +50,18 @@ pub struct BankRule {
     pub symbols: Vec<String>,
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// What lies at the start of the bank, in this order: code that calls
+    /// itself in turns, so that it shares no line of the cache (`xtask
+    /// per-step`). Each must match, unless it starts with `?`.
+    #[serde(default)]
+    pub first: Vec<String>,
 }
 
 /// One bank as assigned.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bank {
     pub name: String,
-    /// (node, offset), in address order.
+    /// (node, offset), in the order of the offsets.
     pub code: Vec<(usize, u32)>,
     pub size: u32,
     /// Bytes named by the rules, and bytes that only they reach.
@@ -196,12 +201,19 @@ pub fn assign(
     let mut out = Vec::new();
     for (b, rule) in conf.bank.iter().enumerate() {
         let named: Vec<usize> = (0..g.nodes.len()).filter(|&n| owner[n] == Some(b)).collect();
+        let first: Vec<Patterns> = rule
+            .first
+            .iter()
+            .map(|p| Patterns { symbols: vec![p.trim_start_matches('?').into()], ..Patterns::default() })
+            .collect();
+        let turn =
+            |n: usize| first.iter().position(|p| p.select(&g.nodes[n]).is_some()).unwrap_or(first.len());
         // Smallest last, so that the largest leaves first.
         let mut join = std::mem::take(&mut joined[b]);
         join.sort_by_key(|&n| (g.nodes[n].size, n));
         let bank = loop {
             let mut all: Vec<usize> = named.iter().chain(&join).copied().collect();
-            all.sort_by_key(|&n| (g.nodes[n].addr, n));
+            all.sort_by_key(|&n| (turn(n), g.nodes[n].addr, n));
             let (mut code, mut cur) = (Vec::new(), 0u32);
             for n in all {
                 let s = &g.nodes[n];
@@ -229,6 +241,11 @@ pub fn assign(
         // A bank of a feature that is not in this build takes no number.
         if bank.code.is_empty() {
             continue;
+        }
+        for (p, name) in first.iter().zip(&rule.first).filter(|x| !x.1.starts_with('?')) {
+            if !bank.code.iter().any(|&(n, _)| p.select(&g.nodes[n]).is_some()) {
+                bail!("bank {}: `first` names {name}, which is not in it", rule.name);
+            }
         }
         for &(n, _) in &bank.code {
             places[n] = Place::Bank(bank.name.clone());
@@ -566,6 +583,30 @@ symbols = ["games::*"]
         assert!(keeps_own_address(&[(0x1000, 0xA110, 0), (0x1002, 0xE8D2, 0xF000)]));
         // `add r1, pc`.
         assert!(keeps_own_address(&[(0x1000, 0x4479, 0)]));
+    }
+
+    /// PG-4, 2026-12-26: a bank's code lay in the link's order, and two
+    /// functions of the reader that call each other 32 KiB apart.
+    #[test]
+    fn first_is_at_the_start_of_the_bank_in_its_order() {
+        let g = sample();
+        let first = |f: &str| rules(&format!("first = [{f}]"));
+        // (The last bank of `rules` is `games`.)
+        let r = first("\"games::draw\"");
+        assert_eq!(placed(&g, &r, &[]).1[1].code[0].1, 0);
+        let mut r = rules("");
+        let names = |r: &Rules| members(&g, &placed(&g, r, &[]).1[0]);
+        let usual = names(&r);
+        assert!(usual.len() >= 2 && usual[0] == "books::draw", "{usual:?}");
+        r.banks.bank[0].first = vec!["only_books".into(), "?gone".into()];
+        let now = names(&r);
+        assert_eq!(now[..2], ["only_books".to_string(), "books::draw".into()]);
+        assert_eq!(now.len(), usual.len());
+        let code = &placed(&g, &r, &[]).1[0].code;
+        assert!(code.windows(2).all(|w| w[1].1 >= w[0].1 + g.nodes[w[0].0].size));
+        r.banks.bank[0].first.push("gone".into());
+        let (mut p, _) = classify(&g, &r, &resolve_roots(&g, &r));
+        assert!(assign(&g, &mut p, &r, &[]).unwrap_err().to_string().contains("`first` names gone"));
     }
 
     /// 0 root, 1 ui, 2 books::draw, 3 only_books, 4 shared by both banks,

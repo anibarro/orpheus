@@ -39,9 +39,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::Timer;
-use orpheus_apps::jack::{
-    CODE_SEGMENTS, JackRequest, JackState, Opened, PRESET_DIR, PRESET_FILE, PROFILE_DIR, RATE,
-};
+use orpheus_apps::jack::{CODE_SEGMENTS, JackRequest, JackState, Opened, PRESET_FILE, PROFILE_DIR, RATE};
 use orpheus_apps::services::FileRef;
 use orpheus_fs::{DirEntry, OpenMode, Volume};
 use orpheus_jack::generator::Config;

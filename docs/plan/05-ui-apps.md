@@ -551,7 +551,7 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   player does not offer it yet. A track whose decoder does not keep up goes on
   at the nearest lower speed that works, with a notice ("Too fast, now 1.5×"),
   and the row shows that speed (`PlayerState::max_speed`; DSP-96). One whose
-  sample rate asks too much is skipped with "kHz rate too high".
+  sample rate asks too much is skipped with "Sample rate too high".
   The setting is kept and applies to the next track that can be stretched.
 * **Skips and seeks** fade out and in over 10 ms.
 * **Levels** shows the sound being played, on the player and in the

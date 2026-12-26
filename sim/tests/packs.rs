@@ -3,7 +3,7 @@
 //! golden images show are looked at in `golden.rs`.)
 
 use orpheus_apps::settings::{Choice, GROUPS, Kind, format_choice};
-use orpheus_apps::strings::{EN, Lang, Str};
+use orpheus_apps::strings::{Lang, Str};
 use orpheus_sim::AppSim;
 use orpheus_sim::packs::{japanese, russian};
 use orpheus_ui::font::FontId;
@@ -18,8 +18,8 @@ fn langs() -> [(&'static str, Lang); 3] {
 /// goes up when a text is added without one; that is said here.
 #[test]
 fn missing_translations_are_counted() {
-    let missing = |l: Lang| Str::ALL.iter().filter(|s| l.get(**s) == EN[**s as usize]).count();
-    let got = (missing(russian()), missing(japanese()));
+    let missing = |p: &[(Str, &str)]| Str::ALL.iter().filter(|s| !p.iter().any(|(id, _)| id == *s)).count();
+    let got = (missing(orpheus_sim::packs::RU), missing(orpheus_sim::packs::JA));
     assert!(
         got.0 <= MISSING.0 && got.1 <= MISSING.1,
         "{got:?} texts of {} are not translated (were {MISSING:?}): add them to sim/src/packs.rs, or raise the number here",
@@ -27,8 +27,8 @@ fn missing_translations_are_counted() {
     );
 }
 
-/// (Russian, Japanese), of 1,273.
-const MISSING: (usize, usize) = (580, 620);
+/// (Russian, Japanese), of 1,282.
+const MISSING: (usize, usize) = (575, 612);
 
 /// Regression (2026-12-26): a hint, a dialog's title or a button's label too
 /// long for its place ended in "…", and nothing scrolls it.

@@ -27,10 +27,20 @@ come), a screen-reader chord holds the keys, or Back was already down. The
 check knows these now, takes the hold delay from the settings, and compares
 only the menu while time or a progress bar moves under it.
 
-**Fuzzing.** Several runs of about 10 minutes, three processes, the machine
-loaded (figures at the end of this file). Every crash found was a fault above
-or a gap in the check, and is stored as a regression input. One slow input (48
-s) is the simulator's own cost: `sim/src/media.rs` reads each file of a
-5,000-file folder by its path when it becomes the queue. Not changed.
+**Fuzzing `ui_keys`**, three processes on a loaded machine:
+
+| Run | Time | Found |
+|---|---|---|
+| 1 | about 10 min | 53 crash files, gaps in the check |
+| 2 | 633 s | 4 crashes, 1 slow input |
+| 3 | 621 s | 1 crash |
+| 4 | 628 s, 468 s of them replay | 1 crash: a gap in the check |
+| 5, from 513 stored inputs | 725 s, 19,130 inputs | 2 crashes: the closed dialog and the slideshow |
+| 6, after those fixes, from 515 | 739 s, 17,082 inputs | no crash, 1 slow input |
+
+Each distinct cause is a fault in the table above or a gap in the check, and has
+an input in `tests/regress/ui_keys/`. The slow inputs are the simulator's own
+cost (seen in the debugger): `sim/src/media.rs` opens each file of a folder by
+its path when the folder becomes the queue. Not changed.
 
 **Goldens**: 8 pictures with the letter box, looked at.

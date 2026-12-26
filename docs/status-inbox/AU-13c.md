@@ -22,7 +22,8 @@ on hardware. Design, deadlines and the choice of Speex: 04 §5.2 "As built
   has its new value. Manual: docs/user/recorder.md, marked "simulator only".
 * **Fuzz target `rec_session`** (`crates/orpheus-rec/fuzz`): all formats, late and
   failing card, pauses, splits; every file is decoded and every sample accounted
-  for. Seeds, replay and random scripts run with `cargo test -p orpheus-rec
+  for. Run for 302 s: 37,380 inputs, no crash.
+  Seeds, replay and random scripts run with `cargo test -p orpheus-rec
   --features preroll,voice`.
 
 **Two faults in the file system, fixed** (they are in the default firmware): a
@@ -52,7 +53,7 @@ Against integration `a5eacb9e`, whose figures are PG-4's and the lead's:
 | Resident image (61,440 B) | 59,296 B | 59,296 B | 59,888 B, 1,552 B free | +592 B |
 | `.bss` (147,456 B) | 139,712 B | 139,704 B | 140,312 B | +608 B |
 | Stack margin (floor 4,096 B) | 13,388 B | 13,388 B | 12,108 B | −1,280 B |
-| Room for code (floor 16,384 B, 32 KB wanted) | 57,518 B | 59,134 B | 39,086 B | −20,048 B |
+| Room for code (floor 16,384 B, 32 KB wanted) | 57,518 B | 59,054 B | 38,996 B | −20,058 B |
 | Common code pages free (4 must stay) | 7 | 7 | 4 | −3 |
 | Slot (2,093,056 B) | 1,810,432 B | 1,818,624 B | 1,843,200 B | +24,576 B |
 

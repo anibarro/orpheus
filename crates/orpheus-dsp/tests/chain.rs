@@ -707,7 +707,7 @@ fn to16_and_after_stretch_are_process_in_two() {
                 assert_eq!(front, x);
             } else if fmt.rate == 48_000 {
                 let want: Vec<i16> =
-                    wide.iter().map(|&v| ((v >> 4) + 2048 >> 12).min(32767) as i16).collect();
+                    wide.iter().map(|&v| (((v >> 4) + 2048) >> 12).min(32767) as i16).collect();
                 assert_eq!(front, want);
             } else {
                 assert_eq!(front.len(), x.len() / 2);

@@ -858,9 +858,6 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         // So may a partial one, or a menu or dialog redrawn under a shown
         // overlay (a focus moving under the volume overlay): draw the
         // overlay on top again (VER-4 finding F-UI-2).
-        if g.drew_into(VolumeOverlay::rect()) {
-            self.volume_drawn = false;
-        }
         if self.toast.is_some_and(|t| g.drew_into(t.rect().inset(-2, -1))) {
             self.toast_drawn = false;
         }
@@ -869,6 +866,10 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         {
             t.draw(g);
             self.toast_drawn = true;
+        }
+        // Asked after the toast: one of two lines reaches under the volume.
+        if g.drew_into(VolumeOverlay::rect()) {
+            self.volume_drawn = false;
         }
         if let Some(v) = &self.volume
             && !self.volume_drawn

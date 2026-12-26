@@ -238,6 +238,8 @@ mod tests {
         assert_eq!(totp(Algorithm::Sha1, S20, 119, 60, 6), 287082);
         assert_eq!(seconds_left(119, 60), 1);
         assert_eq!(seconds_left(120, 60), 60);
+        // No period: 30 s, not a division by zero.
+        assert_eq!((time_step(119, 0), seconds_left(119, 0)), (3, 1));
         assert_eq!(Code::new(7081804, 8).as_str(), "07081804");
         assert_eq!(Code::new(42, 6).as_str(), "000042");
         assert_eq!(Code::new(1, 3).as_str(), "000001");

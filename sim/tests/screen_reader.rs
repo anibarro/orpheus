@@ -199,7 +199,7 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("home apps", "prev ok down*2 ok down*11 ok expect-screen:HomeApps".into()),
         ("developer", "prev ok down*11 ok ok expect-screen:Info ok*5 wait:200 back up ok expect-screen:Developer".into()),
         ("update", "prev ok down*11 ok down ok wait:300 expect-screen:UpdateFirmware".into()),
-        ("reset dialog", "prev ok down*11 ok down*4 ok".into()),
+        ("reset dialog", "prev ok down*11 ok down*3 ok".into()),
         ("format dialog", "prev ok down*10 ok down*4 ok".into()),
         ("speech rate", "prev ok up ok down*4 ok expect-screen:Slider".into()),
         ("games", GAMES.into()),
@@ -491,7 +491,7 @@ fn spoken_journeys() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "dialog",
-            "set:0x1004=1 wait:2500 prev ok down*11 ok down*4 wait:2500 ok wait:4000 prev wait:1500 back wait:2500",
+            "set:0x1004=1 wait:2500 prev ok down*11 ok down*3 wait:2500 ok wait:4000 prev wait:1500 back wait:2500",
         ),
         (
             "lock",
@@ -673,7 +673,7 @@ fn earcons_for_roles_and_events() {
     for want in [Earcon::ReaderOn, Earcon::Enter, Earcon::Wrap, Earcon::Back, Earcon::Menu] {
         assert!(e.contains(&want), "{want:?} in {e:?}");
     }
-    let d = sim("set:0x1004=1 wait:500 prev ok down*11 ok down*4 ok wait:300");
+    let d = sim("set:0x1004=1 wait:500 prev ok down*11 ok down*3 ok wait:300");
     assert!(earcons(&d).contains(&Earcon::Dialog), "{:?}", earcons(&d));
     // A switch: Settings › Display › List roll-around.
     let mut sw = sim("set:0x1004=1 wait:500 prev ok down*2 ok wait:300");

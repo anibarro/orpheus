@@ -13,6 +13,7 @@ orpheus-proto = { path = "../orpheus-proto" }
 [dev-dependencies]
 proptest.workspace = true
 orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
+orpheus-steps = { path = "../orpheus-steps" }
 
 [lints]
 workspace = true

@@ -21,7 +21,7 @@ Bluetooth has no such limit.
 
 1. Connect the player to the computer and choose **Sound card**; or open
    Settings › USB › **Sound card** first and connect then. To get it every
-   time, set Settings › USB › **When connected**.
+   time, set Settings › USB › **On connect**.
 2. Choose "YM03 sound card" as the output (and input) on the computer.
    Linux, macOS and Windows 10 (1703) or newer need no driver. For
    an older computer set Menu › **USB Audio version** to 1.0.

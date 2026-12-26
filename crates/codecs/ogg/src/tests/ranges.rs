@@ -244,6 +244,47 @@ fn a_packet_without_its_end() {
     }
 }
 
+/// VER-2, 2026-12-26: a missing page. The halves of two packets were joined
+/// into one when the pages around the gap both were continued, and a rest
+/// without a beginning was taken for a packet: noise. Now only the packets
+/// that lie on the page or reach into it are gone.
+#[test]
+fn regress_a_missing_page_costs_its_packets_only() {
+    let ps: Vec<Vec<u8>> =
+        (0..60).map(|i| (0..1 + (i * 131) % 700).map(|k| (k * 7 + i * 13) as u8).collect()).collect();
+    // The page a packet starts on and the one it ends on.
+    for segs in [1usize, 2, 3, 5, 17] {
+        let data = stream(&ps, segs, 5);
+        let mut at = 0;
+        let mut list = Vec::new();
+        while at < data.len() {
+            let Parse::Page(h) = PageHeader::parse(&View::new(&data[at..], &[])) else { panic!() };
+            list.push(&data[at..at + h.total()]);
+            at += h.total();
+        }
+        let mut seg = 0;
+        let on: Vec<(usize, usize)> = ps
+            .iter()
+            .map(|p| {
+                let first = seg;
+                seg += p.len() / 255 + 1;
+                (first / segs, (seg - 1) / segs)
+            })
+            .collect();
+        for gone in 1..list.len() - 1 {
+            let f = [&list[..gone], &list[gone + 1..]].concat().concat();
+            let got: Vec<Vec<u8>> = read_all(&f, MAX_PEEK + 1, 5000).into_iter().map(|g| g.0).collect();
+            let want: Vec<&Vec<u8>> =
+                ps.iter().zip(&on).filter(|(_, o)| !(o.0..=o.1).contains(&gone)).map(|(p, _)| p).collect();
+            assert!(got.iter().eq(want), "{segs} segments, page {gone}");
+        }
+        // The file's beginning is missing: from its first whole packet on.
+        let got = read_all(&list[2..].concat(), MAX_PEEK + 1, 5000);
+        let want = ps.iter().zip(&on).filter(|(_, o)| o.0 >= 2).map(|(p, _)| p);
+        assert!(got.iter().map(|g| &g.0).eq(want), "{segs} segments, cut at the front");
+    }
+}
+
 /// Pages of other streams between the two halves of a packet; one so large
 /// that the packet cannot be held whole: it is skipped, the next one read.
 #[test]

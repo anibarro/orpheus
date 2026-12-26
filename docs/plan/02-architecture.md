@@ -441,8 +441,14 @@ refuses updates from the player (one slot; use `xtask dev stage`).
   instant stage 2 finds the old image intact and first, or the new one
   complete and verified first. `install::tests` cuts the power before
   every erase and program (torn operations, three patterns each) for A→B,
-  B→A and from the dual slot, checks that stage 2 then starts the old or
-  the new image byte for byte, and that a second attempt completes.
+  B→A, from the dual slot and from a superseded A that runs as the
+  fallback, checks that stage 2 then starts the old or the new image byte
+  for byte, and that a second attempt completes; and lets every single
+  read, erase and program fail or get lost. In the fallback case the
+  update erases the only valid header (B's, the crashing image) first:
+  until it is done no slot is valid, and stage 2 starts the superseded A
+  (VER-2; a stage 2 from before 2026-12-26 goes to USB recovery there, and
+  only `xtask dev install-stage2` replaces it).
 * **Guards**: every write is checked against the target
   (`slots::Target::allows`: inside the inactive slot, or exactly the
   running slot's magic word), then by the HAL's full-layout guard (never
@@ -483,12 +489,14 @@ and a real update in `orpheus_update::install::tests` through
   for `SLOTS[i]`) marks slots that failed three starts in a row. A word
   without the tag (cold boot) is "nothing tried"; the old stage 2's word
   is the same with `tripped = 0`.
-* **Candidates in order**: the valid `"YFW1"` slots A, B, dual; once a
-  slot has tripped, also the *superseded* slots (magic word 0, left by an
-  update; same version, bounds and resident-sum checks) in the same
-  order. Tripped slots are skipped. After an update A → B the old image
-  is superseded, not valid, so this second pass is what brings it back
-  when B keeps crashing.
+* **Candidates in order**: the valid `"YFW1"` slots A, B, dual; then the
+  *superseded* slots (magic word 0, left by an update; same version,
+  bounds and resident-sum checks) in the same order. Tripped slots are
+  skipped. After an update A → B the old image is superseded, not valid,
+  so this second pass is what brings it back when B keeps crashing, and
+  when B's header is gone because an update from that fallback was cut
+  short (until 2026-12-26 the second pass ran only once a slot had
+  tripped, which a power cycle forgets).
 * **Each start**: the first candidate gets `tries + 1`; if `tries` had
   reached 3, that candidate (the one the last starts tried) is marked
   tripped and the next candidate starts with `tries = 1`. Nothing left →
@@ -1290,7 +1298,9 @@ Requirements:
 * Write safety: FAT updates in an order that can only leak clusters, never
   cross-link (allocate → write data → update directory entry); a rename has
   two names on one file for a moment, marked so that freeing one cannot harm
-  the other, and never none (since 2026-12-26; `orpheus-fs` README); exFAT
+  the other, and never none (since 2026-12-26; `orpheus-fs` README); a small
+  file that holds something of the user's is replaced whole with
+  `Volume::save` (old or new after a cut, never `OpenMode::Truncate`); exFAT
   allocation bitmap likewise; the dirty flag / volume flags handled per spec;
   everything flushed before USB storage mode hands the card to the host and
   before power-off.

@@ -28,7 +28,7 @@ A sequence, such as a picture every ten seconds, runs on with the screen
 off. Music, the radio, an alarm, a USB cable or switching off end everything
 at once; the profile has to be opened again then.
 
-A profile louder than **Ask above** (−12 dBFS) asks before its first signal.
+A profile louder than **Ask** (−12 dBFS) asks before its first signal.
 Unplug headphones first.
 
 ## Profiles

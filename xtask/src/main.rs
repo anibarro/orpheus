@@ -30,6 +30,7 @@ mod resident;
 mod rules;
 mod sanitize;
 mod savedlink;
+mod screens;
 mod selftest;
 mod settings_matrix;
 mod site;
@@ -159,6 +160,9 @@ usage: cargo xtask <command> [options]
                                    correction file (local/meas/rig.json); the
                                    last form plays and records, after a typed
                                    yes
+  screens [--check]                docs/screens/: every screen by app, pages that point
+                                   to the golden images (UI-7); --check fails if a
+                                   golden image was added or removed since
   settings-matrix [--check] [--strict] [--manifest PATH]
                                    setting -> effect coverage (VER-13, 07 §5.12): every
                                    setting of the tree against tests/settings/effects.toml
@@ -199,6 +203,7 @@ fn main() -> ExitCode {
         "drain" => drain::cmd(&mut args),
         "brand" => brand::cmd(&mut args),
         "site" => site::cmd(&mut args),
+        "screens" => screens::cmd(&mut args),
         "wasm" => wasm::cmd(&mut args),
         "demo-card" => demo::cmd(&mut args),
         "tts-lexicon" => tts::cmd(&mut args),

@@ -55,7 +55,7 @@ are kept on the card in `/.orpheus/jack/`.
 
 ## Safety
 
-* Above **Ask above** (−12 dBFS) a start asks "Loud signal" first, and so
+* Above **Ask** (−12 dBFS) a start asks "Loud signal" first, and so
   does raising the level past it while it plays.
 * Settings › Sound › **Volume limit** also limits the generator. For
   equipment with a line input, **Line level** lifts it. The volume keys do

@@ -62,19 +62,29 @@ fn mpeg(h: &[u8], stream_len: u64) -> Option<u32> {
         (_, 1) => 9,
         _ => 17,
     };
+    // The tag's frames and bytes; 0 (an encoder that wrote to a pipe) says
+    // nothing. With a frame CRC, LAME writes it over the side information's
+    // end, others behind that.
     let x = at + 4 + side;
-    let tag = h.get(x..x + 4);
-    if tag == Some(b"Xing") || tag == Some(b"Info") {
+    let mut count = (None, None);
+    if let Some(x) = [x, x + 2].into_iter().find(|&x| matches!(h.get(x..x + 4), Some(b"Xing" | b"Info"))) {
         let flags = be32(h, x + 4)?;
         if flags & 1 != 0 {
-            let frames = be32(h, x + 8)?;
-            return ms(u64::from(frames) * u64::from(hdr.samples), hdr.rate);
+            count = (be32(h, x + 8), be32(h, x + 12).filter(|_| flags & 2 != 0));
         }
+    } else if h.get(at + 36..at + 40) == Some(b"VBRI") {
+        count = (be32(h, at + 50), be32(h, at + 46));
     }
-    let y = at + 4 + 32;
-    if h.get(y..y + 4) == Some(b"VBRI") {
-        let frames = be32(h, y + 14)?;
-        return ms(u64::from(frames) * u64::from(hdr.samples), hdr.rate);
+    if let Some(frames) = count.0.filter(|&n| n != 0) {
+        let samples = u64::from(frames) * u64::from(hdr.samples);
+        // Joined files, as the decoder has it: much longer than the first
+        // one's tag says.
+        let rest = stream_len.saturating_sub(at as u64);
+        let samples = match count.1.map(u64::from) {
+            Some(b) if b != 0 && rest > b + (16 << 10) && rest / 2 >= b => samples.saturating_mul(rest) / b,
+            _ => samples,
+        };
+        return ms(samples, hdr.rate);
     }
     if hdr.bitrate == 0 {
         return None;
@@ -230,6 +240,40 @@ mod tests {
         x[4 + 40..4 + 44].copy_from_slice(&3828u32.to_be_bytes());
         // 3828 frames × 1152 / 44100 = 99.99 s.
         assert_eq!(duration_ms(Format::Mpeg, &x, 0, 1_600_000), Some(99_996));
+    }
+
+    /// VER-2, 2026-12-26: the library showed 0:00 for a file whose Info tag
+    /// counts 0 frames (the player played it), took a file with checksums
+    /// for one of constant rate, and joined files for the first of them.
+    #[test]
+    fn regress_mpeg_lengths_the_decoder_knew_better() {
+        let frame = |at: usize, name: &[u8], count: [u32; 2]| {
+            let mut f = std::vec![0u8; 417 * 4];
+            f.chunks_mut(417).for_each(|f| f[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]));
+            f[at..at + 4].copy_from_slice(name);
+            f[at + 7] = 3;
+            f[at + 8..at + 12].copy_from_slice(&count[0].to_be_bytes());
+            f[at + 12..at + 16].copy_from_slice(&count[1].to_be_bytes());
+            f
+        };
+        let len = |f: &[u8], n: u64| duration_ms(Format::Mpeg, f, 0, n);
+        // By its bitrate.
+        assert_eq!(len(&frame(36, b"Info", [0, 0]), 1_600_000), Some(100_000));
+        for at in [36, 38] {
+            let f = frame(at, b"Xing", [3828, 800_000]);
+            assert_eq!(len(&f, 800_000), Some(99_996), "{at}");
+            // A tag with a cover behind it is not sound ...
+            assert_eq!(len(&f, 1_500_000), Some(99_996), "{at}");
+            // ... three files are.
+            assert_eq!(len(&f, 2_400_000), Some(299_990), "{at}");
+        }
+        let mut v = frame(36, b"VBRI", [0, 0]);
+        v[46..50].copy_from_slice(&800_000u32.to_be_bytes());
+        v[50..54].copy_from_slice(&3828u32.to_be_bytes());
+        assert_eq!(len(&v, 800_000), Some(99_996));
+        assert_eq!(len(&v, 1_600_000), Some(199_993));
+        // Cut in the middle of the tag: nothing is made up.
+        assert_eq!(len(&frame(36, b"Info", [3828, 9])[..42], 1_600_000), None);
     }
 
     #[cfg(feature = "mp4")]

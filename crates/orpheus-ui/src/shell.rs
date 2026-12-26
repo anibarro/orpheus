@@ -623,14 +623,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     /// asked for it.
     pub fn tick(&mut self, svc: &mut S, now: Instant) -> Requests {
         self.now = now;
-        if let Some(t) = self.toast.filter(|t| now >= t.until) {
-            self.toast = None;
-            self.strip_drawn = StripKey::None;
-            // Screens that own the strip area must repaint under the toast.
-            let w = self.top.wants();
-            if t.two || w.strip == StripUse::Content || w.full_screen {
-                self.content_all = true;
-            }
+        if self.toast.is_some_and(|t| now >= t.until) {
+            self.drop_toast();
             if self.sheet.is_some() || self.dialog.is_some() {
                 self.modal_fresh = true;
             }
@@ -667,6 +661,18 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.apply_requests(svc, now);
     }
 
+    /// The toast goes, and what is under it is drawn again.
+    fn drop_toast(&mut self) {
+        if let Some(t) = self.toast.take() {
+            self.strip_drawn = StripKey::None;
+            // Screens that own the strip area must repaint under the toast.
+            let w = self.top.wants();
+            if t.two || w.strip == StripUse::Content || w.full_screen {
+                self.content_all = true;
+            }
+        }
+    }
+
     fn apply_requests(&mut self, _svc: &mut S, now: Instant) {
         if let Some(t) = self.ui.toast.take() {
             let mut toast = Toast::new(t, now);
@@ -683,6 +689,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
         if let Some(d) = self.ui.dialog.take() {
             self.sheet = None;
+            // A toast from before would lie over the buttons.
+            self.drop_toast();
             if self.dialog.replace(Dialog::new(d)).is_some() {
                 self.status_drawn = None;
             }

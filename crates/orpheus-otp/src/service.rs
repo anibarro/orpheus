@@ -262,12 +262,12 @@ impl<S: Storage> Authenticator<S> {
     /// Read the vault's header and attempt counter.
     pub async fn load(&mut self, now_ms: u64) -> R<(), S> {
         self.unsupported = false;
+        self.status = None;
         match self.vault.load(now_ms).await {
             // Without passphrase entry (feature `otp-entry`) such a vault
             // is as closed as a newer format: say so, no PIN pad.
             #[cfg(not(feature = "otp-entry"))]
             Ok(Status::Locked { kind: SecretKind::Passphrase, .. }) => {
-                self.status = None;
                 self.unsupported = true;
                 Ok(())
             }
@@ -276,7 +276,6 @@ impl<S: Storage> Authenticator<S> {
                 Ok(())
             }
             Err(VaultError::UnsupportedVersion) => {
-                self.status = None;
                 self.unsupported = true;
                 Ok(())
             }
@@ -351,7 +350,9 @@ impl<S: Storage> Authenticator<S> {
     /// [`create`](Self::create) with a PIN or a passphrase. The caller has
     /// checked the passphrase ([`check_phrase`]).
     pub fn begin_create(&mut self, kind: SecretKind, secret: &[u8], now_ms: u64) -> R<Job, S> {
-        if self.key.is_some() || matches!(self.status, Some(Status::Locked { .. })) {
+        // Not over a vault, nor over one that could not be read or that
+        // newer firmware wrote.
+        if self.key.is_some() || !matches!(self.status, Some(Status::Absent | Status::Damaged)) {
             return Err(VaultError::BadIndex);
         }
         self.mix(&now_ms.to_le_bytes());
@@ -445,10 +446,10 @@ impl<S: Storage> Authenticator<S> {
                 self.count = u8::try_from(n).unwrap_or(0);
                 self.proved = self.key.replace(k).is_some();
                 self.touch(now_ms);
-                if self.vault.needs_compaction() {
-                    let _ = self.vault.compact_with(scratch).await;
+                if self.vault.needs_compaction() && self.vault.compact_with(scratch).await.is_err() {
+                    self.settle(now_ms).await;
                 }
-                Event::Unlocked
+                if self.key.is_some() { Event::Unlocked } else { Event::Failed }
             }
             Err(VaultError::WrongKey) => {
                 self.lock();
@@ -534,15 +535,14 @@ impl<S: Storage> Authenticator<S> {
         }
     }
 
-    /// After a write that failed: if it was past its point of no return
-    /// (the journal holds the new vault), lock and read the vault again,
-    /// which finishes it. The key held may not be the vault's any more.
+    /// After a write that failed: if it was past its point of no return,
+    /// lock and read the vault again. Where the journal holds the new vault
+    /// that finishes it (the key held may not be the vault's any more);
+    /// without a journal sector it says "damaged".
     async fn settle(&mut self, now_ms: u64) {
-        if self.vault.has_journal() && !self.vault.is_valid() {
+        if !self.vault.is_valid() {
             self.lock();
-            if self.load(now_ms).await.is_err() {
-                self.status = None;
-            }
+            let _ = self.load(now_ms).await;
         }
     }
 
@@ -1145,5 +1145,92 @@ mod tests {
         assert_eq!(check_phrase(b"tab\tin the words"), Err(Bad));
         let max: Vec<u8> = (0..MAX_PHRASE as u8).map(|i| b'0' + i).collect();
         assert_eq!(check_phrase(&max), Ok(()));
+    }
+
+    /// VER-2, 2026-12-26: set-up was refused over a vault, but not over one
+    /// that newer firmware wrote, or one that could not be read: it would
+    /// have been erased. (The app offers it for neither.)
+    #[test]
+    fn regress_set_up_over_a_vault_that_did_not_load() {
+        let mut ram = Ram::default();
+        drop(unlocked(&mut ram));
+        ram.mem[4] = 2;
+        let was = ram.mem.clone();
+        let mut a = Authenticator::new(&mut ram, b"dev", IT);
+        assert_eq!(a.state(0), State::Unknown);
+        assert_eq!(a.create(b"1111", 0).err(), Some(VaultError::BadIndex));
+        block_on(a.load(0)).unwrap();
+        assert_eq!(a.state(0), State::Unsupported);
+        assert_eq!(a.create(b"1111", 0).err(), Some(VaultError::BadIndex));
+        assert_eq!(block_on(a.unlock(b"2580", 0)).err(), Some(VaultError::NoVault));
+        drop(a);
+        assert_eq!(ram.mem, was);
+        // Damaged: only a new one helps.
+        ram.mem[0] = 0;
+        let mut a = Authenticator::new(&mut ram, b"dev", IT);
+        block_on(a.load(0)).unwrap();
+        assert_eq!(a.state(0), State::Damaged);
+        assert!(a.create(b"1111", 0).is_ok());
+    }
+
+    #[test]
+    fn nothing_works_while_locked_and_no_entry_past_the_last() {
+        let mut ram = Ram::default();
+        let mut a = unlocked(&mut ram);
+        let mut s = std::vec![0u8; SCRATCH];
+        assert!(block_on(a.import(GH, &mut s, 1)).unwrap().consumed());
+        assert!(block_on(a.import(BANK, &mut s, 1)).unwrap().consumed());
+        let e = block_on(a.entry(0)).unwrap();
+        for i in [0, 2] {
+            // 0 is a TOTP entry.
+            assert_eq!(block_on(a.next_code(i, &mut s, 1)).err(), Some(VaultError::BadIndex));
+        }
+        assert_eq!(block_on(a.delete(2, &mut s, 1)).err(), Some(VaultError::BadIndex));
+        assert_eq!(block_on(a.swap_next(1, &mut s, 1)).err(), Some(VaultError::BadIndex));
+        assert_eq!(block_on(a.code(2, Some(59))).err(), Some(VaultError::BadIndex));
+        assert_eq!(a.state(1), State::Unlocked { count: 2 });
+        // A change of PIN needs the present one again, and once is once.
+        assert_eq!(a.change_pin(b"9999", 1).err(), Some(VaultError::WrongKey));
+        // The HOTP code shown moves with its entry, and goes with it.
+        let c = block_on(a.next_code(1, &mut s, 1)).unwrap();
+        block_on(a.swap_next(0, &mut s, 1)).unwrap();
+        assert_eq!((a.hotp_shown(0), a.hotp_shown(1)), (Some(c), None));
+        block_on(a.swap_next(0, &mut s, 1)).unwrap();
+        assert_eq!((a.hotp_shown(0), a.hotp_shown(1)), (None, Some(c)));
+        block_on(a.delete(0, &mut s, 1)).unwrap();
+        assert_eq!(a.hotp_shown(0), Some(c));
+        block_on(a.delete(0, &mut s, 1)).unwrap();
+        assert_eq!((a.hotp_shown(0), a.count()), (None, 0));
+        a.lock();
+        let no = Some(VaultError::NoVault);
+        assert_eq!(a.change_pin(b"9999", 1).err(), no);
+        assert_eq!(block_on(a.entry(0)).err(), no);
+        assert_eq!(block_on(a.next_code(0, &mut s, 1)).err(), no);
+        assert_eq!(block_on(a.delete(0, &mut s, 1)).err(), no);
+        assert_eq!(block_on(a.swap_next(0, &mut s, 1)).err(), no);
+        assert_eq!(block_on(a.import(GH, &mut s, 1)).err(), no);
+        assert_eq!(block_on(a.add(&e, &mut s, 1)).err(), no);
+        assert_eq!(a.count(), 0);
+    }
+
+    #[test]
+    fn work_shows_its_progress_and_the_scratch_is_checked() {
+        let mut ram = Ram::default();
+        let mut a = unlocked(&mut ram);
+        prove(&mut a, b"2580", 1);
+        let mut job = a.change_pin(b"1357", 1).unwrap();
+        job.step(500);
+        assert_eq!(job.state(), State::Working { work: Work::ChangePin, percent: 50 });
+        a.lock();
+        let mut job = block_on(a.unlock(b"2580", 1)).unwrap();
+        job.step(250);
+        assert_eq!(job.state(), State::Working { work: Work::Unlock, percent: 25 });
+        assert!(Authenticator::<&mut Ram>::scratch_ok(&[0; SCRATCH]));
+        assert!(!Authenticator::<&mut Ram>::scratch_ok(&[0; SCRATCH - 1]));
+        let mut s = [7u8; 9];
+        wipe(&mut s);
+        assert_eq!(s, [0; 9]);
+        assert!(provision(GH).is_some() && provision(b"otpauth://totp/x").is_none());
+        assert!(provision(b"\xFFotpauth://").is_none());
     }
 }

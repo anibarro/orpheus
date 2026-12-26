@@ -8,7 +8,8 @@ a red dot and the tape counter, the line under the station the song
 being taped. Leaving the app, the screen going off and locking do not
 stop the tape. Playing music, the Recorder, the USB drive, a jack tool or
 reading aloud needs the tape to end, so the player asks "Stop
-recording?" first: **Stop** keeps the finished songs and goes on with
+recording?" first and says whether the song being taped is kept (only
+with **Partial songs** on). **Stop** keeps the finished songs and goes on with
 what you asked for, **Cancel** goes on taping.
 
 ![Taping](../shots/tape_song_dark_latin.png)
@@ -34,10 +35,10 @@ what you asked for, **Cancel** goes on taping.
 
 ## Recording settings
 
-Radio › Menu › **Recording settings…** (also in [Settings](settings.md) ›
+Radio › Menu › **Tape settings…** (also in [Settings](settings.md) ›
 Radio):
 **Format** (WAV, WAV ADPCM, FLAC), **Quality** (16, 44.1, 48 kHz stereo),
-**Automatic gain** (off: broadcasts are levelled already), **Keep** (Songs
+**Auto gain** (off: broadcasts are levelled already), **Keep** (Songs
 only, or Everything: talk too), **Partial songs**, **Tape length** (C60,
 C90, C120, Unlimited), **Buffer** (2–60 minutes of radio kept on the card
 to place the cuts; songs longer than it are kept in parts), **Split

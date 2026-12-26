@@ -334,8 +334,6 @@ pub enum Notice {
     CardUnreadable,
     /// The app is not built yet.
     NotYet(App),
-    /// A Settings entry not built yet.
-    NotYetSettings,
     BatteryLow,
     /// No app opens this file type.
     Unsupported,
@@ -348,7 +346,6 @@ impl Notice {
             Notice::NoCard => 0x100,
             Notice::CardUnreadable => 0x200,
             Notice::NotYet(a) => 0x300 | a as u32,
-            Notice::NotYetSettings => 0x400,
             Notice::BatteryLow => 0x500,
             Notice::Unsupported => 0x600,
         }
@@ -363,8 +360,7 @@ impl Notice {
                 Notice::NotYet(App::from_index(u8::try_from(a & 0xFF).unwrap_or(0)).unwrap_or(App::Settings))
             }
             5 => Notice::BatteryLow,
-            6 => Notice::Unsupported,
-            _ => Notice::NotYetSettings,
+            _ => Notice::Unsupported,
         }
     }
 }
@@ -400,7 +396,6 @@ impl<S: Services + ?Sized> Screen<S> for NoticeScreen {
                 (&icons::CARD, Role::Warning, Str::CardUnreadable, Str::CardUnreadableAction)
             }
             Notice::NotYet(app) => (app.icon(), Role::TextDim, app.label(), Str::NotYetAction),
-            Notice::NotYetSettings => (&icons::SETTINGS, Role::TextDim, Str::NotYet, Str::NotYetAction),
             Notice::BatteryLow => (&icons::WARNING, Role::Warning, Str::BatteryLow, Str::BatteryLowAction),
             Notice::Unsupported => (&icons::CARD, Role::TextDim, Str::CannotOpen, Str::CannotOpenAction),
         };
@@ -448,7 +443,6 @@ impl<S: Services + ?Sized> Screen<S> for NoticeScreen {
             Notice::NoCard => (Str::NoCard, Str::NoCardAction),
             Notice::CardUnreadable => (Str::CardUnreadable, Str::CardUnreadableAction),
             Notice::NotYet(app) => (app.label(), Str::NotYetAction),
-            Notice::NotYetSettings => (Str::NotYet, Str::NotYetAction),
             Notice::BatteryLow => (Str::BatteryLow, Str::BatteryLowAction),
             Notice::Unsupported => (Str::CannotOpen, Str::CannotOpenAction),
         };

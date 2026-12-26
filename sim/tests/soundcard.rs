@@ -86,6 +86,26 @@ fn offered_before_the_computer_is_there() {
     assert_eq!(info(&s).phase, Phase::Ready);
 }
 
+/// The player cannot offer the card (no memory, damaged code): the screen
+/// says so, no computer sees anything, and OK tries again.
+#[test]
+fn a_card_that_cannot_start_says_so() {
+    let mut s = sim("set:uacbroken=1 set:0x1405=1 set:uachost=both goto:SoundCard wait:200");
+    assert_eq!(info(&s).phase, Phase::Failed);
+    assert!(!info(&s).phase.is_on() && info(&s).play.is_none() && info(&s).capture.is_none());
+    run(&mut s, "ok wait:100 expect-screen:SoundCard");
+    assert_eq!((info(&s).phase, s.sys.sound_card.enumerations), (Phase::Failed, 0));
+    run(&mut s, "set:uacbroken=0 ok wait:200 expect-screen:SoundCard");
+    assert_eq!((info(&s).phase, s.sys.sound_card.enumerations), (Phase::Waiting, 1));
+    // Not offered, so the cable asks as it does anywhere.
+    let mut s = sim("set:uacbroken=1 set:0x1405=1 goto:SoundCard wait:200 set:usb=host wait:200");
+    run(&mut s, "expect-screen:UsbConnect");
+    // Back leaves without a question while there is nothing to end.
+    let mut s = sim("set:uacbroken=1 set:0x1405=1 goto:SoundCard wait:200 back wait:100");
+    assert_eq!(info(&s).phase, Phase::Off);
+    run(&mut s, "set:uacbroken=0 goto:SoundCard wait:200 expect-screen:SoundCard");
+}
+
 /// Music stops when the card starts: the output is the computer's.
 #[test]
 fn music_stops() {

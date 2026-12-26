@@ -319,6 +319,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.sheet.is_some()
     }
 
+    /// The first panel row the open menu sheet covers.
+    #[must_use]
+    pub fn menu_top(&self) -> Option<i16> {
+        self.sheet.as_ref().map(|s| SCREEN.h - s.height(self.text))
+    }
+
     #[must_use]
     pub fn dialog_open(&self) -> bool {
         self.dialog.is_some()
@@ -549,7 +555,10 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
 
     fn close_modal(&mut self) {
         self.sheet = None;
-        self.dialog = None;
+        if self.dialog.take().is_some() {
+            // A tall one covered the status bar.
+            self.status_drawn = None;
+        }
         self.modal_fresh = false;
         self.content_all = true;
         self.strip_drawn = StripKey::None;
@@ -632,6 +641,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             let mut cx = Cx { svc: &mut *svc, ui: &mut self.ui, now, roll: self.roll };
             self.top.event(&mut cx, &ev)
         };
+        // The screen under an open menu or dialog may show what this event
+        // changed (a toggle picked in a menu that stays open, rows that
+        // arrived): it is drawn again, with the scrim and the menu (F-UI-5).
+        // Not at each tick: clocks and marquees stand still there.
+        if !matches!(ev, Event::Tick(_)) && (self.sheet.is_some() || self.dialog.is_some()) {
+            self.modal_fresh = true;
+        }
         self.apply_nav(svc, nav, now);
         self.apply_requests(svc, now);
     }
@@ -652,12 +668,16 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
         if let Some(d) = self.ui.dialog.take() {
             self.sheet = None;
-            self.dialog = Some(Dialog::new(d));
+            if self.dialog.replace(Dialog::new(d)).is_some() {
+                self.status_drawn = None;
+            }
             self.modal_fresh = true;
             self.underlay_at = now;
         }
         if core::mem::take(&mut self.ui.redraw) {
             self.content_all = true;
+            // Asked for at a tick too (a slideshow's next picture).
+            self.modal_fresh |= self.sheet.is_some() || self.dialog.is_some();
         }
     }
 
@@ -779,6 +799,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             if self.status_drawn != Some(status) {
                 g.with_area(STATUS_BAR, |g| draw_status_bar(g, &status, wants.title));
                 self.status_drawn = Some(status);
+                // A tall dialog covers the bar: it goes on top again.
+                self.modal_fresh |= self.dialog.is_some();
             }
         } else {
             self.status_drawn = None;
@@ -836,9 +858,6 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         // So may a partial one, or a menu or dialog redrawn under a shown
         // overlay (a focus moving under the volume overlay): draw the
         // overlay on top again (VER-4 finding F-UI-2).
-        if g.drew_into(VolumeOverlay::rect()) {
-            self.volume_drawn = false;
-        }
         if self.toast.is_some_and(|t| g.drew_into(t.rect().inset(-2, -1))) {
             self.toast_drawn = false;
         }
@@ -847,6 +866,10 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         {
             t.draw(g);
             self.toast_drawn = true;
+        }
+        // Asked after the toast: one of two lines reaches under the volume.
+        if g.drew_into(VolumeOverlay::rect()) {
+            self.volume_drawn = false;
         }
         if let Some(v) = &self.volume
             && !self.volume_drawn

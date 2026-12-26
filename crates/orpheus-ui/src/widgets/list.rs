@@ -737,7 +737,8 @@ pub fn draw_scrollbar(g: &mut Gfx<'_>, track: Rect, top: u32, rows: u32, n: u32)
 fn draw_letter_box(g: &mut Gfx<'_>, l: char) {
     let (w, h) = g.size();
     let r = Rect::new((w - 30) / 2, (h - 30) / 2, 30, 30);
-    g.fill_round(r, 7, g.c(Role::Accent));
+    // Drawn again over itself while it stays: no blended corners.
+    g.fill_round_whole(r, 7, g.c(Role::Accent));
     let mut buf = [0u8; 4];
     let s = l.encode_utf8(&mut buf);
     let c = g.c(Role::OnAccent);

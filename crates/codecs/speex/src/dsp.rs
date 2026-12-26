@@ -532,6 +532,13 @@ pub fn pitch_unquant_3tap(
     let gi = bits.unpack(pkt, gain_bits) as usize * 4;
     let g = |k: usize| 0.015625 * f32::from(gain_cdbk.get(gi + k).copied().unwrap_or(0)) + 0.5;
     let gain = [g(0), g(1), g(2)];
+    pitch_3tap(buf, exc, exc_out, pitch, gain);
+    (pitch, gain)
+}
+
+/// The adaptive-codebook contribution of a pitch and its three gains (the
+/// second half of `pitch_unquant_3tap`; the encoder builds the same).
+pub fn pitch_3tap(buf: &[f32], exc: usize, exc_out: &mut [f32], pitch: i32, gain: [f32; 3]) {
     let nsf = exc_out.len() as i32;
     exc_out.fill(0.0);
     for i in 0..3 {
@@ -545,7 +552,6 @@ pub fn pitch_unquant_3tap(
             exc_out[j as usize] += gain[2 - i] * buf[at(exc, j - pp - pitch)];
         }
     }
-    (pitch, gain)
 }
 
 /// `forced_pitch_unquant`: a pitch of `start` with gain `coef`, written to
@@ -574,6 +580,12 @@ pub fn split_cb_unquant(exc: &mut [f32], p: &SplitCb, pkt: &[u8], bits: &mut Bit
         signs[i] = p.have_sign && bits.unpack(pkt, 1) != 0;
         ind[i] = bits.unpack(pkt, p.shape_bits) as usize;
     }
+    split_cb_add(exc, p, &ind, &signs);
+}
+
+/// The codebook vectors `ind` with their signs, added to `exc`.
+pub fn split_cb_add(exc: &mut [f32], p: &SplitCb, ind: &[usize; 10], signs: &[bool; 10]) {
+    let n = p.nb_subvect.min(10);
     let sz = p.subvect_size;
     for i in 0..n {
         let s = if signs[i] { -1.0f32 } else { 1.0 };

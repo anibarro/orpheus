@@ -23,6 +23,8 @@ pub mod interrupt;
 pub mod lcm;
 pub mod log;
 pub mod nor;
+#[cfg(feature = "overlay")]
+pub mod overlay;
 pub mod pager;
 pub mod persist;
 pub mod pmu;

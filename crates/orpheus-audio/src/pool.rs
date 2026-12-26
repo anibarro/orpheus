@@ -44,7 +44,17 @@ pub enum Use {
     /// USB Drive: the halves, then the image's extent table, which the card
     /// task filled before it lent the pool (USB-6).
     Drive,
+    /// The USB sound card (02 §3.8): its packet handler's code, its packet
+    /// buffers and the microphone's ring. The first pool bytes only: the
+    /// card stays mounted, and the card task keeps the rest for the
+    /// requests it goes on serving.
+    SoundCard,
 }
+
+/// Bytes of the USB sound card: the largest gap before the code (its place
+/// depends on where the linker puts the pool: 1 KiB aligned, over no 8 KiB
+/// boundary), 5 KiB of code, 11 KiB of data.
+pub const SOUND_CARD: usize = 22 * 1024;
 
 /// Bytes of the USB transfer buffer at the pool's start.
 pub const USB_BUFFER: usize = 64 * 1024;
@@ -53,7 +63,7 @@ pub const USB_EXTENTS: usize = 8 * 1024;
 
 impl Use {
     /// Every borrower (build-time checks, tests).
-    pub const ALL: [Use; 2] = [Use::CardReader, Use::Drive];
+    pub const ALL: [Use; 3] = [Use::CardReader, Use::Drive, Use::SoundCard];
 
     /// Bytes this borrower uses, from the pool's start.
     #[must_use]
@@ -61,6 +71,7 @@ impl Use {
         match self {
             Use::CardReader => USB_BUFFER,
             Use::Drive => USB_BUFFER + USB_EXTENTS,
+            Use::SoundCard => SOUND_CARD,
         }
     }
 
@@ -476,7 +487,7 @@ mod tests {
     #[test]
     fn needs_are_counted_from_the_start() {
         let sizes: Vec<usize> = Use::ALL.iter().map(|u| u.bytes()).collect();
-        assert_eq!(sizes, [65_536, 73_728]);
+        assert_eq!(sizes, [65_536, 73_728, 22_528]);
         assert_eq!(Use::max_bytes(), 73_728);
     }
 

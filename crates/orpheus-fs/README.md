@@ -92,8 +92,12 @@ read-only. Raw-LBA writes through `device()` are outside this check.
 
 ## Write ordering and power cuts
 
-* Cache write-back order: allocation (FAT/bitmap) and data sectors before any
-  directory sector, lowest LBA first; FAT copies are written together.
+* Cache write-back order: exFAT bitmap, FAT (highest sector first), file data,
+  directory sectors; the others lowest LBA first; FAT copies are written
+  together. A slot that is evicted takes what must be before it along. A
+  folder that goes on in a lower cluster has its earlier sectors written
+  first (nothing may stand behind an end mark: the next new file would bring
+  it back).
 * Allocation: cluster marked used → data written → directory entry updated.
   Freeing (truncate, delete): entry written and flushed → clusters freed.
   The next-free hint then points at the freed chain's first cluster (the
@@ -111,13 +115,67 @@ read-only. Raw-LBA writes through `device()` are outside this check.
 * Dirty flag: FAT16/32 `FAT[1]` clean bit, exFAT `VolumeFlags.VolumeDirty`,
   set (written through) at the first change, cleared by `flush`.
 
-What a cut can leave (verified by `tests/powercut.rs`, about 260 cut
-points over FAT12/16/32/exFAT, torn multi-sector writes included): the volume
-always mounts and walks, no two files share a cluster, and `fsck -n` reports
-only leak-class findings: lost clusters, a chain longer than the file size
-("truncating"), wrong free count, FAT copies differing, orphaned long-name
-entries, and on exFAT "more clusters are allocated" for a FAT-chained
-directory that grew.
+The rules after a cut at any point: no file loses data it had before the
+operation (except what the operation itself takes away), no cluster is both
+free and in a chain, no cluster is in two chains. Lost clusters are allowed.
+
+| Operation | Order of the writes | A cut leaves |
+|---|---|---|
+| first change after a flush | the volume's dirty mark, written through | the mark on an unchanged card |
+| create | (folder growth, below) → entries; FAT: last sector's end mark makes them visible with the short name | no file, or orphaned long-name entries, or the empty file |
+| append, gap | bitmap (exFAT) → the new cluster's FAT entry → the link to it; data; → entry | the file as it was, its chain longer than its size |
+| append, exFAT file in one piece that must be divided | bitmap → the whole chain in the FAT → link → entry, where the "in one piece" flag goes | the file as it was, in one piece |
+| overwrite in place | data | each sector old or new |
+| truncate, `set_len` shorter | entry → new end of the chain → the tail is freed | the old file, or the shorter one with a chain too long or lost clusters |
+| `set_len` longer | as append (FAT: the zeros are data) | as append |
+| `reserve` | as append, no entry | clusters without a use: FAT: at the file's chain, exFAT: lost |
+| delete | entries → the chain is freed, from its start | the file; or its short name without the long one; or lost clusters |
+| `create_dir` | bitmap, FAT → cluster zeroed, `.`/`..` → entry in the parent | as create, and a lost cluster |
+| folder growth | bitmap, FAT entry of the new cluster → cluster zeroed → link → (exFAT) length in the parent's entry set | the folder as it was, its chain longer |
+| `flush`, `close` | everything above → FSINFO → sync → dirty mark cleared → sync | the mark set, a free count that is off |
+
+Three things make it hold where a sector is not enough:
+
+* **exFAT entry sets.** File and stream entry change together with the
+  checksum in the first. A set that started at a sector's last slot had them
+  in two sectors (1 of 16), and a cut between them left a file no system
+  shows. New sets leave that slot out (a deleted entry). In a set another
+  system placed there, a wrong checksum is accepted if the name's hash is
+  right; the next change of the file repairs the checksum.
+* **FAT12 entries in two sectors** (2 clusters of 1,024): never handed out,
+  not counted as free.
+* **A link to a lower FAT sector** (the file goes on in an older gap): the
+  new cluster's entry is written at once, before the link (`Volume::link`).
+
+What is left: `rename` (above); on FAT12 the end of a chain that *another*
+system put on such an entry, when the file is truncated there; a PC's repair
+run before the player's next change of a file deletes a parted set of another
+system.
+
+`tests/powercut_every.rs` records every sector write of these operations and
+cuts after each one (about 56,000 cuts on FAT12/16/32 and exFAT with 2, 4 and
+8 slots, files in one piece and in many; random scripts besides, `ORPHEUS_FS_CUT_SEEDS`
+for more). A reader of its own (`tests/common/check.rs`, no code of the
+crate) checks the rules; many cut cards are mounted, read and used
+further; some go to `fsck -n`. `tests/powercut.rs` adds multi-sector writes
+torn in the middle.
+
+### What the order costs
+
+Sector writes (reads) beside the data for 512 MB in blocks of 64 KB, 8 slots
+(`tests/write_cost.rs`, which also holds the limits):
+
+| | in one piece | in many pieces |
+|---|---|---|
+| FAT32, 32 KB clusters | 300 (131) | 592 (259) |
+| FAT32, 64 KB clusters | 154 (67) | 300 (131) |
+| exFAT, 32 KB clusters | 8 (5) | 355 (268) |
+| exFAT, 128 KB clusters | 5 (2) | 93 (70) |
+
+The FAT alone takes 256 at 32 KB clusters on FAT32 (128 sectors, two
+copies). The order of the writes adds at most one sector write per 6 MB (exFAT,
+32 KB clusters, in many pieces); in one piece one per 14 MB on FAT32 and
+none on exFAT.
 
 ## RAM
 
@@ -152,6 +210,7 @@ under `target/tmp/orpheus-fs/`; every mutating test ends with `fsck -n`.
 | `linux_images` | Files and directories written by mtools (Unicode, 8.3, lower-case 8.3, mixed case) on FAT12/16/32 read back byte-exact; a file fragmented by mtools mapped through `extents` and read raw; read-only mount leaves the image bit-identical |
 | `extents` | Interleaved appends fragment two files (FAT16/32, exFAT incl. NoFatChain→FAT-chain conversion); raw extent reads equal file reads; contiguous scratch file written through raw LBAs |
 | `powercut` | See above |
+| `powercut_every`, `write_cost` | See above |
 | `mount_options` | MBR with two partitions (partition selection, bytes outside partitions untouched), GPT refused, blank media, write prefix, path rules, fixed FAT16 root full, non-standard exFAT up-case table (name hash checked against `dump.exfat`), 2-slot cache |
 | `fuzz_smoke` | Stable-toolchain run of the fuzz harness: directed hostile cluster numbers/sizes in every directory entry, then 3 000 random mutations (`ORPHEUS_FS_FUZZ_ITERS` to change); replays `fuzz/regress/*`; writes the fuzz seed images |
 | `ram_figures` | Future sizes |

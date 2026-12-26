@@ -40,6 +40,15 @@ then passed with it).
 | F-PLY-1, F-PLY-2: old shuffle order on an empty queue; repeat one on an empty queue | 11-24 | `5c6dd83e` | `tests/regress/player_resume/` | covered (corpus) |
 | F-UI-2: content or menu redrawn over the volume overlay | 11-24 | `5c6dd83e` | `tests/regress/ui_keys/content-…`, `menu-redrawn-over-volume-overlay` | covered (corpus) |
 | F-UI-3: remaining time a second off | 11-24 | `5c6dd83e` | `tests/regress/ui_keys/remaining-time-off-by-one` | covered (corpus) |
+| F-UI-1: the volume overlay's corners grew darker with each step | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_1_volume_corners_compounded`; `tests/regress/ui_keys/volume-overlay-corners` | new, R |
+| F-UI-4: Now Playing's bar moved up to a second late (two roundings) | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_4_now_playing_bar_rounded_two_ways`; `tests/regress/ui_keys/now-playing-redraw-left-of-elapsed-time` | new, R |
+| F-UI-5: a toggle picked in an open menu left the list under it stale | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_5_menu_pick_left_the_screen_under_it_stale`; `tests/regress/ui_keys/files-first-row-stale-after-menu` | new, R |
+| A file growing into the next FAT sector, or shrinking out of a lower one: a power cut could leave its chain pointing at a free cluster | 12-25 | AU-13c | `crates/orpheus-fs/tests/powercut.rs::regress_growth_cut_…`, `regress_truncation_cut_left_a_link_to_a_free_cluster`; `powercut_fat32` with reserved clusters | new, R |
+| The status bar drawn over a dialog that covers it (keys locked, battery) | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_status_bar_over_a_tall_dialog`; `tests/regress/ui_keys/status-bar-over-a-tall-dialog` | new, R |
+| A closed tall dialog left its top edge in the status bar | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_tall_dialog_left_in_the_status_bar`; `tests/regress/ui_keys/tall-dialog-left-in-the-status-bar` | new, R |
+| A slideshow under its open menu stood on the old picture until the menu closed | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_slideshow_under_its_open_menu`; `tests/regress/ui_keys/slideshow-under-its-open-menu` | new, R |
+| The Lock screen kept the old station (or title, or battery) until the minute changed | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_lock_screen_kept_the_old_station`; `tests/regress/ui_keys/lock-screen-kept-the-old-station` | new, R |
+| The letter shown while jumping through a list: corners grew darker with each step (as F-UI-1) | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_letter_box_corners_compounded`; `tests/regress/ui_keys/letter-box-corners` | new, R |
 | Screen under an open menu redrawn with a moved marquee | 11-24 | `9d9cdfa6` | `tests/regress/ui_keys/menu-underlay-marquee-moved` (corpus input `58133401…`, kept) | covered (corpus) |
 | Stopwatch: the Prev release paged the alarm list | 11-24 | `9d9cdfa6` | `sim/tests/tools.rs::alarm_list_edits` | covered |
 | Rolling round hid a settings group's title | 11-24 | `9d9cdfa6` | `orpheus_ui::widgets::list::rolling_to_the_top_shows_the_header_above` | covered |
@@ -164,6 +173,8 @@ then passed with it).
 | AU-6: a decoder that came late made the DAC repeat the ring's last 64 ms | 12-25 | AU-6 | `orpheus-audio` `pcm::tests::regress_underrun_replayed_the_last_lap` | new |
 | AU-6 with AU-11: at a faster speed a track whose decoder keeps up at 1× was given up as too slow | 12-25 | AU-6 | `orpheus-audio` `pcm::tests::regress_fast_speed_gave_the_track_up` | new |
 | AU-6 with M16: the DAC's half interrupt would have wiped the USB sound card's ring, played or not (found by reading, before it ran) | 12-25 | AU-6 | `xtask` `resident::tests::regress_dac_interrupt_wiped_the_sound_cards_ring` (the source); `UAC-2-device.md` step 4 | new |
+| UAC-B: the end of the USB sound card dropped the card task's request wherever it was; with Books beside it the shelf would have stayed locked (found by reading, before it ran) | 12-25 | UAC-B | `xtask` `resident::tests::regress_the_sound_cards_end_cut_a_request_off` (the source) | new |
+| UAC-B: the USB interrupt was below the card task's executor, which spins on the card up to 8 ms: the sound card's packets lost at every card access (found by reading, before it ran) | 12-25 | UAC-B | `xtask` `resident::tests::regress_the_card_task_held_the_packets_off` (the source); `UAC-2-device.md` step 17 | new |
 | AU-6: 5,916 B of the DSP chain's per-sample code were paged after a function was split; no check saw it | 12-24 | AU-6 | `xtask` `resident::tests::regress_stages_split_off_the_resident_chain_were_paged`, `check-resident` | new |
 | AU-6: 44 patterns of `resident.toml` matched nothing and nothing said so | 12-25 | AU-6 | `xtask` `resident::tests::regress_patterns_that_match_nothing_were_not_reported`, `check-resident` | new |
 | A track that starts with a book open reset the player: chores had no limit before the DAC ran and left thread mode no time | 12-25 | BOOK-1 | `orpheus-audio` `chore::tests::regress_a_chore_before_the_dac_starts_ends`, `regress_chores_leave_thread_mode_its_time` | new |
@@ -171,6 +182,9 @@ then passed with it).
 | A stream too heavy for its clock level kept thread mode from running: watchdog reset | 12-25 | AU-8 | `orpheus-power` `pace::tests::regress_no_stream_holds_thread_mode_at_any_level` | new |
 | A watchdog reset left nothing in the next start's log | 12-25 | VER-13 | `orpheus-proto` `mailbox::tests::regress_a_watchdog_reset_leaves_a_note` | new |
 | Music lost 30-38 halves while a book was laid out: a "read" step also wrote an index sector, 200 ms and more on this card | 12-25 | BOOK-1 | `orpheus-books` `regress_layout_reads_wrote_the_index_behind_their_back`; `orpheus-audio` `chore::tests::regress_slow_index_writes_are_set_aside_while_music_plays` | new |
+| Music started into an EPUB's conversion lost 17 halves of the DAC ring (two stops of 185-250 ms, `job:bconv`): the conversion began again without its scratch, up to 4 card writes in one step (10 on small clusters) | 12-26 | BOOK-GAP | `orpheus-books/tests/steps.rs::regress_music_into_a_conversion_began_it_again`; the bound for every step of every kind: `regress_book_steps_wrote_the_card_many_times` (15 writes in one step -> 2) | new |
+| Every start of an Opus file beside a half laid out book lost 7 halves (`job:blay`, 210-215 ms, no card write): the layout asked the paged font code for every character, and two functions on the way shared a line of the code cache in that image | 12-26 | BOOK-GAP | `orpheus-books/tests/steps.rs::regress_layout_asked_the_fonts_for_every_character` (512 characters asked in a step -> 22) | new |
+| A book step ran under the kind said before the reader was closed: "layout" wrote the reading state, 13 card writes (found on the host) | 12-26 | BOOK-GAP | `orpheus-books/tests/steps.rs::regress_kind_said_before_a_request_was_used_after_it` | new |
 | The developer command `sound` set the playback speed to 0.5x (tests only; the UI publishes the right one) | 12-25 | AU-6 | `orpheus-apps` `settings::tests::regress_sound_test_command_set_half_speed` | new |
 | The WAV decoder was in no code cluster: the clock its files needed changed with every link | 12-25 | PG-4 | `xtask` `pagelink::tests::regress_wav_decoder_in_no_cluster`; `xtask stack --check` (the built layout) | new |
 | 96 kHz ALAC lost two halves a second at 144 MHz and stayed there: the governor went by idle time alone | 12-25 | PWR-2 | `orpheus-power` `governor::tests::regress_lost_halves_left_the_clock_where_it_was` | new |
@@ -178,11 +192,20 @@ then passed with it).
 | `xtask dev slots --help` ran `slots`, which restarted the player into USB recovery: no `dev` subcommand looked at what it did not know | 12-25 | PG-4 | `xtask` `dev::usage::tests::regress_dev_help_ran_the_subcommand` (all subcommands) | new |
 | Tracks of a hidden folder to a playlist: no path found, the whole card gone through for each of 2,000 tracks, every other playlist action refused until a restart | 12-26 | UI-4b | `orpheus-playlist` `regress_tracks_of_a_hidden_folder_had_no_path`, `a_folder_without_a_way_is_looked_for_once` | new |
 | The first playlist of a card beside music took minutes: every piece of the search for the first track said it made the lists' folder | 12-26 | UI-4b | `orpheus-playlist` `regress_the_search_for_the_first_track_said_it_made_the_folder` | new |
+| exFAT: the FAT link to a new cluster could reach the card before the bitmap; after a power cut the cluster was free and in a file, and the next file was given it | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_exfat_link_reached_the_card_before_the_bitmap` | new, R |
+| A growing folder was linked to a cluster still free: a power cut, and folder and next file shared it | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_folder_growth_cut_left_a_link_to_a_free_cluster` | new, R |
+| exFAT entry set over two sectors (1 of 16): a power cut between them, and the file was gone | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_exfat_entry_set_parted_by_a_power_cut`, `regress_exfat_set_of_another_computer_parted_by_a_power_cut` | new, R |
+| FAT12 entry over two sectors half written: a link into another file | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_fat12_entry_parted_by_a_power_cut` | new, R |
+| A folder's later sector could reach the card before the one with its end mark: after a power cut the next new file brought unfinished entries back | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_folder_sectors_reached_the_card_in_the_wrong_order` | new, R |
+| A recording that reached the file system's limit (4 GiB on FAT) stopped with a card error and without its last header; on exFAT it went on past what a WAV header can say | 12-26 | AU-13c | `crates/orpheus-rec/tests/roundtrip.rs::regress_a_recording_at_the_file_limit_stopped_with_a_card_error` | new |
+| A recording stopped before any audio, with a mark in it, played its marks as 33 samples of noise | 12-26 | AU-13c | `crates/orpheus-rec/tests/roundtrip.rs::regress_an_empty_recording_played_its_marks` | new |
+| Writing a file into gaps read one FAT sector for each block (the chain walked from its start): about a million reads for 512 MB | 12-26 | FS-CUT | `crates/orpheus-fs/tests/write_cost.rs` (limit of the reads) | new, R |
 | 10 KB of the code window stood empty before clusters with a fixed place, 57 KB of code was pinned to fill the rest; one function 16 B longer opened a hole of 31 KB that only a line of the log showed | 12-25 | PG-4 | `xtask` `pagelink::tests::regress_lines_before_a_placed_cluster_stood_empty` | new |
 | Functions that run per block or per frame were in no cluster or on the playback's lines, seen only on the player (Vorbis, Speex; found by the check: FLAC's and ALAC's bit reader, `AlacDecoder::element_done`, `Track::done`, `stretch::Plan::within`) | 12-26 | PG-4 | `xtask` `perblock::tests::regress_per_block_code_placed_by_chance`, `regress_per_frame_code_of_flac_not_counted`; `xtask stack --check` (07 §5.6) | Vorbis and Speex measured better on the player (`27445aec`); the five found by the check not yet |
 | FLAC with the equaliser on needed 144 MHz instead of 96, and 96 kHz files were given up: `FlacDecoder::metadata`, called in every block to find nothing to do, and `Ditherer::quantize` lay on one line in two clusters | 12-26 | PG-4 (`decode` asks first; `quantize` on lines 2-3) | `xtask` `perblock::tests::regress_two_clusters_of_one_block_on_a_line`; `xtask stack --check` | not yet measured on the player |
 | Now Playing woke the UI 17-20 times a second whatever it showed, the screen off as well: 288 MHz for an MP3 that takes 96 on Home (as old as the screen) | 12-26 | PWR-3 | `orpheus-ui` `shell::tests::regress_now_playing_woke_the_ui_twenty_times_a_second`, `sim/tests/apps.rs` `regress_now_playing_moved_all_the_time` | new |
 | Toasts were cut off ("Could not be cha..."): one line for texts that need two | 12-26 | UI-4b | `orpheus-apps` `tests::regress_toasts_were_cut_off` (every text Orpheus shows as a toast) | new |
+| A toast of two lines was drawn over the lower edge of the volume overlay | 12-26 | UI-4b | `sim/tests/redraw.rs::regress_two_line_toast_over_the_volume` | new |
 | "Усиление входа +3 дБ" lost its unit: 32 bytes for the text, hidden by the "…" of the one-line toast | 12-26 | UI-4b | golden `recorder_gain_*_cyrillic` | new |
 | `dev slots` left a running player in USB recovery, which looked like a crash | 12-26 | T-2 | `regress_dev_slots_left_the_player_in_recovery` (xtask) | new |
 | `dev results` showed a fault record of the day before as if it were new | 12-26 | T-5 | `regress_an_old_fault_record_looked_new` (xtask) | new |
@@ -210,10 +233,7 @@ Playing with the look off. The test fails with either part reverted.
 
 ## Still open (not fixed)
 
-F-SET-2 (`remove` on a full store), F-UI-1 (overlay corners), F-UI-4 (Now
-Playing redraw), F-UI-5 (Files: a menu item chosen under the volume overlay,
-then Volume and Up: the first row differs from a full redraw;
-`tests/regress-open/ui_keys/files-first-row-stale-after-menu`), RTC stopped after some resets, AU-0b ticking, the first
+F-SET-2 (`remove` on a full store), RTC stopped after some resets, AU-0b ticking, the first
 FLAC gapless join (3–4 underruns), album-art dropouts, "Start original
 firmware" offered in the full layout (`dual_boot()`), no language packs on
 the player.

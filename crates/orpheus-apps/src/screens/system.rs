@@ -180,7 +180,8 @@ impl<S: Services + ?Sized> Screen<S> for ChargingScreen {
 pub struct LockScreen {
     since: Instant,
     lang: Lang,
-    drawn_minute: Option<u8>,
+    /// Minute, battery percent and title (its hash) on the panel.
+    drawn: Option<(u8, u8, u32)>,
     /// The wallpaper was asked for; it is in the frame buffer.
     #[cfg(feature = "photos")]
     asked: bool,
@@ -246,11 +247,14 @@ impl<S: Services + ?Sized> Screen<S> for LockScreen {
 
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
         let t = cx.svc.now();
+        let b = cx.svc.battery();
+        let playing = cx.svc.playing();
+        let now = (t.minute, b.percent, playing.as_ref().map_or(0, |p| super::player::hash(p.title)));
         #[cfg(feature = "photos")]
         let over = core::mem::take(&mut self.arrived) && dirty == Dirty::Changed;
         #[cfg(not(feature = "photos"))]
         let over = false;
-        if dirty == Dirty::Changed && self.drawn_minute == Some(t.minute) && !over {
+        if dirty == Dirty::Changed && self.drawn == Some(now) && !over {
             return;
         }
         if !over {
@@ -277,7 +281,6 @@ impl<S: Services + ?Sized> Screen<S> for LockScreen {
         };
         // Top: lock and battery.
         g.icon(6, 5, &ui_icons::LOCK, dim);
-        let b = cx.svc.battery();
         let mut pct = StrBuf::<8>::new();
         pct.push_u32(u32::from(b.percent));
         pct.push_str(" %");
@@ -293,12 +296,12 @@ impl<S: Services + ?Sized> Screen<S> for LockScreen {
         let mut date = StrBuf::<24>::new();
         push_date(&mut date, &t, cx.svc.setting(id::DATE_FORMAT));
         g.text_in(0, 78, SCREEN_W, date.as_str(), FontId::Ui, dim, Align::Center);
-        if let Some(p) = cx.svc.playing() {
+        if let Some(p) = playing {
             g.text_in(8, 98, SCREEN_W - 16, p.title, FontId::Ui, text, Align::Center);
         }
         let hint = self.lang.get(Str::PressPowerToUnlock);
         g.text_in(4, 121, SCREEN_W - 8, hint, FontId::Ui, dim, Align::Center);
-        self.drawn_minute = Some(t.minute);
+        self.drawn = Some(now);
     }
 
     fn wants(&self) -> Wants {

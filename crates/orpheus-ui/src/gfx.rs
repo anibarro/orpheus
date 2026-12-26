@@ -435,6 +435,21 @@ impl<'a> Gfx<'a> {
         self.dirty.add(a);
     }
 
+    /// [`Gfx::fill_round`] with whole pixels at the corners: each is the
+    /// colour or left alone, never blended. For what is drawn over content
+    /// it does not own and drawn again over itself (the volume overlay,
+    /// a list's letter):
+    /// any number of drawings give the same pixels.
+    pub fn fill_round_whole(&mut self, rect: Rect, r: i16, c: Color) {
+        let r = r.clamp(0, rect.w.min(rect.h) / 2);
+        for yy in 0..rect.h {
+            let cut = (0..r).find(|&xx| Self::round_cov(xx, yy, rect.w, rect.h, r) >= 8).unwrap_or(r);
+            self.fill(Rect::new(rect.x + cut, rect.y + yy, rect.w - 2 * cut, 1), c);
+        }
+        // The rectangle as a whole, as `fill_round`.
+        self.mark(rect);
+    }
+
     /// One-pixel anti-aliased outline of a rounded rectangle.
     pub fn stroke_round(&mut self, rect: Rect, r: i16, c: Color) {
         let r = r.clamp(1, rect.w.min(rect.h) / 2);

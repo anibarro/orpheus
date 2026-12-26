@@ -102,6 +102,13 @@ pub enum Item {
 /// byte each.
 #[must_use]
 pub fn item_at(b: &[u8], i: usize) -> Option<(Item, usize)> {
+    item_here(b, i)
+}
+
+/// [`item_at`] for the line breaker's loop: always inlined, and calling
+/// nothing (`layout::Liner::run` tells why).
+#[inline(always)]
+pub(crate) fn item_here(b: &[u8], i: usize) -> Option<(Item, usize)> {
     let first = *b.get(i)?;
     if first < 0x20 {
         let it = if (PARA..PARA + Kind::COUNT).contains(&first) {
@@ -121,9 +128,17 @@ pub fn item_at(b: &[u8], i: usize) -> Option<(Item, usize)> {
         _ => return Some((Item::Char('\u{FFFD}'), 1)),
     };
     let seq = b.get(i..i + n)?;
-    match core::str::from_utf8(seq).ok().and_then(|s| s.chars().next()) {
-        Some(c) => Some((Item::Char(c), n)),
-        None => Some((Item::Char('\u{FFFD}'), 1)),
+    let mut v = u32::from(first) & (0x7F >> n);
+    let mut good = true;
+    for &c in seq.get(1..).unwrap_or(&[]) {
+        good &= c & 0xC0 == 0x80;
+        v = v << 6 | u32::from(c & 0x3F);
+    }
+    // Not longer than it must be, no surrogate, not past the last one.
+    let least = [0, 0, 0x80, 0x800, 0x1_0000][n];
+    match char::from_u32(v) {
+        Some(c) if good && v >= least => Some((Item::Char(c), n)),
+        _ => Some((Item::Char('\u{FFFD}'), 1)),
     }
 }
 
@@ -444,6 +459,37 @@ pub(crate) mod tests {
             i += n;
         }
         s
+    }
+
+    /// The decoder written out reads every sequence as `core` does.
+    #[test]
+    fn items_decode_as_core_does() {
+        let edge = [0x00, 0x20, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC2, 0xE0, 0xED, 0xF0, 0xFF];
+        let check = |b: &[u8]| {
+            let n = match b[0] {
+                0xC2..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                0xF0..=0xF4 => 4,
+                _ => 1,
+            };
+            let want = core::str::from_utf8(&b[..n]).ok().and_then(|s| s.chars().next());
+            let want = want.map_or((Item::Char('\u{FFFD}'), 1), |c| (Item::Char(c), n));
+            assert_eq!(item_at(b, 0), Some(want), "{b:x?}");
+        };
+        for a in 0x20..=0xFFu8 {
+            for b in 0..=0xFFu8 {
+                for c in edge {
+                    for d in edge {
+                        check(&[a, b, c, d]);
+                    }
+                }
+            }
+        }
+        for c in '\u{20}'..=char::MAX {
+            let mut b = [0u8; 4];
+            let n = c.encode_utf8(&mut b).len();
+            assert_eq!(item_at(&b[..n], 0), Some((Item::Char(c), n)));
+        }
     }
 
     #[test]

@@ -1072,6 +1072,17 @@ developer command keeps `rec start fm`); the FM capture is the Radio's
 tape (§7.3.1). The menu reads Format, Quality, Automatic gain, Voice
 activation, Auto split, Monitor, Low-cut, Recordings…; Recordings… lists
 the tapes' folder `Radio` too and deletes their songs.
+**Changed (AU-13c, 2026-12-25; 04 §5.2; simulator, firmware feature `voice-rec`
+off until it has run on a player):** Format has Speex (16 kHz, Quality is its bit rate); the menu
+has Pre-record 2 s before Monitor. Ready with pre-record says "−2 s" beside
+the state, and the time starts at what was kept. Switching Monitor on asks
+"Monitor?" with the reason it is quiet;
+headphones beside MIC while it plays, "Monitor is on" when the app opens with
+it, "Monitor howled" when it switched itself off. Without the feature the
+Monitor row is gone: it did nothing. Not built: split on mark, rename.
+**Changed (2026-12-26):** a recording goes on in a new file, without a gap and
+without a message, after the Auto split time and always before 2 GiB (04 §5.2);
+the time starts at 0:00 with each file.
 
 **Acceptance**: state machine incl. pause, mark, split, card-full (stops and
 saves cleanly at 1 MiB free) and card-removed; file validity checked with
@@ -2438,6 +2449,28 @@ checked in a linked image (see STATUS), not run on the player.
   with a 48 kHz, 256 kbit/s MP3: open steps 4–37 ms, 0 underruns over
   four opens, an open in 6–9 s (each step waits for headroom: the chore
   rule's starvation path, `orpheus_audio::chore`).
+* **What one step may cost** (BOOK-GAP, 2026-12-26; counted on the host by
+  `orpheus-books/tests/steps.rs`, not yet measured on the player):
+  * at most `STEP_WRITES` = 2 card write commands (a sector, and for the
+    FAT its second copy), a folder made apart. Files are written over in
+    place, not truncated (their head says "not complete" on the card
+    first); a step that finds more than three changed sectors in the
+    volume's cache writes one back and does nothing else; text is written
+    in whole sectors. `bread` and `blay` never write.
+  * an EPUB without the scratch (35 KB, lent only when no track is loaded)
+    does nothing: music started into its conversion makes it write out what
+    it has, a sector a step (4-6 writes), and wait. This holds for EPUBs
+    whose entries are all stored too.
+  * the layout asks the fonts once per character and style
+    (`layout::Widths`, 256 entries in the job) and ends a step after 16 new
+    ones; its loop is one function (`Liner::run`, 2.1 KB) that calls nothing
+    per character. Paged code is cached direct-mapped (02 §3): two
+    functions called for every character can share a line in one image and
+    not in the next, about 0.36 ms a character.
+  * `books::chore` asks for the kind of the step as it is now
+    (`Desk::kind_now`), not as the last step left it, and logs a step of
+    30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040` (blocks read
+    and written, busy polls, code lines loaded).
 
 **As built (BOOK-3, 2026-12-25; simulator, and in the firmware behind its
 feature `read-aloud`, on by default; not yet run on the player).**

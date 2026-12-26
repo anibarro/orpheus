@@ -179,7 +179,6 @@ impl SoundCardScreen {
         for (y, h) in [(0, 29), (47, 15), (76, 20)] {
             g.fill_role(Rect::new(0, y, w, h), Role::Bg);
         }
-        let on = li.phase == Phase::Active;
         let c = match li.phase {
             Phase::Active => acc,
             Phase::Failed => warn,

@@ -71,7 +71,7 @@ use super::{
     K_DRAIN, K_JOB, K_SENSOR, K_SERVE, LAST_DEC_US, LAST_SERVE_MS, Out, PLAY_US, PLAYING, PcmOut, RATE,
     ROOMY, Ring, SCRATCH_FRAMES, SPARE, STOP, Shown, Start, T_DECODE, UB_DECODER, begin_block,
     dsp_clock_floor, failed, full_level, log_due, mark, ms_at, need_of, note_as, pager_loads, pause,
-    pause_fades, piece_begin, piece_end, reply, resumed, save_store, serve_one, sound_active,
+    pause_fades, piece_begin, piece_end, reply, resumed, save_store, serve_one, sound_active, track_clock,
 };
 use super::{drain_flush_rows, sensor_flush_rows};
 use crate::media::{self, PlayReq, Req, Server};
@@ -790,12 +790,12 @@ pub(super) async fn play_midi(
     syn_set(F_LIMIT, u32::from(state.gov.limit()));
     // The High clock for the open's scan and the render (04 §9: MIDI
     // needs it).
-    CODEC_FLOOR.store(2, Ordering::Relaxed);
+    track_clock(2);
     dsp_clock_floor(sound_active());
     out.crc = 0xFFFF_FFFF;
     state.player.open(len, kar);
     if !run_steps(vol, file, state, blocks).await {
-        CODEC_FLOOR.store(0, Ordering::Relaxed);
+        track_clock(0);
         dsp_clock_floor(false);
         return Err(t!(b"not a MIDI file"));
     }
@@ -803,7 +803,7 @@ pub(super) async fn play_midi(
     let mut pos = 0u64;
     if st.frame > 0 && st.frame < duration {
         if state.player.seek(st.frame).is_err() || !run_steps(vol, file, state, blocks).await {
-            CODEC_FLOOR.store(0, Ordering::Relaxed);
+            track_clock(0);
             dsp_clock_floor(false);
             return Err(t!(b"seek failed"));
         }
@@ -1049,7 +1049,7 @@ pub(super) async fn play_midi(
     PLAY_US.store((time::now_us() - t_start) as u32, Ordering::Relaxed);
     PLAYING.store(false, Ordering::Relaxed);
     super::PAUSED.store(false, Ordering::Relaxed);
-    CODEC_FLOOR.store(0, Ordering::Relaxed);
+    track_clock(0);
     dsp_clock_floor(false);
     mark(0);
     end
@@ -1163,12 +1163,12 @@ pub(super) async fn command(arg: &str, ring: &mut Ring, arena: &mut [u8]) {
     ring.cancel_next();
     let Some(mem) = pool::join(ring.s.lend(), arena) else { return };
     // The High clock, held, for comparable numbers.
-    CODEC_FLOOR.store(2, Ordering::Relaxed);
+    track_clock(2);
     dsp_clock_floor(false);
     let cyc_ok = cycles::start();
     let n = if b == u32::MAX { bench::VOICES } else { b.min(255) as u8 };
     bench_load(mem, a as usize, n, c.clamp(1, 100_000), cyc_ok).await;
-    CODEC_FLOOR.store(0, Ordering::Relaxed);
+    track_clock(0);
     dsp_clock_floor(false);
 }
 

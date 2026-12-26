@@ -398,6 +398,11 @@ pub static WHERE: AtomicU32 = AtomicU32::new(0);
 /// out by [`dsp_clock_floor`].
 static CODEC_FLOOR: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
+/// What the current track's lost halves taught about the clock it needs
+/// (`governor::Losses`; the audio task only).
+static LOSSES: critical_section::Mutex<core::cell::Cell<orpheus_power::governor::Losses>> =
+    critical_section::Mutex::new(core::cell::Cell::new(orpheus_power::governor::Losses::new()));
+
 /// The DSP chain works (the last [`dsp_clock_floor`]'s argument).
 static DSP_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// A picture decodes (the card task, [`boost`]).
@@ -418,14 +423,47 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
 #[inline(never)]
 fn dsp_clock_floor(dsp_active: bool) {
     DSP_ACTIVE.store(dsp_active, Ordering::Relaxed);
+    let learnt = critical_section::with(|cs| LOSSES.borrow(cs).get()).floor();
     let floor = orpheus_power::governor::audio_floor(
-        CODEC_FLOOR.load(Ordering::Relaxed),
+        CODEC_FLOOR.load(Ordering::Relaxed).max(learnt),
         dsp_active,
         PAUSED.load(Ordering::Relaxed),
         BOOST.load(Ordering::Relaxed) || BOOKS_BOOST.load(Ordering::Relaxed),
     );
     crate::CLOCK_FLOOR.store(floor, Ordering::Relaxed);
     crate::raise_to_floor(floor);
+}
+
+/// A track starts with its codec's floor, or ends (0): what the one before
+/// taught is gone. [`dsp_clock_floor`] applies it. Not inline: it would
+/// push `play-block` over its cache lines.
+#[cold]
+#[inline(never)]
+fn track_clock(floor: u8) {
+    critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
+    CODEC_FLOOR.store(floor, Ordering::Relaxed);
+}
+
+/// Sound was lost. Unless a request's or a chore's card work was just
+/// before, a second time soon raises the track's floor
+/// (`governor::Losses`).
+#[cold]
+#[inline(never)]
+fn lost_sound() {
+    let now_ms = now_ms();
+    if now_ms.wrapping_sub(LAST_SERVE_MS.load(Ordering::Relaxed)) <= 500 {
+        return;
+    }
+    let up = critical_section::with(|cs| {
+        let c = LOSSES.borrow(cs);
+        let mut l = c.get();
+        let up = l.lost(now_ms, atj2157_hal::clock::current());
+        c.set(l);
+        up
+    });
+    if up {
+        dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    }
 }
 
 /// The track paused (`true`) or playing again: its floor released, or
@@ -446,7 +484,7 @@ pub(crate) fn boost(on: bool) {
 /// Clock floor Mid while the USB sound card is offered (M16).
 #[cfg(feature = "usb-audio")]
 pub(crate) fn uac_floor(on: bool) {
-    CODEC_FLOOR.store(u8::from(on), Ordering::Relaxed);
+    track_clock(u8::from(on));
     dsp_clock_floor(false);
 }
 
@@ -645,12 +683,6 @@ pub(crate) fn piece_left() -> bool {
     })
 }
 
-/// A chore of a playback loop is running: it must not sleep.
-#[cfg(feature = "photos")]
-pub(crate) fn in_piece() -> bool {
-    critical_section::with(|cs| PIECE.borrow(cs).get().is_some())
-}
-
 /// The kind of a book's index writes: nobody waits for them.
 const K_BINDEX: usize = K_JOB + media::JOB_BOOKS + orpheus_books::shelf::Kind::Index as usize;
 /// They took longer than the PCM ring can hide (`chore::Aside`).
@@ -666,6 +698,12 @@ fn books_due() -> bool {
     crate::books::wants()
         && (K_JOB + media::JOB_BOOKS + crate::books::kind() != K_BINDEX
             || critical_section::with(|cs| ASIDE.borrow(cs).get()).may(now_ms()))
+}
+
+/// A chore of a playback loop is running: it must not sleep.
+#[cfg(feature = "photos")]
+pub(crate) fn in_piece() -> bool {
+    critical_section::with(|cs| PIECE.borrow(cs).get().is_some())
 }
 
 /// A chore piece of `kind` starts with `budget` (µs).
@@ -1271,6 +1309,7 @@ impl PcmOut {
         if l.stale > 0 {
             critical_section::with(|cs| LEDGER.borrow(cs).borrow_mut().missed(l.stale, UB_DECODER));
             UNDERRUNS.fetch_add(l.stale, Ordering::Relaxed);
+            lost_sound();
         } else if matches!(by, By::Half) {
             critical_section::with(|cs| LEDGER.borrow(cs).borrow_mut().kept_up());
         }
@@ -2981,7 +3020,7 @@ async fn play_file(
         _ => Decoding::Light,
     };
     let floor = track_floor(d, info.rate);
-    CODEC_FLOOR.store(if room { tempo_floor(floor) } else { floor }, Ordering::Relaxed);
+    track_clock(if room { tempo_floor(floor) } else { floor });
     dsp_clock_floor(sound_active());
     // Start inside the track (resume, bookmark): before any output.
     let mut pos = 0u64;
@@ -2992,7 +3031,7 @@ async fn play_file(
                 out.edge.rise(info.rate.min(48_000) * EDGE_MS / 1000);
             }
             None => {
-                CODEC_FLOOR.store(0, Ordering::Relaxed);
+                track_clock(0);
                 dsp_clock_floor(false);
                 return Err(b"seek failed");
             }
@@ -3187,13 +3226,13 @@ async fn play_file(
     if gapless {
         // The top clock level for the hand-over (Vorbis sets up its
         // codebooks while the PCM ring plays out).
-        CODEC_FLOOR.store(2, Ordering::Relaxed);
+        track_clock(2);
         dsp_clock_floor(false);
     } else {
         PLAYING.store(false, Ordering::Relaxed);
         PAUSED.store(false, Ordering::Relaxed);
         hand_paused_cmd_on();
-        CODEC_FLOOR.store(0, Ordering::Relaxed);
+        track_clock(0);
         dsp_clock_floor(false);
     }
     end
@@ -3422,7 +3461,7 @@ async fn run_player(
     PLAYING.store(false, Ordering::Relaxed);
     PAUSED.store(false, Ordering::Relaxed);
     hand_paused_cmd_on();
-    CODEC_FLOOR.store(0, Ordering::Relaxed);
+    track_clock(0);
     dsp_clock_floor(false);
     STOP.store(false, Ordering::Relaxed);
     media::player_update(|p| p.source = Source::Idle);

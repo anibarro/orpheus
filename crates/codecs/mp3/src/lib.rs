@@ -116,6 +116,8 @@ fn side_info_len(h: &MpegHeader) -> usize {
     }
 }
 
+// (Of its own: hot.toml and resident.toml place it by name.)
+#[inline(never)]
 fn parse_vbr_tag(frame: &View<'_>, h: &MpegHeader) -> VbrTag {
     let mut t = VbrTag::default();
     let is_tag = |off: &usize| frame.starts_with_at(*off, b"Xing") || frame.starts_with_at(*off, b"Info");

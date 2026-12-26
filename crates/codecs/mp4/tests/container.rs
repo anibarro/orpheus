@@ -441,7 +441,7 @@ fn long_forms() {
     src.seek(0).unwrap();
     let mut h = Head::new();
     let t = loop {
-        match h.step(&mut src).unwrap() {
+        match h.step(&src).unwrap() {
             HeadStep::Done(t) => break t,
             HeadStep::Goto(p) => src.seek(p).unwrap(),
             HeadStep::NeedData(n) => {

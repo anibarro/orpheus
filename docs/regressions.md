@@ -272,6 +272,7 @@ then passed with it).
 | A damaged length in the folder listing's merge file: the merge read 0 bytes for ever and the card task never came back | 12-26 | VER-2 | `orpheus-index` `tests/index.rs::regress_a_damaged_merge_file_never_ended` | new |
 | The same in the library's sort files: the scan held the card for good | 12-26 | VER-2 | `orpheus-index` `tests/extsort.rs::regress_a_damaged_sort_file_never_ended` | new |
 | Wrong data in the library's sort files restarted the player | 12-26 | VER-2 | `orpheus-library` `tests/faults.rs::regress_a_damaged_sort_file_reset_the_player` | new |
+| One failed read while a MIDI song played and that track's instruments stayed silent, also after going back | 12-26 | VER-2 | `orpheus-midi` `tests/card.rs::regress_a_track_stayed_silent_after_one_failed_read` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

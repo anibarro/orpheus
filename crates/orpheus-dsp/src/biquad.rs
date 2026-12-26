@@ -37,12 +37,6 @@ impl Coeffs {
         *self == Self::IDENTITY
     }
 
-    /// From real-valued normalised coefficients `[b0, b1, b2, a1, a2]`.
-    #[must_use]
-    pub fn from_f32(c: [f32; 5]) -> Self {
-        Self { b0: q28(c[0]), b1: q28(c[1]), b2: q28(c[2]), a1: q28(c[3]), a2: q28(c[4]) }
-    }
-
     /// Magnitude of the quantised section at `freq` Hz (rate `rate` Hz), as a
     /// linear factor. Design-time only (UI curves, headroom estimate).
     #[must_use]
@@ -137,13 +131,6 @@ pub fn design(shape: Shape, freq: f32, q: f32, gain_db: f32, rate: u32) -> Coeff
     let a1 = q28(sa).wrapping_sub(UNITY).wrapping_sub(a2);
     let b1 = q28(sb).wrapping_sub(b0).wrapping_sub(b2);
     Coeffs { b0, b1, b2, a1, a2 }
-}
-
-/// The real-valued coefficients `[b0, b1, b2, a1, a2]`, or `None` when the
-/// section is the identity.
-#[must_use]
-pub fn design_f32(shape: Shape, freq: f32, q: f32, gain_db: f32, rate: u32) -> Option<[f32; 5]> {
-    design_dc(shape, freq, q, gain_db, rate).map(|d| d.0)
 }
 
 /// Coefficients plus the DC sums `b0 + b1 + b2` and `1 + a1 + a2`,

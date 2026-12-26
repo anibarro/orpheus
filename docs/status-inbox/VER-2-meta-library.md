@@ -1,4 +1,6 @@
-# VER-2, third part: meta, then library, index, books, midi, dsp (2026-12-26)
+# VER-2, third part: meta, library, index, midi, dsp (2026-12-26)
+
+Books comes last: another package changes that crate now.
 
 Branch `wp/cover`. Host work; **nothing here has run on a player**.
 
@@ -93,3 +95,39 @@ What is left in `card.rs` (a third open file closed for a fourth, files in a
 folder of their own) runs in the library's tests on real images. The checks
 of the sort's callers (wrong phase, scratch too small) have no caller that
 could fail them.
+
+An old library is read as before, no rebuild: one written by the code before
+this package (a2dcce45; 1,500 tracks) is byte for byte what the new code
+writes, opens, verifies, and its update reuses all 1,500 tracks.
+
+## orpheus-midi
+
+| | lines | regions | branches |
+|---|---|---|---|
+| before | 92.6 % | 93.0 % | 85.2 % |
+| after | 95.8 % | 95.7 % | 89.7 % |
+
+* **A track stayed silent.** One failed read of the card while a song played
+  ended that track for good, also after going back in the song, and the empty
+  block stayed in the cache. Now the track is whole again after a seek or a
+  restart, and the next request reads the card again. No reset, no hang.
+* The parser was read line by line for sums that wrap in 32 bits and for
+  lengths taken from the file: none found.
+
+Removed, no caller: the tempo map (`TempoMap`; `summary` gives the song's data
+alone now), `Smf::track_range`, `SliceSource::reads`, `Sequencer::held`,
+`MidiPlayer::options` and `bpm`. What is left in `gm.rs` are `const fn` that
+run in the compiler.
+
+## orpheus-dsp
+
+| | lines | regions | branches |
+|---|---|---|---|
+| before | 93.3 % | 94.1 % | 88.3 % |
+| after | 95.7 % | 96.3 % | 89.9 % |
+
+No fault found. New tests: 24-bit output (no player uses it yet), a band that
+changes its shape while it sounds, formats the chain refuses, filter values
+nobody can mean. Removed, no caller: `Chain::process_i32`, `seed_dither`,
+`equalizer`, `Equalizer::cascade`, `design_f32`, `Coeffs::from_f32`,
+`cross_level`. No function that runs per block was changed.

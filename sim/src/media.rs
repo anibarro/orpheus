@@ -1037,7 +1037,7 @@ impl Media {
                 lines.push((Some(t), s.trim_end().to_string()));
             }
         });
-        let Ok((info, _)) = r else {
+        let Ok(info) = r else {
             item.duration = 0;
             return;
         };

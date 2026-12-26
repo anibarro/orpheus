@@ -12,8 +12,9 @@
 //! and then [`TAIL_SECONDS`] for the tails (the synth notes still sounding
 //! at the end are released there). The caller renders it in pieces of
 //! any size ([`WavExport::render`]) and writes each piece after the
-//! 44-byte header ([`wav_header`]): a firmware's card task can do it in
-//! the DAC's blocks, the simulator in one go.
+//! 44-byte header ([`wav_header`]). [`WavRun`] is the same on a player and
+//! an engine the caller has: the firmware's, which has no room for a
+//! second pair.
 //!
 //! **MIDI** ([`midi`]): format 1 at [`TICKS_PER_STEP`] ticks a step (so a
 //! division of 2,400 ticks a quarter for 1/16 steps) — every hit, delay,
@@ -23,7 +24,8 @@
 //! tracks 2 and 3 "Bass" and "Lead" on channels 1 and 2 with a General
 //! MIDI program near the sound and the level as volume (CC 7). The tick of
 //! a note is its exact position: the dry run goes at a rate where a frame
-//! is a fifth of a unit (`tempo · 96 · d / m` Hz).
+//! is a fifth of a unit (`tempo · 96 · d / m` Hz). [`MidiExport`] writes the
+//! same file in pieces of 2 KB.
 
 use orpheus_midi::smf::Division;
 use orpheus_midi::write::Writer;
@@ -108,25 +110,27 @@ pub fn wav_header(rate: u32, frames: u64) -> [u8; 44] {
     h
 }
 
-/// A WAV export in progress (its own player; about 4.3 KiB).
-#[derive(Clone, Debug)]
-pub struct WavExport {
-    seq: Sequencer,
+/// A WAV export in progress, but for the player it runs on (the player's
+/// own [`Sequencer`] on the YM03, which has no room for a second one;
+/// [`WavExport`] brings its own).
+#[derive(Clone, Copy, Debug)]
+pub struct WavRun {
+    rate: u32,
+    rev: u32,
     song: u64,
     total: u64,
     done: u64,
 }
 
-impl WavExport {
+impl WavRun {
     /// Start an export of `p` at `rate` Hz (the engine's rate) with the
-    /// step length `step_len`.
-    #[must_use]
-    pub fn new(p: &Project, rate: u32, step_len: StepLen) -> WavExport {
-        let mut seq = Sequencer::new(rate);
+    /// step length `step_len` on `seq`, which is made anew for it.
+    pub fn start(seq: &mut Sequencer, p: &Project, rate: u32, step_len: StepLen) -> WavRun {
+        seq.init(rate);
         seq.set_options(Options { metronome: false, count_in: 0, step_len });
         seq.play();
         let song = song_frames(p, rate, step_len);
-        WavExport { seq, song, total: song + u64::from(TAIL_SECONDS) * u64::from(rate), done: 0 }
+        WavRun { rate, rev: p.rev(), song, total: song + u64::from(TAIL_SECONDS) * u64::from(rate), done: 0 }
     }
 
     /// Frames of the whole file (song and tail).
@@ -147,16 +151,25 @@ impl WavExport {
         self.done >= self.total
     }
 
+    /// Whether the screens, which have the same project and player, edited
+    /// the one or used Play or Stop on the other: the file would not be the
+    /// song it began with, the export is to end without one.
+    #[must_use]
+    pub const fn disturbed(&self, seq: &Sequencer, p: &Project) -> bool {
+        p.rev() != self.rev || seq.playing() != (self.done < self.song)
+    }
+
     /// The file's header.
     #[must_use]
     pub fn header(&self) -> [u8; 44] {
-        wav_header(self.seq.rate(), self.total)
+        wav_header(self.rate, self.total)
     }
 
     /// Render the next frames into `out` (interleaved stereo, as much as
-    /// fits and is left) with `eng` (a fresh engine at the export's rate,
-    /// used for nothing else meanwhile); returns the frames written.
-    pub fn render(&mut self, p: &Project, eng: &mut Engine, out: &mut [i16]) -> usize {
+    /// fits and is left) on `seq` (the one [`WavRun::start`] got) with `eng`
+    /// (a fresh engine at the export's rate, used for nothing else
+    /// meanwhile); returns the frames written.
+    pub fn render(&mut self, seq: &mut Sequencer, p: &Project, eng: &mut Engine, out: &mut [i16]) -> usize {
         let want = ((out.len() / 2) as u64).min(self.total - self.done) as usize;
         let mut at = 0;
         while at < want {
@@ -164,15 +177,62 @@ impl WavExport {
             if self.done < self.song {
                 n = n.min((self.song - self.done) as usize);
             }
-            self.seq.render_i16(p, eng, &mut out[2 * at..2 * (at + n)]);
+            seq.render_i16(p, eng, &mut out[2 * at..2 * (at + n)]);
             at += n;
             self.done += n as u64;
-            if self.done == self.song && self.seq.playing() {
+            if self.done == self.song && seq.playing() {
                 // The end of the song: no more steps, the notes released.
-                self.seq.stop();
+                seq.stop();
             }
         }
         want
+    }
+}
+
+/// A WAV export with its own player (about 4.3 KiB).
+#[derive(Clone, Debug)]
+pub struct WavExport {
+    seq: Sequencer,
+    run: WavRun,
+}
+
+impl WavExport {
+    /// Start an export of `p` at `rate` Hz (the engine's rate) with the
+    /// step length `step_len`.
+    #[must_use]
+    pub fn new(p: &Project, rate: u32, step_len: StepLen) -> WavExport {
+        let mut seq = Sequencer::new(rate);
+        let run = WavRun::start(&mut seq, p, rate, step_len);
+        WavExport { seq, run }
+    }
+
+    /// Frames of the whole file (song and tail).
+    #[must_use]
+    pub const fn total_frames(&self) -> u64 {
+        self.run.total_frames()
+    }
+
+    /// Frames rendered so far.
+    #[must_use]
+    pub const fn done_frames(&self) -> u64 {
+        self.run.done_frames()
+    }
+
+    /// Whether everything is rendered.
+    #[must_use]
+    pub const fn finished(&self) -> bool {
+        self.run.finished()
+    }
+
+    /// The file's header.
+    #[must_use]
+    pub fn header(&self) -> [u8; 44] {
+        self.run.header()
+    }
+
+    /// The next frames ([`WavRun::render`]).
+    pub fn render(&mut self, p: &Project, eng: &mut Engine, out: &mut [i16]) -> usize {
+        self.run.render(&mut self.seq, p, eng, out)
     }
 }
 
@@ -189,7 +249,8 @@ pub fn gm_program(name: &str, st: usize) -> u8 {
         "organ" => 16,
         "vocal" => 54,
         "pluck" => 45,
-        "fm-epiano" => 4,
+        // (… and the demo song's.)
+        "fm-epiano" | "small-piano" => 4,
         "fm-bell" => 14,
         "sweep-fx" => 95,
         "noise-hit" => 127,
@@ -228,6 +289,236 @@ pub fn notes(p: &Project, step_len: StepLen, keep: impl Fn(u8) -> bool, mut f: i
 
 /// Drum note-offs waiting.
 const DRUM_OFFS: usize = 64;
+/// The smallest buffer [`MidiExport::next`] takes.
+pub const MIDI_PIECE: usize = 2048;
+/// Bytes the events of a quarter step may need: 32 hits of the eight drum
+/// tracks (four ratchets each) with their offs, the [`DRUM_OFFS`] offs
+/// waiting, a track's end; seven to eight bytes each.
+const MIDI_SLICE: usize = (2 * 32 + DRUM_OFFS + 2) * 8;
+const _: () = assert!(MIDI_SLICE < MIDI_PIECE - 256);
+/// Quarter steps a call walks at most (an empty track of a long song must
+/// not keep the player's card task).
+const MIDI_SLICES: usize = 64;
+
+/// What [`MidiExport::next`] made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MidiPiece {
+    /// The first `n` bytes of the buffer go to the end of the file (0:
+    /// nothing yet, call again).
+    Append(usize),
+    /// Four bytes of the file, written already, are to be these.
+    Patch(u32, [u8; 4]),
+    /// The file is complete.
+    Done,
+}
+
+/// The Standard MIDI File of one pass, written in pieces on a player the
+/// caller lends (no engine). [`midi`] is this into one buffer.
+#[derive(Clone, Debug)]
+pub struct MidiExport {
+    step_len: StepLen,
+    rev: u32,
+    /// The rate of the dry run (a frame is a fifth of a unit).
+    rate: u32,
+    end: u64,
+    /// The track being written (0 the conductor), and whether its head is.
+    track: u8,
+    begun: bool,
+    left: u64,
+    last: u64,
+    /// The file's length so far, and where the open track's data starts.
+    len: u32,
+    data: u32,
+    offs: [(u64, u8); DRUM_OFFS],
+    n_off: usize,
+}
+
+/// Tracks of the file: the conductor, the drums, the synth tracks.
+const MIDI_TRACKS: u8 = 2 + SYNTH_TRACKS as u8;
+
+impl MidiExport {
+    /// Start an export of `p` with the step length `step_len`.
+    #[must_use]
+    pub fn new(p: &Project, step_len: StepLen) -> MidiExport {
+        let (m, d) = step_len.ratio();
+        let rate = u32::try_from(u64::from(p.tempo()) * 96 * d / m).unwrap_or(u32::MAX);
+        MidiExport {
+            step_len,
+            rev: p.rev(),
+            rate,
+            end: song_units(p) / UNITS_PER_TICK,
+            track: 0,
+            begun: false,
+            left: 0,
+            last: 0,
+            len: 0,
+            data: 0,
+            offs: [(0, 0); DRUM_OFFS],
+            n_off: 0,
+        }
+    }
+
+    /// As [`WavRun::disturbed`].
+    #[must_use]
+    pub const fn disturbed(&self, seq: &Sequencer, p: &Project) -> bool {
+        p.rev() != self.rev || (self.track > 0 && self.begun && seq.playing() != (self.last != u64::MAX))
+    }
+
+    /// Tracks written of all.
+    #[must_use]
+    pub const fn progress(&self) -> (u8, u8) {
+        (self.track, MIDI_TRACKS)
+    }
+
+    /// The next piece: what to do with `buf` (at least [`MIDI_PIECE`]
+    /// bytes). `seq` is used for nothing else until the export is over.
+    ///
+    /// # Errors
+    ///
+    /// [`ExportError::Full`] when `buf` is too small.
+    pub fn next(
+        &mut self,
+        p: &Project,
+        seq: &mut Sequencer,
+        buf: &mut [u8],
+    ) -> Result<MidiPiece, ExportError> {
+        if self.track == MIDI_TRACKS {
+            return Ok(MidiPiece::Done);
+        }
+        if self.begun && self.left == 0 && self.last == u64::MAX {
+            // The track's data is in the file: its length.
+            self.begun = false;
+            self.last = 0;
+            self.track += 1;
+            return Ok(MidiPiece::Patch(self.data - 4, (self.len - self.data).to_be_bytes()));
+        }
+        let mut at = 0;
+        if !self.begun {
+            at = self.head(p, seq, buf)?;
+        }
+        let mut w = Writer::piece(buf.get_mut(at..).ok_or(ExportError::Full)?, self.last);
+        if self.track > 0 {
+            for _ in 0..MIDI_SLICES {
+                let (used, _) = w.progress().ok_or(ExportError::Full)?;
+                if self.left == 0 || at + used + MIDI_SLICE > MIDI_PIECE {
+                    break;
+                }
+                self.slice(p, seq, &mut w);
+            }
+        }
+        let mut over = false;
+        if self.left == 0 {
+            let (used, _) = w.progress().ok_or(ExportError::Full)?;
+            if at + used + MIDI_SLICE <= MIDI_PIECE {
+                self.tail(p, seq, &mut w);
+                over = true;
+            }
+        }
+        let (used, last) = w.progress().ok_or(ExportError::Full)?;
+        self.last = if over { u64::MAX } else { last };
+        let n = at + used;
+        self.len += n as u32;
+        Ok(MidiPiece::Append(n))
+    }
+
+    /// The file's head (before the first track) and the track's, with the
+    /// events at its start; the bytes used.
+    fn head(&mut self, p: &Project, seq: &mut Sequencer, buf: &mut [u8]) -> Result<usize, ExportError> {
+        let mut at = 0;
+        if self.track == 0 {
+            let ppq = TICKS_PER_STEP * u64::from(self.step_len.beat_steps());
+            at = Writer::new(buf, 1, Division::Metrical(ppq as u16)).finish().ok_or(ExportError::Full)?;
+            buf[10..12].copy_from_slice(&u16::from(MIDI_TRACKS).to_be_bytes());
+        }
+        let b = buf.get_mut(at..at + 8).ok_or(ExportError::Full)?;
+        b.copy_from_slice(b"MTrk\0\0\0\0");
+        at += 8;
+        self.data = self.len + at as u32;
+        self.begun = true;
+        let mut w = Writer::piece(&mut buf[at..], 0);
+        match self.track {
+            // The conductor: name, tempo (µs a quarter), 4/4.
+            0 => {
+                w.meta(0, 0x03, p.name().as_bytes());
+                let us = (6_000_000_000u64 + u64::from(p.tempo()) / 2) / u64::from(p.tempo());
+                w.tempo(0, us as u32);
+                w.meta(0, 0x58, &[4, 2, 24, 8]);
+            }
+            1 => {
+                w.meta(0, 0x03, b"Drums");
+                w.channel(0, 0xB0 | DRUM_CHANNEL, 7, 100);
+            }
+            t => {
+                let st = usize::from(t - 2);
+                let (s, ch) = (p.synth(st), t - 2);
+                w.meta(0, 0x03, if st == 0 { b"Bass" } else { b"Lead" });
+                w.channel(0, 0xC0 | ch, gm_program(s.name.as_str(), st), 0);
+                w.channel(0, 0xB0 | ch, 7, ((u32::from(s.level) * 127 + 50) / 100) as u8);
+            }
+        }
+        if self.track > 0 {
+            seq.init(self.rate);
+            seq.set_options(Options { metronome: false, count_in: 0, step_len: self.step_len });
+            seq.play();
+            self.left = song_frames(p, self.rate, self.step_len);
+        }
+        let (used, last) = w.progress().ok_or(ExportError::Full)?;
+        self.last = last;
+        Ok(at + used)
+    }
+
+    /// The next quarter step's events of the open track.
+    fn slice(&mut self, p: &Project, seq: &mut Sequencer, w: &mut Writer<'_>) {
+        let n = self.left.min(5 * crate::player::UNITS_PER_QUARTER);
+        self.run(p, seq, n as usize, w);
+        self.left -= n;
+    }
+
+    /// The end of the open track: the notes still sounding end, no more
+    /// steps.
+    fn tail(&mut self, p: &Project, seq: &mut Sequencer, w: &mut Writer<'_>) {
+        if self.track > 0 {
+            seq.stop();
+            self.run(p, seq, 1, w);
+            flush(w, &mut self.offs, &mut self.n_off, u64::MAX, None);
+        }
+        w.end_track(self.end);
+    }
+
+    /// `frames` of the dry run into `w`.
+    fn run(&mut self, p: &Project, seq: &mut Sequencer, frames: usize, w: &mut Writer<'_>) {
+        // A frame is a fifth of a unit: tick = frame / (5 · UNITS_PER_TICK).
+        let per_tick = 5 * UNITS_PER_TICK;
+        let (track, offs, n_off) = (self.track, &mut self.offs, &mut self.n_off);
+        seq.run_dry(p, frames, |h| {
+            let tick = h.frame / per_tick;
+            if track == 1 {
+                if usize::from(h.track) >= TRACKS {
+                    return;
+                }
+                // A hit lasts a fifth of a step (less when the note comes
+                // again).
+                flush(w, offs, n_off, tick, Some(h.note));
+                w.channel(tick, 0x90 | DRUM_CHANNEL, h.note, h.velocity);
+                if *n_off == offs.len() {
+                    let first = offs[0];
+                    w.channel(tick, 0x80 | DRUM_CHANNEL, first.1, 0);
+                    offs.copy_within(1.., 0);
+                    *n_off -= 1;
+                }
+                offs[*n_off] = (tick + DRUM_TICKS, h.note);
+                *n_off += 1;
+            } else if usize::from(h.track) == TRACKS + usize::from(track - 2) {
+                let ch = track - 2;
+                if h.velocity == 0 {
+                    w.channel(tick, 0x80 | ch, h.note, 0);
+                } else {
+                    w.channel(tick, 0x90 | ch, h.note, h.velocity);
+                }
+            }
+        });
+    }
+}
 
 /// Write the drum note-offs due by `upto` (in tick order), and `note`'s
 /// pending one at `upto`.
@@ -251,64 +542,21 @@ fn flush(w: &mut Writer<'_>, offs: &mut [(u64, u8); DRUM_OFFS], n: &mut usize, u
 ///
 /// [`ExportError::Full`] when `buf` is too small.
 pub fn midi(p: &Project, step_len: StepLen, buf: &mut [u8]) -> Result<usize, ExportError> {
-    let ppq = TICKS_PER_STEP * u64::from(step_len.beat_steps());
-    let end = song_units(p) / UNITS_PER_TICK;
-    let mut w = Writer::new(buf, 1, Division::Metrical(ppq as u16));
-    // The conductor: name, tempo (µs a quarter), 4/4.
-    w.track();
-    w.meta(0, 0x03, p.name().as_bytes());
-    let us = (6_000_000_000u64 + u64::from(p.tempo()) / 2) / u64::from(p.tempo());
-    w.tempo(0, us as u32);
-    w.meta(0, 0x58, &[4, 2, 24, 8]);
-    w.end_track(end);
-    // The drums: every hit a fifth of a step (earlier when the note comes
-    // again).
-    w.track();
-    w.meta(0, 0x03, b"Drums");
-    w.channel(0, 0xB0 | DRUM_CHANNEL, 7, 100);
-    let mut offs: [(u64, u8); DRUM_OFFS] = [(0, 0); DRUM_OFFS];
-    let mut n_off = 0usize;
-    notes(
-        p,
-        step_len,
-        |t| usize::from(t) < TRACKS,
-        |tick, h| {
-            flush(&mut w, &mut offs, &mut n_off, tick, Some(h.note));
-            w.channel(tick, 0x90 | DRUM_CHANNEL, h.note, h.velocity);
-            if n_off == offs.len() {
-                let first = offs[0];
-                w.channel(tick, 0x80 | DRUM_CHANNEL, first.1, 0);
-                offs.copy_within(1.., 0);
-                n_off -= 1;
+    let mut x = MidiExport::new(p, step_len);
+    let mut seq = Sequencer::new(0);
+    let mut piece = [0u8; MIDI_PIECE];
+    let mut n = 0;
+    loop {
+        match x.next(p, &mut seq, &mut piece)? {
+            MidiPiece::Append(k) => {
+                buf.get_mut(n..n + k).ok_or(ExportError::Full)?.copy_from_slice(&piece[..k]);
+                n += k;
             }
-            offs[n_off] = (tick + DRUM_TICKS, h.note);
-            n_off += 1;
-        },
-    );
-    flush(&mut w, &mut offs, &mut n_off, u64::MAX, None);
-    w.end_track(end);
-    // The synth tracks.
-    for st in 0..SYNTH_TRACKS {
-        let s = p.synth(st);
-        let ch = st as u8;
-        w.track();
-        w.meta(0, 0x03, if st == 0 { b"Bass" } else { b"Lead" });
-        w.channel(0, 0xC0 | ch, gm_program(s.name.as_str(), st), 0);
-        w.channel(0, 0xB0 | ch, 7, ((u32::from(s.level) * 127 + 50) / 100) as u8);
-        let track = (TRACKS + st) as u8;
-        notes(
-            p,
-            step_len,
-            |t| t == track,
-            |tick, h| {
-                if h.velocity == 0 {
-                    w.channel(tick, 0x80 | ch, h.note, 0);
-                } else {
-                    w.channel(tick, 0x90 | ch, h.note, h.velocity);
-                }
-            },
-        );
-        w.end_track(end);
+            MidiPiece::Patch(at, b) => {
+                let at = at as usize;
+                buf.get_mut(at..at + 4).ok_or(ExportError::Full)?.copy_from_slice(&b);
+            }
+            MidiPiece::Done => return Ok(n),
+        }
     }
-    w.finish().ok_or(ExportError::Full)
 }

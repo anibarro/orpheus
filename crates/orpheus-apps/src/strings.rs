@@ -1184,6 +1184,13 @@ strings! {
     SeqNoFill = "None",
     #[cfg(feature = "seq")]
     SeqMore = "More",
+    #[cfg(feature = "seq")]
+    SeqExporting = "Exporting…",
+    // Too much to play: what the player leaves out.
+    #[cfg(feature = "seq")]
+    SeqThinReverb = "Busy: reverb off",
+    #[cfg(feature = "seq")]
+    SeqThinNotes = "Busy: fewer notes",
     // A11Y-1: the screen reader's settings, behind `screen-reader` (in the
     // firmware by default since PG-2, with the speech voice), after the
     // Sequencer's block for the same reason as it.
@@ -1685,6 +1692,13 @@ strings! {
     RemHintAsleep = "The computer sleeps",
     #[cfg(feature = "remote")]
     RemHintTaken = "OK connect again",
+    // The games' sounds (GAME-SND).
+    #[cfg(feature = "game-sound")]
+    GameSounds = "Sounds",
+    #[cfg(feature = "game-sound")]
+    GameEffects = "Sound effects",
+    #[cfg(feature = "game-sound")]
+    GameLowerMusic = "Lower music",
     // The Recorder: pre-record and the monitor (AU-13c).
     #[cfg(feature = "voice-rec")]
     PreRecord = "Pre-record 2 s",

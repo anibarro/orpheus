@@ -149,6 +149,8 @@ pub struct Fw {
     /// USB Drive: the export's change counter last seen, its file name.
     drive_gen: u32,
     /// The Jack tools' change counter and the cable, as last seen.
+    #[cfg(feature = "seq")]
+    seq: crate::audio::seq::Client,
     #[cfg(feature = "jack")]
     jack_seen: (u32, bool),
     #[cfg(feature = "ir")]
@@ -339,6 +341,8 @@ impl Fw {
             rec_seq: 0,
             rec_name: StrBuf::new(),
             drive_gen: 0,
+            #[cfg(feature = "seq")]
+            seq: crate::audio::seq::Client::NEW,
             #[cfg(feature = "jack")]
             jack_seen: (0, true),
             #[cfg(feature = "ir")]
@@ -1900,7 +1904,95 @@ impl RadioService for Fw {
     }
 }
 
+#[cfg(feature = "seq")]
+impl orpheus_apps::seq::SeqService for Fw {
+    fn studio(&self) -> Option<&orpheus_seq::Studio> {
+        crate::audio::seq::studio()
+    }
+    fn studio_mut(&mut self) -> Option<&mut orpheus_seq::Studio> {
+        crate::audio::seq::studio_mut()
+    }
+    fn seq_list(&self) -> &orpheus_seq::ProjectList {
+        &self.seq.desk.list
+    }
+    fn seq_request(&mut self, r: orpheus_apps::seq::SeqRequest) {
+        use orpheus_apps::seq::SeqRequest;
+        let step_len = orpheus_apps::seq::options(self).step_len;
+        match r {
+            SeqRequest::New | SeqRequest::Open(_) => self.seq_begin(),
+            SeqRequest::Delete(no) => {
+                if let Some(st) = crate::audio::seq::studio_mut().filter(|st| st.open == Some(no)) {
+                    // Nothing of it is saved again.
+                    st.saved_rev = st.project.rev();
+                    self.seq.desk.request(SeqRequest::Close, step_len);
+                }
+            }
+            _ => {}
+        }
+        self.seq.desk.request(r, step_len);
+        self.sync_seq();
+    }
+    fn seq_result(&self) -> orpheus_apps::seq::SeqResult {
+        self.seq.desk.result()
+    }
+    fn seq_progress(&self) -> Option<u8> {
+        self.seq.progress()
+    }
+    fn seq_thinned(&mut self) -> Option<orpheus_apps::seq::Thinned> {
+        self.seq.thin.take()
+    }
+}
+
+#[cfg(feature = "seq")]
 impl Fw {
+    /// Every UI loop: the Sequencer's answers to the screens.
+    pub fn sync_seq(&mut self) {
+        if self.seq.pump(now_ms()) {
+            self.pending.push(Event::Service(ServiceEvent::Other { kind: services::other::SEQ, value: 0 }));
+        }
+    }
+
+    /// Room for a project (05 §7.16 "On the player"): the music stops with
+    /// its place kept (a paused track's decoder holds the pool too), the
+    /// radio, a recording, the Jack tools and the sound card stop.
+    #[inline(never)]
+    fn seq_begin(&mut self) {
+        #[cfg(feature = "jack")]
+        crate::jack::interrupt();
+        #[cfg(feature = "usb-audio")]
+        crate::uac::end();
+        if matches!(self.player.source, Source::Playing | Source::Paused) {
+            media::play(media::PlayReq::Cmd(orpheus_player::Command::Stop));
+        }
+        if self.radio.phase.is_on() {
+            crate::fm::request(orpheus_fm::Req::Off);
+        }
+        if self.rec.phase.is_recording() || crate::rec::tape_on() {
+            crate::rec::request(crate::rec::Cmd::Stop);
+        }
+    }
+}
+
+impl Fw {
+    /// The Sequencer plays or exports: the player stays on.
+    #[allow(clippy::unused_self)]
+    #[must_use]
+    pub fn seq_busy(&self) -> bool {
+        #[cfg(feature = "seq")]
+        return self.seq.progress().is_some() || orpheus_apps::seq::playing(self);
+        #[cfg(not(feature = "seq"))]
+        false
+    }
+
+    /// A key may click, for the Sequencer's setting.
+    #[allow(clippy::unused_self)]
+    fn seq_clicks(&self) -> bool {
+        #[cfg(feature = "seq")]
+        return orpheus_apps::seq::key_click_allowed(self);
+        #[cfg(not(feature = "seq"))]
+        true
+    }
+
     /// The Jack tools have the output.
     #[allow(clippy::unused_self)]
     #[must_use]
@@ -2310,6 +2402,26 @@ impl orpheus_apps::games::GamesService for Fw {
     fn display_on(&self) -> bool {
         crate::drain::shared().screen_on.load(Ordering::Relaxed)
     }
+
+    /// Where a key click may sound too (the card task drops them under
+    /// speech).
+    #[cfg(feature = "game-sound")]
+    #[inline(never)]
+    fn game_effects(&mut self, bits: u32, volume: u8) {
+        if orpheus_apps::services::key_click(1, &self.recorder())
+            && !self.radio.phase.is_on()
+            && !self.jack_on()
+            && !sound_card_on()
+        {
+            let wake = self.player.source != orpheus_ui::event::Source::Playing;
+            crate::audio::effects::ask(bits, volume, wake);
+        }
+    }
+
+    #[cfg(feature = "game-sound")]
+    fn game_lowers_music(&mut self, ms: u16) {
+        crate::audio::effects::lower(ms);
+    }
 }
 
 impl AuthService for Fw {
@@ -2482,6 +2594,10 @@ impl SystemService for Fw {
         // The list itself: `App::on_player` (host-tested). Books is in it
         // when the image has it (the feature `books`, on by default since
         // BOOK-1/2, 2026-11-27; without it `App::Books` does not exist).
+        #[cfg(feature = "seq")]
+        if app == App::Sequencer {
+            return true;
+        }
         #[cfg(feature = "jack")]
         if app == App::JackTools {
             return true;
@@ -2542,6 +2658,7 @@ impl System for Fw {
     fn key_click(&mut self) {
         if orpheus_apps::services::key_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && !self.radio.phase.is_on()
+            && self.seq_clicks()
             && !self.jack_on()
             && !sound_card_on()
         {
@@ -2553,6 +2670,7 @@ impl System for Fw {
     fn key_hold_click(&mut self) {
         if orpheus_apps::services::hold_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && !self.radio.phase.is_on()
+            && self.seq_clicks()
             && !self.jack_on()
             && !sound_card_on()
         {

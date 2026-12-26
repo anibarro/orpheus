@@ -148,8 +148,8 @@ the player, but not yet tried by a person; the open checks are in
   `/.orpheus/otp-import.txt` on the card or sent from the developer
   channel. The PIN only stops casual use (the vault can be copied with a
   USB cable): [SECURITY.md](SECURITY.md).
-- **Sequencer** (simulator and browser only, hidden from Home there; not
-  on the player yet): a
+- **Sequencer** (simulator and browser, hidden from Home there; built for
+  the player but switched off, not yet run on one): a
   drum machine with 8 drum and 2 synth tracks, patterns, per-step
   parameter locks, songs, live recording and export to WAV and MIDI.
 - **Jack tools** (simulator only: the firmware has no room for them yet, and
@@ -209,6 +209,9 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Fixed
 
+- **Files are not lost when the power goes during a rename**: the old name
+  went before the new one was written. A song re-recorded from a tape over
+  the one before and the IR remote's favourites could vanish that way.
 - The screen reader's speech was choppy on the player (its code paged in
   faster than it played); it is continuous alone, and over music the words
   are (TTS-3b). FLAC clicked many times a second: the clock governor took

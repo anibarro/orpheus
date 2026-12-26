@@ -362,3 +362,35 @@ fn names_are_cleaned() {
     assert_eq!(file::clean(&[b'o', b'k', 0xFF, b'x']).as_str(), "ok");
     assert_eq!(file::clean("Груув".as_bytes()).as_str(), "Груув");
 }
+
+/// The file in pieces ([`file::Saver`]) is [`file::save`]'s, whatever the
+/// project; no piece is longer than said; an edit between two pieces still
+/// makes a file that loads.
+#[test]
+fn saved_in_pieces() {
+    for seed in 0..40 {
+        let p = random(seed);
+        let want = saved(&p);
+        let mut got = Vec::new();
+        let mut s = file::Saver::new();
+        let mut buf = vec![0u8; file::MAX_PIECE];
+        while let Some(n) = s.next(&p, &mut buf).unwrap() {
+            assert!(n > 0);
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(s.next(&p, &mut buf), Ok(None), "it stays complete");
+        assert!(got == want, "seed {seed}");
+
+        let (mut p, q) = (random(seed), random(seed + 100));
+        let mut mixed = Vec::new();
+        let mut s = file::Saver::new();
+        for k in 0.. {
+            if k == 3 + seed as usize % 9 {
+                p.clone_from(&q);
+            }
+            let Some(n) = s.next(&p, &mut buf).unwrap() else { break };
+            mixed.extend_from_slice(&buf[..n]);
+        }
+        assert!(loaded(&mixed).is_ok(), "seed {seed}: edited meanwhile");
+    }
+}

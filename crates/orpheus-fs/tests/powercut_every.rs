@@ -9,13 +9,14 @@
 //! * a file or folder the running operation does not touch is as it was;
 //! * the one it does touch is as before, as after, or between (what a
 //!   recording has reached so far): never less than both;
-//! * no cluster is free and in a chain, or in two chains.
+//! * a file or folder that is renamed is whole under the old name, the new
+//!   one or both, and one it replaces is whole until then;
+//! * no cluster is free and in a chain, or in two chains, but for the two
+//!   names of a rename under way: both are marked.
 //!
 //! Clusters may be lost. Some of the cards are then used further (written,
 //! made longer, deleted), as a player that starts again does, and looked at
 //! once more; and some are shown to `fsck -n`.
-//!
-//! `rename` is not here: `powercut.rs` and `rewrite.rs`.
 
 #[path = "common/check.rs"]
 mod check;
@@ -94,7 +95,21 @@ fn between(old: Option<&Node>, now: Option<&Node>, new: Option<&Node>) -> bool {
 }
 
 /// The findings of `fsck -n` that a cut may leave.
-fn fsck_allows(line: &str) -> bool {
+fn fsck_allows(line: &str, rename: bool) -> bool {
+    // Two names of one file or folder (`check` says whether it may be), alike
+    // but for the case perhaps; a folder that moved and whose `..` is still
+    // the old one (nothing here reads it; fsck puts it right).
+    const RENAME: &[&str] = &[
+        "share clusters",
+        "Truncating second to",
+        "cluster is already allocated for the other file",
+        "Duplicate directory entry",
+        "First ",
+        "Second ",
+        "Auto-renaming second",
+        "Renamed to",
+        "Invalid '..' entry in the second slot",
+    ];
     const OK: &[&str] = &[
         "Truncating file to",
         "File size is",
@@ -121,7 +136,10 @@ fn fsck_allows(line: &str) -> bool {
         "cut.img",
     ];
     let t = line.trim();
-    t.is_empty() || t.starts_with('/') || OK.iter().any(|a| t.contains(a))
+    t.is_empty()
+        || t.starts_with('/')
+        || OK.iter().any(|a| t.contains(a))
+        || (rename && RENAME.iter().any(|a| t.contains(a)))
 }
 
 /// Truncating is asked to lose the content.
@@ -132,6 +150,8 @@ struct Step {
     name: String,
     from: usize,
     to: usize,
+    /// A rename: the old path and the new one.
+    moved: Option<(String, String)>,
 }
 
 /// What a run found, each kind once with the first place it was seen at.
@@ -166,7 +186,12 @@ impl Script<'_, '_> {
         block_on(f(self.vol)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         block_on(self.vol.flush()).unwrap();
         let to = self.vol.device().log.len();
-        self.steps.push(Step { name, from, to });
+        self.steps.push(Step { name, from, to, moved: None });
+    }
+
+    fn rename(&mut self, what: &str, from: &str, to: &str) {
+        self.step(format!("rename {what}"), async |v| v.rename(from, to).await);
+        self.steps.last_mut().unwrap().moved = Some((from.into(), to.into()));
     }
 }
 
@@ -247,13 +272,13 @@ impl Run<'_> {
                     faults.add(&s.name, "the volume's mark", format!("{at}: clean {clean}"));
                 }
                 let now = check(&|l| sector(&img, l), false);
-                judge(&mut faults, &s.name, &at, &old, &now, &new);
+                judge(&mut faults, s, &at, &old, &now, &new);
                 if n % after == 0 {
                     self.go_on(&mut faults, &s.name, &at, &img, &now, n);
                 }
                 if n % every == 0 {
                     let (ok, out) = fsck(&path, self.fmt.is_exfat());
-                    if !ok && let Some(l) = out.lines().find(|l| !fsck_allows(l)) {
+                    if !ok && let Some(l) = out.lines().find(|l| !fsck_allows(l, s.moved.is_some())) {
                         faults.add(&s.name, "fsck", format!("{at}: {l}"));
                     }
                 }
@@ -261,6 +286,7 @@ impl Run<'_> {
             old = new;
         }
         assert!(img == self.end);
+        let _ = std::fs::remove_dir_all(dir);
         faults
     }
 
@@ -276,6 +302,20 @@ impl Run<'_> {
         if files.is_empty() {
             return;
         }
+        // A folder with two names holds each file once.
+        let one = |p: &str| {
+            let t = was
+                .twins
+                .iter()
+                .find_map(|(a, b)| Some(format!("{a}/{}", p.strip_prefix(b)?.strip_prefix('/')?)));
+            t.unwrap_or_else(|| p.into())
+        };
+        // Two names alike but for the case are one to `open`.
+        let alike = |p: &str, q: &str| {
+            was.twins.iter().any(|(a, b)| {
+                a.to_lowercase() == b.to_lowercase() && (a == p || b == p) && (a == q || b == q)
+            })
+        };
         let (longer, gone) = (files[n % files.len()].clone(), files[(n / 7 + 1) % files.len()].clone());
         let mut disk = OverlayDisk::new(img);
         let mut c = vec![CacheSlot::EMPTY; self.slots];
@@ -290,7 +330,7 @@ impl Run<'_> {
             vol.write(&mut f, &vec![0xC7; cl * 90]).await?;
             vol.close(g).await?;
             vol.close(f).await?;
-            if gone != longer {
+            if one(&gone) != one(&longer) {
                 vol.remove(&gone).await?;
             }
             let mut f = vol.open("/after that.bin", OpenMode::Create).await?;
@@ -317,8 +357,8 @@ impl Run<'_> {
         }
         for (p, x) in &was.nodes {
             let same = match end.nodes.get(p) {
-                None => *p == gone,
-                Some(y) if *p == longer => y.data.starts_with(&x.data),
+                None => one(p) == one(&gone) || alike(p, &gone),
+                Some(y) if one(p) == one(&longer) || alike(p, &longer) => y.data.starts_with(&x.data),
                 Some(y) => x == y,
             };
             if !same {
@@ -334,7 +374,40 @@ impl Run<'_> {
 
 type Tree = BTreeMap<String, Node>;
 
-fn judge(faults: &mut Faults, step: &str, at: &str, old: &Tree, now: &Found, new: &Tree) {
+/// The file or folder `at` with all it holds.
+fn part<'a>(t: &'a Tree, at: &str) -> BTreeMap<&'a str, &'a Node> {
+    let rel = |p: &'a String| p.strip_prefix(at).filter(|r| r.is_empty() || r.starts_with('/'));
+    t.iter().filter_map(|(p, n)| Some((rel(p)?, n))).collect()
+}
+
+/// What a rename owes at every cut: the file whole under one of its names,
+/// and the new name's old file or the new one, whole.
+fn renamed(old: &Tree, now: &Tree, (from, to): &(String, String)) -> Result<(), &'static str> {
+    let (want, was) = (part(old, from), part(old, to));
+    let (a, b) = (part(now, from), part(now, to));
+    assert!(!want.is_empty());
+    if a != want && b != want {
+        Err("whole under neither name")
+    } else if !was.is_empty() && b != was && b != want {
+        Err("the new name has neither file")
+    } else {
+        Ok(())
+    }
+}
+
+fn judge(faults: &mut Faults, s: &Step, at: &str, old: &Tree, now: &Found, new: &Tree) {
+    let step = s.name.as_str();
+    if let Some(m) = &s.moved
+        && let Err(e) = renamed(old, &now.nodes, m)
+    {
+        faults.add(step, e, at.into());
+    }
+    for (a, b) in &now.twins {
+        // (One of them may have lost its long name already.)
+        if !s.moved.as_ref().is_some_and(|(f, t)| [f, t].iter().any(|n| *n == a || *n == b)) {
+            faults.add(step, "two names", format!("{at}: {a} and {b}"));
+        }
+    }
     for p in &now.problems {
         faults.add(step, "clusters", format!("{at}: {p}"));
     }
@@ -505,6 +578,62 @@ fn everything(s: &mut Script<'_, '_>) {
     s.step("nothing", async |_| Ok(()));
 }
 
+/// Every kind of rename.
+fn renames(s: &mut Script<'_, '_>) {
+    furnish(s);
+    let cl = s.vol.cluster_size() as usize;
+    let long = "/keep/thread one of two.bin";
+    s.step("furnish: more", async |v| {
+        v.create_dir("/a folder with a long name").await?;
+        v.create_dir("/a folder with a long name/inner").await?;
+        v.create_dir("/d").await?;
+        add(v, "/a folder with a long name/one.txt", 30, 900).await?;
+        add(v, "/a folder with a long name/inner/two, with a long name.txt", 31, 2 * cl + 5).await?;
+        let f = v.open("/empty", OpenMode::CreateNew).await?;
+        v.close(f).await
+    });
+    s.rename("in many pieces", long, "/keep/another long name.bin");
+    s.rename("to a short name", "/keep/another long name.bin", "/keep/short");
+    s.rename("its case only", "/keep/short", "/keep/SHORT");
+    s.rename("its case only, a long name", "/keep/after.bin", "/keep/After.Bin");
+    s.rename("in one piece", "/keep/whole.bin", "/keep/one piece, which has a name for three entries.bin");
+    s.rename("an empty file", "/empty", "/still empty, by its new name");
+    s.rename("over an empty file", "/keep/After.Bin", "/still empty, by its new name");
+    s.rename("over a file", "/keep/SHORT", "/keep/thread two of two.bin");
+    s.rename("into another folder", "/keep/thread two of two.bin", "/d/moved.bin");
+    s.step("furnish: a file again", async |v| add(v, "/keep/new.tmp", 32, 700).await);
+    s.rename("over a file in another folder", "/keep/new.tmp", "/d/moved.bin");
+    s.step("furnish: an empty file", async |v| {
+        let f = v.open("/nothing", OpenMode::CreateNew).await?;
+        v.close(f).await
+    });
+    s.rename("an empty file over a file", "/nothing", "/d/moved.bin");
+    s.rename("a folder", "/a folder with a long name", "/folder");
+    s.rename("a folder's case", "/folder", "/Folder");
+    s.rename("a folder into another", "/Folder", "/keep/a folder with a long name");
+    s.rename("a folder out of another", "/keep/a folder with a long name/inner", "/inner");
+    // Saved again and again as the player's programs do it, by a file beside
+    // it; the names between them move the sets through the sector.
+    s.step("furnish: a folder for saves", async |v| v.create_dir("/saves").await);
+    for i in 0..10u64 {
+        let own = format!("/saves/{i}{}.bin", "o".repeat(i as usize * 5));
+        s.step("save, first", async |v| add(v, &own, 40 + i, 600).await);
+        s.step("save, beside it", async |v| add(v, "/saves/NEW.TMP", 60 + i, cl + 9).await);
+        s.rename("over a file, a save", "/saves/NEW.TMP", &own);
+    }
+    // The folder is full at some of these, and grows.
+    for i in 0..18 {
+        s.rename(
+            "into a folder that grows",
+            &format!("/saves/{}", if i == 0 { "0.bin".into() } else { "z".repeat(20 + i) }),
+            &format!("/saves/{}", "z".repeat(21 + i)),
+        );
+        s.step("furnish: a file in it", async |v| {
+            add(v, &format!("/saves/{}{i}", "f".repeat(60)), i as u64, 30).await
+        });
+    }
+}
+
 const FMTS: [Fmt; 5] =
     [Fmt::Fat(12, 1, 1), Fmt::Fat(16, 1, 4), Fmt::Fat(32, 1, 34), Fmt::ExFat(512, 4), Fmt::ExFat(4096, 24)];
 
@@ -544,6 +673,36 @@ each! {
     every_cut_exfat_4k_four_slots: 4, 4;
 }
 
+/// The rename's own script, with every number of cache slots from 2 to 8.
+fn all_renames(fmt: Fmt) {
+    let base = image(fmt, "renames");
+    let mut cuts = 0;
+    for slots in 2..=8 {
+        let run = record(fmt, &base, slots, renames);
+        cuts += run.log.len();
+        let f = run.cut(3, 60);
+        report(&format!("{}, {slots} slots", fmt.label()), &f);
+        assert!(f.0.is_empty(), "{slots} slots: {} kinds of fault", f.0.len());
+    }
+    eprintln!("{}: {cuts} cuts", fmt.label());
+}
+
+macro_rules! each_rename {
+    ($($name:ident: $i:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            all_renames(FMTS[$i]);
+        }
+    )*};
+}
+each_rename! {
+    every_cut_of_a_rename_fat12: 0;
+    every_cut_of_a_rename_fat16: 1;
+    every_cut_of_a_rename_fat32: 2;
+    every_cut_of_a_rename_exfat: 3;
+    every_cut_of_a_rename_exfat_4k: 4;
+}
+
 /// Random operations on a few files, several open at once.
 fn wild(s: &mut Script<'_, '_>, seed: u64) {
     let mut r = Rng(seed * 2 + 1);
@@ -560,7 +719,7 @@ fn wild(s: &mut Script<'_, '_>, seed: u64) {
     });
     for i in 0..45u64 {
         let cl = u64::from(s.vol.cluster_size());
-        let what = r.below(10);
+        let what = r.below(13);
         let p = name(&mut r);
         let size = [r.below(cl * 3), r.below(cl * 40), r.below(cl * 260)][r.below(3) as usize] + 1;
         let there = block_on(s.vol.exists(&p)).unwrap();
@@ -593,6 +752,15 @@ fn wild(s: &mut Script<'_, '_>, seed: u64) {
                 }
                 v.close(f).await
             }),
+            9 | 10 if there => {
+                let q = name(&mut r);
+                if p != q {
+                    s.rename(&format!("{p} to {q}"), &p, &q);
+                }
+            }
+            11 if there => {
+                s.rename(&format!("{p} to a new name"), &p, &format!("/d/{i} {}", "n".repeat(1 + n % 50)));
+            }
             _ => s.step(format!("small files {i}"), async |v| {
                 for k in 0..6 {
                     let f = v.open(&format!("/d/{i} {k} n{}", "y".repeat(n % 40)), OpenMode::Create).await?;
@@ -761,30 +929,62 @@ fn regress_exfat_entry_set_parted_by_a_power_cut() {
     }
 }
 
+/// The cut card `img` with the file `gone` removed and a new one written: what
+/// `stays` holds then.
+fn after_removing(img: &[u8], gone: &str, stays: &str) -> Vec<u8> {
+    let mut c = vec![CacheSlot::EMPTY; 8];
+    block_on(async {
+        let mut vol = Volume::mount(OverlayDisk::new(img), &mut c, MountOptions::default()).await.unwrap();
+        vol.remove(gone).await.unwrap();
+        let mut f = vol.open("/fresh.bin", OpenMode::CreateNew).await.unwrap();
+        let n = vol.cluster_size() as usize * 20;
+        vol.write(&mut f, &vec![0xEE; n]).await.unwrap();
+        vol.close(f).await.unwrap();
+        let mut f = vol.open(stays, OpenMode::Read).await.unwrap();
+        let mut data = vec![0; f.size() as usize];
+        vol.read_exact_or_eof(&mut f, &mut data).await.unwrap();
+        data
+    })
+}
+
 /// The same set placed there by another computer: it cannot be written in one
 /// piece, but the player still reads the file after a cut (its entries are
 /// each whole, and the name's hash says that they belong together).
 #[test]
 fn regress_exfat_set_of_another_computer_parted_by_a_power_cut() {
-    for folder in [false, true] {
-        let base = image(FMTS[4], "foreign");
-        let run = record(FMTS[4], &base, 8, |s| {
+    // `low`: the second half in a cluster before the first's.
+    for (folder, slots, low) in
+        [(false, 8, false), (false, 2, false), (true, 8, false), (false, 8, true), (false, 2, true)]
+    {
+        let fmt = if low { FMTS[3] } else { FMTS[4] };
+        let base = image(fmt, "foreign");
+        let run = record(fmt, &base, 8, |s| {
+            if low {
+                s.step("furnish: a gap to be", async |v| add(v, "/low", 1, 6_000).await);
+            }
             to_the_edge(s);
+            if low {
+                s.step("furnish: the gap", async |v| v.remove("/low").await);
+            }
             s.step("furnish: the last", async |v| {
                 if folder { v.create_dir("/d/Zuletzt").await } else { add(v, "/d/Zuletzt", 9, 5_000).await }
             });
         });
         // Its three entries one slot back, over the one left out.
         let mut img = run.end;
-        let name: Vec<u8> = "Zuletzt".encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let at = img.windows(name.len()).position(|w| w == name).unwrap() - 2 - 64;
-        assert_eq!((at % 512, img[at], img[at - 32]), (0, 0x85, 0x05));
-        img.copy_within(at..at + 96, at - 32);
+        let find = |name: &str| {
+            let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            img.windows(name.len()).position(|w| w == name).unwrap() - 2 - 64
+        };
+        let (at, edge) = (find("Zuletzt"), find("4.txt") / 512 * 512 + 480);
+        assert_eq!((at % 512, img[at], img[edge], at < edge), (0, 0x85, 0x05, low));
+        img.copy_within(at..at + 32, edge);
+        img.copy_within(at + 32..at + 96, at);
         img[at + 64..at + 96].fill(0);
         let whole = ours(&img);
         assert_eq!(whole.len(), 7);
 
-        let run = record(FMTS[4], &img, 8, |s| {
+        let run = record(fmt, &img, slots, |s| {
             // (128 entries fill the folder's first cluster.)
             for i in 0..if folder { 50 } else { 12 } {
                 s.step("write", async |v| {
@@ -792,9 +992,17 @@ fn regress_exfat_set_of_another_computer_parted_by_a_power_cut() {
                     add(v, &p, 20 + i, 700).await
                 });
             }
+            if !folder {
+                for i in 0..3 {
+                    s.step("beside it", async |v| add(v, "/d/NEW.TMP", 50 + i, 900).await);
+                    s.rename("over it", "/d/NEW.TMP", "/d/Zuletzt");
+                }
+                s.rename("it", "/d/Zuletzt", "/d/anders");
+                s.rename("back", "/d/anders", "/d/Zuletzt");
+            }
         });
         let (steps, log) = (run.steps, run.log);
-        let mut parted = 0;
+        let (mut parted, mut both) = (0, 0);
         for s in &steps {
             let (old, mut then) = (ours(&img), img.clone());
             for (lba, d) in &log[s.from..s.to] {
@@ -807,9 +1015,20 @@ fn regress_exfat_set_of_another_computer_parted_by_a_power_cut() {
                 for p in old.keys() {
                     assert!(between(old.get(p), now.get(p), new.get(p)), "{}: {p}", s.name);
                 }
+                if let Some(m) = &s.moved {
+                    assert_eq!(renamed(&old, &now, m), Ok(()), "{}", s.name);
+                    // (`check` does not see a parted set, so here: either
+                    // name can go, and the other keeps its clusters.)
+                    for (gone, stays) in [(&m.0, &m.1), (&m.1, &m.0)] {
+                        let (Some(_), Some(n)) = (now.get(gone), now.get(stays)) else { continue };
+                        both += 1;
+                        assert_eq!(after_removing(&img, gone, stays), n.data, "{}: {gone} gone", s.name);
+                    }
+                }
                 parted += u32::from(!check(&|l| sector(&img, l), false).nodes.contains_key("/d/Zuletzt"));
             }
         }
         assert!(parted > 0, "no cut parted it");
+        assert!(folder || both > 0, "no cut left two names");
     }
 }

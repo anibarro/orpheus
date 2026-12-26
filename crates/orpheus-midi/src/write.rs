@@ -7,6 +7,9 @@
 
 use crate::smf::Division;
 
+/// [`Writer::piece`]'s track has no length field in the buffer.
+const NO_LENGTH: usize = usize::MAX;
+
 /// A file being written.
 #[derive(Debug)]
 pub struct Writer<'a> {
@@ -37,6 +40,20 @@ impl<'a> Writer<'a> {
         w.raw(&[0, 0]);
         w.raw(&d.to_be_bytes());
         w
+    }
+
+    /// The next piece of a track that is written in pieces: no header, the
+    /// track's last tick so far is `last` ([`Writer::progress`]); its length
+    /// field is the caller's.
+    pub fn piece(buf: &'a mut [u8], last: u64) -> Self {
+        Self { buf, n: 0, full: false, tracks: 0, open: Some((NO_LENGTH, last)), running: false, status: 0 }
+    }
+
+    /// Bytes written and the open track's last tick; `None` when the buffer
+    /// was too small.
+    #[must_use]
+    pub fn progress(&self) -> Option<(usize, u64)> {
+        (!self.full).then_some((self.n, self.open.map_or(0, |o| o.1)))
     }
 
     /// Use running status for channel messages from now on.
@@ -138,6 +155,7 @@ impl<'a> Writer<'a> {
     pub fn close(&mut self) {
         if let Some((at, _)) = self.open.take()
             && !self.full
+            && at != NO_LENGTH
         {
             let len = (self.n - at - 4) as u32;
             self.buf[at..at + 4].copy_from_slice(&len.to_be_bytes());

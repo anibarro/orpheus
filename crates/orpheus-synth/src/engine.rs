@@ -575,6 +575,7 @@ impl Engine {
     /// fades out over [`FX_FADE`] samples and is then cleared, and its
     /// sends are ignored while it is off; one switched on starts silent.
     /// With every effect on (the default) the render is unchanged.
+    #[inline(always)] // as `load::Governor::plan`
     pub fn set_fx_enabled(&mut self, mask: u8) {
         for i in 0..3 {
             let bit = 1u8 << i;
@@ -594,6 +595,14 @@ impl Engine {
     #[must_use]
     pub fn fx_enabled(&self) -> u8 {
         self.fx_on & !self.fading()
+    }
+
+    /// The chorus's line (4 KiB) as scratch memory, for a player that sends
+    /// nothing to the chorus (the Sequencer on the YM03, whose project
+    /// leaves no other memory). The chorus is silent from now on, until
+    /// [`Engine::init`]; nothing else changes.
+    pub fn chorus_memory(&mut self) -> &mut [u8] {
+        self.chorus.lend()
     }
 
     /// The effects fading out.

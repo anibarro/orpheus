@@ -8,11 +8,12 @@
 //! its seventh dominant.
 
 /// A scale (the code is its index: the file stores it).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
 pub enum Scale {
     /// Every semitone (no lock).
     #[default]
-    Chromatic,
+    Chromatic = 0,
     /// Major (Ionian).
     Major,
     /// Natural minor (Aeolian).
@@ -34,11 +35,12 @@ pub enum Scale {
 }
 
 /// The chord a synth step plays on its note.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
 pub enum Chord {
     /// The note alone.
     #[default]
-    Single,
+    Single = 0,
     /// Three notes in thirds of the scale.
     Triad,
     /// Four notes in thirds of the scale.

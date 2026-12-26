@@ -56,7 +56,7 @@ pub enum BankError {
 }
 
 /// A record name (UTF-8, NUL-padded).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(bytemuck::Zeroable, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Name(pub [u8; NAME_LEN]);
 
 impl Name {

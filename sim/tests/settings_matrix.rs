@@ -290,6 +290,19 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
             let c = &s.sys.sound_card;
             format!("{:?} {:?} {} {:?} {:?}", c.card(), c.options, c.enumerations, c.keys, c.info(true))
         }),
+        // GAME-SND: five slides of 4096 (the same five keys whatever the
+        // rules) with music playing, then the pause menu: whether effects
+        // sounded, their volume, the audio of the first, how long the
+        // music was kept lowered.
+        ("game-sound", GAME_SOUND, |s| {
+            let g = &s.sys.game_sound;
+            let mut first = orpheus_sim::game_sound::SimGameSound::default();
+            if let Some(h) = g.heard.first() {
+                first.ask(0, orpheus_dsp::effects::Effect::Slide.bit(), h.volume, true);
+            }
+            let audio = fnv(first.render(1000, g.lowered_ms > 0).iter().map(|v| *v as u16));
+            format!("{} {audio:016x} lowered={}", !g.heard.is_empty(), g.lowered_ms)
+        }),
         // UI-6b: what the computer at the presenter remote gets from every
         // key of the player, and from those of the Custom program.
         ("remote-keys", REMOTE_KEYS, remote_reports),
@@ -297,6 +310,8 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
     ]
 }
 
+const GAME_SOUND: &str = "set:queue=takk set:playing=1 set:gameseed=7 goto:Game4096 wait:100 right down left up \
+     right wait:500 back wait:500";
 const REMOTE_KEYS: &str = "set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 expect-screen:Present \
      ok wait:100 next prev up down volup voldown hold:ok:700 wait:200";
 const REMOTE_CUSTOM: &str = "set:0x1501=9 set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 \
@@ -2004,6 +2019,18 @@ mod matrix {
     #[test]
     fn s0ea7() {
         row(0x0EA7);
+    }
+    #[test]
+    fn s0ec1() {
+        row(0x0EC1);
+    }
+    #[test]
+    fn s0ec2() {
+        row(0x0EC2);
+    }
+    #[test]
+    fn s0ec3() {
+        row(0x0EC3);
     }
     #[test]
     fn s0f01() {

@@ -412,6 +412,11 @@ impl Target for Fw {
             crate::tape::test_command(rest);
             return true;
         }
+        #[cfg(feature = "seq")]
+        if data == b"seq status" {
+            crate::audio::seq::status_reply();
+            return true;
+        }
         #[cfg(feature = "jack")]
         if data == b"jack status" {
             crate::jack::status_reply();

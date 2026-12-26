@@ -4,7 +4,7 @@ Host only, on image files; nothing was run on a player.
 
 **Every operation that changes the card** (create, append, gap, overwrite,
 truncate, `set_len`, `reserve`, delete, `create_dir`, folder growth, flush and
-the dirty mark; not `rename`) now keeps three rules after a cut between any
+the dirty mark; `rename` since the merge with `wp/gamesnd`, below) now keeps three rules after a cut between any
 two sector writes: no file loses data it had, no cluster is both free and in
 a chain, no cluster is in two chains. The order of the writes and what a cut
 leaves is in `crates/orpheus-fs/README.md`, "Write ordering and power cuts".
@@ -51,6 +51,21 @@ holds the limits.
 for each block at 32 KB clusters: about a million sector reads for 512 MB,
 now 259 (FAT32) and 268 (exFAT).
 
-**Open**: `rename` (package GS); a FAT12 chain that another computer ended on
+**`rename`** (merged from `wp/gamesnd`, 2026-12-26): the file is whole under one
+of its names or both at every cut, and a file it replaces is whole until then.
+`tests/powercut_every.rs` has its own script for it (plain, over a file, case
+only, folders, across folders, into a folder that grows; FAT12/16/32 and exFAT
+with 2 to 8 slots: 60,155 cuts), it is in the random scripts, and the checker
+knows the two marked names. An exFAT set that another computer placed across
+two sectors is replaced safely too, which `wp/gamesnd` alone did not do.
+Broken on purpose, three ways, the tests fail each time. Fuzzing `mount_walk`,
+the crate's only fuzz target, now with renames over files and folders and a
+folder that grows: 10 minutes, 51,739 runs, no finding.
+Random scripts with renames, 60 seeds on five formats: 613,805 cuts, no fault.
+
+Firmware after that merge (default features): resident 59,440 B, `.bss`
+139,840 B, stack margin 12,996 B; `games-io` takes 15 of its 15 lines.
+
+**Open**: a FAT12 chain that another computer ended on
 an entry in two sectors, when it is truncated there. For a device session:
 write speed on the player before and after (`docs/plan/06` §2.4).

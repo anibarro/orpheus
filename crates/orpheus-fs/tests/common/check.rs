@@ -22,6 +22,10 @@ pub struct Found {
     /// nowhere; a chain shorter than its file; two entries of one name;
     /// entries behind a folder's end.
     pub problems: Vec<String>,
+    /// The two names of a file or folder whose rename was cut off: both
+    /// entries marked, and the same first cluster (a `problem` without the
+    /// marks, or with a third name). A folder's content is listed under both.
+    pub twins: Vec<(String, String)>,
     /// Clusters marked used that no entry leads to.
     pub lost: u32,
 }
@@ -57,6 +61,10 @@ struct Img<'a> {
     bitmap: Vec<u8>,
     /// Each cluster in a chain and whose it is.
     owner: HashMap<u32, String>,
+    /// First clusters of the entries marked as one of two names.
+    marked: HashMap<u32, String>,
+    /// No operation is under way.
+    done: bool,
     out: Found,
 }
 
@@ -90,9 +98,31 @@ impl Img<'_> {
             self.link(c) != 0
         }
     }
+    /// The entry `who` begins at `first`; the other name if it is the second
+    /// of two that are marked.
+    fn other_name(&mut self, who: &str, first: u32, mark: bool) -> Option<String> {
+        if !mark {
+            return None;
+        }
+        if self.done {
+            self.out.problems.push(format!("{who} is still marked as one of two names"));
+        }
+        if first == 0 {
+            return None;
+        }
+        let Some(o) = self.marked.get(&first).cloned() else {
+            self.marked.insert(first, who.to_string());
+            return None;
+        };
+        if self.out.twins.iter().any(|t| t.0 == o) {
+            self.out.problems.push(format!("{who} is a third name of {o}"));
+        }
+        self.out.twins.push((o.clone(), who.to_string()));
+        Some(o)
+    }
     /// Every cluster of a chain (to its end mark, not to the file's size),
-    /// each claimed for `who`.
-    fn chain(&mut self, who: &str, first: u32, contig: Option<u32>) -> Vec<u32> {
+    /// each claimed for `who`; `other` may have it already.
+    fn chain(&mut self, who: &str, first: u32, contig: Option<u32>, other: Option<&str>) -> Vec<u32> {
         let mut v = Vec::new();
         let mut c = first;
         loop {
@@ -100,7 +130,9 @@ impl Img<'_> {
                 self.out.problems.push(format!("{who}: cluster {c:#x} after {} of them", v.len()));
                 break;
             }
-            if let Some(o) = self.owner.insert(c, who.to_string()) {
+            if let Some(o) = self.owner.insert(c, other.unwrap_or(who).to_string())
+                && (Some(o.as_str()) != other || v.contains(&c))
+            {
                 self.out
                     .problems
                     .push(format!("cluster {c} is in {o} and in {who} (its number {})", v.len()));
@@ -130,7 +162,15 @@ impl Img<'_> {
         }
         v
     }
-    fn file(&mut self, who: &str, first: u32, size: u64, valid: u64, contig: bool) -> Vec<u8> {
+    fn file(
+        &mut self,
+        who: &str,
+        first: u32,
+        size: u64,
+        valid: u64,
+        contig: bool,
+        other: Option<&str>,
+    ) -> Vec<u8> {
         let cb = u64::from(self.spc) * 512;
         if size.div_ceil(cb) > u64::from(self.count) {
             self.out.problems.push(format!("{who}: {size} bytes"));
@@ -143,7 +183,7 @@ impl Img<'_> {
             }
             return Vec::new();
         }
-        let ch = self.chain(who, first, contig.then_some(need));
+        let ch = self.chain(who, first, contig.then_some(need), other);
         if (ch.len() as u32) < need {
             self.out.problems.push(format!("{who}: {} clusters for {size} bytes", ch.len()));
             return Vec::new();
@@ -159,6 +199,20 @@ impl Img<'_> {
         }
     }
 
+    /// What folder `other` holds, under its second name `path` too.
+    fn same_folder(&mut self, path: &str, other: &str) {
+        let from = format!("{other}/");
+        let kids: Vec<_> = self
+            .out
+            .nodes
+            .iter()
+            .filter_map(|(p, n)| Some((format!("{path}/{}", p.strip_prefix(&from)?), n.clone())))
+            .collect();
+        for (p, n) in kids {
+            self.add(p, n);
+        }
+    }
+
     /// Nothing may stand behind a folder's end mark: it comes to light when
     /// the next file is written over the mark.
     fn behind_the_end(&mut self, path: &str, raw: &[u8]) {
@@ -170,7 +224,8 @@ impl Img<'_> {
         }
     }
 
-    fn fat_dir(&mut self, path: &str, raw: &[u8], depth: u32) {
+    /// `me`: the folder's first cluster, 0 for the root.
+    fn fat_dir(&mut self, path: &str, raw: &[u8], depth: u32, me: u32) {
         self.behind_the_end(path, raw);
         let mut long: Vec<(u8, u8, Vec<u16>)> = Vec::new();
         for e in raw.chunks(32) {
@@ -214,18 +269,27 @@ impl Img<'_> {
             long.clear();
             let p = format!("{path}/{name}");
             let first = w16(e, 26) | if self.kind == Kind::F32 { w16(e, 20) << 16 } else { 0 };
+            let other = self.other_name(&p, first, e[12] & 0x40 != 0);
+            let other = other.as_deref();
             if e[11] & 16 != 0 {
-                let ch = self.chain(&p, first, None);
+                let ch = self.chain(&p, first, None, other);
                 let raw = self.bytes(&ch);
                 self.add(p.clone(), Node { dir: true, data: vec![] });
                 if raw.len() < 64 || &raw[..2] != b". " || &raw[32..34] != b".." {
                     self.out.problems.push(format!("{p}: a folder without . and .."));
+                } else if let Some(o) = other {
+                    self.same_folder(&p, o);
                 } else if depth < 8 {
-                    self.fat_dir(&p, &raw, depth + 1);
+                    let up = w16(&raw, 58) | if self.kind == Kind::F32 { w16(&raw, 52) << 16 } else { 0 };
+                    // (A cut may leave it at the old place of a folder that moved.)
+                    if self.done && up != me {
+                        self.out.problems.push(format!("{p}: .. is cluster {up}, not {me}"));
+                    }
+                    self.fat_dir(&p, &raw, depth + 1, first);
                 }
             } else {
                 let size = u64::from(w32(e, 28));
-                let data = self.file(&p, first, size, size, false);
+                let data = self.file(&p, first, size, size, false, other);
                 self.add(p, Node { dir: false, data });
             }
         }
@@ -263,10 +327,14 @@ impl Img<'_> {
                 .collect();
             let p = format!("{path}/{}", String::from_utf16_lossy(&u));
             let (first, size, valid) = (w32(s, 20), w64(s, 24), w64(s, 8));
-            let data = self.file(&p, first, size, valid, s[1] & 2 != 0);
+            let other = self.other_name(&p, first, e[6] & 1 != 0);
+            let other = other.as_deref();
+            let data = self.file(&p, first, size, valid, s[1] & 2 != 0, other);
             if e[4] & 16 != 0 {
                 self.add(p.clone(), Node { dir: true, data: vec![] });
-                if depth < 8 {
+                if let Some(o) = other {
+                    self.same_folder(&p, o);
+                } else if depth < 8 {
                     self.ex_dir(&p, &data, depth + 1);
                 }
             } else {
@@ -276,7 +344,8 @@ impl Img<'_> {
     }
 }
 
-/// Read the whole image; `lost`: look at every cluster for the lost ones.
+/// Read the whole image; `lost`: between two operations, so no entry may be
+/// marked, and look at every cluster for the lost ones.
 pub fn check(rd: Read<'_>, lost: bool) -> Found {
     let b = rd(0);
     let mut im = Img {
@@ -291,6 +360,8 @@ pub fn check(rd: Read<'_>, lost: bool) -> Found {
         root_sectors: 0,
         bitmap: vec![],
         owner: HashMap::new(),
+        marked: HashMap::new(),
+        done: lost,
         out: Found::default(),
     };
     if &b[3..11] == b"EXFAT   " {
@@ -312,16 +383,16 @@ pub fn check(rd: Read<'_>, lost: bool) -> Found {
                 let (first, len) = (w32(e, 20), im.count.div_ceil(8) as usize);
                 let n = len.div_ceil(im.spc as usize * 512) as u32;
                 im.bitmap = im.bytes(&(first..first + n).collect::<Vec<_>>());
-                im.chain("the bitmap", first, Some(n));
+                im.chain("the bitmap", first, Some(n), None);
             }
         }
         {
             if let Some(e) = head(0x82) {
                 let n = w64(e, 24).div_ceil(u64::from(im.spc) * 512) as u32;
-                im.chain("the up-case table", w32(e, 20), Some(n));
+                im.chain("the up-case table", w32(e, 20), Some(n), None);
             }
         }
-        im.chain("the root folder", im.root, None);
+        im.chain("the root folder", im.root, None, None);
         im.ex_dir("", &raw, 0);
     } else {
         im.spc = u32::from(b[13]);
@@ -339,12 +410,12 @@ pub fn check(rd: Read<'_>, lost: bool) -> Found {
             _ => Kind::F32,
         };
         let raw = if im.kind == Kind::F32 {
-            let ch = im.chain("the root folder", w32(&b, 44), None);
+            let ch = im.chain("the root folder", w32(&b, 44), None, None);
             im.bytes(&ch)
         } else {
             (0..im.root_sectors).flat_map(|k| rd(im.root_lba + k)).collect()
         };
-        im.fat_dir("", &raw, 0);
+        im.fat_dir("", &raw, 0, 0);
     }
     if lost {
         im.out.lost = (2..im.count + 2).filter(|c| im.used(*c) && !im.owner.contains_key(c)).count() as u32;

@@ -7,11 +7,21 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = ["samples", "delay"]
+# Sample playback and the delay in the engine: off in the firmware
+# (`orpheus-synth`; the delay's 24 KiB line is what makes room for the
+# project in the player's pool, SEQ-FW). A project keeps its delay sends.
+samples = ["orpheus-synth/samples", "orpheus-midi/samples"]
+delay = ["orpheus-synth/delay", "orpheus-midi/delay"]
+
 [dependencies]
-orpheus-synth = { path = "../orpheus-synth" }
-orpheus-midi = { path = "../orpheus-midi" }
+orpheus-synth = { path = "../orpheus-synth", default-features = false }
+orpheus-midi = { path = "../orpheus-midi", default-features = false }
+bytemuck = { version = "1.25", default-features = false, features = ["derive", "min_const_generics"] }
 
 [dev-dependencies]
+bytemuck = { version = "1.25", default-features = false, features = ["derive", "min_const_generics", "extern_crate_alloc"] }
 proptest.workspace = true
 
 [lints]

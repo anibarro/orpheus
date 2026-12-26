@@ -60,7 +60,10 @@ dropout at the start of a track (known issue).
 * **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a
   piece. Very low notes can warble. MIDI files, stereo Opus files and a few
   very large FLAC files always play at 1.0× (no memory is left beside their
-  decoders); the menu shows that. New, not yet checked on the player
+  decoders); the menu shows that. A song that takes too much work to decode
+  at the speed you chose goes on at the nearest one that works: the player
+  says "Too fast, now 1.5×", and the menu shows it. The next song starts at
+  your speed again. New, not yet checked on the player
 
 ## Sound
 

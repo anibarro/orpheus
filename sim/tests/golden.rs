@@ -1440,6 +1440,15 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ("not_yet", "next ok wait:100 up ok expect-screen:Notice"),
         ("battery_low", "set:battery=5 expect-screen:Notice"),
         ("ape_level", "set:skipped=ape-level wait:200 expect-screen:Home"),
+        // DSP-96: a sample rate the player cannot decode in time, and a
+        // speed: the track goes on at the nearest that works, and the menu
+        // says so.
+        ("rate_too_high", "set:skipped=rate wait:200 expect-screen:Home"),
+        ("speed_too_fast", "set:0x0206=7 set:queue=takk goto:NowPlaying wait:200 set:speedcap=150 wait:200"),
+        (
+            "speed_too_fast_menu",
+            "set:0x0206=7 set:queue=takk goto:NowPlaying wait:200 set:speedcap=150 wait:6000 menu down*6 wait:200",
+        ),
         ("charging", "set:charge=charging set:battery=64 goto:Charging expect-screen:Charging"),
         ("usb", "set:usb=host expect-screen:UsbConnect"),
         ("boot", "goto:Boot expect-screen:Boot"),

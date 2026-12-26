@@ -68,8 +68,8 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
-# Now Playing › Speed (AU-6, 04 §5.1): the time stretch between the DSP
-# chain and the PCM ring (`src/audio/tempo.rs`). On since PG-4. Without it the
+# Now Playing › Speed (AU-6, 04 §5.1): the time stretch between the
+# decoder and the DSP chain (`src/audio/tempo.rs`). On since PG-4. Without it the
 # menus do not offer Speed; fades and the Levels view are in either way.
 speed = ["orpheus-apps/speed"]
 # Playlists (UI-4b, 05 §7.1): their card work in the card task

@@ -256,6 +256,14 @@ pub const OPT_SPEED_SHIFT: u8 = 2;
 /// The options were published by the UI at all.
 pub const OPT_VALID: u8 = 0x80;
 
+/// The choice of [`SPEEDS`] that is heard where a track plays at `max`
+/// percent at most (0 or 255: any).
+#[must_use]
+pub fn speed_heard(choice: i16, max: u8) -> i16 {
+    let top = SPEEDS.iter().rposition(|&s| max == 0 || s <= u16::from(max)).unwrap_or(0);
+    choice.min(top as i16)
+}
+
 /// The playback speed (%) in published options: a choice of [`SPEEDS`], and
 /// 100 when nobody has chosen (without [`OPT_VALID`] the bits are empty, and
 /// an empty choice would be 0.5×).
@@ -1832,6 +1840,15 @@ mod tests {
         let mut d = SettingsCache::new();
         d.load(0x030C, &w[0].1);
         assert_eq!(d.get(id::LIST_ROLL), 0, "persisted off");
+    }
+
+    #[test]
+    fn speed_heard_is_the_choice_or_the_most() {
+        for (max, top) in [(0, 7), (255, 7), (200, 7), (150, 6), (110, 4), (100, 3)] {
+            for v in 0..8 {
+                assert_eq!(speed_heard(v, max), v.min(top), "{v} {max}");
+            }
+        }
     }
 
     #[test]

@@ -526,8 +526,10 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   whose decoder leaves the stretch no memory (04 §5.1 lists them), play at 1×
   and the row then shows 1.0× (`PlayerState::fixed_speed`). In the firmware
   Speed is its feature `speed`, off by default until PG-4 (04 §5.1): the
-  player does not offer it yet. A decoder that does not keep up at a faster
-  speed plays the rest of its track at 1×, and the row says so.
+  player does not offer it yet. A track whose decoder does not keep up goes on
+  at the nearest lower speed that works, with a notice ("Too fast, now 1.5×"),
+  and the row shows that speed (`PlayerState::max_speed`; DSP-96). One whose
+  sample rate asks too much is skipped with "kHz rate too high".
   The setting is kept and applies to the next track that can be stretched.
 * **Skips and seeks** fade out and in over 10 ms.
 * **Levels** shows the sound being played, on the player and in the

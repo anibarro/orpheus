@@ -7,7 +7,7 @@ use orpheus_audio::{PcmBlock, SampleKind, Unsupported};
 use crate::biquad::{BiquadCascade, SoftCascade};
 use crate::cost::{self, Cost, StageId};
 use crate::crossfeed::{Crossfeed, CrossfeedParams};
-use crate::decimate::Decimator;
+use crate::decimate::{Decimator, Source};
 use crate::dither::{DitherMode, Ditherer, round16};
 use crate::eq::{Band, Equalizer, MAX_BANDS, Preset, Tone};
 use crate::fade::Fade;
@@ -61,6 +61,7 @@ trait Pcm: Copy {
     const WIDE: bool;
     /// To Q4.27.
     fn load(self) -> i32;
+    fn source(s: &[Self]) -> Source<'_>;
     /// From a 16-bit integer.
     fn from16(q: i32) -> Self;
     /// From Q4.27, rounded to 24 bits (wide types only).
@@ -74,6 +75,10 @@ impl Pcm for i16 {
     #[inline(always)]
     fn load(self) -> i32 {
         i32::from(self) << 12
+    }
+    #[inline(always)]
+    fn source(s: &[Self]) -> Source<'_> {
+        Source::I16(s)
     }
     #[inline(always)]
     fn from16(q: i32) -> Self {
@@ -94,6 +99,10 @@ impl Pcm for i32 {
     #[inline(always)]
     fn load(self) -> i32 {
         self >> 4
+    }
+    #[inline(always)]
+    fn source(s: &[Self]) -> Source<'_> {
+        Source::I32(s)
     }
     #[inline(always)]
     fn from16(q: i32) -> Self {
@@ -608,42 +617,59 @@ impl<E: BiquadCascade> Chain<E> {
         self.run(s)
     }
 
-    /// [`Chain::process`] from `src` to 16-bit samples in `dst` (the time
-    /// stretch, [`crate::stretch::Tempo`]): the decoder's block is read, not
-    /// written. Returns the samples of `src` used (whole frames, as many as
-    /// fit `dst` before the chain; wider samples take two places there) and
-    /// those written.
-    ///
-    /// It works in `dst` through [`Chain::process`], so that the stages exist
-    /// once in the program: the firmware keeps them resident.
-    pub fn process_to16(&mut self, src: &PcmBlock<'_>, from: usize, dst: &mut [i16]) -> (usize, usize) {
+    /// The way into the time stretch ([`crate::stretch::Tempo`]): `src` from
+    /// sample `from` on at the output rate as 16-bit samples in `dst`, by the
+    /// decimator alone. All other stages work behind the stretch
+    /// ([`Chain::after_stretch`]), once for what is heard and not twice
+    /// for it at 2×. The decoder's block is read, not written. Returns the
+    /// samples of `src` used (whole frames) and those written (at most as
+    /// many).
+    #[inline(never)]
+    pub fn to16(&mut self, src: &PcmBlock<'_>, from: usize, dst: &mut [i16]) -> (usize, usize) {
         let ch = usize::from(self.fmt.channels.clamp(1, 2));
-        match src {
-            PcmBlock::I16(s) => {
-                let s = s.get(from..).unwrap_or(&[]);
-                let n = s.len().min(dst.len()) / ch * ch;
-                let (Some(s), Some(d)) = (s.get(..n), dst.get_mut(..n)) else { return (0, 0) };
-                d.copy_from_slice(s);
-                (n, self.process(&mut PcmBlock::I16(d)))
+        let factor = usize::from(self.decim.factor());
+        let len = match src {
+            PcmBlock::I16(s) => s.len(),
+            PcmBlock::I32(s) => s.len(),
+        };
+        let n = len.saturating_sub(from).min(dst.len()) / ch * ch;
+        let part = |a: usize, b: usize| match src {
+            PcmBlock::I16(s) => Source::I16(s.get(from + a..from + b).unwrap_or(&[])),
+            PcmBlock::I32(s) => Source::I32(s.get(from + a..from + b).unwrap_or(&[])),
+        };
+        if factor == 1 {
+            match part(0, n) {
+                Source::I16(s) => dst.iter_mut().zip(s).for_each(|(d, &x)| *d = x),
+                Source::I32(s) => dst.iter_mut().zip(s).for_each(|(d, &x)| *d = round16(x.load()) as i16),
             }
-            PcmBlock::I32(s) => {
-                let s = s.get(from..).unwrap_or(&[]);
-                let (head, wide, _) = bytemuck::pod_align_to_mut::<i16, i32>(dst);
-                let (skip, n) = (head.len(), s.len().min(wide.len()) / ch * ch);
-                let (Some(s), Some(d)) = (s.get(..n), wide.get_mut(..n)) else { return (0, 0) };
-                d.copy_from_slice(s);
-                let made = self.process(&mut PcmBlock::I32(d));
-                // The upper halves (the 16-bit word, `OutWidth::Bits16`) to
-                // the front: a sample's place is never after its own.
-                let half = usize::from(cfg!(target_endian = "little"));
-                for i in 0..made {
-                    if let Some(&x) = dst.get(skip + 2 * i + half) {
-                        dst[i] = x;
-                    }
-                }
-                (n, made)
-            }
+            return (n, n);
         }
+        let (mut at, mut made) = (0, 0);
+        while at < n {
+            let end = (at + CHUNK * factor * ch).min(n);
+            let k = self.decim.process(part(at, end), &mut self.work, ch) * ch;
+            for (d, &x) in dst.iter_mut().skip(made).zip(&self.work[..k]) {
+                *d = round16(x) as i16;
+            }
+            (at, made) = (end, made + k);
+        }
+        (n, made)
+    }
+
+    /// [`Chain::process`] for what comes out of the stretch: the stages
+    /// after the decimator, in place. With none that changes the sound the
+    /// samples stay as they are (no second dither).
+    #[inline(always)]
+    pub fn after_stretch(&mut self, s: &mut [i16]) {
+        const SOUND: u16 = 1 << StageId::Gain as u16
+            | 1 << StageId::Eq as u16
+            | 1 << StageId::Tone as u16
+            | 1 << StageId::Crossfeed as u16
+            | 1 << StageId::Matrix as u16
+            | 1 << StageId::Fade as u16;
+        let act = self.stages_on();
+        let act = if act & SOUND == 0 { 0 } else { act & !(1 << StageId::Decimator as u16) };
+        self.run_stages(s, act);
     }
 
     /// The stages that run on this block: the settled mask, else computed
@@ -671,13 +697,25 @@ impl<E: BiquadCascade> Chain<E> {
             && (self.limiter_boost() || self.limiter.is_idle())
     }
 
+    #[inline(always)]
     fn run<S: Pcm>(&mut self, s: &mut [S]) -> usize {
-        let ch = usize::from(self.fmt.channels.clamp(1, 2));
+        let act = self.stages_on();
+        self.run_stages(s, act)
+    }
+
+    #[inline(always)]
+    fn stages_on(&mut self) -> u16 {
         let act = match self.settled {
             Some(m) => m,
             None => self.refresh(),
         };
         debug_assert_eq!(act, self.active(), "settled stage mask out of date");
+        act
+    }
+
+    /// The stages of `act` over a block.
+    fn run_stages<S: Pcm>(&mut self, s: &mut [S], act: u16) -> usize {
+        let ch = usize::from(self.fmt.channels.clamp(1, 2));
         let on = |id: StageId| act & (1 << id as u16) != 0;
         if !on(StageId::Output) {
             if self.meter.is_active() {
@@ -688,15 +726,22 @@ impl<E: BiquadCascade> Chain<E> {
         let wide24 = S::WIDE && self.out_width == OutWidth::Bits24;
         let stereo = ch == 2;
         let frames = s.len() / ch;
+        let factor = if on(StageId::Decimator) { usize::from(self.decim.factor()) } else { 1 };
+        let per_chunk = CHUNK * factor;
         let (mut rd, mut wr) = (0, 0);
         while rd < frames {
-            let n_in = (frames - rd).min(CHUNK);
+            // As many as give the stages a whole chunk (decimating: up to
+            // four times CHUNK; the decimator reads the block itself).
+            let n_in = (frames - rd).min(per_chunk);
             let src = &s[rd * ch..(rd + n_in) * ch];
-            let work = &mut self.work[..n_in * ch];
-            for (w, &x) in work.iter_mut().zip(src) {
-                *w = x.load();
-            }
-            let n = if on(StageId::Decimator) { self.decim.process(work, ch) } else { n_in };
+            let n = if on(StageId::Decimator) {
+                self.decim.process(S::source(src), &mut self.work, ch)
+            } else {
+                for (w, &x) in self.work.iter_mut().zip(src) {
+                    *w = x.load();
+                }
+                n_in
+            };
             let work = &mut self.work[..n * ch];
             if on(StageId::Gain) {
                 self.gain.process(work, ch);

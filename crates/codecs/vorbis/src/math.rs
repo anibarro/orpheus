@@ -2,6 +2,7 @@
 //! a quarter-wave cosine table, radix-2 FFT, the DCT-IV (via a half-size
 //! complex FFT with pre- and post-twiddle) and the Vorbis window slope.
 
+use core::cell::Cell;
 use core::f32::consts::FRAC_PI_2;
 
 /// `x · 2^e`.
@@ -55,23 +56,40 @@ pub(crate) fn fill_quarter(q: &mut [f32]) {
     }
 }
 
-/// (cos, sin) of angle `a` units of π/(4m), from the quarter table.
-#[inline]
-pub(crate) fn cs(q: &[f32], a: usize) -> (f32, f32) {
-    let h = q.len() - 1; // 2m: a quarter turn
-    let a = a % (4 * h);
-    let (quad, r) = (a / h, a % h);
-    match quad {
-        0 => (q[r], q[h - r]),
-        1 => (-q[h - r], q[r]),
-        2 => (-q[r], -q[h - r]),
-        _ => (q[h - r], -q[r]),
-    }
+/// (cos, sin) of angle `a` (at most a quarter turn) in units of π/(4m),
+/// from the quarter table.
+#[inline(always)]
+fn cs(q: &[f32], a: usize) -> (f32, f32) {
+    (q[a], q[q.len() - 1 - a])
+}
+
+type C = [f32; 2];
+
+#[inline(always)]
+fn add(a: C, b: C) -> C {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+#[inline(always)]
+fn sub(a: C, b: C) -> C {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+/// `(c − i·s)·b`.
+#[inline(always)]
+fn turn((c, s): (f32, f32), b: C) -> C {
+    [b[0] * c + b[1] * s, b[1] * c - b[0] * s]
 }
 
 /// In-place forward FFT (e^{-2πi jk/L}) of `z` (length L, a power of two);
 /// `unit` = angle units of 2π/L in the table's units.
-fn fft(z: &mut [[f32; 2]], q: &[f32], unit: usize) {
+///
+/// Radix 4 on the bit-reversed order (two radix-2 stages in one, so the
+/// second and the third part change places), after one radix-2 stage when
+/// L is an odd power: three complex products for four points and two
+/// stages. The twiddles are fetched once for all blocks of a stage.
+#[inline(never)]
+fn fft(z: &mut [C], q: &[f32], unit: usize) {
     let l = z.len();
     if l <= 1 {
         return;
@@ -83,45 +101,71 @@ fn fft(z: &mut [[f32; 2]], q: &[f32], unit: usize) {
             z.swap(i, j);
         }
     }
-    let mut len = 2;
-    while len <= l {
-        let half = len / 2;
-        let step = l / len;
-        for base in (0..l).step_by(len) {
-            for j in 0..half {
-                let (c, s) = cs(q, unit * j * step);
-                let [br, bi] = z[base + j + half];
-                // (c − i s)·b
-                let tr = br * c + bi * s;
-                let ti = bi * c - br * s;
-                let [ar, ai] = z[base + j];
-                z[base + j] = [ar + tr, ai + ti];
-                z[base + j + half] = [ar - tr, ai - ti];
+    // Points a block has so far.
+    let mut h = 1;
+    if bits % 2 == 1 {
+        for p in z.as_chunks_mut::<2>().0 {
+            *p = [add(p[0], p[1]), sub(p[0], p[1])];
+        }
+        h = 2;
+    }
+    while h < l {
+        // The first of every block: no products.
+        for b in z.chunks_exact_mut(4 * h) {
+            let (x, y) = (add(b[0], b[h]), sub(b[0], b[h]));
+            let (u, v) = (add(b[2 * h], b[3 * h]), sub(b[2 * h], b[3 * h]));
+            b[0] = add(x, u);
+            b[2 * h] = sub(x, u);
+            b[h] = [y[0] + v[1], y[1] - v[0]];
+            b[3 * h] = [y[0] - v[1], y[1] + v[0]];
+        }
+        let a = unit * (l / (4 * h));
+        for j in 1..h {
+            let w1 = cs(q, j * a);
+            // The angles of twice and three times it, beyond the quarter.
+            let w2 = (w1.0 * w1.0 - w1.1 * w1.1, 2.0 * w1.0 * w1.1);
+            let w3 = (w1.0 * w2.0 - w1.1 * w2.1, w1.0 * w2.1 + w1.1 * w2.0);
+            for b in z.chunks_exact_mut(4 * h) {
+                let Some(b) = b.get_mut(j..=j + 3 * h) else { return };
+                let s = turn(w2, b[h]);
+                let (x, y) = (add(b[0], s), sub(b[0], s));
+                let (c, d) = (turn(w1, b[2 * h]), turn(w3, b[3 * h]));
+                let (u, v) = (add(c, d), sub(c, d));
+                b[0] = add(x, u);
+                b[2 * h] = sub(x, u);
+                b[h] = [y[0] + v[1], y[1] - v[0]];
+                b[3 * h] = [y[0] - v[1], y[1] + v[0]];
             }
         }
-        len *= 2;
+        h *= 4;
     }
 }
 
 /// DCT-IV of `x` (length M = block/2, M ≤ m_long) in place:
 /// `u[k] = Σ x[j] cos(π/M (k + ½)(j + ½))`. `scratch` holds M/2 complex.
+#[inline(never)]
 pub(crate) fn dct4(x: &mut [f32], scratch: &mut [[f32; 2]], q: &[f32]) {
     let m = x.len();
     let half = m / 2;
     let m_long = (q.len() - 1) / 2;
     let s = m_long / m;
     let z = &mut scratch[..half];
-    for (k, zk) in z.iter_mut().enumerate() {
-        let (re, im) = (x[2 * k], x[m - 1 - 2 * k]);
-        let (c, sn) = cs(q, (4 * k + 1) * s);
-        *zk = [re * c + im * sn, im * c - re * sn];
+    // The even places from the front, the odd ones from the back.
+    let x = Cell::from_mut(x).as_slice_of_cells().as_chunks::<2>().0;
+    let x = x.iter().map(|p| &p[0]).zip(x.iter().rev().map(|p| &p[1]));
+    // (cos, sin) of the angles `first`, `first + 4s`, …
+    let angles = |first: usize| {
+        let q = &q[..=2 * m_long];
+        q[first..].iter().step_by(4 * s).zip(q[..=2 * m_long - first].iter().rev().step_by(4 * s))
+    };
+    for ((zk, (a, b)), (&c, &sn)) in z.iter_mut().zip(x.clone()).zip(angles(s)) {
+        *zk = turn((c, sn), [a.get(), b.get()]);
     }
     fft(z, q, 16 * s);
-    for (j, zj) in z.iter().enumerate() {
-        let (c, sn) = cs(q, 4 * j * s);
-        let [zr, zi] = *zj;
-        x[2 * j] = zr * c + zi * sn;
-        x[m - 1 - 2 * j] = -(zi * c - zr * sn);
+    for ((zj, (a, b)), (&c, &sn)) in z.iter().zip(x).zip(angles(0)) {
+        let [re, im] = turn((c, sn), *zj);
+        a.set(re);
+        b.set(-im);
     }
 }
 
@@ -131,7 +175,7 @@ mod tests {
 
     #[test]
     fn dct4_matches_definition() {
-        for m in [8usize, 64, 128, 1024] {
+        for m in [8usize, 16, 32, 64, 128, 256, 512, 1024] {
             let m_long = 1024;
             let mut q = std::vec![0f32; 2 * m_long + 1];
             fill_quarter(&mut q);

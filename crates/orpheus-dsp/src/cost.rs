@@ -27,12 +27,12 @@
 //! | 5-band EQ (Rock) + auto pre-amp, 16/44.1 | 314 (EQ 220, limiter 26) | 28.8 | 7.2 |
 //! | Crossfeed, 16/44.1 | 96 | 8.8 | 2.2 |
 //! | 24/48 source, all flat (dither to 16 bits) | 50 | 5.0 | 1.3 |
-//! | 24/96 → 48 kHz, otherwise flat | 578 (decimator 492) | 57.8 | 14.5 |
-//! | 24/192 → 48 kHz, otherwise flat | 1062 (decimator 956) | 106 | 26.6 |
+//! | 24/96 → 48 kHz, otherwise flat | 442 (decimator 356; 492 before DSP-96) | 44.2 | 11.1 |
+//! | 24/192 → 48 kHz, otherwise flat | 1238 (decimator 1132) | 124 | 31.0 |
 //! | Everything: 10 bands, tone, crossfeed, balance, meters, 16/44.1 | 686 | 63.0 | 15.8 |
 //!
 //! Against the targets of 04 §5.1 ("at Base"): the equaliser and the
-//! decimator are over (28.8 % vs 6 %, 58 % vs 8 %); the plan's own design
+//! decimator are over (28.8 % vs 6 %, 44 % vs 8 %); the plan's own design
 //! consequence (04 §4.3: a higher clock level with effects) applies, and the
 //! biquad loop is the first candidate for hand-tuning or the IIR engine
 //! (DSP-1).
@@ -93,13 +93,17 @@ pub const CROSSFEED_PER_FRAME: u32 = 20;
 /// Channel matrix, one stereo frame: `ldrd`, 2 × (`smull` + `smlal` +
 /// shift-or), `strd`, two spilled values, loop (≈ 22 cycles).
 pub const MATRIX_PER_FRAME: u32 = 22;
-/// Half-band: per tap pair three loads, an add and an `smlal` (unrolled by
-/// four, with spills: ≈ 10 cycles); per output sample the centre product,
-/// rounding, ring arithmetic and store (≈ 30); per input sample two stores
-/// into the ring and its bookkeeping (≈ 8).
-pub const HALFBAND_PER_PAIR: u32 = 10;
-pub const HALFBAND_OVERHEAD: u32 = 30;
-pub const HALFBAND_PER_INPUT: u32 = 8;
+/// Half-band (DSP-96, 2026-12-26; counted over a decoded file on
+/// an emulated Cortex-M4 with the timings above): per tap pair two loads, an
+/// add and an `smmla`, two outputs at a time (≈ 7 cycles); per output sample
+/// the centre tap, rounding and store (≈ 16); per input sample its place in
+/// the run of its parity (≈ 11).
+pub const HALFBAND_PER_PAIR: u32 = 7;
+pub const HALFBAND_OVERHEAD: u32 = 16;
+pub const HALFBAND_PER_INPUT: u32 = 11;
+/// More per output sample of the first of two stages: it works in blocks of
+/// 16 frames, and its history moves to the front after each.
+pub const HALFBAND_SMALL_BLOCKS: u32 = 100;
 
 /// `n` busy sections over `ch` channels.
 #[must_use]
@@ -111,10 +115,10 @@ pub const fn biquads(n: u32, ch: u32) -> u32 {
 #[must_use]
 pub const fn decimator(factor: u32, ch: u32) -> u32 {
     let hb81 = 20 * HALFBAND_PER_PAIR + HALFBAND_OVERHEAD + 2 * HALFBAND_PER_INPUT;
-    let hb27 = 7 * HALFBAND_PER_PAIR + HALFBAND_OVERHEAD + 2 * HALFBAND_PER_INPUT;
+    let hb27 = 8 * HALFBAND_PER_PAIR + HALFBAND_OVERHEAD + 2 * HALFBAND_PER_INPUT;
     match factor {
         2 => ch * hb81,
-        4 => ch * (hb81 + 2 * hb27),
+        4 => ch * (hb81 + 2 * (hb27 + HALFBAND_SMALL_BLOCKS)),
         _ => 0,
     }
 }

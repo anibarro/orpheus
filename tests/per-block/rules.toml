@@ -216,6 +216,9 @@ functions = [
     "firmware::audio::tempo::run::*",
     "firmware::audio::tempo::ready",
     "<firmware::audio::Apart<firmware::audio::tempo::block::*",
+    "<orpheus_dsp::chain::Chain<*>>::to16",
+    # Above 48 kHz too, in the first second.
+    "firmware::audio::measure",
 ]
 
 [[player]]
@@ -285,6 +288,10 @@ reason = "36 to 40 B in opus-frame, which calls it most; once per block of APE"
 [[share]]
 function = "firmware::audio::tempo::ready"
 reason = "once per block, over the end of tempo-stretch: tempo-run has no room"
+
+[[share]]
+function = "<firmware::audio::Apart<firmware::audio::tempo::block::*"
+reason = "once per block, over the middle of tempo-stretch: tempo-run has no room"
 
 [[share]]
 function = "<firmware::media::Server>::position"

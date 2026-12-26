@@ -444,6 +444,8 @@ fits_with = ["play-pcm", "play-block", "play-fill"]
 symbols = [
     "<orpheus_codec_flac::FlacDecoder as orpheus_audio::decoder::Decoder>::decode",
     "orpheus_codec_flac::FlacDecoder>::sync",
+    # Frames above 14 KiB, channel by channel.
+    "orpheus_codec_flac::FlacDecoder>::parts",
     "orpheus_codec_flac::frame::*",
 ]
 
@@ -1063,7 +1065,8 @@ bins = ["firmware"]
 fits_with = ["play-pcm", "tempo-stretch"]
 symbols = [
     "firmware::audio::tempo::run::*",
-    "firmware::audio::Apart<firmware::audio::tempo::block::*>::poll",
+    # Once per piece while stretching (DSP-96: the equaliser runs behind it).
+    "orpheus_dsp::chain::Chain<*>>::to16",
     # 10-17 times per block, from the feeder (`Stretch::ready`, `shift`).
     "<orpheus_dsp::stretch::Plan>::*",
 ]
@@ -1087,43 +1090,67 @@ symbols = [
 # lines. In no cluster before, so its place was chance: `step` and
 # `audio_packet` came to lie on `play-block`'s lines with a merge that did
 # not touch them, and Vorbis went from 192 to 288 MHz. The setup (once a
-# file) stays outside.
+# file) stays outside. 14 lines since DSP-96: the first four hold what runs
+# once per packet, over a refill, the time stretch and `play-bits`' MP3 and
+# 96 kHz parts.
 [[cluster]]
 name = "vorbis-frame"
-at_lines = [6, 17]
+at_lines = [4, 17]
 bins = ["firmware"]
-fits_with = ["play-pcm", "play-block", "play-fill"]
+fits_with = ["play-pcm", "play-block"]
 symbols = [
-    # Once per packet, on line 6.
+    # Once per packet, on lines 4 to 6.
     "orpheus_ogg::ranges::assemble",
     "<orpheus_ogg::ranges::Reader>::commit",
+    "<orpheus_ogg::ranges::Reader>::next",
     "<orpheus_codec_vorbis::VorbisDecoder as orpheus_audio::decoder::Decoder>::decode",
-    "<orpheus_codec_vorbis::VorbisDecoder>::step",
     "<orpheus_codec_vorbis::VorbisDecoder>::finish_packet",
+    "<orpheus_codec_vorbis::VorbisDecoder>::step",
     "<orpheus_codec_vorbis::VorbisDecoder>::audio_packet",
     "<orpheus_codec_vorbis::setup::Book>::decode",
+    "<orpheus_codec_vorbis::setup::Book>::add_pairs",
     "<orpheus_codec_vorbis::bits::Bits>::read",
     "<orpheus_codec_vorbis::bits::Bits>::bit",
-    "orpheus_codec_vorbis::audio::line",
-    "orpheus_codec_vorbis::math::cs",
-    "<orpheus_ogg::ranges::Reader>::next",
+    "<orpheus_codec_vorbis::bits::Bits>::refill",
+    "orpheus_codec_vorbis::audio::*",
+    "orpheus_codec_vorbis::math::fft",
+    "orpheus_codec_vorbis::math::dct4",
 ]
 
 # The packets' table of an MP4 file (ALAC, AAC), beside `alac-frame`, which
-# it does not fit with the ten lines a decoder has; and the bit reader's two
-# functions run once per frame of FLAC, ALAC and AAC (`xtask per-block`
-# found them in no cluster).
+# it does not fit with the ten lines a decoder has. With it, for the free
+# end of line 6, what the time stretch runs once per block.
 [[cluster]]
 name = "mp4-track"
 bins = ["firmware"]
-at_lines = [6, 7]
+at_lines = [5, 6]
 fits_with = ["play-pcm", "play-block", "alac-frame"]
 symbols = [
     "<orpheus_mp4::track::Track>::next",
     "<orpheus_mp4::track::Track>::done",
-    "<orpheus_audio::bits::BitReader>::skip",
-    "<orpheus_audio::bits::BitReader>::align",
+    "firmware::audio::Apart<firmware::audio::tempo::block::*>::poll",
 ]
+
+# The bit reader and the CRC of FLAC, ALAC and AAC.
+[[cluster]]
+name = "bit-reader"
+bins = ["firmware"]
+at_lines = [7, 7]
+fits_with = ["play-pcm", "play-block"]
+symbols = [
+    "<orpheus_audio::bits::BitReader>::*",
+    "orpheus_audio::crc::crc16",
+]
+
+# Whether the player keeps up (`orpheus_power::trial`): once per block above
+# 1x and in the first second of a file above 48 kHz. On the decoders' last
+# line, which MP3, Vorbis and Speex use.
+[[cluster]]
+name = "trial"
+bins = ["firmware"]
+at_lines = [17, 17]
+fits_with = ["play-pcm", "play-block"]
+symbols = ["firmware::audio::measure"]
 
 # The Speex decoder per frame (2026-12-25; in no cluster before: 1,641 line
 # loads/s, on all of `play-block`). Its 13 lines have two holes beside the

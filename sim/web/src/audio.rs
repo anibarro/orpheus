@@ -440,8 +440,8 @@ async fn decode(
         }
     }
     let ch = usize::from(info.channels);
-    // Now Playing › Speed after the chain, as on the player: not beside a
-    // decoder that leaves it no room there.
+    // Now Playing › Speed before the chain's stages (the decimator apart), as
+    // on the player: not beside a decoder that leaves it no room there.
     let mut tempo = {
         let mut s = sh.borrow_mut();
         let room = stretch_room(plan.arena);
@@ -479,23 +479,23 @@ async fn decode(
             }
         }
         if fading && chain.fade_done() {
-            stretched(sh, &mut tempo, None, ch);
+            stretched(sh, &mut chain, &mut tempo, None, ch);
             return Ok(());
         }
         match dec.decode(&mut src) {
             Ok(Step::Pcm(mut b)) => {
                 corrupt = 0;
-                let n = chain.process(&mut b);
                 if tempo.is_some() {
-                    stretched(sh, &mut tempo, Some((&b, n)), ch);
+                    stretched(sh, &mut chain, &mut tempo, Some(&b), ch);
                 } else {
+                    let n = chain.process(&mut b);
                     push(&mut sh.borrow_mut().pcm, &b, n, ch);
                 }
             }
             Ok(Step::NeedData(_)) if !src.at_end() => src.refill(),
             Ok(Step::Goto(p)) => src.seek(p).map_err(|_| "file cut off")?,
             Ok(Step::NeedData(_) | Step::EndOfStream) => {
-                stretched(sh, &mut tempo, None, ch);
+                stretched(sh, &mut chain, &mut tempo, None, ch);
                 return Ok(());
             }
             Err(DecodeError::Corrupt) => {
@@ -509,18 +509,27 @@ async fn decode(
     }
 }
 
-/// The first `n` samples of a processed block through the time stretch into
-/// `sh.pcm`; no block: what the stretch still holds.
+/// A block through the time stretch, then the chain, into `sh.pcm`; no
+/// block: what the stretch still holds.
 fn stretched(
     sh: &Rc<RefCell<Shared>>,
+    chain: &mut Chain,
     tempo: &mut Option<Vec<u8>>,
-    b: Option<(&PcmBlock<'_>, usize)>,
+    b: Option<&PcmBlock<'_>>,
     ch: usize,
 ) {
     let Some(mut t) = tempo.as_mut().and_then(|m| Stretch::find(m)) else { return };
     let src: Vec<i16> = match b {
-        Some((PcmBlock::I16(s), n)) => s[..n].to_vec(),
-        Some((PcmBlock::I32(s), n)) => s[..n].iter().map(|&x| (x >> 16) as i16).collect(),
+        Some(b) => {
+            let len = match b {
+                PcmBlock::I16(s) => s.len(),
+                PcmBlock::I32(s) => s.len(),
+            };
+            let mut src = vec![0; len];
+            let (_, n) = chain.to16(b, 0, &mut src);
+            src.truncate(n);
+            src
+        }
         None => {
             t.end();
             Vec::new()
@@ -534,6 +543,7 @@ fn stretched(
         if n == 0 && at == src.len() {
             return;
         }
+        chain.after_stretch(&mut buf[..n]);
         push(&mut sh.borrow_mut().pcm, &PcmBlock::I16(&mut buf), n, ch);
     }
 }

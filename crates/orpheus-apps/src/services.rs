@@ -2054,6 +2054,11 @@ pub mod player_event {
     /// A Monkey's Audio file of a level the player has neither the memory
     /// nor the time for was skipped.
     pub const APE_LEVEL: u32 = 1;
+    /// A file was skipped: the player cannot decode its sample rate in time.
+    pub const RATE: u32 = 2;
+    /// From here on: the speed (percent) this track goes on at, for the one
+    /// asked for is too fast for it.
+    pub const SPEED: u32 = 100;
 }
 
 /// `ServiceEvent::Other { kind: other::PLAYLIST, value }` values.
@@ -2224,6 +2229,9 @@ pub struct PlayerState {
     /// The current track plays at 1× whatever Now Playing › Speed says: its
     /// decoder leaves the time stretch no memory (AU-6: MIDI, FLAC with very large blocks).
     pub fixed_speed: bool,
+    /// The most percent the current track plays at (0 or 255: any): the
+    /// player could not decode it any faster.
+    pub max_speed: u8,
     /// Album art of the current track: 0 while there is none (yet), else
     /// a value that changes when it does (Now Playing redraws then and
     /// asks for it with `PictureService::show_picture`).

@@ -42,15 +42,15 @@ pub(crate) fn is_sync(v: &View<'_>, at: usize) -> bool {
 /// start of `v`. `None`: not a valid header (or not all of it buffered).
 pub(crate) fn header(v: &View<'_>, p: &Params) -> Option<FrameHeader> {
     let mut br = BitReader::new(v.take(16));
-    if br.read(15) != 0x7FFC {
+    if br.field(15) != 0x7FFC {
         return None;
     }
-    let variable = br.bit();
-    let bs_code = br.read(4);
-    let sr_code = br.read(4);
-    let assign = br.read(4) as u8;
-    let ss_code = br.read(3);
-    if br.bit() {
+    let variable = br.field(1) != 0;
+    let bs_code = br.field(4);
+    let sr_code = br.field(4);
+    let assign = br.field(4) as u8;
+    let ss_code = br.field(3);
+    if br.field(1) != 0 {
         return None;
     }
     let num = br.utf8_u64()?;
@@ -58,8 +58,8 @@ pub(crate) fn header(v: &View<'_>, p: &Params) -> Option<FrameHeader> {
         0 => return None,
         1 => 192,
         2..=5 => 576 << (bs_code - 2),
-        6 => br.read(8) + 1,
-        7 => br.read(16) + 1,
+        6 => br.field(8) + 1,
+        7 => br.field(16) + 1,
         _ => 256 << (bs_code - 8),
     };
     let rate = match sr_code {
@@ -75,9 +75,9 @@ pub(crate) fn header(v: &View<'_>, p: &Params) -> Option<FrameHeader> {
         9 => 44100,
         10 => 48000,
         11 => 96000,
-        12 => br.read(8) * 1000,
-        13 => br.read(16),
-        14 => br.read(16) * 10,
+        12 => br.field(8) * 1000,
+        13 => br.field(16),
+        14 => br.field(16) * 10,
         _ => return None,
     };
     let bps = match ss_code {
@@ -127,32 +127,105 @@ pub(crate) fn decode(
     planar: &mut [i32],
     stride: usize,
 ) -> Result<usize, FrameError> {
-    let bs = h.block as usize;
     let mut br = BitReader::new(*v);
     br.skip(h.len * 8);
     for c in 0..usize::from(h.channels) {
-        // The side channel carries one extra bit.
-        let side = matches!((h.assign, c), (8 | 10, 1) | (9, 0));
-        let bps = u32::from(h.bps) + u32::from(side);
-        let Some(out) = planar.get_mut(c * stride..c * stride + bs) else { return Err(FrameError::Corrupt) };
-        let r = subframe(&mut br, out, bps);
-        if br.overrun() {
-            return Err(FrameError::Short);
-        }
-        r?;
+        channel(&mut br, h, c, planar, stride)?;
     }
+    finish(&mut br, v, 0, h, planar, stride)
+}
+
+/// Channel `c` of a frame.
+fn channel(
+    br: &mut BitReader<'_>,
+    h: &FrameHeader,
+    c: usize,
+    planar: &mut [i32],
+    stride: usize,
+) -> Result<(), FrameError> {
+    // The side channel carries one extra bit.
+    let side = matches!((h.assign, c), (8 | 10, 1) | (9, 0));
+    let bps = u32::from(h.bps) + u32::from(side);
+    let bs = h.block as usize;
+    let Some(out) = planar.get_mut(c * stride..c * stride + bs) else { return Err(FrameError::Corrupt) };
+    let r = subframe(br, out, bps);
+    if br.overrun() { Err(FrameError::Short) } else { r }
+}
+
+/// The frame's end behind its last channel: the checksum over what `v` holds
+/// of it (`crc`: over what came before), the stereo modes undone. Returns the
+/// bytes of `v` that belong to the frame.
+fn finish(
+    br: &mut BitReader<'_>,
+    v: &View<'_>,
+    crc: u16,
+    h: &FrameHeader,
+    planar: &mut [i32],
+    stride: usize,
+) -> Result<usize, FrameError> {
     br.align();
     let body = br.byte_pos();
-    let crc = br.read(16) as u16;
+    let want = br.field(16) as u16;
     if br.overrun() {
         return Err(FrameError::Short);
     }
-    let r = v.take(body);
-    if crc16(crc16(0, r.a), r.b) != crc {
+    if crc_of(crc, v, body) != want {
         return Err(FrameError::Corrupt);
     }
     decorrelate(h, planar, stride);
     Ok(body + 2)
+}
+
+/// `crc` continued over the first `n` bytes of `v`.
+fn crc_of(crc: u16, v: &View<'_>, n: usize) -> u16 {
+    let r = v.take(n);
+    crc16(crc16(crc, r.a), r.b)
+}
+
+/// A frame taken from the ring channel by channel, for it is larger than
+/// the ring.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Part {
+    pub h: FrameHeader,
+    /// Channels decoded.
+    done: u8,
+    /// Bits of the next byte that belong to them.
+    bits: u8,
+    crc: u16,
+}
+
+impl Part {
+    /// Behind the header at the start of `v` (its length is the caller's to
+    /// consume).
+    pub fn new(h: FrameHeader, v: &View<'_>) -> Self {
+        Self { h, done: 0, bits: 0, crc: crc_of(0, v, h.len) }
+    }
+
+    /// The most bytes the next channel can take, the frame's end included.
+    pub fn most(&self) -> usize {
+        self.h.block as usize * (usize::from(self.h.bps) + 1) / 8 + 16
+    }
+
+    /// Decode the next channel from the start of `v`: the bytes to consume,
+    /// and whether the frame is complete.
+    pub fn next(
+        &mut self,
+        v: &View<'_>,
+        planar: &mut [i32],
+        stride: usize,
+    ) -> Result<(usize, bool), FrameError> {
+        let mut br = BitReader::new(*v);
+        br.skip(usize::from(self.bits));
+        channel(&mut br, &self.h, usize::from(self.done), planar, stride)?;
+        if self.done + 1 == self.h.channels {
+            return Ok((finish(&mut br, v, self.crc, &self.h, planar, stride)?, true));
+        }
+        let at = br.bit_pos();
+        self.done += 1;
+        self.bits = (at % 8) as u8;
+        self.crc = crc_of(self.crc, v, at / 8);
+        Ok((at / 8, false))
+    }
 }
 
 fn decorrelate(h: &FrameHeader, planar: &mut [i32], stride: usize) {
@@ -188,11 +261,11 @@ fn decorrelate(h: &FrameHeader, planar: &mut [i32], stride: usize) {
 }
 
 fn subframe(br: &mut BitReader<'_>, out: &mut [i32], bps: u32) -> Result<(), FrameError> {
-    if br.bit() {
+    if br.field(1) != 0 {
         return Err(FrameError::Corrupt);
     }
-    let kind = br.read(6);
-    let wasted = if br.bit() { br.unary() + 1 } else { 0 };
+    let kind = br.field(6);
+    let wasted = if br.field(1) != 0 { br.unary() + 1 } else { 0 };
     if wasted >= bps {
         return Err(FrameError::Corrupt);
     }
@@ -216,7 +289,7 @@ fn subframe(br: &mut BitReader<'_>, out: &mut [i32], bps: u32) -> Result<(), Fra
         32..=63 => {
             let order = (kind - 31) as usize;
             warmup(br, out, order, bps)?;
-            let precision = br.read(4) + 1;
+            let precision = br.field(4) + 1;
             if precision == 16 {
                 return Err(FrameError::Corrupt);
             }
@@ -253,13 +326,13 @@ fn warmup(br: &mut BitReader<'_>, out: &mut [i32], order: usize, bps: u32) -> Re
 
 /// Rice-coded residual into `out[order..]`.
 fn residual(br: &mut BitReader<'_>, out: &mut [i32], order: usize) -> Result<(), FrameError> {
-    let method = br.read(2);
+    let method = br.field(2);
     let (pbits, escape) = match method {
         0 => (4, 15),
         1 => (5, 31),
         _ => return Err(FrameError::Corrupt),
     };
-    let porder = br.read(4);
+    let porder = br.field(4);
     let bs = out.len();
     let parts = 1usize << porder;
     if !bs.is_multiple_of(parts) {
@@ -272,16 +345,14 @@ fn residual(br: &mut BitReader<'_>, out: &mut [i32], order: usize) -> Result<(),
     let mut i = order;
     for p in 0..parts {
         let end = (p + 1) * plen;
-        let k = br.read(pbits);
+        let k = br.field(pbits);
         if k == escape {
-            let n = br.read(5);
+            let n = br.field(5);
             for x in &mut out[i..end] {
                 *x = br.read_signed(n);
             }
         } else {
-            for x in &mut out[i..end] {
-                *x = br.rice(k);
-            }
+            br.rice_run(k, &mut out[i..end]);
             if br.exhausted() {
                 return Err(FrameError::Short);
             }
@@ -326,14 +397,64 @@ fn fixed(x: &mut [i32], order: usize) {
 }
 
 /// Linear prediction with 64-bit accumulation (exact for every valid
-/// stream; LLVM lowers the product-sum to `smlal` on the M4).
+/// stream; LLVM lowers the product-sum to `smlal` on the M4). The order is
+/// rounded up to 8 (up to encoder level 5), 12 (level 8) or a multiple of 4
+/// (none that known encoders write); the taps that adds are zero.
 fn lpc(x: &mut [i32], coef: &[i32], shift: u32) {
-    let order = coef.len();
-    for i in order..x.len() {
-        let mut sum = 0i64;
-        for (j, &c) in coef.iter().enumerate() {
-            sum += i64::from(c) * i64::from(x[i - 1 - j]);
+    // Oldest sample first, as the samples lie.
+    let mut c = [0i32; 32];
+    let order = coef.len().min(32);
+    let taps = if order <= 8 { 8 } else { order.next_multiple_of(4) };
+    for (c, &k) in c[..taps].iter_mut().rev().zip(coef) {
+        *c = k;
+    }
+    // The first ones have not that many samples before them.
+    for i in order..taps.min(x.len()) {
+        let sum = x[..i].iter().rev().zip(coef).map(|(&x, &c)| i64::from(c) * i64::from(x)).sum();
+        x[i] = x[i].wrapping_add(shr(sum, shift));
+    }
+    match taps {
+        8 => predict::<8>(x, &c, shift),
+        12 => predict::<12>(x, &c, shift),
+        _ => {
+            for i in taps..x.len() {
+                let (w, r) = x.split_at_mut(i);
+                let (w, c) = (w[i - taps..].as_chunks::<4>().0, c.as_chunks::<4>().0);
+                let mut sum = 0;
+                for (w, c) in w.iter().zip(c) {
+                    sum = products(sum, w, c);
+                }
+                r[0] = r[0].wrapping_add(shr(sum, shift));
+            }
         }
-        x[i] = x[i].wrapping_add((sum >> shift) as i32);
+    }
+}
+
+/// `sum >> shift` for a shift below 32: two 32-bit halves instead of the
+/// general 64-bit shift.
+#[inline(always)]
+fn shr(sum: i64, shift: u32) -> i32 {
+    ((sum as u32 >> (shift & 31)) | (((sum >> 32) as u32) << 1 << (31 - (shift & 31)))) as i32
+}
+
+#[inline(always)]
+fn products(mut sum: i64, x: &[i32], c: &[i32]) -> i64 {
+    sum += i64::from(c[0]) * i64::from(x[0]);
+    sum += i64::from(c[1]) * i64::from(x[1]);
+    sum += i64::from(c[2]) * i64::from(x[2]);
+    sum + i64::from(c[3]) * i64::from(x[3])
+}
+
+/// Order `N`, unrolled: every sample and tap at a constant offset.
+#[inline(always)]
+fn predict<const N: usize>(x: &mut [i32], c: &[i32; 32], shift: u32) {
+    for i in N..x.len() {
+        let Some(w) = x.get_mut(i - N..=i) else { return };
+        let mut sum = 0i64;
+        macro_rules! taps {
+            ($($k:literal)*) => { $(if $k < N { sum += i64::from(c[$k]) * i64::from(w[$k]); })* };
+        }
+        taps!(0 1 2 3 4 5 6 7 8 9 10 11);
+        w[N] = w[N].wrapping_add(shr(sum, shift));
     }
 }

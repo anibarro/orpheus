@@ -30,7 +30,7 @@ impl<'a> Bits<'a> {
             return None;
         }
         let a = self.v.a.len();
-        let part = if i < a { &self.v.a[i..] } else { &self.v.b[i - a..] };
+        let part = if i < a { self.v.a.get(i..)? } else { self.v.b.get(i - a..)? };
         let w = u32::from_le_bytes(*part.first_chunk::<4>()?);
         self.cache |= u64::from(w) << self.nbits;
         self.nbits += 32;

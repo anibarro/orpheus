@@ -307,11 +307,12 @@ impl ApeDecoder<'_> {
         self.word = b.w;
         let used = v.len() - b.left();
         src.consume(used);
-        // (Never 0: a sample frame's codes fit in the wait above.)
-        let Some(n) = n.filter(|&n| ok && n > 0) else {
+        // (`Some(0)` cannot be: a sample frame's codes fit in the wait above.)
+        let n = n.unwrap_or(0);
+        if n == 0 || !ok {
             self.spoil();
             return Ok(0);
-        };
+        }
         self.predict(n, coded);
         if !self.join(n, ch, coded) {
             self.spoil();

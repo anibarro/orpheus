@@ -4,9 +4,10 @@
 use orpheus_audio::arena::Arena;
 use orpheus_audio::mp4::{Mp4Codec, Mp4Track};
 use orpheus_audio::{ByteSource, Gapless, OpenError, SeekSource, SliceSource, Unsupported};
+use orpheus_codec_conformance::card::Card;
 use orpheus_codec_conformance::mp4gen::{Mp4, boxed};
 use orpheus_codec_conformance::rng::Rng;
-use orpheus_mp4::{Go, Head, HeadStep, Track, arena_need};
+use orpheus_mp4::{Go, Head, HeadStep, Track, arena_need, read_all};
 
 /// Walk to the track. Returns it and the repositions it took.
 fn head(src: &mut SliceSource<'_>) -> Result<(Mp4Track, usize), OpenError> {
@@ -375,6 +376,9 @@ fn walk(f: &[u8]) -> Result<Mp4Track, OpenError> {
     let mut src = SliceSource::ring(f, 16 * 1024);
     src.seek(0).unwrap();
     let a = head(&mut src).map(|(t, _)| t);
+    // All of it at once, as in the browser.
+    let mut all = SliceSource::new(f);
+    assert_eq!(read_all(&mut all), a);
     // From wherever the source stands (it was at the end now).
     assert_eq!(head(&mut src).map(|(t, _)| t), a);
     a
@@ -688,4 +692,18 @@ fn a_chunk_table_cut_short() {
         let g = samples(&mut SliceSource::ring(f, 4096), &t, &real, 0, &[]);
         assert!(g.samples == m.samples[..entries / 256 * 256], "{entries}");
     }
+}
+
+/// [`read_all`] is for a file that is there: with half of one it stops, and
+/// does not wait for what nobody will bring; so it does if a seek fails.
+#[test]
+fn read_all_needs_all() {
+    let f = base().write();
+    let bad = Err(OpenError::Unsupported(Unsupported::BadHeader));
+    let mut src = SliceSource::ring(&f, 4096);
+    src.seek(0).unwrap();
+    assert_eq!(read_all(&mut src), bad);
+    let mut src = Card::new(&f, 4096);
+    src.fail = Some(0);
+    assert_eq!(read_all(&mut src), bad);
 }

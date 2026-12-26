@@ -625,7 +625,7 @@ impl Book {
             for n in 1..=32 {
                 let child = tree.get(node)?[(w & 1) as usize];
                 w >>= 1;
-                if child == 0 || child & LEAF != 0 || n == 32 {
+                if child == 0 || child & LEAF != 0 {
                     b.skip(n);
                 }
                 if child == 0 {
@@ -706,7 +706,7 @@ impl Book {
     /// Call `f(j, value)` for each of the `dims` components of VQ entry `e`.
     #[inline]
     pub(crate) fn vq(&self, vals: &[u16], e: u32, mut f: impl FnMut(usize, f32)) {
-        let v = vals.get(self.vals as usize..(self.vals + self.nvals) as usize).unwrap_or_default();
+        let Some(v) = vals.get(self.vals as usize..(self.vals + self.nvals) as usize) else { return };
         let mut last = 0.0f32;
         if self.lookup == 1 {
             // The digits of `e` to the base `n`, the lowest first.

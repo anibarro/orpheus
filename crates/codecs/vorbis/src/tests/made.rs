@@ -207,7 +207,9 @@ impl Head {
     fn ident(&self) -> Vec<u8> {
         let mut p = Put::default();
         p.n(1, 8);
-        b"vorbis".iter().for_each(|&c| drop(p.n(c.into(), 8)));
+        b"vorbis".iter().for_each(|&c| {
+            p.n(c.into(), 8);
+        });
         p.n(0, 32).n(self.ch, 8).n(44_100, 32).n(0, 32).n(0, 32).n(0, 32);
         p.n(self.bs[0], 4).n(self.bs[1], 4).n(1, 1);
         p.bytes()
@@ -216,19 +218,25 @@ impl Head {
     fn setup(&self) -> Put {
         let mut p = Put::default();
         p.n(5, 8);
-        b"vorbis".iter().for_each(|&c| drop(p.n(c.into(), 8)));
+        b"vorbis".iter().for_each(|&c| {
+            p.n(c.into(), 8);
+        });
         p.n(self.books.len() as u32 - 1, 8);
         self.books.iter().for_each(|b| b.write(&mut p));
         p.n(0, 6).n(0, 16);
         // One floor: partitions of class 0, three values each by book 1.
         let parts = self.floor.1.len() / FLOOR_DIMS;
         p.n(0, 6).n(1, 16).n(parts as u32, 5);
-        (0..parts).for_each(|_| drop(p.n(0, 4)));
+        (0..parts).for_each(|_| {
+            p.n(0, 4);
+        });
         if parts > 0 {
             p.n(FLOOR_DIMS as u32 - 1, 3).n(0, 2).n(2, 8);
         }
         p.n(0, 2).n(self.floor.0, 4);
-        self.floor.1.iter().for_each(|&x| drop(p.n(x, self.floor.0)));
+        self.floor.1.iter().for_each(|&x| {
+            p.n(x, self.floor.0);
+        });
         p.n(self.residues.len() as u32 - 1, 6);
         for r in &self.residues {
             p.n(r.kind, 16).n(r.begin, 24).n(r.end, 24).n(r.psize - 1, 24);
@@ -240,7 +248,9 @@ impl Head {
                     p.n(bits >> 3, 5);
                 }
             }
-            r.books.iter().flatten().flatten().for_each(|&b| drop(p.n(b as u32, 8)));
+            r.books.iter().flatten().flatten().for_each(|&b| {
+                p.n(b as u32, 8);
+            });
         }
         p.n(self.maps.len() as u32 - 1, 6);
         for m in &self.maps {
@@ -252,16 +262,24 @@ impl Head {
             if !m.steps.is_empty() {
                 p.n(m.steps.len() as u32 - 1, 8);
                 let bits = 32 - (self.ch - 1).leading_zeros();
-                m.steps.iter().for_each(|&(a, b)| drop(p.n(a, bits).n(b, bits)));
+                m.steps.iter().for_each(|&(a, b)| {
+                    p.n(a, bits).n(b, bits);
+                });
             }
             p.n(0, 2);
             if m.subs.len() > 1 {
-                m.mux.iter().for_each(|&s| drop(p.n(s, 4)));
+                m.mux.iter().for_each(|&s| {
+                    p.n(s, 4);
+                });
             }
-            m.subs.iter().for_each(|&r| drop(p.n(0, 8).n(0, 8).n(r, 8)));
+            m.subs.iter().for_each(|&r| {
+                p.n(0, 8).n(0, 8).n(r, 8);
+            });
         }
         p.n(self.modes.len() as u32 - 1, 6);
-        self.modes.iter().for_each(|&(long, m)| drop(p.n(long.into(), 1).n(0, 32).n(m, 8)));
+        self.modes.iter().for_each(|&(long, m)| {
+            p.n(long.into(), 1).n(0, 32).n(m, 8);
+        });
         p.n(1, 1);
         p
     }
@@ -515,18 +533,16 @@ fn every_kind_of_residue_and_book() {
 fn every_shape_of_code() {
     let mut rng = Rng::new(22);
     let long: Vec<u32> = (1..=32).chain([32]).collect();
-    let mut shapes = vec![
+    let shapes = [
         (long.clone(), false),
         (long.iter().rev().copied().collect(), false),
         (long, true),
+        ([32].into_iter().chain((1..=32).rev()).collect(), false),
         (vec![2, 2, 3, 3, 3, 3], true),
         (vec![0, 3, 1, 0, 3, 2, 0], false),
         (vec![0, 0, 1, 0], false),
         (vec![1], true),
     ];
-    // (The first one comes in 32 bits as well.)
-    shapes.push(((1..=32).rev().chain([32]).skip(0).collect::<Vec<u32>>(), false));
-    shapes.last_mut().unwrap().0.rotate_right(1);
     for (lens, ordered) in shapes {
         for lookup in [1, 2] {
             let what = std::format!("{lens:?} {ordered} {lookup}");
@@ -608,16 +624,26 @@ fn a_book_of_nothing() {
         let mut h = h.clone();
         let none = CodeBook { dims, lens: vec![0; 3], ordered: false, values: None };
         h.books[which] = if which == 2 { none.with(2, 0.0, STEP, false, &mut rng) } else { none };
-        let (good, _) = Head { books: h.books.clone(), ..h.clone() }.stream_heads(&f);
+        let good = Head { books: h.books.clone(), ..h.clone() }.stream_heads(&f);
         let out = play(&good);
         assert_eq!(out.len(), samples, "{which}");
         assert!(out.iter().all(|&s| s == 0), "{which}");
+        // Near the end of the packet as well.
+        for cut in 1..9 {
+            let short = h.stream_cut(&f, cut);
+            assert!(play(&short).iter().all(|&s| s == 0), "{which}, {cut} bytes");
+        }
     }
 }
 
 impl Head {
     /// `f` with this set-up header.
-    fn stream_heads(&self, f: &[u8]) -> (Vec<u8>, ()) {
+    fn stream_heads(&self, f: &[u8]) -> Vec<u8> {
+        self.stream_cut(f, usize::MAX)
+    }
+
+    /// The same, its audio packets cut to `cut` bytes.
+    fn stream_cut(&self, f: &[u8], cut: usize) -> Vec<u8> {
         let mut src = SliceSource::new(f);
         let mut r = Reader::new();
         let mut packets = Vec::new();
@@ -633,9 +659,10 @@ impl Head {
             }
         }
         packets[2].0 = self.setup().bytes();
+        packets.iter_mut().skip(3).for_each(|p| p.0.truncate(cut));
         // Granule positions far on: nothing is trimmed.
         packets.iter_mut().skip(3).enumerate().for_each(|(i, p)| p.1 = (i as u64 + 1) * 1000);
-        (ogggen::stream(7, &packets, 3, 4), ())
+        ogggen::stream(7, &packets, 3, 4)
     }
 }
 
@@ -683,6 +710,12 @@ fn refused_setups() {
     };
     assert_eq!(setup(&|_| {}), Ok(()));
     is("a code too many", bad, &|h| h.books[2].lens = vec![1, 1, 1]);
+    is("a code too many, in order", bad, &|h| {
+        h.books[1] = CodeBook { ordered: true, lens: vec![1, 1, 1], ..h.books[1].clone() };
+    });
+    is("codes of 33 bits", bad, &|h| {
+        h.books[1] = CodeBook { ordered: true, lens: vec![32, 33], ..h.books[1].clone() };
+    });
     is("a tree with holes", bad, &|h| h.books[1].lens = vec![2, 2, 3]);
     is("32,768 entries", no, &|h| h.books[1].lens = vec![15; 32_768]);
     is("no dimensions", bad, &|h| h.books[2].dims = 0);
@@ -751,6 +784,17 @@ fn refused_setups() {
     assert_eq!(flip(map - 16), Err(OpenError::Unsupported(bad)), "mapping 1");
     assert_eq!(flip(map + 2), Err(OpenError::Unsupported(bad)), "reserved bits");
     assert_eq!(flip(map + 4 + 8), Err(OpenError::Unsupported(bad)), "floor 1 of 1");
+
+    // A run of codes longer than the book.
+    let mut h = good.clone();
+    h.books[1] = CodeBook { ordered: true, lens: vec![1, 1], ..h.books[1].clone() };
+    let mut p = h.setup();
+    let mut b = Put::default();
+    h.books[1].write(&mut b);
+    let at = p.0.windows(b.0.len()).position(|w| w == b.0).unwrap() + 24 + 16 + 24 + 1 + 5;
+    assert!(!p.0[at] && p.0[at + 1], "two of them");
+    p.0[at] = true;
+    assert_eq!(of(good.ident(), p.bytes()), Err(OpenError::Unsupported(bad)));
 
     // The identification.
     let ident = |at: usize, v: u8| {
@@ -821,7 +865,10 @@ fn seeks_from_an_empty_ring() {
                     assert!(n > src.available() && n <= MAX_PEEK);
                     src.s.trickle(1);
                 }
-                r => break drop(r.unwrap()),
+                r => {
+                    r.unwrap();
+                    break;
+                }
             }
         }
     };
@@ -896,12 +943,12 @@ fn odd_files() {
     // The arena of a smaller file.
     let f = ogggen::stream(7, &heads, 3, 4);
     let plan = VorbisDecoder::inspect(&SliceSource::new(&f), &hint).unwrap();
-    for less in [1, 100, 900, 2000, plan.arena / 2, plan.arena - 100] {
+    for less in (1..plan.arena).step_by(61) {
         let mut arena = vec![0u8; plan.arena - less];
         let mut src = SliceSource::new(&f);
         match VorbisDecoder::open(&mut src, &mut arena, &hint) {
             Err(e) => {
-                assert!(matches!(e, OpenError::Unsupported(Unsupported::ArenaTooSmall { .. })), "{e:?}")
+                assert!(matches!(e, OpenError::Unsupported(Unsupported::ArenaTooSmall { .. })), "{e:?}");
             }
             Ok((mut d, _)) => {
                 let r = d.decode(&mut src);
@@ -921,8 +968,7 @@ fn odd_files() {
         ogggen::page(7, seq, flags, granule, &lacing, &packets.concat())
     };
     let f = [
-        page(0, 2, 0, &[&heads[0].0, &heads[1].0, &heads[2].0]),
-        page(1, 0, 0, &[&audio]),
+        page(0, 2, 0, &[&heads[0].0, &heads[1].0, &heads[2].0, &audio]),
         page(2, 4, u64::MAX, &[&audio, &audio]),
     ]
     .concat();
@@ -930,14 +976,28 @@ fn odd_files() {
     let mut src = SliceSource::ring(&f, MAX_PEEK + 1);
     src.seek(0).unwrap();
     src.trickle(27 + 9 + 45);
-    // Enough for the first packet, not for its page.
+    // Enough for the headers, not for their page.
+    let mut waits = 0;
     loop {
+        let known = VorbisDecoder::inspect(&src, &hint).is_ok();
         match VorbisDecoder::open(&mut src, &mut arena, &hint) {
             Err(OpenError::NeedData(n)) => {
                 assert!(n > src.available());
+                waits += u32::from(known);
                 src.trickle(1);
             }
-            r => break drop(r.unwrap()),
+            r => {
+                assert!(r.is_ok());
+                break;
+            }
         }
     }
+    assert!(waits > 0);
+    // A first packet larger than any source shows.
+    let f = page(0, 2, 0, &[&vec![1; 40_000]]);
+    let mut src = SliceSource::ring(&f, MAX_PEEK + 1);
+    src.seek(0).unwrap();
+    src.trickle(MAX_PEEK - 100);
+    let e = VorbisDecoder::inspect(&src, &hint).map(|_| ());
+    assert_eq!(e, Err(OpenError::Unsupported(Unsupported::NotThisFormat)));
 }

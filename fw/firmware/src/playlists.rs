@@ -30,7 +30,6 @@ use orpheus_apps::services::{LibList, Listing, Pick, playlist, playlist_event};
 use orpheus_fs::{DirEntry, Locator, OpenMode};
 use orpheus_index::card::spin;
 use orpheus_library::List;
-use orpheus_meta::text::CodePage;
 use orpheus_player::queue::{Edit, Item};
 use orpheus_playlist::desk::{self, Config, Desk, Did, From, Outcome, Shelf, Show, To, Work};
 
@@ -81,10 +80,7 @@ fn config() -> Config {
         new_name: "Playlist",
         guard: Some("/.orpheus"),
         free: !test,
-        code_page: match library::CODE_PAGE.load(Ordering::Relaxed) {
-            2 => CodePage::Windows1251,
-            _ => CodePage::Windows1252,
-        },
+        code_page: library::code_page(),
         audio: is_audio_name,
         order: natural_cmp,
         left,

@@ -77,6 +77,7 @@ mod collate;
 pub mod format;
 mod io;
 pub mod journal;
+pub mod lyrics;
 mod query;
 pub mod song;
 

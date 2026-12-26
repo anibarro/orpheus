@@ -141,6 +141,14 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
             "np_lyrics",
             "set:0x0d03=2 set:queue={album} set:track={lyr} set:pos=25000 goto:NowPlaying wait:100",
         ),
+        (
+            "np_lyrics_plain",
+            "set:0x0d03=2 set:queue=lyrics set:track=0 set:pos=70000 goto:NowPlaying wait:200",
+        ),
+        (
+            "np_lyrics_long",
+            "set:0x0d03=2 set:queue=lyrics set:track=1 set:pos=125000 goto:NowPlaying wait:200",
+        ),
         ("np_upnext", "set:0x0d03=3 set:queue={album} goto:NowPlaying wait:100 down"),
         // MIDI-1: a karaoke file's lyrics in Now Playing (the demo songs are
         // written to /Music/MIDI by `set:queue=midi`; Hill Song is track 1).

@@ -121,12 +121,41 @@ fn regress_text_viewer_stayed_blank_after_a_lost_window() {
 
 #[test]
 fn playing_a_file_queues_its_folder() {
-    let s = sim("next ok down*2 ok down*2 ok ok wait:100 down*2 ok wait:100 expect-screen:NowPlaying");
+    let mut s = sim("next ok down*2 ok down*2 ok ok wait:100 down*2 ok wait:100 expect-screen:NowPlaying");
     let p = s.sys.player();
     assert_eq!((p.queue_pos, p.queue_len), (1, 3), "Hoppípolla in its folder of three");
     let t = s.sys.track().unwrap();
     assert_eq!((t.title, t.artist, t.album), ("Hoppípolla", "Sigur Rós", "Takk…"), "ID3 tags read");
-    assert!(s.sys.lyrics_count() > 5, ".lrc beside the file");
+    // The Lyrics view: the `.lrc` beside the file.
+    assert!(s.sys.lyrics().is_none(), "nobody asked for them");
+    run(&mut s, "down*2 wait:200");
+    assert!(s.sys.lyrics().unwrap().count() > 5);
+}
+
+/// The Lyrics view follows a song with more lines than one page or one
+/// reading holds, over a seek and back, and the next track's; text without
+/// times moves with the track.
+#[test]
+fn lyrics_follow_the_song() {
+    let mut s = sim("set:0x0d03=2 set:queue=lyrics set:track=1 goto:NowPlaying wait:100");
+    let now = |s: &AppSim| {
+        let (p, v) = (s.sys.player(), s.sys.lyrics().expect("a page"));
+        assert!(v.covers(p.position_ms, p.duration_ms));
+        let r = v.iter().nth(v.current(p.position_ms, p.duration_ms) as usize).unwrap();
+        (p.position_ms, r.1.to_string())
+    };
+    for ms in [0, 61_000, 140_000, 9_000, 100_000] {
+        run(&mut s, &format!("set:pos={ms} wait:200"));
+        let (at, line) = now(&s);
+        assert_eq!(line, format!("Line {} of a long story", at / 2000 + 1));
+    }
+    run(&mut s, "set:track=0 set:pos=0 wait:200");
+    assert_eq!(now(&s).1, "Of the wide world I'm not a part,");
+    let half = s.sys.player().duration_ms / 2;
+    run(&mut s, &format!("set:pos={half} wait:200"));
+    let v = s.sys.lyrics().unwrap();
+    let p = s.sys.player();
+    assert_eq!(u32::from(v.head.first) + v.current(p.position_ms, p.duration_ms), 15, "of 30 rows");
 }
 
 /// MIDI-1: MIDI files are audio in Files; playing one queues its folder
@@ -145,9 +174,10 @@ fn midi_files_play_from_files() {
     let t = s.sys.track().unwrap();
     assert_eq!((t.title, t.codec), ("Hill Song", "MIDI"));
     assert_eq!(s.sys.queue_entry(0).unwrap().title, "Etude for Orpheus");
-    assert_eq!(s.sys.lyrics_count(), 4);
-    let l = s.sys.lyric(1).unwrap();
-    assert_eq!((l.time_ms, l.text), (Some(7200), "the river runs, the air is still."));
+    run(&mut s, "down*2 wait:200");
+    let v = s.sys.lyrics().unwrap();
+    assert_eq!(v.count(), 4);
+    assert_eq!(v.iter().nth(1), Some((7200, "the river runs, the air is still.")));
     // Seeking past the end goes on to the next song, the 56 s tour.
     run(&mut s, "hold:next:3000 wait:100");
     let p = s.sys.player();

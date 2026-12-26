@@ -14,8 +14,8 @@ use orpheus_apps::services::{
 };
 use orpheus_apps::services::{
     Bookmark, BrowseFilter, BrowseService, DirId, Entry, FileOp, FileRef, Levels, LibList, LibListing,
-    LibNow, LibRow, LibraryService, LibraryState, Listing, LyricLine, PicReq, PicSource, PicState,
-    PictureService, PlayerCmd, PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
+    LibNow, LibRow, LibraryService, LibraryState, Listing, PicReq, PicSource, PicState, PictureService,
+    PlayerCmd, PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
 };
 use orpheus_apps::services::{BtDevice, BtList, BtPhase, BtRequest, StepsInfo, StepsService, ToolsService};
 use orpheus_apps::services::{DriveInfo, DriveRequest, UsbDriveService, drive_event};
@@ -53,6 +53,8 @@ pub struct Fw {
     /// stays small (it is built on the stack).
     pub browse: &'static mut media::BrowseWin,
     pub text: &'static mut media::TextWin,
+    /// The page of lyrics, while it is what `text` holds.
+    lyrics: crate::lyrics::Shown,
     pub qwin: &'static mut media::QueueWin,
     pub bms: &'static mut media::BmWin,
     pub player: media::PlayerSnap,
@@ -273,6 +275,7 @@ impl Fw {
             actions: heapless_queue::Queue::new(),
             browse: UI_BROWSE.take(),
             text: UI_TEXT.take(),
+            lyrics: crate::lyrics::Shown::NONE,
             qwin: UI_QWIN.take(),
             bms: UI_BMS.take(),
             player: media::PlayerSnap::IDLE,
@@ -451,10 +454,17 @@ impl Fw {
                 *self.browse = *w;
                 self.wanted.filter(|_| changed)
             }
-            media::tag::TEXT => {
-                if let Some([dir, index, offset, len]) =
-                    atj2157_hal::prof::parcel_take(cs, &mut self.text.buf)
-                {
+            // Both come the same way into the same window; the parcel says
+            // which it is.
+            media::tag::TEXT | media::tag::LYRICS => {
+                let got = atj2157_hal::prof::parcel_take(cs, &mut self.text.buf);
+                if let Some(h) = got.and_then(orpheus_apps::lyrics::Head::from_words) {
+                    // The viewer's text is gone (it asks again); its file
+                    // stays known.
+                    (self.text.offset, self.text.len) = (u32::MAX, 0);
+                    self.lyrics.arrived(h);
+                } else if let Some([dir, index, offset, len]) = got {
+                    self.lyrics.head = None;
                     self.text.file = FileRef { dir, index };
                     self.text.offset = offset;
                     self.text.len = len;
@@ -1325,6 +1335,7 @@ impl TextService for Fw {
         let size = w.rows[..w.n as usize].iter().find(|r| r.file == f)?.size;
         self.text_size = u32::try_from(size).unwrap_or(u32::MAX);
         *self.text = media::TextWin::EMPTY;
+        self.lyrics.head = None;
         self.text.file = f;
         media::request(media::Req::Text { file: f, offset: 0 });
         Some(self.text_size)
@@ -1401,11 +1412,20 @@ impl PlayerService for Fw {
         self.qwant = Some(first.saturating_sub(self.player.queue_pos));
         self.want_rows(first, count);
     }
-    fn lyrics_count(&self) -> u32 {
-        0
+    fn lyrics(&self) -> Option<orpheus_apps::lyrics::View<'_>> {
+        let h = self.lyrics.head.filter(|h| h.file == self.player.file)?;
+        Some(orpheus_apps::lyrics::View::new(h, &self.text.buf))
     }
-    fn lyric(&self, _i: u32) -> Option<LyricLine<'_>> {
-        None
+    fn want_lyrics(&mut self) {
+        let p = &self.player;
+        let (file, ms, duration_ms) = (p.file, p.position_ms, p.duration_ms);
+        if !matches!(p.source, Source::Playing | Source::Paused)
+            || self.lyrics().is_some_and(|v| v.covers(ms, duration_ms))
+        {
+            return;
+        }
+        let track = orpheus_fs::Locator { dir: file.dir, index: file.index };
+        self.lyrics.ask(orpheus_library::lyrics::Ask { track, ms, duration_ms });
     }
     fn levels(&self) -> Levels {
         let (peak, bands) = crate::audio::levels::levels();

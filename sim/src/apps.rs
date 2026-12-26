@@ -14,8 +14,8 @@ use orpheus_apps::services::{
 use orpheus_apps::services::{AuthEntry, AuthOutcome, AuthRequest, AuthService, Code, VaultState};
 use orpheus_apps::services::{
     Bookmark, BrowseFilter, BrowseService, DirId, Entry, FileOp, FileRef, Levels, LibList, LibListing,
-    LibNow, LibRow, LibraryService, LibraryState, Listing, LyricLine, PicReq, PicState, PictureService,
-    PlayerCmd, PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
+    LibNow, LibRow, LibraryService, LibraryState, Listing, PicReq, PicState, PictureService, PlayerCmd,
+    PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
 };
 use orpheus_apps::services::{BootSlot, UpdateFile, UpdateInfo, UpdateRequest, UpdateService};
 use orpheus_apps::services::{BtDevice, BtList, BtPhase, BtRequest, StepsInfo, StepsService, ToolsService};
@@ -1618,6 +1618,7 @@ impl Host for HostServices {
                     "yoasobi" => "/Music/YOASOBI/THE BOOK",
                     "podcast" => "/Music/Podcasts",
                     "midi" => self.media.add_midi_demo(),
+                    "lyrics" => self.media.add_lyrics_demo(),
                     _ => "/Music/Sigur Rós/Takk…",
                 };
                 self.media.learn(path);
@@ -2233,11 +2234,17 @@ impl PlayerService for HostServices {
         self.media.queue_entry(i)
     }
     fn want_queue(&mut self, _first: u32, _count: u32) {}
-    fn lyrics_count(&self) -> u32 {
-        self.media.lyrics_count()
+    fn lyrics(&self) -> Option<orpheus_apps::lyrics::View<'_>> {
+        self.media.lyrics()
     }
-    fn lyric(&self, i: u32) -> Option<LyricLine<'_>> {
-        self.media.lyric(i)
+    fn want_lyrics(&mut self) {
+        if self.media.want_lyrics() {
+            self.events.push(Event::Data(orpheus_ui::event::DataReady {
+                tag: orpheus_apps::services::data::LYRICS,
+                first: 0,
+                count: 0,
+            }));
+        }
     }
     fn levels(&self) -> Levels {
         self.media.levels()

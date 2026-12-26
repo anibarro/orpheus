@@ -22,6 +22,7 @@ use super::files::push_size;
 use super::rows::Rows;
 use super::{CHOICE, EQUALISER, FILES, LIBRARY, LibraryScreen};
 use crate::icons;
+use crate::lyrics;
 use crate::services::{
     ArtSize, FileOp, LibList, PicReq, PicState, Pick, PlayerCmd, PlayerService, PlayerState, Services,
     TrackInfo, data, playlist,
@@ -175,20 +176,15 @@ impl NowPlayingScreen {
             let p = cx.svc.player();
             cx.svc.want_queue(p.queue_pos, LIST_ROWS + 2);
         }
+        if self.view == V_LYRICS {
+            cx.svc.want_lyrics();
+        }
         cx.ui.invalidate_all();
     }
 
-    fn lyric_index<S: PlayerService + ?Sized>(svc: &S, pos: u32) -> u32 {
-        let n = svc.lyrics_count();
-        let mut cur = 0;
-        for i in 0..n {
-            match svc.lyric(i).and_then(|l| l.time_ms) {
-                Some(t) if t <= pos => cur = i,
-                Some(_) => break,
-                None => return 0,
-            }
-        }
-        cur
+    /// The row of the lyrics' page that is heard.
+    fn lyric_index<S: PlayerService + ?Sized>(svc: &S, p: &PlayerState) -> u32 {
+        svc.lyrics().map_or(0, |v| v.current(p.position_ms, p.duration_ms))
     }
 
     /// Something on the screen moves by itself, more often than the clock's
@@ -218,7 +214,7 @@ impl NowPlayingScreen {
             second: p.position_ms / 1000,
             bar,
             overlay: self.now < self.overlay_until,
-            lyric: if self.view == V_LYRICS { Self::lyric_index(svc, p.position_ms) } else { 0 },
+            lyric: if self.view == V_LYRICS { Self::lyric_index(svc, &p) } else { 0 },
             qpos: p.queue_pos,
             qlen: p.queue_len,
             art: p.art,
@@ -607,39 +603,38 @@ impl NowPlayingScreen {
 
     fn draw_lyrics<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>) {
         let (w, h) = g.size();
-        let n = svc.lyrics_count();
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
-        if n == 0 {
-            g.text_in(4, h / 2, w - 8, self.lang.get(Str::NoLyrics), FontId::Ui, dim, Align::Center);
+        let page = svc.lyrics();
+        let kind = page.map(|v| v.head.kind);
+        let note = match kind {
+            None => Some(Str::PicLoading),
+            Some(lyrics::Kind::None) => Some(Str::NoLyrics),
+            _ => None,
+        };
+        let (None, Some(page)) = (note, page) else {
+            let s = self.lang.get(note.unwrap_or(Str::NoLyrics));
+            g.text_in(4, h / 2, w - 8, s, FontId::Ui, dim, Align::Center);
             return;
-        }
+        };
         let p = svc.player();
-        let cur = Self::lyric_index(svc, p.position_ms);
-        let synced = svc.lyric(0).is_some_and(|l| l.time_ms.is_some());
-        if !synced {
-            let mut y = 14;
-            for i in 0..n {
-                let Some(l) = svc.lyric(i) else { break };
-                if y > h - 2 {
-                    break;
-                }
-                g.text_in(6, y, w - 12, l.text, FontId::Ui, text, Align::Center);
-                y += g.line_pitch(l.text, FontId::Ui);
-            }
+        let cur = page.current(p.position_ms, p.duration_ms);
+        if kind == Some(lyrics::Kind::Plain) {
+            Self::draw_plain_lyrics(&page, cur, g);
             return;
         }
+        let line = |i: u32| page.iter().nth(i as usize).map(|r| r.1);
         // Current line centred and highlighted, neighbours dim.
         let centre = h / 2 + 4;
-        if let Some(l) = svc.lyric(cur) {
-            let pitch = g.line_pitch(l.text, FontId::UiBold);
-            let nl = i16::try_from(g.wrap(l.text, FontId::UiBold, w - 12, |_, _| {}).min(2)).unwrap_or(1);
+        if let Some(l) = line(cur) {
+            let pitch = g.line_pitch(l, FontId::UiBold);
+            let nl = i16::try_from(g.wrap(l, FontId::UiBold, w - 12, |_, _| {}).min(2)).unwrap_or(1);
             let mut y = centre - (nl - 1) * pitch / 2;
             let mut k = 0;
             let acc = g.c(Role::Accent);
             let bar = Rect::new(2, y - 12 - 1, 3, pitch * nl);
             g.fill_round(bar, 1, acc);
-            g.wrap(l.text, FontId::UiBold, w - 12, |g, line| {
+            g.wrap(l, FontId::UiBold, w - 12, |g, line| {
                 if k < 2 {
                     g.text_in(8, y, w - 14, line, FontId::UiBold, text, Align::Left);
                     y += pitch;
@@ -650,19 +645,64 @@ impl NowPlayingScreen {
             let mut i = cur;
             while above > 8 && i > 0 {
                 i -= 1;
-                if let Some(l) = svc.lyric(i) {
-                    g.text_in(8, above, w - 14, l.text, FontId::Ui, dim, Align::Left);
+                if let Some(l) = line(i) {
+                    g.text_in(8, above, w - 14, l, FontId::Ui, dim, Align::Left);
                 }
                 above -= 18;
             }
             let mut below = y + 6;
             let mut j = cur + 1;
-            while below < h + 2 && j < n {
-                if let Some(l) = svc.lyric(j) {
-                    g.text_in(8, below, w - 14, l.text, FontId::Ui, dim, Align::Left);
-                }
+            while below < h + 2
+                && let Some(l) = line(j)
+            {
+                g.text_in(8, below, w - 14, l, FontId::Ui, dim, Align::Left);
                 below += 18;
                 j += 1;
+            }
+        }
+    }
+
+    /// Lyrics without times: whole lines, wrapped, the rows moving evenly
+    /// with the track. A text that fits stands still.
+    fn draw_plain_lyrics(page: &lyrics::View<'_>, cur: u32, g: &mut Gfx<'_>) {
+        let (w, h) = g.size();
+        let text = g.c(Role::Text);
+        let height = |s: &str, g: &mut Gfx<'_>| {
+            let n = g.wrap(s, FontId::Ui, w - 12, |_, _| {}).max(1);
+            g.line_pitch(s, FontId::Ui) * i16::try_from(n).unwrap_or(1)
+        };
+        // From the row heard backwards while half the screen has room.
+        let (mut above, mut all, mut start) = (0, 0i16, 0);
+        for (i, (_, s)) in page.iter().enumerate() {
+            let hh = height(s, g);
+            all = all.saturating_add(hh);
+            if (i as u32) < cur {
+                above += hh;
+            }
+        }
+        if page.head.before || page.head.after || all > h - 4 {
+            for (i, (_, s)) in page.iter().enumerate().take(cur as usize) {
+                if above <= h / 2 {
+                    break;
+                }
+                above -= height(s, g);
+                start = i + 1;
+            }
+        }
+        let mut y = 14;
+        for (_, s) in page.iter().skip(start) {
+            let pitch = g.line_pitch(s, FontId::Ui);
+            let y0 = y;
+            g.wrap(s, FontId::Ui, w - 12, |g, line| {
+                if y < h + 2 {
+                    g.text_in(6, y, w - 12, line, FontId::Ui, text, Align::Center);
+                }
+                y += pitch;
+            });
+            // An empty line between the verses.
+            y = y.max(y0 + pitch);
+            if y >= h + 2 {
+                break;
             }
         }
     }
@@ -733,6 +773,9 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             let p = cx.svc.player();
             cx.svc.want_queue(p.queue_pos, LIST_ROWS + 2);
         }
+        if self.view == V_LYRICS {
+            cx.svc.want_lyrics();
+        }
     }
 
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
@@ -742,7 +785,12 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         }
         let p = cx.svc.player();
         match *ev {
-            Event::Tick(_) => return Nav::Stay,
+            Event::Tick(_) => {
+                if self.view == V_LYRICS {
+                    cx.svc.want_lyrics();
+                }
+                return Nav::Stay;
+            }
             Event::Key(Key::Back, KeyPhase::Up { held: false }) => return Nav::Pop,
             Event::Key(Key::Ok, KeyPhase::Up { held: false }) => {
                 if !super::end_capture(cx) {

@@ -1596,7 +1596,8 @@ impl Host for HostServices {
                 let value = match v {
                     "ape-level" => services::player_event::APE_LEVEL,
                     "rate" => services::player_event::RATE,
-                    _ => anyhow::bail!("skipped: ape-level, rate"),
+                    "missing" => services::player_event::MISSING,
+                    _ => anyhow::bail!("skipped: ape-level, rate, missing"),
                 };
                 evs.push(Event::Service(ServiceEvent::Other { kind: services::other::PLAYER, value }));
             }

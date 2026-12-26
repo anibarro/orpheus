@@ -764,6 +764,7 @@ pub const RU: &[(Str, &str)] = &[
     (NothingToPlay, "Здесь нечего играть"),
     (CouldNotChange, "Не удалось изменить"),
     (TrackMissing, "нет файла"),
+    (SongNotFound, "Песня не найдена"),
     (MountOnUsb, "Подключить по USB…"),
 ];
 
@@ -1442,5 +1443,6 @@ pub const JA: &[(Str, &str)] = &[
     (NothingToPlay, "再生できる曲がありません"),
     (CouldNotChange, "変更できませんでした"),
     (TrackMissing, "なし"),
+    (SongNotFound, "曲が見つかりません"),
     (MountOnUsb, "USBでマウント…"),
 ];

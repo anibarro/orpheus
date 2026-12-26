@@ -1459,6 +1459,8 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         // speed: the track goes on at the nearest that works, and the menu
         // says so.
         ("rate_too_high", "set:skipped=rate wait:200 expect-screen:Home"),
+        // A queued song whose file is gone is passed over.
+        ("song_missing", "set:skipped=missing wait:200 expect-screen:Home"),
         ("speed_too_fast", "set:0x0206=7 set:queue=takk goto:NowPlaying wait:200 set:speedcap=150 wait:200"),
         (
             "speed_too_fast_menu",

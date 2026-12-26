@@ -209,6 +209,10 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Fixed
 
+- **The queue plays only the songs that were put into it**: when a queued song
+  was deleted and a new file (a tape, a recording) took its place on the card,
+  the queue played that file. The song is passed over now, and the player says
+  "Song not found".
 - **Saves are whole or not made**: the queue, bookmarks and the place to
   resume, the step history, the Jack generator's presets, games and scores,
   Sequencer projects. They were cut to nothing before they were written, so

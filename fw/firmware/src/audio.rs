@@ -78,6 +78,7 @@ use orpheus_index::Progress;
 use orpheus_index::card::{CardIo, Handles, Mode};
 use orpheus_player::card;
 use orpheus_player::image::{IMAGE_LEN, decode_queue, queue_file_len};
+use orpheus_player::queue::Item;
 use orpheus_player::{Command, Event, TrackRef};
 use orpheus_power::pace;
 use orpheus_power::trial::{self, Trial};
@@ -3855,9 +3856,10 @@ async fn play_item(
     }
 }
 
-/// Open the file of `t` into `file` (a track must still carry its name:
-/// the entry may have been replaced); its title goes to `keep` (a file
-/// read ahead), else it is published. Returns its identity and extension.
+/// Open the file of `t` into `file` (it must still carry its name: the
+/// entry may be another file's by now); its title goes to `keep` (a file
+/// read ahead), else it is published, and the user hears of a file that is
+/// not there. Returns its identity and extension.
 async fn open_target(
     vol: &mut Volume<'static, Card>,
     srv: &Server,
@@ -3866,20 +3868,28 @@ async fn open_target(
     file: &mut Option<File>,
 ) -> Option<(TrackRef, [u8; 8], u8)> {
     *file = None;
-    let l = match t {
+    let q = match t {
         Target::Item(i) => *srv.queue[..srv.qlen as usize].get(i as usize)?,
-        Target::Track(t) => t.locator(),
+        Target::Track(t) if t.serial == vol.serial() => t.into(),
+        Target::Track(_) => return None,
     };
     let mut e = DirEntry::new();
-    vol.open_locator(l, &mut e).await.ok()?;
-    if let Target::Track(t) = t
-        && (t.serial != vol.serial() || !t.matches(e.name()))
-    {
-        return None;
+    let found = match card::open_item(vol, q, &mut e).await {
+        // (An item has fewer bits of the name than a track.)
+        Ok(()) if matches!(t, Target::Track(t) if !t.matches(e.name())) => Err(orpheus_fs::Error::NotFound),
+        r => r,
+    };
+    match found {
+        Ok(()) => {}
+        Err(orpheus_fs::Error::NotFound) if keep.is_none() => {
+            media::player_changed(|p| p.say(media::SAY_MISSING));
+            return None;
+        }
+        Err(_) => return None,
     }
     *file = Some(vol.open_entry(&e).ok()?);
     let name = e.name();
-    let track = TrackRef::new(vol.serial(), l, name);
+    let track = TrackRef::new(vol.serial(), q.locator(), name);
     let mut ext = [0u8; 8];
     let mut n = 0;
     if let Some((_, x)) = name.rsplit_once('.') {
@@ -4182,11 +4192,27 @@ async fn ram_tone(secs: u32) {
     });
 }
 
+/// [`card::name_items`] in a frame of its own: its directory entry is not in
+/// the card task's future.
+#[inline(never)]
+fn name_now(vol: &mut Volume<'static, Card>, cx: &mut core::task::Context<'_>, some: &mut [Item]) {
+    orpheus_index::card::spin(cx, card::name_items(vol, some));
+}
+
 /// Write the queue to `/.orpheus/queue.bin` (encoded in `arena`, free
-/// decoder-arena memory: 2,068 bytes for 256 items). True if written.
-async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &Server) -> bool {
+/// decoder-arena memory: 2,580 bytes for 256 items); items added by their
+/// entry alone get their names first. True if written.
+async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut Server) -> bool {
     mark(12);
-    let ok = card::save_queue(vol, &srv.queue[..srv.qlen as usize], arena).await;
+    let q = &mut srv.queue[..srv.qlen as usize];
+    for some in q.chunks_mut(8) {
+        core::future::poll_fn(|cx| {
+            name_now(vol, cx, some);
+            core::task::Poll::Ready(())
+        })
+        .await;
+    }
+    let ok = card::save_queue(vol, q, arena).await;
     mark(0);
     ok
 }

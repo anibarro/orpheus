@@ -147,6 +147,19 @@ impl Encoding {
         }
     }
 
+    /// For fields that do not say how they are written (WAV `INFO`, AIFF
+    /// `NAME`/`AUTH`): UTF-8 when the text up to its NUL is valid UTF-8,
+    /// else the code page. `cut`: the field goes on behind `b`, so its
+    /// last character may be a part of one.
+    #[must_use]
+    pub fn guess(b: &[u8], cut: bool) -> Self {
+        let text = b.split(|&x| x == 0).next().unwrap_or(b);
+        match core::str::from_utf8(text) {
+            Err(e) if e.error_len().is_some() || !cut || text.len() < b.len() => Self::Latin1,
+            _ => Self::Utf8,
+        }
+    }
+
     /// Bytes of a terminating NUL.
     #[must_use]
     pub fn nul_len(self) -> usize {

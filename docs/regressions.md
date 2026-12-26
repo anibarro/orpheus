@@ -274,6 +274,7 @@ then passed with it).
 | Above 1× a track that keeps up on average but is late by parts of a half (Vorbis at 2×: 18 to 22 losses in 8 s) played on broken: the fall-back counted only whole halves | 12-26 | DSP-96 | `orpheus-power` `governor::tests::regress_broken_sound_above_1x_played_on` | new |
 | Recording FLAC in stereo (`rec start fm flac`) reset the player: the encoder needed more time than the sound lasts, the capture loop never waited, and neither the writer nor the clock governor nor the watchdog's task ran | 12-26 | REC-FIX | `orpheus-power` `pace::tests::regress_no_recording_holds_thread_mode` | new |
 | A WAV or AIFF file with a chunk that says it has nearly 4 GiB (0xFFFFFFF8) hung the library's scan and the decoder: the sum wrapped to 0 in 32 bits, the walk stayed on the chunk. Hosts with 64 bits never showed it; seen with Miri as i686 | 12-26 | VER-2 | `orpheus-meta` `length::tests::regress_a_chunk_of_4_gib_was_walked_in_circles`, `orpheus-codec-wav` `tests::` same name | new |
+| A WAV's or AIFF's own texts (`INFO`, `NAME`), written in UTF-8 as most programs do, shown in the code page: "GymnopÃ©die" in the song list | 12-26 | META | `orpheus-meta` `tests::regress_utf8_in_a_wavs_info_was_read_as_latin1` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

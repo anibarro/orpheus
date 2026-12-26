@@ -319,7 +319,7 @@ the clock and may fall back to 1.5×.
 One parser crate (`orpheus-audio::meta`), bounded output (each field truncated
 to 127 bytes UTF-8): ID3v1, ID3v2.2/2.3/2.4 (Latin-1 with configurable code
 page, UTF-16, UTF-8, unsynchronisation, compressed frames skipped), APEv2,
-Vorbis comments, FLAC metadata blocks, MP4 `ilst`, WAV `LIST/INFO`. Fields:
+Vorbis comments, FLAC metadata blocks, MP4 `ilst`, WAV `LIST/INFO` (UTF-8 if it is valid, else the code page). Fields:
 title, artist, album, album artist, genre, year, track, disc, duration,
 ReplayGain (track/album gain and peak), R128 gains, embedded picture location
 (offset and length only), lyrics location. Parsers are fuzzed and never read

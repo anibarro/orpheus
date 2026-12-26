@@ -525,14 +525,12 @@ symbols = [
     "*orpheus_apps::screens::pictures::*",
 ]
 
-# The authenticator, the firmware's updates, the screens entered rarely and
-# the storage care: one of them is open at a time.
+# The authenticator: its screens, the vault, the USB keyboard that types a
+# code. Of its own since the vault's journal and the typed accounts
+# (feature `otp-entry`) filled `system` to its 16 pages.
 [[bin.firmware.banks.bank]]
-name = "system"
+name = "auth"
 symbols = [
-    "*orpheus_update::*",
-    "*firmware::update::*",
-    "*orpheus_apps::screens::update::*",
     "*orpheus_otp::*",
     # The vault's operations: one at a time, when a screen asked for it.
     "firmware::services::Fw>::auth_run",
@@ -548,6 +546,16 @@ symbols = [
     "*sha1::*",
     "*chacha20*",
     "*poly1305::*",
+]
+
+# The firmware's updates, the screens entered rarely and the storage care:
+# one of them is open at a time.
+[[bin.firmware.banks.bank]]
+name = "system"
+symbols = [
+    "*orpheus_update::*",
+    "*firmware::update::*",
+    "*orpheus_apps::screens::update::*",
     "*orpheus_apps::screens::bluetooth::*",
     "*orpheus_apps::screens::clocks::*",
     "*orpheus_apps::screens::drive::*",

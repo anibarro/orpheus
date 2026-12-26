@@ -253,6 +253,10 @@ function = "*firmware::media::Req, 4>>::try_peek"
 reason = "after a refill of the ring, a few times a second (`serve_due`)"
 
 [[rare]]
+function = "firmware::media::ready"
+reason = "another track, a pause, a seek: `player_changed`; in after_block only where a gapless join ends"
+
+[[rare]]
 function = "firmware::audio::lost_sound"
 reason = "only after sound was lost"
 

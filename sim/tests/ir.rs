@@ -267,9 +267,8 @@ fn random_walks() {
             let before = s.fb.clone();
             s.shell.invalidate();
             s.draw();
-            // The overlay of the volume keys blends over itself (F-UI-1).
             let ours = s.screen().starts_with("Ir") || s.screen() == "JackTools";
-            if ours && s.fb != before && !s.shell.overlay_shown() {
+            if ours && s.fb != before {
                 panic!("walk {walk}: stale frame on {} after {path}", s.screen());
             }
         }

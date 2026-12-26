@@ -57,8 +57,7 @@ fn check(sim: &mut AppSim) {
     let before = sim.fb.clone();
     sim.shell.invalidate();
     sim.draw();
-    let overlay = sim.shell.overlay_shown();
-    if !overlay && let Some(i) = (0..before.len()).find(|&i| sim.fb[i] != before[i]) {
+    if let Some(i) = (0..before.len()).find(|&i| sim.fb[i] != before[i]) {
         panic!("stale frame on {}: a full redraw differs at ({}, {})", sim.screen(), i % 128, i / 128);
     }
 }

@@ -40,6 +40,15 @@ then passed with it).
 | F-PLY-1, F-PLY-2: old shuffle order on an empty queue; repeat one on an empty queue | 11-24 | `5c6dd83e` | `tests/regress/player_resume/` | covered (corpus) |
 | F-UI-2: content or menu redrawn over the volume overlay | 11-24 | `5c6dd83e` | `tests/regress/ui_keys/content-…`, `menu-redrawn-over-volume-overlay` | covered (corpus) |
 | F-UI-3: remaining time a second off | 11-24 | `5c6dd83e` | `tests/regress/ui_keys/remaining-time-off-by-one` | covered (corpus) |
+| F-UI-1: the volume overlay's corners grew darker with each step | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_1_volume_corners_compounded`; `tests/regress/ui_keys/volume-overlay-corners` | new, R |
+| F-UI-4: Now Playing's bar moved up to a second late (two roundings) | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_4_now_playing_bar_rounded_two_ways`; `tests/regress/ui_keys/now-playing-redraw-left-of-elapsed-time` | new, R |
+| F-UI-5: a toggle picked in an open menu left the list under it stale | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_5_menu_pick_left_the_screen_under_it_stale`; `tests/regress/ui_keys/files-first-row-stale-after-menu` | new, R |
+| A file growing into the next FAT sector, or shrinking out of a lower one: a power cut could leave its chain pointing at a free cluster | 12-25 | AU-13c | `crates/orpheus-fs/tests/powercut.rs::regress_growth_cut_…`, `regress_truncation_cut_left_a_link_to_a_free_cluster`; `powercut_fat32` with reserved clusters | new, R |
+| The status bar drawn over a dialog that covers it (keys locked, battery) | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_status_bar_over_a_tall_dialog`; `tests/regress/ui_keys/status-bar-over-a-tall-dialog` | new, R |
+| A closed tall dialog left its top edge in the status bar | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_tall_dialog_left_in_the_status_bar`; `tests/regress/ui_keys/tall-dialog-left-in-the-status-bar` | new, R |
+| A slideshow under its open menu stood on the old picture until the menu closed | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_slideshow_under_its_open_menu`; `tests/regress/ui_keys/slideshow-under-its-open-menu` | new, R |
+| The Lock screen kept the old station (or title, or battery) until the minute changed | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_lock_screen_kept_the_old_station`; `tests/regress/ui_keys/lock-screen-kept-the-old-station` | new, R |
+| The letter shown while jumping through a list: corners grew darker with each step (as F-UI-1) | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_letter_box_corners_compounded`; `tests/regress/ui_keys/letter-box-corners` | new, R |
 | Screen under an open menu redrawn with a moved marquee | 11-24 | `9d9cdfa6` | `tests/regress/ui_keys/menu-underlay-marquee-moved` (corpus input `58133401…`, kept) | covered (corpus) |
 | Stopwatch: the Prev release paged the alarm list | 11-24 | `9d9cdfa6` | `sim/tests/tools.rs::alarm_list_edits` | covered |
 | Rolling round hid a settings group's title | 11-24 | `9d9cdfa6` | `orpheus_ui::widgets::list::rolling_to_the_top_shows_the_header_above` | covered |
@@ -181,10 +190,17 @@ then passed with it).
 | Tracks of a hidden folder to a playlist: no path found, the whole card gone through for each of 2,000 tracks, every other playlist action refused until a restart | 12-26 | UI-4b | `orpheus-playlist` `regress_tracks_of_a_hidden_folder_had_no_path`, `a_folder_without_a_way_is_looked_for_once` | new |
 | The first playlist of a card beside music took minutes: every piece of the search for the first track said it made the lists' folder | 12-26 | UI-4b | `orpheus-playlist` `regress_the_search_for_the_first_track_said_it_made_the_folder` | new |
 | `orpheus-fs`: a rename cut off by a power cut left the file under neither name | 12-26 | `87e64dfc` | `orpheus-fs/tests/powercut.rs::regress_rename_cut_off_loses_the_file` | new, R |
-| `orpheus-fs`: a folder that grew could be cut off with its chain leading into a cluster still marked free (FAT, when the two links lie in different sectors) | 12-26 | `87e64dfc` | `powercut.rs::regress_a_folder_grown_into_a_free_cluster` | new, R |
 | IR remote: removing a favourite deleted the list before the new one had its name | 12-26 | `5409bff7` | `orpheus_apps::ir::tests::regress_favourites_lost_by_a_power_cut` | new |
 | Tape: a song recorded again was deleted before the new one had its name | 12-26 | `5409bff7` | the rename test above (a `….part` over a song); no test of its own | covered |
 | Sequencer: a save cut off lost the project (2 of 27 places on FAT32, 1 of 19 on exFAT) | 12-26 | `17f17dba` | `orpheus_apps::seq::card::tests::regress_a_save_cut_off_loses_the_project` | new |
+| exFAT: the FAT link to a new cluster could reach the card before the bitmap; after a power cut the cluster was free and in a file, and the next file was given it | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_exfat_link_reached_the_card_before_the_bitmap` | new, R |
+| A growing folder was linked to a cluster still free: a power cut, and folder and next file shared it | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_folder_growth_cut_left_a_link_to_a_free_cluster`, `powercut.rs::regress_a_folder_grown_into_a_free_cluster` | new, R |
+| exFAT entry set over two sectors (1 of 16): a power cut between them, and the file was gone | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_exfat_entry_set_parted_by_a_power_cut`, `regress_exfat_set_of_another_computer_parted_by_a_power_cut` | new, R |
+| FAT12 entry over two sectors half written: a link into another file | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_fat12_entry_parted_by_a_power_cut` | new, R |
+| A folder's later sector could reach the card before the one with its end mark: after a power cut the next new file brought unfinished entries back | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_folder_sectors_reached_the_card_in_the_wrong_order` | new, R |
+| A recording that reached the file system's limit (4 GiB on FAT) stopped with a card error and without its last header; on exFAT it went on past what a WAV header can say | 12-26 | AU-13c | `crates/orpheus-rec/tests/roundtrip.rs::regress_a_recording_at_the_file_limit_stopped_with_a_card_error` | new |
+| A recording stopped before any audio, with a mark in it, played its marks as 33 samples of noise | 12-26 | AU-13c | `crates/orpheus-rec/tests/roundtrip.rs::regress_an_empty_recording_played_its_marks` | new |
+| Writing a file into gaps read one FAT sector for each block (the chain walked from its start): about a million reads for 512 MB | 12-26 | FS-CUT | `crates/orpheus-fs/tests/write_cost.rs` (limit of the reads) | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 
@@ -208,10 +224,7 @@ Playing with the look off. The test fails with either part reverted.
 
 ## Still open (not fixed)
 
-F-SET-2 (`remove` on a full store), F-UI-1 (overlay corners), F-UI-4 (Now
-Playing redraw), F-UI-5 (Files: a menu item chosen under the volume overlay,
-then Volume and Up: the first row differs from a full redraw;
-`tests/regress-open/ui_keys/files-first-row-stale-after-menu`), RTC stopped after some resets, AU-0b ticking, the first
+F-SET-2 (`remove` on a full store), RTC stopped after some resets, AU-0b ticking, the first
 FLAC gapless join (3–4 underruns), album-art dropouts, "Start original
 firmware" offered in the full layout (`dual_boot()`), no language packs on
 the player.

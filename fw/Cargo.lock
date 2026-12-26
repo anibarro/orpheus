@@ -1174,6 +1174,11 @@ version = "0.1.0"
 [[package]]
 name = "orpheus-rec"
 version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "orpheus-codec-speex",
+ "orpheus-ogg",
+]
 
 [[package]]
 name = "orpheus-sdcard"

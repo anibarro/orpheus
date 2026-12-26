@@ -6,6 +6,10 @@ edition.workspace = true
 license = "BSD-3-Clause"
 rust-version.workspace = true
 
+[features]
+# The wideband encoder for voice recordings (AU-13c).
+encode = []
+
 [dependencies]
 orpheus-audio = { path = "../../orpheus-audio" }
 orpheus-ogg = { path = "../ogg" }

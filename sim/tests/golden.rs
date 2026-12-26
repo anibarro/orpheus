@@ -884,16 +884,17 @@ fn auth_cases(add: &mut dyn FnMut(String, String)) {
 /// UI-5b: the Recorder over the recording session and the fake ADC
 /// (`sim/src/recorder.rs`), writing to the simulated card. Home grid: the
 /// Recorder is the fifth app. Menu rows while ready: Source, Format,
-/// Quality, Automatic gain, Voice activation, Auto split, Monitor, Low-cut,
-/// Recordings…. The stop question focuses Stop.
+/// Quality, Automatic gain, Voice activation, Auto split, Pre-record, Monitor,
+/// Low-cut, Recordings…. The stop question focuses Stop.
 fn recorder_cases(add: &mut dyn FnMut(String, String)) {
     let app = "next*4 ok wait:200 expect-screen:Recorder";
     let two = format!(
         "{app} ok wait:1500 hold:ok ok wait:200 set:clock=12:45:10 ok wait:2500 hold:ok ok wait:3500"
     );
     // The menu: Format, Quality, Automatic gain, Voice activation, Auto
-    // split, Monitor, Low-cut, Recordings… (Source left with UI-5e).
-    let list = format!("{two} menu down*7 ok wait:200 expect-screen:Recordings");
+    // split, Pre-record, Monitor, Low-cut, Recordings… (Source left with
+    // UI-5e).
+    let list = format!("{two} menu down*8 ok wait:200 expect-screen:Recordings");
     let journeys: &[(&str, String)] = &[
         ("ready", format!("{app} wait:1500")),
         ("recording", format!("set:recsignal=tone {app} ok wait:12340")),
@@ -904,6 +905,17 @@ fn recorder_cases(add: &mut dyn FnMut(String, String)) {
             "dropped",
             format!("set:0x0803=2 set:recsignal=noise {app} ok wait:500 set:recstall=3000 wait:3000"),
         ),
+        // AU-13c: Speex with pre-record, before and after the start; the
+        // monitor's question, its hint, and when it howled.
+        ("speex_ready", format!("set:0x0802=3 set:0x080B=1 set:0x0808=1 {app} wait:4000")),
+        (
+            "speex",
+            format!("set:0x0802=3 set:0x080B=1 set:0x0808=1 set:recsignal=tone {app} wait:3000 ok wait:9000"),
+        ),
+        ("menu_more", format!("{app} menu down*8")),
+        ("monitor_ask", format!("{app} menu down*6 ok")),
+        ("monitor_hint", format!("set:0x0808=1 {app}")),
+        ("monitor_cut", format!("set:0x0808=1 set:recsignal=loud {app} wait:900")),
         ("menu", format!("{app} menu")),
         ("menu_recording", format!("{app} ok wait:1000 menu")),
         ("format", format!("{app} menu ok")),
@@ -915,7 +927,7 @@ fn recorder_cases(add: &mut dyn FnMut(String, String)) {
         ("list", list.clone()),
         ("list_menu", format!("{list} menu")),
         ("list_delete", format!("{list} menu down*2 ok")),
-        ("list_empty", format!("{app} menu down*7 ok wait:200")),
+        ("list_empty", format!("{app} menu down*8 ok wait:200")),
     ];
     for t in ["dark", "light"] {
         for l in ["latin", "cyrillic", "cjk"] {
@@ -1204,7 +1216,7 @@ fn tape_cases(add: &mut dyn FnMut(String, String)) {
         (
             "folder",
             format!(
-                "{rec} wait:160000 {stop} goto:Recorder wait:200 menu down*7 ok wait:200 \
+                "{rec} wait:160000 {stop} goto:Recorder wait:200 menu down*8 ok wait:200 \
                  expect-screen:Recordings ok wait:200 ok wait:200"
             ),
         ),

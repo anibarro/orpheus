@@ -1313,9 +1313,12 @@ dependencies = [
 name = "orpheus-rec"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "orpheus-audio",
  "orpheus-codec-flac",
+ "orpheus-codec-speex",
  "orpheus-codec-wav",
+ "orpheus-ogg",
 ]
 
 [[package]]
@@ -1356,6 +1359,7 @@ dependencies = [
  "orpheus-audio",
  "orpheus-books",
  "orpheus-codec-flac",
+ "orpheus-codec-speex",
  "orpheus-codec-wav",
  "orpheus-dsp",
  "orpheus-fm",

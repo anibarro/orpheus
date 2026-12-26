@@ -107,6 +107,10 @@ usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso", "atj2157-hal/over
 # The presenter remote over USB (UI-6b, `src/remote.rs`). Off for now
 # (docs/status-inbox/INTEGRATION.md).
 remote = ["orpheus-apps/remote"]
+# Recorder: Speex, pre-record, room reserved ahead, the microphone in the
+# headphones (AU-13c, `src/rec/voice.rs`, `src/rec/monitor.rs`). Off: not
+# run on a player (docs/status-inbox/AU-13c.md has the bytes).
+voice-rec = ["orpheus-apps/voice-rec"]
 # WavPack and Monkey's Audio (AU-11, 04 §4.6). On since PG-4.
 wavpack = ["orpheus-codecs/wavpack"]
 ape = ["orpheus-codecs/ape"]

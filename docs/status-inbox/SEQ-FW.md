@@ -108,9 +108,7 @@ share clusters, which the crate had avoided so far: both are marked in a spare
 bit of their entry, and clusters of a marked entry are never freed. The
 power-cut test therefore accepts shared clusters **between the two names of a
 rename that was cut off, and nowhere else**; after such a cut a computer's
-`fsck` reports them. On exFAT, where the replaced file's entry crosses a
-sector in one place of 16, a cut can still leave the new file under its old
-name only; the callers here look there.
+`fsck` reports them.
 
 Who used `rename` in this way:
 
@@ -127,17 +125,11 @@ short: `queue.bin` (the queue), the step history, the Jack presets, a game's
 save and a book's position when their length changes. Library, caches and
 layouts of Books are written so too, but are made again.
 
-**With FS-CUT (`wp/uifix`, 28b5b864)**: that package left `rename` as it was
-("What is left: `rename`") and this one changes little else, so they add to
-each other. The one overlap is the fault below, which both fix; there FS-CUT's
-fix should stay. Both together, conflicts resolved in a scratch copy: all tests
-of `orpheus-fs` pass, `powercut_every` and `powercut` included. At the merge:
-
-* `dir.rs`, no conflict shown but it does not compile: `mark_twin` and
-  `retarget` use `exfat_set` in place of `exfat_fix_checksum`, and the
-  `flush_kinds` call in the folder's growth goes.
-* `file.rs`, one conflict: the mark's bit is cleared inside `exfat_set`.
-* `tests/powercut.rs`: `check_after` has a fourth argument, `&[]`.
+**Merged with FS-CUT (`wp/uifix`, 620a6d39), 2026-12-26.** Its fix for the
+folder fault below stayed, this package's went. `tests/powercut_every.rs` now
+cuts renames too (60,155 cuts, 2 to 8 cache slots) and its checker knows the
+two marked names. The fuzz body renames over files, folders and in folders that
+grow. Results in `docs/status-inbox/FS-CUT.md`.
 
 A second fault found by the same tests: a folder that grew into another
 sector of the FAT could be cut off with its chain leading into a cluster still

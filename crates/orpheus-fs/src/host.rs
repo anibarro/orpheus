@@ -455,12 +455,30 @@ pub fn fuzz_one(bases: &[&[u8]], data: &[u8]) {
             let _ = vol.close(f).await;
         }
         let _ = vol.rename("/fz/Ünïcødé fuzz name.bin", "/moved.bin").await;
+        // A small file saved beside another and put over it, a folder that
+        // grows, and the folder under another name.
+        if let Ok(mut f) = vol.open("/fz/new.tmp", crate::OpenMode::Truncate).await {
+            let _ = vol.write(&mut f, &[0x5A; 1300]).await;
+            let _ = vol.close(f).await;
+        }
+        let _ = vol.rename("/fz/new.tmp", "/moved.bin").await;
+        for i in 0..24 {
+            let p = std::format!("/fz/{i} of a name that takes several entries.bin");
+            if let Ok(f) = vol.open(&p, crate::OpenMode::Create).await {
+                let _ = vol.close(f).await;
+            }
+        }
+        let _ = vol.rename("/fz", "/fz, and longer").await;
         let mut cur = vol.root();
         let mut e = crate::DirEntry::new();
         if vol.read_dir(&mut cur, &mut e).await.unwrap_or(false) {
             let mut p = std::string::String::from("/");
             p.push_str(e.name());
+            // A name of the image's own, over the new file and away.
+            let _ = vol.rename(&p, "/moved.bin").await;
+            let _ = vol.rename("/moved.bin", "/Moved.bin").await;
             let _ = vol.remove(&p).await;
+            let _ = vol.remove("/Moved.bin").await;
         }
         vol.flush().await
     });

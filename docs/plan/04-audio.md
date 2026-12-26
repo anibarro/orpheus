@@ -514,9 +514,86 @@ oldest is the one the card is writing), counted and marked with a `dropout`
 cue point (WAV; FLAC frame numbers stay contiguous); audio the capture DMA
 overwrote is counted the same way. The header is rewritten every 10 s with
 the counts of what is on the card; recording stops with 1 MiB (+64 KiB
-allowance) left. Not built: Opus/Speex voice, MP3, pre-record, pre-allocation,
-monitoring the microphone in the headphones (the radio is heard through its
-bypass while recording it).
+allowance) left. Not built then: Opus/Speex voice, MP3, pre-record,
+pre-allocation, monitoring the microphone in the headphones (the radio is heard
+through its bypass while recording it).
+
+**As built (AU-13c, 2026-12-25; the simulator has it, the firmware behind the
+feature `voice-rec`, off until it has run on a player).** MP3 stays out.
+
+*Voice format: Speex in Ogg* (`.spx`, 16 kHz mono; Quality picks 12.8, 20.6 or
+27.8 kbit/s, 5.9, 9.4 or 12.7 MB an hour). Speex and not Opus because of what an
+encoder needs beside a capture with a deadline:
+
+| | Speex wideband (`orpheus_codec_speex::enc`, measured) | Opus at 16–24 kbit/s (SILK wideband; estimated) |
+|---|---|---|
+| State | 6,464 B, in the block buffer | libopus's fixed-point encoder state is about 20–25 KB for one channel |
+| Scratch | no large locals; one frame, one page (1.8 KB) | several KB of stack by its variable-length arrays; the player's stack has about 4 KB of margin |
+| Work, 20 ms frame | 197,092 / 200,920 / 276,728 multiply-adds at worst (Low / Mid / High), means within 2 % of that: 10–14 M a second | noise-shaping quantiser, pitch analysis and range coder: two to four times that at its low complexities |
+| Code to write | ≈ 950 lines over the decoder's tables | SILK's encoder from the specification, or a port of ≈ 10,000 lines |
+
+At 4–7 cycles a multiply-add (assumed, not measured) Speex takes 28–67 % of
+144 MHz. The Opus column is an estimate from libopus's published structure, not
+a measurement. The encoder is this project's own work from the bit stream its
+decoder reads; no encoder source was used. Against libspeex at the same rate
+(ffmpeg as a black box, two synthetic voices) its segmental SNR is 0.1–0.4 dB
+lower and its log-spectral distance within 0.2 dB. Files decode with this
+repository's decoder and with libspeex.
+
+*Pre-record* (default off, mono): while armed, the processed capture goes
+into a queue in front of the encoder (`preroll`: IMA ADPCM blocks of 256 B, two
+seconds: 16.6 KB at 16 kHz, 48.7 KB at 48 kHz). At the start, or when voice
+activation hears something, what it holds goes to the encoder first, so the
+file begins two seconds earlier; the time shown counts them. The same queue
+takes the audio while the card or the encoder is late. The price: audio that waited
+in the queue went through ADPCM once (the two seconds, and what a late card
+delays); the rest goes to the encoder untouched. Its memory comes
+from the stream ring, which nothing uses while recording; at 48 kHz that leaves
+10 KiB for the write-behind ring (card writes of 4 KiB), at 16 kHz about 43 KiB.
+Two seconds in full quality do not fit: 64 KB at 16 kHz and 192 KB at 48 kHz, where
+queue and ring together have about 59 KB.
+
+*Splits* (2026-12-26, in every build): after the Auto split time, and always
+before a file is 2 GiB long (`FILE_MAX`: FAT's limit is 4 GiB, and programs that
+take a WAV file's sizes as signed stop at 2 GiB), the session ends the file and
+starts the next one with the next sample. The capture does not stop: both files
+go through the same write-behind ring, the new one from the next whole sector,
+and the writer changes files at the seam. The next file is made about three
+seconds ahead (and removed again if the recording is stopped before the split),
+so at the seam only the last header and the directory entry are written while
+the ring takes the audio; if the card is slower than the ring, that is a counted
+and marked dropout as anywhere else. At 48 kHz mono a WAV file is full after
+6 h 12 min. If the next file cannot be made, the recording ends with the card
+error message and the file before is complete.
+
+*Deadline.* One half of the capture ring must be taken before the next is
+full: 43 ms at 48 kHz and 128 ms at 16 kHz with pre-record, 85 and 256 ms
+without. `Session::feed` does a bounded amount of work for it: at most 1.5 times
+the block with Speex (16 kHz, 128 ms: 9.6 frames, 2.7 M multiply-adds at High), 4
+times with the others; without the queue exactly the block. When the **card** is
+late: the write-behind ring fills, then the queue takes the audio (two seconds
+once it has drained), then blocks are dropped, counted and marked as before;
+without pre-record blocks drop as soon as the ring is full. When the **CPU** is
+late: the queue grows and is worked off between the card writes; a half the DMA
+has overwritten is counted as lost and marked. Speex holds the clock floor
+at the top level; Battery saver overrides it, and may lose audio with Speex.
+
+*Reserved room* (`Volume::reserve`, `orpheus_rec::reserve`): the file's clusters
+are allocated a minute ahead (at most 8 MiB) in steps of an eighth between the
+writes, never into the last MiB, and given back at the close. A power cut leaves
+them with the file on FAT and marked as used on exFAT until the card is checked;
+the file's size is right either way.
+
+*Monitor* (default off; switching it on asks first): microphone to headphones
+in software, ADC ring → `orpheus_rec::monitor` → DAC ring, about 7 ms behind at
+48 kHz and 22 ms at 16 kHz (by its ring sizes), in the DAC's DMA interrupt. The headphones are near
+the microphone, so it is 18 dB down before the volume, fades in over 0.5 s, and
+switches itself off after 0.4 s at −3 dBFS or more without a break (howling),
+until it is switched off and on or the app is left. The DAC's digital loopback
+(docs/hw/audio.md §4) would cost no CPU but has no gain of its own and
+the vendor never uses it. While the recorder has the card task nothing else
+plays: no music (stopped at the start), no key clicks, no speech, so the monitor
+has the DAC to itself; it ends with the recorder.
 
 ### 5.3 FM radio audio
 

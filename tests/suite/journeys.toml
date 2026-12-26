@@ -74,6 +74,9 @@ ok expect-screen:SettingsGroup shot:system back
 expect-screen:Settings
 """
 
+[journey.shot.recording]
+rects = [{ x = 125, y = 15, w = 2, h = 94, why = "the scroll bar: the simulator has the rows of `voice-rec` (AU-13c), off in the firmware" }]
+
 [journey.shot.usb]
 rects = [{ x = 0, y = 34, w = 84, h = 17, why = "focused row's scrolling label (marquee timing)" }]
 
@@ -287,6 +290,7 @@ rects = [
     { x = 0, y = 0, w = 128, h = 14, why = "status bar" },
     { x = 0, y = 14, w = 128, h = 26, why = "the recorder behind the sheet" },
     { x = 88, y = 86, w = 40, h = 19, why = "Automatic gain switch (a setting; the third row since Source left, UI-5e)" },
+    { x = 123, y = 49, w = 2, h = 74, why = "the scroll bar: the simulator has the rows of `voice-rec` (AU-13c), off in the firmware" },
 ]
 
 # The vault (NOR 0x7DE000) is the owner's: never set up, wiped or written

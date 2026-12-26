@@ -178,7 +178,10 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
             |s| {
                 let Some((path, _)) = s.sys.rec.last_file.clone() else { return "no file".into() };
                 let b = orpheus_sim::games::read(&mut s.sys.media, &path).unwrap_or_default();
-                format!("{path} {} {:016x}", b.len(), fnv(b.iter().map(|&x| u16::from(x))))
+                let i = orpheus_apps::services::RecorderService::recorder(&s.sys);
+                let hash = fnv(b.iter().map(|&x| u16::from(x)));
+                // And what the headphones play of the microphone.
+                format!("{path} {} {hash:016x} {:?} {}", b.len(), i.monitor, s.sys.rec.monitor_peak)
             },
         ),
         (
@@ -1608,6 +1611,10 @@ mod matrix {
     #[test]
     fn s080a() {
         row(0x080A);
+    }
+    #[test]
+    fn s080b() {
+        row(0x080B);
     }
     #[test]
     fn s0901() {

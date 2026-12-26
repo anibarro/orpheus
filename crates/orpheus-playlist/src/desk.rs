@@ -293,6 +293,9 @@ enum Phase {
     /// The Favourites are looked through for the one track.
     Twice,
     Tracks,
+    /// The same, the first track's path known: for a new list the next
+    /// piece makes the home folder if there is none.
+    Known,
     End,
 }
 
@@ -339,8 +342,6 @@ pub struct Desk {
     target: Option<File>,
     into: Way,
     source: Way,
-    /// The path of the action's first track was found.
-    first_is_known: bool,
     twice: Scan,
     /// The list this action made.
     made: Locator,
@@ -494,7 +495,6 @@ impl Desk {
             target: None,
             into: Way::NONE,
             source: Way::NONE,
-            first_is_known: false,
             twice: Scan::START,
             made: NOWHERE,
             dir: None,
@@ -581,8 +581,7 @@ impl Desk {
     #[must_use]
     pub fn makes_folder(&self) -> bool {
         self.home == 0
-            && self.first_is_known
-            && self.phase == Phase::Tracks
+            && self.phase == Phase::Known
             && self.target.is_none()
             && self.acts[0].is_some_and(|a| matches!(a.to, To::List(FAVOURITES | NEW)))
     }
@@ -1003,7 +1002,6 @@ impl Desk {
                 self.target = None;
                 self.dir = None;
                 self.source = Way::NONE;
-                self.first_is_known = false;
                 self.into = Way::NONE;
                 self.made = NOWHERE;
                 self.rows = IDLE_ROWS;
@@ -1019,7 +1017,7 @@ impl Desk {
             }
             Phase::Target => self.step_target(cx, a),
             Phase::Twice => self.step_twice(cx, a),
-            Phase::Tracks => self.step_tracks(cx, a),
+            Phase::Tracks | Phase::Known => self.step_tracks(cx, a),
             Phase::End => self.finish(cx, a),
         }
     }
@@ -1298,8 +1296,8 @@ impl Desk {
             }
             Next::Track(l) => l,
         };
-        if self.done == 0 && !self.first_is_known {
-            self.first_is_known = true;
+        if self.done == 0 && self.phase == Phase::Tracks {
+            self.phase = Phase::Known;
             if self.makes_folder() {
                 // The same track once more, in a piece that is known to
                 // make the folder.

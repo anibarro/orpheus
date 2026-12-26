@@ -27,13 +27,13 @@ const EXC: usize = 2 * PITCH_END as usize + SUBFRAME + 6;
 /// Moved forward by one frame each frame.
 const MOVE: usize = 2 * PITCH_END as usize + SUBFRAME + 12;
 
-const LSP_MARGIN: f32 = 0.002;
+pub const LSP_MARGIN: f32 = 0.002;
 /// `π − LSP_MARGIN` in double precision, stored as `float`.
-const LSP_TOP: f32 = 3.139_592_6;
+pub const LSP_TOP: f32 = 3.139_592_6;
 
-static EXC_GAIN_SCAL3: [f32; 8] =
+pub static EXC_GAIN_SCAL3: [f32; 8] =
     [0.061130, 0.163546, 0.310413, 0.428220, 0.555887, 0.719055, 0.938694, 1.326874];
-static EXC_GAIN_SCAL1: [f32; 2] = [0.70469, 1.05127];
+pub static EXC_GAIN_SCAL1: [f32; 2] = [0.70469, 1.05127];
 
 /// Decoder state (`DecState`), all of it in the arena.
 #[derive(Clone, Copy, Zeroable, Pod)]

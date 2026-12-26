@@ -13,6 +13,14 @@
 //! * A block that does not fit in the ring is dropped whole, unencoded,
 //!   counted, and marked in the file (a `dropout` cue point, WAV); so is
 //!   audio the capture lost. Never silently.
+//! * With pre-record (feature `preroll`, [`Session::with_pre`]; the
+//!   microphone) a queue of ADPCM stands in front of the encoder. Its
+//!   oldest part is *owed* to the file (the seconds before the start, and
+//!   what came while the card was late) and is encoded a little faster than
+//!   new audio comes; the rest is *held* while voice activation waits, and
+//!   forgotten after two seconds. While the queue is empty the audio goes
+//!   straight to the encoder. Only when the queue is full too is audio
+//!   dropped.
 //! * Stop: by the user, at the time limit (developer `rec start … secs`),
 //!   at the automatic split, when the card would have less than
 //!   [`CARD_RESERVE`] free, or when a write keeps failing.
@@ -20,6 +28,8 @@
 use crate::chain::{Chain, ChainConfig};
 use crate::encoder::{Encoder, MAX_HEADER, Params};
 use crate::meter::Levels;
+#[cfg(feature = "preroll")]
+use crate::preroll::{PreRoll, keep_samples};
 use crate::ring::{Write, WriteBehind};
 use crate::wav::{Cue, CueKind};
 
@@ -130,6 +140,18 @@ pub struct Session<B, S> {
     /// Frames the session considers written into the stream (encoded +
     /// buffered) — the time position for cue points.
     position: u64,
+    #[cfg(feature = "preroll")]
+    queue: Option<Queue<S>>,
+}
+
+/// The queue in front of the encoder.
+#[cfg(feature = "preroll")]
+struct Queue<S> {
+    pre: PreRoll<S>,
+    /// The oldest samples in it that belong to the file.
+    owed: usize,
+    /// Closing: the last block and the closing chunks are still to come.
+    tail_due: bool,
 }
 
 impl<B, S> core::fmt::Debug for Session<B, S> {
@@ -168,7 +190,125 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
             write_errors: 0,
             card_free,
             position: 0,
+            #[cfg(feature = "preroll")]
+            queue: None,
         }
+    }
+
+    /// Record from what `pre` holds on (mono; `chain`: the processing it was
+    /// heard through, which goes on). Keep feeding `pre` until this call.
+    #[cfg(feature = "preroll")]
+    #[must_use]
+    pub fn with_pre(mut self, pre: PreRoll<S>, chain: Chain) -> Self {
+        if self.cfg.params.channels == 1 {
+            let owed = if chain.waiting() { 0 } else { pre.len() };
+            self.chain = chain;
+            self.queue = Some(Queue { pre, owed, tail_due: false });
+        }
+        self
+    }
+
+    /// The queue (what it still holds is not in this file) and the
+    /// processing, for the next recording or the meters.
+    #[cfg(feature = "preroll")]
+    #[must_use]
+    pub fn take_pre(&mut self) -> Option<(PreRoll<S>, Chain)> {
+        self.queue.take().map(|q| (q.pre, self.chain))
+    }
+
+    /// Samples owed to the file that wait in the queue.
+    fn owed(&self) -> u64 {
+        #[cfg(feature = "preroll")]
+        return self.queue.as_ref().map_or(0, |q| q.owed as u64);
+        #[cfg(not(feature = "preroll"))]
+        0
+    }
+
+    /// [`Session::feed`] with the queue.
+    #[cfg(feature = "preroll")]
+    fn feed_queued(&mut self, block: &[i16], keep: bool, now_ms: u64, sink: Sink<'_>) {
+        // Speex encodes at a good half of real time (04 §5.2); the others
+        // are quick.
+        let mut budget = if self.enc.is_slow() { block.len() * 3 / 2 } else { block.len() * 4 };
+        let mut rest = block;
+        if self.state == State::Recording && keep {
+            while !rest.is_empty() && self.queue.as_ref().is_some_and(|q| q.pre.is_empty()) {
+                if self.enc.ready() && !self.flush_if_room(now_ms, sink) {
+                    break;
+                }
+                let n = self.enc.push(rest);
+                self.position += n as u64;
+                rest = rest.get(n..).unwrap_or(&[]);
+                budget = budget.saturating_sub(n);
+            }
+        }
+        let recording = self.state == State::Recording;
+        let hold = keep_samples(self.cfg.params.rate);
+        let Some(q) = &mut self.queue else { return };
+        if recording && keep {
+            let n = q.pre.push(rest);
+            q.owed = q.pre.len();
+            if n < rest.len() {
+                // Everything is full.
+                self.position += (rest.len() - n) as u64;
+                self.dropped((rest.len() - n) as u64, false);
+            }
+        } else if self.state != State::Paused {
+            // Waiting for a voice, or the next file's first audio.
+            if q.owed == 0 {
+                q.pre.hold(rest, hold);
+            } else {
+                q.pre.push(rest);
+            }
+        }
+        self.work(budget, now_ms, sink);
+    }
+
+    #[cfg(feature = "preroll")]
+    fn flush_if_room(&mut self, now_ms: u64, sink: Sink<'_>) -> bool {
+        let room = self.ring.free() >= self.enc.max_block_bytes();
+        if room {
+            self.flush_block(now_ms, sink);
+        }
+        room
+    }
+
+    /// Encode up to `budget` owed samples as far as the ring has room, then
+    /// (closing) the end of the file. With pre-record the caller repeats it
+    /// between the card writes until [`Session::drained`].
+    #[cfg(feature = "preroll")]
+    pub fn work(&mut self, mut budget: usize, now_ms: u64, sink: Sink<'_>) {
+        loop {
+            if self.enc.ready() && !self.flush_if_room(now_ms, sink) {
+                return;
+            }
+            let room = self.enc.room();
+            let Some(q) = &mut self.queue else { return };
+            let mut pcm = [0i16; 64];
+            let n = pcm.len().min(q.owed).min(budget).min(room);
+            if n == 0 {
+                break;
+            }
+            let n = q.pre.pop(&mut pcm[..n]);
+            q.owed -= n;
+            budget -= n;
+            self.enc.push(&pcm[..n]);
+            self.position += n as u64;
+        }
+        if self.queue.as_ref().is_some_and(|q| q.tail_due && q.owed == 0)
+            && self.ring.free() >= self.tail_room().min(self.ring.capacity())
+        {
+            self.tail(now_ms, sink);
+            if let Some(q) = &mut self.queue {
+                q.tail_due = false;
+            }
+        }
+    }
+
+    /// Room the last block and the closing chunks need.
+    #[cfg(feature = "preroll")]
+    fn tail_room(&self) -> usize {
+        self.enc.max_block_bytes() + self.enc.trailer_len(self.cues.get(..self.ncues).unwrap_or(&[]))
     }
 
     #[must_use]
@@ -218,8 +358,9 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
     }
 
     fn cue(&mut self, kind: CueKind) {
+        let frame = u32::try_from(self.position + self.owed()).unwrap_or(u32::MAX);
         if let Some(c) = self.cues.get_mut(self.ncues) {
-            *c = Cue { frame: u32::try_from(self.position).unwrap_or(u32::MAX), kind };
+            *c = Cue { frame, kind };
             self.ncues += 1;
         }
     }
@@ -256,6 +397,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
     /// in place. While paused only the meter runs.
     pub fn feed(&mut self, block: &mut [i16], now_ms: u64, sink: Sink<'_>) {
         let keep = self.chain.process(block);
+        #[cfg(feature = "preroll")]
+        if self.queue.is_some() {
+            return self.feed_queued(block, keep, now_ms, sink);
+        }
         if self.state != State::Recording || !keep {
             return;
         }
@@ -283,6 +428,15 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
     pub fn pause(&mut self) {
         if self.state == State::Recording {
             self.state = State::Paused;
+            #[cfg(feature = "preroll")]
+            if let Some(q) = &mut self.queue {
+                // What is held must not turn up after the pause: forget it;
+                // if older audio is still owed, it goes along.
+                if q.owed == 0 {
+                    q.pre.clear();
+                }
+                q.owed = q.pre.len();
+            }
         }
     }
 
@@ -303,7 +457,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
     /// Length of the recording so far.
     #[must_use]
     pub fn elapsed_ms(&self) -> u64 {
-        self.position * 1000 / u64::from(self.cfg.params.rate.max(1))
+        (self.position + self.owed()) * 1000 / u64::from(self.cfg.params.rate.max(1))
     }
 
     /// A reason to stop now, if any (the caller then calls
@@ -337,26 +491,42 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
             return;
         }
         self.stop.get_or_insert(why);
-        if why != StopReason::CardError {
-            self.flush_block(now_ms, sink);
-            let cues = self.cues;
-            let cues = cues.get(..self.ncues).unwrap_or(&[]);
-            let n = self.enc.trailer_len(cues);
-            if n > 0 && n <= self.scratch.as_ref().len() {
-                let n = self.enc.trailer(self.scratch.as_mut(), cues);
-                if !self.emit(n, now_ms, sink) {
-                    // No room for the cue chunks: the audio matters more.
-                    self.ncues = 0;
-                }
-            } else {
+        self.state = State::Closing;
+        if why == StopReason::CardError {
+            return;
+        }
+        #[cfg(feature = "preroll")]
+        if let Some(q) = &mut self.queue {
+            q.tail_due = true;
+            return self.work(0, now_ms, sink);
+        }
+        self.tail(now_ms, sink);
+    }
+
+    /// The last block and the closing chunks.
+    fn tail(&mut self, now_ms: u64, sink: Sink<'_>) {
+        self.flush_block(now_ms, sink);
+        let cues = self.cues;
+        let cues = cues.get(..self.ncues).unwrap_or(&[]);
+        let n = self.enc.trailer_len(cues);
+        if n > 0 && n <= self.scratch.as_ref().len() {
+            let n = self.enc.trailer(self.scratch.as_mut(), cues);
+            if !self.emit(n, now_ms, sink) {
+                // No room for the cue chunks: the audio matters more.
                 self.ncues = 0;
             }
+        } else {
+            self.ncues = 0;
         }
-        self.state = State::Closing;
     }
 
     /// The next card write, if due (all of it while closing).
     pub fn next_write(&mut self, now_ms: u64) -> Option<Write> {
+        #[cfg(feature = "preroll")]
+        if self.queue.as_ref().is_some_and(|q| q.tail_due) {
+            // More comes: whole sectors, but no waiting.
+            return self.ring.next_write(now_ms + u64::from(self.cfg.max_wait_ms), false);
+        }
         self.ring.next_write(now_ms, self.state == State::Closing)
     }
 
@@ -394,6 +564,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
     /// Everything is on the card (closing and the ring empty).
     #[must_use]
     pub fn drained(&self) -> bool {
+        #[cfg(feature = "preroll")]
+        if self.queue.as_ref().is_some_and(|q| q.tail_due) {
+            return false;
+        }
         self.ring.fill() == 0
     }
 
@@ -411,7 +585,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
         Status {
             state: self.state,
             stop: self.stop,
-            frames: self.position,
+            frames: self.position + self.owed(),
             produced: self.ring.produced(),
             written: self.ring.written(),
             dropped_blocks: self.dropped_blocks,

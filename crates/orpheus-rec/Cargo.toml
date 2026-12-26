@@ -9,7 +9,23 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# AU-13c, off in the firmware until it has room for the code (PG-4):
+# the pre-record buffer, and Speex in Ogg (voice recordings).
+preroll = []
+voice = ["dep:orpheus-codec-speex", "dep:orpheus-ogg", "dep:bytemuck"]
+
+[dependencies]
+bytemuck = { version = "1.25", default-features = false, optional = true }
+orpheus-codec-speex = { path = "../codecs/speex", features = ["encode"], optional = true }
+orpheus-ogg = { path = "../codecs/ogg", optional = true }
+
 [dev-dependencies]
 orpheus-audio = { path = "../orpheus-audio" }
 orpheus-codec-flac = { path = "../codecs/flac" }
 orpheus-codec-wav = { path = "../codecs/wav" }
+orpheus-codec-speex = { path = "../codecs/speex" }
+
+[[test]]
+name = "voice"
+required-features = ["preroll", "voice"]

@@ -65,6 +65,11 @@
 //!   state carried through a long null-mode stretch (more than the
 //!   pre-roll) is likewise not reproduced.
 //!
+//! With the feature `encode` the crate also has an **encoder** ([`enc`]):
+//! wideband, three bit rates, for voice recordings. It is this project's
+//! own (analysis by synthesis written from the bit stream this decoder
+//! reads), not a port of libspeex's encoder.
+//!
 //! Memory: all state in the arena — the narrowband state (2.2 KiB), one
 //! high-band state per sub-band layer (0.7 KiB each), the frame buffer
 //! (`f32`, reused for the `i16` output in place), the QMF scratch and a
@@ -89,6 +94,8 @@ extern crate std;
 
 mod bits;
 mod dsp;
+#[cfg(feature = "encode")]
+pub mod enc;
 mod math;
 mod modes;
 mod nb;

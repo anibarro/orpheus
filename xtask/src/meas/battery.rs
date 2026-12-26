@@ -209,8 +209,10 @@ pub fn usage(l: &Log, i: u8) -> Option<Use> {
 /// column of it (correlation, −1 to 1), the strongest first.
 #[must_use]
 pub fn goes_with(l: &Log, i: u8, clicks_ms: &[u32]) -> Vec<(&'static str, f64)> {
-    let rows = l.of(i);
-    if rows.len() < 6 || clicks_ms.is_empty() {
+    // Whole rows only: a short one has less of everything.
+    let mut rows = l.of(i);
+    rows.retain(|r| r.secs.iter().sum::<u32>() >= 9);
+    if rows.len() < 12 || clicks_ms.is_empty() {
         return Vec::new();
     }
     let y: Vec<f64> = rows

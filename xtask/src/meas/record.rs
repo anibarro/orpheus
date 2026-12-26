@@ -131,8 +131,10 @@ pub fn outcome(
         run: log.run,
         title: c.title.clone(),
         end: log.end.clone(),
-        chain: chain
-            .map_or_else(|| "no correction file".into(), |c| format!("{}, measured {}", c.input, c.date)),
+        chain: chain.map_or_else(
+            || "no correction file, so its own faults are in the figures".into(),
+            |c| format!("{}, measured {}", c.input, c.date),
+        ),
         ..Outcome::default()
     };
     if log.lost > 0 {
@@ -169,7 +171,8 @@ pub fn outcome(
                 Ok((a, clicks)) => {
                     step.figures = a.figures;
                     step.curves = a.curves;
-                    step.notes.extend(a.notes);
+                    // (Once for the whole run, not in every step.)
+                    step.notes.extend(a.notes.into_iter().filter(|n| !n.starts_with("no correction file")));
                     if let Some((what, r)) =
                         battery::goes_with(log, i, &clicks).first().filter(|(_, r)| r.abs() > 0.7)
                     {

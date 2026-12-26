@@ -201,7 +201,7 @@ fn hertz(v: f64) -> String {
 fn chart(title: &str, curves: &[Curve], least: f64, marks: &[(f64, String)]) -> String {
     const W: f64 = 760.0;
     const H: f64 = 260.0;
-    let (l, r, t, b) = (56.0, if curves.len() > 1 { 34.0 } else { 14.0 }, 22.0, 40.0);
+    let (l, r, t, b) = (56.0, if curves.len() > 1 { 42.0 } else { 14.0 }, 22.0, 40.0);
     let all = || curves.iter().flat_map(|c| c.points.iter().copied());
     let Some(c0) = curves.first().filter(|_| all().count() > 1) else { return String::new() };
     let range = |f: fn(&(f64, f64)) -> f64| {
@@ -216,7 +216,7 @@ fn chart(title: &str, curves: &[Curve], least: f64, marks: &[(f64, String)]) -> 
     let px = |x: f64| l + (lx(x) - lx(x0)) / (lx(x1) - lx(x0)).max(1e-9) * (W - l - r);
     let py = |y: f64| t + (y1 - y) / (y1 - y0) * (H - t - b);
     let mut s = String::from("<figure class=\"chart\">");
-    let _ = write!(s, "<figcaption>{}", esc(title));
+    let _ = write!(s, "<figcaption>{}, {}", esc(title), esc(&c0.y));
     if curves.len() > 1 {
         s += "<span class=\"legend\">";
         for (i, c) in curves.iter().enumerate() {
@@ -289,13 +289,10 @@ fn chart(title: &str, curves: &[Curve], least: f64, marks: &[(f64, String)]) -> 
     }
     let _ = write!(
         s,
-        "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\">{}</text><text x=\"{l}\" y=\"{}\" \
-         text-anchor=\"end\">{}</text>",
+        "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\">{}</text>",
         f64::midpoint(l, W - r),
         H - 6.0,
-        esc(&c0.x),
-        if marks.is_empty() { t - 8.0 } else { H - 6.0 },
-        esc(&c0.y)
+        esc(&c0.x)
     );
     let mut ends: Vec<f64> = Vec::new();
     for (i, c) in curves.iter().enumerate() {
@@ -315,7 +312,7 @@ fn chart(title: &str, curves: &[Curve], least: f64, marks: &[(f64, String)]) -> 
             ends.push(py(p.1));
             let both =
                 curves.iter().all(|d| d.points.last().is_some_and(|q| (py(q.1) - py(p.1)).abs() <= 13.0));
-            let name = if both { names.join("+") } else { side(c).to_string() };
+            let name = if both { "Both".to_string() } else { side(c).to_string() };
             let _ = write!(s, "<text x=\"{}\" y=\"{:.1}\">{}</text>", W - r + 5.0, py(p.1) + 4.0, esc(&name));
         }
     }
@@ -443,7 +440,7 @@ pub fn html(o: &Outcome, found: &[String], before: &BTreeMap<(String, String, St
             points: o.voltage.clone(),
         };
         s += "<h2>Battery</h2>";
-        s += &chart("Battery voltage", &[c], 50.0, if marks.len() > 1 { &marks } else { &[] });
+        s += &chart("Voltage", &[c], 50.0, if marks.len() > 1 { &marks } else { &[] });
     }
     if o.steps.iter().any(|s| s.used.is_some()) {
         s += &power(&o.steps);
@@ -466,10 +463,10 @@ fn power(steps: &[Step]) -> String {
         let Some(u) = &st.used else { continue };
         let _ = write!(
             s,
-            "<tr><td>{}</td><td>{} min</td><td>{}</td><td>{}</td><td>{}</td><td>{:.0} %</td><td>{:.1} %</td>\
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{:.0} %</td><td>{:.1} %</td>\
              <td>{:.1}</td><td>{:.0}</td><td>{}</td></tr>",
             esc(&st.name),
-            u.seconds / 60,
+            if u.seconds < 120 { format!("{} s", u.seconds) } else { format!("{} min", u.seconds / 60) },
             opt(u.mv_per_h, 0),
             opt(u.milliamps, 1),
             u.hours.map_or_else(|| "–".into(), |h| format!("{h:.1} h")),
@@ -529,7 +526,7 @@ fn step(st: &Step, before: &BTreeMap<(String, String, String), f64>) -> String {
             let of = |ch: &str| st.figures.iter().find(|g| g.name == f.name && g.channel == ch);
             let show = |g: Option<&super::analyse::Figure>| {
                 g.map_or(String::new(), |g| {
-                    let v = if g.value.abs() < 1e-9 { 0.0 } else { g.value };
+                    let v = if g.value.abs() < 0.005 { 0.0 } else { g.value };
                     // The chain's own limit: at least this good.
                     let sign = match (g.limited, g.unit.starts_with("dB(")) {
                         (false, _) => "",
@@ -585,7 +582,8 @@ pub fn record(o: &Outcome, dir: &Path, accept: bool) -> Result<()> {
 mod tests {
     use super::*;
     use crate::meas::analyse::Figure;
-    use crate::meas::battery::Use;
+    use crate::meas::battery::tests::log;
+    use crate::meas::battery::{Log, Use, usage};
 
     pub fn outcome() -> Outcome {
         let f = |name: &str, channel: &str, value: f64| Figure {
@@ -656,6 +654,46 @@ mod tests {
         assert!(accepted(&t, "another plan").is_empty());
         let page = html(&o, &[], &a);
         assert!(page.contains("Last accepted") && page.contains("-80.00") && page.contains("x, &lt;y&gt;"));
+    }
+
+    /// A long run's page: the battery's line with the steps' names, a table
+    /// for every picture, nothing drawn outside.
+    #[test]
+    fn a_long_run() {
+        let l = Log::parse(&log(&[(900, 60.0, 2), (240, 90.0, 0), (900, 30.0, 0)])).unwrap();
+        let mut o = outcome();
+        let one = o.steps[0].clone();
+        o.steps =
+            ["music, screen off", "short", "standby"].map(|n| Step { name: n.into(), ..one.clone() }).into();
+        for (i, s) in o.steps.iter_mut().enumerate() {
+            s.used = usage(&l, i as u8);
+        }
+        let c = |ch: &str, d: f64| Curve {
+            name: format!("THD+N {ch}"),
+            x: "Hz".into(),
+            y: "dB".into(),
+            log_x: true,
+            points: [(40.0, -70.0), (315.0, -82.0), (997.0, -84.0), (10_000.0, -76.0)]
+                .map(|p| (p.0, p.1 + d))
+                .into(),
+        };
+        o.steps[0].curves = vec![c("L", 0.0), c("R", 5.0)];
+        o.voltage = l.rows.iter().map(|r| (f64::from(r.t_s) / 3600.0, f64::from(r.mv))).collect();
+        let page = html(&o, &[], &BTreeMap::new());
+        assert_eq!(page.matches("<svg").count(), page.matches("<summary>Table").count());
+        assert!(page.contains(">standby</text>") && page.contains("Left") && !page.contains("NaN"));
+        for p in page.split("points=\"").skip(1) {
+            for xy in p.split('"').next().unwrap().split(' ') {
+                let (x, y) = xy.split_once(',').unwrap();
+                assert!(
+                    (0.0..760.0).contains(&x.parse::<f64>().unwrap())
+                        && (0.0..260.0).contains(&y.parse().unwrap())
+                );
+            }
+        }
+        if let Ok(p) = std::env::var("ORPHEUS_MEAS_PAGE") {
+            std::fs::write(format!("{p}.long.html"), page).unwrap();
+        }
     }
 
     #[test]

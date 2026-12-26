@@ -2596,7 +2596,7 @@ checked in a linked image (see STATUS), not run on the player.
     not in the next, about 0.36 ms a character.
   * `books::chore` asks for the kind of the step as it is now
     (`Desk::kind_now`), not as the last step left it, and logs a step of
-    30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040` (blocks read
+    30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040 th=90 irq=4` (blocks read
     and written, busy polls, code lines loaded).
 
 **As built (BOOK-3, 2026-12-25; simulator, and in the firmware behind its

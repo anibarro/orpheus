@@ -256,6 +256,14 @@ The model's figures; the worst step of each kind, from an empty cache.
   place: 3 to 14 loads more for the steps that write. The conversion of an EPUB
   is one load below its exception. The traces were recorded anew after the merge,
   the codecs had changed.
+* **The merge after it** (bd3a9563, small files replaced whole) needed two
+  places. `create_entry` was cold code among the constants, on the line of the
+  file name it reads: 145 loads in a step of the search. It stands at the end of
+  the cold list now, back in the code window, at no cost in room.
+  `Bits::float32` had no place: 249 loads for a join into Vorbis; it is in
+  `open-tables`. Now: search 82, EPUB 102, joins 15 to 64.
+* **So that not every merge asks**: a function called more than 100 times in a
+  step must have a place, or the check fails. Only two had none.
 * **How the order was found**: a search over the order of 13 groups of
   functions at the start of the bank `books` and the lines of two clusters.
 * **Against the player** (fault captures of the device worker, 5cec0ca5).
@@ -270,6 +278,14 @@ The model's figures; the worst step of each kind, from an empty cache.
   capture shows the UI's task in the middle of a step.
 * The bank's order and the clusters are in `resident.toml` and `hot.toml`; room,
   resident memory and the slot are as before.
+
+### Whose loads they are (2026-12-26)
+
+The log line of a slow step has two numbers more: `books: bconv 41 ms r=1 w=4
+bp=9 pl=240 th=120 irq=6` (example, not a measurement). `th` are the lines
+loaded for thread mode (UI, USB, sensor), `irq` for interrupts; the rest of `pl`
+is the RT executor's, the step itself and the audio's pump. Counted only when a
+line is loaded, not in every fault. 48 B resident, two counters.
 
 ## Per codec
 

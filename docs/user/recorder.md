@@ -53,8 +53,8 @@ folder, are in [Settings](settings.md) › Recording.
 \* In the simulator; the player does not have these yet.
 
 **Pre-record**: while "−2 s" shows, Recorder keeps the last two seconds. They
-become the beginning of the file. If the app was open for less, you get what
-there is.
+become the beginning of the file, in the quality of WAV ADPCM whatever the
+format. If the app was open for less, you get what there is.
 
 **Monitor**: headphones close to the microphone can howl, so Recorder asks
 first and plays quietly. Start with a low volume and keep the headphones away
@@ -67,7 +67,9 @@ switch it off and on to try again. The recording is not changed.
 
 `/Recordings/REC-20261124-153012.wav` (date and time); `REC-0001.wav` and up
 while the clock is not set. FLAC files end in `.flac`, Speex files in
-`.spx`. The file's header
+`.spx`. Before a file
+reaches 2 GB (6 hours of WAV at High) the recording goes on in a new one,
+without a gap. The file's header
 is updated every 10 seconds, so a sudden power loss costs at most the
 last 10 seconds.
 

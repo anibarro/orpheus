@@ -1692,6 +1692,9 @@ strings! {
     MonitorCut = "Monitor howled",
     #[cfg(feature = "voice-rec")]
     MonitorHint = "Monitor is on",
+    // Beside "Ready": the two seconds are kept.
+    #[cfg(feature = "voice-rec")]
+    PreTag = "−2 s",
 }
 
 /// Number of strings.

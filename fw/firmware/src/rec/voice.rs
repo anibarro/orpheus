@@ -18,9 +18,9 @@
 //! Not tried on a player.
 
 use super::{
-    CAP_BYTES, Capture, Cmd, MAX_WAIT_MS, REQ, Sub, TEST_DIR, Vol, WRITER, create, end_of, fs_time, input_of,
-    looked_at_lately, monitor, now_ms, publish, publish_kind, publish_levels, saved_reply, set_ended,
-    set_name, set_phase, shared, width,
+    CAP_BYTES, Capture, Cmd, MAX_WAIT_MS, REQ, Sub, TEST_DIR, Turn, Vol, WRITER, create, end_of, fs_time,
+    input_of, looked_at_lately, monitor, now_ms, publish, publish_kind, publish_levels, saved_reply,
+    set_ended, set_name, set_phase, shared, width,
 };
 use core::cell::RefCell;
 use core::sync::atomic::Ordering::Relaxed;
@@ -38,7 +38,7 @@ use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_FRAMES, MAX_HEADER}
 use orpheus_rec::name::{self, Path};
 use orpheus_rec::preroll::{PreRoll, bytes_for, keep_samples};
 use orpheus_rec::reserve::Reserve;
-use orpheus_rec::session::{Config, Session, State, StopReason};
+use orpheus_rec::session::{Config, FILE_MAX, Session, State, StopReason};
 use orpheus_rec::{Format, Source};
 
 use crate::audio::reply;
@@ -255,18 +255,18 @@ impl Mode {
         }
     }
 
-    /// One file, from creation to close. Returns why it stopped and the next
-    /// request that is not about this recording (if one came).
+    /// One recording, from the first file's creation to the last one's close.
+    /// Returns the next request that is not about it (if one came).
     async fn record(
         &mut self,
         vol: &mut Vol,
         s: RecSettings,
         fm_khz: u32,
         dev: Option<(u32, Option<Sub>)>,
-    ) -> (StopReason, Option<Cmd>) {
+    ) -> Option<Cmd> {
         if !self.prepare(&s) {
             set_ended(RecEnd::NoCard);
-            return (StopReason::CardError, None);
+            return None;
         }
         let queued = self.key.is_some_and(|k| k.pre);
         if queued {
@@ -274,14 +274,14 @@ impl Mode {
         } else {
             self.stop();
         }
-        let Some((mut file, path, card_free)) = during(&mut self.kept, open(vol, &s, fm_khz, dev)).await
+        let Some((mut file, mut path, card_free)) = during(&mut self.kept, open(vol, &s, fm_khz, dev)).await
         else {
             vol.set_write_prefix(Some("/.orpheus"));
             set_ended(RecEnd::NoCard);
             reply(|w| {
                 w.s(b"rec: cannot create the file");
             });
-            return (StopReason::CardError, None);
+            return None;
         };
         set_name(path.as_str());
         let p = self.plan;
@@ -291,6 +291,7 @@ impl Mode {
             chain: s.chain,
             limit_ms: dev.and_then(|(secs, _)| (secs > 0).then_some(u64::from(secs) * 1000)),
             split_ms: (s.split_min > 0).then_some(u64::from(s.split_min) * 60_000),
+            file_max: FILE_MAX,
             ring_bytes: p.wb_len,
             chunk,
             max_wait_ms: MAX_WAIT_MS,
@@ -329,7 +330,7 @@ impl Mode {
         shared().fm_khz.store(if s.source == Source::Fm { fm_khz } else { 0 }, Relaxed);
         let f = shared().flags.load(Relaxed);
         shared().flags.store((f & !4) | (u8::from(dev.is_some()) << 2), Relaxed);
-        publish(ss, card_free, bps);
+        publish(ss, bps);
         reply(|w| {
             w.s(b"rec started ").s(path.as_str().as_bytes());
         });
@@ -358,7 +359,7 @@ impl Mode {
                             ss.lost(lost.min(frames_per_half * 8));
                         }
                         ss.feed(half, now_ms(), &mut put);
-                        publish(&ss, card_free, bps);
+                        publish(&ss, bps);
                         if let Some(r) = ss.due_stop() {
                             why = r;
                             ss.finish(r, now_ms(), &mut put);
@@ -394,7 +395,7 @@ impl Mode {
                                 break;
                             }
                         }
-                        publish(&ss, card_free, bps);
+                        publish(&ss, bps);
                     }
                 }
                 WRITER.signal(());
@@ -410,6 +411,7 @@ impl Mode {
             }
             Some(cap)
         };
+        let mut turn = Turn::new(s, fm_khz);
         let writer = async {
             let mut put = put;
             let mut h = [0u8; MAX_HEADER];
@@ -426,9 +428,20 @@ impl Mode {
                     cell.borrow_mut().written(ok, now_ms());
                     continue;
                 }
-                let (state, drained, due, written) = {
+                let ended = cell.borrow().ended().map(|e| {
+                    let n = e.header().len();
+                    h[..n].copy_from_slice(e.header());
+                    (n, e.status)
+                });
+                if let Some((n, st)) = ended {
+                    let free = turn.over(vol, &mut file, &mut path, &h[..n], &st).await;
+                    cell.borrow_mut().next_file(free);
+                    room = Reserve::new(bps, free.unwrap_or(0));
+                    continue;
+                }
+                let (state, drained, due, written, soon) = {
                     let ss = cell.borrow();
-                    (ss.state(), ss.drained(), ss.header_due(t), ss.status().written)
+                    (ss.state(), ss.drained(), ss.header_due(t), ss.status().written, ss.split_soon())
                 };
                 match state {
                     State::Done => break,
@@ -448,6 +461,10 @@ impl Mode {
                     let _ = vol.write(&mut file, &h[..n]).await;
                     file.set_position(end);
                     let _ = vol.flush_file(&mut file).await;
+                    continue;
+                }
+                if soon && !turn.tried {
+                    turn.ahead(vol, &path).await;
                     continue;
                 }
                 if let Some(len) = room.due(written) {
@@ -477,7 +494,9 @@ impl Mode {
             }
             // The room left over goes back.
             let _ = vol.set_len(&mut file, size).await;
-            vol.close(file).await.is_ok() && vol.flush().await.is_ok()
+            let ok = vol.close(file).await.is_ok() && vol.flush().await.is_ok();
+            turn.done(vol).await;
+            ok
         };
         let closed = during(&mut self.kept, close).await;
         vol.set_write_prefix(Some("/.orpheus"));
@@ -485,7 +504,7 @@ impl Mode {
         let why = if failed || !closed { StopReason::CardError } else { why };
         set_ended(end_of(why));
         saved_reply(path.as_str(), size, &st, why);
-        (why, pending)
+        pending
     }
 }
 
@@ -545,12 +564,7 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
                 } else if !adc::rate_supported(s.params.rate) {
                     set_ended(RecEnd::NoSource);
                 } else {
-                    let (mut why, mut next) = m.record(vol, s, fm_khz, dev).await;
-                    // Automatic split: the next file at once.
-                    while why == StopReason::Split && next.is_none() {
-                        (why, next) = m.record(vol, s, fm_khz, dev).await;
-                    }
-                    if let Some(n) = next {
+                    if let Some(n) = m.record(vol, s, fm_khz, dev).await {
                         cmd = n;
                         continue;
                     }

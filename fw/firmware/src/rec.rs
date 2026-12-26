@@ -70,7 +70,7 @@ use orpheus_rec::chain::Chain;
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_HEADER};
 use orpheus_rec::name::{self, Path, Stamp};
 #[cfg(not(feature = "voice-rec"))]
-use orpheus_rec::session::Config;
+use orpheus_rec::session::{Config, FILE_MAX};
 use orpheus_rec::session::{Session, State, StopReason};
 use orpheus_rec::{Format, Params, Source};
 use yoton_bsp::card::Card;
@@ -943,6 +943,73 @@ async fn create(vol: &mut Vol, dir: &str, s: &RecSettings, fm_khz: u32) -> Optio
     None
 }
 
+/// Changing files at a split (`orpheus_rec::session`): the capture goes on
+/// meanwhile, into the write-behind ring.
+struct Turn {
+    s: RecSettings,
+    fm_khz: u32,
+    /// The next file, made a little before it is needed.
+    next: Option<(File, Path)>,
+    tried: bool,
+}
+
+impl Turn {
+    fn new(s: RecSettings, fm_khz: u32) -> Turn {
+        Turn { s, fm_khz, next: None, tried: false }
+    }
+
+    /// A new file in the folder of `path`.
+    async fn create(&self, vol: &mut Vol, path: &Path) -> Option<(File, Path)> {
+        let dir = path.as_str().rsplit_once('/').map_or("", |(d, _)| d);
+        fs_time(vol);
+        create(vol, dir, &self.s, self.fm_khz).await
+    }
+
+    /// Make the next file now (once: if that fails, again at the split).
+    async fn ahead(&mut self, vol: &mut Vol, path: &Path) {
+        self.tried = true;
+        self.next = self.create(vol, path).await;
+    }
+
+    /// `file` is all on the card: its last header (`h`), and on with the next
+    /// one. Returns the card's free space; `None`: no next file, `file` stays.
+    async fn over(
+        &mut self,
+        vol: &mut Vol,
+        file: &mut File,
+        path: &mut Path,
+        h: &[u8],
+        st: &orpheus_rec::session::Status,
+    ) -> Option<u64> {
+        file.set_position(0);
+        let _ = vol.write(file, h).await;
+        let (f, p) = match self.next.take() {
+            Some(n) => n,
+            None => self.create(vol, path).await?,
+        };
+        self.tried = false;
+        let mut old = core::mem::replace(file, f);
+        let old_path = core::mem::replace(path, p);
+        let size = old.size();
+        // The room left over goes back.
+        let _ = vol.set_len(&mut old, size).await;
+        let _ = vol.close(old).await;
+        let _ = vol.flush().await;
+        set_name(path.as_str());
+        shared().seq.fetch_add(1, Relaxed);
+        saved_reply(old_path.as_str(), size, st, StopReason::Split);
+        Some(vol.free_bytes().await.unwrap_or(0))
+    }
+
+    /// The recording is over: a file made for a split that did not come goes.
+    async fn done(self, vol: &mut Vol) {
+        if let Some((f, p)) = self.next {
+            let _ = vol.close(f).await;
+            let _ = vol.remove(p.as_str()).await;
+        }
+    }
+}
+
 /// The clock into the file system's time stamps.
 pub(crate) fn fs_time(vol: &mut Vol) {
     if let Some(t) = stamp() {
@@ -959,11 +1026,7 @@ pub(crate) fn fs_time(vol: &mut Vol) {
 }
 
 /// Publish the session's state.
-fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(
-    ss: &Session<B, S>,
-    card_free: u64,
-    bps: u32,
-) {
+fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(ss: &Session<B, S>, bps: u32) {
     let st = ss.status();
     let s = shared();
     publish_levels(&st.levels);
@@ -980,7 +1043,8 @@ fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(
     s.marks.store(st.marks, Relaxed);
     s.agc_db10.store(i32::from(st.agc_db10) as u32, Relaxed);
     s.left_s.store(
-        (card_free.saturating_sub(st.produced) / u64::from(bps.max(1))).min(u64::from(u32::MAX - 1)) as u32,
+        (ss.card_free().saturating_sub(st.produced) / u64::from(bps.max(1))).min(u64::from(u32::MAX - 1))
+            as u32,
         Relaxed,
     );
     let f = s.flags.load(Relaxed);
@@ -1033,8 +1097,8 @@ fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: St
     });
 }
 
-/// One file, from creation to close. Returns why it stopped and the next
-/// request that is not about this recording (if one came).
+/// One recording, from the first file's creation to the last one's close.
+/// Returns the next request that is not about it (if one came).
 #[cfg(not(feature = "voice-rec"))]
 async fn record(
     vol: &mut Vol,
@@ -1042,7 +1106,7 @@ async fn record(
     s: RecSettings,
     fm_khz: u32,
     dev: Option<(u32, Option<Sub>)>,
-) -> (StopReason, Option<Cmd>) {
+) -> Option<Cmd> {
     // The folder and the write prefix.
     let mut dir = Path::of(if dev.is_some() { TEST_DIR } else { name::FOLDER });
     if let Some((_, Some(sub))) = dev {
@@ -1067,13 +1131,13 @@ async fn record(
             shared().rec_dir.store(e.first_cluster(), Relaxed);
         }
     }
-    let Some((mut file, path)) = created else {
+    let Some((mut file, mut path)) = created else {
         vol.set_write_prefix(Some("/.orpheus"));
         set_ended(RecEnd::NoCard);
         reply(|w| {
             w.s(t!(b"rec: cannot create the file"));
         });
-        return (StopReason::CardError, None);
+        return None;
     };
     set_name(path.as_str());
     let card_free = vol.free_bytes().await.unwrap_or(0);
@@ -1082,6 +1146,7 @@ async fn record(
         chain: s.chain,
         limit_ms: dev.and_then(|(secs, _)| (secs > 0).then_some(u64::from(secs) * 1000)),
         split_ms: (s.split_min > 0).then_some(u64::from(s.split_min) * 60_000),
+        file_max: FILE_MAX,
         ring_bytes: b.wb_len,
         chunk: CHUNK,
         max_wait_ms: MAX_WAIT_MS,
@@ -1108,7 +1173,7 @@ async fn record(
     shared().fm_khz.store(if s.source == Source::Fm { fm_khz } else { 0 }, Relaxed);
     let f = shared().flags.load(Relaxed);
     shared().flags.store((f & !4) | (u8::from(dev.is_some()) << 2), Relaxed);
-    publish(ss, card_free, bps);
+    publish(ss, bps);
     reply(|w| {
         w.s(t!(b"rec started ")).s(path.as_str().as_bytes());
     });
@@ -1127,7 +1192,7 @@ async fn record(
                         ss.lost(lost.min(frames_per_half * 8));
                     }
                     ss.feed(half, now_ms(), &mut sink);
-                    publish(&ss, card_free, bps);
+                    publish(&ss, bps);
                     if let Some(r) = ss.due_stop() {
                         why = r;
                         ss.finish(r, now_ms(), &mut sink);
@@ -1160,7 +1225,7 @@ async fn record(
                             break;
                         }
                     }
-                    publish(&ss, card_free, bps);
+                    publish(&ss, bps);
                 }
             }
             WRITER.signal(());
@@ -1168,6 +1233,7 @@ async fn record(
         cap.stop();
         WRITER.signal(());
     };
+    let mut turn = Turn::new(s, fm_khz);
     let writer = async {
         let mut h = [0u8; MAX_HEADER];
         loop {
@@ -1182,9 +1248,19 @@ async fn record(
                 cell.borrow_mut().written(ok, now_ms());
                 continue;
             }
-            let (state, drained, due) = {
+            let ended = cell.borrow().ended().map(|e| {
+                let n = e.header().len();
+                h[..n].copy_from_slice(e.header());
+                (n, e.status)
+            });
+            if let Some((n, st)) = ended {
+                let free = turn.over(vol, &mut file, &mut path, &h[..n], &st).await;
+                cell.borrow_mut().next_file(free);
+                continue;
+            }
+            let (state, drained, due, soon) = {
                 let ss = cell.borrow();
-                (ss.state(), ss.drained(), ss.header_due(t))
+                (ss.state(), ss.drained(), ss.header_due(t), ss.split_soon())
             };
             if state == State::Done || (state == State::Closing && drained) {
                 break;
@@ -1196,6 +1272,10 @@ async fn record(
                 let _ = vol.write(&mut file, &h[..n]).await;
                 file.set_position(end);
                 let _ = vol.flush_file(&mut file).await;
+                continue;
+            }
+            if soon && !turn.tried {
+                turn.ahead(vol, &path).await;
                 continue;
             }
             let _ = select(WRITER.wait(), Timer::after_millis(100)).await;
@@ -1213,13 +1293,14 @@ async fn record(
     }
     let size = file.size();
     let closed = vol.close(file).await.is_ok() && vol.flush().await.is_ok();
+    turn.done(vol).await;
     vol.set_write_prefix(Some("/.orpheus"));
     crate::CLOCK_FLOOR.store(0, Relaxed);
     let st = ss.status();
     let why = if failed || !closed { StopReason::CardError } else { why };
     set_ended(end_of(why));
     saved_reply(path.as_str(), size, &st, why);
-    (why, pending)
+    pending
 }
 
 /// Recording mode: from the first request until disarmed. Returns to the
@@ -1249,12 +1330,7 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
                 } else if !adc::rate_supported(s.params.rate) {
                     set_ended(RecEnd::NoSource);
                 } else {
-                    let (mut why, mut next) = record(vol, &mut b, s, fm_khz, dev).await;
-                    // Automatic split: the next file at once.
-                    while why == StopReason::Split && next.is_none() {
-                        (why, next) = record(vol, &mut b, s, fm_khz, dev).await;
-                    }
-                    if let Some(n) = next {
+                    if let Some(n) = record(vol, &mut b, s, fm_khz, dev).await {
                         cmd = n;
                         continue;
                     }

@@ -16,7 +16,7 @@ use orpheus_audio::{ContainerInfo, Decoder, PcmBlock, SliceSource, Step};
 use orpheus_rec::chain::{Chain, ChainConfig};
 use orpheus_rec::encoder::{BUF_SAMPLES, Format, MAX_BLOCK_BYTES, MAX_HEADER, Params};
 use orpheus_rec::preroll::{PreRoll, bytes_for, keep_samples};
-use orpheus_rec::session::{Config, Session, State, StopReason};
+use orpheus_rec::session::{Config, FILE_MAX, Session, State, Status, StopReason};
 
 type S = Session<Vec<i16>, Vec<u8>>;
 
@@ -52,13 +52,38 @@ struct Card {
     ring: Vec<u8>,
     file: Vec<u8>,
     next: u64,
+    /// Samples accounted for in the files that splits ended.
+    split: u64,
+}
+
+/// `file` with its final header holds what the session says; returns that
+/// with what it dropped.
+fn sound(p: Params, file: &[u8], st: &Status) -> u64 {
+    let frames = st.frames as usize;
+    let got = decoded(p.format, file) / usize::from(p.channels);
+    // ADPCM and Speex end on a whole block.
+    let slack = match p.format {
+        Format::Adpcm => 1100,
+        Format::Speex => 640,
+        _ => 0,
+    };
+    assert!(got.abs_diff(frames) <= slack, "{got} samples in a file of {frames}: {p:?} {st:?}");
+    st.frames + st.dropped_frames
 }
 
 impl Card {
     /// At most `n` writes, the first refused with `fail`.
     fn write(&mut self, s: &mut S, now: u64, n: usize, fail: bool) {
         for _ in 0..n {
-            let Some(w) = s.next_write(now) else { return };
+            let Some(w) = s.next_write(now) else {
+                let Some(e) = s.ended() else { return };
+                assert_eq!(e.status.produced, self.next, "not all of the file");
+                self.file[..e.header().len()].copy_from_slice(e.header());
+                self.split += sound(s.params(), &self.file, &e.status);
+                (self.file, self.next) = (Vec::new(), 0);
+                s.next_file(Some(1 << 30));
+                continue;
+            };
             assert!(w.len > 0 && w.at + w.len <= self.ring.len(), "a write outside the ring");
             assert_eq!(w.file_at, self.next, "a gap in the file");
             if fail {
@@ -113,7 +138,8 @@ pub fn rec_session(data: &[u8]) {
         params: p,
         chain,
         limit_ms: None,
-        split_ms: None,
+        split_ms: (r >> 5 > 3).then(|| 400 * u64::from(r >> 5 & 3) + 300),
+        file_max: if r >> 5 == 3 { 100_000 } else { FILE_MAX },
         ring_bytes: ring,
         chunk: 4096,
         max_wait_ms: 500,
@@ -139,7 +165,7 @@ pub fn rec_session(data: &[u8]) {
     // Everything heard is accounted for (no pause, no voice activation).
     let mut exact = chain.vox_db == 0;
     let mut filed = 0;
-    let mut card = Card { ring: vec![0; ring], file: Vec::new(), next: 0 };
+    let mut card = Card { ring: vec![0; ring], file: Vec::new(), next: 0, split: 0 };
     macro_rules! put {
         () => {
             &mut |at: usize, b: &[u8]| card.ring[at..at + b.len()].copy_from_slice(b)
@@ -162,19 +188,7 @@ pub fn rec_session(data: &[u8]) {
         let mut h = [0u8; MAX_HEADER];
         let n = s.final_header(&mut h);
         card.file[..n].copy_from_slice(&h[..n]);
-        let st = s.status();
-        let frames = st.frames as usize;
-        // (An empty data chunk reads as one a power cut left open, up to the
-        // end of the file: not for these.)
-        let got = if frames == 0 { 0 } else { decoded(p.format, &card.file) / ch };
-        // ADPCM and Speex end on a whole block.
-        let slack = match p.format {
-            Format::Adpcm => 1100,
-            Format::Speex => 640,
-            _ => 0,
-        };
-        assert!(got.abs_diff(frames) <= slack, "{got} samples in a file of {frames}: {p:?} {st:?}");
-        Some(st.frames + st.dropped_frames)
+        Some(sound(p, &card.file, &s.status()))
     };
     for op in ops.as_chunks::<2>().0.iter().take(MAX_OPS) {
         let n = usize::from(op[1]) * 16 + 1;
@@ -206,8 +220,8 @@ pub fn rec_session(data: &[u8]) {
                 assert!(s.header(&mut h, now) <= MAX_HEADER);
             }
             _ => {
-                // A split: the next file goes on where this one ends.
-                let Some(n) = close(&mut s, &mut card, StopReason::Split, &mut now) else { return };
+                // Stopped and started again: the queue goes on.
+                let Some(n) = close(&mut s, &mut card, StopReason::User, &mut now) else { return };
                 filed += n;
                 let next = session(now);
                 s = match s.take_pre() {
@@ -223,7 +237,7 @@ pub fn rec_session(data: &[u8]) {
         }
     }
     let Some(n) = close(&mut s, &mut card, StopReason::User, &mut now) else { return };
-    let filed = filed + n;
+    let filed = filed + n + card.split;
     assert!(filed <= heard, "{filed} samples of {heard}");
     if exact {
         assert_eq!(filed, heard, "samples unaccounted for");

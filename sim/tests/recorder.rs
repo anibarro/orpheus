@@ -232,6 +232,49 @@ fn the_card_fills_up_and_the_recording_is_saved() {
     assert!(frames > 48_000 * 10, "{frames}");
 }
 
+/// A recording as long as a file may get goes on in a new file, without a
+/// gap and without a word; a file made ahead and not needed is gone again.
+#[test]
+fn a_recording_goes_on_in_a_new_file_at_the_limit() {
+    for (fmt, pre) in [(0, 0), (0, 1), (2, 0), (3, 1)] {
+        // The samples in all files, and how many files.
+        let record = |most: u64| {
+            let mut s = sim(&format!("set:0x0802={fmt} set:0x080B={pre} set:recsignal=noise {APP} wait:100"));
+            s.sys.rec.file_max = most;
+            let before = s.sys.rec.log.len();
+            run(&mut s, "ok wait:30000");
+            assert_eq!(
+                (phase(&s), s.sys.recorder().ended, s.sys.recorder().drops),
+                (RecPhase::Recording, None, 0)
+            );
+            run(&mut s, "hold:ok next ok wait:200");
+            let log = s.sys.rec.log[before..].to_vec();
+            let saved: Vec<&str> =
+                log.iter().filter_map(|l| l.strip_prefix("saved ")?.split(' ').next()).collect();
+            let mut frames = 0;
+            for p in &saved {
+                let b = s.sys.media.read_file(p);
+                assert!((b.len() as u64) < most);
+                frames += decode_file(p, &b).2;
+            }
+            let vol = s.sys.media.volume();
+            let mut dir = block_on(vol.open_dir("/Recordings")).unwrap();
+            let (mut e, mut n) = (orpheus_fs::DirEntry::new(), 0);
+            while block_on(vol.read_dir(&mut dir, &mut e)).unwrap() {
+                n += usize::from(!e.is_dir());
+            }
+            assert_eq!(n, saved.len(), "{log:?}");
+            (frames, n)
+        };
+        let (whole, one) = record(1 << 31);
+        let (parts, many) = record(if fmt == 3 { 80_000 } else { 1_000_000 });
+        assert!(one == 1 && many >= 3, "{fmt}: {one}, {many} files");
+        // (Speex ends each file on a whole packet.)
+        let slack = if fmt == 3 { 640 * many } else { 0 };
+        assert!(parts >= whole && parts - whole <= slack, "{fmt} {pre}: {parts} samples, not {whole}");
+    }
+}
+
 /// AU-13c: Speex files are 16 kHz mono at each Quality, of the bit rate it
 /// picks; the time left follows it.
 #[test]

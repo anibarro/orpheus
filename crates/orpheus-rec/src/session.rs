@@ -21,16 +21,21 @@
 //!   forgotten after two seconds. While the queue is empty the audio goes
 //!   straight to the encoder. Only when the queue is full too is audio
 //!   dropped.
+//! * Split (after `split_ms`, and always before [`FILE_MAX`]): the file ends
+//!   and the next one starts with the next sample, in the same ring; the
+//!   capture does not stop. The writer changes files at the seam
+//!   ([`Session::ended`], [`Session::next_file`]), ideally into one it made
+//!   before ([`Session::split_soon`]).
 //! * Stop: by the user, at the time limit (developer `rec start … secs`),
-//!   at the automatic split, when the card would have less than
-//!   [`CARD_RESERVE`] free, or when a write keeps failing.
+//!   when the card would have less than [`CARD_RESERVE`] free, or when a
+//!   write keeps failing.
 
 use crate::chain::{Chain, ChainConfig};
 use crate::encoder::{Encoder, MAX_HEADER, Params};
 use crate::meter::Levels;
 #[cfg(feature = "preroll")]
 use crate::preroll::{PreRoll, keep_samples};
-use crate::ring::{Write, WriteBehind};
+use crate::ring::{SECTOR, Write, WriteBehind};
 use crate::wav::{Cue, CueKind};
 
 /// Header rewrite period.
@@ -40,6 +45,11 @@ pub const CARD_RESERVE: u64 = 1 << 20;
 /// Allowance for the last clusters and the closing chunks in the card-full
 /// check.
 pub const CLOSE_MARGIN: u64 = 64 * 1024;
+/// No file grows longer: FAT's limit is 4 GiB, and programs that take a WAV
+/// file's sizes as signed stop at 2 GiB.
+pub const FILE_MAX: u64 = 2 << 30;
+/// The next file is wanted this long before a split.
+pub const SPLIT_AHEAD_MS: u64 = 3_000;
 /// Cue points kept (marks and dropouts).
 pub const MAX_CUES: usize = 32;
 /// A failing write is retried this often before the recording stops.
@@ -63,7 +73,7 @@ pub enum StopReason {
     User,
     /// The developer command's duration.
     TimeLimit,
-    /// Automatic split: a new file follows.
+    /// Automatic split: the next file goes on ([`Ended`]).
     Split,
     /// Less than [`CARD_RESERVE`] left.
     CardFull,
@@ -80,6 +90,8 @@ pub struct Config {
     pub limit_ms: Option<u64>,
     /// Split after this long.
     pub split_ms: Option<u64>,
+    /// Split before the file is this long ([`FILE_MAX`]).
+    pub file_max: u64,
     /// Write-behind ring: capacity, preferred write, latency bound.
     pub ring_bytes: usize,
     pub chunk: usize,
@@ -114,7 +126,24 @@ pub struct Status {
     pub write_errors: u32,
 }
 
-/// The session (≈ 500 B) over its two buffers: the encoder's block buffer
+/// A file that a split ended.
+#[derive(Clone, Copy, Debug)]
+pub struct Ended {
+    header: [u8; MAX_HEADER],
+    header_len: usize,
+    /// How it ended (`produced`: its length).
+    pub status: Status,
+}
+
+impl Ended {
+    /// Its final header, for file offset 0.
+    #[must_use]
+    pub fn header(&self) -> &[u8] {
+        self.header.get(..self.header_len).unwrap_or(&[])
+    }
+}
+
+/// The session (≈ 800 B) over its two buffers: the encoder's block buffer
 /// `B` ([`crate::encoder::BUF_SAMPLES`] samples) and one encoded block of
 /// scratch `S` ([`crate::encoder::MAX_BLOCK_BYTES`] bytes).
 pub struct Session<B, S> {
@@ -137,6 +166,10 @@ pub struct Session<B, S> {
     write_errors: u32,
     /// Free bytes on the card when the file was opened.
     card_free: u64,
+    /// The file before this one, until the writer has changed files.
+    ended: Option<Ended>,
+    /// Frames in the files before this one.
+    before: u64,
     /// Frames the session considers written into the stream (encoded +
     /// buffered) — the time position for cue points.
     position: u64,
@@ -189,6 +222,8 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
             header_ms: now_ms,
             write_errors: 0,
             card_free,
+            ended: None,
+            before: 0,
             position: 0,
             #[cfg(feature = "preroll")]
             queue: None,
@@ -388,6 +423,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
     /// Encode the waiting block into the ring, or drop it if it might not
     /// fit.
     fn flush_block(&mut self, now_ms: u64, sink: Sink<'_>) {
+        if self.enc.buffered() == 0 {
+            // Nothing to drop either.
+            return;
+        }
         if self.ring.free() < self.enc.max_block_bytes().min(self.ring.capacity()) {
             let f = self.enc.discard();
             self.dropped(f as u64, true);
@@ -402,6 +441,13 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
     /// One captured block (interleaved, the session's channels), processed
     /// in place. While paused only the meter runs.
     pub fn feed(&mut self, block: &mut [i16], now_ms: u64, sink: Sink<'_>) {
+        self.take(block, now_ms, sink);
+        if self.split_in(0) {
+            self.split(now_ms, sink);
+        }
+    }
+
+    fn take(&mut self, block: &mut [i16], now_ms: u64, sink: Sink<'_>) {
         let keep = self.chain.process(block);
         #[cfg(feature = "preroll")]
         if self.queue.is_some() {
@@ -473,12 +519,9 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
         if self.stop.is_some() {
             return self.stop;
         }
-        let e = self.elapsed_ms();
+        let e = (self.before + self.position + self.owed()) * 1000 / u64::from(self.cfg.params.rate.max(1));
         if self.cfg.limit_ms.is_some_and(|l| e >= l) {
             return Some(StopReason::TimeLimit);
-        }
-        if self.cfg.split_ms.is_some_and(|l| e >= l) {
-            return Some(StopReason::Split);
         }
         // What the file will take: produced, the next block, and room for
         // cluster rounding and the closing chunks.
@@ -487,6 +530,93 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
             return Some(StopReason::CardFull);
         }
         None
+    }
+
+    /// The file is to end within `ms` (0: now).
+    fn split_in(&self, ms: u64) -> bool {
+        let ahead = u64::from(self.cfg.params.bytes_per_second()) * ms / 1000;
+        self.state == State::Recording
+            && self.stop.is_none()
+            && (self.cfg.split_ms.is_some_and(|l| self.elapsed_ms() + ms >= l)
+                || self.ring.produced() + self.enc.max_block_bytes() as u64 + CLOSE_MARGIN + ahead
+                    >= self.cfg.file_max)
+    }
+
+    /// The next file will be wanted in a moment ([`SPLIT_AHEAD_MS`]): a good
+    /// time to make it.
+    #[must_use]
+    pub fn split_soon(&self) -> bool {
+        self.ended.is_none() && self.split_in(SPLIT_AHEAD_MS)
+    }
+
+    /// End the file and start the next one behind it in the ring, if there is
+    /// room for that (else at the next block). What waits in the queue goes
+    /// to the next one.
+    fn split(&mut self, now_ms: u64, sink: Sink<'_>) {
+        let next = MAX_HEADER + SECTOR;
+        let trailer = |s: &Self| s.enc.trailer_len(s.cues.get(..s.ncues).unwrap_or(&[]));
+        let least = self.enc.max_block_bytes() + next;
+        let need = (least + trailer(self)).min(self.ring.capacity()).max(least);
+        if self.ended.is_some() || self.ring.seam() || self.ring.free() < need {
+            return;
+        }
+        self.flush_block(now_ms, sink);
+        // Marks on audio that is still in the queue go along with it.
+        let (cues, n, at) = (self.cues, self.ncues, self.position);
+        self.ncues = cues.iter().take(n).take_while(|c| u64::from(c.frame) < at.max(1)).count();
+        let later = cues.get(self.ncues..n).unwrap_or(&[]);
+        if self.ring.free() < trailer(self) + next {
+            // (A ring of hardly more than a block: the audio matters more.)
+            self.ncues = 0;
+        }
+        self.tail(now_ms, sink);
+        let mut header = [0u8; MAX_HEADER];
+        let t = u32::try_from(trailer(self)).unwrap_or(0);
+        let header_len = self.enc.header(&mut header, t);
+        let status =
+            Status { state: State::Done, stop: Some(StopReason::Split), frames: at, ..self.status() };
+        if !self.ring.cut() {
+            return;
+        }
+        self.ended = Some(Ended { header, header_len, status });
+        // The caller says what the card has when it has made the file.
+        self.card_free = self.card_free.saturating_sub(status.produced + CLOSE_MARGIN);
+        self.enc.restart();
+        self.before += self.position;
+        (self.position, self.ncues, self.marks, self.dropouts) = (0, 0, 0, 0);
+        for (to, c) in self.cues.iter_mut().zip(later) {
+            *to = Cue { frame: c.frame.saturating_sub(u32::try_from(at).unwrap_or(u32::MAX)), kind: c.kind };
+            self.ncues += 1;
+        }
+        (self.dropping, self.dropped_blocks, self.dropped_frames, self.lost_frames) = (false, 0, 0, 0);
+        self.begin(now_ms, sink);
+    }
+
+    /// The file a split ended, once all of it is on the card: write its
+    /// header, close it, open the next one, say so ([`Session::next_file`]).
+    /// No write is handed out before that.
+    #[must_use]
+    pub fn ended(&self) -> Option<&Ended> {
+        self.ended.as_ref().filter(|_| self.ring.at_seam())
+    }
+
+    /// The next file is open, with so much free on the card; `None`: it could
+    /// not be made, and the recording ends with the file before.
+    pub fn next_file(&mut self, card_free: Option<u64>) {
+        self.ended = None;
+        if let Some(free) = card_free {
+            self.card_free = free;
+            self.ring.go_on();
+        } else {
+            self.stop = Some(StopReason::CardError);
+            self.state = State::Done;
+        }
+    }
+
+    /// Free bytes on the card when the file was opened.
+    #[must_use]
+    pub fn card_free(&self) -> u64 {
+        self.card_free
     }
 
     /// Stop: encode what waits, add the closing chunks. Then drain the
@@ -558,6 +688,8 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
         // write would put the placeholder back over the rewrite.
         matches!(self.state, State::Recording | State::Paused)
             && now_ms.saturating_sub(self.header_ms) >= HEADER_EVERY_MS
+            // (At a seam the file on the card is the one before.)
+            && !self.ring.seam()
             && self.ring.written() >= self.enc.header_len() as u64
     }
 

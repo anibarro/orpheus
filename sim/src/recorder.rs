@@ -15,7 +15,7 @@ use orpheus_rec::monitor::{self, Monitor};
 use orpheus_rec::name::{self, Stamp};
 use orpheus_rec::preroll::{PreRoll, bytes_for, keep_samples};
 use orpheus_rec::reserve::Reserve;
-use orpheus_rec::session::{Config, Session, State, StopReason};
+use orpheus_rec::session::{Config, FILE_MAX, Session, State, StopReason};
 
 use crate::media::Media;
 
@@ -46,6 +46,10 @@ pub struct SimRecorder {
     session: Option<Box<Session<Vec<i16>, Vec<u8>>>>,
     ring: Vec<u8>,
     file: Option<File>,
+    /// The file a split will go on in, made a little before.
+    next: Option<(File, String)>,
+    /// The longest a file gets (tests: less).
+    pub file_max: u64,
     path: String,
     pub name: String,
     pub ended: Option<RecEnd>,
@@ -82,6 +86,8 @@ impl Default for SimRecorder {
             session: None,
             ring: vec![0; RING],
             file: None,
+            next: None,
+            file_max: FILE_MAX,
             path: String::new(),
             name: String::new(),
             ended: None,
@@ -211,6 +217,59 @@ impl SimRecorder {
         self.events.push(rec_event::STATE);
     }
 
+    /// A new file in the folder: dated, or the first free counter; `-2`… if
+    /// the name is taken.
+    fn create(&self, s: &RecSettings, media: &mut Media) -> Option<(File, String)> {
+        let vol = media.volume();
+        let _ = block_on(vol.create_dir(FOLDER));
+        let fm = (s.source == RecSource::Fm).then_some(self.fm_khz);
+        for k in 0..100 {
+            let (counter, suffix) = if self.when.is_some() { (0, k) } else { (k + 1, 0) };
+            let p = name::path(FOLDER, self.when, counter, fm, suffix, s.params.format.ext());
+            if !block_on(vol.exists(p.as_str())).unwrap_or(true) {
+                let f = block_on(vol.open(p.as_str(), OpenMode::CreateNew)).ok()?;
+                return Some((f, p.as_str().to_string()));
+            }
+        }
+        None
+    }
+
+    /// The final header, the room left over given back, the file closed.
+    fn close(&mut self, mut f: File, header: &[u8], media: &mut Media) {
+        let vol = media.volume();
+        if !header.is_empty() {
+            f.set_position(0);
+            let _ = block_on(vol.write(&mut f, header));
+        }
+        let size = f.size();
+        let _ = block_on(vol.set_len(&mut f, size));
+        let _ = block_on(vol.close(f));
+        let _ = block_on(vol.flush());
+        self.last_file = Some((self.path.clone(), size));
+        self.log.push(format!("saved {} {size}", self.path));
+    }
+
+    /// A split: the file before is all on the card, the recording goes on in
+    /// the next one.
+    fn change_files(&mut self, media: &mut Media) {
+        let (Some(ss), Some(s), Some(f)) = (&self.session, self.settings, self.file.take()) else { return };
+        let Some(e) = ss.ended().copied() else { return };
+        self.close(f, e.header(), media);
+        let next = self.next.take().or_else(|| self.create(&s, media));
+        let free = next.is_some().then(|| block_on(media.volume().free_bytes()).unwrap_or(0));
+        if let Some((f, path)) = next {
+            self.name = path.rsplit('/').next().unwrap_or("").to_string();
+            self.log.push(format!("start {path}"));
+            (self.file, self.path) = (Some(f), path);
+        }
+        self.card_free = free.unwrap_or(0);
+        self.reserve = Reserve::new(s.params.bytes_per_second(), self.card_free);
+        if let Some(ss) = self.session.as_mut() {
+            ss.next_file(free);
+        }
+        self.events.push(rec_event::STATE);
+    }
+
     /// Start a recording (`fm_khz`: the station, when recording FM).
     pub fn start(&mut self, s: RecSettings, media: &mut Media, when: Option<Stamp>, fm_khz: Option<u32>) {
         if self.phase.is_recording() {
@@ -223,39 +282,17 @@ impl SimRecorder {
         }
         self.fm_khz = fm_khz.unwrap_or(0);
         self.when = when;
-        let vol = media.volume();
-        let _ = block_on(vol.create_dir(FOLDER));
-        // The name: dated, or the first free counter; `-2`… if taken.
-        let mut path = String::new();
-        for suffix in 0..100 {
-            let counter = if when.is_none() { suffix + 1 } else { 0 };
-            let p = name::path(
-                FOLDER,
-                when,
-                counter,
-                fm_khz,
-                if when.is_some() { suffix } else { 0 },
-                s.params.format.ext(),
-            );
-            if !block_on(vol.exists(p.as_str())).unwrap_or(true) {
-                path = p.as_str().to_string();
-                break;
-            }
-        }
-        let Ok(f) = (if path.is_empty() {
-            Err(())
-        } else {
-            block_on(vol.open(&path, OpenMode::CreateNew)).map_err(|_| ())
-        }) else {
+        let Some((f, path)) = self.create(&s, media) else {
             self.end(RecEnd::NoCard);
             return;
         };
-        self.card_free = block_on(vol.free_bytes()).unwrap_or(0);
+        self.card_free = block_on(media.volume().free_bytes()).unwrap_or(0);
         let cfg = Config {
             params: s.params,
             chain: s.chain,
             limit_ms: None,
             split_ms: (s.split_min > 0).then(|| u64::from(s.split_min) * 60_000),
+            file_max: self.file_max,
             ring_bytes: if self.pre.is_some() { RING_PRE } else { RING },
             chunk: if self.pre.is_some() { 4 * 1024 } else { 16 * 1024 },
             max_wait_ms: 1_000,
@@ -319,6 +356,20 @@ impl SimRecorder {
         if self.now < self.stall_until {
             return;
         }
+        self.writes(media);
+        if self.session.as_ref().is_some_and(|ss| ss.ended().is_some()) {
+            self.change_files(media);
+            self.writes(media);
+        }
+        if self.next.is_none()
+            && self.session.as_ref().is_some_and(|ss| ss.split_soon())
+            && let Some(s) = self.settings
+        {
+            self.next = self.create(&s, media);
+        }
+    }
+
+    fn writes(&mut self, media: &mut Media) {
         let (Some(ss), Some(f)) = (self.session.as_mut(), self.file.as_mut()) else { return };
         let vol = media.volume();
         while let Some(w) = ss.next_write(self.now) {
@@ -361,22 +412,21 @@ impl SimRecorder {
             let ring = &mut self.ring;
             ss.work(4_096, self.now, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
         }
-        let (Some(mut ss), Some(mut f)) = (self.session.take(), self.file.take()) else { return };
-        let vol = media.volume();
-        if ss.state() != State::Done {
-            let mut h = [0u8; MAX_HEADER];
-            let n = ss.final_header(&mut h);
-            f.set_position(0);
-            let _ = block_on(vol.write(&mut f, &h[..n]));
+        let Some(mut ss) = self.session.take() else { return };
+        let mut h = [0u8; MAX_HEADER];
+        let failed = ss.state() == State::Done;
+        let n = if failed { 0 } else { ss.final_header(&mut h) };
+        // (None: a split found no next file.)
+        if let Some(f) = self.file.take() {
+            self.close(f, &h[..n], media);
         }
-        let size = f.size();
-        let _ = block_on(vol.set_len(&mut f, size));
-        let _ = block_on(vol.close(f));
-        let _ = block_on(vol.flush());
+        if let Some((f, path)) = self.next.take() {
+            // Made for a split that did not come.
+            let _ = block_on(media.volume().close(f));
+            let _ = block_on(media.volume().remove(&path));
+        }
         media.refresh();
         media.learn(FOLDER);
-        self.last_file = Some((self.path.clone(), size));
-        self.log.push(format!("saved {} {size}", self.path));
         self.phase = if self.adc.is_some() { RecPhase::Armed } else { RecPhase::Off };
         // Back to meters only.
         if let Some((p, c)) = ss.take_pre() {
@@ -448,12 +498,7 @@ impl SimRecorder {
                     self.events.push(rec_event::STATE);
                 }
                 if let Some(why) = ss.due_stop() {
-                    let split = why == StopReason::Split;
                     self.stop(why, media);
-                    if split {
-                        let when = self.when;
-                        self.start(s, media, when, (self.fm_khz > 0).then_some(self.fm_khz));
-                    }
                 }
             }
         }

@@ -194,6 +194,8 @@ then passed with it).
 | exFAT entry set over two sectors (1 of 16): a power cut between them, and the file was gone | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_exfat_entry_set_parted_by_a_power_cut`, `regress_exfat_set_of_another_computer_parted_by_a_power_cut` | new, R |
 | FAT12 entry over two sectors half written: a link into another file | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_fat12_entry_parted_by_a_power_cut` | new, R |
 | A folder's later sector could reach the card before the one with its end mark: after a power cut the next new file brought unfinished entries back | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_folder_sectors_reached_the_card_in_the_wrong_order` | new, R |
+| A recording that reached the file system's limit (4 GiB on FAT) stopped with a card error and without its last header; on exFAT it went on past what a WAV header can say | 12-26 | AU-13c | `crates/orpheus-rec/tests/roundtrip.rs::regress_a_recording_at_the_file_limit_stopped_with_a_card_error` | new |
+| A recording stopped before any audio, with a mark in it, played its marks as 33 samples of noise | 12-26 | AU-13c | `crates/orpheus-rec/tests/roundtrip.rs::regress_an_empty_recording_played_its_marks` | new |
 | Writing a file into gaps read one FAT sector for each block (the chain walked from its start): about a million reads for 512 MB | 12-26 | FS-CUT | `crates/orpheus-fs/tests/write_cost.rs` (limit of the reads) | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)

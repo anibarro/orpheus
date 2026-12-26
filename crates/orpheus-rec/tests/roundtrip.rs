@@ -10,7 +10,7 @@ use orpheus_rec::adpcm::AdpcmEncoder;
 use orpheus_rec::chain::ChainConfig;
 use orpheus_rec::encoder::{BUF_SAMPLES, Format, MAX_BLOCK_BYTES, MAX_HEADER, Params};
 use orpheus_rec::fake::{FakeAdc, Signal};
-use orpheus_rec::session::{Config, Session, State, StopReason};
+use orpheus_rec::session::{Config, FILE_MAX, Session, State, StopReason};
 
 fn decode<'a, D: Decoder<'a>>(file: &[u8], arena: &'a mut Vec<u8>) -> (StreamInfo, Vec<i32>) {
     let mut src = SliceSource::new(file);
@@ -53,6 +53,9 @@ struct Rig {
     now: u64,
     /// Every sample fed (after the chain).
     fed: Vec<i16>,
+    /// Files that splits ended.
+    files: Vec<Vec<u8>>,
+    no_more_files: bool,
 }
 
 impl Rig {
@@ -62,6 +65,7 @@ impl Rig {
             chain,
             limit_ms: None,
             split_ms: None,
+            file_max: FILE_MAX,
             ring_bytes,
             chunk: 8192,
             max_wait_ms: 500,
@@ -72,6 +76,22 @@ impl Rig {
             file: Vec::new(),
             now: 0,
             fed: Vec::new(),
+            files: Vec::new(),
+            no_more_files: false,
+        };
+        let ring = &mut r.ring;
+        r.s.begin(0, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
+        r
+    }
+
+    /// Start again with another configuration.
+    fn with(self, f: impl FnOnce(&mut Config)) -> Rig {
+        let mut cfg = *self.s.config();
+        f(&mut cfg);
+        let mut r = Rig {
+            s: Session::new(cfg, 1 << 30, 0, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]),
+            file: Vec::new(),
+            ..self
         };
         let ring = &mut r.ring;
         r.s.begin(0, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
@@ -98,6 +118,13 @@ impl Rig {
             if !ok {
                 break;
             }
+        }
+        if let Some(e) = self.s.ended() {
+            let h = e.header().to_vec();
+            self.rewrite_header(&h);
+            self.files.push(std::mem::take(&mut self.file));
+            self.s.next_file((!self.no_more_files).then_some(1 << 30));
+            self.writes(ok);
         }
     }
 
@@ -305,6 +332,7 @@ fn marks_pause_limit_and_card_full() {
         chain: ChainConfig::default(),
         limit_ms: Some(2_000),
         split_ms: None,
+        file_max: FILE_MAX,
         ring_bytes: 16 * 1024,
         chunk: 4096,
         max_wait_ms: 500,
@@ -346,40 +374,82 @@ fn marks_pause_limit_and_card_full() {
     assert_eq!(stopped, Some(StopReason::CardFull));
 }
 
-/// VER-13: Recording › Auto-split (0x0807; `split_ms` from its minutes):
-/// with a split time the session asks to end the file there (the app
-/// starts the next one); without, the same recording runs on.
+/// VER-13: Recording › Auto-split (0x0807; `split_ms` from its minutes): the
+/// next file starts there; without, the same recording runs on.
 #[test]
 fn split_ends_the_file_at_the_split_time() {
     let run = |split_ms: Option<u64>| {
-        let cfg = Config {
-            params: params(8_000, 1, Format::Wav, 0),
-            chain: ChainConfig::default(),
-            limit_ms: None,
-            split_ms,
-            ring_bytes: 16 * 1024,
-            chunk: 4096,
-            max_wait_ms: 500,
-        };
-        let mut s = Session::new(cfg, 1 << 30, 0, vec![0i16; BUF_SAMPLES], vec![0u8; MAX_BLOCK_BYTES]);
-        let mut ring = vec![0u8; 16 * 1024];
-        let mut sink = |at: usize, b: &[u8]| ring[at..at + b.len()].copy_from_slice(b);
-        s.begin(0, &mut sink);
+        let mut r = Rig::new(params(8_000, 1, Format::Wav, 0), ChainConfig::default(), 32 * 1024);
+        r = r.with(|c| c.split_ms = split_ms);
         let mut adc = FakeAdc::new(8_000, 1, Signal::Noise(1000), 1);
-        let mut b = [0i16; 160];
-        let mut t = 0;
-        while s.due_stop().is_none() && t < 5_000 {
-            adc.fill(&mut b);
-            s.feed(&mut b, t, &mut sink);
-            while s.next_write(t).is_some() {
-                s.written(true, t);
-            }
-            t += 20;
-        }
-        (s.due_stop(), s.elapsed_ms())
+        r.record(&mut adc, 5_000, 160);
+        r.close(StopReason::User);
+        let mut n: Vec<usize> = r.files.iter().map(|f| decode_any(Format::Wav, f).1.len()).collect();
+        n.push(decode_any(Format::Wav, &r.file).1.len());
+        n
     };
-    assert_eq!(run(Some(2_000)), (Some(StopReason::Split), 2_000));
-    assert_eq!(run(None), (None, 5_000));
+    assert_eq!(run(Some(2_000)), [16_000, 16_000, 8_000]);
+    assert_eq!(run(None), [40_000]);
+}
+
+/// Found on 2026-12-26: a recording that reached FAT's 4 GiB stopped with a
+/// card error and without its last header; on exFAT it went on past what a WAV
+/// header can say. Now no file passes 2 GiB: the next one goes on without a
+/// gap, in every format. (Here the limit is 200 KB.)
+#[test]
+fn regress_a_recording_at_the_file_limit_stopped_with_a_card_error() {
+    for format in [Format::Wav, Format::Adpcm, Format::Flac] {
+        for channels in [1, 2] {
+            const MOST: u64 = 200_000;
+            let mut r = Rig::new(params(48_000, channels, format, 1), ChainConfig::default(), 40 * 1024);
+            r = r.with(|c| c.file_max = MOST);
+            let mut adc = FakeAdc::new(48_000, channels, Signal::Noise(9000), 3);
+            r.record(&mut adc, 1_000, 960);
+            r.s.mark();
+            r.record(&mut adc, 9_000, 960);
+            assert_eq!(r.s.due_stop(), None);
+            r.close(StopReason::User);
+            let last = std::mem::take(&mut r.file);
+            r.files.push(last);
+            assert!(r.files.len() >= 2, "{format:?}: {} files", r.files.len());
+            let mut all = Vec::new();
+            for f in &r.files {
+                assert!((f.len() as u64) < MOST, "{format:?}: {} bytes", f.len());
+                all.extend(decode_any(format, f).1);
+            }
+            assert_eq!(r.s.status().dropouts, 0);
+            if format == Format::Adpcm {
+                // (Its last block in each file is filled up.)
+                assert!(all.len() >= r.fed.len());
+            } else {
+                assert!(all.iter().map(|&x| x as i16).eq(r.fed.iter().copied()), "{format:?}: a gap");
+            }
+        }
+    }
+}
+
+/// Found on 2026-12-25: a recording stopped before any audio, with a mark in
+/// it, played 33 samples of noise: its marks, read as audio.
+#[test]
+fn regress_an_empty_recording_played_its_marks() {
+    for format in [Format::Wav, Format::Adpcm, Format::Flac] {
+        let mut r = Rig::new(params(44_100, 1, format, 0), ChainConfig::default(), 32 * 1024);
+        r.s.mark();
+        r.close(StopReason::User);
+        assert_eq!(decode_any(format, &r.file).1.len(), 0, "{format:?}");
+    }
+}
+
+/// The next file cannot be made: the recording ends, the file before is whole.
+#[test]
+fn no_next_file_ends_the_recording() {
+    let mut r = Rig::new(params(8_000, 1, Format::Wav, 0), ChainConfig::default(), 32 * 1024);
+    r = r.with(|c| c.split_ms = Some(1_000));
+    r.no_more_files = true;
+    let mut adc = FakeAdc::new(8_000, 1, Signal::Noise(1000), 1);
+    r.record(&mut adc, 2_000, 160);
+    assert_eq!((r.s.state(), r.s.due_stop()), (State::Done, Some(StopReason::CardError)));
+    assert_eq!(decode_any(Format::Wav, &r.files[0]).1.len(), 8_000);
 }
 
 #[test]

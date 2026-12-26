@@ -159,16 +159,27 @@ impl<B> core::fmt::Debug for Encoder<B> {
 
 impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
     #[must_use]
-    pub fn new(p: Params, #[allow(unused_mut)] mut buf: B) -> Self {
+    pub fn new(p: Params, mut buf: B) -> Self {
         let p = Params { channels: p.channels.clamp(1, 2), ..p };
-        let kind = match p.format {
+        let kind = Self::start(p, &mut buf);
+        Encoder { p, kind, buf, fill: 0, frames: 0, bytes: 0 }
+    }
+
+    /// Start the next file with the same settings (what waits is forgotten).
+    pub fn restart(&mut self) {
+        self.kind = Self::start(self.p, &mut self.buf);
+        (self.fill, self.frames, self.bytes) = (0, 0, 0);
+    }
+
+    #[allow(unused_variables)]
+    fn start(p: Params, buf: &mut B) -> Kind {
+        match p.format {
             Format::Wav => Kind::Pcm,
             Format::Adpcm => Kind::Adpcm(AdpcmEncoder::new(p.rate, p.channels)),
             Format::Flac => Kind::Flac(FlacEncoder::new(p.rate, p.channels, p.level)),
             #[cfg(feature = "voice")]
             Format::Speex => Kind::Speex(SpeexEncoder::new(p.level, buf.as_mut())),
-        };
-        Encoder { p, kind, buf, fill: 0, frames: 0, bytes: 0 }
+        }
     }
 
     #[must_use]
@@ -401,14 +412,17 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
         frames
     }
 
-    /// Bytes of the closing chunks for `cues` (WAV; FLAC has none). Speex:
-    /// the most its last page can take.
+    /// Bytes of the closing chunks for `cues` (WAV; FLAC has none, nor has a
+    /// file without audio: a player takes an empty `data` chunk for one a
+    /// power cut left open and plays what follows it). Speex: the most its
+    /// last page can take.
     #[must_use]
     pub fn trailer_len(&self, cues: &[Cue]) -> usize {
         match self.kind {
             Kind::Flac(_) => 0,
             #[cfg(feature = "voice")]
             Kind::Speex(x) => x.max_finish(),
+            _ if self.frames == 0 => 0,
             _ => wav::trailer_len(cues),
         }
     }
@@ -420,6 +434,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
             Kind::Flac(_) => 0,
             #[cfg(feature = "voice")]
             Kind::Speex(x) => x.finish(self.buf.as_mut(), self.frames, out),
+            _ if self.frames == 0 => 0,
             _ => wav::trailer(out, cues),
         }
     }

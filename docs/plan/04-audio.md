@@ -544,12 +544,26 @@ into a queue in front of the encoder (`preroll`: IMA ADPCM blocks of 256 B, two
 seconds: 16.6 KB at 16 kHz, 48.7 KB at 48 kHz). At the start, or when voice
 activation hears something, what it holds goes to the encoder first, so the
 file begins two seconds earlier; the time shown counts them. The same queue
-takes the audio while the card or the encoder is late, and holds it from one
-file to the next at an automatic split (no gap). The price: audio that waited
+takes the audio while the card or the encoder is late. The price: audio that waited
 in the queue went through ADPCM once (the two seconds, and what a late card
 delays); the rest goes to the encoder untouched. Its memory comes
 from the stream ring, which nothing uses while recording; at 48 kHz that leaves
 10 KiB for the write-behind ring (card writes of 4 KiB), at 16 kHz about 43 KiB.
+Two seconds in full quality do not fit: 64 KB at 16 kHz and 192 KB at 48 kHz, where
+queue and ring together have about 59 KB.
+
+*Splits* (2026-12-26, in every build): after the Auto split time, and always
+before a file is 2 GiB long (`FILE_MAX`: FAT's limit is 4 GiB, and programs that
+take a WAV file's sizes as signed stop at 2 GiB), the session ends the file and
+starts the next one with the next sample. The capture does not stop: both files
+go through the same write-behind ring, the new one from the next whole sector,
+and the writer changes files at the seam. The next file is made about three
+seconds ahead (and removed again if the recording is stopped before the split),
+so at the seam only the last header and the directory entry are written while
+the ring takes the audio; if the card is slower than the ring, that is a counted
+and marked dropout as anywhere else. At 48 kHz mono a WAV file is full after
+6 h 12 min. If the next file cannot be made, the recording ends with the card
+error message and the file before is complete.
 
 *Deadline.* One half of the capture ring must be taken before the next is
 full: 43 ms at 48 kHz and 128 ms at 16 kHz with pre-record, 85 and 256 ms

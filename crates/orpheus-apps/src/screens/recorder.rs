@@ -204,18 +204,24 @@ impl RecorderScreen {
         let sw = g.measure(src.as_str(), FontId::UiBold);
         g.text_in(w - sw - 4, 12, sw, src.as_str(), FontId::UiBold, acc, Align::Right);
         let c = g.c(role);
-        let text = l.get(label);
-        let mut label = StrBuf::<32>::new();
-        label.push_str(text);
-        if h.pre {
-            label.push_str(" −2 s");
-        }
+        let label = l.get(label);
         let mut room = w - sw - 24;
         if h.monitor {
             room -= 14;
             g.icon(w - sw - 20, 2, &orpheus_ui::icons::HEADPHONES, acc);
         }
-        g.text_in(16, 12, room, label.as_str(), FontId::Ui, c, Align::Left);
+        #[cfg(feature = "voice-rec")]
+        if h.pre {
+            // Always whole; the state gives way.
+            let mut tag = StrBuf::<16>::new();
+            tag.push_str(" ");
+            tag.push_str(l.get(Str::PreTag));
+            let tw = g.measure(tag.as_str(), FontId::Ui);
+            room -= tw;
+            let x = 16 + g.measure(label, FontId::Ui).min(room);
+            g.text_in(x, 12, tw, tag.as_str(), FontId::Ui, c, Align::Left);
+        }
+        g.text_in(16, 12, room, label, FontId::Ui, c, Align::Left);
         let mut t = StrBuf::<12>::new();
         push_hms(&mut t, h.secs);
         draw_big_time(g, 41, t.as_str());

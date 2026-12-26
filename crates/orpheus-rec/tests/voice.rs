@@ -9,7 +9,7 @@ use orpheus_rec::chain::{Chain, ChainConfig};
 use orpheus_rec::encoder::{BUF_SAMPLES, Format, MAX_BLOCK_BYTES, MAX_HEADER, Params};
 use orpheus_rec::fake::{FakeAdc, Signal};
 use orpheus_rec::preroll::{BLOCK_SAMPLES, PreRoll, bytes_for, keep_samples};
-use orpheus_rec::session::{Config, Session, State, StopReason};
+use orpheus_rec::session::{Config, FILE_MAX, Session, State, StopReason};
 
 fn decode<'a, D: Decoder<'a>>(file: &[u8], arena: &'a mut Vec<u8>) -> Vec<i16> {
     let mut src = SliceSource::new(file);
@@ -47,6 +47,8 @@ struct Rig {
     file: Vec<u8>,
     now: u64,
     stalled: bool,
+    /// Files that splits ended.
+    files: Vec<Vec<u8>>,
 }
 
 fn config(p: Params, chain: ChainConfig, ring: usize) -> Config {
@@ -55,6 +57,7 @@ fn config(p: Params, chain: ChainConfig, ring: usize) -> Config {
         chain,
         limit_ms: None,
         split_ms: None,
+        file_max: FILE_MAX,
         ring_bytes: ring,
         chunk: 4096,
         max_wait_ms: 500,
@@ -67,7 +70,14 @@ fn session(cfg: Config, now: u64) -> S {
 
 impl Rig {
     fn new(s: S, now: u64) -> Rig {
-        let mut r = Rig { ring: vec![0; s.config().ring_bytes], s, file: Vec::new(), now, stalled: false };
+        let mut r = Rig {
+            ring: vec![0; s.config().ring_bytes],
+            s,
+            file: Vec::new(),
+            now,
+            stalled: false,
+            files: vec![],
+        };
         let ring = &mut r.ring;
         r.s.begin(now, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
         r
@@ -82,6 +92,16 @@ impl Rig {
             self.file.resize(self.file.len().max(end), 0);
             self.file[w.file_at as usize..end].copy_from_slice(&self.ring[w.at..w.at + w.len]);
             self.s.written(true, self.now);
+        }
+        if !self.stalled
+            && let Some(e) = self.s.ended()
+        {
+            let mut f = std::mem::take(&mut self.file);
+            assert_eq!(f.len() as u64, e.status.produced);
+            f[..e.header().len()].copy_from_slice(e.header());
+            self.files.push(f);
+            self.s.next_file(Some(1 << 30));
+            self.write();
         }
     }
 
@@ -394,7 +414,8 @@ fn stop_with_a_full_queue_loses_nothing() {
     }
 }
 
-/// A split: the next file goes on with the next sample.
+/// A split: the next file goes on with the next sample, also when the card
+/// is late with it.
 #[test]
 fn a_split_has_no_gap() {
     let p = mono(16_000);
@@ -402,27 +423,24 @@ fn a_split_has_no_gap() {
     let (pre, chain) = armed(p, ChainConfig::default());
     let mut r = Rig::new(session(cfg, 0).with_pre(pre, chain), 0);
     let mut at = 0;
-    while r.s.due_stop().is_none() {
+    while r.files.is_empty() && r.s.ended().is_none() {
         r.feed(&ramp(at, 320));
         at += 320;
+        // The next file is late by 0.4 s of audio.
+        r.stalled = r.s.elapsed_ms() < 100;
     }
-    let ring = &mut r.ring;
-    r.s.finish(StopReason::Split, r.now, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
-    // 0.4 s of audio arrive while the first file closes and the next one is
-    // made.
+    r.stalled = true;
     r.feed(&ramp(at, 6_400));
     at += 6_400;
-    let one = wav(r.finish());
-    let (pre, chain) = r.s.take_pre().unwrap();
-    let mut r = Rig::new(session(cfg, 0).with_pre(pre, chain), 0);
+    r.stalled = false;
     r.feed(&ramp(at, 16_000));
     at += 16_000;
     let two = wav(r.finish());
+    let one = wav(&r.files[0]);
     assert_eq!(one.len() + two.len(), at);
     assert_eq!(one, ramp(0, one.len()));
     let want = ramp(one.len(), two.len());
-    let far =
-        want.iter().zip(&two).skip(300).map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs()).max().unwrap();
+    let far = want.iter().zip(&two).map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs()).max().unwrap();
     assert!(far < 400, "{far}");
 }
 

@@ -401,6 +401,7 @@ struct Head<'a> {
     stop: &'a [String],
     fits_with: &'a [String],
     starts_over: Option<&'a str>,
+    at_lines: Option<[u32; 2]>,
     budget: u32,
     /// The reach, for the comment.
     note: String,
@@ -426,6 +427,9 @@ fn block(h: &Head<'_>, sel: &Selection) -> String {
     };
     if !fits_with.is_empty() {
         list(&mut o, "fits_with", fits_with);
+    }
+    if let Some([a, b]) = h.at_lines {
+        let _ = writeln!(o, "at_lines = [{a}, {b}]");
     }
     if let Some(over) = h.starts_over {
         let _ = writeln!(o, "starts_over = {}", toml_str(over));
@@ -563,6 +567,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         stop: &stop,
         fits_with: &fits_with,
         starts_over: stored.and_then(|c| c.starts_over.as_deref()),
+        at_lines: stored.and_then(|c| c.at_lines),
         budget: lines,
         note: format!(
             "{} B ({} lines) of paged code are reachable from the roots",
@@ -756,7 +761,8 @@ mod tests {
         assert!(g.budget_lines.is_some_and(|b| b <= 15), "{:?}", g.budget_lines);
         assert!(at("play-fill") < at("games-io") && at("games-io") < at("dir-walk"));
         assert!(at("dir-walk") < at("flac-frame"));
-        assert_eq!(hot[at("flac-frame")].starts_over.as_deref(), Some("mp3-frame"));
+        assert!(hot[at("flac-frame")].at_lines.is_some());
+        assert_eq!(hot[at("flac-frame")].at_lines, hot[at("mp3-frame")].at_lines);
     }
 
     /// The working set and its `fits_with` clusters must fit the cache,
@@ -833,7 +839,7 @@ mod tests {
         assert!(!r.from.is_empty() && !r.stop.is_empty());
         assert_eq!(r.fits_with, ["synth-inner", "play-pcm"]);
         assert!(r.budget_lines.is_some_and(|b| b < CACHE_LINES), "{:?}", r.budget_lines);
-        assert_eq!(r.starts_over.as_deref(), Some("play-block"));
+        assert_eq!(r.at_lines.unwrap()[0], hot[at("play-block")].at_lines.unwrap()[0]);
         assert!(at("mp3-frame") < at("play-pcm") && at("play-pcm") < at("play-block"));
         assert!(at("flac-frame") < at("synth-render") && at("synth-render") < at("synth-inner"));
         for c in ["mp3-frame", "flac-frame"] {

@@ -779,8 +779,8 @@ driver exists because it is much faster than reboot cycles.
   callers among the reached), as literal name patterns, within `--lines`
   (default 8), skipping functions another cluster owns and names shared
   with one. `--write` replaces or appends the cluster in `hot.toml` with
-  its `from`, `stop`, `budget_lines` (and `fits_with`, `starts_over`
-  kept); without `--from` the stored roots are used, so a rebuild's
+  its `from`, `stop`, `budget_lines` (and `fits_with`, `at_lines`,
+  `starts_over` kept); without `--from` the stored roots are used, so a rebuild's
   cluster is regenerated with `hot --name NAME --write`.
 * **Line budget check** (`xtask stack`, and `--check` fails on it): for
   each cluster with `from`, the reachable paged code (not entering
@@ -796,13 +796,19 @@ driver exists because it is much faster than reboot cycles.
   lines in all, and paged 200–250 % of real time on the player
   (`regress_synth_working_set_over_the_cache`). The report line gives
   both (`… with its fits_with N of 32 cache lines`).
-* **`starts_over = "NAME"`** (pagelink): a cluster starts on the physical
-  line NAME starts on, the code window before it left empty (reported by
-  `cargo xtask build`; 7 KiB for `flac-frame` after `games-io` and
-  `dir-walk`). The playback clusters take all 32 physical lines,
-  so a chore's cluster that runs with `play-fill` goes between
-  `play-fill` and `flac-frame`, and `flac-frame` returns to `mp3-frame`'s
-  lines this way.
+* **`at_lines = [N, M]`** (pagelink, PG-4): a cluster takes physical lines N
+  to M (0–31; M < N: past line 31). It starts on N; longer than up to M, the
+  build fails. What the cluster before leaves up to N is filled with code of
+  no cluster, largest function first, so a place costs nothing; more than
+  16 KB left empty (no code left to fill it) fails the build too.
+  **`starts_over = "NAME"`** is the same with the line NAME starts on.
+  Before, those lines stayed empty and clusters of rare functions were
+  written by hand to fill them: 10 KB empty, 57 KB named, a function 16 B
+  longer opened a hole of 31 KB.
+* **Beside the playback**: a cluster that names `play-pcm` or `play-block`
+  in `fits_with` may take none of their lines; a test compares the
+  `at_lines` of hot.toml
+  (`hot_toml_lines_beside_the_playback_are_clear`).
 * **What it cannot measure**: the profile is a sample (500 PCs / 250
   faults per capture: a function under ~1 % of the time or faults may not
   appear; distinct-line counts of a thinned capture are lower bounds, take

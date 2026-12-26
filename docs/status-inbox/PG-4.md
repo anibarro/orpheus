@@ -83,6 +83,35 @@ handed to the picture scaler, 160 for the test picture, in the card task.
 Limits of the count: the host inlines differently, and code that only the
 firmware has is not in it (reading aloud: one change per pass, by reading).
 
+## Places in the code cache (2026-12-26)
+
+On `29847454` of `wp/device`. Host and link only; the player's figures come
+from the device worker.
+
+* **A cluster names its lines** (`at_lines` in hot.toml, first and last). The
+  build fails when it grows past them or when more than 16 KB stay empty
+  before it; what lies between two clusters is filled with loose code. The
+  four filling clusters are gone.
+* **Clear of `play-pcm` (18–22) and `play-block` (23–1)**: every decoder but
+  Opus and AAC, which do not fit beside them. New: `speex-frame` and
+  `speex-dsp`, `mp4-track`; Vorbis with its two functions per packet. The
+  other decoders start on line 8 and no longer meet a refill of the ring.
+* **The time stretch** (8 lines) has no clear place: its inner loops are on
+  5–7, the feeder on 29–1 over the part of `play_file` that opens a file.
+  Budgets: 3,072 B (2,974 used) and 5,120 B (4,984 used).
+* **`play-bits`** (2–6) also holds the header reads of a block, MP3's header
+  parser and `orpheus_dsp::decimate`; 184 B are free.
+
+| | `29847454` | With the places |
+|---|---|---|
+| Room for code | 48,136 B | 66,124 B |
+| Common code pages (112) | 107, 5 free | 104, 8 free |
+| Left empty in the code window | 10,240 B | 0 |
+| Resident, `.bss`, stack margin | 59,296 B, 139,752 B, 13,388 B | the same |
+
+`wav-fill` had cost 7 KB: it held `create_entry` (7,780 B, `[cold]`) in the
+code window.
+
 ## Per codec
 
 No decoder code is in a bank, cold parts included: MP3, FLAC, WAV, Vorbis,

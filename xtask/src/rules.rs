@@ -273,6 +273,13 @@ pub struct Cluster {
     /// lines with that one only (one decoder's frame code over another's).
     #[serde(default)]
     pub starts_over: Option<String>,
+    /// The physical code-cache lines (0–31) the cluster may take, first and
+    /// last (last < first: past line 31). It starts on the first; what the
+    /// cluster before leaves up to there is filled with code of no cluster.
+    /// Longer than that: the build fails. Not together with `starts_over`,
+    /// which only names the start, relative to another cluster.
+    #[serde(default)]
+    pub at_lines: Option<[u32; 2]>,
     /// Entry points of the code the cluster is for (`xtask hot`, symbol
     /// patterns): with them, `xtask stack --check` checks that the paged
     /// code reachable from them (not entering `stop`) and not in a

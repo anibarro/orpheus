@@ -175,6 +175,7 @@ then passed with it).
 | The WAV decoder was in no code cluster: the clock its files needed changed with every link | 12-25 | PG-4 | `xtask` `pagelink::tests::regress_wav_decoder_in_no_cluster`; `xtask stack --check` (the built layout) | new |
 | 96 kHz ALAC lost two halves a second at 144 MHz and stayed there: the governor went by idle time alone | 12-25 | PWR-2 | `orpheus-power` `governor::tests::regress_lost_halves_left_the_clock_where_it_was` | new |
 | Vorbis went from 192 to 288 MHz with a merge that did not touch it: its decoder was in no cluster and came to lie on `play-block`'s lines | 12-25 | PG-4 | `xtask` `pagelink` `regress_wav_decoder_in_no_cluster` (Vorbis no longer excepted), `xtask stack --check` on the built layout | new |
+| 10 KB of the code window stood empty before clusters with a fixed place, 57 KB of code was pinned to fill the rest; one function 16 B longer opened a hole of 31 KB that only a line of the log showed | 12-25 | PG-4 | `xtask` `pagelink::tests::regress_lines_before_a_placed_cluster_stood_empty` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

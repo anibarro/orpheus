@@ -200,7 +200,7 @@ impl RecorderScreen {
         }
         let mut src = StrBuf::<16>::new();
         source_label(&info, &mut src);
-        let acc = g.c(Role::Accent);
+        let acc = g.pal.accent_text();
         let sw = g.measure(src.as_str(), FontId::UiBold);
         g.text_in(w - sw - 4, 11, sw, src.as_str(), FontId::UiBold, acc, Align::Right);
         let c = g.c(role);
@@ -462,20 +462,7 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                 Nav::Stay
             }
             Event::Service(ServiceEvent::Other { kind: other::RECORDER, value: rec_event::ENDED }) => {
-                let s = match info.ended {
-                    Some(RecEnd::CardFull) => Str::RecCardFull,
-                    Some(RecEnd::CardError) => Str::RecCardError,
-                    Some(RecEnd::NoCard) => Str::NoCard,
-                    Some(RecEnd::NoSource) => Str::RecNoSource,
-                    _ => Str::RecSaved,
-                };
-                let mut t = StrBuf::<64>::new();
-                t.push_str(l.get(s));
-                let name = cx.svc.rec_name();
-                if s == Str::RecSaved && !name.is_empty() {
-                    t.push_str(" · ");
-                    t.push_str_or_ellipsis(name);
-                }
+                let t = ended_text(&info, cx.svc.rec_name(), l);
                 cx.ui.toast(t.as_str());
                 Nav::Stay
             }
@@ -660,5 +647,48 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                 d.say(l.get(Str::Monitor));
             }
         }
+    }
+}
+
+/// What the note at the end of a recording says: a recording that lost sound
+/// does not only say "Saved" (REC-FIX, 2026-12-26).
+fn ended_text(info: &RecInfo, name: &str, l: crate::strings::Lang) -> StrBuf<64> {
+    let s = match info.ended {
+        Some(RecEnd::CardFull) => Str::RecCardFull,
+        Some(RecEnd::CardError) => Str::RecCardError,
+        Some(RecEnd::NoCard) => Str::NoCard,
+        Some(RecEnd::NoSource) => Str::RecNoSource,
+        _ => Str::RecSaved,
+    };
+    let mut t = StrBuf::new();
+    t.push_str(l.get(s));
+    if matches!(s, Str::RecSaved | Str::RecCardFull) && info.drops > 0 {
+        t.push_str(" · ");
+        t.push_str(l.get(Str::RecGaps));
+        t.push(' ');
+        t.push_u32(info.drops);
+    }
+    if s == Str::RecSaved && !name.is_empty() {
+        t.push_str(" · ");
+        t.push_str_or_ellipsis(name);
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strings::Lang;
+
+    #[test]
+    fn a_recording_with_gaps_says_so_at_its_end() {
+        let text = |ended, drops| {
+            let i = RecInfo { ended: Some(ended), drops, ..RecInfo::default() };
+            ended_text(&i, "REC-0001.wav", Lang::ENGLISH)
+        };
+        assert_eq!(text(RecEnd::Saved, 0).as_str(), "Saved · REC-0001.wav");
+        assert_eq!(text(RecEnd::Saved, 2).as_str(), "Saved · Gaps: 2 · REC-0001.wav");
+        assert_eq!(text(RecEnd::CardFull, 1).as_str(), "Card full · recording saved · Gaps: 1");
+        assert_eq!(text(RecEnd::NoCard, 1).as_str(), Lang::ENGLISH.get(Str::NoCard));
     }
 }

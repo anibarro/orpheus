@@ -26,16 +26,17 @@ not keep up, "N dropped" appears instead; WAV files mark the gaps.
 | **Back** (not recording) | Leave the app |
 
 Recordings are always saved, also when the card fills up ("Card full ·
-recording saved"); a note names the file. Starting a recording stops the
-music; music or a USB function started while it records asks "Stop
-recording?" first. See also [keys](keys.md).
+recording saved"); a note names the file and counts the gaps, if the card was
+too slow and sound is missing ("Saved · Gaps: 2"). Starting a recording stops
+the music; music or a USB function started meanwhile asks "Stop recording?"
+first. See also [keys](keys.md).
 
 ## Menu
 
 | Item | Choices |
 |---|---|
-| **Format** | WAV (16-bit), WAV ADPCM (about a quarter of the size), FLAC (lossless), Speex* (for speech: 6 to 13 MB an hour) |
-| **Quality** | Voice (16 kHz), Standard (44.1 kHz) or High (48 kHz); the line under the meters shows the rate. With Speex always 16 kHz, and more or fewer bits for it |
+| **Format** | WAV (16-bit), WAV ADPCM (about a quarter of the size), FLAC (lossless), Speex* (for speech: 6 to 13 MB an hour). Battery saver records WAV instead of a format that needs a higher clock (WAV ADPCM instead of Speex) |
+| **Quality** | Voice (16 kHz), Standard (44.1 kHz) or High (48 kHz). Speex: always 16 kHz, with more or fewer bits |
 | **Auto gain** | On (the default) keeps the level even; off, Up/Down set it |
 | **Voice start** | Off, −50, −40, −30 dB: writes only while the sound is above the level, and 2 s after |
 | **Auto split** | Off, 15, 30, 60 min: then a new file starts |
@@ -55,20 +56,17 @@ folder, are in [Settings](settings.md) › Recording.
 become the beginning of the file, always in the quality of WAV ADPCM.
 
 **Monitor**: headphones close to the microphone can howl, so Recorder asks
-first and plays quietly. If it howls, Recorder switches it off ("Monitor howled");
-switch it off and on to try again. The recording is not changed.
+first and plays quietly. If it howls, Recorder switches it off ("Monitor
+howled"); the recording is not changed.
 
 ![Monitor question](../shots/recorder_monitor_ask_dark_latin.png)
 
 ## Files
 
 `/Recordings/REC-20261124-153012.wav` (date and time); `REC-0001.wav` and up
-while the clock is not set. FLAC files end in `.flac`, Speex files in
-`.spx`. Before a file
-reaches 2 GB (6 hours of WAV at High) the recording goes on in a new one,
-without a gap. The file's header
-is updated every 10 seconds, so a sudden power loss costs at most the
-last 10 seconds.
+while the clock is not set; FLAC files end in `.flac`, Speex files in `.spx`.
+Before 2 GB (6 hours of WAV at High) the recording goes on in a new file,
+without a gap. A sudden power loss costs at most the last 10 seconds.
 
 ## Recordings
 

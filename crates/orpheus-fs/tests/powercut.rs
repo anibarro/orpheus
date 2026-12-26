@@ -458,7 +458,7 @@ fn regress_rename_cut_off_loses_the_file() {
 #[test]
 fn regress_a_folder_grown_into_a_free_cluster() {
     let fmt = Fmt::Fat(32, 1, 64);
-    let dir = scratch("powercut-grow");
+    let dir = scratch("powercut-grow-folder");
     make_image(&dir.join("fs.img"), fmt);
     let files = |vol: &mut FVol<'_>, r: std::ops::Range<u32>| {
         block_on(async {

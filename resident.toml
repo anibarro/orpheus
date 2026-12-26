@@ -130,6 +130,11 @@ roots = [
     # from a build without it): called from the USB interrupt through
     # `usb::iso::set_handler`, one a millisecond each way.
     "?firmware::uac::on_packet",
+    # The MPU region the pager lends for the packets' code (02 §3.8): the
+    # change of table and region must not be cut by a page fault.
+    "?atj2157_hal::pager::lend_region",
+    "?atj2157_hal::pager::set_lent_region", # the same
+    "?atj2157_hal::pager::return_region", # the same
     # NOR program/erase run with interrupts masked while the chip is busy
     # and cannot be read: everything they reach (code and constants) must
     # be resident, or the pager reads a busy chip (2026-11-24: a settings
@@ -552,6 +557,16 @@ symbols = [
     "*orpheus_apps::screens::edit::*",
     "*orpheus_apps::screens::soundcard::*",
     "*orpheus_apps::screens::recorder::*",
+    # The USB sound card's device: set-up, class requests and what its
+    # screen asks for (thread mode, no deadline). Not its packets
+    # (resident) nor the card task's loop (`uac::converters`).
+    "?*firmware::usbdev::run_uac*", # feature `usb-audio`
+    "?*orpheus_usb::uac::desc::*", # the same feature
+    "?*orpheus_usb::uac::request::*", # the same
+    "?*orpheus_usb::uac::class::*", # the same
+    "?firmware::uac::init", # the same
+    "?firmware::uac::info", # the same
+    "?firmware::uac::request", # the same
     "*firmware::care::*",
 ]
 

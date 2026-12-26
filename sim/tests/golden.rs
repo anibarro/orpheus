@@ -205,6 +205,7 @@ fn sound_card_cases(add: &mut dyn FnMut(String, String)) {
         ("no_input", format!("set:0x1401=3 {}", open("both"))),
         ("waiting", "set:0x1405=1 goto:SoundCard wait:200 expect-screen:SoundCard".into()),
         ("ready", open("ready")),
+        ("failed", "set:uacbroken=1 set:0x1405=1 goto:SoundCard wait:200 expect-screen:SoundCard".into()),
         ("asleep", open("asleep")),
         ("play", format!("set:uacformat=44100/24 {}", open("play"))),
         ("both", format!("set:uacvolume=-12 {}", open("both"))),

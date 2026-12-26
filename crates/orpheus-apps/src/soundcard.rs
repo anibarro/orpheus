@@ -151,13 +151,16 @@ pub enum Phase {
     Active,
     /// The computer sleeps.
     Asleep,
+    /// The player could not offer the card (its code or its memory was not
+    /// to be had); not on.
+    Failed,
 }
 
 impl Phase {
     /// The card is offered to a computer.
     #[must_use]
     pub const fn is_on(self) -> bool {
-        !matches!(self, Phase::Off)
+        !matches!(self, Phase::Off | Phase::Failed)
     }
 }
 

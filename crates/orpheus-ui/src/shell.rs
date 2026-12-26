@@ -877,6 +877,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         {
             t.draw(g);
             self.toast_drawn = true;
+            // Two lines reach under the volume overlay, which stays on top.
+            self.volume_drawn &= t.rect().intersect(&VolumeOverlay::rect()).is_empty();
         }
         if let Some(v) = &self.volume
             && !self.volume_drawn

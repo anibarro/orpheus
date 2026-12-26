@@ -1088,7 +1088,8 @@ extern "C" fn main() -> ! {
     // Silent: digital volume 0 (`tone on` raises it to -30 dB).
     dac::power_up(48_000, 0);
     start_audio(48_000);
-    iso::set_handler(on_packet);
+    // SAFETY: this image pages nothing: all of it is resident.
+    unsafe { iso::set_handler(on_packet) };
 
     let driver = usb::Driver::new();
     let mut config = Config::new(dc::DEV_VID, dc::DEV_PID);

@@ -67,8 +67,23 @@ pub struct Setup {
 /// Bind the packet handler. It runs in the USB interrupt with the FIFO's
 /// number each time an open FIFO has a packet (OUT) or room for one (IN),
 /// and must empty or fill it: the interrupt is a level.
-pub fn set_handler(h: fn(usize)) {
-    HANDLER.store(h as usize, Ordering::Release);
+///
+/// # Safety
+/// `h` and all it calls stay in memory, executable and without page faults
+/// for as long as it is bound: resident code.
+pub unsafe fn set_handler(h: fn(usize)) {
+    bind(h as usize);
+}
+
+/// No handler any more, and no FIFO of its own: an interrupt that is
+/// pending still finds nothing to call.
+pub fn clear_handler() {
+    bind(0);
+    OWNED.store(0, Ordering::Release);
+}
+
+fn bind(h: usize) {
+    HANDLER.store(h, Ordering::Release);
 }
 
 fn out_bits(k: usize) -> u32 {
@@ -96,7 +111,8 @@ pub(super) fn service(pending: u32) -> u32 {
             if h == 0 {
                 GIMR1.set_bits(bits);
             } else {
-                // SAFETY: only `set_handler` stores here, always a `fn(usize)`.
+                // SAFETY: only `bind` stores here, always a `fn(usize)` that
+                // is in memory (`set_handler`).
                 let f: fn(usize) = unsafe { core::mem::transmute::<usize, fn(usize)>(h) };
                 f(k);
             }
@@ -163,6 +179,7 @@ pub fn share_in(k: usize, ep: u8, max_packet: u16) {
     });
 }
 
+#[inline(always)]
 fn stop(k: usize) {
     GIMR1.set_bits(out_bits(k) | in_bit(k));
     OWNED.fetch_and(!(1 << k), Ordering::AcqRel);
@@ -173,7 +190,15 @@ fn stop(k: usize) {
 }
 
 /// Close FIFO `k`: its interrupt masked, its DMA stopped, disabled.
+#[inline(never)]
 pub fn close(k: usize) {
+    close_inlined(k);
+}
+
+/// [`close`] as part of its caller: a packet handler that is an overlay
+/// has a copy of its own, thread mode's is paged.
+#[inline(always)]
+pub fn close_inlined(k: usize) {
     if k < FIFOS {
         critical_section::with(|_| stop(k));
     }

@@ -563,10 +563,13 @@ async fn capture(
                         l.stop();
                         break;
                     }
-                    // The sound card (M16) waits for the idle loop.
+                    // The sound card (M16) waits for the idle loop. (Sent
+                    // from a function of its own: 60 B of it here made the
+                    // cluster `tape-work` a line longer, and 31 KB of the
+                    // code window stayed empty after it.)
                     #[cfg(feature = "usb-audio")]
                     Cmd::SoundCard => {
-                        let _ = REQ.try_send(c);
+                        crate::rec::sound_card_next();
                         l.stop();
                         break;
                     }

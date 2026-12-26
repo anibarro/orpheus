@@ -549,6 +549,16 @@ symbols = [
     "*orpheus_apps::screens::steps::*",
     "*orpheus_apps::screens::edit::*",
     "*orpheus_apps::screens::soundcard::*",
+    # The USB sound card's device: set-up, class requests and what its
+    # screen asks for (thread mode, no deadline). Not its packets
+    # (resident) nor the card task's loop (`uac::converters`).
+    "?*firmware::usbdev::run_uac*",
+    "?*orpheus_usb::uac::desc::*",
+    "?*orpheus_usb::uac::request::*",
+    "?*orpheus_usb::uac::class::*",
+    "?firmware::uac::init",
+    "?firmware::uac::info",
+    "?firmware::uac::request",
     "*firmware::care::*",
 ]
 

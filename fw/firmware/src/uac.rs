@@ -8,7 +8,7 @@
 //!   of the ADC's (`orpheus_usb::uac`);
 //! * the **USB task** runs the device (`usbdev::run_uac`): descriptors,
 //!   class requests ([`Port`]), media keys ([`keys_pump`]);
-//! * the **card task** lends the memory and keeps the converters ([`run`]):
+//! * the **card task** lends the memory and runs the converters ([`run`]):
 //!   the DAC's DMA round the ring, the ADC while something wants it, and
 //!   every 2 ms a look at the ring, so that it fades out when the computer
 //!   stops sending. It lays the player's own voices over the computer's
@@ -16,10 +16,29 @@
 //!   the DAC's volume.
 //!
 //! **Memory.** Nothing here is static but flags. While no music plays the
-//! decoder's arena is idle: [`run`] cuts a [`Block`] off it, hands it to
-//! the USB task and takes it back when the personality ends; card requests
-//! of the screens go on being served beside it. The DAC's ring is the
-//! first 4 KiB of the PCM ring in SRAM3, also the card task's.
+//! mode pool is idle: the card task lends its first bytes
+//! (`Use::SoundCard`) to the USB task, which puts a [`Block`] there
+//! ([`open`]), and gets them back when the personality has ended
+//! ([`give_back`]). With the rest it goes on serving the screens' requests,
+//! playlists' jobs and Books. The DAC's ring is the first 4 KiB of the PCM
+//! ring in SRAM3, the card task's.
+//!
+//! **Who may use the block.** The USB task has the lease; the interrupt and
+//! the card task reach the block through [`ENGINE`], which is set after the
+//! block is written and cleared by the card task when its converters have
+//! stopped. Only then does the USB task drop the lease. The two tasks take
+//! turns ([`REPLY`], [`TURN`]):
+//!
+//! ```text
+//! USB   borrow ──────► (lease) open ──► ....run.... device gone ► give_back ──────► lease dropped
+//! card         lend ►           start ►  requests                          stop ►  reclaim
+//! ```
+//!
+//! **Two copies.** The packet handler is resident now and becomes an overlay
+//! (02 §3.8): nothing in thread mode or in a task may call into it. What
+//! both sides need exists twice, once in the input sections
+//! `.text.ovl_uac.*` (the names also keep the linker from folding the two
+//! into one): [`Engine::track`], [`iso::close`].
 //!
 //! The packets pass through a buffer and are converted by the CPU: the
 //! width, the dither, the fades and the monitor need every sample anyway,
@@ -31,13 +50,14 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering::Relaxed};
 use atj2157_hal::usb::{self, iso};
 use atj2157_hal::{adc, dac, dma, log};
 use critical_section::Mutex;
-use embassy_futures::select::{Either3, select, select3};
+use embassy_futures::select::{Either4, select, select4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, with_timeout};
 use embassy_usb_driver::{Endpoint, EndpointIn};
 use orpheus_apps::soundcard::{self, Format, Info, MediaKey, Meter, Options, Phase, Request, Source};
+use orpheus_audio::pool::Use;
 use orpheus_fs::Volume;
 use orpheus_rec::meter::Meter as Peaks;
 use orpheus_usb::uac::class::{Host, SoundCard};
@@ -51,7 +71,8 @@ use orpheus_usb::uac::{
 };
 use yoton_bsp::card::Card as SdCard;
 
-use crate::audio::Beeps;
+use crate::audio::{Apart, Beeps, work_waiting};
+use crate::pool;
 use crate::rec::Cmd;
 
 /// DAC ring: 1,024 frames (21 ms at 48 kHz), kept at 8 ms.
@@ -67,7 +88,12 @@ const PACKET: usize = MAX_FRAMES * 2 * 4;
 /// Longest wait for a packet's DMA, µs (14 measured, UAC-0).
 const DMA_US: u32 = 300;
 
-/// What the card task lends.
+/// The overlay's end is at most this far into the lent memory, wherever
+/// the linker puts the pool (02 §3.8).
+const CODE: usize = 5 * 1024 + 5 * 1024 - 1;
+const _: () = assert!(CODE + align_of::<Block>() + size_of::<Block>() <= Use::SoundCard.bytes());
+
+/// What lies in the lent memory.
 #[repr(C, align(8))]
 struct Block {
     adc: [u32; ADC_WORDS],
@@ -127,7 +153,12 @@ struct Stats {
 static ENGINE: AtomicPtr<Engine> = AtomicPtr::new(core::ptr::null_mut());
 /// The USB task wants the card task's memory; false again: it is done.
 static WANTED: AtomicBool = AtomicBool::new(false);
-static LENT: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The card task to the USB task: the memory is lent; the converters run;
+/// they have stopped.
+static REPLY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The USB task to the card task: the block is ready, or [`WANTED`] is
+/// false.
+static TURN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// The card is offered (from Start to the personality's end).
 static ON: AtomicBool = AtomicBool::new(false);
 /// Chosen by the UI: the options, packed ([`pack`]).
@@ -186,8 +217,21 @@ fn controls<R>(f: impl FnOnce(&mut Controls) -> R) -> R {
 // ------------------------------------------------- the packets (interrupt)
 
 impl Engine {
-    /// Bring the ring up to date with the DAC.
+    /// Bring the ring up to date with the DAC (a task's copy).
+    #[inline(never)]
     fn track(&mut self) {
+        self.track_inlined();
+    }
+
+    /// The same, the packet handler's.
+    #[inline(never)]
+    #[unsafe(link_section = ".text.ovl_uac.track")]
+    fn track_packet(&mut self) {
+        self.track_inlined();
+    }
+
+    #[inline(always)]
+    fn track_inlined(&mut self) {
         let left = dma::remaining_of(DAC_CH) as usize;
         if left <= RING * 4 {
             self.player.poll(((RING * 4 - left) / 4 % RING) as u32);
@@ -195,10 +239,11 @@ impl Engine {
     }
 
     #[inline(never)]
+    #[unsafe(link_section = ".text.ovl_uac.out_packet")]
     fn out_packet(&mut self, k: usize) {
-        self.track();
+        self.track_packet();
         let n = iso::count(k);
-        let Some(w) = self.play else { return iso::close(k) };
+        let Some(w) = self.play else { return close_packet(k) };
         if n == 0 || n > PACKET || !n.is_multiple_of(self.card.frame_bytes(Dir::Playback, w)) {
             self.stats.odd += u32::from(n != 0);
             return iso::flush(k);
@@ -220,6 +265,7 @@ impl Engine {
     }
 
     #[inline(never)]
+    #[unsafe(link_section = ".text.ovl_uac.fb_packet")]
     fn fb_packet(&mut self, k: usize) {
         let (v, n) = match self.card.version {
             Version::Uac2 => (self.feedback.high_speed(), 4),
@@ -260,9 +306,10 @@ impl Engine {
     }
 
     #[inline(never)]
+    #[unsafe(link_section = ".text.ovl_uac.in_packet")]
     fn in_packet(&mut self, k: usize) {
-        self.track();
-        let Some(w) = self.capture else { return iso::close(k) };
+        self.track_packet();
+        let Some(w) = self.capture else { return close_packet(k) };
         let rate = self.controls.effective_capture_rate();
         // SAFETY: as in `out_packet`, for `samples` and `input`.
         let (samples, input, adc) = unsafe {
@@ -303,9 +350,17 @@ impl Engine {
     }
 }
 
+/// [`iso::close`], the packet handler's copy.
+#[inline(never)]
+#[unsafe(link_section = ".text.ovl_uac.close")]
+fn close_packet(k: usize) {
+    iso::close_inlined(k);
+}
+
 /// A FIFO of the card has a packet or room for one (the USB interrupt;
 /// a residency root, `resident.toml`).
 #[inline(never)]
+#[unsafe(link_section = ".text.ovl_uac.on_packet")]
 fn on_packet(k: usize) {
     let t0 = atj2157_hal::time::now_us_raw();
     let known = with(|e| {
@@ -317,13 +372,13 @@ fn on_packet(k: usize) {
         } else if fifo == e.map.capture_fifo {
             e.in_packet(k);
         } else {
-            iso::close(k);
+            close_packet(k);
         }
         e.stats.irq_us = e.stats.irq_us.max(atj2157_hal::time::now_us_raw().wrapping_sub(t0));
     });
     if known.is_none() {
         // The interrupt is a level: nobody left to serve it.
-        iso::close(k);
+        close_packet(k);
     }
 }
 
@@ -467,39 +522,74 @@ fn set_gain(i: adc::Input, gain: i16) {
     }
 }
 
+/// Ask the card task for the memory; `None`: it did not get to it in time
+/// (a long card operation). Then [`open`], and at the end [`give_back`],
+/// then drop the lease.
+pub async fn borrow() -> Option<pool::Lease> {
+    REPLY.reset();
+    TURN.reset();
+    KEYS.clear();
+    WANTED.store(true, Relaxed);
+    let asked = async {
+        crate::rec::REQ.send(crate::rec::Cmd::SoundCard).await;
+        REPLY.wait().await;
+    };
+    let lease = match with_timeout(Duration::from_secs(8), asked).await {
+        Ok(()) => pool::borrow(Use::SoundCard),
+        Err(_) => None,
+    };
+    if lease.is_none() {
+        log::line(b"uac: the card task is busy");
+        give_back().await;
+    }
+    lease
+}
+
 /// The card's place in the block, for `usbdev::run_uac`.
-pub struct Lease {
+pub struct Offer {
     /// For the builder's configuration descriptor.
     pub config: &'static mut [u8],
     pub card: Card,
     class: *mut Option<SoundCard<Port>>,
 }
 
-/// Ask the card task for the memory and the converters; `None`: it did not
-/// get to it in time (a long card operation).
-pub async fn borrow() -> Option<Lease> {
-    LENT.reset();
-    KEYS.clear();
-    WANTED.store(true, Relaxed);
-    let asked = async {
-        crate::rec::REQ.send(crate::rec::Cmd::SoundCard).await;
-        LENT.wait().await;
+/// Put the block into the lent memory and have the converters started.
+/// `None`: `mem` is too short (never).
+///
+/// # Safety
+/// `mem` stays lent until [`give_back`] has returned, and everything the
+/// result was used for is gone before that.
+pub async unsafe fn open(mem: &mut [u8]) -> Option<Offer> {
+    let pad = mem.as_ptr().align_offset(align_of::<Block>());
+    let block = mem.get_mut(pad..)?.get_mut(..size_of::<Block>())?.as_mut_ptr().cast::<Block>();
+    // SAFETY: aligned and inside the lent memory (checked), which is the
+    // caller's; written before anybody reads it.
+    let offer = unsafe {
+        init(block);
+        ENGINE.store(&raw mut (*block).engine, Relaxed);
+        // These two fields are the USB task's alone.
+        Offer { config: &mut (*block).config, card: (*block).engine.card, class: &raw mut (*block).class }
     };
-    if with_timeout(Duration::from_secs(8), asked).await.is_err() {
-        log::line(b"uac: the card task is busy");
-        give_back();
-        return None;
-    }
-    with(|e| {
-        // SAFETY: the block stays lent until `give_back`, and these two
-        // fields are this lease's alone.
-        unsafe { Lease { config: &mut (*e.mem).config, card: e.card, class: &raw mut (*e.mem).class } }
-    })
+    TURN.signal(());
+    REPLY.wait().await;
+    Some(offer)
 }
 
-/// The device is gone: the card task may have its memory back.
-pub fn give_back() {
+/// The device is gone and no packet can come: the converters stop. After
+/// this nobody but the lease's holder knows the memory.
+pub async fn give_back() {
     WANTED.store(false, Relaxed);
+    TURN.signal(());
+    if !ENGINE.load(Relaxed).is_null() {
+        REPLY.wait().await;
+    }
+}
+
+/// The USB task waits for the converters to stop: the card task's long work
+/// ends after its present piece.
+#[must_use]
+pub fn leaving() -> bool {
+    !WANTED.load(Relaxed) && !ENGINE.load(Relaxed).is_null()
 }
 
 /// The personality ended for good.
@@ -507,13 +597,15 @@ pub fn ended() {
     ON.store(false, Relaxed);
 }
 
-impl Lease {
+/// The packet handler, for the USB interrupt.
+pub const HANDLER: fn(usize) = on_packet;
+
+impl Offer {
     /// The class handler, once the descriptors are built.
     pub fn class(&mut self, map: Map) -> &'static mut SoundCard<Port> {
         with(|e| e.map = map);
-        iso::set_handler(on_packet);
-        // SAFETY: called once per lease, before the device runs; the block
-        // outlives the device (`give_back` comes after it).
+        // SAFETY: called once per offer, before the device runs; the block
+        // outlives the device (`open`'s contract).
         unsafe { (*self.class).insert(SoundCard::new(self.card, map, Port)) }
     }
 }
@@ -534,21 +626,43 @@ pub async fn keys_pump(ep: &mut usb::EndpointIn) -> ! {
 
 // ------------------------------------------ memory, converters (card task)
 
-/// The sound card, from the USB task's [`borrow`] to its [`give_back`].
-/// Requests of the screens for the card are served meanwhile, as during
-/// music, with the arena behind the lent block for their reads. The
-/// music player, a recording, the tape or the Jack tools started meanwhile
-/// end the sound card and come after it.
-pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Server, arena: &mut [u8]) {
-    let pad = arena.as_ptr().align_offset(core::mem::align_of::<Block>());
-    let Some((lent, spare)) = arena.split_at_mut_checked(pad + core::mem::size_of::<Block>()) else {
-        return log::line(b"uac: no room");
+/// The sound card, from the USB task's [`borrow`] to its [`give_back`]:
+/// `lent` is the USB task's meanwhile, and comes back. Requests of the
+/// screens for the card are served as during music, with `spare` for their
+/// reads. The music player, a recording, the tape or the Jack tools started
+/// meanwhile end the sound card and come after it.
+pub async fn run(
+    vol: &mut Volume<'static, SdCard>,
+    srv: &mut crate::media::Server,
+    lent: &'static mut [u8],
+    spare: &mut [u8],
+) -> &'static mut [u8] {
+    pool::lend(Use::SoundCard, lent);
+    REPLY.signal(());
+    // Its block; or it gave up waiting for this task before (`borrow`).
+    while WANTED.load(Relaxed) && ENGINE.load(Relaxed).is_null() {
+        TURN.wait().await;
+    }
+    let after = match with(|e| e.mem) {
+        Some(block) => convert(vol, srv, block, spare).await,
+        None => None,
     };
-    let block = lent[pad..].as_mut_ptr().cast::<Block>();
-    // SAFETY: aligned, inside the arena's first part, which this function
-    // has borrowed to its end and uses only through the block; written before
-    // it is read.
-    unsafe { init(block) };
+    // (`None`: nothing was lent; never.)
+    let lent = pool::reclaim().await.unwrap_or_default();
+    if let Some(c) = after {
+        crate::rec::request(c);
+    }
+    lent
+}
+
+/// The converters, from [`open`] to [`give_back`]. Returns what is to come
+/// after the sound card (the recorder's).
+async fn convert(
+    vol: &mut Volume<'static, SdCard>,
+    srv: &mut crate::media::Server,
+    block: *mut Block,
+    spare: &mut [u8],
+) -> Option<Cmd> {
     // SAFETY: channel 5 is the card task's, which plays nothing now; the
     // ring is inside its PCM ring.
     let ch = unsafe { dma::Channel::steal(DAC_CH) };
@@ -563,15 +677,18 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
         dac::FIFO0_ADDR,
         (RING * 4) as u32,
     );
-    // SAFETY: initialised above.
-    ENGINE.store(unsafe { &raw mut (*block).engine }, Relaxed);
     crate::audio::uac_floor(true);
     log::line(b"uac: on");
-    LENT.signal(());
+    REPLY.signal(());
     let mut after = None;
-    select(converters(block), async {
+    // The converters run until the requests are at an end: what is in hand
+    // then (a file, a step of Books, which holds the shelf) is finished,
+    // not cut off.
+    select(Apart(converters(block)), async {
         after = requests(vol, srv, spare).await;
-        core::future::pending::<()>().await;
+        while WANTED.load(Relaxed) {
+            TURN.wait().await;
+        }
     })
     .await;
     critical_section::with(|cs| {
@@ -586,13 +703,13 @@ pub async fn run(vol: &mut Volume<'static, SdCard>, srv: &mut crate::media::Serv
     stop_adc();
     crate::audio::uac_floor(false);
     log::line(b"uac: off");
-    if let Some(c) = after {
-        crate::rec::request(c);
-    }
+    REPLY.signal(());
+    after
 }
 
-/// Serve requests until one needs what the sound card has. It is left in
-/// `srv` for the idle loop, or returned (the recorder's).
+/// Serve requests, jobs and Books until the sound card ends, or until one
+/// needs what it has. That one is left in `srv` for the idle loop, or
+/// returned (the recorder's).
 async fn requests(
     vol: &mut Volume<'static, SdCard>,
     srv: &mut crate::media::Server,
@@ -601,46 +718,68 @@ async fn requests(
     use crate::media::{PLAY, PlayReq, REQS};
     use crate::rec::REQ;
     use orpheus_player::Command;
-    loop {
-        // A job in pieces, with turns for `converters` and for requests
-        // between them: a playlist's work may take minutes.
-        if srv.has_job() && REQS.is_empty() && PLAY.is_empty() && REQ.is_empty() {
-            crate::audio::job_piece(vol, srv, spare, true).await;
-            continue;
+    // Whether the last piece of work was a job's (`chore::books_first`).
+    let mut job_ran = false;
+    // This memory is not where the idle loop's was.
+    crate::books::arena_taken();
+    while WANTED.load(Relaxed) {
+        // Work in pieces, with turns for `converters` and for requests
+        // between them: a playlist's work may take minutes, a book's
+        // preparation too.
+        if REQS.is_empty() && PLAY.is_empty() && REQ.is_empty() {
+            let books = crate::books::wants_idle();
+            if orpheus_audio::chore::books_first(books, srv.has_job(), srv.long_job(), job_ran) {
+                job_ran = false;
+                Apart(crate::books::run_idle(vol, spare)).await;
+                if srv.has_job() || work_waiting() {
+                    continue;
+                }
+                // (Else it has done what it could: the next request.)
+            } else if srv.has_job() {
+                job_ran = true;
+                crate::audio::job_piece(vol, srv, spare, true).await;
+                // The scratch an EPUB's steps share lies there.
+                crate::books::arena_taken();
+                continue;
+            }
         }
-        match select3(REQS.receive(), PLAY.receive(), REQ.receive()).await {
-            Either3::First(r) => {
+        match select4(REQS.receive(), PLAY.receive(), REQ.receive(), TURN.wait()).await {
+            Either4::First(r) => {
                 // (The card to a computer, a format: the personality that
                 // follows ends this one.)
                 if !srv.serve(vol, r, spare, false).await {
                     return None;
                 }
+                crate::books::arena_taken();
             }
             // The player is stopped already.
-            Either3::Second(
+            Either4::Second(
                 r @ (PlayReq::Stop
                 | PlayReq::Cmd(Command::Stop | Command::Pause | Command::Shuffle(_) | Command::Repeat(_))),
             ) => {
                 srv.play_req(r);
             }
-            Either3::Second(r) => {
+            Either4::Second(r) => {
                 srv.pending_play = Some(r);
                 end();
                 return None;
             }
-            Either3::Third(c @ (Cmd::Start { .. } | Cmd::Tape(..))) => {
+            Either4::Third(c @ (Cmd::Start { .. } | Cmd::Tape(..))) => {
                 end();
                 return Some(c);
             }
             #[cfg(feature = "jack")]
-            Either3::Third(Cmd::Jack) if crate::jack::on() => {
+            Either4::Third(Cmd::Jack) if crate::jack::on() => {
                 end();
                 return Some(Cmd::Jack);
             }
             // Meters, or a stop with nothing to stop.
-            Either3::Third(_) => {}
+            Either4::Third(_) => {}
+            // `WANTED` says it.
+            Either4::Fourth(()) => {}
         }
     }
+    None
 }
 
 /// Something on the player wants the output or the microphone: the sound
@@ -691,8 +830,8 @@ unsafe fn init(b: *mut Block) {
     }
 }
 
-/// Keep the ring, the ADC and the meters until the card is given back.
-async fn converters(b: *mut Block) {
+/// Keep the ring, the ADC and the meters.
+async fn converters(b: *mut Block) -> ! {
     // SAFETY: only the address is taken.
     let ring = unsafe { &raw mut (*b).adc };
     // SAFETY: written by `init`, used by this function alone.
@@ -701,7 +840,7 @@ async fn converters(b: *mut Block) {
     let mut beeps: Option<Beeps> = None;
     let mut dac_at = None;
     let mut under = FULL;
-    while WANTED.load(Relaxed) {
+    loop {
         // The player's own voices, at its own volume: an alarm's beeps
         // instead of the computer's sound, the screen reader over it.
         let alarm = crate::audio::ALERT.load(Relaxed);

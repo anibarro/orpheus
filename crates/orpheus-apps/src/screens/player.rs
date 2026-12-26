@@ -6,14 +6,16 @@
 use orpheus_ui::event::{Event, Instant, Key, KeyPhase, ServiceEvent, Source, UiEvent};
 use orpheus_ui::font::{FontId, TextSize};
 use orpheus_ui::geom::Rect;
-use orpheus_ui::gfx::{Align, Gfx};
+use orpheus_ui::gfx::{Align, Gfx, SCREEN_W};
 use orpheus_ui::icons as ui_icons;
 use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Screen, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
 use orpheus_ui::theme::Role;
 use orpheus_ui::widgets::dialog::DialogSpec;
-use orpheus_ui::widgets::list::{Item, ListAction, ListSource, ListView, Row, marquee_offset};
+use orpheus_ui::widgets::list::{Item, ListAction, ListSource, ListView, Row};
+use orpheus_ui::widgets::marquee::Marquee;
+pub(super) use orpheus_ui::widgets::marquee::text_id as hash;
 use orpheus_ui::widgets::misc::draw_progress;
 
 use super::files::push_size;
@@ -21,8 +23,8 @@ use super::rows::Rows;
 use super::{CHOICE, EQUALISER, FILES, LIBRARY, LibraryScreen};
 use crate::icons;
 use crate::services::{
-    ArtSize, FileOp, LibList, PicReq, PicState, Pick, PlayerCmd, PlayerService, Services, TrackInfo, data,
-    playlist,
+    ArtSize, FileOp, LibList, PicReq, PicState, Pick, PlayerCmd, PlayerService, PlayerState, Services,
+    TrackInfo, data, playlist,
 };
 use crate::settings::{self, EQ_BANDS_HZ, NP_VIEWS, SettingId, id};
 use crate::strings::{Lang, Str};
@@ -69,10 +71,6 @@ pub fn seek_step_ms(setting: i16, repeats: u16) -> i32 {
 
 fn push_time<const N: usize>(b: &mut StrBuf<N>, ms: u32) {
     b.push_duration(ms / 1000);
-}
-
-fn hash(s: &str) -> u32 {
-    s.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
 /// Up next as a list source (rows from the current track on).
@@ -128,14 +126,8 @@ pub struct NowPlayingScreen {
     /// Album art asked for and not there yet; arrived (mark it).
     art_pending: bool,
     art_arrived: bool,
-    /// The names line (Standard view): the track it was measured for, when
-    /// that track was first shown (the marquee's start) and by how many
-    /// pixels it is wider than the screen.
-    names_track: u32,
-    names_since: Instant,
-    names_over: i16,
-    /// It moves (not with Animations off or large text).
-    names_move: bool,
+    /// The names line (Standard view).
+    names: Marquee,
     /// The file Delete file…'s question is about: the player may move on
     /// before the answer.
     asked: crate::browse::FileRef,
@@ -164,6 +156,11 @@ const M_DOWN: u16 = 15;
 const M_ALBUM: u16 = 16;
 const M_ARTIST: u16 = 17;
 const DLG_DELETE: u16 = 11;
+
+/// The position as the progress bars draw it: thousandths of the track.
+fn permille(p: &PlayerState) -> u16 {
+    u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0)
+}
 
 impl NowPlayingScreen {
     /// Open on Up next (Playlists › Queue).
@@ -199,7 +196,7 @@ impl NowPlayingScreen {
     /// the levels, Big art's overlay about to go, a list's long row.
     fn moves(&self) -> bool {
         match self.view {
-            V_STANDARD => self.names_move && self.names_over > 0,
+            V_STANDARD => self.names.runs(),
             V_BIG_ART => self.drawn.is_some_and(|d| d.overlay),
             V_UP_NEXT | V_DETAILS => self.list.wants_ticks(),
             _ => true,
@@ -209,8 +206,11 @@ impl NowPlayingScreen {
     fn snap<S: Services + ?Sized>(&self, svc: &S) -> Snap {
         let p = svc.player();
         let track = svc.track().map_or(0, |t| hash(t.title) ^ hash(t.path));
-        let bar =
-            i16::try_from(u64::from(p.position_ms) * 116 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
+        // The bar's length in pixels exactly as it is drawn (F-UI-4: rounded
+        // another way here, a longer bar was not redrawn until the second
+        // changed).
+        let w = if self.view == V_BIG_ART { SCREEN_W } else { SCREEN_W - 12 };
+        let bar = i16::try_from(i32::from(w) * i32::from(permille(&p).min(1000)) / 1000).unwrap_or(0);
         Snap {
             view: self.view,
             track,
@@ -351,8 +351,7 @@ impl NowPlayingScreen {
         let (w, _) = g.size();
         let p = svc.player();
         g.fill_role(Rect::new(0, 76, w, 38), Role::Bg);
-        let prog =
-            u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
+        let prog = permille(&p);
         let bar = Rect::new(6, 80, w - 12, 4);
         draw_progress(g, bar, prog, None, Role::Bg);
         for at in [p.a_ms, p.b_ms].into_iter().flatten() {
@@ -441,7 +440,13 @@ impl NowPlayingScreen {
         self.draw_progress_rows(svc, g);
     }
 
-    fn draw_standard<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, off: i16) {
+    fn draw_standard<S: Services + ?Sized>(
+        &mut self,
+        svc: &S,
+        g: &mut Gfx<'_>,
+        snap: &mut Snap,
+        now: Instant,
+    ) {
         if g.text != TextSize::Normal {
             self.draw_standard_large(svc, g);
             return;
@@ -495,8 +500,9 @@ impl NowPlayingScreen {
             y += NP_COL_PITCH;
             g.text_in(tx, y, tw, v.as_str(), FontId::Ui, dim, Align::Left);
         }
-        self.names_over = (Self::names_width(&t, g) - (w - 12)).max(0);
-        Self::draw_names(svc, g, off.min(self.names_over));
+        let over = (Self::names_width(&t, g) - (w - 12)).max(0);
+        snap.scroll = self.names.show(g, snap.track, over, now);
+        Self::draw_names(svc, g, snap.scroll);
         self.draw_progress_rows(svc, g);
     }
 
@@ -549,7 +555,14 @@ impl NowPlayingScreen {
     }
 
     /// Everything of the current view, from a cleared screen.
-    fn repaint<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, snap: Snap, idle: bool) {
+    fn repaint<S: Services + ?Sized>(
+        &mut self,
+        svc: &S,
+        g: &mut Gfx<'_>,
+        mut snap: Snap,
+        idle: bool,
+        now: Instant,
+    ) {
         g.clear(Role::Bg);
         self.art_pending = false;
         if idle {
@@ -558,7 +571,7 @@ impl NowPlayingScreen {
             match self.view {
                 V_BIG_ART => self.draw_big_art(svc, g, snap.overlay),
                 V_LYRICS => self.draw_lyrics(svc, g),
-                _ => self.draw_standard(svc, g, snap.scroll),
+                _ => self.draw_standard(svc, g, &mut snap, now),
             }
         }
         self.drawn = Some(snap);
@@ -584,8 +597,7 @@ impl NowPlayingScreen {
         let (w, h) = g.size();
         let p = svc.player();
         let y = h - 40;
-        let prog =
-            u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
+        let prog = permille(&p);
         let acc = g.c(Role::Accent);
         let track = g.pal.mix(Role::Bg, Role::TextDim, 90);
         g.fill(Rect::new(0, y, w, 2), track);
@@ -855,16 +867,12 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         let mut snap = self.snap(svc);
         let p = svc.player();
         let idle = p.queue_len == 0 || svc.track().is_none();
-        // The names line's marquee starts again with each new track; it
+        // The names line goes round again with each new track; it
         // stands still with Animations off (reduced motion).
-        if snap.track != self.names_track {
-            self.names_track = snap.track;
-            self.names_since = cx.now;
-            self.names_over = 0;
-        }
-        self.names_move = g.motion && self.view == V_STANDARD && g.text == TextSize::Normal;
-        if self.names_move {
-            snap.scroll = marquee_offset(cx.now.since(self.names_since), self.names_over);
+        if !idle && self.view == V_STANDARD && g.text == TextSize::Normal {
+            snap.scroll = self.names.step(g, cx.now);
+        } else {
+            self.names = Marquee::new();
         }
         if self.list_view() && !idle {
             // Lists track their own changes; redraw fully on track change.
@@ -934,13 +942,13 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                 Self::draw_overlay_progress(svc, g);
             } else if was.overlay {
                 // The art under the overlay is needed again.
-                self.repaint(svc, g, snap, idle);
+                self.repaint(svc, g, snap, idle, cx.now);
                 return;
             }
             self.drawn = Some(snap);
             return;
         }
-        self.repaint(svc, g, snap, idle);
+        self.repaint(svc, g, snap, idle, cx.now);
     }
 
     fn menu(&self, cx: &Cx<'_, S>, out: &mut MenuBuilder) {

@@ -9,6 +9,7 @@ use crate::gfx::{Align, Gfx};
 use crate::icons::{self, Icon};
 use crate::nav::Dirty;
 use crate::theme::Role;
+use crate::widgets::marquee::{Marquee, text_id};
 
 /// Row pitch (05 §4).
 pub const ROW_H: i16 = 19;
@@ -227,36 +228,12 @@ struct Drawn {
 pub struct ListView {
     pub focus: u32,
     pub top: u32,
-    focus_since: Instant,
-    /// Pixels by which the focused row's text overflows (measured on draw).
-    overflow: i16,
+    /// The focused row's text.
+    scroll: Marquee,
     jump: Option<char>,
     /// Auto-repeats since the key went down (scroll acceleration).
     repeats: u16,
     drawn: Drawn,
-}
-
-/// Marquee offset after `ms` of focus for text overflowing by `over` px:
-/// starts after 800 ms, 30 px/s, pauses 1 s at each end (05 §4).
-#[must_use]
-pub fn marquee_offset(ms: u64, over: i16) -> i16 {
-    if over <= 0 || ms < 800 {
-        return 0;
-    }
-    let over64 = u64::try_from(over).unwrap_or(0);
-    let travel = over64 * 1000 / 30;
-    let cycle = 2 * travel + 2000;
-    let t = (ms - 800) % cycle;
-    let px = if t < travel {
-        t * 30 / 1000
-    } else if t < travel + 1000 {
-        over64
-    } else if t < 2 * travel + 1000 {
-        over64 - (t - travel - 1000) * 30 / 1000
-    } else {
-        0
-    };
-    i16::try_from(px.min(over64)).unwrap_or(0)
 }
 
 impl ListView {
@@ -265,8 +242,7 @@ impl ListView {
         ListView {
             focus: 0,
             top: 0,
-            focus_since: Instant(0),
-            overflow: 0,
+            scroll: Marquee::new(),
             jump: None,
             repeats: 0,
             drawn: Drawn { valid: false, rows: 0, focus: 0, top: 0, len: 0, marquee: 0, jump: None },
@@ -302,7 +278,7 @@ impl ListView {
             f += 1;
         }
         self.focus = f;
-        self.focus_since = now;
+        self.scroll.restart(now);
         self.scroll_to_focus(src, rows);
     }
 
@@ -492,7 +468,7 @@ impl ListView {
             _ => false,
         };
         if moved {
-            self.focus_since = now;
+            self.scroll.restart(now);
             self.scroll_to_focus(src, rows);
             ListAction::Moved
         } else {
@@ -503,7 +479,7 @@ impl ListView {
     /// True while the focused row needs ticks (marquee).
     #[must_use]
     pub fn wants_ticks(&self) -> bool {
-        self.overflow > 0
+        self.scroll.runs()
     }
 
     /// Draw into the whole current area of `g` on background `bg`.
@@ -517,9 +493,12 @@ impl ListView {
         if self.focus >= self.top + rows {
             self.top = self.focus + 1 - rows;
         }
+        if n == 0 {
+            self.scroll.rest();
+        }
         let scroll = n > rows;
         let row_w = if scroll { w - 4 } else { w };
-        let marquee = if g.motion { marquee_offset(now.since(self.focus_since), self.overflow) } else { 0 };
+        let marquee = self.scroll.step(g, now);
         let all = dirty == Dirty::All
             || !self.drawn.valid
             || self.drawn.top != self.top
@@ -528,7 +507,7 @@ impl ListView {
         if all {
             g.clear(bg);
             for r in 0..rows {
-                self.draw_row(src, g, self.top + r, r, row_w, marquee, bg);
+                self.draw_row(src, g, self.top + r, r, row_w, now, bg);
             }
             if scroll {
                 draw_scrollbar(g, Rect::new(w - 3, 1, 2, h - 2), self.top, rows, n);
@@ -537,10 +516,10 @@ impl ListView {
             let top = self.top;
             let vis = |i: u32| i >= top && i < top + rows;
             if self.drawn.focus != self.focus && vis(self.drawn.focus) {
-                self.draw_row(src, g, self.drawn.focus, self.drawn.focus - self.top, row_w, 0, bg);
+                self.draw_row(src, g, self.drawn.focus, self.drawn.focus - self.top, row_w, now, bg);
             }
             if (self.drawn.focus != self.focus || self.drawn.marquee != marquee) && vis(self.focus) {
-                self.draw_row(src, g, self.focus, self.focus - self.top, row_w, marquee, bg);
+                self.draw_row(src, g, self.focus, self.focus - self.top, row_w, now, bg);
             }
         }
         if let Some(l) = self.jump {
@@ -552,7 +531,8 @@ impl ListView {
             focus: self.focus,
             top: self.top,
             len: n,
-            marquee,
+            // Another text in the row began its own rounds.
+            marquee: self.scroll.step(g, now),
             jump: self.jump,
         };
     }
@@ -565,7 +545,7 @@ impl ListView {
         i: u32,
         slot: u32,
         w: i16,
-        marquee: i16,
+        now: Instant,
         bg: Role,
     ) {
         let (row_h, base) = row_metrics(g.text);
@@ -641,13 +621,12 @@ impl ListView {
                 let avail = right - x;
                 if focused {
                     let tw = g.measure(it.text, font);
-                    self.overflow = (tw - avail).max(0);
-                    let off = marquee.min(self.overflow);
+                    let off = self.scroll.show(g, text_id(it.text), (tw - avail).max(0), now);
                     if off > 0 {
                         let clip = Rect::new(x, y, avail, row_h);
                         g.with_clip(clip, |g| g.text(x - off, y + base, it.text, font, fg));
                     } else {
-                        // At rest (before the marquee starts) long text
+                        // At rest (before and after its rounds) long text
                         // ends in an ellipsis like unfocused rows.
                         g.text_in(x, y + base, avail, it.text, font, fg, Align::Left);
                     }
@@ -657,7 +636,7 @@ impl ListView {
             }
         }
         if focused && !matches!(src.row(i), Row::Item(_)) {
-            self.overflow = 0;
+            self.scroll.rest();
         }
     }
 }
@@ -737,7 +716,8 @@ pub fn draw_scrollbar(g: &mut Gfx<'_>, track: Rect, top: u32, rows: u32, n: u32)
 fn draw_letter_box(g: &mut Gfx<'_>, l: char) {
     let (w, h) = g.size();
     let r = Rect::new((w - 30) / 2, (h - 30) / 2, 30, 30);
-    g.fill_round(r, 7, g.c(Role::Accent));
+    // Drawn again over itself while it stays: no blended corners.
+    g.fill_round_whole(r, 7, g.c(Role::Accent));
     let mut buf = [0u8; 4];
     let s = l.encode_utf8(&mut buf);
     let c = g.c(Role::OnAccent);
@@ -975,13 +955,5 @@ mod tests {
         l.set_focus(&Src, 3, 5, Instant(0));
         let a = l.handle(&Src, &tap(Key::Ok), 5, ON);
         assert_eq!(a, ListAction::Activated(3));
-    }
-
-    #[test]
-    fn marquee() {
-        assert_eq!(marquee_offset(500, 30), 0);
-        assert_eq!(marquee_offset(800 + 500, 30), 15);
-        assert_eq!(marquee_offset(800 + 1000 + 500, 30), 30);
-        assert_eq!(marquee_offset(800 + 1000, 0), 0);
     }
 }

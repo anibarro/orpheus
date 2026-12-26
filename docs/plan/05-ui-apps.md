@@ -125,7 +125,8 @@ option).
   vertically centred. Right: value text, chevron `›` for sub-levels, or a
   toggle/radio glyph. The focused row is a filled rounded rectangle in the
   accent colour with the text in the on-accent colour; long focused text
-  scrolls (marquee starts after 800 ms, 30 px/s, pauses 1 s at each end).
+  scrolls (marquee starts after 800 ms, 30 px/s, pauses 1 s at each end)
+  three times, then stands still at its beginning with "…" (UI-7, below).
   A 2 px scroll indicator on the right edge appears when the list overflows.
 * **Fonts** (see 02-architecture §"Fonts"):
   * UI: proportional bitmap, 12 px cap-to-descender box, Latin + Latin
@@ -156,6 +157,21 @@ option).
   mirrored panel rows and turned back (`orpheus_ui::gfx::turn_band`), so the
   frame buffer stays upright for drawing and screenshots; the key mapper
   swaps Up/Down and Prev/Next. Held off under a host test's look.
+
+**As built (UI-7, 2026-12-26): long texts rest.** One place decides
+whether a text moves, `orpheus_ui::widgets::marquee::Marquee`; the lists
+and menus, the mini player, Now Playing's names line and the radio's text
+line keep one each. A text goes round three times (`ROUNDS`), then stands
+still. It starts again when the text changes, its row gets the focus, the
+screen (or Now Playing's view) is entered, or a key wakes the screen
+(`Gfx::woke`). At rest nothing asks for `Event::Tick`, so the UI loop rests
+a second at a time (`shell::rest_ms`); nor does a text under an open menu or
+dialog, which is not redrawn (`Gfx::still`), a text with Animations off, or
+a mini player that the screen does not show. Before, any long title kept the
+loop at 30 ticks a second: 16–18 wake-ups and 2,100–2,900 code lines a second and
+288 MHz instead of 96 on the player with the screen on, paused as well.
+Tests: `sim/tests/marquee.rs` counts the ticks. Not yet measured on the
+player.
 
 ## 5. Toolkit (crate `orpheus-ui`)
 
@@ -559,8 +575,8 @@ point of the change. Swapping two UI elements."
   the bold face (the file name when the file has no title tag, as
   before); the title alone when there is no artist. Wider than 116 px it is
   a marquee with the list's timing (`marquee_offset`: starts 800 ms after
-  the track appears, 30 px/s, 1 s pauses at each end), restarted with each
-  track; at rest it ends in "…" (whole glyphs, `text_in` on the piece that
+  the track appears, 30 px/s, 1 s pauses at each end, three rounds),
+  restarted with each track; at rest it ends in "…" (whole glyphs, `text_in` on the piece that
   does not fit). With Animations off or Battery saver (reduced motion,
   §7.14) it stays at rest. Only the line (content y 57–75) is redrawn as
   it moves; the progress row is redrawn only when its second, bar or state
@@ -1106,6 +1122,17 @@ developer command keeps `rec start fm`); the FM capture is the Radio's
 tape (§7.3.1). The menu reads Format, Quality, Automatic gain, Voice
 activation, Auto split, Monitor, Low-cut, Recordings…; Recordings… lists
 the tapes' folder `Radio` too and deletes their songs.
+**Changed (AU-13c, 2026-12-25; 04 §5.2; simulator, firmware feature `voice-rec`
+off until it has run on a player):** Format has Speex (16 kHz, Quality is its bit rate); the menu
+has Pre-record 2 s before Monitor. Ready with pre-record says "−2 s" beside
+the state, and the time starts at what was kept. Switching Monitor on asks
+"Monitor?" with the reason it is quiet;
+headphones beside MIC while it plays, "Monitor is on" when the app opens with
+it, "Monitor howled" when it switched itself off. Without the feature the
+Monitor row is gone: it did nothing. Not built: split on mark, rename.
+**Changed (2026-12-26):** a recording goes on in a new file, without a gap and
+without a message, after the Auto split time and always before 2 GiB (04 §5.2);
+the time starts at 0:00 with each file.
 
 **Acceptance**: state machine incl. pause, mark, split, card-full (stops and
 saves cleanly at 1 MiB free) and card-removed; file validity checked with
@@ -2489,6 +2516,28 @@ checked in a linked image (see STATUS), not run on the player.
   with a 48 kHz, 256 kbit/s MP3: open steps 4–37 ms, 0 underruns over
   four opens, an open in 6–9 s (each step waits for headroom: the chore
   rule's starvation path, `orpheus_audio::chore`).
+* **What one step may cost** (BOOK-GAP, 2026-12-26; counted on the host by
+  `orpheus-books/tests/steps.rs`, not yet measured on the player):
+  * at most `STEP_WRITES` = 2 card write commands (a sector, and for the
+    FAT its second copy), a folder made apart. Files are written over in
+    place, not truncated (their head says "not complete" on the card
+    first); a step that finds more than three changed sectors in the
+    volume's cache writes one back and does nothing else; text is written
+    in whole sectors. `bread` and `blay` never write.
+  * an EPUB without the scratch (35 KB, lent only when no track is loaded)
+    does nothing: music started into its conversion makes it write out what
+    it has, a sector a step (4-6 writes), and wait. This holds for EPUBs
+    whose entries are all stored too.
+  * the layout asks the fonts once per character and style
+    (`layout::Widths`, 256 entries in the job) and ends a step after 16 new
+    ones; its loop is one function (`Liner::run`, 2.1 KB) that calls nothing
+    per character. Paged code is cached direct-mapped (02 §3): two
+    functions called for every character can share a line in one image and
+    not in the next, about 0.36 ms a character.
+  * `books::chore` asks for the kind of the step as it is now
+    (`Desk::kind_now`), not as the last step left it, and logs a step of
+    30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040` (blocks read
+    and written, busy polls, code lines loaded).
 
 **As built (BOOK-3, 2026-12-25; simulator, and in the firmware behind its
 feature `read-aloud`, on by default; not yet run on the player).**

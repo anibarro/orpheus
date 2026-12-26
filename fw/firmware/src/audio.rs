@@ -5028,7 +5028,18 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             Either3::Third(Either::Second(c)) => {
                 // Recording (AU-13): the arena is the recorder's until it
                 // is done.
+                #[cfg(not(feature = "voice-rec"))]
                 Apart(crate::rec::run(vol, arena, c)).await;
+                // With pre-record it needs the stream ring's memory too
+                // (empty: nothing plays).
+                #[cfg(feature = "voice-rec")]
+                {
+                    let mem = ring.s.take_buf();
+                    if let Some(all) = pool::join(mem, arena) {
+                        Apart(crate::rec::run(vol, all, c)).await;
+                    }
+                    ring.s = StreamRing::new(mem);
+                }
                 continue;
             }
         };

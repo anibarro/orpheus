@@ -3,8 +3,9 @@
 The screen of the playing track: the cover with the file's format beside
 it (type, sample rate, bit depth, bit rate) and its place in the queue;
 below them, on one line across the whole screen, the artist and the title,
-which scroll by when they are too long (they stay still, cut short with
-"…", when Settings › Display › Animations is off or in Battery saver);
+which scroll by three times when they are too long, then stay still, cut
+short with "…" (always still when Settings › Display › Animations is off
+or in Battery saver);
 then the progress bar and the time. Large text shows the title, artist and
 album in big letters instead of the cover.
 

@@ -1413,7 +1413,7 @@ strings! {
     #[cfg(feature = "jack")]
     JackInterrupted = "Stopped: the player needed the output",
     #[cfg(feature = "jack")]
-    JackNoProfiles = "Put profiles into /Peripherals on the card",
+    JackNoProfiles = "No profiles in /Peripherals",
     #[cfg(feature = "jack")]
     JackUnreadable = "The file cannot be read",
     #[cfg(feature = "jack")]
@@ -1685,6 +1685,20 @@ strings! {
     RemHintAsleep = "The computer sleeps",
     #[cfg(feature = "remote")]
     RemHintTaken = "OK connect again",
+    // The Recorder: pre-record and the monitor (AU-13c).
+    #[cfg(feature = "voice-rec")]
+    PreRecord = "Pre-record 2 s",
+    #[cfg(feature = "voice-rec")]
+    MonitorQ = "Monitor?",
+    #[cfg(feature = "voice-rec")]
+    MonitorText = "Quiet on purpose: headphones howl near the mic.",
+    #[cfg(feature = "voice-rec")]
+    MonitorCut = "Monitor howled",
+    #[cfg(feature = "voice-rec")]
+    MonitorHint = "Monitor is on",
+    // Beside "Ready": the two seconds are kept.
+    #[cfg(feature = "voice-rec")]
+    PreTag = "−2 s",
     // Typing (OTP-2b, 05 §5.2 `TextEntry`): any app's.
     #[cfg(feature = "text-entry")]
     HintTyping = "OK type · hold: done",

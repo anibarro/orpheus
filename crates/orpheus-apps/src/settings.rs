@@ -400,9 +400,13 @@ pub mod id {
     pub const REC_GAIN_MODE: SettingId = SettingId(0x0804);
     pub const REC_VOX: SettingId = SettingId(0x0806);
     pub const REC_SPLIT: SettingId = SettingId(0x0807);
+    #[cfg(feature = "voice-rec")]
     pub const REC_MONITOR: SettingId = SettingId(0x0808);
     pub const REC_LOWCUT: SettingId = SettingId(0x0809);
     pub const REC_GAIN: SettingId = SettingId(0x080A);
+    /// The two seconds before the start (AU-13c).
+    #[cfg(feature = "voice-rec")]
+    pub const REC_PRE: SettingId = SettingId(0x080B);
     /// Alarm `i` (05 §7.8, UI-5d): `ALARM0 + 3i` minutes after midnight,
     /// `+ 1` repeat days (bit 0 Monday … bit 6 Sunday, 0 once), `+ 2` on.
     pub const ALARM0: SettingId = SettingId(0x0D30);
@@ -611,13 +615,21 @@ const RECORDING: &[Setting] = &[
     // Source (0x0801) retired 2026-11-28 (UI-5e): the radio is recorded
     // by the Radio app's tape; the Recorder records the microphone.
     // The formats built (AU-13); MP3 and Opus are not.
+    #[cfg(not(feature = "voice-rec"))]
     c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC")], 0),
+    #[cfg(feature = "voice-rec")]
+    c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC"), Lit("Speex")], 0),
     c(0x0803, Str::Quality, ch![S(Str::QVoice), S(Str::QStandard), S(Str::QHigh)], 1),
     c(0x0804, Str::GainMode, ch![S(Str::Manual), S(Str::Auto)], 1),
     r(0x080A, Str::InputGain, -12, 12, 1, Unit::Db, 0),
     c(0x0806, Str::VoiceActivation, ch![S(Str::Off), Lit("−50 dB"), Lit("−40 dB"), Lit("−30 dB")], 0),
     c(0x0807, Str::AutoSplit, ch![S(Str::Off), Mins(15), Mins(30), Mins(60)], 0),
+    // Without the feature it would do nothing (before AU-13c it was shown
+    // all the same).
+    #[cfg(feature = "voice-rec")]
     t(0x0808, Str::Monitor, 0),
+    #[cfg(feature = "voice-rec")]
+    t(0x080B, Str::PreRecord, 0),
     t(0x0809, Str::LowCut, 0),
     i(0x0805, Str::Folder, Info::RecFolder),
 ];
@@ -1007,8 +1019,9 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 /// `seq`, the screen reader's speech rate and word with `screen-reader`,
 /// the signal generator's with `jack`, the IR remote's with `ir`, the USB
 /// sound card's word with `sound-card`, Pictures' view with `photos`, the
-/// presenter remote's four with `remote`).
-pub const STORED: usize = 99
+/// presenter remote's four with `remote`, the recorder's two with
+/// `voice-rec`).
+pub const STORED: usize = 98
     + PHOTOS_STORED
     + GAMES_STORED
     + BOOKS_STORED
@@ -1017,7 +1030,10 @@ pub const STORED: usize = 99
     + JACK_STORED
     + IR_STORED
     + CARD_STORED
-    + REMOTE_STORED;
+    + REMOTE_STORED
+    + VOICE_STORED;
+/// Pre-record and the monitor.
+const VOICE_STORED: usize = if cfg!(feature = "voice-rec") { 2 } else { 0 };
 /// Pictures › Thumbnails.
 const PHOTOS_STORED: usize = cfg!(feature = "photos") as usize;
 #[cfg(feature = "remote")]

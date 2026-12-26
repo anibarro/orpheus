@@ -31,7 +31,8 @@ use crate::widgets::bars::{
     mini_player_overflow,
 };
 use crate::widgets::dialog::{Dialog, DialogResult};
-use crate::widgets::list::{ListCx, marquee_offset};
+use crate::widgets::list::ListCx;
+use crate::widgets::marquee::{Marquee, text_id};
 use crate::widgets::overlay::{Toast, VOLUME_MS, VolumeOverlay};
 
 /// What the shell needs from the system, beyond what screens use.
@@ -125,10 +126,6 @@ enum StripKey {
     Mini { hash: u32, playing: bool, progress: u16, scroll: i16 },
 }
 
-fn hash(s: &str) -> u32 {
-    s.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
-}
-
 /// Ticks are delivered at this period while anything animates.
 pub const TICK_MS: u32 = 33;
 /// The UI looks at least this often.
@@ -197,9 +194,11 @@ pub struct Shell<T, S: ?Sized> {
     /// `mic_wanted` at the last [`Shell::mic_wakes`].
     mic_was: bool,
     strip_drawn: StripKey,
-    strip_since: Instant,
-    strip_hash: u32,
-    strip_scrolls: bool,
+    /// The mini player's title.
+    strip_title: Marquee,
+    /// When a key last woke the screen; a key came while it was dark.
+    woke: Instant,
+    dark_key: bool,
     modal_fresh: bool,
     now: Instant,
     /// [`System::list_roll_around`], read at each key.
@@ -260,9 +259,9 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             mic_drawn: false,
             mic_was: false,
             strip_drawn: StripKey::None,
-            strip_since: now,
-            strip_hash: 0,
-            strip_scrolls: false,
+            strip_title: Marquee::new(),
+            woke: now,
+            dark_key: false,
             modal_fresh: false,
             now,
             roll: svc.list_roll_around(),
@@ -319,6 +318,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.sheet.is_some()
     }
 
+    /// The first panel row the open menu sheet covers.
+    #[must_use]
+    pub fn menu_top(&self) -> Option<i16> {
+        self.sheet.as_ref().map(|s| SCREEN.h - s.height(self.text))
+    }
+
     #[must_use]
     pub fn dialog_open(&self) -> bool {
         self.dialog.is_some()
@@ -350,7 +355,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             || self.toast.is_some()
             || self.volume.is_some()
             || self.sheet.as_ref().is_some_and(MenuSheet::wants_ticks)
-            || (self.strip_scrolls && svc.mini_player().is_some())
+            || (self.strip_title.runs() && svc.mini_player().is_some())
     }
 
     /// A key event from the [`KeyMapper`](crate::input::KeyMapper).
@@ -361,6 +366,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     #[inline(never)]
     pub fn key(&mut self, svc: &mut S, k: Key, p: KeyPhase, now: Instant) -> Requests {
         self.now = now;
+        self.dark_key |= !self.gate.screen_on;
         self.roll = svc.list_roll_around();
         let mut req = Requests::default();
         #[cfg(feature = "key-rules")]
@@ -549,7 +555,10 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
 
     fn close_modal(&mut self) {
         self.sheet = None;
-        self.dialog = None;
+        if self.dialog.take().is_some() {
+            // A tall one covered the status bar.
+            self.status_drawn = None;
+        }
         self.modal_fresh = false;
         self.content_all = true;
         self.strip_drawn = StripKey::None;
@@ -602,12 +611,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     /// asked for it.
     pub fn tick(&mut self, svc: &mut S, now: Instant) -> Requests {
         self.now = now;
-        if self.toast.is_some_and(|t| now >= t.until) {
+        if let Some(t) = self.toast.filter(|t| now >= t.until) {
             self.toast = None;
             self.strip_drawn = StripKey::None;
             // Screens that own the strip area must repaint under the toast.
             let w = self.top.wants();
-            if w.strip == StripUse::Content || w.full_screen {
+            if t.two || w.strip == StripUse::Content || w.full_screen {
                 self.content_all = true;
             }
             if self.sheet.is_some() || self.dialog.is_some() {
@@ -632,6 +641,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             let mut cx = Cx { svc: &mut *svc, ui: &mut self.ui, now, roll: self.roll };
             self.top.event(&mut cx, &ev)
         };
+        // The screen under an open menu or dialog may show what this event
+        // changed (a toggle picked in a menu that stays open, rows that
+        // arrived): it is drawn again, with the scrim and the menu (F-UI-5).
+        // Not at each tick: clocks and marquees stand still there.
+        if !matches!(ev, Event::Tick(_)) && (self.sheet.is_some() || self.dialog.is_some()) {
+            self.modal_fresh = true;
+        }
         self.apply_nav(svc, nav, now);
         self.apply_requests(svc, now);
     }
@@ -642,6 +658,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             if let Some(ms) = self.ui.toast_ms.take() {
                 toast.until = now.add_ms(u64::from(ms));
             }
+            // One line after two: the content under the first is needed.
+            self.content_all |= self.toast.is_some_and(|t| t.two);
             self.toast = Some(toast);
             self.toast_drawn = false;
         }
@@ -650,12 +668,16 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
         if let Some(d) = self.ui.dialog.take() {
             self.sheet = None;
-            self.dialog = Some(Dialog::new(d));
+            if self.dialog.replace(Dialog::new(d)).is_some() {
+                self.status_drawn = None;
+            }
             self.modal_fresh = true;
             self.underlay_at = now;
         }
         if core::mem::take(&mut self.ui.redraw) {
             self.content_all = true;
+            // Asked for at a tick too (a slideshow's next picture).
+            self.modal_fresh |= self.sheet.is_some() || self.dialog.is_some();
         }
     }
 
@@ -666,6 +688,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.replace_top(e.id);
         let mut cx = Cx { svc, ui: &mut self.ui, now, roll: self.roll };
         self.top.enter(&mut cx, e.arg);
+        // Round again on the new screen, or not there at all (Now Playing).
+        self.strip_title = Marquee::new();
         if restore {
             self.top.restore(&mut cx, &e.resume);
         }
@@ -756,8 +780,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
         g.text = text;
         let now = self.now;
+        if core::mem::take(&mut self.dark_key) {
+            self.woke = now;
+        }
+        g.woke = self.woke;
         let wants = self.top.wants();
         let modal = self.sheet.is_some() || self.dialog.is_some();
+        g.still = modal;
         let full = wants.full_screen;
         let content = if full {
             SCREEN
@@ -777,6 +806,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             if self.status_drawn != Some(status) {
                 g.with_area(STATUS_BAR, |g| draw_status_bar(g, &status, wants.title));
                 self.status_drawn = Some(status);
+                // A tall dialog covers the bar: it goes on top again.
+                self.modal_fresh |= self.dialog.is_some();
             }
         } else {
             self.status_drawn = None;
@@ -825,6 +856,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             self.toast_drawn = false;
             self.volume_drawn = false;
         }
+        g.still = false;
         if let Some(s) = self.sheet.as_mut() {
             s.draw(g, now);
         }
@@ -834,17 +866,18 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         // So may a partial one, or a menu or dialog redrawn under a shown
         // overlay (a focus moving under the volume overlay): draw the
         // overlay on top again (VER-4 finding F-UI-2).
-        if g.drew_into(VolumeOverlay::rect()) {
-            self.volume_drawn = false;
-        }
-        if g.drew_into(Toast::rect().inset(-2, -1)) {
+        if self.toast.is_some_and(|t| g.drew_into(t.rect().inset(-2, -1))) {
             self.toast_drawn = false;
         }
-        if let Some(t) = &self.toast
+        if let Some(t) = &mut self.toast
             && !self.toast_drawn
         {
             t.draw(g);
             self.toast_drawn = true;
+        }
+        // Asked after the toast: one of two lines reaches under the volume.
+        if g.drew_into(VolumeOverlay::rect()) {
+            self.volume_drawn = false;
         }
         if let Some(v) = &self.volume
             && !self.volume_drawn
@@ -909,21 +942,16 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         let mini = if is_player { None } else { svc.mini_player() };
         let key = match (&mini, use_) {
             (Some(m), _) => {
-                let h = hash(m.title);
-                if h != self.strip_hash {
-                    self.strip_hash = h;
-                    self.strip_since = now;
-                }
-                let over = if g.motion { mini_player_overflow(g, m.title) } else { 0 };
-                self.strip_scrolls = over > 0;
-                let scroll = marquee_offset(now.since(self.strip_since), over);
+                let h = text_id(m.title);
+                let over = mini_player_overflow(g, m.title);
+                let scroll = self.strip_title.show(g, h, over, now);
                 StripKey::Mini { hash: h, playing: m.playing, progress: m.progress, scroll }
             }
-            (None, StripUse::Hint(h)) => StripKey::Hint(hash(h)),
+            (None, StripUse::Hint(h)) => StripKey::Hint(text_id(h)),
             _ => StripKey::Blank,
         };
         if !matches!(key, StripKey::Mini { .. }) {
-            self.strip_scrolls = false;
+            self.strip_title.rest();
         }
         if key == self.strip_drawn {
             return;

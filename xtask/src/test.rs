@@ -1592,7 +1592,7 @@ fn fuzz_seeds() -> Result<String> {
         }
     }
     // The other targets' seeds come from their crates' tests.
-    let tests: [(&str, &str); 18] = [
+    let tests: [(&str, &str); 19] = [
         ("orpheus-otp", "fuzz_corpus"),
         ("orpheus-bt", "fuzz_corpus"),
         ("orpheus-usb", "fuzz_corpus"),
@@ -1611,13 +1611,19 @@ fn fuzz_seeds() -> Result<String> {
         ("orpheus-midi", "fuzz_corpus"),
         ("orpheus-fm", "fuzz_corpus"),
         ("orpheus-ir", "fuzz_corpus"),
+        ("orpheus-rec", "fuzz_corpus"),
     ];
     for (pkg, test) in tests {
         run(cargo()
             .current_dir(root())
             .args(["test", "-p", pkg, "--test", test])
-            // The journal's seeds (OTP-2b).
-            .args(if pkg == "orpheus-otp" { &["--features", "otp-entry"][..] } else { &[] })
+            // Features the seeds need: the journal (OTP-2b), the recorder's
+            // queue and voice formats (AU-13c).
+            .args(match pkg {
+                "orpheus-otp" => &["--features", "otp-entry"][..],
+                "orpheus-rec" => &["--features", "preroll,voice"][..],
+                _ => &[],
+            })
             .env("ORPHEUS_WRITE_SEEDS", "1"))?;
     }
     Ok(format!("fuzz seeds written: {codec} codec seeds, {} crates' seed tests", tests.len()))

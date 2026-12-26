@@ -64,12 +64,19 @@ impl Channel {
         if d > 0 && (rec(d - 1) - mag).abs() < (rec(d) - mag).abs() {
             d -= 1;
         }
-        let nibble = sign | d;
-        let r = rec(d);
-        let p = if sign != 0 { self.predictor - r } else { self.predictor + r };
+        self.decode(sign | d);
+        sign | d
+    }
+
+    /// The sample `nibble` stands for (the decoder's arithmetic).
+    #[inline]
+    pub fn decode(&mut self, nibble: u8) -> i32 {
+        let step = STEP.get(self.index.clamp(0, 88) as usize).copied().unwrap_or(7);
+        let r = ((2 * i32::from(nibble & 7) + 1) * step) >> 3;
+        let p = if nibble & 8 != 0 { self.predictor - r } else { self.predictor + r };
         self.predictor = p.clamp(-32768, 32767);
         self.index = (self.index + INDEX.get(usize::from(nibble & 15)).copied().unwrap_or(-1)).clamp(0, 88);
-        nibble
+        self.predictor
     }
 }
 

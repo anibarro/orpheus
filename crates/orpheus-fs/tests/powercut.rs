@@ -21,6 +21,11 @@ async fn workload(vol: &mut FVol<'_>, seed: u64) -> Result<(), orpheus_fs::Error
         let n = 1000 + rng.below(40_000) as usize;
         let data = rng.bytes(n);
         let mut off = 0;
+        // A recording: clusters ahead of the writes (AU-13c), the rest given
+        // back before closing.
+        if i % 2 == 1 {
+            vol.reserve(&mut f, 60_000).await?;
+        }
         while off < n {
             let k = (1 + rng.below(9000) as usize).min(n - off);
             vol.write(&mut f, &data[off..off + k]).await?;
@@ -29,6 +34,7 @@ async fn workload(vol: &mut FVol<'_>, seed: u64) -> Result<(), orpheus_fs::Error
                 vol.flush_file(&mut f).await?;
             }
         }
+        vol.set_len(&mut f, n as u64).await?;
         vol.close(f).await?;
     }
     vol.rename("/.orpheus/rec/take 1 – Ünïcødé.wav", "/.orpheus/renamed.wav").await?;
@@ -171,6 +177,88 @@ fn powercut_exfat() {
 #[test]
 fn powercut_exfat_512() {
     scenario(Fmt::ExFat(512, 16), 5, 40);
+}
+
+/// `change` on a file `/a.bin` cut short after each number of sectors: the
+/// volume stays without a chain into a free cluster (the only kind of
+/// finding `check_after` does not accept that this can cause).
+/// `prepare` makes the file; `change` gets it open.
+fn every_cut(
+    name: &str,
+    prepare: impl AsyncFn(&mut FVol<'_>),
+    change: impl AsyncFn(&mut FVol<'_>, orpheus_fs::File) -> Result<(), orpheus_fs::Error<HostError>>,
+) {
+    let dir = scratch(name);
+    let img = dir.join("fs.img");
+    make_image(&img, Fmt::Fat(32, 1, 64));
+    let mut c = vec![CacheSlot::EMPTY; 8];
+    let dev = FaultyDisk::new(RamDisk::load(&img).unwrap(), None);
+    let mut vol = block_on(Volume::mount(dev, &mut c, MountOptions::default())).unwrap();
+    block_on(prepare(&mut vol));
+    let (dev, r) = block_on(vol.unmount());
+    r.unwrap();
+    for cut in 0..1000 {
+        let mut c = vec![CacheSlot::EMPTY; 8];
+        let dev = FaultyDisk::new(dev.inner.clone(), Some(cut));
+        let mut vol = block_on(Volume::mount(dev, &mut c, MountOptions::default())).unwrap();
+        let f = block_on(vol.open("/a.bin", OpenMode::ReadWrite)).unwrap();
+        let done = block_on(change(&mut vol, f));
+        check_after(vol.into_device().inner, false, &dir.join("cut.img"));
+        if done.is_ok() {
+            assert!(cut > 4);
+            return;
+        }
+    }
+    panic!("never finished");
+}
+
+async fn put(vol: &mut FVol<'_>, path: &str, clusters: usize) {
+    let mode = if vol.exists(path).await.unwrap() { OpenMode::ReadWrite } else { OpenMode::CreateNew };
+    let mut f = vol.open(path, mode).await.unwrap();
+    f.set_position(f.size());
+    vol.write(&mut f, &vec![1; clusters * 512]).await.unwrap();
+    vol.close(f).await.unwrap();
+}
+
+/// Found on 2026-12-25 by the recordings' reserved clusters: a file that grew
+/// from one FAT sector into the next had the link to its new cluster written
+/// before that cluster's own entry (lowest sector first). A power cut in
+/// between left the chain pointing at a free cluster, which the next file
+/// could be given.
+#[test]
+fn regress_growth_cut_left_a_link_to_a_free_cluster() {
+    every_cut(
+        "powercut-grow",
+        async |vol| put(vol, "/a.bin", 60).await,
+        async |vol, mut f| {
+            f.set_position(f.size());
+            vol.write(&mut f, &[2; 200 * 512]).await?;
+            vol.close(f).await?;
+            vol.flush().await
+        },
+    );
+}
+
+/// The same when a file shrinks whose chain runs back to a lower FAT sector:
+/// the freed tail was written before the new end.
+#[test]
+fn regress_truncation_cut_left_a_link_to_a_free_cluster() {
+    every_cut(
+        "powercut-shrink",
+        async |vol| {
+            put(vol, "/low.bin", 300).await;
+            put(vol, "/a.bin", 10).await;
+            put(vol, "/after.bin", 1).await;
+            vol.remove("/low.bin").await.unwrap();
+            // Its next clusters are the ones just freed.
+            put(vol, "/a.bin", 40).await;
+        },
+        async |vol, mut f| {
+            vol.set_len(&mut f, 10 * 512).await?;
+            vol.close(f).await?;
+            vol.flush().await
+        },
+    );
 }
 
 /// AU-14b, Pictures' Delete: a power cut at every write of it leaves the

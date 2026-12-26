@@ -4,6 +4,7 @@
 pub mod bars;
 pub mod dialog;
 pub mod list;
+pub mod marquee;
 pub mod misc;
 pub mod overlay;
 pub mod text_entry;

@@ -24,7 +24,8 @@
 //!   encoders and fixtures.
 //! * `codec-size`: build each codec crate for `thumbv7em-none-eabihf`
 //!   (release) and report its code and data size.
-//! * `asan [--fuzz-only] [--lean]`, `miri [--crate NAME] [--target T] [--limit S]`: sanitizers (07 §3.5,
+//! * `asan [--fuzz-only] [--lean]`, `miri [--crate NAME] [--target T] [--limit S]`,
+//!   `host32 [--crate NAME]`: sanitizers (07 §3.5,
 //!   VER-5; `sanitize.rs`). Not part of `all`.
 
 use std::fmt::Write as _;
@@ -58,6 +59,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         "codec-size" => codec_size(),
         "asan" => crate::sanitize::asan(fuzz_only, lean),
         "miri" => crate::sanitize::miri(krate.as_deref(), target.as_deref(), limit),
+        "host32" => crate::sanitize::host32(krate.as_deref()),
         "all" => {
             host()?;
             golden(false)?;
@@ -68,7 +70,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             Ok(format!("host, golden and pagelink tests passed; {c}; {f}; settings matrix: {m}"))
         }
         other => bail!(
-            "unknown test suite `{other}` (host, golden, pagelink, codecs, fuzz-smoke, fuzz-seeds, codec-size, asan, miri, all)"
+            "unknown test suite `{other}` (host, golden, pagelink, codecs, fuzz-smoke, fuzz-seeds, codec-size, asan, miri, host32, all)"
         ),
     }
 }

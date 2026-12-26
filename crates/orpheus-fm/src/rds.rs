@@ -971,7 +971,8 @@ mod tests {
         // item's names 70, the patterns 42, RT+ tags 16, confirmations 8);
         // the UI's radio text (155 B) left the block for SRAM0 to make the
         // room, so the radio's block stays 520 B (`Radio` 360 -> 504 B).
-        assert_eq!(core::mem::size_of::<Rds>(), 256);
+        // (32-bit x86 aligns a `u64` to 4 bytes, the player to 8.)
+        assert_eq!(core::mem::size_of::<Rds>(), if align_of::<u64>() == 8 { 256 } else { 252 });
         assert_eq!(core::mem::size_of::<crate::item::Item>(), 70);
         assert_eq!(core::mem::size_of::<crate::item::Patterns>(), 42);
         // Block B in error: the group is not used at all.

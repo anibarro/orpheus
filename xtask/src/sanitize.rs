@@ -1,4 +1,5 @@
-//! `xtask test asan` and `xtask test miri` (07 §3.5, VER-5).
+//! `xtask test asan`, `xtask test miri` and `xtask test host32` (07 §3.5,
+//! VER-5).
 //!
 //! * `asan`: the host workspace's lib, bin and integration tests built by the
 //!   nightly toolchain (`util::nightly`) with `-Zsanitizer=address` and
@@ -16,6 +17,8 @@
 //! * `miri [--crate NAME] [--target TRIPLE] [--limit SECONDS]`: every unit
 //!   test of the workspace's libraries alone under `cargo miri test`; what is
 //!   over the limit or needs files is named ([`miri`]).
+//! * `host32 [--crate NAME]`: the host tests with a `usize` of 32 bits
+//!   ([`host32`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write as _};
@@ -581,6 +584,81 @@ pub fn miri(only: Option<&str>, target: Option<&str>, limit: u64) -> Result<Stri
     Ok(format!("Miri: {head}"))
 }
 
+/// The target of [`host32`]: `usize` has 32 bits as on the player, Rust
+/// brings all it links with (no system package), and it runs on this machine.
+const HOST32: &str = "i686-unknown-linux-musl";
+
+/// The toolchain `rust-toolchain.toml` pins.
+fn pinned_channel(toml: &str) -> Result<String> {
+    let t: toml::Table = toml::from_str(toml)?;
+    match t.get("toolchain").and_then(|t| t.get("channel")).and_then(|c| c.as_str()) {
+        Some(c) => Ok(c.to_string()),
+        None => bail!("rust-toolchain.toml names no channel"),
+    }
+}
+
+/// `xtask test host32 [--crate NAME]`: the host tests (with them the fuzz
+/// corpora and the damaged files) for a `usize` of 32 bits, overflow checks
+/// on. A length from a file that wraps there and nowhere else panics, or
+/// spins into the time limit. The toolchain is one of its own in
+/// `target/rustup32`: the shared one and `rust-toolchain.toml` stay as they
+/// are. With `--crate` the package has its default features only (the stable
+/// cargo cannot give it the workspace's).
+pub fn host32(only: Option<&str>) -> Result<String> {
+    /// Seconds a test binary may take (the longest took 837, 2026-12-26).
+    const LIMIT: &str = "1800";
+    let home = root().join("target").join("rustup32");
+    let tc = pinned_channel(&std::fs::read_to_string(root().join("rust-toolchain.toml"))?)?;
+    let std32 = home.join("toolchains").join(format!("{tc}-{HOST}")).join("lib/rustlib").join(HOST32);
+    if !std32.exists() {
+        bail!(
+            "no toolchain for {HOST32} in {0}. Fetch it (about 700 MB, for this command only):\n  \
+             RUSTUP_HOME={0} rustup toolchain install {tc} --profile minimal --no-self-update -t {HOST32}",
+            home.display()
+        );
+    }
+    let dir = out_dir().join("host32");
+    std::fs::create_dir_all(&dir)?;
+    let mut c = Command::new("cargo");
+    c.current_dir(root()).arg(format!("+{tc}")).arg("test");
+    match only {
+        Some(p) => c.args(["-p", p, "--tests"]),
+        // `xtask` is a program of the workstation.
+        None => c.args(["--workspace", "--exclude", "xtask", "--lib", "--bins", "--tests"]),
+    };
+    c.args(["--no-fail-fast", "--target", HOST32, "--target-dir"])
+        .arg(root().join("target").join("host32"))
+        .env("RUSTUP_HOME", &home)
+        .env("CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_RUNNER", format!("timeout -k 10 {LIMIT}"))
+        .env("CARGO_INCREMENTAL", "0")
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .env("CARGO_PROFILE_TEST_DEBUG", "0");
+    for v in ["RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTFLAGS"] {
+        c.env_remove(v);
+    }
+    if let Some(p) = only {
+        log(&format!("host32: {p} alone: tests behind features that are not its default are left out"));
+    }
+    let (ok, lines) = run_logged(&mut c, &dir.join("host32.log"))?;
+    let (announced, done) = test_counts(&lines);
+    let failed: Vec<&str> = lines
+        .iter()
+        .filter(|l| {
+            l.starts_with("test ") && l.ends_with("FAILED") || l.starts_with("error: could not compile")
+        })
+        .map(String::as_str)
+        .collect();
+    if !ok || done < announced || done == 0 {
+        bail!(
+            "host tests with 32-bit usize: {}; {done} of {announced} started tests have a result (a test \
+             binary is stopped after {LIMIT} s); log in {}",
+            if failed.is_empty() { "no single test failed".into() } else { failed.join("; ") },
+            dir.display()
+        );
+    }
+    Ok(format!("{done} host tests passed or ignored with 32-bit usize"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,6 +671,13 @@ mod tests {
             {{"pkg_id":"path+file:///w/crates/orpheus-rec#0.1.0","target":{{"kind":["lib"],"name":"orpheus_rec"}},"features":[],"mode":"build"}}],
             "roots":[0,1,2]}}"#
         )
+    }
+
+    #[test]
+    fn the_pinned_toolchain_is_found() {
+        let t = std::fs::read_to_string(root().join("rust-toolchain.toml")).unwrap();
+        assert!(pinned_channel(&t).unwrap().starts_with("1."));
+        assert!(pinned_channel("[toolchain]").is_err());
     }
 
     #[test]

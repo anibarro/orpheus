@@ -101,16 +101,20 @@ impl Short {
         shift_in(&mut self.own, self.last);
         let x = other.wrapping_sub(self.other_in.wrapping_mul(31) >> 5);
         self.other_in = other;
-        shift_in(&mut self.other, x);
-        let dot = |v: &[i32], w: &[i32]| {
-            v.iter().zip(w).fold(0i32, |s, (&v, &w)| s.wrapping_add(v.wrapping_mul(w)))
-        };
-        let a = dot(&self.own, &self.own_weights);
-        let b = dot(&self.other, &self.other_weights);
-        let mut p = a.wrapping_add(b >> 1) >> 10;
-        if !(sums.sure && sums.mode == Mode::Narrow) {
-            p = self.wide(r, p, sums);
+        self.other[4] = self.other[3];
+        if let Some(h) = self.other.first_chunk_mut() {
+            shift_in(h, x);
         }
+        let p = if sums.sure && sums.mode == Mode::Narrow {
+            let dot = |v: &[i32], w: &[i32]| {
+                v.iter().zip(w).fold(0i32, |s, (&v, &w)| s.wrapping_add(v.wrapping_mul(w)))
+            };
+            let a = dot(&self.own, &self.own_weights);
+            let b = dot(&self.other, &self.other_weights);
+            a.wrapping_add(b >> 1) >> 10
+        } else {
+            self.wide(r, sums)
+        };
         let way = r.signum();
         for (v, w) in self.own.iter().zip(&mut self.own_weights) {
             *w = w.wrapping_add(v.signum() * way);
@@ -123,16 +127,17 @@ impl Short {
         self.out
     }
 
-    /// The prediction from 64-bit sums, if the stream uses them; `narrow` is
-    /// the one from 32-bit sums.
+    /// The prediction from 64-bit sums if the stream uses them, else from
+    /// 32-bit ones, which are their low words.
     #[inline(never)]
-    fn wide(&mut self, r: i32, narrow: i32, sums: &mut Sums) -> i32 {
+    fn wide(&mut self, r: i32, sums: &mut Sums) -> i32 {
         let dot = |v: &[i32], w: &[i32]| {
             v.iter().zip(w).fold(0i64, |s, (&v, &w)| s.wrapping_add(i64::from(v) * i64::from(w)))
         };
         let a = dot(&self.own, &self.own_weights);
         let b = dot(&self.other, &self.other_weights);
         let wide = ((a + (b >> 1)) >> 10) as i32;
+        let narrow = (a as i32).wrapping_add(b as i32 >> 1) >> 10;
         if wide != narrow {
             sums.seen = true;
             if !sums.sure {
@@ -159,12 +164,12 @@ impl Short {
     }
 }
 
-/// Put a new value and its difference from the last one in front.
+/// Put a new value and its difference from the last one in front. One by
+/// one: `copy_within` was a call of `memmove`, a tenth of the decoding.
 #[inline(always)]
-fn shift_in<const N: usize>(h: &mut [i32; N], v: i32) {
-    let d = v.wrapping_sub(h[0]);
-    h.copy_within(1..N - 1, 2);
-    (h[0], h[1]) = (v, d);
+fn shift_in(h: &mut [i32; 4], v: i32) {
+    let [a, b, c, d] = h;
+    (*d, *c, *b, *a) = (*c, *b, v.wrapping_sub(*a), v);
 }
 
 /// How the encoder added its predictions up. Versions 5.01 to 8.51 used

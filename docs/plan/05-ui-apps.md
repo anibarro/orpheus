@@ -1007,7 +1007,8 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   `screens::end_capture`; the same before a recording of the Recorder
   ends for them). Cancel leaves the tape running; Stop ends it and then
   does what was asked for (`UiRequests::ask`: the shell delivers the event
-  again). The song in progress follows "What is kept". The Sequencer does
+  again). The question says that the song in progress is not kept when
+  Partial songs is off (`screens::tape_stop_text`). The Sequencer does
   not ask yet.
 * **Firmware**: `tape.rs`, a mode of the card task beside `rec`
   (requests through `rec::REQ`: `Cmd::Tape`, Pause, Resume, Stop). The

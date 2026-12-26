@@ -435,6 +435,7 @@ pub async fn run(vol: &mut Vol, srv: &mut Server, ring: &mut Ring, arena: &mut [
     };
     ring.cancel_next();
     ring.shown = None;
+    ring.ahead.clear();
     let Some(mem) = pool::join(ring.s.lend(), arena) else { return answer(Answer::Failed, true) };
     if mem.len() < size_of::<Shared>() || mem.as_ptr().align_offset(align_of::<Shared>()) != 0 {
         return answer(Answer::Failed, true);

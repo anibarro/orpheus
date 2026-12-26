@@ -92,10 +92,13 @@ one of them per block where it could be both. `play-block` is 288 B smaller.
   `games-io` 15 of 15 lines. The per-block list was made again
   (`xtask per-block --update`): three drop functions and `log_rows` new, no
   count changed.
-* Failed: `site --check`, for `docs/user/recorder.md` (615 words of 600), which
-  came with the merge; UI-7 has the shorter page (04e26358).
+* After the merge with 106a796c again: the tests of `orpheus-apps`,
+  `orpheus-player`, the codecs' conformance and the simulator (983), clippy,
+  formatting, `site --check`, the firmware's build and static checks (margin
+  12,132 B, sizes the same): passed. Not again: `orpheus-fs`, the rest of the
+  workspace, the fuzzing, the builds with features.
 * With `game-sound` the firmware builds. With `seq` it had not compiled since
-  AU-10 (`Ring::prepared`); it compiles again, but `play-pcm` is 8 B over its
+  AU-10 (`Ring::prepared`; 9e5b5c77); it compiles again, but `play-pcm` is 8 B over its
   five lines: open, for PG-4.
 * Not run: the player, the full gate, ASan, Miri, coverage.
 

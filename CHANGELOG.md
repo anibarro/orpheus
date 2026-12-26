@@ -141,8 +141,8 @@ the player, but not yet tried by a person; the open checks are in
   `/.orpheus/otp-import.txt` on the card or sent from the developer
   channel. The PIN only stops casual use (the vault can be copied with a
   USB cable): [SECURITY.md](SECURITY.md).
-- **Sequencer** (simulator and browser only, hidden from Home there; not
-  on the player yet): a
+- **Sequencer** (simulator and browser, hidden from Home there; built for
+  the player but switched off, not yet run on one): a
   drum machine with 8 drum and 2 synth tracks, patterns, per-step
   parameter locks, songs, live recording and export to WAV and MIDI.
 - **Jack tools** (simulator only: the firmware has no room for them yet, and

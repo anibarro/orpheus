@@ -69,7 +69,7 @@ midi = []
 # `orpheus-seq` model. On in the simulator and the browser build; in the
 # firmware behind its feature `seq`, off by default (SEQ-FW: no room for
 # the code before PG-4).
-seq = ["dep:orpheus-seq"]
+seq = ["dep:orpheus-seq", "dep:orpheus-fs"]
 # M18 Jack tools (JACK-0/1/3, 05 §7.17, §7.19): the signal generator and the
 # peripheral control, their settings, strings and `JackService` over the
 # `orpheus-jack` engine. On in the simulator and the browser build; off in

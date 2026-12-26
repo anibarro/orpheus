@@ -406,6 +406,26 @@ pub fn peek_name(d: &[u8]) -> Result<Name, FileError> {
     Ok(Project::DEFAULT_NAME)
 }
 
+/// The project's name from the first bytes of a file ([`HEAD`] of them are
+/// enough): what [`peek_name`] says, but the CRC, which needs the whole
+/// file, is not checked (a damaged file is found out when it is opened).
+#[must_use]
+pub fn head_name(d: &[u8]) -> Option<Name> {
+    let version = u16::from_le_bytes([*d.get(4)?, *d.get(5)?]);
+    if d.get(..4)? != MAGIC || version == 0 || version > VERSION {
+        return None;
+    }
+    // The project's record is the first one.
+    let r = d.get(HEADER..)?;
+    if *r.first()? != TAG_PROJECT {
+        return None;
+    }
+    Some(clean(r.get(3..3 + NAME_LEN)?))
+}
+
+/// Bytes [`head_name`] looks at.
+pub const HEAD: usize = HEADER + 3 + NAME_LEN;
+
 /// Load a file into `p` (reset first). On an error after the checks `p`
 /// holds what was read so far (callers keep the file and start a new
 /// project).

@@ -164,6 +164,10 @@ For a new feature, in this order:
    need at open and refuses if the slice is shorter. A codec states only
    its own need (`Plan::arena`): 62,368 bytes at most, which is the arena
    less the 2 KiB kept free beside every decoder (`pool::SPARE`).
+   The Sequencer (`audio::seq`, feature `seq`) takes all of it, with the
+   fewest bytes to spare: `size_of::<Shared>()` is asserted against
+   `pool::BYTES`, so what makes `pool::KEPT` larger may stop its build. The UI
+   edits what lies there, under the flag of `audio::seq::release`.
 2. **It runs in the card task beside a decoder** (a time stretch, a
    playlist job): it asks for bytes the open file's decoder does not need.
    `orpheus_audio::pool::beside_decoder(arena, need)` splits the arena when

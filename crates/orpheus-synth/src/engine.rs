@@ -575,6 +575,7 @@ impl Engine {
     /// fades out over [`FX_FADE`] samples and is then cleared, and its
     /// sends are ignored while it is off; one switched on starts silent.
     /// With every effect on (the default) the render is unchanged.
+    #[inline(always)] // as `load::Governor::plan`
     pub fn set_fx_enabled(&mut self, mask: u8) {
         for i in 0..3 {
             let bit = 1u8 << i;

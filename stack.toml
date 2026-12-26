@@ -103,6 +103,8 @@ bank_free = [
     "firmware::tape::capture_half",
     "?*firmware::photos::wallpaper_job::*>*::poll", # Home: no change of bank
     "?firmware::jack::mode::*",
+    "?*firmware::audio::Apart<firmware::audio::seq::player::*>*::poll",
+    "?*orpheus_seq::player::Sequencer>::render_i16",
     "?*orpheus_jack::Engine>::*",
     "?*firmware::uac::*",
 ]
@@ -229,6 +231,12 @@ callers = [
     "firmware::tape::poll_at::<*",
 ]
 targets = ["embassy_executor::raw::waker::*"]
+
+# The Sequencer's two halves wake each other (feature `seq`).
+[[indirect]]
+callers = ["<firmware::audio::seq::Client>::pump", "firmware::audio::seq::answer"]
+targets = ["embassy_executor::raw::waker::*"]
+optional = true
 
 # The Jack tools (JACK-0; the firmware's feature `jack`, off): `OPS` drained
 # at a stop (`try_receive` wakes a waiting sender) ...

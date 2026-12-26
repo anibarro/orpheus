@@ -41,7 +41,7 @@ what it does (the open checks are in [USER-CHECKS.md](../USER-CHECKS.md)).
 | Settings | [settings.md](settings.md) | Sound, playback, display, power, radio, USB, accessibility and more | Works; exceptions on the page |
 
 The **Sequencer** (a drum machine with synth tracks,
-[sequencer.md](sequencer.md)) is built but not on the player yet; it runs
+[sequencer.md](sequencer.md)) is not in the released firmware yet; it runs
 in the simulator and on the website's
 [Try it](https://timschmidt.github.io/orpheus/try.html) page, hidden from
 Home until a script command shows it (see its page).

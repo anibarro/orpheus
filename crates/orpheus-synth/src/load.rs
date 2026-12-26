@@ -631,6 +631,7 @@ impl Governor {
     /// Before a piece: the clock, what to enable, the voice limit, voices
     /// to fade out and the piece's length, from the estimate `e` of the
     /// engine now.
+    #[inline(always)] // in each player's per-piece code (its cluster)
     pub fn plan(&mut self, e: &Estimate) -> Plan {
         // What sounds now plays this piece (shed voices and effects fade
         // over it): its length comes from the whole cost. The decisions
@@ -787,6 +788,7 @@ impl Governor {
     /// frame when it ended took `cycles`, of which `paging` waited for the
     /// pager's line loads (see the module documentation, "The
     /// measurement").
+    #[inline(always)] // in each player's per-piece code (its cluster)
     pub fn measured(&mut self, before: &Estimate, after: u32, frames: u32, cycles: u32, paging: u32) {
         let est = before.total().midpoint(after).max(before.base).max(1);
         if frames > 0 {

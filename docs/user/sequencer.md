@@ -1,8 +1,8 @@
 # Sequencer
 
-**Not on the player yet.** The Sequencer runs only in the desktop simulator
-and on the website's Try it page; the player's firmware does not include
-it. (MIDI files do play on the player: [Music](music.md#midi-files).)
+**Not in the released firmware yet.** The Sequencer runs in the desktop
+simulator and on the website's Try it page. It is built for the player but
+switched off until it has been checked there. (MIDI files do play on the player: [Music](music.md#midi-files).)
 
 A drum machine with two synth tracks: patterns of steps, chained into a
 song, exported as WAV and MIDI files. It is hidden from Home: start the
@@ -72,7 +72,23 @@ current pattern) next to the project: a 16-bit stereo WAV, or a MIDI file
 **Settings** (on the project list): default kit, length and swing,
 metronome, count-in, step length (1/16, 1/8, 1/32), key clicks in play.
 
+While a file is written the top line shows how far it is. On the player the
+project is silent meanwhile; Play, an edit or music ends the export without
+a file.
+
+## On the player
+
+- An open project uses the memory music needs. Opening one stops the music,
+  which keeps its place; playing music, recording or connecting USB storage
+  saves the project and closes it.
+- It plays on with the screen off and in other apps. The radio stops it.
+- There is no delay effect: its settings are kept in the project but not
+  heard.
+- Many notes at once are more than the player can make: it drops the reverb
+  first, then the oldest notes. A full song may play without reverb.
+  Exports always have both.
+
 ## Not yet
 
-**In progress**: the Sequencer on the player, its sound in the simulator
-and on Try it, and MIDI clock output over USB (with USB audio).
+**In progress**: checks on the player, its sound in the simulator and on
+Try it, and MIDI clock output over USB (with USB audio).

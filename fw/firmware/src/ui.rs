@@ -354,6 +354,7 @@ impl Ui {
             let r = self.shell.event(&mut *self.fw, ev, now());
             self.handle(r);
         }
+        seq_release();
     }
 
     async fn after(&mut self, fb: &mut [u16]) {
@@ -535,6 +536,9 @@ impl Ui {
     /// at start-up reopened the track at its start (2026-11-26).
     #[inline(never)]
     async fn save_for_shutdown(&mut self) {
+        // (An open project is saved when `PlayReq::Shutdown` takes its
+        // memory.)
+        seq_release();
         // Silence at the jack first (M18).
         #[cfg(feature = "jack")]
         crate::jack::interrupt();
@@ -628,6 +632,7 @@ impl Ui {
             let mut g = Gfx::new(fb, &mut dirty, pal, None);
             self.shell.draw(&mut *self.fw, &mut g);
         }
+        seq_release();
         let t1 = atj2157_hal::time::now_us();
         T_DRAW.fetch_add((t1 - t0) as u32, core::sync::atomic::Ordering::Relaxed);
         // Flush the union of the dirty rows as one band (full width).
@@ -1309,6 +1314,15 @@ fn enter_root(ui: &mut Ui) {
     ui.shell.enter_root(ui.fw);
 }
 
+/// The screens have done with the Sequencer's project: its player may go on
+/// (`audio::seq::release`). After every event and picture, before every
+/// wait.
+#[inline(always)]
+fn seq_release() {
+    #[cfg(feature = "seq")]
+    crate::audio::seq::release();
+}
+
 #[embassy_executor::task]
 pub async fn ui() {
     let Some(fb) = display::take_framebuffer() else { return };
@@ -1415,6 +1429,7 @@ pub async fn ui() {
             crate::ir::ui_release();
         }
         let wait = Duration::from_millis(deadline.saturating_sub(t.0).max(1));
+        seq_release();
         // WAITS: rest (until the next deadline of the UI itself)
         match select4(KEYS.receive(), BATTERY.receive(), Timer::after(wait), crate::media::READY.receive())
             .await
@@ -1475,6 +1490,8 @@ pub async fn ui() {
         ui.fw.sync_radio(now().0);
         ui.fw.sync_rec();
         ui.fw.sync_drive();
+        #[cfg(feature = "seq")]
+        ui.fw.sync_seq();
         #[cfg(feature = "jack")]
         ui.fw.sync_jack();
         #[cfg(feature = "usb-audio")]
@@ -1527,6 +1544,7 @@ pub async fn ui() {
             ) && !ui.fw.radio_on()
                 && !crate::rec::active()
                 && !ui.fw.jack_busy()
+                && !ui.fw.seq_busy()
                 && !ui.fw.read_aloud_speaks()
                 && !crate::services::sound_card_on()
                 && !crate::services::show_running(ui.fw)

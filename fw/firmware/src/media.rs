@@ -218,6 +218,9 @@ pub enum Req {
     /// Playlists (`crate::playlists`).
     #[cfg_attr(not(feature = "playlists"), allow(dead_code))]
     Lists(ListAsk),
+    /// The Sequencer's project list and deletions (`crate::audio::seq`).
+    #[cfg(feature = "seq")]
+    Seq(orpheus_apps::seq::desk::Op),
 }
 
 #[cfg(feature = "playlists")]
@@ -226,7 +229,7 @@ pub type ListAsk = crate::playlists::Ask;
 pub type ListAsk = core::convert::Infallible;
 
 /// Request kinds ([`Req::kind`]) and their names for the log.
-pub const REQ_KINDS: usize = 19;
+pub const REQ_KINDS: usize = 19 + cfg!(feature = "seq") as usize;
 pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "browse",
     "want",
@@ -247,6 +250,8 @@ pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "books",
     "care",
     "lists",
+    #[cfg(feature = "seq")]
+    "seq",
 ];
 
 impl Req {
@@ -274,6 +279,8 @@ impl Req {
             Req::Books => 16,
             Req::Care(_) => 17,
             Req::Lists(_) => 18,
+            #[cfg(feature = "seq")]
+            Req::Seq(_) => 19,
         }
     }
 
@@ -1299,6 +1306,11 @@ impl Server {
                 if idle {
                     Own(crate::books::run_idle(vol, scratch)).await;
                 }
+                true
+            }
+            #[cfg(feature = "seq")]
+            Req::Seq(op) => {
+                Own(crate::audio::seq::serve(vol, op, scratch)).await;
                 true
             }
             Req::QueueWin { first } if idle => {

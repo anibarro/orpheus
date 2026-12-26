@@ -481,7 +481,8 @@ high speed, DAC and ADC together at any two rates.
 
   | | starts while the card is on | when the card starts |
   |---|---|---|
-  | Music, the Sequencer | the card ends | stops, its place kept |
+  | Music | the card ends | stops, its place kept |
+  | The Sequencer (a project opened) | the card ends | stops; the project is saved and closed |
   | Radio | the card ends; both go on if the radio is the card's source | stops, unless it is the source |
   | Recording, the radio's tape | the card ends (the Recorder's meters alone do not end it) | ends, the file saved |
   | Jack tools | the card ends | end |

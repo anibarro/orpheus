@@ -163,6 +163,9 @@ pub mod effects;
 mod effects;
 /// The Levels view (AU-6).
 pub mod levels;
+/// The Sequencer (SEQ-FW).
+#[cfg(feature = "seq")]
+pub mod seq;
 /// Synth sources: the engine in the pool, MIDI files, the bench (SYN-3).
 mod synth;
 /// Playback speed (AU-6).
@@ -587,13 +590,23 @@ const KINDS: usize = K_SERVE + media::REQ_KINDS;
 const SEED_US: [u32; KINDS] = [
     // read-ahead open, head (one 2-KiB read), library step, art, battery
     // log, step log
-    12_000, 10_000, 6_000, 15_000, 20_000, 20_000,
+    12_000,
+    10_000,
+    6_000,
+    15_000,
+    20_000,
+    20_000,
     // listing pieces: count, index open, focus, rows, unsorted window, title
     // (count and rows as measured on the player, 2026-11-25: one directory
     // read up to 21 ms, row pieces 15–18 ms; the index file's lookup in
     // stretches of `media::FIND_SETS` entry sets, one to six sector reads
     // each, was one 52–60 ms piece)
-    20_000, 15_000, 15_000, 16_000, 8_000, 8_000,
+    20_000,
+    15_000,
+    15_000,
+    16_000,
+    8_000,
+    8_000,
     // games (`crate::games::piece`: an open with a read, or with a write
     // into the sector cache; one sector written back with its FAT copy;
     // the sync and the clean flag)
@@ -605,18 +618,44 @@ const SEED_US: [u32; KINDS] = [
     // reads (rows, an open, the 2 KiB window, an index chunk), a
     // conversion piece (a 512-byte read, up to two writes), a layout
     // piece (a 512-byte read, or 512 bytes of index written)
-    20_000, 20_000, 15_000, 15_000, 15_000,
+    20_000,
+    20_000,
+    15_000,
+    15_000,
+    15_000,
     // playlists (`crate::playlists`, one step of the desk): reads (at most
     // 4 sectors in its smallest piece), writes (at most 11 written), the
     // lists' folder made once (a whole cluster zeroed)
-    15_000, 20_000, 40_000,
+    15_000,
+    20_000,
+    40_000,
     // requests: browse, want, text, queue-win, release, image, picture,
     // lib-list, rebuild, drain, sensor, alert, otp, delete, update, games
     // (its first piece, as `job:games`), books (a wake-up while playing),
     // care (only noted for the idle loop while playing), lists (noted: the
     // work is `job:l…`)
-    10_000, 15_000, 15_000, 2_000, 1_000, 1_000, 30_000, 20_000, 1_000, 15_000, 15_000, 1_000, 25_000, 30_000,
-    30_000, 15_000, 1_000, 1_000, 1_000,
+    10_000,
+    15_000,
+    15_000,
+    2_000,
+    1_000,
+    1_000,
+    30_000,
+    20_000,
+    1_000,
+    15_000,
+    15_000,
+    1_000,
+    25_000,
+    30_000,
+    30_000,
+    15_000,
+    1_000,
+    1_000,
+    1_000,
+    // the Sequencer's list and deletions: a folder read, a file's head
+    #[cfg(feature = "seq")]
+    25_000,
 ];
 
 /// The chore kinds' measured needs (zeros: the seeds stand until measured;
@@ -4432,6 +4471,9 @@ enum Idle {
     /// the tape's wake-ups loaded again: 2026-11-28, the fault profile's
     /// first section).
     Tape(orpheus_tape::Config, u32),
+    /// The Sequencer with a project open (`seq`), polled as the tape is.
+    #[cfg(feature = "seq")]
+    Seq,
     /// The Jack tools (M18, `crate::jack`), polled as the tape is.
     #[cfg(feature = "jack")]
     Jack,
@@ -4465,6 +4507,8 @@ pub async fn audio() {
         match Apart(idle(v, &mut ring, arena, srv)).await {
             Idle::Play(p) => Apart(player_request(v, &mut ring, arena, srv, p)).await,
             Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
+            #[cfg(feature = "seq")]
+            Idle::Seq => Apart(seq::run(v, srv, &mut ring, arena)).await,
             #[cfg(feature = "jack")]
             Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
             Idle::Release { find_dirs, care, lend } => {
@@ -4734,6 +4778,8 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 // it is over (run by the task's loop: `Idle::Tape`).
                 return Idle::Tape(cfg, khz);
             }
+            #[cfg(feature = "seq")]
+            Either3::Third(Either::Second(crate::rec::Cmd::Seq)) => return Idle::Seq,
             #[cfg(feature = "jack")]
             Either3::Third(Either::Second(crate::rec::Cmd::Jack)) => {
                 speech::end_alone();

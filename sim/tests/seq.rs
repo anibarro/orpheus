@@ -513,7 +513,7 @@ fn answers_that_come_later() {
     run(&mut s, "back wait:200 expect-screen:Sequencer up ok wait:10 expect-screen:Sequencer");
     run(&mut s, "wait:400 expect-screen:SeqGrid");
     assert_eq!((s.sys.seq().project.name(), s.sys.seq().open), ("Beat 2", Some(2)));
-    run(&mut s, "back wait:50 back wait:300");
+    run(&mut s, "back wait:50 back wait:500");
     assert!(s.sys.studio().is_none());
     assert_eq!(s.sys.seq_list().items().len(), 2);
     // Away before the answer.

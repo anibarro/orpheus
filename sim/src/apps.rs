@@ -472,7 +472,7 @@ impl orpheus_apps::seq::SeqService for HostServices {
     }
 
     fn seq_list(&self) -> &orpheus_seq::ProjectList {
-        &self.seq.list
+        &self.seq.desk.list
     }
 
     fn seq_request(&mut self, r: orpheus_apps::seq::SeqRequest) {
@@ -487,7 +487,7 @@ impl orpheus_apps::seq::SeqService for HostServices {
     }
 
     fn seq_result(&self) -> orpheus_apps::seq::SeqResult {
-        self.seq.result
+        self.seq.result()
     }
 
     fn seq_progress(&self) -> Option<u8> {

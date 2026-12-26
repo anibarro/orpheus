@@ -2579,8 +2579,8 @@ patterns, chained into songs.
 **As built (SEQ-1, 2026-11-26): drum tracks, host and simulator.** New
 crate `crates/orpheus-seq` (`no_std`, no `alloc`, no `unsafe`, no
 floating point outside the synth); feature `seq` of `orpheus-apps` (on in
-the simulator and the browser build; not in the firmware yet: no package
-has wired it there, though SYN-3 put the synthesiser on the player).
+the simulator and the browser build; in the firmware since SEQ-FW, off by
+default, see the end of this section).
 Module docs are the reference; in short:
 
 * **Model** (`model`): a `Project` of 16 patterns × 1–64 steps × **8 drum
@@ -2653,7 +2653,7 @@ Module docs are the reference; in short:
   list above; no new setting was added.
 
 **As built (SEQ-2, 2026-11-26): synth tracks, locks, song, export;
-host and simulator.** Not in the firmware yet (as SEQ-1). Module docs of
+host and simulator.** In the firmware as SEQ-1. Module docs of
 `orpheus-seq` are the reference; in short:
 
 * **Synth tracks**: tracks 8 and 9 (bass, lead) after the 8 drum tracks.
@@ -2775,6 +2775,71 @@ silent, the simplest design was chosen:
   the phase goes on. At 240 BPM a block of up to 1/3 s fits.
   `Realtime::usb_packet` gives the USB MIDI 1.0 event packet (code index
   0xF, one byte). Player 3,784 → 4,056 B.
+
+**As built (SEQ-FW, 2026-12-25): on the player.** Firmware feature `seq`
+(`fw/firmware/src/audio/seq.rs`), off by default: it has not run on a player.
+Both apps, SEQ-1 and SEQ-2, but for what is listed at the end.
+
+*Why it was not wired before*: the engine with its delay line (62 KB), the
+project (36 KB) and the player (4 KB) are 102 KB, and the largest memory of
+the player that is ever free is the mode pool (02 §1.3; 78,488 B with
+playlists in); there was no room for its code before the banks (PG-4); saving
+and the MIDI export needed the whole file in one buffer; nothing said how
+the screens and the card task share a project that is being edited and
+played.
+
+* **Memory.** An open project takes the whole pool: engine 38,056 B (the
+  player's build has no delay line), project and player 39,872 B, governor
+  and a render piece. So there is **no project without the pool**
+  (`SeqService::studio` is `None`): New and Open ask for it, and the screens
+  wait for the answer; Close, or whatever else needs the pool, gives it
+  back. What passes to and from the card and through the DSP uses the
+  chorus's line (4 KB, `Engine::chorus_memory`): a project sends nothing to
+  the chorus.
+* **Who ends whom.** New and Open stop music (its place is kept), the
+  radio, a recording, the Jack tools and the USB sound card. Play, a
+  recording, the cable's card reader, storage care, a firmware update and
+  the power-off end the Sequencer: it stops, saves the project if it changed
+  and closes it; its screens go back to the list. The radio only stops the
+  playing. An alert stops the playing and sounds; the project stays. Speech,
+  the key click and the games' effects are mixed as over music.
+* **Screens and card task.** The screens read and edit the project in
+  place. From a screen's first look until the UI's loop has done with the
+  event or the picture the card task waits (for a signal; it never polls the
+  UI). 35–70 ms of sound are in the PCM ring meanwhile; `seq status` reports
+  the longest wait (`held_us=`).
+* **Playing** goes on with the screen off and whatever screen is shown, at
+  44.1 kHz through the DSP chain, in pieces of 96 frames (2.2 ms) at most.
+  When nothing has sounded for 2 s the DAC stops and the clock is let down.
+* **When the CPU is late**: the load governor of MIDI playback (04 §9)
+  raises the clock up to 288 MHz, then drops the reverb, then voices (dying
+  ones first, never below two), and stops the project when nothing helps for
+  5 s. In Battery saver it sheds at the clock it has. Nothing shed changes
+  the project or an export. By the costs measured for MIDI
+  (`orpheus-seq/tests/load.rs`; not measured on a player): the drum demo
+  plays whole (most 109 % of 144 MHz); the demo song needs 112 % of 288 MHz
+  at its fullest and plays without reverb for nearly all of its length and
+  with fewer voices for most of it (at least 6 of 16); the densest project
+  there can be needs 131 % and keeps at least 7 voices.
+* **Card.** `orpheus_apps::seq::desk` (requests one at a time, the list
+  project by project) and `seq::card` (the files) are host-tested on FAT32
+  and exFAT and used by the simulator too. A project is written in pieces
+  of at most 1,543 B, one each time the PCM ring has been filled, under
+  another name, and renamed when complete; a save cut off by a reset is
+  found again when the list is read. Tested with the writes ending at every
+  sector. The list and Delete work beside music.
+* **Exports** run on the project's own player and engine, so the project is
+  silent and cannot be played meanwhile: Play, an edit, music or an alert
+  ends the export, without a file. They rest for the UI as often as they
+  render, at 144 MHz. The header shows the progress. This is the one
+  deviation from "exports as background work beside music": there is no
+  memory for it.
+* **Differences from the simulator**: no delay effect (the sends are kept in
+  the file; WAV exports made on the player have none). A picture file says
+  "busy" while a project is open, as while music plays.
+* **Not built** (here and in the simulator): MIDI clock out over USB with
+  its setting (no FIFO is left, 06 §2.7), early (negative) micro-timing,
+  the choice of the project folder.
 
 ### 7.17 Signal generator (M18; owner's requirement 2026-11-25)
 

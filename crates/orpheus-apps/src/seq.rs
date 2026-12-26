@@ -29,6 +29,9 @@
 //! "key click off while playing"). MIDI clock out over USB is not here
 //! (with M16's USB MIDI, optional).
 
+pub mod card;
+pub mod desk;
+
 pub use orpheus_seq as core;
 use orpheus_seq::model::{MAX_STEPS, PATTERNS, TEMPO_MAX, TEMPO_MIN, note_label};
 use orpheus_seq::orpheus_synth::kit::FACTORY;

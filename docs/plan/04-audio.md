@@ -167,7 +167,7 @@ more products; not built.
 **Rates the player cannot decode in time.** A track above 48 kHz is measured
 from its first blocks at 288 MHz (`orpheus_power::trial`): the work a block
 costs against the sound it holds. When it falls 16 ms behind the track is
-refused, with "kHz rate too high" on the screen, and the player goes on with
+refused, with "Sample rate too high" on the screen, and the player goes on with
 the next. A track that costs twice what it may is refused before the DAC
 starts, one just over the limit before the 64 ms in the PCM ring have run out.
 When a second of sound has kept up, the clock goes down to the level the

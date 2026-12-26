@@ -44,7 +44,9 @@ and `runs.rs`, `xtask/src/meas/tests.rs`):
 | stack margin | 13,316 B | 12,292 B |
 | check-resident | passes | passes |
 
-The default image has no room for the feature: 33 groups of 16 KiB where 32
+The default image itself changed by 129 B of room for code against 2f375752
+(10,795 B there; resident, `.bss` and stack the same). It has no room for the
+feature: 33 groups of 16 KiB where 32
 fit. The bytes come from two builds without `books` and `read-aloud`, the
 stack margin and check-resident from a build without `read-aloud` (2,592 B of
 room for code left). It is over the 1 KB / no-`.bss` line of the task, so it
@@ -111,3 +113,15 @@ pairs. Playback of the reference player is recorded by hand (`meas signal`).
 items `pub(crate)`), `fw/firmware/src/{main,ui,audio,usbdev,rec,services,
 media,drain}.rs` (one or two `cfg(feature = "meas")` lines each), `docs/plan/
 07-tooling-testing.md` §5.11.
+
+## Checks
+
+Passed: `cargo fmt` (both workspaces), host clippy `--workspace
+--all-targets`, `cargo test --workspace` (3,051 passed, 14 ignored, goldens
+included), `settings-matrix --check`, `site --check`, firmware clippy
+(default, `--features meas`, `--workspace`), firmware build, stack,
+check-resident; fuzz `meas_plan` 61 s, 568,201 runs, nothing found.
+Failed as known until PG-4: `size --check` (room for code). Not run: the
+gate as a whole, firmware clippy with all features, everything on the player,
+`meas run`, `meas pull` and the playing form of `rig-check` themselves (they
+open USB or sound; their logic ran against stand-ins).

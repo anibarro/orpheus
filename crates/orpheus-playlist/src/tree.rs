@@ -40,6 +40,9 @@ pub struct Tree {
     limit: u8,
     /// A folder below `limit` was left out.
     cut: bool,
+    /// Hidden folders too: the second time round for a goal that the
+    /// others do not hold.
+    all: bool,
     goal: Option<u32>,
     sets: u32,
 }
@@ -52,7 +55,9 @@ impl Tree {
 
     /// The way to the folder whose first cluster is `dir`. Goes through the
     /// card level by level, and knows the folder when it reads its parent:
-    /// the many files of the level below are never read.
+    /// the many files of the level below are never read. The file browser
+    /// can show hidden folders, so the goal may be in one: they are looked
+    /// into when no other holds it.
     pub fn to<D: BlockDevice>(vol: &Volume<'_, D>, dir: u32) -> Self {
         Self::start(vol, Some(dir), 0)
     }
@@ -64,6 +69,7 @@ impl Tree {
         self.depth = 0;
         self.limit = if goal.is_some() { 0 } else { DEPTH as u8 - 1 };
         self.cut = false;
+        self.all = false;
         self.goal = goal;
         self.sets = 0;
     }
@@ -75,6 +81,7 @@ impl Tree {
             depth: 0,
             limit,
             cut: false,
+            all: false,
             goal,
             sets: 0,
         }
@@ -115,12 +122,15 @@ impl Tree {
                     self.limit += 1;
                     self.cut = false;
                     self.cur[0] = vol.root();
+                } else if self.goal.is_some() && !self.all {
+                    (self.all, self.limit, self.cut) = (true, 0, false);
+                    self.cur[0] = vol.root();
                 } else {
                     return Ok(Visit::End);
                 }
                 continue;
             }
-            if hidden(e.name()) {
+            if !self.all && hidden(e.name()) {
                 continue;
             }
             if !e.is_dir() {

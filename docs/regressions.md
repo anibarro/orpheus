@@ -176,6 +176,8 @@ then passed with it).
 | 96 kHz ALAC lost two halves a second at 144 MHz and stayed there: the governor went by idle time alone | 12-25 | PWR-2 | `orpheus-power` `governor::tests::regress_lost_halves_left_the_clock_where_it_was` | new |
 | Vorbis went from 192 to 288 MHz with a merge that did not touch it: its decoder was in no cluster and came to lie on `play-block`'s lines | 12-25 | PG-4 | `xtask` `pagelink` `regress_wav_decoder_in_no_cluster` (Vorbis no longer excepted), `xtask stack --check` on the built layout | new |
 | `xtask dev slots --help` ran `slots`, which restarted the player into USB recovery: no `dev` subcommand looked at what it did not know | 12-25 | PG-4 | `xtask` `dev::usage::tests::regress_dev_help_ran_the_subcommand` (all subcommands) | new |
+| Tracks of a hidden folder to a playlist: no path found, the whole card gone through for each of 2,000 tracks, every other playlist action refused until a restart | 12-26 | UI-4b | `orpheus-playlist` `regress_tracks_of_a_hidden_folder_had_no_path`, `a_folder_without_a_way_is_looked_for_once` | new |
+| The first playlist of a card beside music took minutes: every piece of the search for the first track said it made the lists' folder | 12-26 | UI-4b | `orpheus-playlist` `regress_the_search_for_the_first_track_said_it_made_the_folder` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

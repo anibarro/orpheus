@@ -696,3 +696,97 @@ fn regress_finish_polled_for_the_ui() {
     assert_eq!(pause_us(false, 0), 200);
     assert_eq!(pause_us(false, 4_000), 1_000);
 }
+
+/// The home folder does not exist and the way to the source is long: how
+/// many pieces an action takes and how many of them say they make it.
+fn pieces(d: &mut Driver<'_, '_>, from: From, to: To) -> (u32, u32, Did) {
+    assert!(d.desk.act(from, to));
+    let (mut n, mut makes) = (0, 0);
+    loop {
+        d.w = Work::new();
+        makes += u32::from(d.desk.makes_folder());
+        n += 1;
+        let did = d.desk.step(d.vol, Waker::noop(), &mut d.e, &mut d.w, &d.cfg, &mut d.rows);
+        assert!(n < 200_000, "no end");
+        if let Did::Done(_) = did {
+            return (n, makes, did);
+        }
+    }
+}
+
+/// 2026-12-26, on the player: the first list of a card, from a folder,
+/// beside music. Every piece of the search for the folder's path said it
+/// made the lists' folder (34 ms, never room for it beside a track), so
+/// each waited for two to four seconds.
+#[test]
+fn regress_the_search_for_the_first_track_said_it_made_the_folder() {
+    for from in 0..4 {
+        everywhere(&format!("first{from}"), |d| {
+            // A card without the lists' folder.
+            d.cfg.home = "/.orpheus/New/Lists";
+            block_on(d.vol.create_dir("/.orpheus/New")).unwrap();
+            let bob = found(d, "bob");
+            let ann = locate(d.vol, "/Music/Ann/First");
+            let (from, n) = match from {
+                0 => (From::Folder(ann), 3),
+                1 => (From::File(locate(d.vol, "/Music/Ann/First/2 Two.mp3")), 1),
+                2 => (From::List(bob), 3),
+                _ => (From::Row(bob, 3), 1),
+            };
+            let (all, makes, did) = pieces(d, from, To::List(NEW));
+            assert_eq!(did, Did::Done(Outcome::Added { list: NEW, n }), "{from:?}");
+            // (A list's row takes a few pieces to find again.)
+            let most = if matches!(from, From::List(_) | From::Row(..)) { 12 } else { 1 };
+            assert!((1..=most).contains(&makes), "{from:?}: {makes} of {all} pieces");
+            let text = read(d.vol, "/.orpheus/New/Lists/Playlist 1.m3u8").unwrap();
+            assert_eq!(text.lines().filter(|l| !l.starts_with('#')).count() as u32, n, "{text}");
+            // The folder is there now.
+            let (_, makes, _) = pieces(d, from, To::List(NEW));
+            assert_eq!(makes, 0);
+        });
+    }
+}
+
+/// 2026-12-26, on the player: 2,000 tracks of a hidden folder (Files shows
+/// them when asked to) to a new list: the search left hidden folders out,
+/// went through the whole card for each track and held up every other
+/// action until a restart.
+#[test]
+fn regress_tracks_of_a_hidden_folder_had_no_path() {
+    everywhere("hidden", |d| {
+        block_on(put(d.vol, "/.orpheus/deep/Songs/a.mp3", b"a")).unwrap();
+        block_on(put(d.vol, "/.orpheus/deep/Songs/b.mp3", b"b")).unwrap();
+        let songs = locate(d.vol, "/.orpheus/deep/Songs");
+        assert_eq!(d.act(From::Folder(songs), To::List(NEW)), Outcome::Added { list: NEW, n: 2 });
+        let text = read(d.vol, "/Playlists/Playlist 1.m3u8").unwrap();
+        assert!(text.contains("../.orpheus/deep/Songs/a.mp3"), "{text}");
+        // Go to folder finds it as well.
+        let a = locate(d.vol, "/.orpheus/deep/Songs/a.mp3");
+        d.desk.find(a.dir);
+        assert_eq!(d.run(), [Did::Place(Ok(Some(songs)))]);
+        // The lists in hidden folders stay out of the found ones.
+        let r = d.show(Show::Found, 0, 32);
+        assert!(r.rows.values().all(|r| r.1 != "hidden"), "{r:?}");
+    });
+}
+
+/// A folder deeper than the search goes: its tracks have no path, and the
+/// card is gone through for the first of them only.
+#[test]
+fn a_folder_without_a_way_is_looked_for_once() {
+    let mut c = vec![CacheSlot::EMPTY; 8];
+    let mut vol = mount(image("deep", FORMATS[0]), None, &mut c);
+    let mut d = Driver::new(&mut vol, one);
+    let deep = "/.orpheus/x/x/x/x/x/x/x/x/x/x/x";
+    let mut taken = [0; 2];
+    for (n, files) in [(0, 1), (1, 60)] {
+        for i in 0..files {
+            block_on(put(d.vol, &format!("{deep}/{n}/{i}.mp3"), b"x")).unwrap();
+        }
+        let f = locate(d.vol, &format!("{deep}/{n}"));
+        let (all, _, did) = pieces(&mut d, From::Folder(f), To::List(NEW));
+        assert_eq!(did, Did::Done(Outcome::Nothing));
+        taken[n] = all;
+    }
+    assert!(taken[1] < taken[0] + 200, "{taken:?} pieces for 1 and 60 tracks");
+}

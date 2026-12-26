@@ -164,6 +164,8 @@ then passed with it).
 | AU-6: a decoder that came late made the DAC repeat the ring's last 64 ms | 12-25 | AU-6 | `orpheus-audio` `pcm::tests::regress_underrun_replayed_the_last_lap` | new |
 | AU-6 with AU-11: at a faster speed a track whose decoder keeps up at 1× was given up as too slow | 12-25 | AU-6 | `orpheus-audio` `pcm::tests::regress_fast_speed_gave_the_track_up` | new |
 | AU-6 with M16: the DAC's half interrupt would have wiped the USB sound card's ring, played or not (found by reading, before it ran) | 12-25 | AU-6 | `xtask` `resident::tests::regress_dac_interrupt_wiped_the_sound_cards_ring` (the source); `UAC-2-device.md` step 4 | new |
+| UAC-B: the end of the USB sound card dropped the card task's request wherever it was; with Books beside it the shelf would have stayed locked (found by reading, before it ran) | 12-25 | UAC-B | `xtask` `resident::tests::regress_the_sound_cards_end_cut_a_request_off` (the source) | new |
+| UAC-B: the USB interrupt was below the card task's executor, which spins on the card up to 8 ms: the sound card's packets lost at every card access (found by reading, before it ran) | 12-25 | UAC-B | `xtask` `resident::tests::regress_the_card_task_held_the_packets_off` (the source); `UAC-2-device.md` step 17 | new |
 | AU-6: 5,916 B of the DSP chain's per-sample code were paged after a function was split; no check saw it | 12-24 | AU-6 | `xtask` `resident::tests::regress_stages_split_off_the_resident_chain_were_paged`, `check-resident` | new |
 | AU-6: 44 patterns of `resident.toml` matched nothing and nothing said so | 12-25 | AU-6 | `xtask` `resident::tests::regress_patterns_that_match_nothing_were_not_reported`, `check-resident` | new |
 

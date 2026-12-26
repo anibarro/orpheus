@@ -241,6 +241,8 @@ pub fn fifo_empty(k: usize) -> bool {
 /// # Safety
 /// `addr..addr + len` stays valid, and is not touched otherwise, until
 /// [`finish`] has returned or the FIFO is closed.
+// (The packet handler's alone; part of the overlay, 02 §3.8.)
+#[cfg_attr(feature = "overlay", unsafe(link_section = ".text.ovl_uac.iso_start"))]
 pub unsafe fn start(k: usize, addr: *mut u8, len: usize, input: bool) -> bool {
     if k >= FIFOS || len == 0 || len > 65536 || !dma_reachable(addr, len) {
         return false;
@@ -286,6 +288,8 @@ pub fn dma_left(k: usize) -> usize {
 /// Wait for FIFO `k`'s DMA, spinning, at most `limit_us`: a packet, in the
 /// interrupt. A DMA that fails or runs over is stopped and the FIFO
 /// emptied. Returns whether it finished.
+// (As `start`: the packet handler's alone.)
+#[cfg_attr(feature = "overlay", unsafe(link_section = ".text.ovl_uac.iso_finish"))]
 pub fn finish(k: usize, limit_us: u32) -> bool {
     let t0 = crate::time::now_us_raw();
     loop {

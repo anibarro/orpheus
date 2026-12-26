@@ -119,4 +119,25 @@ in the room follows. Stop it: the second sentence after a second. Then
 `for i in $(seq 60); do arecord -d 1 …; sleep 2; done`: a few sentences, not
 sixty. Reader off: none, the red icon as before.
 
+**17. Card work under the stream** (UAC-B: the USB interrupt is above the card
+task while packets come). `aplay` a tone for a minute each while: Files opens
+a folder of some hundred files; a large playlist is prepared; Books
+prepares an EPUB for the first time (it does so beside the sound card now);
+the screen reader speaks. `usb audio stats` before and after: `dry= full=
+skipped=` unchanged, `irq_us=` still below 200. Leave the card in the middle
+of the EPUB's preparation: `uac: off` within about a second, the book is
+prepared to the end afterwards and opens. Then play a song: no underrun (the
+interrupt's level is back).
+
+**18. Page mapping with five regions** (once the overlay is joined). `dev
+prof` STATS for 60 s with the sound card streaming and the UI in use (Home,
+Files, the card's menu, the screen reader on): remap faults, loads and `cpu=`
+against the same minute without the sound card. Expected: the same loads, up
+to 46 % more remaps. Report both.
+
+**19. A start that fails** (once the overlay is joined): with a slot whose
+overlay page is damaged the screen says "Could not start", the computer sees
+no sound card, the player goes on. Only on a slot that is not the running
+one's fallback.
+
 Open for the owner: analogue sound (by ear), Windows and macOS, a call.

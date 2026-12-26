@@ -423,10 +423,12 @@ high speed, DAC and ADC together at any two rates.
 * **No resampler.** The feedback works, so the adaptive fallback
   (`uac::adaptive`) stays a host-tested module the firmware does not link.
 * **Memory**: no partition and no statics. While no music plays the
-  decoder's arena is idle; the card task lends about 11 KiB of it for as
-  long as the personality runs, and the DAC's ring is 4 KiB of the PCM
-  ring in SRAM3.
-  The packet handler runs in the USB interrupt and is resident with
+  mode pool is idle; the card task lends its first 22 KiB
+  (`Use::SoundCard`, 02 §1.3) for as long as the personality runs, and
+  goes on with the rest: requests, playlists' jobs and Books. The DAC's ring
+  is 4 KiB of the PCM ring in SRAM3.
+  The packet handler runs in the USB interrupt, above the card task
+  (02 §3.8), and is resident until its overlay is joined (same place), with
   everything it reaches, about 4 KB; it is written so that it cannot
   panic, because the panics' text would add 12 KB (`check-resident`).
 

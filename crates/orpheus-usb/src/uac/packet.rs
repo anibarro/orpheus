@@ -32,6 +32,8 @@ impl Packetiser {
 
     /// The next packet's frames, with `waiting` recorded frames not sent
     /// yet. Never more than `waiting`.
+    // Part of the packet handler, wherever that lies (`ring::Player::poll`).
+    #[inline(always)]
     pub fn next(&mut self, waiting: u32) -> u32 {
         // What should be waiting before a packet: the reserve and the
         // packet itself. 1/32 of the distance a packet.

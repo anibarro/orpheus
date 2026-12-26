@@ -357,6 +357,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             if !DURING_OK.contains(&sub.as_str()) {
                 bail!("--during: not `{sub}` (allowed: {})", DURING_OK.join(", "));
             }
+            if let super::usage::Verdict::Refuse(why) = super::usage::check(&sub, &items[1..]) {
+                bail!("--during: {why}; nothing sent");
+            }
             let hooked = sub == "soak" || sub == "msc-bench";
             if only.is_some() && !hooked {
                 bail!("--only works with `--during \"soak …\"` or `msc-bench` (it names an action or phase)");

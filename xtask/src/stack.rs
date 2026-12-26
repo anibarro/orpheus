@@ -1252,6 +1252,10 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         log(&format!("  {l}"));
     }
     errors.extend(hot_errors);
+    let layout = elf.with_file_name("layout.json");
+    if layout.exists() {
+        errors.extend(crate::pagelink::decoder_overlaps(&crate::pagelink::Layout::load(&layout)?));
+    }
     if check {
         let b: toml::Table = toml::from_str(&std::fs::read_to_string(root().join("budgets.toml"))?)?;
         let need = b

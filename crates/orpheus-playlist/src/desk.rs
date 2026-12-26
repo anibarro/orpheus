@@ -224,6 +224,8 @@ struct Way {
 
 const NOWHERE: Locator = Locator { dir: 0, index: 0 };
 const UNKNOWN: u32 = u32::MAX;
+/// [`Way::depth`] of a folder that no way leads to (too deep).
+const NO_WAY: u8 = u8::MAX;
 
 impl Way {
     const NONE: Way = Way { dir: UNKNOWN, home: false, depth: 0, chain: [NOWHERE; DEPTH] };
@@ -291,6 +293,9 @@ enum Phase {
     /// The Favourites are looked through for the one track.
     Twice,
     Tracks,
+    /// The same, the first track's path known: for a new list the next
+    /// piece makes the home folder if there is none.
+    Known,
     End,
 }
 
@@ -570,12 +575,13 @@ impl Desk {
         self.acts[0].is_some_and(|a| a.to != To::Queue) && self.phase >= Phase::Twice
     }
 
-    /// The next call may make the home folder: its cluster is zeroed, 256
-    /// sectors on a card with 128 KiB clusters. Once in a card's life.
+    /// The next call makes the home folder: its cluster is zeroed, 256
+    /// sectors on a card with 128 KiB clusters. Once in a card's life, and
+    /// a call of its own: the way to the first track is known.
     #[must_use]
     pub fn makes_folder(&self) -> bool {
         self.home == 0
-            && self.phase == Phase::Tracks
+            && self.phase == Phase::Known
             && self.target.is_none()
             && self.acts[0].is_some_and(|a| matches!(a.to, To::List(FAVOURITES | NEW)))
     }
@@ -615,7 +621,7 @@ impl Desk {
             };
             let did = r.unwrap_or_else(|_| self.fail(shelf));
             match did {
-                Did::More if (cfg.left)() => {}
+                Did::More if (cfg.left)() && !self.makes_folder() => {}
                 Did::More | Did::Idle if rows => return Did::Rows,
                 d => return d,
             }
@@ -1011,7 +1017,7 @@ impl Desk {
             }
             Phase::Target => self.step_target(cx, a),
             Phase::Twice => self.step_twice(cx, a),
-            Phase::Tracks => self.step_tracks(cx, a),
+            Phase::Tracks | Phase::Known => self.step_tracks(cx, a),
             Phase::End => self.finish(cx, a),
         }
     }
@@ -1111,6 +1117,18 @@ impl Desk {
         self.done = 0;
         if let From::Row(..) = a.from {
             self.rows = IDLE_ROWS;
+        }
+    }
+
+    /// [`Desk::track`] gives the track it just gave, `l`, once more.
+    fn again(&mut self, a: Act, l: Locator) {
+        match a.from {
+            From::File(_) => {}
+            From::Folder(_) | From::Driver(_) => self.fed = Fed::Track(l),
+            From::List(_) | From::Row(..) | From::Around(..) => {
+                self.rows = Rows::of(&self.list, self.rows.row.saturating_sub(1), self.rows.end);
+                self.last = NOWHERE;
+            }
         }
     }
 
@@ -1234,9 +1252,15 @@ impl Desk {
             match self.seek(cx, l.dir) {
                 Ok(Some(w)) => self.source = w,
                 Ok(None) => return Ok(Next::More),
-                Err(Error::NotFound) => return Ok(Next::End),
+                Err(Error::NotFound) => {
+                    // Its other tracks have no path either.
+                    self.source = Way { dir: l.dir, depth: NO_WAY, ..Way::NONE };
+                }
                 Err(x) => return Err(x),
             }
+        }
+        if self.source.depth == NO_WAY {
+            return Ok(Next::End);
         }
         if !self.source.path(cx, true)? {
             return Ok(Next::End);
@@ -1272,6 +1296,15 @@ impl Desk {
             }
             Next::Track(l) => l,
         };
+        if self.done == 0 && self.phase == Phase::Tracks {
+            self.phase = Phase::Known;
+            if self.makes_folder() {
+                // The same track once more, in a piece that is known to
+                // make the folder.
+                self.again(a, l);
+                return Ok(Did::More);
+            }
+        }
         self.done += 1;
         match a.to {
             To::Queue => return Ok(Did::Track(l)),

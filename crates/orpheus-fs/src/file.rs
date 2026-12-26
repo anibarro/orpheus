@@ -349,6 +349,12 @@ impl<D: BlockDevice> Volume<'_, D> {
                             f.run_len = idx;
                         }
                     } else {
+                        // The new cluster's own entry first, if it is in
+                        // another FAT sector: a power cut must not leave a
+                        // link to a cluster that is still free.
+                        if self.fat_sector(l) != self.fat_sector(new) {
+                            self.fat_sync(new).await?;
+                        }
                         self.fat_set(l, new).await?;
                     }
                 }
@@ -547,7 +553,28 @@ impl<D: BlockDevice> Volume<'_, D> {
         r.map(|()| true)
     }
 
-    /// Truncate or extend. exFAT extends by allocation only (the new range
+    /// Allocate clusters for the first `len` bytes ahead of writing them, so
+    /// that a stream (a recording) stays in one piece and its writes find
+    /// their clusters ready; the size does not change. A full card is an
+    /// error, and what was found so far stays reserved. [`Volume::set_len`]
+    /// to [`File::size`] gives back what was not used: do that before
+    /// closing. A power cut in between: on FAT the spare clusters stay with
+    /// the file (gone when it is deleted), on exFAT they are marked used
+    /// until a file system check.
+    pub async fn reserve(&mut self, f: &mut File, len: u64) -> Result<(), D::Error> {
+        if f.flags & WRITE == 0 {
+            return Err(Error::ReadOnly);
+        }
+        if len == 0 || (!self.g.is_exfat() && len > FAT_MAX) {
+            return Err(Error::FileTooLarge);
+        }
+        let need = u32::try_from(len.div_ceil(1 << self.g.cbits())).map_err(|_| Error::FileTooLarge)?;
+        self.begin_write().await?;
+        self.extend(f, need - 1).await
+    }
+
+    /// Truncate or extend. Clusters past the new end are released, also
+    /// those of [`Volume::reserve`] if the length does not change. exFAT extends by allocation only (the new range
     /// reads as zeros through the valid-data length); FAT zero-fills.
     pub async fn set_len(&mut self, f: &mut File, len: u64) -> Result<(), D::Error> {
         if f.flags & WRITE == 0 {
@@ -577,10 +604,10 @@ impl<D: BlockDevice> Volume<'_, D> {
             }
             return Ok(());
         }
-        if len == f.size {
+        let keep = len.div_ceil(1 << cbits) as u32;
+        if len == f.size && f.clusters <= keep {
             return Ok(());
         }
-        let keep = len.div_ceil(1 << cbits) as u32;
         let old = f.clusters;
         let contig = f.flags & CONTIG != 0;
         f.size = len;
@@ -613,6 +640,9 @@ impl<D: BlockDevice> Volume<'_, D> {
         self.cache.flush(&mut self.dev).await?;
         if keep > 0 && !contig {
             self.fat_set(last, self.g.eoc()).await?;
+            // The new end on the card before any of the tail is free: the
+            // two can be in different FAT sectors, written in either order.
+            self.fat_sync(last).await?;
         }
         if contig {
             self.free_chain(tail, Some(old - keep)).await?;

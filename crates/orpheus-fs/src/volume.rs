@@ -745,6 +745,24 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         Ok(())
     }
 
+    /// The FAT sector of `c`'s entry (FAT12: the first of the two it can
+    /// lie in).
+    pub(crate) fn fat_sector(&self, c: u32) -> u32 {
+        self.g.fat_start
+            + match self.g.kind {
+                FsKind::Fat12 => (c + c / 2) / 512,
+                FsKind::Fat16 => c / 256,
+                FsKind::Fat32 | FsKind::ExFat => c / 128,
+            }
+    }
+
+    /// Write `c`'s FAT entry to the card now, if it waits in the cache.
+    pub(crate) async fn fat_sync(&mut self, c: u32) -> Result<(), D::Error> {
+        let n = if self.g.kind == FsKind::Fat12 { 2 } else { 1 };
+        let lba = self.fat_sector(c);
+        self.cache.flush_range(&mut self.dev, lba, n).await
+    }
+
     /// Next cluster of a chain (`contig`: exFAT NoFatChain, the next is c+1
     /// while `remaining` > 1).
     pub(crate) async fn next_cluster(&mut self, c: u32, contig: bool) -> Result<Option<u32>, D::Error> {

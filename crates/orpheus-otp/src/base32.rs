@@ -184,6 +184,13 @@ mod tests {
     }
 
     #[test]
+    fn encode_needs_the_room() {
+        let mut out = [0u8; 8];
+        assert_eq!(encode(b"fooba", &mut out[..7]), None);
+        assert_eq!(encode(b"fooba", &mut out), Some(8));
+    }
+
+    #[test]
     fn lenient_input_and_errors() {
         let mut out = [0u8; 32];
         let n = decode(b"gezd gnbv-gy3t qojq gezd gnbv gy3t qojq", &mut out).unwrap();

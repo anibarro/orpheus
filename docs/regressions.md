@@ -237,6 +237,10 @@ then passed with it).
 | An MP3 in mono or plain stereo with the intensity bit set in its headers: silence, or one channel written over the other (the bit counts only in joint stereo) | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_the_bits_of_joint_stereo_in_other_modes` | new |
 | An update installed from the fallback (the superseded old image, after the new one kept crashing) and cut short left no slot stage 2 would start: USB recovery with a complete image in the flash | 12-26 | VER-2 | `orpheus-proto` `boot::tests::regress_superseded_slot_starts_when_no_slot_is_valid`, `orpheus-update` `install::tests::regress_cut_update_from_the_fallback_still_starts` | new |
 | Power cut while the old slot's magic word is cleared: `switch-slot` and the Install page's Recovery did not find the old firmware any more | 12-26 | VER-2 | `orpheus-update` `slots::tests::regress_half_superseded_slot_can_be_switched_back_to` | new |
+| Authenticator: the vault's commit word lost by the flash without an error: the journal, the only whole copy, was erased; the same for a copy of the journal that a start after a power cut made | 12-26 | VER-2 | `orpheus-otp` `tests/faults.rs::one_fault_in_a_change_with_the_journal`, `::regress_fault_while_the_journal_is_copied` | new |
+| Authenticator without its journal sector (dual layout, or the sector taken): after a write that failed it went on as unlocked, then said "wrong PIN" to the right one | 12-26 | VER-2 | `orpheus-otp` `tests/faults.rs::regress_failed_write_without_a_journal_says_damaged` | new |
+| Authenticator: a failed rewrite of the attempt bitmap showed "unlocked" with no code readable, and no PIN was taken until the next start | 12-26 | VER-2 | `orpheus-otp` `tests/faults.rs::regress_failed_compaction_reads_the_vault_again` | new |
+| Authenticator: the service would have set up a new vault over one of newer firmware or one that could not be read (no screen offered it) | 12-26 | VER-2 | `orpheus-otp` `service::tests::regress_set_up_over_a_vault_that_did_not_load` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

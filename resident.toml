@@ -203,6 +203,33 @@ callers = [
 # code back, **from the end of this list**, while the code window keeps a
 # page free (`pagelink::place_cold`). So the list runs coldest first.
 symbols = [
+    # Once per start, or per card put in (PG-4).
+    "firmware::start",
+    "firmware::speech::init",
+    "firmware::ui::mount_store",
+    "firmware::audio::init_chain",
+    "firmware::audio::mount::*",
+    "firmware::audio::Apart<firmware::audio::load_state::*",
+    "firmware::audio::Apart<firmware::audio::open_card::*",
+    "*firmware::audio::Apart<firmware::audio::start::*",
+    "<atj2157_hal::sd::Sd>::init_card::*",
+    # The developer channel's uploads and traces to the card.
+    "*firmware::audio::Apart<firmware::audio::upload::*",
+    "firmware::audio::trace_write::*",
+    # USB Drive's CD commands (a computer asks them once per disc).
+    "<orpheus_usb::msc::scsi::Scsi>::mmc",
+    # Names in a folder made, changed or deleted: once per file, a card job.
+    # Not in `games-io`'s path either (its `stop`).
+    "*Volume<*>::create_entry::*",
+    "*Volume<*>::create_dir::*",
+    "*Volume<*>::rename::*",
+    "*Volume<*>::remove::*",
+    # The playlists' card work (feature `playlists`): entries looked up in
+    # steps with the card chores' budget, nothing per audio block.
+    "orpheus_playlist::*",
+    "*<orpheus_playlist::*",
+    "firmware::playlists::*",
+    "*firmware::frame::Own<firmware::playlists::*",
     # Books' conversion and its formats (once per book).
     "orpheus_books::convert::*",
     "*<orpheus_books::convert::*",
@@ -271,7 +298,6 @@ symbols = [
     "*firmware::audio::Apart<firmware::drive::map*",
     "*firmware::frame::Own<firmware::audio::otp_file*",
     "*firmware::audio::Apart<firmware::audio::ram_tone*",
-    "*firmware::frame::Own<firmware::rec::delete*",
     # The radio's item on air (FM-2): the RadioText patterns with their
     # slogans, and the RT+ names cut from a stable text: a few times a
     # minute, from the radio task (no deadline).
@@ -314,7 +340,6 @@ symbols = [
     "firmware::tape::notify",
     "?firmware::tape::test_command", # inlined into its callers
     "?firmware::rec::tape_status", # inlined into its callers
-    "firmware::rec::delete_now",
     "firmware::tape::poll_at::<*start_in*",
     "firmware::tape::poll_at::<*shut*",
     "firmware::tape::poll_at::<*look_step*",
@@ -346,7 +371,8 @@ symbols = [
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::radio::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::pictures::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::text::*",
-    "<orpheus_apps::screens::AppScreen as orpheus_ui::nav::Screen<*>>::describe",
+    "orpheus_apps::screens::describe_of::*",
+    "orpheus_apps::screens::menu_of::*",
     "<orpheus_ui::shell::Shell<*>>::build_menu",
     # The developer channel's commands and replies (the lead's tools; the
     # warmest: polled during tests).
@@ -389,6 +415,8 @@ symbols = [
 # step of ≈ 6 s, which the watchdog (5.6 s) reset. Test
 # `rules::tests::regress_update_data_path_ran_from_the_rodata_window`.
 exclude = [
+    # A constant loaded inside an IT block cannot be bounced.
+    "<orpheus_playlist::desk::Desk>::look::*",
     "<orpheus_update::install::Installer>::write::*",
     "?<orpheus_update::install::Installer>::take::*", # inlined into its callers
     "?<orpheus_update::install::Installer>::same::*", # inlined into its callers
@@ -409,6 +437,134 @@ exclude = [
     # the load's address ever share its line (it reads the future's own
     # state in SRAM0, but the audit cannot tell).
     "*firmware::frame::Own<firmware::care::format_card*",
+]
+
+# Code banks (PG-4, 02 §3.7): features of which one runs at a time share the
+# end of the code window. A call into a bank that is not in the window
+# costs two faults and reloads its lines, and so does the return: nothing
+# that playback, the UI's frame, idle or the developer channel's polling
+# calls all the time belongs here. Code that only one bank's code reaches
+# joins it by itself; what more than one place reaches stays common. A
+# function too large for the window, in a `hot.toml` cluster or with an
+# address computed from PC stays common, with a warning.
+[bin.firmware.banks]
+window_pages = 16
+# Never in a bank (PG-4): what runs per row, per character or per key, or
+# from a loop that common code polls. A call through a link address faults
+# even with its bank in the window.
+common = [
+    # `dyn` calls of Books: a character's width (layout, per character), the
+    # converter's output (per piece of text), a list's rows (per row).
+    "*orpheus_apps::books::Face*>::advance",
+    "*orpheus_books::shelf::* as orpheus_books::norm::Sink>::*",
+    "* as orpheus_ui::widgets::list::ListSource>::*",
+    # Called per round by a function that stays common.
+    "sha1::compress::soft::*",
+    "<orpheus_books::fb2::MetaText<*>>::as_str",
+    # The entropy pool is stirred at every key, in any app.
+    "<orpheus_otp::vault::Pool>::mix",
+    # The developer channel's status, read all the time by xtask.
+    "firmware::update::running_build",
+    # Text helpers that other screens draw with (a game's score, the
+    # recorder's time).
+    "orpheus_apps::screens::steps::push_grouped::*",
+    "orpheus_apps::screens::clocks::draw_big_time",
+    "orpheus_apps::screens::clocks::push_hms::*",
+    # Every change of screen asks.
+    "<orpheus_games::Session>::in_progress",
+    # Home asks for its wallpaper after every step of the focus.
+    "*firmware::photos::wallpaper*",
+    "orpheus_img::wall::current::*",
+    "orpheus_img::wall::header",
+    "orpheus_img::thumb::crc32",
+    "*firmware::pictures::CardFile as orpheus_img::thumb::CacheFile>::read_at",
+    # The card task's idle loop asks at every pass; a decoder asks between
+    # two steps, through a pointer; the wallpaper's rests are the thumbnails'.
+    "firmware::photos::due",
+    "firmware::photos::waiting",
+    "firmware::photos::rest::*",
+    # Every UI loop asks for a list's title (`AppScreen::wants`): 2-3
+    # changes of the bank per loop in the simulator's count (PG-4).
+    "<orpheus_apps::screens::books::BookListScreen>::title",
+    "<orpheus_apps::screens::games::GameListScreen>::title",
+    "<orpheus_apps::screens::bluetooth::BluetoothScreen>::title",
+]
+
+[[bin.firmware.banks.bank]]
+name = "books"
+symbols = [
+    "*orpheus_books::*",
+    "*firmware::books::*",
+    "*orpheus_apps::screens::books::*",
+    "firmware::services::Fw>::read_awake",
+]
+
+[[bin.firmware.banks.bank]]
+name = "games"
+symbols = [
+    "*orpheus_games::*",
+    "*firmware::games::*",
+    "*orpheus_apps::screens::game*",
+    # A game started, loaded or saved: a few times per game.
+    "orpheus_apps::games::start_session::*",
+    "orpheus_apps::games::loaded",
+    "orpheus_apps::games::salvo_config::*",
+]
+
+[[bin.firmware.banks.bank]]
+name = "pictures"
+symbols = [
+    "*orpheus_img::*",
+    "*firmware::pictures::*",
+    "*firmware::photos::*",
+    "*orpheus_apps::screens::pictures::*",
+]
+
+# The authenticator, the firmware's updates, the screens entered rarely and
+# the storage care: one of them is open at a time.
+[[bin.firmware.banks.bank]]
+name = "system"
+symbols = [
+    "*orpheus_update::*",
+    "*firmware::update::*",
+    "*orpheus_apps::screens::update::*",
+    "*orpheus_otp::*",
+    # The vault's operations: one at a time, when a screen asked for it.
+    "firmware::services::Fw>::auth_run",
+    "firmware::services::Fw>::derive_start",
+    "firmware::services::Fw>::finish_unlock",
+    "firmware::services::Fw>::finish_create",
+    "firmware::services::Fw>::finish_change",
+    "firmware::services::Fw>::import_read",
+    "*orpheus_apps::screens::auth::*",
+    "*orpheus_hid::*",
+    "*firmware::usbdev::run_kbd*",
+    "*firmware::audio::otp_file*",
+    "*sha1::*",
+    "*chacha20*",
+    "*poly1305::*",
+    "*orpheus_apps::screens::bluetooth::*",
+    "*orpheus_apps::screens::clocks::*",
+    "*orpheus_apps::screens::drive::*",
+    "*orpheus_apps::screens::steps::*",
+    "*orpheus_apps::screens::edit::*",
+    "*orpheus_apps::screens::soundcard::*",
+    "*firmware::care::*",
+]
+
+# The jack tools' screen (feature `jack`). Their engine and the card task's
+# side feed the DAC: nothing with an audio deadline goes into a bank.
+[[bin.firmware.banks.bank]]
+name = "jack"
+symbols = ["*orpheus_apps::screens::jack::*"]
+
+# Test commands of the developer channel, one call per command. Its status
+# replies and polling are not here.
+[[bin.firmware.banks.bank]]
+name = "dev"
+symbols = [
+    "*firmware::usbdev::Fw as orpheus_usb::devchan::Target>::test_command*",
+    "firmware::bench::*",
 ]
 
 [bin.bringup-pagetoy]

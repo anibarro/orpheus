@@ -41,7 +41,7 @@ pub const REQ_UPDATE: u8 = 0x0D;
 #[inline(always)]
 #[must_use]
 pub fn stops_track_first(cmd: &[u8]) -> bool {
-    cmd.starts_with(b"playdir ")
+    cmd.starts_with(b"playdir ") || cmd == b"meas arm" || cmd.starts_with(b"meas read ")
 }
 
 /// Where the demo card tree (`cargo xtask demo-card`) lives on the card:
@@ -369,6 +369,24 @@ impl Info {
             build_id,
             reserved: u32::from_le_bytes([b[28], b[29], b[30], b[31]]),
         })
+    }
+}
+
+/// Code bank counters in `STATS` group 0 (PG-4, 02 §3.7), after the USB
+/// words; a request must ask for more than 128 bytes to get them.
+pub mod banks {
+    /// Calls through a link address and returns through a gate (one
+    /// exception each).
+    pub const W_CALLS: usize = 31;
+    /// Changes of the bank in the window: none in steady playback.
+    pub const W_CHANGES: usize = 32;
+    /// Words in group 0.
+    pub const WORDS: usize = 33;
+
+    /// `(calls, changes)`; `None` for firmware without them.
+    #[must_use]
+    pub fn from_words(w: &[u32]) -> Option<(u32, u32)> {
+        (w.len() >= WORDS).then(|| (w[W_CALLS], w[W_CHANGES]))
     }
 }
 

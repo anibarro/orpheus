@@ -44,7 +44,9 @@ talk to the player.
 | `xtask build [--release] [--layout dual\|full] [--features …]` | Build the firmware ELF, then run `pagelink`; outputs `target/orpheus/firmware.yfw` (partition image), `resident.bin`, `pages.bin`, `firmware.map`, `layout.json`. The image always has the features asked for (`xtask/src/buildstate.rs`); they are in `layout.json` and in the last line. `size`, `stack`, `check-resident`, `hot` and `metrics` refuse when the last build failed or a source is newer than it |
 | `xtask pagelink` | The two-pass link and page packing (02 §"Demand paging") |
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
-| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` matches; the resident per-block code has no unlisted paged neighbour (§4.3) |
+| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` and `hot.toml` must match something or start with `?` (with the reason), and none of `hot.toml` may name an anonymous constant (`constants_of` names what refers to it); the resident per-block code has no unlisted paged neighbour (§4.3) |
+| `xtask bank-run [--static] [--unbanked DIR]` | The code banks of the finished slot image (02 §3.7): every long branch against the ELF, then the image run in an emulated Cortex-M4 by `tools/bankrun/bankrun.py`. Needs a Python with Unicorn (docs/dev/how-to/bank-run.md; GPL-2.0, a tool only, nothing of it is in Orpheus); `--static` does not. `--unbanked`: `target/orpheus` of a build without banks, for the change of slot |
+| `python3 tests/banks/frames.py` | Changes of code bank per drawn frame, counted in the simulator under valgrind's callgrind (cases in `tests/banks/cases.txt`; first `cargo build -p orpheus-sim` and `cargo xtask build`). Run it for a screen that goes into a bank; limit about 20 a frame |
 | `xtask sim [--script file] [--shot dir]` | Run the desktop simulator, optionally scripted and headless |
 | `xtask test [host\|golden\|codecs\|fuzz-smoke\|all]` | Host test suites (§3) |
 | `xtask test fuzz-seeds` | Rewrite the committed seed inputs of every fuzz target (§3.4) |
@@ -58,7 +60,7 @@ talk to the player.
 | `xtask bringup <name>` | Build one bring-up image (small RAM-only binary under `bringup/`) |
 | `xtask dev state` *(dev)* | Which mode the player is in: ADFU ROM, ymon, Orpheus (any personality), Rockbox, stock; battery voltage if readable |
 | `xtask dev adfu` *(dev)* | Bring the player to ADFU + ymon from whatever is running (vendor SCSI reboot command for Rockbox/stock, EP0 request for Orpheus, nothing if already there) |
-| `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot |
+| `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot; with `--expect-fault ADDR` the test passes when the image ends in a MemManage fault whose record names `ADDR` (PG-4) |
 | `xtask dev stage [--layout …]` *(dev)* | Write the firmware partition (and page store) to NOR with verify; refuses without verified backups; never touches sector 0 |
 | `xtask dev install-boot --i-have-a-backup` *(dev)* | Install or update the boot stages; the only command that writes sector 0 |
 | `xtask dev install-full --i-have-a-backup` *(dev)* | Switch to the full-flash layout (02 §2.4); user decision D-2 only |
@@ -1322,6 +1324,65 @@ curves, runtime per scenario, audio figures with plots) and appends
 `budgets.toml` `[audio]` and `[battery]`; a regression against the last
 accepted run is a finding.
 
+**As built (MEAS-1, MEAS-2, MEAS-4; host only, 2026-12-26; nothing has run on
+the player and no real input has been recorded; docs/dev/how-to/measure.md is
+the owner's page, docs/status-inbox/MEAS.md has the bytes and the first steps
+on the player).**
+
+*Plan file* (`/.orpheus/meas/plan.bin`, `orpheus_meas::plan`, at most 4 KiB): a
+32-byte header (`OMP1`, version, run, steps, flags "discharge" and "loud",
+floor, delay, longest run), up to 48 steps of 24 bytes (kind, volume, clock,
+Power mode, screen, backlight, Bluetooth, source, seconds, loops, until mV,
+station, text), the texts, a CRC-32. Parsed on the card task, fuzzed
+(`meas_plan`). Refused as a whole: a floor under 3,550 mV without
+"discharge", a volume over 20 of 30 without "loud", anything unknown.
+
+*Arming* (`meas arm` over USB) is refused when a run is under way, when its
+log is on the card already, when the battery is under the floor + 100 mV
+(the answer names both voltages) or, for a plan with Bluetooth, when no
+device is known. It switches the amplifier and the virtual ground off at
+once. An armed player that stays on USB for 30 minutes gives up.
+
+*The run* (`orpheus_meas::engine`): VBUS away for 3 s, then the delay (20 to
+600 s, amplifier on for its last 5 s), then per step: load, settle, marker
+(a file made by the host: 250 ms chirp, 32 bits of FSK with step, run and a
+CRC-8), the step. The time in the marker is left to the log, which has the
+marker's own. Ends: done, floor, weak, time, stopped (Back held 1.5 s, `meas
+stop`), cable, fault, card, battery (the firmware's own switch-off at
+3.30 V, which stays on in every plan). At the end: muted, idle, a notice for
+30 s (at the floor: that it is not charging), the screen off. USB back
+restarts the player: after 5 s, or, with a plug still in the jack, when it
+is pulled or after 60 s. The interlock is in the key tick (10 ms):
+VBUS while a run holds the player cuts the amplifier there, and the engine
+ends the run in its next second. The engine reaches the player through a
+trait without a power-off, charger or regulator method. A run cut off by a
+reset is not taken up again.
+
+*Log* (`/.orpheus/meas/run-<n>/log.csv`): a CSV row every 10 s (voltage,
+seconds at each clock level, idle, decoding time and calls, page loads, card
+commands, underruns, corrupt frames, least DAC headroom, backlight, screen,
+Bluetooth) and `#` lines for each step's marker, beginning and end, and the
+end of the run. No `end` line: the run was cut off.
+
+*Host* (`xtask meas run | pull | analyse | report | plan | signals | signal |
+rig-check`): looks at the bus through sysfs before the first request and
+again after the uploads and while it waits; any `10d6` device, no or two
+Orpheus players, or a device that does not answer the information request:
+nothing is sent. Recording (`pw-record` on one named input, no monitor of an
+output) only after a typed `yes` at a terminal, the prompt naming the input,
+the expected and the longest time. The analysis finds the first marker, then
+each step's within a few seconds of its time in the log, following the clocks' drift.
+Figures as listed under AQ-1 below, except: resampler aliasing, the DSP
+chain against its curves (a plan can set the settings; the comparison with
+the design is not built) and pops other than a step's beginning. The report
+compares with the last accepted run and with `budgets.toml` `[audio]` /
+`[battery]` (empty until the first accepted runs). Milliamperes and hours are
+estimates from the gauge's curve.
+
+Left: MEAS-3, port switching, plugged/unplugged pairs through a transformer,
+pictures as a step (by `keys` only), the slope column (worked out on the
+host).
+
 **Audio figures (AQ-1).** From generated signal files on the card
 (`/.orpheus/meas/signals/`, 44.1 and 48 kHz, 16/24-bit): frequency
 response (log sweep), THD+N vs level and frequency (stepped sines, −1 to
@@ -1508,6 +1569,8 @@ xtask build --release          # both layouts once the full layout exists
 xtask size --check
 xtask check-resident
 xtask stack --check            # static worst-case stack depth with nesting (§4.4)
+xtask bank-run --static        # the banks in the slot image against the ELF (02 §3.7)
+xtask bank-run                 # ... and run in an emulator ("not run: no Unicorn" is no pass)
 xtask dev hil smoke            # plus the suites named by the work package
 ```
 

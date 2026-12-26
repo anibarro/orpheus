@@ -73,7 +73,7 @@ pub async fn serve_playing(vol: &mut Vol, srv: &Server, j: &PicJob) {
         #[cfg(feature = "photos")]
         PicSource::Thumbs { first, need } => crate::photos::thumbs(vol, j, first, need).await,
         #[cfg(feature = "photos")]
-        PicSource::Wallpaper { bg, alpha } => crate::photos::wallpaper(vol, j, bg, alpha).await,
+        PicSource::Wallpaper { .. } => PicState::Nothing, // `photos::wallpaper_job` had it
         PicSource::Art(size) => show_art(vol, srv, j, size).await,
     };
     media::picture_done(j, st);
@@ -90,7 +90,7 @@ pub async fn serve_idle(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &
         #[cfg(feature = "photos")]
         PicSource::Thumbs { first, need } => crate::photos::thumbs(vol, j, first, need).await,
         #[cfg(feature = "photos")]
-        PicSource::Wallpaper { bg, alpha } => crate::photos::wallpaper(vol, j, bg, alpha).await,
+        PicSource::Wallpaper { .. } => PicState::Nothing, // `photos::wallpaper_job` had it
         PicSource::File(f) => {
             boost(true);
             #[cfg(not(feature = "photos"))]

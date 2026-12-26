@@ -38,6 +38,8 @@ mod ir;
 mod jack;
 mod kbd;
 mod library;
+#[cfg(feature = "meas")]
+mod meas;
 mod media;
 #[cfg(feature = "photos")]
 mod photos;
@@ -110,6 +112,10 @@ async fn input() {
     let mut ear = (false, 0u8);
     loop {
         ticker.next().await;
+        #[cfg(feature = "meas")]
+        if meas::holds() {
+            meas::tick();
+        }
         let s = keys::sample();
         let level = s.ladder1 & 0x3FF;
         let sensed = if level >= 592 { Some(false) } else { keys::earphones_present(s).then_some(true) };
@@ -134,6 +140,10 @@ async fn input() {
 #[inline(never)]
 fn send_keys(ev: &[orpheus_input::Edge]) {
     for e in ev {
+        #[cfg(feature = "meas")]
+        if meas::owner_key(e.key, e.down) {
+            continue;
+        }
         let _ = KEYS.try_send((e.key, e.down));
     }
 }
@@ -180,6 +190,10 @@ async fn power() {
         });
         if drain::active() {
             drain_sample(mv, i, pct, charge);
+        }
+        #[cfg(feature = "meas")]
+        if meas::holds() {
+            meas::second(mv, gauge::raw_to_mv(i.battery_raw), pct);
         }
         if pct != last_pct {
             last_pct = pct;
@@ -258,6 +272,10 @@ pub static GOV_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 /// Settings › Power › Power mode as the governor follows it (Automatic
 /// under a host test, `ui::POWER_MODE`).
 pub fn power_mode() -> governor::PowerMode {
+    #[cfg(feature = "meas")]
+    if let Some(p) = meas::power_mode() {
+        return p;
+    }
     governor::PowerMode::from_setting(i16::from(
         crate::ui::POWER_MODE.load(core::sync::atomic::Ordering::Relaxed),
     ))
@@ -390,7 +408,9 @@ fn start_pager() -> bool {
             if hdr.layout == LAYOUT_FULL {
                 nor::allow_full_layout();
             }
-            pager::init(base + hdr.pages_off, hdr.code_pages, hdr.rodata_pages, hdr.rodata_code_pages);
+            let banks =
+                orpheus_pager::Banks { first: hdr.bank_first, pages: hdr.bank_window, size: hdr.bank_pages };
+            pager::init(base + hdr.pages_off, hdr.code_pages, hdr.rodata_pages, hdr.rodata_code_pages, banks);
             true
         }
         _ => false,
@@ -458,6 +478,14 @@ extern "C" fn main() -> ! {
     let paged = start_pager();
     hal::init();
     clock::set_level(Level::Base);
+    start(paged, note, at, turns)
+}
+
+/// The rest of the start-up. Paged (PG-4, 2026-12-25: with the spawns it was
+/// most of `main`'s 1,188 resident bytes, which run once): everything
+/// here comes after the pager.
+#[inline(never)]
+fn start(paged: bool, note: LastReset, at: (u32, u32), turns: u32) -> ! {
     log::line(if paged { b"fw: start (paged)" } else { b"fw: start (no pages)" });
     if paged {
         last_reset(note, at, turns);
@@ -481,8 +509,7 @@ extern "C" fn main() -> ! {
         log::line(b"fw: crash test: this start fails");
         wdt::reboot_after_fault();
     }
-    // Also the battery logger's shared state (`drain::init`): main is
-    // resident, its callees here are not.
+    // Also the battery logger's shared state (`drain::init`).
     audio::init_chain();
     // The Books model and card side (statics both tasks use).
     books::init();

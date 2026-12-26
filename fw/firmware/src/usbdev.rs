@@ -84,7 +84,7 @@ impl Target for Fw {
         out[2] = usb::DMA_ERRORS.load(Ordering::Relaxed);
         out[3] = executor::idle_us();
         let p = atj2157_hal::pager::stats();
-        let n = out.len().min(dc::usb::WORDS);
+        let n = out.len().min(dc::banks::WORDS);
         let v = [
             p.loads,
             p.code_faults,
@@ -118,6 +118,9 @@ impl Target for Fw {
             usb::INITS.load(Ordering::Relaxed),
             usb::COMABTS.load(Ordering::Relaxed),
             LIVE_STATE.load(Ordering::Relaxed),
+            // PG-4 (`orpheus_proto::devchan::banks`).
+            p.bank_calls,
+            p.bank_switches,
         ];
         out[4..n].copy_from_slice(&v[..n - 4]);
         n
@@ -367,6 +370,13 @@ impl Target for Fw {
         }
         if let Some(rest) = data.strip_prefix(b"drain ") {
             return crate::drain::test_command(rest);
+        }
+        // MEAS-2: measurement runs (`arm` and `read`: the card task's).
+        #[cfg(feature = "meas")]
+        if let Some(rest) = data.strip_prefix(b"meas ")
+            && crate::meas::test_command(rest)
+        {
+            return true;
         }
         // WP-T-8: the PC sampler and the fault log.
         if let Some(rest) = data.strip_prefix(b"prof ") {

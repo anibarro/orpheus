@@ -287,7 +287,7 @@ pub fn guard_intact() -> bool {
 pub fn guard_broken() -> ! {
     // The record's kind follows from a "frame" inside the guard
     // (`persist::record_fault`); its words are whatever overran it.
-    crate::persist::record_fault(stack_guard_range().0 as usize, 0, 12);
+    crate::persist::record_fault(stack_guard_range().0 as usize, 0, 12, crate::pager::mem_status());
     crate::wdt::reboot_after_fault()
 }
 
@@ -407,7 +407,7 @@ unsafe extern "C" fn irq_dispatch(frame: *const u32) {
     let (pc, xpsr) = unsafe { (frame.add(6).read_volatile(), frame.add(7).read_volatile()) };
     // SAFETY: two persistent-area words owned by this sampler.
     unsafe {
-        (SAMPLE_PC as *mut u32).write_volatile(pc);
+        (SAMPLE_PC as *mut u32).write_volatile(crate::pager::link_addr(pc));
         (SAMPLE_EXC as *mut u32).write_volatile(xpsr & 0x1FF);
     }
     let ipsr: u32;
@@ -437,7 +437,7 @@ fn unhandled(n: usize) {
 /// Called by the fault shim with the stacked exception frame.
 #[unsafe(no_mangle)]
 extern "C" fn fault_entry(frame: *const u32, exc_return: u32, ipsr: u32) -> ! {
-    crate::persist::record_fault(frame as usize, exc_return, ipsr);
+    crate::persist::record_fault(frame as usize, exc_return, ipsr, crate::pager::mem_status());
     crate::wdt::reboot_after_fault()
 }
 

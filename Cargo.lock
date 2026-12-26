@@ -1208,6 +1208,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-meas"
+version = "0.1.0"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-input",
+ "orpheus-meas",
+ "orpheus-power",
+ "orpheus-proto",
+ "proptest",
+]
+
+[[package]]
 name = "orpheus-meta"
 version = "0.1.0"
 dependencies = [
@@ -2190,9 +2202,11 @@ dependencies = [
  "libc",
  "object",
  "orpheus-apps",
+ "orpheus-fs",
  "orpheus-host",
  "orpheus-input",
  "orpheus-jack",
+ "orpheus-meas",
  "orpheus-midi",
  "orpheus-pager",
  "orpheus-power",

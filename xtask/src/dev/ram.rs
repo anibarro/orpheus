@@ -40,6 +40,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             blob.len()
         );
     }
+    let expect = args.value("expect-fault").map(|s| num(&s)).transpose()?;
     let name = test.clone().unwrap_or_else(|| img.clone());
     if no_wait {
         // Arm the test mailbox (the image's safety window) but return at once.
@@ -58,7 +59,24 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         Duration::from_secs(u64::from(wait)),
         elf,
         &name,
+        expect,
     )
+}
+
+/// `--expect-fault ADDR`: the test must end in a MemManage whose record
+/// names this address (`FaultRecord::mem_address`).
+fn expected_fault(f: Option<&fault::FaultRecord>, addr: u32) -> Result<String> {
+    match f {
+        None => bail!("no fault record; expected a MemManage at {addr:#010x}"),
+        Some(f) if f.mem_address() == Some(addr) => Ok(format!("the expected MemManage at {addr:#010x}")),
+        Some(f) => bail!(
+            "expected a MemManage at {addr:#010x}, the record has kind {:?}, pc {:#010x}, cfsr {:#x}, mmfar {:#010x}",
+            f.kind(),
+            f.pc,
+            f.cfsr,
+            f.mmfar
+        ),
+    }
 }
 
 pub fn run_image(
@@ -67,6 +85,7 @@ pub fn run_image(
     wait: Duration,
     elf: Option<PathBuf>,
     name: &str,
+    expect_fault: Option<u32>,
 ) -> Result<String> {
     let mut d = to_ymon()?;
     // Fresh persistent area: stale results must not pass a new run.
@@ -91,5 +110,34 @@ pub fn run_image(
     log(&format!("device left the bus after {:.1} s; waiting for ADFU", t0.elapsed().as_secs_f32()));
     let mut d = to_ymon()?;
     log(&format!("back in ADFU after {:.1} s", t0.elapsed().as_secs_f32()));
+    if let Some(addr) = expect_fault {
+        // The report is printed either way; the record decides.
+        let _ = hil::collect(&mut d, name, elf.as_deref());
+        let (_, f, _) = super::read_persistent(&mut d)?;
+        return expected_fault(f.as_ref(), addr);
+    }
     hil::collect(&mut d, name, elf.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orpheus_proto::fault::{FaultRecord, Kind};
+
+    #[test]
+    fn the_record_must_name_the_expected_address() {
+        let f = FaultRecord {
+            kind: Kind::MemManage as u32,
+            pc: 0x0010_0846,
+            cfsr: 0x82,
+            mmfar: 0x0040_0000,
+            ..Default::default()
+        };
+        assert!(expected_fault(Some(&f), 0x0040_0000).is_ok());
+        assert!(expected_fault(Some(&f), 0x0010_0846).is_err());
+        // The record as it was before 2026-12-25 (`cfsr` lost).
+        let old = FaultRecord { cfsr: 0, mmfar: 0xE000_ED34, ..f };
+        assert!(expected_fault(Some(&old), 0x0040_0000).is_err());
+        assert!(expected_fault(None, 0).is_err());
+    }
 }

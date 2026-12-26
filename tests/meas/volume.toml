@@ -1,0 +1,22 @@
+# The volume's steps, and the noise that comes with each.
+title = "Volume steps"
+
+[[step]]
+name = "volume 20"
+signal = "tone"
+volume = 20
+
+[[step]]
+name = "volume 16"
+signal = "tone"
+volume = 16
+
+[[step]]
+name = "volume 12"
+signal = "tone"
+volume = 12
+
+[[step]]
+name = "volume 8"
+signal = "tone"
+volume = 8

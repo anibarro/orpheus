@@ -38,6 +38,7 @@ guard_bytes = 256
 # "run" is everything after. Contexts without a phase exist in both.
 [[context]]
 name = "init"
+banks = true
 priority = 4
 phase = "init"
 entry = "main"
@@ -45,11 +46,12 @@ stop = ["*MainExecutor>::run*"]
 
 [[context]]
 name = "thread"
+banks = true
 priority = 4
 phase = "run"
 entry = "*MainExecutor>::run*"
-# `main` never returns from `run`: its frame stays below.
-under = ["main"]
+# `main` and `start` never return from `run`: their frames stay below.
+under = ["main", "firmware::start"]
 indirect = [
     # The main executor's loop (`atj2157_hal::executor::main_loop`, out of
     # `MainExecutor::run` since SYN-3): the raw executor's poll (inlined)
@@ -86,6 +88,33 @@ indirect = [
 # Level 2: the RT executor (software-pended line 9) and its tasks.
 [[context]]
 name = "rt"
+# The card task's jobs (Books, pictures, updates, storage care) are in
+# banks: a poll runs to its end above thread mode, so its returns through
+# the gates put the interrupted thread's bank back (02 §3.7). What makes and
+# moves samples may not reach one.
+banks = true
+bank_free = [
+    "*firmware::audio::Apart<firmware::audio::play_block::*>*::poll",
+    "?*firmware::audio::Apart<firmware::audio::tempo::block::*>*::poll", # feature `speed`
+    "* as orpheus_audio::decoder::Decoder>::decode",
+    "*orpheus_synth::engine::Engine>::render_i16",
+    "*orpheus_tts::speak::Speaker>::pump",
+    "firmware::rec::record::*",
+    "firmware::tape::capture_half",
+    "?*firmware::photos::wallpaper_job::*>*::poll", # Home: no change of bank
+    "?firmware::jack::mode::*",
+    "?*orpheus_jack::Engine>::*",
+    "?*firmware::uac::*",
+]
+# The card's jobs between the blocks. `chores` runs what `audio::chore_due`
+# lets run: a job that fits the PCM ring's headroom, or a starved one with a
+# short budget. `Server::serve` is also called by `head` for a card
+# hand-over, which ends the file. The walk stops at these two, so what they
+# reach is NOT checked against the deadline here.
+bank_jobs = [
+    "*firmware::audio::Apart<firmware::audio::chores::*>*::poll",
+    "<firmware::media::Server>::serve::*",
+]
 phase = "run"
 priority = 2
 entry = "atj2157_hal::rt::irq_dispatch"

@@ -32,6 +32,7 @@ pub fn input_samples(data: &[u8]) {
     }
     let mut d = Debouncer::new();
     let mut held = Keys::NONE;
+    let mut now = 0u16;
     let mut last: Option<Keys> = None;
     for s in data.chunks_exact(5).take(4096) {
         let sample = Sample {
@@ -50,8 +51,9 @@ pub fn input_samples(data: &[u8]) {
             assert!(!LADDER1.iter().any(|&k| keys.contains(k)), "earphone band decoded as a key");
         }
         for _ in 0..reps {
+            now = now.wrapping_add(10);
             let before = d.held();
-            let (edges, n) = d.feed(keys);
+            let (edges, n) = d.feed(keys, now);
             assert!(n <= 10);
             let stable = last == Some(keys);
             if n > 0 {

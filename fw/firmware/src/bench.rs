@@ -12,6 +12,9 @@
 //! `SD_CTL` bits 23:16; U-SD-1), and is re-initialised to the default
 //! clock after.
 //!
+//! `card bench late [n]` (feature `card-late`): writes that leave the card
+//! busy.
+//!
 //! Reply: `bench w=<KB/s> r=<KB/s> mib=<n> bad=<words> clk=<level> sd=<kHz>`
 //! or `bench failed <step> state=<SD_STATE> cmd=<index>`.
 
@@ -46,6 +49,10 @@ fn kbps(bytes: u64, us: u64) -> u64 {
 }
 
 pub async fn card_bench(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
+    #[cfg(feature = "card-late")]
+    if let Some(a) = args.trim_start().strip_prefix("late") {
+        return late(vol, arena, a).await;
+    }
     let mut it = args.split_whitespace();
     let mib: u32 = it.next().and_then(|a| a.parse().ok()).unwrap_or(8).clamp(1, 256);
     let hs = it.next() == Some("hs");
@@ -123,6 +130,97 @@ pub async fn card_bench(vol: &mut Volume<'static, Card>, arena: &mut [u8], args:
             .u(lvl)
             .s(b" sd=")
             .u(u64::from(khz));
+    });
+}
+
+/// When [`late`] first looks at the card after a write, in ms.
+#[cfg(feature = "card-late")]
+const LOOKS_MS: [u32; 5] = [0, 1, 10, 50, 300];
+
+/// `card bench late [n]` (BOOK-GAP): may a write leave the card busy
+/// (`yoton_bsp::card::LateWrites`; with the feature `card-late`)? `n` times (default 1,000, about two
+/// minutes): one sector, or 4 KiB, written in place into
+/// `/.orpheus/test/bench.bin` as a late write; nothing sent to the card for
+/// 0, 1, 10, 50 or 300 ms; then a look whether it is busy, and every
+/// millisecond until it is not; then the status (`sync`; every third time
+/// left to the read) and the data read back and compared.
+///
+/// Reply: `late n=<n> bad=<words> err=<failed> stuck=<busy for a second>
+/// busy=<of the looks at 0/1/10/50/300 ms, how many saw it busy>
+/// longest=<ms> write=<longest, us> sync=<longest, us>`.
+#[cfg(feature = "card-late")]
+async fn late(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
+    const BLOCKS: u32 = 64;
+    let n: u32 = args.trim().parse().unwrap_or(1000).clamp(1, 10_000);
+    let Some((buf, back)) = arena.get_mut(..8192).and_then(|a| a.split_at_mut_checked(4096)) else { return };
+    let (mut bad, mut errs, mut stuck) = (0u32, 0u32, 0u32);
+    let mut seen = [0u32; LOOKS_MS.len()];
+    let (mut longest, mut write_us, mut sync_us) = (0u64, 0u64, 0u64);
+    let mut ran = 0;
+    if let Ok(mut f) = vol.open(PATH, OpenMode::Truncate).await {
+        // The file's clusters first, so that a write below is one command.
+        let mut ok = true;
+        for k in 0..BLOCKS {
+            fill(buf, k);
+            ok &= vol.write(&mut f, buf).await.is_ok();
+        }
+        ok &= vol.write_entry(&mut f).await.is_ok();
+        while ok && vol.write_back_one().await.unwrap_or(false) {}
+        while ok && ran < n {
+            let k = ran as usize % LOOKS_MS.len();
+            let len = if (ran / 5).is_multiple_of(2) { 512 } else { 4096 };
+            let at = u64::from(ran * 37 % BLOCKS) * 4096;
+            fill(&mut buf[..len], ran);
+            f.set_position(at);
+            let t0 = time::now_us();
+            let wrote = {
+                let _late = yoton_bsp::card::LateWrites::enter();
+                vol.write(&mut f, &buf[..len]).await.is_ok()
+            };
+            write_us = write_us.max(time::now_us() - t0);
+            if LOOKS_MS[k] > 0 {
+                // WAITS: hardware (the card, left alone)
+                embassy_time::Timer::after_millis(u64::from(LOOKS_MS[k])).await;
+            }
+            if yoton_bsp::card::busy() {
+                seen[k] += 1;
+                while yoton_bsp::card::busy() {
+                    // WAITS: hardware (the card)
+                    embassy_time::Timer::after_millis(1).await;
+                }
+                let held = (time::now_us() - t0) / 1000;
+                longest = longest.max(held);
+                stuck += u32::from(held >= u64::from(yoton_bsp::card::BUSY_MS));
+            }
+            let mut good = wrote;
+            if !ran.is_multiple_of(3) {
+                let t1 = time::now_us();
+                good &= orpheus_fs::BlockDevice::sync(vol.device()).await.is_ok();
+                sync_us = sync_us.max(time::now_us() - t1);
+            }
+            f.set_position(at);
+            good &= vol.read(&mut f, &mut back[..len]).await.ok() == Some(len);
+            errs += u32::from(!good);
+            if good {
+                bad += check(&back[..len], ran);
+            }
+            ran += 1;
+            // WAITS: rest
+            embassy_time::Timer::after_millis(2).await;
+        }
+        let _ = vol.close(f).await;
+    }
+    // (A failure the reads left for a `sync`.)
+    errs += u32::from(vol.flush().await.is_err());
+    let _ = vol.remove(PATH).await;
+    let _ = vol.flush().await;
+    reply(|w| {
+        w.s(b"late n=").u(u64::from(ran)).s(b" bad=").u(u64::from(bad)).s(b" err=").u(u64::from(errs));
+        w.s(b" stuck=").u(u64::from(stuck)).s(b" busy=");
+        for (i, s) in seen.into_iter().enumerate() {
+            w.s(if i == 0 { b"" } else { b"/" }).u(u64::from(s));
+        }
+        w.s(b" longest=").u(longest).s(b" write=").u(write_us).s(b" sync=").u(sync_us);
     });
 }
 

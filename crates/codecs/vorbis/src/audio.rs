@@ -188,7 +188,6 @@ fn floor1_apply(f: &Floor1, y: &mut [i32], v: &mut [f32]) {
     if hx < len {
         line(hx, hy, len, hy, v);
     }
-    let _ = len;
 }
 
 /// Bresenham-style line of floor values from (x0, y0) to (x1, y1)
@@ -257,6 +256,8 @@ fn residue(
     let cb = &s.books[usize::from(r.classbook)];
     let cwpc = usize::from(cb.dims);
     let cstride = parts + cwpc;
+    // (Never: the set-up refuses such a book. For the compiler, which leaves
+    // out the bounds checks below.)
     if cwpc == 0 || cstride * count > classes.len() {
         return;
     }

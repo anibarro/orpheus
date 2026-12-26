@@ -229,7 +229,7 @@ impl Asks {
             }
         }
         if let Some(k) = self.key
-            && crate::KEYS.try_send((k, true)).is_ok()
+            && crate::send_key(k, true)
         {
             with(|s| s.key = Some((k, 8)));
         }
@@ -279,7 +279,7 @@ pub fn tick() {
         }
     });
     if let Some((k, _)) = up {
-        let _ = crate::KEYS.try_send((k, false));
+        crate::send_key(k, false);
     }
 }
 

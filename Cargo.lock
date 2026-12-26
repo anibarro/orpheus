@@ -1043,6 +1043,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "orpheus-audio",
+ "orpheus-codec-conformance",
  "orpheus-ogg",
 ]
 
@@ -1052,6 +1053,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "orpheus-audio",
+ "orpheus-codec-conformance",
  "orpheus-ogg",
 ]
 
@@ -1060,6 +1062,7 @@ name = "orpheus-codec-wav"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]
@@ -1069,6 +1072,7 @@ dependencies = [
  "bytemuck",
  "md-5",
  "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]
@@ -1253,6 +1257,7 @@ name = "orpheus-ogg"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]
@@ -1328,6 +1333,7 @@ dependencies = [
 name = "orpheus-sdcard"
 version = "0.1.0"
 dependencies = [
+ "orpheus-fs",
  "proptest",
 ]
 
@@ -1372,6 +1378,7 @@ dependencies = [
  "orpheus-host",
  "orpheus-img",
  "orpheus-index",
+ "orpheus-input",
  "orpheus-ir",
  "orpheus-jack",
  "orpheus-library",

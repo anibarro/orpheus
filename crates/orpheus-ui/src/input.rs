@@ -1,9 +1,11 @@
 //! Key input: raw key edges with timestamps in, key phases out (05 §3).
 //! All hold and repeat thresholds live here and nowhere else.
 //!
-//! The firmware's input task calls [`KeyMapper::press`] / [`KeyMapper::release`]
-//! on debounced ladder edges, then drains [`KeyMapper::poll`] and sleeps until
-//! [`KeyMapper::next_deadline`]. [`KeyGate`] applies screen-off and lock rules.
+//! The UI loop gives debounced ladder edges, each with the time it happened,
+//! to [`KeyMapper::press`] / [`KeyMapper::release`], takes the phases with
+//! [`KeyMapper::pump`] and sleeps until [`KeyMapper::next_deadline`]. The
+//! mapper's clock is the last look at the keys, not the time it is asked: a
+//! loop that comes late takes no short press for a hold. [`KeyGate`] applies screen-off and lock rules.
 
 use crate::event::{Instant, Key, KeyPhase};
 
@@ -219,11 +221,40 @@ impl KeyMapper {
         }
     }
 
+    /// The UI loop's turn at the keys: the phases waiting, then edge by edge
+    /// what `edge` hands to the mapper (false: none is waiting), then what is
+    /// due at `seen`, the time of the last sample of the keys. So a hold
+    /// comes only after every release that happened before it.
+    pub fn pump<C: ?Sized>(
+        cx: &mut C,
+        seen: Instant,
+        mapper: impl Fn(&mut C) -> &mut KeyMapper,
+        mut edge: impl FnMut(&mut C) -> bool,
+        mut phase: impl FnMut(&mut C, Key, KeyPhase),
+    ) {
+        loop {
+            while let Some((k, p)) = mapper(cx).take() {
+                phase(cx, k, p);
+            }
+            if !edge(cx) {
+                break;
+            }
+        }
+        while let Some((k, p)) = mapper(cx).poll(seen) {
+            phase(cx, k, p);
+        }
+    }
+
     /// Next event, generating time-based ones due at `now`.
     pub fn poll(&mut self, now: Instant) -> Option<(Key, KeyPhase)> {
         if self.len == 0 {
             self.advance(now);
         }
+        self.take()
+    }
+
+    /// The next event waiting.
+    fn take(&mut self) -> Option<(Key, KeyPhase)> {
         if self.len == 0 {
             return None;
         }

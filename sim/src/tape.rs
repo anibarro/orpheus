@@ -271,6 +271,7 @@ impl SimTape {
                 self.log.push(format!("tape start {khz} {:?} {} Hz", cfg.format, cfg.rate));
             }
             Err((e, _)) => {
+                vol.set_write_prefix(None);
                 // No room for a minute of ring, or no card.
                 self.tell(if e == End::CardFull { TapeNote::CardFull } else { TapeNote::NoCard }, "");
                 self.log.push(format!("tape cannot start {e:?}"));
@@ -501,6 +502,9 @@ impl SimTape {
     fn finish(&mut self, e: End, live: RefCell<Live>, media: &mut Media) {
         if let Some(card) = self.card.take() {
             let (deck, _, _) = block_on(card.close(media.volume()));
+            // The deck leaves the volume to `/.orpheus` alone; the simulator's
+            // other writers (the Recorder) expect it open.
+            media.volume().set_write_prefix(None);
             self.saved = deck.counts.saved;
         }
         let _ = live;

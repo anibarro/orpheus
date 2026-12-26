@@ -314,6 +314,9 @@ impl FilesScreen {
             _ if self.mode == BrowseMode::Profiles => notice(Notice::Unsupported),
             EntryKind::Audio => {
                 let file = e.file;
+                if !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 cx.svc.command(PlayerCmd::PlayDir { dir: self.dir, start: Some(file), shuffle: false });
                 Nav::Push(NOW_PLAYING, Arg(0))
             }
@@ -344,6 +347,9 @@ impl FilesScreen {
         let focused = cx.svc.entry(self.list.focus).map(|e| (e.file, e.kind));
         match mid {
             M_PLAY | M_SHUFFLE => {
+                if !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 cx.svc.command(PlayerCmd::PlayDir { dir: self.dir, start: None, shuffle: mid == M_SHUFFLE });
                 Nav::Push(NOW_PLAYING, Arg(0))
             }

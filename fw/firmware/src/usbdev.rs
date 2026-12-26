@@ -128,7 +128,7 @@ impl Target for Fw {
     fn keys(&mut self, events: &[(u8, bool)]) {
         for &(k, down) in events {
             if let Some(key) = orpheus_input::Key::from_index(k) {
-                let _ = crate::KEYS.try_send((key, down));
+                crate::send_key(key, down);
             }
         }
     }

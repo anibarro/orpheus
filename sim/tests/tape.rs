@@ -93,3 +93,66 @@ fn leaving_the_app_keeps_taping() {
     assert_eq!(s.sys.tape().phase, TapePhase::Recording);
     assert_eq!(orpheus_apps::services::status(&s.sys).source, orpheus_ui::event::Source::Recording);
 }
+
+/// Regression (found by reading, 2026-12-26): music, the Recorder, a USB
+/// personality, a jack tool or reading aloud ended a tape without a word,
+/// and the song being taped was dropped (05 §7.3.1 asks for the question);
+/// on the player the card's task looks at no play request while it tapes,
+/// so nothing at all happened. Each of them asks, Cancel changes nothing,
+/// and Stop does what was asked for.
+#[test]
+fn regress_a_tape_ended_without_a_question() {
+    use orpheus_apps::services::{DrivePhase, PlayerService, RecorderService, UsbDriveService, UsbMode};
+    use orpheus_ui::event::Source;
+    type Went = fn(&AppSim) -> bool;
+    let music: Went = |s| s.sys.player().source == Source::Playing;
+    let cases: [(&str, &str, Went); 7] = [
+        ("a file", "goto:Files down*2 ok ok wait:300 ok", music),
+        ("Shuffle all", "set:library=ready goto:Music ok", music),
+        ("a folder from the menu", "goto:Files down*2 ok ok wait:300 menu ok", music),
+        ("the Recorder", "goto:Recorder ok", |s| s.sys.recorder().phase.is_recording()),
+        ("the card for a computer", "set:usb=host wait:100 expect-screen:UsbConnect down ok", |s| {
+            s.sys.log.contains(&orpheus_sim::apps::Logged::Usb(UsbMode::FileTransfer))
+        }),
+        ("a disk image", "goto:UsbDrive ok wait:100 down ok wait:100 ok", |s| {
+            s.sys.drive().phase != DrivePhase::Off
+        }),
+        (
+            "a test tone",
+            "set:jack=on set:0x121D=1 goto:JackTools ok wait:50 expect-screen:Generator ok",
+            |s| s.sys.jack.on(),
+        ),
+    ];
+    for (what, keys, went) in cases {
+        let asked = |s: &AppSim| {
+            assert_eq!(s.sys.tape().phase, TapePhase::Recording, "{what}");
+            assert!(s.shell.dialog_open(), "{what} on {}: no question", s.screen());
+            assert!(!went(s), "{what}");
+        };
+        let mut s = AppSim::new();
+        run(&mut s, &format!("{ON_AIR} {RECORD} wait:500 {keys} wait:50"));
+        asked(&s);
+        run(&mut s, "back wait:500");
+        assert!(!s.shell.dialog_open() && !went(&s), "{what}: cancelled");
+        assert_eq!(s.sys.tape().phase, TapePhase::Recording, "{what}: cancelled");
+        // The same again, and Stop.
+        run(&mut s, if keys.ends_with("menu ok") { "menu ok wait:50" } else { "ok wait:50" });
+        asked(&s);
+        run(&mut s, "ok wait:1500");
+        assert_eq!(s.sys.tape().phase, TapePhase::Off, "{what}: agreed");
+        assert!(went(&s), "{what} did not follow on {}", s.screen());
+    }
+}
+
+/// The same for the Recorder's recording left running behind the menus.
+#[test]
+fn regress_music_ended_a_recording_without_a_question() {
+    use orpheus_apps::services::{PlayerService, RecorderService};
+    use orpheus_ui::event::Source;
+    let mut s = AppSim::new();
+    run(&mut s, "goto:Recorder ok wait:2000 hold:back goto:Files down*2 ok ok wait:300 ok wait:50");
+    assert!(s.shell.dialog_open() && s.sys.recorder().phase.is_recording());
+    run(&mut s, "ok wait:2000");
+    assert!(!s.sys.recorder().phase.is_recording());
+    assert_eq!(s.sys.player().source, Source::Playing);
+}

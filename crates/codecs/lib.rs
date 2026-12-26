@@ -15,6 +15,8 @@ use orpheus_audio::{
 #[cfg(feature = "mp4")]
 use orpheus_audio::mp4::Mp4Codec;
 
+pub mod ahead;
+
 #[cfg(feature = "aac")]
 pub use orpheus_codec_aac::AacDecoder;
 /// The code books, for the stream generator of the tests.

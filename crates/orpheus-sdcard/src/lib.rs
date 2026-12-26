@@ -9,6 +9,8 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod late;
+
 pub mod cmd {
     pub const GO_IDLE: u8 = 0;
     pub const ALL_SEND_CID: u8 = 2;

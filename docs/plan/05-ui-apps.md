@@ -76,6 +76,9 @@ Rules that follow from the grammar:
 * While the screen is off, the first key press only wakes it, except Vol±
   (and transport keys if the user enables "Transport keys when locked").
 * Key repeat and hold thresholds live in one place (`ui::input`), not per app.
+* Holds, repeats and chords are judged by when the keys were sampled, never
+  by when the UI gets to them (`KeyMapper::pump`, UI-7): under load a hold
+  may come late, but a short press is never one.
 * Every press may produce a key click (off by default) mixed into the audio
   output; never when recording from the microphone.
 
@@ -999,9 +1002,13 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   dot and the station. Recording settings… is a sub-menu (Buffer offers 2,
   5, 10, 15, 20, 30, 45, 60 min; Settings › Radio every minute). Keys
   `0x0704`–`0x070B`, all but Buffer packed in `0x0D51` (default 646:
-  FLAC, 44.1 kHz, C90, Normal). Music, the Recorder or a USB personality
-  stop the radio and the tape with it, **without** asking (not built:
-  the question).
+  FLAC, 44.1 kHz, C90, Normal). Music, the Recorder, a USB personality, a
+  jack tool or reading aloud ask "Stop recording?" first (UI-7,
+  `screens::end_capture`; the same before a recording of the Recorder
+  ends for them). Cancel leaves the tape running; Stop ends it and then
+  does what was asked for (`UiRequests::ask`: the shell delivers the event
+  again). The song in progress follows "What is kept". The Sequencer does
+  not ask yet.
 * **Firmware**: `tape.rs`, a mode of the card task beside `rec`
   (requests through `rec::REQ`: `Cmd::Tape`, Pause, Resume, Stop). The
   capture (the recorder's `Capture` on the FM input, stereo) and the card

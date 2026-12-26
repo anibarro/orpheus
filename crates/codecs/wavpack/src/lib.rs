@@ -207,7 +207,8 @@ impl WavPackDecoder<'_> {
             self.spoil();
             return Ok(());
         }
-        let wanted = self.done == 0 && matches!(m.id, id::TERMS..=id::PROFILE | id::FLOAT | id::INT32);
+        // (Behind the samples nothing is read: `skip_block`.)
+        let wanted = matches!(m.id, id::TERMS..=id::PROFILE | id::FLOAT | id::INT32);
         if wanted {
             // Real ones are at most 512 bytes.
             let ok = m.size as usize <= PART
@@ -225,7 +226,7 @@ impl WavPackDecoder<'_> {
         }
         src.consume(m.head as usize);
         self.left -= m.head + m.size;
-        self.phase = if m.id == id::BITS && self.done == 0 {
+        self.phase = if m.id == id::BITS {
             (self.sr, self.bc) = (0, 0);
             Phase::Audio(m.size)
         } else {

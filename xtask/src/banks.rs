@@ -71,28 +71,39 @@ fn refused(g: &Graph, n: usize, hot: &[Cluster], window: u32) -> Option<&'static
         Some("larger than the bank window")
     } else if hot.iter().any(|c| c.rank(s).is_some()) {
         Some("in a hot.toml cluster")
-    } else if keeps_own_address(g, n) {
+    } else if keeps_own_address(&g.instructions(n)) {
         Some("computes an address in itself (ADR) that is not a branch table's")
     } else {
         None
     }
 }
 
-/// Whether the function computes an address from PC that may outlive the
-/// bank's stay in the window (`ADR`, `ADD Rd, PC`, `MOV Rd, PC`): it would
-/// be a run address, which means another bank's bytes later. The table of
-/// a `TBB`/`TBH` close behind is read at once and is no such address.
-fn keeps_own_address(g: &Graph, n: usize) -> bool {
-    let code = g.instructions(n);
-    code.iter().enumerate().any(|(i, &(_, a, b))| {
-        let rd = if a & 0xF800 == 0xA000 {
-            (a >> 8) & 7
+/// Whether a function (its [`Graph::instructions`]) computes an address
+/// from PC that may outlive the bank's stay in the window (`ADR`, `ADD Rd,
+/// PC`, `MOV Rd, PC`): it would be a run address, which means another bank's
+/// bytes later. The address of the function's own branch table is no such
+/// address: no source text can name the table, only the compiler's `TBB`/
+/// `TBH` uses it, and this function runs with its bank in the window. Either
+/// the branch reads through the register close behind (`TBB [Rn, Rm]`), or
+/// it is a `TBB [PC, Rm]` whose table starts at that address (LLVM leaves
+/// the `ADR` in when it shortens the branch).
+fn keeps_own_address(code: &[(u32, u16, u16)]) -> bool {
+    let table = |at: u32| {
+        code.iter().any(|&(pc, a, b)| crate::linkgraph::table_branch(a, b) && a & 15 == 15 && pc + 4 == at)
+    };
+    code.iter().enumerate().any(|(i, &(pc, a, b))| {
+        let (rd, at) = if a & 0xF800 == 0xA000 {
+            ((a >> 8) & 7, ((pc + 4) & !3) + u32::from(a & 0xFF) * 4)
         } else if (a & 0xFBFF == 0xF20F || a & 0xFBFF == 0xF2AF) && b & 0x8000 == 0 {
-            (b >> 8) & 15
+            ((b >> 8) & 15, thumb::adr_w_target(pc, a, b))
         } else {
             return thumb::insn_len(a) == 2 && (a & 0xFF78 == 0x4478 || a & 0xFF78 == 0x4678);
         };
-        !code[i + 1..].iter().take(6).any(|&(_, x, y)| crate::linkgraph::table_branch(x, y) && x & 15 == rd)
+        !table(at)
+            && !code[i + 1..]
+                .iter()
+                .take(6)
+                .any(|&(_, x, y)| crate::linkgraph::table_branch(x, y) && x & 15 == rd)
     })
 }
 
@@ -532,6 +543,29 @@ symbols = ["games::*"]
 
     fn members(g: &Graph, b: &Bank) -> Vec<String> {
         b.code.iter().map(|&(n, _)| g.label(n)).collect()
+    }
+
+    #[test]
+    fn a_branch_tables_address_stays_in_the_function() {
+        // `Js::outs` as linked: addw r1, pc, #4; tbb [pc, r0]; the table.
+        let own = [(0x3A_B438, 0xF20F, 0x0104), (0x3A_B43C, 0xE8DF, 0xF000)];
+        assert!(!keeps_own_address(&own));
+        // Hoisted out of a loop, the branch far behind or before.
+        let mut far = vec![(0x26_2376, 0xF20F, 0x0112)];
+        far.extend((0..6).map(|i| (0x26_237A + 2 * i, 0xBF00, 0)));
+        far.push((0x26_2386, 0xE8DF, 0xF010));
+        assert!(!keeps_own_address(&far));
+        // Another address than the table's, or no branch there.
+        assert!(keeps_own_address(&[(0x3A_B438, 0xF20F, 0x0108), (0x3A_B43C, 0xE8DF, 0xF000)]));
+        assert!(keeps_own_address(&[(0x3A_B438, 0xF20F, 0x0104), (0x3A_B43C, 0xBF00, 0)]));
+        // The short form: adr r1, #4 at a multiple of four.
+        assert!(!keeps_own_address(&[(0x1000, 0xA101, 0), (0x1002, 0xBF00, 0), (0x1004, 0xE8DF, 0xF000)]));
+        assert!(keeps_own_address(&[(0x1000, 0xA102, 0), (0x1002, 0xBF00, 0), (0x1004, 0xE8DF, 0xF000)]));
+        // `TBB [Rn, Rm]` through the register; another register's.
+        assert!(!keeps_own_address(&[(0x1000, 0xA110, 0), (0x1002, 0xE8D1, 0xF000)]));
+        assert!(keeps_own_address(&[(0x1000, 0xA110, 0), (0x1002, 0xE8D2, 0xF000)]));
+        // `add r1, pc`.
+        assert!(keeps_own_address(&[(0x1000, 0x4479, 0)]));
     }
 
     /// 0 root, 1 ui, 2 books::draw, 3 only_books, 4 shared by both banks,

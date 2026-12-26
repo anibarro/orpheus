@@ -75,6 +75,9 @@ impl WavPackDecoder<'_> {
                             u128::from(s.target - s.lo_f) * u128::from(span) / u128::from(s.hi_f - s.lo_f);
                         s.lo + (f as u64).saturating_sub(WALK / 4).min(span - 1)
                     };
+                    // (A block that is cut off, or that lies, ends behind the
+                    // file.)
+                    let at = at.min(src.len().unwrap_or(u64::MAX));
                     s.probes = s.probes.saturating_add(1);
                     s.at = Some(at);
                     // The walk stays in what is buffered if it can.

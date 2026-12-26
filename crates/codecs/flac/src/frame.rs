@@ -39,12 +39,11 @@ pub(crate) fn is_sync(v: &View<'_>, at: usize) -> bool {
 }
 
 /// Parse and check (CRC-8, consistency with `p`) the frame header at the
-/// start of `v`. `None`: not a valid header (or not all of it buffered).
+/// start of `v`, where [`is_sync`] has seen the sync code. `None`: not a
+/// valid header (or not all of it buffered).
 pub(crate) fn header(v: &View<'_>, p: &Params) -> Option<FrameHeader> {
     let mut br = BitReader::new(v.take(16));
-    if br.field(15) != 0x7FFC {
-        return None;
-    }
+    br.skip(15);
     let variable = br.field(1) != 0;
     let bs_code = br.field(4);
     let sr_code = br.field(4);
@@ -99,14 +98,15 @@ pub(crate) fn header(v: &View<'_>, p: &Params) -> Option<FrameHeader> {
     if br.overrun() || len > v.len() {
         return None;
     }
-    let mut hb = [0u8; 16];
-    if !v.copy_to(0, &mut hb[..len]) || crc8(0, &hb[..len - 1]) != hb[len - 1] {
+    let body = v.take(len - 1);
+    if crc8(crc8(0, body.a), body.b) != v.byte(len - 1) {
         return None;
     }
     if rate != p.rate || bps != p.bps || channels != p.channels || block > p.max_block {
         return None;
     }
-    let first = if variable { num } else { num.checked_mul(u64::from(p.nominal_block))? };
+    // (36 bits times 13.)
+    let first = if variable { num } else { num * u64::from(p.nominal_block) };
     Some(FrameHeader { first, block, assign, channels, bps, len })
 }
 
@@ -147,7 +147,8 @@ fn channel(
     let side = matches!((h.assign, c), (8 | 10, 1) | (9, 0));
     let bps = u32::from(h.bps) + u32::from(side);
     let bs = h.block as usize;
-    let Some(out) = planar.get_mut(c * stride..c * stride + bs) else { return Err(FrameError::Corrupt) };
+    // (`header` takes no block longer than the largest.)
+    let out = &mut planar[c * stride..][..bs];
     let r = subframe(br, out, bps);
     if br.overrun() { Err(FrameError::Short) } else { r }
 }

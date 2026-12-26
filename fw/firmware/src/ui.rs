@@ -36,6 +36,28 @@ fn now() -> Instant {
     Instant(TInstant::now().as_millis())
 }
 
+/// The last look at the keys, on the UI's clock.
+fn keys_seen() -> Instant {
+    let at = crate::KEYS_SEEN.load(core::sync::atomic::Ordering::Relaxed);
+    Instant(orpheus_input::time_of(at, atj2157_hal::time::now_us()))
+}
+
+/// A key edge from the queue, judged by when it was sampled.
+#[inline(never)]
+fn key_edge(ui: &mut Ui, e: orpheus_input::Edge) {
+    let us = atj2157_hal::time::now_us();
+    // The timers run from now: someone is there.
+    ui.timer.key(now().0);
+    // Key timing feeds the vault's entropy pool (salts, nonces).
+    ui.fw.auth.mix(&us.to_le_bytes());
+    // A key: a picture still coming is not waited for (the volume overlay
+    // can wait).
+    if e.down && !matches!(e.key, HwKey::VolUp | HwKey::VolDown) {
+        ui.fw.reclaim_picture();
+    }
+    reader::key_edge(ui, map_key(e.key), e.down, Instant(orpheus_input::time_of(e.at, us)));
+}
+
 struct Ui {
     fw: &'static mut Fw,
     shell: Shell<AppScreen, Fw>,
@@ -193,6 +215,7 @@ mod reader {
         // Settings › Accessibility › Keys with screen off.
         ui.shell.gate.reader_keys = cfg.on && cfg.dark_keys;
         let wk = if cfg.on { cfg.where_keys } else { a11y::WhereKeys::Off };
+        chord_due(ui, t);
         let edge = if down { ui.a11y.chords.press(k, t, wk) } else { ui.a11y.chords.release(k) };
         match edge {
             Edge::Pass if down => ui.mapper.press(k, t),
@@ -214,13 +237,17 @@ mod reader {
         }
     }
 
-    /// Each loop: a chord due, Music while speaking › Paused (TTS-3), the
-    /// reader's look at whatever changed by itself.
-    #[inline(never)]
-    pub(super) fn reader_loop(ui: &mut Ui, t: Instant) {
+    /// A chord held long enough at `t`.
+    pub(super) fn chord_due(ui: &mut Ui, t: Instant) {
         if let Some(c) = ui.a11y.chords.poll(t, ui.mapper.timing.hold) {
             chord(ui, c);
         }
+    }
+
+    /// Each loop: Music while speaking › Paused (TTS-3), the
+    /// reader's look at whatever changed by itself.
+    #[inline(never)]
+    pub(super) fn reader_loop(ui: &mut Ui, t: Instant) {
         let cfg = reader_cfg(ui.fw);
         let src = orpheus_apps::services::PlaybackService::playing(&*ui.fw).map(|p| p.source);
         // (Read aloud, BOOK-3, speaks with the reader off, too.)
@@ -255,7 +282,7 @@ mod reader {
     /// description and the timers' setting reads, and its code evicted the
     /// speech render's lines).
     pub(super) fn deadline(ui: &Ui, t: u64) -> Option<u64> {
-        let mut d = ui.a11y.chords.next_deadline(ui.mapper.timing.hold).map(|d| d.0.max(t + 1));
+        let mut d = ui.a11y.chords.next_deadline(ui.mapper.timing.hold).map(|d| d.0.max(t + 5));
         // (Not while a book is read aloud over music it holds: that lasts,
         // and its end runs the loop.)
         if (ui.a11y.on || ui.a11y.pause.holding())
@@ -301,6 +328,8 @@ mod reader {
             ui.mapper.release(k, t);
         }
     }
+
+    pub(super) fn chord_due(_ui: &mut Ui, _t: Instant) {}
 
     pub(super) fn observe_key(_ui: &mut Ui, _k: Key, _p: KeyPhase) {}
 
@@ -1416,7 +1445,8 @@ pub async fn ui() {
         let t = now();
         let mut deadline = t.0 + 1000;
         if let Some(d) = ui.mapper.next_deadline() {
-            deadline = deadline.min(d.0);
+            // (Due, but the keys were not looked at since: soon again.)
+            deadline = deadline.min(d.0.max(t.0 + 5));
         }
         if let Some(d) = reader::deadline(ui, t.0) {
             deadline = deadline.min(d);
@@ -1456,18 +1486,9 @@ pub async fn ui() {
                 let r = ui.shell.event(&mut *ui.fw, ev, now());
                 ui.handle(r);
             }
-            Either4::First((k, down)) => {
-                let t = now();
-                last_key_ms = t.0;
-                ui.timer.key(t.0);
-                // Key timing feeds the vault's entropy pool (salts, nonces).
-                ui.fw.auth.mix(&atj2157_hal::time::now_us().to_le_bytes());
-                // A key: a picture still coming is not waited for (the
-                // volume overlay can wait).
-                if down && !matches!(k, HwKey::VolUp | HwKey::VolDown) {
-                    ui.fw.reclaim_picture();
-                }
-                reader::key_edge(ui, map_key(k), down, t);
+            Either4::First(e) => {
+                last_key_ms = now().0;
+                key_edge(ui, e);
             }
             Either4::Second(()) => {
                 let s = state::snapshot();
@@ -1529,12 +1550,27 @@ pub async fn ui() {
         ui.fw.books_poll();
         // Settings › Storage: card work ended.
         ui.fw.care_poll();
-        while let Some((k, p)) = ui.mapper.poll(t) {
-            let r = ui.shell.key(&mut *ui.fw, k, p, t);
-            ui.handle(r);
-            ui.settle();
-            reader::observe_key(ui, k, p);
-        }
+        // The keys sampled meanwhile first: a release that waits ends a
+        // press before it is taken for a hold.
+        KeyMapper::pump(
+            ui,
+            keys_seen(),
+            |ui| &mut ui.mapper,
+            |ui| {
+                let Ok(e) = KEYS.try_receive() else { return false };
+                last_key_ms = now().0;
+                key_edge(ui, e);
+                true
+            },
+            |ui, k, p| {
+                let r = ui.shell.key(&mut *ui.fw, k, p, t);
+                ui.handle(r);
+                ui.settle();
+                reader::observe_key(ui, k, p);
+            },
+        );
+        // (No key is waiting now: a chord, too, is judged by what was seen.)
+        reader::chord_due(ui, keys_seen());
         if ui.shell.wants_ticks(&*ui.fw) {
             let r = ui.shell.tick(&mut *ui.fw, t);
             ui.handle(r);

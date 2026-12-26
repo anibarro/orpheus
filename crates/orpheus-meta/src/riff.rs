@@ -6,7 +6,7 @@ use orpheus_audio::SeekSource;
 use crate::id3::Id3;
 use crate::io::{goto, peek};
 use crate::text::{Encoding, Text};
-use crate::{BUF, MetaError, Opts, Progress, SCRATCH, Tags, apply_key, tryp};
+use crate::{BUF, Opts, Progress, SCRATCH, Tags, apply_key, tryp};
 
 #[derive(Debug, Clone, Copy)]
 enum R {
@@ -48,7 +48,7 @@ impl Riff {
         tags: &mut Tags,
         opts: &Opts,
         scratch: &mut [u8; BUF],
-    ) -> Result<Progress, MetaError> {
+    ) -> Progress {
         loop {
             match self.phase {
                 R::Magic => {
@@ -59,7 +59,7 @@ impl Riff {
                         v.starts_with_at(0, b"RIFF") && v.starts_with_at(8, b"WAVE")
                     };
                     if !ok {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                     src.consume(12);
                     self.phase = R::Chunk;
@@ -120,20 +120,20 @@ impl Riff {
                     };
                     apply_key(tags, key, t.as_str(), true);
                     if goto(src, pos + 8 + pad(size)).is_err() {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                 }
                 R::Id3 { mut tag, end } => {
-                    let p = tag.step(src, tags, opts, scratch, false)?;
+                    let p = tag.step(src, tags, opts, scratch);
                     self.phase = R::Id3 { tag, end };
                     match p {
-                        Progress::Need(n) => return Ok(Progress::Need(n)),
+                        Progress::Need(n) => return Progress::Need(n),
                         Progress::Done => self.phase = R::SkipTo(end),
                     }
                 }
                 R::SkipTo(pos) => {
                     if goto(src, pos).is_err() || crate::at_eof(src) {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                     self.phase = R::Chunk;
                 }

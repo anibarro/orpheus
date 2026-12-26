@@ -1,13 +1,12 @@
 //! Tags at the end of a file: APEv2 (footer, then items) and ID3v1/1.1.
 //! Both only fill fields a leading tag left empty.
 
-use orpheus_audio::{Format, SeekSource};
+use orpheus_audio::SeekSource;
 
 use crate::io::{goto, peek};
 use crate::text::{self, Encoding, ID3V1_GENRES, Text};
 use crate::{
-    BUF, Located, Lyrics, LyricsKind, MetaError, Mime, Opts, Picture, Progress, SCRATCH, Tags, apply_key,
-    tryp,
+    BUF, Located, Lyrics, LyricsKind, Mime, Opts, Picture, Progress, SCRATCH, Tags, apply_key, tryp,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +27,7 @@ pub(crate) struct Tail {
 }
 
 impl Tail {
-    pub(crate) fn new(_format: Format) -> Self {
+    pub(crate) fn new() -> Self {
         Self { phase: T::Start, len: 0, has_v1: false }
     }
 
@@ -38,15 +37,15 @@ impl Tail {
         tags: &mut Tags,
         opts: &Opts,
         scratch: &mut [u8; BUF],
-    ) -> Result<Progress, MetaError> {
+    ) -> Progress {
         loop {
             match self.phase {
                 T::Start => {
-                    let Some(len) = src.len() else { return Ok(Progress::Done) };
+                    let Some(len) = src.len() else { return Progress::Done };
                     self.len = len;
                     self.phase = if len >= 128 { T::V1Probe } else { T::ApeFooter };
                     if len >= 128 && goto(src, len - 128).is_err() {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                 }
                 T::V1Probe => {
@@ -146,7 +145,7 @@ impl Tail {
                     id3v1(&b, tags, opts);
                     self.phase = T::Done;
                 }
-                T::Done => return Ok(Progress::Done),
+                T::Done => return Progress::Done,
             }
         }
     }

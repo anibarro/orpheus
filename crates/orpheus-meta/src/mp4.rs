@@ -9,9 +9,7 @@ use orpheus_audio::{SeekSource, View};
 
 use crate::io::{goto, peek};
 use crate::text::{self, Encoding, Text};
-use crate::{
-    BUF, Located, Lyrics, LyricsKind, MetaError, Mime, Picture, Progress, SCRATCH, Tags, apply_key, tryp,
-};
+use crate::{BUF, Located, Lyrics, LyricsKind, Mime, Picture, Progress, SCRATCH, Tags, apply_key, tryp};
 
 /// Bytes of an item looked at: `mean`, `name` and `data` headers of a
 /// free-form item included.
@@ -59,7 +57,7 @@ impl Mp4 {
         src: &mut dyn SeekSource,
         tags: &mut Tags,
         scratch: &mut [u8; BUF],
-    ) -> Result<Progress, MetaError> {
+    ) -> Progress {
         loop {
             // Leave the containers that end here.
             let pos = src.position();
@@ -68,7 +66,7 @@ impl Mp4 {
                 self.depth -= 1;
                 // Nothing after `moov` matters.
                 if self.depth == 0 || goto(src, end).is_err() {
-                    return Ok(Progress::Done);
+                    return Progress::Done;
                 }
             }
             let pos = src.position();
@@ -77,7 +75,7 @@ impl Mp4 {
             let kind: [u8; 4] = v.array(4).unwrap_or_default();
             if core::mem::take(&mut self.first) && &kind != b"ftyp" {
                 self.other = true;
-                return Ok(Progress::Done);
+                return Progress::Done;
             }
             let mut head = 8;
             if size == 1 {
@@ -87,7 +85,7 @@ impl Mp4 {
             }
             // 0: to the end of the file; only the media may do that.
             let Some(end) = pos.checked_add(size).filter(|&e| size >= head && e <= self.end()) else {
-                return Ok(Progress::Done);
+                return Progress::Done;
             };
             let body = size - head;
             match (self.depth, &kind) {
@@ -102,7 +100,7 @@ impl Mp4 {
                     let v = tryp!(peek(src, (head + body.min(32)) as usize));
                     self.ms = movie_ms(&v.skip(head as usize));
                     if goto(src, end).is_err() {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                 }
                 (4, _) => {
@@ -112,12 +110,12 @@ impl Mp4 {
                     v.copy_to(head as usize, b);
                     item(&kind, b, pos + head, body, tags);
                     if goto(src, end).is_err() {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                 }
                 _ => {
                     if goto(src, end).is_err() {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                 }
             }
@@ -164,7 +162,7 @@ fn item(kind: &[u8; 4], b: &[u8], at: u64, len: u64, tags: &mut Tags) {
     let Some((k, d, n)) = sub(b) else { return };
     // Type of data, locale, the value.
     let (Some(&code), Some(value)) = (d.first_chunk::<4>(), d.get(8..)) else { return };
-    if &k != b"data" || n > len {
+    if &k != b"data" || n + 8 > len {
         return;
     }
     let code = u32::from_be_bytes(code) & 0xFF_FFFF;

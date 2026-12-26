@@ -259,6 +259,11 @@ then passed with it).
 | A WAV at 96 kHz kept 288 MHz with 56 % idle for as long as it played: the trial raised the clock and the step down asked for more room than 192 MHz has | 12-26 | DSP-96 | `orpheus-power` `governor::tests::regress_max_was_kept_after_the_trial` | new |
 | Above 1× a track that keeps up on average but is late by parts of a half (Vorbis at 2×: 18 to 22 losses in 8 s) played on broken: the fall-back counted only whole halves | 12-26 | DSP-96 | `orpheus-power` `governor::tests::regress_broken_sound_above_1x_played_on` | new |
 | A WAV or AIFF file with a chunk that says it has nearly 4 GiB (0xFFFFFFF8) hung the library's scan and the decoder: the sum wrapped to 0 in 32 bits, the walk stayed on the chunk. Hosts with 64 bits never showed it; seen with Miri as i686 | 12-26 | VER-2 | `orpheus-meta` `length::tests::regress_a_chunk_of_4_gib_was_walked_in_circles`, `orpheus-codec-wav` `tests::` same name | new |
+| Tags of a file shorter than its directory entry says: the read position came to lie behind the bytes read; the next look took a length below zero (a panic, or old bytes) | 12-26 | VER-2 | `orpheus-meta` `window::tests::regress_a_file_shorter_than_its_entry` | new |
+| Lyric lines over 512 bytes were cut inside a character and then shown in the 8-bit code page | 12-26 | VER-2 | `orpheus-meta` `lrc::tests::regress_a_long_line_lost_its_encoding` | new |
+| Track and disc totals, gains and gapless values of an APE tag went over those of the ID3v2 tag | 12-26 | VER-2 | `orpheus-meta` `tests::regress_the_lower_tag_went_over_the_higher` | new |
+| The year of the first release (`TDOR`) went over that of the album if it stood behind it | 12-26 | VER-2 | `orpheus-meta` `tests::regress_the_year_depended_on_the_order_of_the_frames` | new |
+| An MP4 cover whose length reached up to 8 bytes past its item was taken | 12-26 | VER-2 | `orpheus-meta` `tests/mp4.rs::regress_a_picture_longer_than_its_item` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

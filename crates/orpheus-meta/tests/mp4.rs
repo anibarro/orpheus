@@ -68,7 +68,7 @@ fn items_wherever_they_are() {
     for moov_first in [true, false] {
         for art in [40, 60_000] {
             let (file, jpeg) = song(moov_first, art);
-            let t = read_all(&mut SliceSource::new(&file), Format::Mp4, Opts::default()).unwrap();
+            let t = read_all(&mut SliceSource::new(&file), Format::Mp4, Opts::default());
             check(&t, &file, &jpeg);
             // As the library scanner reads: a window and a budget.
             let mut t = Tags::default();
@@ -109,7 +109,7 @@ fn free_form() {
     let t = {
         let grow = f.len() - at;
         f.extend(vec![0; grow + 200]);
-        read_all(&mut SliceSource::new(&f), Format::Mp4, Opts::default()).unwrap()
+        read_all(&mut SliceSource::new(&f), Format::Mp4, Opts::default())
     };
     assert_eq!(t.gains.track_gain, Some(-648));
 }
@@ -121,7 +121,7 @@ fn not_an_mp4() {
     let mut tag = b"TAGRaw title".to_vec();
     tag.resize(128, 0);
     f.extend(tag);
-    let t = read_all(&mut SliceSource::new(&f), Format::Mp4, Opts::default()).unwrap();
+    let t = read_all(&mut SliceSource::new(&f), Format::Mp4, Opts::default());
     assert_eq!(t.title.as_str(), "Raw title");
 }
 
@@ -136,12 +136,12 @@ fn damaged() {
         let mut src = SliceSource::ring(f, 1024);
         for _ in 0..100_000 {
             match r.step(&mut src, &mut t) {
-                Ok(MetaStep::NeedData(n)) => {
+                MetaStep::NeedData(n) => {
                     assert!(n > orpheus_audio::ByteSource::available(&src));
                     src.refill();
                 }
-                Ok(MetaStep::Continue) => {}
-                Ok(MetaStep::Done) | Err(_) => return,
+                MetaStep::Continue => {}
+                MetaStep::Done => return,
             }
         }
         panic!("no end");
@@ -153,5 +153,101 @@ fn damaged() {
             f[i] = v;
             run(&f);
         }
+    }
+}
+
+fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+}
+
+fn data(code: u32, value: &[u8]) -> Vec<u8> {
+    bx(b"data", &[&code.to_be_bytes()[..], &[0; 4], value].concat())
+}
+
+/// A file with this `mvhd` and these items, `meta` with or without its
+/// version field.
+fn file(mvhd: &[u8], plain: bool, items: &[Vec<u8>]) -> Vec<u8> {
+    let version: &[u8] = if plain { &[] } else { &[0; 4] };
+    let meta = [version, &bx(b"hdlr", &[0; 25]), &bx(b"ilst", &items.concat())].concat();
+    let moov = [bx(b"mvhd", mvhd), bx(b"udta", &bx(b"meta", &meta))].concat();
+    [bx(b"ftyp", b"M4A \0\0\0\0"), bx(b"free", &[0; 9]), bx(b"moov", &moov), bx(b"mdat", &[0; 50])].concat()
+}
+
+fn tags_of(f: &[u8]) -> (Tags, Option<u32>) {
+    let mut r = TagReader::new(Format::Mp4, Opts::default());
+    let mut t = Tags::default();
+    let mut src = SliceSource::new(f);
+    while r.step(&mut src, &mut t) == MetaStep::Continue {}
+    (t, r.duration_ms())
+}
+
+#[test]
+fn playing_time() {
+    let ms = |b: &[u8]| tags_of(&file(b, false, &[])).1;
+    let v0 = |scale: u32, ticks: u32| {
+        ms(&[&[0u8; 12][..], &scale.to_be_bytes(), &ticks.to_be_bytes(), &[0; 80]].concat())
+    };
+    let v1 = |scale: u32, ticks: u64| {
+        ms(&[&[1u8][..], &[0; 19], &scale.to_be_bytes(), &ticks.to_be_bytes(), &[0; 80]].concat())
+    };
+    assert_eq!((v0(1000, 5000), v1(44_100, 441_000)), (Some(5000), Some(10_000)));
+    // Not known, no scale, longer than 49 days, a box that ends too early.
+    assert_eq!((v0(1000, u32::MAX), v0(1000, 0), v0(0, 5000)), (None, None, None));
+    assert_eq!((v1(1000, u64::MAX), v1(1, 1 << 40)), (None, None));
+    for n in [0, 4, 13, 19] {
+        assert_eq!(ms(&vec![0; n]), None, "{n}");
+        assert_eq!(ms(&[&[1u8][..], &vec![0; n]].concat()), None, "{n}");
+    }
+}
+
+/// VER-2, 2026-12-26: a picture was taken whose length reached up to eight
+/// bytes past its item.
+#[test]
+fn regress_a_picture_longer_than_its_item() {
+    let mut cover = data(13, &[0xFF, 0xD8, 1, 2, 3, 4]);
+    for more in [1, 8, 9, 200] {
+        cover[3] = 22 + more;
+        let f = file(&[0; 100], false, &[bx(b"covr", &cover), bx(b"\xA9nam", &data(1, b"Name"))]);
+        let (t, _) = tags_of(&f);
+        assert_eq!((t.picture, t.title.as_str()), (None, "Name"), "{more}");
+    }
+}
+
+#[test]
+fn odd_items() {
+    let jpeg = data(0, &[0xFF, 0xD8, 0xFF]);
+    let cover = |d: Vec<u8>| tags_of(&file(&[0; 100], false, &[bx(b"covr", &d)])).0.picture.map(|p| p.mime);
+    assert_eq!(cover(jpeg), Some(Mime::Jpeg));
+    assert_eq!(cover(data(14, b"any")), Some(Mime::Png));
+    assert_eq!(cover(data(0, b"\x89PNG")), Some(Mime::Png));
+    assert_eq!(cover(data(0, b"BM")), Some(Mime::Other));
+    assert_eq!(cover(data(13, b"")), None);
+    let items = [
+        bx(b"\xA9ART", &data(2, b"\0A\0b")),
+        bx(b"\xA9gen", &data(1, b"Mine")),
+        bx(b"gnre", &data(0, &[0, 18])),
+        bx(b"\xA9lyr", &data(1, b"")),
+        bx(b"\xA9lyr", &data(1, b"one")),
+        bx(b"\xA9lyr", &data(1, b"two")),
+        // No data box, one too short, another box, a free form without data.
+        bx(b"\xA9alb", b""),
+        bx(b"\xA9alb", &bx(b"data", b"\0\0\0\x01")),
+        bx(b"\xA9alb", &bx(b"name", b"\0\0\0\x01\0\0\0\0Album")),
+        bx(b"----", &bx(b"name", b"\0\0\0\0ALBUM")),
+        bx(b"----", &[bx(b"name", b"\0\0"), data(1, b"x")].concat()),
+        bx(b"----", &[bx(b"name", b"\0\0\0\0ALBUM"), bx(b"data", b"\0")].concat()),
+        bx(b"\xA9nam", &data(1, b"Last")),
+    ];
+    for plain in [false, true] {
+        let f = file(&[0; 100], plain, &items);
+        let (t, _) = tags_of(&f);
+        assert_eq!((t.artist.as_str(), t.genre.as_str(), t.album.as_str()), ("Ab", "Mine", ""));
+        assert_eq!(t.title.as_str(), "Last", "{plain}");
+        let l = t.lyrics.unwrap();
+        assert_eq!(&f[l.at.offset as usize..][..l.at.len as usize], b"one");
+    }
+    // A genre that does not exist.
+    for g in [0, 81, 200] {
+        assert!(tags_of(&file(&[0; 100], false, &[bx(b"gnre", &data(0, &[0, g]))])).0.genre.is_empty());
     }
 }

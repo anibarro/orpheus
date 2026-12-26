@@ -250,6 +250,20 @@ pub const RETIRED: &[u16] = &[0x0301, 0x0C07, 0x030B, 0x0801];
 /// Now Playing › Speed (0x0206): the choices, percent.
 pub const SPEEDS: [u16; 8] = [50, 75, 90, 100, 110, 125, 150, 200];
 
+/// Bits of the playback options the UI publishes with the Sound settings
+/// (`firmware::media::opt`) that say something about the speed.
+pub const OPT_SPEED_SHIFT: u8 = 2;
+/// The options were published by the UI at all.
+pub const OPT_VALID: u8 = 0x80;
+
+/// The playback speed (%) in published options: a choice of [`SPEEDS`], and
+/// 100 when nobody has chosen (without [`OPT_VALID`] the bits are empty, and
+/// an empty choice would be 0.5×).
+#[must_use]
+pub const fn speed_of_opts(opts: u8) -> u16 {
+    if opts & OPT_VALID == 0 { 100 } else { SPEEDS[(opts >> OPT_SPEED_SHIFT & 7) as usize] }
+}
+
 /// Settings-store key of the last connected Bluetooth device (6 bytes, as
 /// the module sends the address; the firmware's `bt::LAST_KEY`).
 pub const BT_LAST_KEY: u16 = 0x06F0;
@@ -1793,6 +1807,21 @@ mod tests {
         }
         assert_eq!(SPEEDS[def(id::SPEED).unwrap().default as usize], 100);
         assert_eq!(hidden(id::SPEED), !cfg!(feature = "speed"));
+    }
+
+    /// 2026-12-25: the developer command `sound …` published the Sound
+    /// settings with empty options, which read as the first speed: every
+    /// track after it went through the time stretch at 0.5× (twice the line
+    /// loads, Max instead of Mid, a 96 kHz WAV given up).
+    #[test]
+    fn regress_sound_test_command_set_half_speed() {
+        assert_eq!(speed_of_opts(0), 100);
+        for o in 0..OPT_VALID {
+            assert_eq!(speed_of_opts(o), 100, "{o:#x} was not published by the UI");
+        }
+        for (i, s) in SPEEDS.into_iter().enumerate() {
+            assert_eq!(speed_of_opts(OPT_VALID | (i as u8) << OPT_SPEED_SHIFT | 3), s);
+        }
     }
 
     #[test]

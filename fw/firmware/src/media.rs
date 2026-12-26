@@ -2687,8 +2687,8 @@ pub mod opt {
     pub const FADE: u8 = 1;
     pub const RESUME: u8 = 2;
     /// Now Playing › Speed (0x0206): the choice in three bits from here.
-    pub const SPEED_SHIFT: u8 = 2;
-    pub const VALID: u8 = 0x80;
+    pub const SPEED_SHIFT: u8 = orpheus_apps::settings::OPT_SPEED_SHIFT;
+    pub const VALID: u8 = orpheus_apps::settings::OPT_VALID;
 }
 
 impl Sound {
@@ -2736,8 +2736,7 @@ pub fn publish_sound(s: Sound) {
         c
     });
     if changed {
-        let speed = orpheus_apps::settings::SPEEDS.get(usize::from(s.opts >> opt::SPEED_SHIFT & 7));
-        let speed = speed.and_then(|&p| u8::try_from(p).ok()).unwrap_or(100);
+        let speed = u8::try_from(orpheus_apps::settings::speed_of_opts(s.opts)).unwrap_or(100);
         if cfg!(feature = "speed") {
             SPEED.store(speed, core::sync::atomic::Ordering::Relaxed);
         }

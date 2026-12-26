@@ -282,7 +282,8 @@ impl Target for Fw {
             return true;
         }
         if let Some(rest) = data.strip_prefix(b"sound ") {
-            // Test: "sound g0 g1 g2 g3 g4 bass crossfeed" (dB, preset level).
+            // Test: "sound g0 g1 g2 g3 g4 bass crossfeed" (dB, preset level);
+            // the playback options (speed, fade, resume) stay.
             let mut v = [0i8; 7];
             for (i, w) in rest.split(|&b| b == b' ').filter(|w| !w.is_empty()).take(7).enumerate() {
                 let (neg, digits) = match w.split_first() {
@@ -299,6 +300,7 @@ impl Target for Fw {
                 eq: [v[0], v[1], v[2], v[3], v[4]],
                 bass: v[5],
                 crossfeed: v[6] as u8,
+                opts: crate::media::opts(),
                 ..crate::media::Sound::default()
             });
             return true;

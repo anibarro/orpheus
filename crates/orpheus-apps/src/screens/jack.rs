@@ -548,6 +548,9 @@ impl GeneratorScreen {
     }
 
     fn start<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
+        if !super::end_capture(cx) {
+            return;
+        }
         let c = config(cx.svc);
         match c.check(&limits(cx.svc)) {
             Err(r) => cx.ui.toast(self.lang.get(refused_text(r))),
@@ -996,6 +999,9 @@ impl PeripheralScreen {
     }
 
     fn press<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, i: u8) {
+        if !super::end_capture(cx) {
+            return;
+        }
         let (mut loud, mut n) = (i16::MIN, 0);
         cx.svc.jack_profile(&mut |p| {
             loud = p.loudest();

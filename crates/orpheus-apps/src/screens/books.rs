@@ -381,8 +381,11 @@ impl BookListScreen {
                     T_GOTO => Nav::Push(BOOK_GOTO, Arg(0)),
                     #[cfg(feature = "read-aloud")]
                     T_READ_ALOUD => {
-                        read_or_stop(cx.svc);
-                        Nav::Pop
+                        if read_or_stop(cx) {
+                            Nav::Pop
+                        } else {
+                            Nav::Stay
+                        }
                     }
                     #[cfg(feature = "read-aloud")]
                     k if crate::read_aloud::is_setting(k) => {
@@ -424,10 +427,14 @@ fn read_label<S: Services + ?Sized>(svc: &S) -> Str {
 }
 
 #[cfg(feature = "read-aloud")]
-fn read_or_stop<S: Services + ?Sized>(svc: &mut S) {
+fn read_or_stop<S: Services + ?Sized>(cx: &mut Cx<'_, S>) -> bool {
     use crate::read_aloud::Cmd;
-    let on = svc.reading().is_on();
-    svc.read_aloud(if on { Cmd::Stop } else { Cmd::Toggle });
+    let on = cx.svc.reading().is_on();
+    let go = on || super::end_capture(cx);
+    if go {
+        cx.svc.read_aloud(if on { Cmd::Stop } else { Cmd::Toggle });
+    }
+    go
 }
 
 /// The book is being read aloud (or paused): the reader has the page and
@@ -930,7 +937,9 @@ impl<S: Services + ?Sized> Screen<S> for ReaderScreen {
                 self.note_position(cx);
                 match id {
                     #[cfg(feature = "read-aloud")]
-                    M_READ => read_or_stop(cx.svc),
+                    M_READ => {
+                        read_or_stop(cx);
+                    }
                     M_ADD => add_bookmark(cx, self.lang),
                     M_CONTENTS if cx.svc.books().book.toc_count > 0 => return Nav::Push(BOOK_TOC, Arg(0)),
                     M_CONTENTS => cx.ui.toast(self.lang.get(Str::BooksNoContents)),

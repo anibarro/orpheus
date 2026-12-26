@@ -6,8 +6,10 @@ station sends (RadioText Plus, or its radio text). The radio keeps
 playing as before; OK still mutes (the tape goes on). The top line shows
 a red dot and the tape counter, the line under the station the song
 being taped. Leaving the app, the screen going off and locking do not
-stop the tape; playing music, the Recorder or the USB drive stops it,
-keeping what is finished.
+stop the tape. Playing music, the Recorder, the USB drive, a jack tool or
+reading aloud needs the tape to end, so the player asks "Stop
+recording?" first: **Stop** keeps the finished songs and goes on with
+what you asked for, **Cancel** goes on taping.
 
 ![Taping](../shots/tape_song_dark_latin.png)
 

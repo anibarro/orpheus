@@ -15,7 +15,7 @@ arrives by itself; the RT executor's is entered where the scenario says so.
 Time is not modelled.
 
 Unicorn (GPL-2.0) executes the instructions. It is a tool of the workstation,
-no part of Orpheus: `pip install unicorn` in a venv.
+no part of Orpheus: docs/dev/how-to/bank-run.md.
 """
 
 import ctypes
@@ -548,8 +548,13 @@ def functions(run):
         return (s["games_crc32"], (buf, len(data)), lambda r: r[0], zlib.crc32(data))
 
     def pictures():
-        uc.mem_write(buf, data)
-        return (s["pictures_crc32"], (0, buf, len(data)), lambda r: r[0], zlib.crc32(data))
+        # JFIF's colours to RGB: the three bytes come in r0.
+        y, cb, cr = 90, 40, 200
+        rgb = (y + ((91881 * (cr - 128) + 32768) >> 16),
+               y + ((-22554 * (cb - 128) - 46802 * (cr - 128) + 32768) >> 16),
+               y + ((116130 * (cb - 128) + 32768) >> 16))
+        want = int.from_bytes(bytes(min(max(v, 0), 255) for v in rgb), "little")
+        return (s["pictures_ycc"], (y, cb, cr), lambda r: r[0] & 0xFFFFFF, want)
 
     def books():
         uc.mem_write(buf, b"OEBPS\\Text/Chapter-01.XHTML")

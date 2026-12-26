@@ -472,6 +472,17 @@ common = [
     "orpheus_apps::screens::clocks::push_hms::*",
     # Every change of screen asks.
     "<orpheus_games::Session>::in_progress",
+    # Home asks for its wallpaper after every step of the focus.
+    "*firmware::photos::wallpaper*",
+    "orpheus_img::wall::current::*",
+    "orpheus_img::wall::header",
+    "orpheus_img::thumb::crc32",
+    "*firmware::pictures::CardFile as orpheus_img::thumb::CacheFile>::read_at",
+    # The card task's idle loop asks at every pass; a decoder asks between
+    # two steps, through a pointer; the wallpaper's rests are the thumbnails'.
+    "firmware::photos::due",
+    "firmware::photos::waiting",
+    "firmware::photos::rest::*",
     # Every UI loop asks for a list's title (`AppScreen::wants`): 2-3
     # changes of the bank per loop in the simulator's count (PG-4).
     "<orpheus_apps::screens::books::BookListScreen>::title",
@@ -502,7 +513,12 @@ symbols = [
 
 [[bin.firmware.banks.bank]]
 name = "pictures"
-symbols = ["*orpheus_img::*", "*firmware::pictures::*", "*orpheus_apps::screens::pictures::*"]
+symbols = [
+    "*orpheus_img::*",
+    "*firmware::pictures::*",
+    "*firmware::photos::*",
+    "*orpheus_apps::screens::pictures::*",
+]
 
 # The authenticator, the firmware's updates, the screens entered rarely and
 # the storage care: one of them is open at a time.

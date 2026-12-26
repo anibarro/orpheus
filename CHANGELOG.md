@@ -16,6 +16,10 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Added
 
+- **Remote** (UI-6b, a row in the Bluetooth app, simulator only): presentation
+  remote with a timer or countdown and a slide counter, keys for PowerPoint,
+  Keynote, Google Slides, Impress, browsers and media players, or your own;
+  over the USB cable, as the Bluetooth module takes no keys yet.
 - **IR remote** (JACK-2, in the Jack tools, simulator only): infrared codes for an LED adapter
   in the headphone jack in twelve protocols, built-in remotes, remotes from
   the card (own text format, Pronto hex, LIRC, CSV), favourites, macros and a
@@ -75,7 +79,9 @@ the player, but not yet tried by a person; the open checks are in
 - **Files**: sorted browsing (name, date, size) through an on-card
   directory index, letter jump, hidden files, text viewer.
 - **Pictures**: JPEG, PNG, BMP, GIF and QOI viewer with fit/fill,
-  rotation and slideshow.
+  rotation and slideshow. New, not yet checked on the player: a grid of
+  thumbnails, full size with panning, a remembered rotation, a picture as
+  wallpaper, Delete, shuffle and repeat in the slideshow.
 - **Radio**: FM with presets, scanning, regions and RDS, the clock set
   from RDS if wanted; the audio takes the analogue path. Works on the
   player; stereo and RDS not yet checked by a person.

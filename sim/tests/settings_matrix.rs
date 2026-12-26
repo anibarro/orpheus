@@ -46,6 +46,10 @@ const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen
 const CARD: &str =
     "set:uachost=both goto:SoundCard wait:50 ok wait:50 set:usb=host wait:200 expect-screen:SoundCard";
 
+/// The presenter remote on a computer, its show running (UI-6b).
+const PRESENT: &str =
+    "set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 expect-screen:Present ok wait:2500";
+
 /// Screen context → journey from a fresh simulator at Home.
 fn context_scripts() -> Vec<(&'static str, String)> {
     let mut v: Vec<(&'static str, String)> = vec![
@@ -110,6 +114,12 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("IrRemote.List", format!("{IR} down*3 ok wait:50 expect-screen:IrRemote")),
         ("IrSearch", format!("{IR} down ok wait:50 expect-screen:IrSearch")),
         ("SoundCard", CARD.into()),
+        ("Remote", "goto:Remote wait:50".into()),
+        ("Remote.Countdown", "set:0x1502=1 goto:Remote wait:50 down*6".into()),
+        ("RemoteKeys", "goto:RemoteKeys wait:50".into()),
+        ("RemoteKeys.End", "goto:RemoteKeys wait:50 down*7".into()),
+        ("Present", PRESENT.into()),
+        ("Present.Countdown", format!("set:0x1502=1 {PRESENT}")),
     ];
     for (g, name) in [
         "Settings.Sound",
@@ -277,7 +287,21 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
             let c = &s.sys.sound_card;
             format!("{:?} {:?} {} {:?} {:?}", c.card(), c.options, c.enumerations, c.keys, c.info(true))
         }),
+        // UI-6b: what the computer at the presenter remote gets from every
+        // key of the player, and from those of the Custom program.
+        ("remote-keys", REMOTE_KEYS, remote_reports),
+        ("remote-custom", REMOTE_CUSTOM, remote_reports),
     ]
+}
+
+const REMOTE_KEYS: &str = "set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 expect-screen:Present \
+     ok wait:100 next prev up down volup voldown hold:ok:700 wait:200";
+const REMOTE_CUSTOM: &str = "set:0x1501=9 set:0x0901=1 set:usb=host wait:100 goto:Remote ok wait:600 \
+     expect-screen:Present ok wait:100 next prev up down volup voldown hold:ok:700 wait:200";
+
+/// The reports, not the keys' names: a letter's place follows the layout.
+fn remote_reports(s: &mut AppSim) -> String {
+    format!("{:?}", s.sys.remote.host.presses().collect::<Vec<_>>())
 }
 
 /// The `jack-out` journey (see `service_scripts`).
@@ -421,12 +445,14 @@ fn shown_elsewhere(id: u16) -> BTreeSet<String> {
 // ------------------------------------------------------------ the matrix
 
 /// What the context shows after `prefix` and its journey (the clock at
-/// 21:05 so that the 12/24-hour clock shows). A journey that no longer
+/// 21:05 so that the 12/24-hour clock shows; a picture was made the
+/// wallpaper once, for its setting). A journey that no longer
 /// ends where it should (another app on Home, another file in a sorted
 /// folder, no alarm ringing) is an effect too: it observes as such.
 fn observe(prefix: &str, c: &Ctx) -> String {
     let mut s = AppSim::new();
-    if let Err(e) = s.run_script(&format!("set:clock=21:05:00 {prefix} {}", c.script)) {
+    let script = format!("set:clock=21:05:00 set:wallpaper=/Pictures/Lake.bmp {prefix} {}", c.script);
+    if let Err(e) = s.run_script(&script) {
         return format!("journey ended elsewhere: {e:#}");
     }
     match c.probe {
@@ -810,6 +836,56 @@ mod effects {
         assert_eq!(s("set:0x0108=2 set:0x1002=4 hold:back:2100"), (2, 1), "held past 2 s");
         let rec = s("set:0x0108=2 next*4 ok wait:200 expect-screen:Recorder hold:up");
         assert_eq!(rec, (5, 0), "no click once the recorder listens");
+    }
+
+    /// Settings › Display › Wallpaper (0x0306): the stored picture behind
+    /// Home's cells and the lock screen, and nowhere else on them (status
+    /// bar, strip); the plain background without the file, without the card
+    /// and in the high-contrast themes.
+    #[test]
+    fn wallpaper_behind_home_and_the_lock_screen() {
+        const LAKE: &str = "set:wallpaper=/Pictures/Lake.bmp";
+        let fb = |script: &str| sim(script).fb;
+        for at in ["wait:50", "set:playing=1 power down expect-screen:Lock"] {
+            let none = fb(&format!("{LAKE} set:0x0306=0 {at}"));
+            let on = fb(&format!("{LAKE} set:0x0306=1 {at}"));
+            let n = (0..none.len()).filter(|&i| none[i] != on[i]).count();
+            assert!(n > 128 * 128 / 2, "{at}: {n} pixels of the picture");
+            if at.starts_with("wait") {
+                assert_eq!(none[..14 * 128], on[..14 * 128], "the status bar");
+                assert_eq!(none[110 * 128..], on[110 * 128..], "the strip");
+            }
+            assert_eq!(fb(&format!("set:0x0306=1 {at}")), none, "{at}: no file");
+            for t in [3, 4] {
+                let c = |v: i16| fb(&format!("{LAKE} set:0x0304={t} set:0x0306={v} {at}"));
+                assert_eq!(c(0), c(1), "{at}: high contrast {t}");
+            }
+            // (The card's state is in the status bar and Home's strip.)
+            let gone = |v: i16| fb(&format!("{LAKE} set:0x0306={v} set:card=absent {at}"));
+            assert_eq!(gone(0), gone(1), "{at}: no card");
+        }
+        // The card goes while Home shows it, and comes back.
+        let mut s = sim(&format!("{LAKE} set:0x0306=1 wait:50"));
+        let on = s.fb.clone();
+        run(&mut s, "set:card=absent wait:3000");
+        assert_eq!(s.fb[14 * 128..110 * 128], fb("set:card=absent wait:3000")[14 * 128..110 * 128]);
+        run(&mut s, "set:card=ready wait:3000");
+        assert_eq!(s.fb[14 * 128..110 * 128], on[14 * 128..110 * 128]);
+    }
+
+    /// Pictures › Menu › Thumbnails (0x0D04).
+    #[test]
+    fn pictures_as_a_grid_or_a_list() {
+        let open = "next*5 ok wait:600 expect-screen:Pictures";
+        let mut s = sim(&format!("{open} next*2"));
+        let grid = s.fb.clone();
+        assert_eq!(grid, sim(&format!("set:0x0D04=1 {open} next*2")).fb, "the default");
+        run(&mut s, "menu down ok wait:600");
+        if s.shell.menu_open() {
+            run(&mut s, "back wait:600");
+        }
+        assert_ne!(s.fb, grid);
+        assert_eq!(s.fb, sim(&format!("set:0x0D04=0 {open} down*2 wait:600")).fb, "the menu's switch");
     }
 
     /// Settings › Accessibility › Hold delay (0x1002): a key held shorter
@@ -1559,6 +1635,10 @@ mod matrix {
         row(0x0D03);
     }
     #[test]
+    fn s0d04() {
+        row(0x0D04);
+    }
+    #[test]
     fn s0d10() {
         row(0x0D10);
     }
@@ -2161,5 +2241,57 @@ mod matrix {
     #[test]
     fn s1405() {
         row(0x1405);
+    }
+    #[test]
+    fn s1501() {
+        row(0x1501);
+    }
+    #[test]
+    fn s1502() {
+        row(0x1502);
+    }
+    #[test]
+    fn s1503() {
+        row(0x1503);
+    }
+    #[test]
+    fn s1504() {
+        row(0x1504);
+    }
+    #[test]
+    fn s1505() {
+        row(0x1505);
+    }
+    #[test]
+    fn s1510() {
+        row(0x1510);
+    }
+    #[test]
+    fn s1511() {
+        row(0x1511);
+    }
+    #[test]
+    fn s1512() {
+        row(0x1512);
+    }
+    #[test]
+    fn s1513() {
+        row(0x1513);
+    }
+    #[test]
+    fn s1514() {
+        row(0x1514);
+    }
+    #[test]
+    fn s1515() {
+        row(0x1515);
+    }
+    #[test]
+    fn s1516() {
+        row(0x1516);
+    }
+    #[test]
+    fn s1517() {
+        row(0x1517);
     }
 }

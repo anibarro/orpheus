@@ -3,6 +3,7 @@
 //! (no auto-repeat); modifiers alone, shortcuts (Ctrl, Alt, GUI) and keys
 //! without a character produce nothing.
 
+use crate::combo::Report;
 use crate::layout::{self, Layout};
 use crate::report::KeyboardReport;
 
@@ -101,6 +102,72 @@ impl FakeHost {
     #[must_use]
     pub fn layout(&self) -> Layout {
         self.layout
+    }
+}
+
+/// Presses a [`RemoteHost`] remembers.
+pub const PRESSES: usize = 32;
+
+/// A computer with the remote ([`crate::combo`]): what went down on it, in
+/// order, and what is down now.
+#[derive(Clone, Copy, Debug)]
+pub struct RemoteHost {
+    keys: Report,
+    media: Report,
+    log: [Report; PRESSES],
+    pressed: u32,
+    /// Reports the descriptor does not have.
+    pub bad: u32,
+}
+
+impl Default for RemoteHost {
+    fn default() -> Self {
+        RemoteHost {
+            keys: Report::KEYS_RELEASED,
+            media: Report::MEDIA_RELEASED,
+            log: [Report::KEYS_RELEASED; PRESSES],
+            pressed: 0,
+            bad: 0,
+        }
+    }
+}
+
+impl RemoteHost {
+    /// One input report from the device.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        let Some(r) = Report::parse(bytes) else {
+            self.bad += 1;
+            return;
+        };
+        let was = if matches!(r, Report::Media(_)) { &mut self.media } else { &mut self.keys };
+        if *was != r && !r.is_released() {
+            self.log[self.pressed as usize % PRESSES] = r;
+            self.pressed += 1;
+        }
+        *was = r;
+    }
+
+    /// The device is gone: a computer releases its keys.
+    pub fn unplug(&mut self) {
+        (self.keys, self.media) = (Report::KEYS_RELEASED, Report::MEDIA_RELEASED);
+    }
+
+    /// Nothing is held at the computer.
+    #[must_use]
+    pub fn all_released(&self) -> bool {
+        self.keys.is_released() && self.media.is_released()
+    }
+
+    /// Presses since the start.
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        self.pressed
+    }
+
+    /// The last presses, oldest first.
+    pub fn presses(&self) -> impl Iterator<Item = Report> + '_ {
+        let first = self.pressed.saturating_sub(PRESSES as u32);
+        (first..self.pressed).map(|i| self.log[i as usize % PRESSES])
     }
 }
 

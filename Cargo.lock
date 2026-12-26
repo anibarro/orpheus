@@ -927,6 +927,7 @@ dependencies = [
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-hid",
  "orpheus-ir",
  "orpheus-jack",
  "orpheus-otp",
@@ -1207,6 +1208,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-meas"
+version = "0.1.0"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-input",
+ "orpheus-meas",
+ "orpheus-power",
+ "orpheus-proto",
+ "proptest",
+]
+
+[[package]]
 name = "orpheus-meta"
 version = "0.1.0"
 dependencies = [
@@ -1333,6 +1346,7 @@ name = "orpheus-sim"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "embassy-futures",
  "minifb",
  "miniz_oxide 0.9.1",
@@ -2186,9 +2200,11 @@ dependencies = [
  "libc",
  "object",
  "orpheus-apps",
+ "orpheus-fs",
  "orpheus-host",
  "orpheus-input",
  "orpheus-jack",
+ "orpheus-meas",
  "orpheus-midi",
  "orpheus-pager",
  "orpheus-power",

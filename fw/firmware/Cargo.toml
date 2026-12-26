@@ -29,7 +29,7 @@ orpheus-index = { path = "../../crates/orpheus-index" }
 orpheus-library = { path = "../../crates/orpheus-library", default-features = false }
 orpheus-bt = { path = "../../crates/orpheus-bt" }
 orpheus-fm = { path = "../../crates/orpheus-fm" }
-orpheus-img = { path = "../../crates/orpheus-img" }
+orpheus-img = { path = "../../crates/orpheus-img", default-features = false }
 orpheus-meta = { path = "../../crates/orpheus-meta", default-features = false }
 orpheus-steps = { path = "../../crates/orpheus-steps" }
 orpheus-hid = { path = "../../crates/orpheus-hid" }
@@ -37,6 +37,7 @@ orpheus-otp = { path = "../../crates/orpheus-otp" }
 orpheus-update = { path = "../../crates/orpheus-update" }
 orpheus-rec = { path = "../../crates/orpheus-rec" }
 orpheus-tape = { path = "../../crates/orpheus-tape" }
+orpheus-meas = { path = "../../crates/orpheus-meas", optional = true }
 orpheus-jack = { path = "../../crates/orpheus-jack", optional = true }
 orpheus-synth = { path = "../../crates/orpheus-synth", default-features = false }
 orpheus-midi = { path = "../../crates/orpheus-midi", default-features = false }
@@ -57,7 +58,7 @@ critical-section = "1.2"
 # rodata pages; `.bss` +9.9 KB, stack margin 17 KB.
 # Playlists, WavPack, Monkey's Audio, ALAC and AAC (2026-12-25, PG-4): on with
 # the code banks (02 §3.7); room for code 77,970 B with all of them.
-default = ["speech", "books", "read-aloud", "playlists", "wavpack", "ape", "alac", "aac", "speed"]
+default = ["speech", "books", "read-aloud", "playlists", "wavpack", "ape", "alac", "aac", "speed", "photos"]
 speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus-tts"]
 # Books on the player (M15, 05 §7.15; the BOOK-1/2 wiring): the Books app,
 # its card work in the card task (`src/books.rs`). On by default since
@@ -94,9 +95,21 @@ read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
 # bytes each budget is short of). Build it with
 # `cargo xtask build --features usb-audio`.
 usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso"]
+# The presenter remote over USB (UI-6b, `src/remote.rs`). Off for now
+# (docs/status-inbox/INTEGRATION.md).
+remote = ["orpheus-apps/remote"]
 # WavPack and Monkey's Audio (AU-11, 04 §4.6). On since PG-4.
 wavpack = ["orpheus-codecs/wavpack"]
 ape = ["orpheus-codecs/ape"]
+
+# The rest of Pictures (AU-14b: thumbnail grid, full size, rotation
+# remembered, wallpaper, delete; `src/photos.rs`). On since PG-4, in the
+# bank `pictures`.
+photos = ["orpheus-apps/photos", "orpheus-img/region"]
+# Measurement runs with the cable out (M13, MEAS-2, `src/meas.rs`, 07
+# §5.11). Off: a tool, and no room for code until PG-4
+# (docs/status-inbox/MEAS.md has the bytes).
+meas = ["dep:orpheus-meas"]
 
 [lints]
 workspace = true

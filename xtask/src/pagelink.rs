@@ -101,6 +101,9 @@ pub struct Layout {
     pub elf: String,
     pub map: String,
     pub build_id: String,
+    /// Cargo features of the binary, the defaults included.
+    #[serde(default)]
+    pub features: Vec<String>,
     pub slot: SlotInfo,
     pub resident: ResidentInfo,
     pub pages: PagesInfo,
@@ -632,9 +635,8 @@ fn phys_lines(c: &ClusterInfo) -> Vec<u32> {
 /// Decoders whose per-block code cannot lie clear of the playback's
 /// clusters, and why. Every other one must ([`decoder_problems`],
 /// [`decoder_overlaps`]).
-pub const DECODERS_ALONE: [(&str, &str); 4] = [
+pub const DECODERS_ALONE: [(&str, &str); 3] = [
     ("aac", "20 lines: with play-pcm and play-block more than the cache"),
-    ("vorbis", "its hot set is most of the cache; plays at High"),
     ("opus", "three clusters of 55 lines in all; plays at High and above"),
     ("speex", "narrow-band speech, a few blocks a second; not placed"),
 ];
@@ -1695,6 +1697,7 @@ pub fn run(o: &Options) -> Result<Layout> {
         elf: a.elf.display().to_string(),
         map: a.map.display().to_string(),
         build_id: hex_id(&header.build_id),
+        features: saved.features.clone(),
         slot: SlotInfo {
             layout: if o.layout == LAYOUT_FULL { "full".into() } else { "dual".into() },
             bytes: slot.len() as u32,
@@ -1854,15 +1857,29 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let force_paged: Vec<String> =
         args.value("paged").map(|p| p.split(',').map(str::to_string).collect()).unwrap_or_default();
     let features = args.value("features");
+    // (Without a build the image is as old as the binary.)
+    let compiled = crate::savedlink::profile_dir(release).join(&bin).metadata().and_then(|m| m.modified());
+    if no_build && features.is_some() {
+        bail!("--no-build links what was compiled last; --features needs a build");
+    }
+    // A failed build leaves no older image to stage.
+    let _ = std::fs::remove_file(artefacts(&bin).yfw);
+    let building = crate::buildstate::begin(&bin, compiled.ok().filter(|_| no_build))?;
     if !no_build {
         let pkg = if bin == "firmware" { "firmware".to_string() } else { bin.clone() };
-        crate::build::cargo_build(&pkg, &bin, release, features.as_deref())?;
+        crate::buildstate::build(&pkg, &bin, release, features.as_deref())?;
     }
+    let inputs = crate::buildstate::inputs(&bin, release)?;
     let l = run(&Options { bin, release, layout, force_paged, name: None })?;
     print_summary(&l);
+    building.done(inputs)?;
     Ok(format!(
-        "ok, resident {} B, {} code + {} rodata pages, slot {} B",
-        l.resident.image_bytes, l.pages.code, l.pages.rodata, l.slot.bytes
+        "ok, resident {} B, {} code + {} rodata pages, slot {} B; features {}",
+        l.resident.image_bytes,
+        l.pages.code,
+        l.pages.rodata,
+        l.slot.bytes,
+        if l.features.is_empty() { "none".into() } else { l.features.join(",") }
     ))
 }
 

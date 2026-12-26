@@ -515,6 +515,8 @@ stop = [
     "*orpheus_midi::seq::Sequencer>::handle",
     "*orpheus_midi::timing::Clock>::set_tempo",
     "*firmware::audio::head_log",
+    # Sound was lost: the clock raised for it (`governor::Losses`).
+    "*firmware::audio::lost_sound",
     "*firmware::audio::click_mix::*",
     "*firmware::media::apply_sound",
     "*firmware::audio::sound_change",
@@ -1012,6 +1014,10 @@ symbols = [
     "*Channel<*, firmware::media::PlayReq, 4>>::try_receive",
     "*Channel<*, firmware::media::Req, 4>>::try_peek",
     "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::play_block::*>>",
+    # Every block of a 24-bit file and of any with the equaliser on. In no
+    # cluster it lay on line 15 in one image and on play-pcm's lines 19-20
+    # in the next (a merge that did not touch it): a third more line loads.
+    "<orpheus_dsp::dither::Ditherer>::quantize",
 ]
 
 [[cluster]]
@@ -1068,4 +1074,55 @@ symbols = [
     "<orpheus_codec_wav::WavDecoder>::walk",
     "orpheus_codec_wav::frames_in",
     "orpheus_codec_wav::conv::*",
+]
+
+# The filling of the hole before `vorbis-frame` (25 lines at most): what
+# Vorbis runs once a file or in a seek, the headers, the setup, the pages.
+[[cluster]]
+name = "vorbis-setup"
+bins = ["firmware"]
+symbols = [
+    "orpheus_codecs::open_vorbis",
+    "<orpheus_codec_vorbis::VorbisDecoder>::header_packets",
+    "<orpheus_codec_vorbis::VorbisDecoder>::load_setup",
+    "orpheus_codec_vorbis::setup::book",
+    "orpheus_codec_vorbis::setup::book::*",
+    "orpheus_codec_vorbis::setup::setup",
+    "orpheus_codec_vorbis::setup::floor",
+    "orpheus_codec_vorbis::setup::floor_order",
+    "orpheus_codec_vorbis::setup::residue",
+    "orpheus_codec_vorbis::setup::mapping",
+    "<orpheus_codec_vorbis::bits::Bits>::float32",
+    "orpheus_codec_vorbis::math::fill_quarter",
+    "orpheus_codec_vorbis::math::window",
+    "orpheus_ogg::sync_page",
+    "orpheus_ogg::crc_page_bytes",
+    "<orpheus_ogg::PageHeader>::parse",
+    "<orpheus_ogg::seek::Bisect>::step",
+    "<orpheus_ogg::ranges::Reader>::commit",
+    "orpheus_ogg::ranges::peek_packets",
+    "orpheus_ogg::ranges::header",
+]
+
+# The Vorbis decoder per packet (2026-12-25), on `mp3-frame`'s physical
+# lines. In no cluster before, so its place was chance: `step` and
+# `audio_packet` came to lie on `play-block`'s lines with a merge that did
+# not touch them, and Vorbis went from 192 to 288 MHz. The setup (once a
+# file) stays outside.
+[[cluster]]
+name = "vorbis-frame"
+bins = ["firmware"]
+fits_with = ["play-pcm", "play-block", "play-fill"]
+starts_over = "mp3-frame"
+symbols = [
+    "<orpheus_codec_vorbis::VorbisDecoder as orpheus_audio::decoder::Decoder>::decode",
+    "<orpheus_codec_vorbis::VorbisDecoder>::step",
+    "<orpheus_codec_vorbis::VorbisDecoder>::finish_packet",
+    "<orpheus_codec_vorbis::VorbisDecoder>::audio_packet",
+    "<orpheus_codec_vorbis::setup::Book>::decode",
+    "<orpheus_codec_vorbis::bits::Bits>::read",
+    "<orpheus_codec_vorbis::bits::Bits>::bit",
+    "orpheus_codec_vorbis::audio::line",
+    "orpheus_codec_vorbis::math::cs",
+    "<orpheus_ogg::ranges::Reader>::next",
 ]

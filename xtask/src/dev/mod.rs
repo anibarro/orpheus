@@ -10,11 +10,11 @@ mod fuzz;
 mod hil;
 mod mask;
 mod mscbench;
-mod player;
+pub(crate) mod player;
 pub mod prof;
 mod ram;
 mod script;
-mod soak;
+pub(crate) mod soak;
 mod stage;
 mod suite;
 mod usbimage;
@@ -793,7 +793,7 @@ fn keys(script: &str) -> Result<String> {
 }
 
 /// Unix seconds to (year, month, day, hour, minute, second), UTC.
-fn civil(secs: u64) -> (i64, u8, u8, u8, u8, u8) {
+pub(crate) fn civil(secs: u64) -> (i64, u8, u8, u8, u8, u8) {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     // Howard Hinnant's days-from-civil inverse.

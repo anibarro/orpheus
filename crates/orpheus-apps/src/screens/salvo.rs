@@ -65,7 +65,7 @@ pub const WEAPON_NAMES: [Str; WEAPONS] = [
 #[must_use]
 pub fn player_color(g: &Gfx<'_>, i: usize) -> Color {
     match i {
-        0 => g.c(Role::Accent),
+        0 => g.pal.accent_text(),
         1 => g.c(Role::Warning),
         2 => g.c(Role::Good),
         _ => g.c(Role::Text),

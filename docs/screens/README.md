@@ -25,7 +25,7 @@ the tests compare with what the code draws. Made again with
 | [Recorder](recorder.md) | 24 | 146 |
 | [Remote](remote.md) | 29 | 105 |
 | [Sequencer](sequencer.md) | 39 | 82 |
-| [Settings](settings.md) | 36 | 155 |
+| [Settings](settings.md) | 37 | 161 |
 | [Steps](steps.md) | 12 | 73 |
 | [Stopwatch timer alarm](stopwatch-timer-alarm.md) | 17 | 98 |
 | [Toolkit](toolkit.md) | 20 | 84 |

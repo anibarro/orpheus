@@ -1434,6 +1434,7 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ("card_info", "prev ok down*10 ok ok expect-screen:Info"),
         ("battery", "prev ok down*3 ok down*4 ok expect-screen:Info"),
         ("reset_dialog", "prev ok down*11 ok down*3 ok"),
+        ("reset_dialog_focus", "prev ok down*11 ok down*3 ok next"),
         ("format_dialog", "prev ok down*10 ok down*4 ok"),
         // VER-13 (DOC-2 findings): Storage's card work and Diagnostics.
         ("check_card", "prev ok down*10 ok down*3 ok wait:50"),
@@ -1813,6 +1814,66 @@ fn regress_large_text_cut_buttons_and_overlapped() {
         }
     }
     assert!(seen > 10, "{seen}");
+}
+
+/// 05 §2.7, and regression (UI-7, 2026-12-26): "Preparing the book", a
+/// focused row's value, "FM", a red button, tiles of 4096 and the screen
+/// saver in the light themes were below 4.5:1. Every text of the golden
+/// images' screens is measured where it is drawn, in every theme (the accents
+/// are `theme.rs`'s). Not yet: the Sequencer's grid and keys (page 3.0, track
+/// names 3.9, muted ones 2.2), whose author does them next.
+#[test]
+fn regress_texts_too_faint() {
+    fn lum(c: u16) -> f32 {
+        let [r, g, b] = orpheus_ui::color::to_rgb888(c);
+        let f = |v: u8| {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.039_28 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+    }
+    let mut scripts = std::collections::BTreeMap::<String, String>::new();
+    for (name, script) in cases() {
+        let Some(s) = script.strip_prefix("@apps ") else { continue };
+        let own = ["theme:", "lang:", "accent:", "shot:"];
+        let s: Vec<&str> = s.split_whitespace().filter(|w| !own.iter().any(|p| w.starts_with(p))).collect();
+        scripts.entry(s.join(" ")).or_insert(name);
+    }
+    let looks = ["dark", "light", "amber", "contrast-dark", "contrast-light"];
+    let jobs: Vec<_> = scripts.iter().flat_map(|s| looks.map(|l| (s, l))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+    std::thread::scope(|sc| {
+        for _ in 0..4 {
+            sc.spawn(|| {
+                while let Some(((script, name), look)) =
+                    jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let mut sim = AppSim::new();
+                    sim.run_script(&format!("theme:{look} {script}")).unwrap();
+                    sim.shell.invalidate();
+                    orpheus_ui::trace::start();
+                    sim.draw();
+                    for d in orpheus_ui::trace::take() {
+                        // (The best of three places: a glyph before may lie
+                        // under one of them.)
+                        let c = d.under.map(|u| {
+                            let (a, b) = (lum(d.fg), lum(u));
+                            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+                        });
+                        let c = c.into_iter().fold(0.0, f32::max);
+                        if c < 4.5 && !matches!(sim.screen(), "SeqGrid" | "SeqKeys") {
+                            let what = format!("{look} {} {:?}: {c:.1}:1", sim.screen(), d.text);
+                            found.lock().unwrap().insert(what, name.to_string());
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap();
+    let list: Vec<String> = found.iter().map(|(t, n)| format!("{t} in {n}")).collect();
+    assert!(found.is_empty(), "{} texts too faint:\n{}", found.len(), list.join("\n"));
 }
 
 /// `t` is a part of the joined line `line`: between two " · ", or the words

@@ -691,6 +691,10 @@ impl Fw {
             marks: u16::try_from(v.marks).unwrap_or(u16::MAX),
             fm_khz: 0,
             ended: if tape { None } else { v.ended },
+            #[cfg(feature = "voice-rec")]
+            monitor: v.monitor,
+            #[cfg(feature = "voice-rec")]
+            pre: s.pre && s.params.channels == 1 && v.phase != orpheus_apps::services::RecPhase::Off,
         }
     }
 
@@ -711,6 +715,10 @@ impl Fw {
             && self.rec.phase.is_recording()
         {
             self.pending.push(other(rec_event::ENDED));
+        }
+        #[cfg(feature = "voice-rec")]
+        if info.monitor != self.rec.monitor && info.monitor == orpheus_rec::monitor::State::Cut {
+            self.pending.push(other(rec_event::MONITOR_CUT));
         }
         if info.phase.is_recording() != self.rec.phase.is_recording() {
             let src = if info.phase.is_recording() { Source::Recording } else { Source::Idle };

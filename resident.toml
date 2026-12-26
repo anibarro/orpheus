@@ -124,6 +124,8 @@ roots = [
     "atj2157_hal::log::init",
     # Audio DMA half/complete handler (`enable_irq_with`, level 1).
     "firmware::audio::on_dac_dma",
+    # The microphone in the headphones (feature `voice-rec`), in its place.
+    "?firmware::rec::monitor::on_dac",
     # The USB sound card's packets (feature `usb-audio`, M16; `?`: absent
     # from a build without it): called from the USB interrupt through
     # `usb::iso::set_handler`, one a millisecond each way.

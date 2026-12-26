@@ -98,6 +98,10 @@ usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso"]
 # The presenter remote over USB (UI-6b, `src/remote.rs`). Off: no room for
 # its code until PG-4 (docs/status-inbox/UI-6b.md has the bytes).
 remote = ["orpheus-apps/remote"]
+# Recorder: Speex, pre-record, room reserved ahead, the microphone in the
+# headphones (AU-13c, `src/rec/voice.rs`, `src/rec/monitor.rs`). Off: no room
+# for its code until PG-4 (docs/status-inbox/AU-13c.md has the bytes).
+voice-rec = ["orpheus-apps/voice-rec"]
 # WavPack and Monkey's Audio (AU-11, 04 §4.6). Off since the merge with read
 # aloud (2026-12-25): both together left 6,536 B of room for code against the
 # floor of 16,384 B. On again with PG-4 (code banks, 02 §3.7).

@@ -109,6 +109,7 @@ indirect = [
         "atj2157_hal::time::on_t0",
         "atj2157_hal::time::on_t1",
         "firmware::audio::on_dac_dma",
+        "?firmware::rec::monitor::on_dac",
         "atj2157_hal::dma::on_ring_irq",
         "<atj2157_hal::dma::HANDLERS::{closure#*}*",
     ] },

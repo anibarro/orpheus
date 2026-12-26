@@ -32,9 +32,17 @@
 //!   meter <src>` (the meters without a file) and `rec fm A D I|off` (the
 //!   FM front end by hand, AU-13b).
 //!
-//! Not built: monitoring the microphone in the headphones (the setting is
-//! there; the radio is heard through its bypass anyway), pre-record,
-//! pre-allocation, split on mark.
+//! With the feature `voice-rec` (off: no room for its code until PG-4) the
+//! mode is [`voice`]'s: Speex, pre-record, room reserved ahead of the
+//! writes, and the microphone in the headphones ([`monitor`]). It has not
+//! run on a player. Not built: split on mark.
+
+#[path = "rec/monitor.rs"]
+#[cfg(feature = "voice-rec")]
+pub(crate) mod monitor;
+#[path = "rec/voice.rs"]
+#[cfg(feature = "voice-rec")]
+mod voice;
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -42,7 +50,9 @@ use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 use atj2157_hal::adc::{self, Input, Width};
 use atj2157_hal::dma::{self, Channel as DmaCh};
 use critical_section::Mutex;
+#[cfg(not(feature = "voice-rec"))]
 use embassy_futures::join::join;
+#[cfg(not(feature = "voice-rec"))]
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
@@ -54,14 +64,20 @@ use orpheus_apps::services::{RecEnd, RecPhase, RecSettings, TapeInfo, TapeNote, 
 #[cfg(not(feature = "playlists"))]
 use orpheus_fs::Locator;
 use orpheus_fs::{DirEntry, File, OpenMode, Volume};
+#[cfg(not(feature = "voice-rec"))]
 use orpheus_rec::chain::Chain;
+#[cfg(not(feature = "voice-rec"))]
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_HEADER};
 use orpheus_rec::name::{self, Path, Stamp};
-use orpheus_rec::session::{Config, Session, State, StopReason};
+#[cfg(not(feature = "voice-rec"))]
+use orpheus_rec::session::Config;
+use orpheus_rec::session::{Session, State, StopReason};
 use orpheus_rec::{Format, Params, Source};
 use yoton_bsp::card::Card;
 
 use crate::audio::reply;
+#[cfg(feature = "voice-rec")]
+pub use voice::run;
 
 macro_rules! t {
     ($s:literal) => {{
@@ -78,6 +94,7 @@ const DMA_CH: usize = dma::RING_CH;
 /// Capture ring: two halves.
 pub(crate) const CAP_BYTES: usize = 16 * 1024;
 /// Preferred card write and the latency bound.
+#[cfg(not(feature = "voice-rec"))]
 const CHUNK: usize = 8 * 1024;
 const MAX_WAIT_MS: u32 = 1000;
 /// The meters stop when the app has not looked for this long.
@@ -239,6 +256,8 @@ pub struct View {
     pub agc_db10: i32,
     pub fm_khz: u32,
     pub seq: u32,
+    #[cfg(feature = "voice-rec")]
+    pub monitor: orpheus_rec::monitor::State,
 }
 
 /// The Recorder app is looking: the meters keep running (they stop
@@ -271,6 +290,8 @@ pub fn view() -> View {
         agc_db10: s.agc_db10.load(Relaxed) as i32,
         fm_khz: s.fm_khz.load(Relaxed),
         seq: s.seq.load(Relaxed),
+        #[cfg(feature = "voice-rec")]
+        monitor: monitor::state(),
     }
 }
 
@@ -490,6 +511,7 @@ pub fn fm_settings(rate: u32) -> RecSettings {
         gain_db: 0,
         split_min: 0,
         monitor: false,
+        pre: false,
     }
 }
 
@@ -598,6 +620,9 @@ fn input_of(s: Source) -> Input {
 pub(crate) struct Capture {
     ch: DmaCh,
     ring: *mut i16,
+    /// The ring's length ([`CAP_BYTES`]; less beside the pre-record queue).
+    #[cfg(feature = "voice-rec")]
+    bytes: usize,
     base: u32,
     taken: u32,
     channels: usize,
@@ -629,6 +654,11 @@ pub(crate) fn fm_front_end(vol: u8, offset_db: i8) -> orpheus_rec::fmgain::Front
 impl Capture {
     /// Start the converter, wait for it to settle, start the DMA.
     pub(crate) async fn start(s: &RecSettings, ring: *mut u8) -> Capture {
+        Self::start_in(s, ring, CAP_BYTES).await
+    }
+
+    /// [`Capture::start`] into a ring of `bytes`.
+    async fn start_in(s: &RecSettings, ring: *mut u8, bytes: usize) -> Capture {
         let input = input_of(s.source);
         let offset = if s.chain.agc { 0 } else { s.gain_db };
         let w = width();
@@ -651,10 +681,20 @@ impl Capture {
         let ch = unsafe { DmaCh::steal(DMA_CH) };
         ch.enable_ring_irq();
         let base = dma::events(DMA_CH);
-        ch.start(adc::dma_mode(w), adc::FIFO_ADDR, ring as u32, CAP_BYTES as u32);
+        ch.start(adc::dma_mode(w), adc::FIFO_ADDR, ring as u32, bytes as u32);
         let w32 = w == Width::Bits32;
         CAP_RING.store(ring as u32 | u32::from(w32), Relaxed);
-        Capture { ch, ring: ring.cast(), base, taken: 0, channels: usize::from(input.channels()), w32, fm }
+        Capture {
+            ch,
+            ring: ring.cast(),
+            #[cfg(feature = "voice-rec")]
+            bytes,
+            base,
+            taken: 0,
+            channels: usize::from(input.channels()),
+            w32,
+            fm,
+        }
     }
 
     /// The user's gain offset changed (dB from the source's default).
@@ -667,9 +707,18 @@ impl Capture {
         }
     }
 
+    /// The ring's length in bytes.
+    #[inline(always)]
+    fn bytes(&self) -> usize {
+        #[cfg(feature = "voice-rec")]
+        return self.bytes;
+        #[cfg(not(feature = "voice-rec"))]
+        CAP_BYTES
+    }
+
     /// Frames in one half of the ring.
     fn frames_per_half(&self) -> usize {
-        CAP_BYTES / 2 / if self.w32 { 4 } else { 2 } / self.channels
+        self.bytes() / 2 / if self.w32 { 4 } else { 2 } / self.channels
     }
 
     /// The next finished half and the frames lost before it (the DMA
@@ -679,7 +728,11 @@ impl Capture {
         if e == self.taken {
             e = self.ch.wait_events(self.base.wrapping_add(self.taken)).await.wrapping_sub(self.base);
         }
-        let half = CAP_BYTES / 4;
+        // The half is processed in place: not before the monitor has read
+        // past it.
+        #[cfg(feature = "voice-rec")]
+        monitor::let_by().await;
+        let half = self.bytes() / 4;
         let mut lost = 0;
         if e.wrapping_sub(self.taken) >= 2 {
             let skip = e.wrapping_sub(self.taken) - 1;
@@ -707,6 +760,8 @@ impl Capture {
 
     pub(crate) fn stop(self) {
         CAP_RING.store(0, Relaxed);
+        #[cfg(feature = "voice-rec")]
+        monitor::stop();
         self.ch.abort();
         self.ch.disable_irq();
         adc::stop();
@@ -732,6 +787,8 @@ fn publish_kind(s: &RecSettings) {
         Format::Wav => 0u8,
         Format::Adpcm => 1,
         Format::Flac => 2,
+        #[cfg(feature = "voice-rec")]
+        Format::Speex => 3,
     };
     shared().kind.store(src | fmt << 2 | s.params.channels << 4, Relaxed);
     shared().rate.store(s.params.rate, Relaxed);
@@ -742,6 +799,7 @@ fn looked_at_lately() -> bool {
 }
 
 /// Meters only, until a request that is not for the meters (returned).
+#[cfg(not(feature = "voice-rec"))]
 async fn meter(s: RecSettings, ring: *mut u8) -> Cmd {
     publish_kind(&s);
     let mut cap = Capture::start(&s, ring).await;
@@ -775,6 +833,7 @@ async fn meter(s: RecSettings, ring: *mut u8) -> Cmd {
 // ----------------------------------------------------------- recording
 
 /// The arena, cut up for a recording.
+#[cfg(not(feature = "voice-rec"))]
 struct Bufs {
     cap: *mut u8,
     enc: &'static mut [i16],
@@ -785,6 +844,7 @@ struct Bufs {
 }
 
 /// Cut `arena` (the card task's, idle while recording). `None` if too small.
+#[cfg(not(feature = "voice-rec"))]
 fn carve(arena: &mut [u8]) -> Option<Bufs> {
     type S = Session<&'static mut [i16], &'static mut [u8]>;
     let base = arena.as_mut_ptr();
@@ -908,8 +968,48 @@ fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(
     set_phase(phase);
 }
 
+/// What the UI is told.
+#[inline(always)]
+fn end_of(why: StopReason) -> RecEnd {
+    match why {
+        StopReason::CardFull => RecEnd::CardFull,
+        StopReason::CardError => RecEnd::CardError,
+        _ => RecEnd::Saved,
+    }
+}
+
+/// `rec saved …` to the developer channel.
+#[inline(always)]
+fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: StopReason) {
+    reply(|w| {
+        w.s(t!(b"rec saved "))
+            .s(path.as_bytes())
+            .s(t!(b" bytes="))
+            .u(size)
+            .s(t!(b" frames="))
+            .u(st.frames)
+            .s(t!(b" drops="))
+            .u(u64::from(st.dropouts))
+            .s(t!(b" dropped_frames="))
+            .u(st.dropped_frames)
+            .s(t!(b" lost_frames="))
+            .u(st.lost_frames)
+            .s(t!(b" ring_peak="))
+            .u(u64::from(st.ring_peak))
+            .s(t!(b" why="))
+            .s(match why {
+                StopReason::User => t!(b"stop"),
+                StopReason::TimeLimit => t!(b"time"),
+                StopReason::Split => t!(b"split"),
+                StopReason::CardFull => t!(b"card-full"),
+                StopReason::CardError => t!(b"card-error"),
+            });
+    });
+}
+
 /// One file, from creation to close. Returns why it stopped and the next
 /// request that is not about this recording (if one came).
+#[cfg(not(feature = "voice-rec"))]
 async fn record(
     vol: &mut Vol,
     b: &mut Bufs,
@@ -1087,40 +1187,14 @@ async fn record(
     crate::CLOCK_FLOOR.store(0, Relaxed);
     let st = ss.status();
     let why = if failed || !closed { StopReason::CardError } else { why };
-    set_ended(match why {
-        StopReason::CardFull => RecEnd::CardFull,
-        StopReason::CardError => RecEnd::CardError,
-        _ => RecEnd::Saved,
-    });
-    reply(|w| {
-        w.s(t!(b"rec saved "))
-            .s(path.as_str().as_bytes())
-            .s(t!(b" bytes="))
-            .u(size)
-            .s(t!(b" frames="))
-            .u(st.frames)
-            .s(t!(b" drops="))
-            .u(u64::from(st.dropouts))
-            .s(t!(b" dropped_frames="))
-            .u(st.dropped_frames)
-            .s(t!(b" lost_frames="))
-            .u(st.lost_frames)
-            .s(t!(b" ring_peak="))
-            .u(u64::from(st.ring_peak))
-            .s(t!(b" why="))
-            .s(match why {
-                StopReason::User => t!(b"stop"),
-                StopReason::TimeLimit => t!(b"time"),
-                StopReason::Split => t!(b"split"),
-                StopReason::CardFull => t!(b"card-full"),
-                StopReason::CardError => t!(b"card-error"),
-            });
-    });
+    set_ended(end_of(why));
+    saved_reply(path.as_str(), size, &st, why);
     (why, pending)
 }
 
 /// Recording mode: from the first request until disarmed. Returns to the
 /// card task's idle loop.
+#[cfg(not(feature = "voice-rec"))]
 pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
     let Some(mut b) = carve(arena) else {
         reply(|w| {
@@ -1276,6 +1350,15 @@ fn parse_u32(s: &str) -> Option<u32> {
     s.parse().ok()
 }
 
+/// The developer command's rate: Speex is 16 kHz.
+fn rate_for(_f: Format) -> u32 {
+    #[cfg(feature = "voice-rec")]
+    if _f == Format::Speex {
+        return orpheus_rec::encoder::RATE_VOICE;
+    }
+    44_100
+}
+
 /// `rec start|stop|status` from the developer channel (USB task, main
 /// executor). `start` goes to the card task (music stops first); `stop`
 /// asks it; `status` answers at once.
@@ -1294,9 +1377,14 @@ pub fn test_command(rest: &[u8]) -> bool {
             };
             let mut secs = 0;
             let mut sub = None;
+            // `voice-rec`: `pre` and `mon` are the settings, no folders.
+            let (mut pre, mut monitor) = (false, false);
             for w in words {
                 if let Some(n) = parse_u32(w) {
                     secs = n;
+                } else if cfg!(feature = "voice-rec") && matches!(w, "pre" | "mon") {
+                    pre |= w == "pre";
+                    monitor |= w == "mon";
                 } else if w.len() <= 24
                     && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                 {
@@ -1313,11 +1401,12 @@ pub fn test_command(rest: &[u8]) -> bool {
             let ch = src.channels();
             let s = RecSettings {
                 source: src,
-                params: Params { rate: 44_100, channels: ch, format: fmt, level: 1 },
+                params: Params { rate: rate_for(fmt), channels: ch, format: fmt, level: 1 },
                 chain: orpheus_rec::chain::ChainConfig::default(),
                 gain_db: 0,
                 split_min: 0,
-                monitor: false,
+                monitor,
+                pre,
             };
             let fm_khz = crate::fm::with(|r| {
                 let i = r.info();
@@ -1369,6 +1458,7 @@ pub fn test_command(rest: &[u8]) -> bool {
                 gain_db: 0,
                 split_min: 0,
                 monitor: false,
+                pre: false,
             };
             keepalive();
             reply(|w| {

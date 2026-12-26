@@ -229,6 +229,7 @@ impl Estimate {
 
     /// Everything that runs now.
     #[must_use]
+    #[inline(always)] // as `Governor::plan`
     pub fn total(&self) -> u32 {
         self.base + self.voices + self.fx_of(self.running)
     }
@@ -236,6 +237,7 @@ impl Estimate {
     /// Everything that runs now but the voices fading out: what the next
     /// pieces cost once they are gone.
     #[must_use]
+    #[inline(always)] // as `Governor::plan`
     pub fn lasting(&self) -> u32 {
         self.total().saturating_sub(self.fading)
     }

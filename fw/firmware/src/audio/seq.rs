@@ -486,9 +486,11 @@ fn wanted() -> bool {
         || rec::REQ.try_peek().is_ok_and(|c| !matches!(c, rec::Cmd::Seq))
 }
 
-/// An export under way.
+/// An export under way. (Never moved: a MIDI export is 1 KB, and the desk's
+/// frame held six copies of it.)
 struct Exporting {
-    file: Export,
+    /// None: written to its end, or given up.
+    file: Option<Export>,
     of: Source,
 }
 
@@ -505,10 +507,8 @@ async fn desk(vol: &mut Vol, srv: &mut Server, l: &Local, first: Op) {
     let mut export: Option<Exporting> = None;
     loop {
         if let Some(o) = op.take().or_else(|| mail(|_| None)) {
-            if let Some(x) = export.take() {
-                // (The screens do not ask while one runs.)
-                end_export(vol, l, x).await;
-            }
+            // (The screens do not ask while an export runs.)
+            end_export(vol, l, &mut export).await;
             match o {
                 Op::New | Op::Open(_) => {
                     let ok = Apart(open(vol, l, o)).await;
@@ -521,13 +521,12 @@ async fn desk(vol: &mut Vol, srv: &mut Server, l: &Local, first: Op) {
                     let a = save(vol, l).await;
                     answer(a, true);
                 }
-                Op::Export { wav, step_len } => match Apart(begin_export(vol, l, wav, step_len)).await {
-                    Some(x) => export = Some(x),
-                    None => {
+                Op::Export { wav, step_len } => {
+                    if !Apart(begin_export(vol, l, wav, step_len, &mut export)).await {
                         l.start_player();
                         answer(Answer::Failed, true);
                     }
-                },
+                }
                 Op::Close => {
                     let a = close(vol, l).await;
                     answer(a, true);
@@ -580,21 +579,17 @@ async fn desk(vol: &mut Vol, srv: &mut Server, l: &Local, first: Op) {
             l.room().await;
             Apart(super::sensor_flush(vol, l.line(0, DESK), false)).await;
         }
-        if let Some(x) = export.take() {
-            match Apart(export_piece(vol, l, x)).await {
-                Ok(x) => export = Some(x),
-                Err(ok) => {
-                    export_over(l).await;
-                    answer(done(ok), true);
-                }
+        if let Some(x) = &mut export {
+            if let Err(ok) = Apart(export_piece(vol, l, x)).await {
+                export = None;
+                export_over(l).await;
+                answer(done(ok), true);
             }
             continue;
         }
         news().await;
     }
-    if let Some(x) = export.take() {
-        end_export(vol, l, x).await;
-    }
+    end_export(vol, l, &mut export).await;
     let a = close(vol, l).await;
     if a != Answer::Done {
         answer(a, false);
@@ -721,35 +716,39 @@ async fn begin_export(
     l: &Local,
     wav: bool,
     step_len: orpheus_seq::StepLen,
-) -> Option<Exporting> {
+    to: &mut Option<Exporting>,
+) -> bool {
     if { l }.with(|st| st.open).await.is_none() {
         let a = save(vol, l).await;
         answer(a, false);
     }
-    let no = { l }.with(|st| st.open).await?;
+    let Some(no) = { l }.with(|st| st.open).await else { return false };
     l.stop_player().await;
-    let file = Export::begin(vol, if wav { wav_name(no) } else { midi_name(no) }).await?;
+    let Some(file) = Export::begin(vol, if wav { wav_name(no) } else { midi_name(no) }).await else {
+        return false;
+    };
     quiet().await;
     make_engine(l.p);
-    let of = l.own(|s| {
+    l.own(|s| {
         let st = &mut s.studio;
-        if wav {
+        let of = if wav {
             Source::Wav { run: WavRun::start(&mut st.seq, &st.project, RATE_HZ, step_len), begun: false }
         } else {
             Source::Midi(MidiExport::new(&st.project, step_len))
-        }
+        };
+        *to = Some(Exporting { file: Some(file), of });
     });
     // As a MIDI file's playing (04 §9); no more: it may take its time.
     CODEC_FLOOR.store(2, Ordering::Relaxed);
     dsp_clock_floor(false);
     PROGRESS.store(0, Ordering::Relaxed);
     media::ready(TAG);
-    Some(Exporting { file, of })
+    true
 }
 
 /// The export's next piece, rendered with rests for the UI and written.
 /// `Err`: it is over; true: the file is there.
-async fn export_piece(vol: &mut Vol, l: &Local, mut x: Exporting) -> Result<Exporting, bool> {
+async fn export_piece(vol: &mut Vol, l: &Local, x: &mut Exporting) -> Result<(), bool> {
     let buf = l.line(0, LINE);
     let piece = match &mut x.of {
         Source::Wav { run, begun } => {
@@ -794,7 +793,8 @@ async fn export_piece(vol: &mut Vol, l: &Local, mut x: Exporting) -> Result<Expo
     };
     // WAITS: rest
     Timer::after_micros(2_000).await;
-    x.file = x.file.put(vol, piece).await?;
+    let Some(file) = x.file.take() else { return Err(false) };
+    x.file = Some(file.put(vol, piece).await?);
     let (at, of) = match &x.of {
         Source::Wav { run, .. } => (run.done_frames(), run.total_frames()),
         Source::Midi(m) => {
@@ -806,7 +806,7 @@ async fn export_piece(vol: &mut Vol, l: &Local, mut x: Exporting) -> Result<Expo
     if PROGRESS.swap(pct, Ordering::Relaxed) != pct {
         media::ready(TAG);
     }
-    Ok(x)
+    Ok(())
 }
 
 /// The export is to end without a file: the screens played, stopped or
@@ -828,9 +828,14 @@ fn export_frames(l: &Local, run: &mut WavRun, to: &mut [u8]) -> usize {
     })
 }
 
-/// An export ended from outside: no file, and the answer.
-async fn end_export(vol: &mut Vol, l: &Local, x: Exporting) {
-    let _ = x.file.put(vol, Piece::Stop).await;
+/// An export, if there is one, ended from outside: no file, and the answer.
+async fn end_export(vol: &mut Vol, l: &Local, export: &mut Option<Exporting>) {
+    let Some(x) = export else { return };
+    let file = x.file.take();
+    *export = None;
+    if let Some(file) = file {
+        let _ = file.put(vol, Piece::Stop).await;
+    }
     export_over(l).await;
     answer(Answer::Failed, true);
 }

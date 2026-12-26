@@ -975,6 +975,9 @@ holds this up:
   `Server::serve`), so what those reach is not covered. `chore_due` starts a
   chore when it fits the PCM ring's headroom, or with a short budget when it
   has waited too long.
+* The Sequencer (`audio::seq`, feature `seq`) is one task with two halves:
+  its player is in `bank_free`, its card half in the bank `seq`. While a piece
+  is due the card half is polled every 20 ms at most.
 * The changes nested in the worst case are counted and must stay within the
   16 the pager keeps (now 4).
 

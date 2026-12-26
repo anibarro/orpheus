@@ -679,16 +679,6 @@ strings! {
     Monitor = "Monitor in headphones",
     LowCut = "Low-cut filter",
     RecReady = "Ready",
-    #[cfg(feature = "voice-rec")]
-    PreRecord = "Pre-record 2 s",
-    #[cfg(feature = "voice-rec")]
-    MonitorQ = "Monitor?",
-    #[cfg(feature = "voice-rec")]
-    MonitorText = "Quiet on purpose: headphones howl near the mic.",
-    #[cfg(feature = "voice-rec")]
-    MonitorCut = "Monitor howled",
-    #[cfg(feature = "voice-rec")]
-    MonitorHint = "Monitor is on",
     RecRecording = "Recording",
     RecPaused = "Paused",
     RecWaiting = "Waiting for sound",
@@ -1689,6 +1679,17 @@ strings! {
     RemHintAsleep = "The computer sleeps",
     #[cfg(feature = "remote")]
     RemHintTaken = "OK connect again",
+    // The Recorder: pre-record and the monitor (AU-13c).
+    #[cfg(feature = "voice-rec")]
+    PreRecord = "Pre-record 2 s",
+    #[cfg(feature = "voice-rec")]
+    MonitorQ = "Monitor?",
+    #[cfg(feature = "voice-rec")]
+    MonitorText = "Quiet on purpose: headphones howl near the mic.",
+    #[cfg(feature = "voice-rec")]
+    MonitorCut = "Monitor howled",
+    #[cfg(feature = "voice-rec")]
+    MonitorHint = "Monitor is on",
 }
 
 /// Number of strings.

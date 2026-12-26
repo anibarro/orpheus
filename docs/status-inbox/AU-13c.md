@@ -107,4 +107,9 @@ nothing needs the owner to speak.
 * A recording of no audio at all with a mark reads as 33 samples of noise (an empty
   data chunk is taken for one a power cut left open).
 * In Japanese the "−2 s" beside "Ready" does not fit; the menu shows the setting.
+* The monitor's own words ("Monitor?", "Monitor howled", …) are in English in every
+  language, as other new strings.
+* The device suite's expected frames of Settings › Recording and the Recorder's
+  menu come from the simulator, which has the feature's rows. Only the length of
+  the scroll bar differs; it is masked. Take the masks out when `voice-rec` is on.
 * Split on mark, rename and the 2 GiB split are not built. MP3 stays out.

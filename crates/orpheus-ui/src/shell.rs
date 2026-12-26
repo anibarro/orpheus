@@ -131,6 +131,53 @@ fn hash(s: &str) -> u32 {
 
 /// Ticks are delivered at this period while anything animates.
 pub const TICK_MS: u32 = 33;
+/// The UI looks at least this often.
+pub const REST_MS: u32 = 1000;
+/// After a key a player screen looks this often for [`KEY_MS`]: what the
+/// key asked for (another track, a seek, a pause) comes from the audio task
+/// a moment later, and nothing says so.
+pub const AFTER_KEY_MS: u32 = 100;
+pub const KEY_MS: u64 = 2000;
+
+/// What the UI loop's rest depends on ([`rest_ms`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Rest {
+    pub screen_on: bool,
+    /// Something animates ([`Shell::wants_ticks`]).
+    pub ticks: bool,
+    /// The screen shows the player's own clock ([`Shell::on_player`]).
+    pub player: bool,
+    /// Since the last key (ms).
+    pub since_key: u64,
+    /// While something plays: the place in the track (ms) and the speed in
+    /// percent.
+    pub playing: Option<(u32, u16)>,
+}
+
+/// How long the UI loop may rest (ms) when no event ends it sooner. Each
+/// wake-up runs code paged from the NOR: 20 a second for a screen that did
+/// not move held the clock at 288 MHz through every MP3, with the screen
+/// off as well (2026-12-26).
+#[must_use]
+pub fn rest_ms(r: Rest) -> u32 {
+    if !r.screen_on {
+        return REST_MS;
+    }
+    if r.ticks {
+        return TICK_MS;
+    }
+    if !r.player {
+        return REST_MS;
+    }
+    if r.since_key < KEY_MS {
+        return AFTER_KEY_MS;
+    }
+    // To the next second of the track, and a little over so that it has
+    // begun.
+    r.playing.map_or(REST_MS, |(pos, percent)| {
+        ((1000 - pos % 1000) * 100 / u32::from(percent.max(1)) + 5).clamp(TICK_MS, REST_MS)
+    })
+}
 
 pub struct Shell<T, S: ?Sized> {
     stack: NavStack,
@@ -294,6 +341,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         if self.sheet.is_some() || self.dialog.is_some() {
             self.modal_fresh = true;
         }
+    }
+
+    /// The screen on top shows the player's own clock.
+    #[must_use]
+    pub fn on_player(&self) -> bool {
+        self.top.wants().is_player
     }
 
     /// True while the caller should call [`Shell::tick`] every [`TICK_MS`].
@@ -558,12 +611,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     /// asked for it.
     pub fn tick(&mut self, svc: &mut S, now: Instant) -> Requests {
         self.now = now;
-        if self.toast.is_some_and(|t| now >= t.until) {
+        if let Some(t) = self.toast.filter(|t| now >= t.until) {
             self.toast = None;
             self.strip_drawn = StripKey::None;
             // Screens that own the strip area must repaint under the toast.
             let w = self.top.wants();
-            if w.strip == StripUse::Content || w.full_screen {
+            if t.two || w.strip == StripUse::Content || w.full_screen {
                 self.content_all = true;
             }
             if self.sheet.is_some() || self.dialog.is_some() {
@@ -605,6 +658,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             if let Some(ms) = self.ui.toast_ms.take() {
                 toast.until = now.add_ms(u64::from(ms));
             }
+            // One line after two: the content under the first is needed.
+            self.content_all |= self.toast.is_some_and(|t| t.two);
             self.toast = Some(toast);
             self.toast_drawn = false;
         }
@@ -806,10 +861,10 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         if g.drew_into(VolumeOverlay::rect()) {
             self.volume_drawn = false;
         }
-        if g.drew_into(Toast::rect().inset(-2, -1)) {
+        if self.toast.is_some_and(|t| g.drew_into(t.rect().inset(-2, -1))) {
             self.toast_drawn = false;
         }
-        if let Some(t) = &self.toast
+        if let Some(t) = &mut self.toast
             && !self.toast_drawn
         {
             t.draw(g);
@@ -954,7 +1009,37 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use super::saver_spot;
+    use super::{AFTER_KEY_MS, REST_MS, Rest, TICK_MS, rest_ms, saver_spot};
+
+    /// 2026-12-26, on the player: with Now Playing open the UI loop woke 16
+    /// to 20 times a second whatever it showed, the screen off or on: 2,600
+    /// line loads a second and 288 MHz for an MP3 that takes 96 on Home.
+    #[test]
+    fn regress_now_playing_woke_the_ui_twenty_times_a_second() {
+        let still = Rest {
+            screen_on: true,
+            ticks: false,
+            player: true,
+            since_key: 60_000,
+            playing: Some((61_250, 100)),
+        };
+        // Once a second, just after the clock's next second.
+        assert_eq!(rest_ms(still), 755);
+        assert_eq!(rest_ms(Rest { playing: Some((61_000, 100)), ..still }), REST_MS);
+        assert_eq!(rest_ms(Rest { playing: Some((61_999, 100)), ..still }), TICK_MS);
+        // At 2x the track's seconds are half as long, at 0.5x twice.
+        assert_eq!(rest_ms(Rest { playing: Some((61_000, 200)), ..still }), 505);
+        assert_eq!(rest_ms(Rest { playing: Some((61_000, 50)), ..still }), REST_MS);
+        assert_eq!(rest_ms(Rest { playing: None, ..still }), REST_MS);
+        // A key's effect shows at once; what moves, moves.
+        assert_eq!(rest_ms(Rest { since_key: 300, ..still }), AFTER_KEY_MS);
+        assert_eq!(rest_ms(Rest { ticks: true, ..still }), TICK_MS);
+        assert_eq!(rest_ms(Rest { player: false, since_key: 0, ..still }), REST_MS);
+        // Nobody sees an animation on a dark screen.
+        for (ticks, since_key) in [(true, 60_000), (false, 0), (true, 0)] {
+            assert_eq!(rest_ms(Rest { screen_on: false, ticks, since_key, ..still }), REST_MS);
+        }
+    }
 
     /// The screen saver's clock moves every minute and its 28 px numerals
     /// (up to "12:59", 70 px wide) stay on the panel all day.

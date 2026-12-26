@@ -159,6 +159,8 @@ pub mod tag {
     pub const OTP: u16 = 0x100;
     /// Playlists: `playlist_event` in the low byte.
     pub const LISTS: u16 = 0x200;
+    /// Nothing to fetch: the player's state changed ([`super::player_changed`]).
+    pub const PLAYER: u16 = 0x300;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -773,6 +775,15 @@ pub fn player_update(f: impl FnOnce(&mut PlayerSnap)) {
     critical_section::with(|cs| f(&mut PLAYER.borrow(cs).borrow_mut()));
 }
 
+/// [`player_update`] for what a screen shows at once (another track, pause,
+/// the end, a seek, the art): the UI may rest for a second
+/// (`orpheus_ui::shell::rest_ms`) and is woken for it. Not for each block.
+/// With its queue full it is about to look anyway.
+pub fn player_changed(f: impl FnOnce(&mut PlayerSnap)) {
+    player_update(f);
+    ready(tag::PLAYER);
+}
+
 // ------------------------------------------------------------ player glue
 
 /// What to open.
@@ -1369,7 +1380,7 @@ impl Server {
             self.art_gen = self.art_gen.wrapping_add(1).max(1);
         }
         let g = if art.is_some() { self.art_gen } else { 0 };
-        player_update(|p| p.art = g);
+        player_changed(|p| p.art = g);
     }
 
     async fn browse(
@@ -2657,7 +2668,7 @@ impl Server {
             {
                 let title = Name::title(e.name());
                 self.can_resume = true;
-                player_update(|p| p.title = title);
+                player_changed(|p| p.title = title);
             }
         }
         self.publish();

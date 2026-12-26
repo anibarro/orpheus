@@ -2115,7 +2115,7 @@ and every demo song ended `synth: gave up, nothing can play at 288 …`.
 * **The render whole** (`synth-render`, 18 lines, 18,360 B): `render_i16`,
   the SVF and envelope steps, `Svf::set`, `exp2`, `log2`, the pan gains,
   kick, snare, hats, clap, cymbal. Physical lines 24–31 and 0–9
-  (`starts_over` `play-block`). The rare drum kinds (tom, rim, cowbell,
+  (from `play-block`'s first). The rare drum kinds (tom, rim, cowbell,
   clave, shaker) and the parser's next event go to `synth-rare` (lines
   17–23: those of the wake-up and of the PCM path's half-boundary and
   position code, which run once a piece or less — never the render's,

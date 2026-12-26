@@ -427,7 +427,7 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                 let v = (cx.svc.setting(id::REC_GAIN) + i16::from(d)).clamp(-12, 12);
                 cx.svc.set_setting(id::REC_GAIN, v);
                 cx.svc.rec_request(RecRequest::Gain(d));
-                let mut t = StrBuf::<32>::new();
+                let mut t = StrBuf::<48>::new();
                 t.push_str(l.get(Str::InputGain));
                 t.push(' ');
                 if v > 0 {

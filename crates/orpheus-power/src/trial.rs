@@ -81,6 +81,17 @@ impl Trial {
         }
     }
 
+    /// The sound goes on elsewhere (a seek, a pause over, damaged data): the
+    /// next blocks are cold again, and a seek may decode a whole block for a
+    /// few frames of it.
+    pub fn jumped(&mut self) {
+        if self.over {
+            (self.seen, self.behind) = (0, 0);
+        } else {
+            *self = Self::new();
+        }
+    }
+
     /// A block is decoded and not written yet: `sound` µs at 1×, decoded in
     /// `decode` µs, played at `speed` percent; `rest`: what the block before
     /// cost after its decoding.
@@ -102,7 +113,7 @@ impl Trial {
         if rest != 0 {
             self.rest.add(rest, heard);
         }
-        self.behind = (self.behind + decode + rest).saturating_sub(heard);
+        self.behind = self.behind.saturating_add(decode + rest).saturating_sub(heard);
         if self.behind > SLACK_US && self.load(speed) >= 1000 && (!self.over || speed > 100) {
             return Verdict::Short;
         }
@@ -207,6 +218,24 @@ mod tests {
         for n in 0..20 {
             let stall = if n == 7 { 15_000 } else { 0 };
             assert_eq!(t.block(42_667, 25_000 + stall, 10_000, 100), Verdict::Open);
+        }
+    }
+
+    /// A seek's first block is decoded whole for the few frames after the
+    /// place: seeks one after the other never refuse or slow down a track
+    /// that keeps up.
+    #[test]
+    fn seeks_are_not_the_tracks_work() {
+        for over in [false, true] {
+            let mut t = Trial::new();
+            while over && !matches!(t.block(42_667, 15_000, 5_000, 150), Verdict::Fits(_)) {}
+            for _ in 0..50 {
+                t.jumped();
+                assert_eq!(t.block(500, 25_000, 5_000, 150), Verdict::Open);
+                for _ in 0..4 {
+                    assert_eq!(t.block(42_667, 20_000, 5_000, 150), Verdict::Open);
+                }
+            }
         }
     }
 

@@ -2196,6 +2196,7 @@ fn pause_fades(b: &mut Blk<'_>, out: &PcmOut, chain: &mut orpheus_dsp::Chain) ->
 /// lines are the per-block code's (hot.toml `play-block`).
 #[inline(never)]
 fn resumed(b: &mut Blk<'_>, chain: &mut orpheus_dsp::Chain) {
+    b.trial.jumped();
     if b.held {
         b.held = false;
         set_paused(false);
@@ -2578,6 +2579,8 @@ async fn head(
                     out.edge.rise(fade_frames(EDGE_MS));
                     b.pos = at;
                     b.reader_end = false;
+                    b.trial.jumped();
+                    b.step_us = 0;
                     let (rate, pos) = (b.rate, b.pos);
                     media::player_update(|p| p.position_ms = ms_at(rate, pos));
                 }
@@ -2970,6 +2973,8 @@ async fn play_block(
             Went::End(Ok(End::Idle))
         }
         Err(_) => {
+            b.trial.jumped();
+            b.step_us = 0;
             CORRUPT.fetch_add(1, Ordering::Relaxed);
             if CORRUPT.load(Ordering::Relaxed) > 10 {
                 return Went::End(failed(srv, b.driven, b"too many corrupt frames"));

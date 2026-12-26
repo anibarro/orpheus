@@ -94,7 +94,17 @@ not fit beside the playback clusters.
 
 ## Checks run
 
-On the merged tree with `photos`: being run on this commit.
+On the merged tree with `photos` (firmware image of `4c41bf9b`, host tests of
+`444dc02e`, which changes no firmware source), passed: host tests of the
+workspace, golden images, `settings-matrix --check`, `site --check`, fmt and
+clippy of both workspaces (the firmware also with `ir,remote`), the firmware
+build with `size --check`, `stack --check`, `check-resident` and `bank-run`
+(static, emulated, other slot).
+
+`tests/banks/frames.py` was run for the photo screens only; the other
+screens' figures are from the merge `69338ce3`. `proto_records` was fuzzed for
+60 s before the merges, not again. Not run: the full gate, the other fuzz
+targets, ASan, coverage, the browser build. Nothing ran on a player.
 
 ## Not covered
 

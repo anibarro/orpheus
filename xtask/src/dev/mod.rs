@@ -478,7 +478,7 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
         "stage2-ramtest" => stage::cmd_stage2_ramtest(args),
         "results" => {
             let mut d = to_ymon()?;
-            hil::print_results(&mut d, None)
+            hil::show_results(&mut d)
         }
         "mem" => {
             let addr = num(&args.positional("ADDR")?)?;

@@ -1409,7 +1409,7 @@ strings! {
     #[cfg(feature = "jack")]
     JackInterrupted = "Stopped: the player needed the output",
     #[cfg(feature = "jack")]
-    JackNoProfiles = "Put profiles into /Peripherals on the card",
+    JackNoProfiles = "No profiles in /Peripherals",
     #[cfg(feature = "jack")]
     JackUnreadable = "The file cannot be read",
     #[cfg(feature = "jack")]

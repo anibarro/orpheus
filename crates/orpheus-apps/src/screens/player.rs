@@ -9,7 +9,7 @@ use orpheus_ui::geom::Rect;
 use orpheus_ui::gfx::{Align, Gfx, SCREEN_W};
 use orpheus_ui::icons as ui_icons;
 use orpheus_ui::menu::MenuBuilder;
-use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Screen, StripUse, Wants};
+use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
 use orpheus_ui::theme::Role;
 use orpheus_ui::widgets::dialog::DialogSpec;
@@ -1020,6 +1020,31 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         }
     }
 
+    fn save(&self) -> Resume {
+        Resume {
+            focus: self.list.focus,
+            top: self.list.top,
+            handle: u32::from(self.view),
+            ..Resume::default()
+        }
+    }
+
+    fn restore(&mut self, cx: &mut Cx<'_, S>, r: &Resume) {
+        // (The Up next opened by Playlists may have been left for another
+        // view, whose rows are other ones.)
+        if r.handle != u32::from(self.view) {
+            return;
+        }
+        let p = cx.svc.player();
+        let last = p.queue_len.saturating_sub(p.queue_pos).saturating_sub(1);
+        if self.view != V_UP_NEXT || r.focus <= last {
+            (self.list.focus, self.list.top) = (r.focus, r.top);
+        }
+        if self.view == V_UP_NEXT {
+            cx.svc.want_queue(p.queue_pos + self.list.top, LIST_ROWS + 2);
+        }
+    }
+
     fn wants(&self) -> Wants {
         let title = NP_VIEWS.get(usize::from(self.view)).and_then(|c| match c {
             settings::Choice::S(s) => Some(self.lang.get(*s)),
@@ -1285,6 +1310,14 @@ impl<S: Services + ?Sized> Screen<S> for EqualiserScreen {
             g.text_in(x - 1, 91, col + 2, f.as_str(), FontId::Ui, dim, Align::Center);
         }
         self.drawn = Some(state);
+    }
+
+    fn save(&self) -> Resume {
+        Resume { focus: u32::from(self.band), ..Resume::default() }
+    }
+
+    fn restore(&mut self, _cx: &mut Cx<'_, S>, r: &Resume) {
+        self.band = r.focus as u8 % 5;
     }
 
     fn wants(&self) -> Wants {

@@ -41,6 +41,22 @@ in large text (the focused row scrolls), values other than the ones the
 scripts and defaults show. In the firmware's English: "Clear caches?" lost
 its last line; the camera profile's row is shorter.
 
+## Audits
+
+Each run over the golden scenes, without a player:
+
+* Every key on up to six scenes a screen: no dead key costs a function.
+* The quick panel opened and closed over each scene: a time being set was
+  lost, Up next forgot its row and the equaliser its band (fixed). Left: a
+  picture at full size comes back fitted; the Authenticator's form (off in
+  the firmware) comes back at its first row; the PIN has to be entered again
+  on purpose.
+* Large and Extra large text: Infrared and one menu title (fixed).
+* Five themes, three accents: nothing drawn over another; contrast is its
+  own commit. Rotation, lock and screen saver are as 05 says; the saver's
+  clock is too dark in the light themes (with contrast).
+* Texts of toasts fit their 48 bytes.
+
 ## Missing translations
 
 573 of 1,280 texts (9e5b5c77) have no Russian and 610 no Japanese

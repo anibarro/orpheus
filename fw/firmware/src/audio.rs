@@ -2814,6 +2814,7 @@ async fn pause(
         }
         stats_set(0xFFF, if faded { orpheus_dsp::PAUSE_FADE_MS } else { 0 });
         media::player_changed(|p| p.source = Source::Paused);
+        Apart(name_queue(vol, srv, true)).await;
         Apart(save_store(vol, srv, spare)).await;
     }
     // TTS-3: the screen reader alone while paused (Music while speaking
@@ -4199,19 +4200,38 @@ fn name_now(vol: &mut Volume<'static, Card>, cx: &mut core::task::Context<'_>, s
     orpheus_index::card::spin(cx, card::name_items(vol, some));
 }
 
-/// Write the queue to `/.orpheus/queue.bin` (encoded in `arena`, free
-/// decoder-arena memory: 2,580 bytes for 256 items); items added by their
-/// entry alone get their names first. True if written.
-async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut Server) -> bool {
-    mark(12);
+/// Queue items known by their entry alone get their names from the card
+/// (the queue is to be saved then). Not before a song starts: up to 560
+/// sectors for a folder of 2,000 songs (`what_the_names_of_a_long_folder_cost`
+/// in `orpheus-player`), but in a pause (`yields`: a request comes first) and
+/// before a computer may change the card. Until then only the player itself
+/// deletes files, which gives the item its name (`Server::file_gone`).
+async fn name_queue(vol: &mut Volume<'static, Card>, srv: &mut Server, yields: bool) {
     let q = &mut srv.queue[..srv.qlen as usize];
+    let unnamed = |c: &[Item]| c.iter().filter(|i| i.name == Item::UNNAMED).count();
     for some in q.chunks_mut(8) {
+        let n = unnamed(some);
+        if n == 0 {
+            continue;
+        }
+        if yields && !(media::REQS.is_empty() && media::PLAY.is_empty()) {
+            break;
+        }
         core::future::poll_fn(|cx| {
             name_now(vol, cx, some);
             core::task::Poll::Ready(())
         })
         .await;
+        // (One whose entry is free stays without.)
+        srv.queue_dirty |= unnamed(some) < n;
     }
+}
+
+/// Write the queue to `/.orpheus/queue.bin` (encoded in `arena`, free
+/// decoder-arena memory: 2,580 bytes for 256 items). True if written.
+async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut Server) -> bool {
+    mark(12);
+    let q = &srv.queue[..srv.qlen as usize];
     let ok = card::save_queue(vol, q, arena).await;
     mark(0);
     ok
@@ -4246,6 +4266,7 @@ async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &
     srv.play_req(PlayReq::Cmd(Command::Stop));
     #[cfg(feature = "playlists")]
     Apart(crate::playlists::finish(vol, srv, scratch)).await;
+    Apart(name_queue(vol, srv, false)).await;
     Apart(save_store(vol, srv, scratch)).await;
     if crate::drain::due() {
         drain_flush(vol, scratch).await;
@@ -4366,6 +4387,7 @@ async fn request_flow(
             srv.feed(Event::Shutdown);
             #[cfg(feature = "playlists")]
             Apart(crate::playlists::finish(vol, srv, arena)).await;
+            Apart(name_queue(vol, srv, false)).await;
             Apart(save_store(vol, srv, arena)).await;
             // The battery log's last rows (the UI ended it), the steps.
             drain_flush(vol, arena).await;

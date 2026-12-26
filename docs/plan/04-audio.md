@@ -773,8 +773,9 @@ An item whose entry is free or has another name is passed over with the
 notice "Song not found", in Up next it is "?", and it does not go into a playlist
 made from the queue. Names come from where the item comes from (folder,
 library, playlist); an item added from a file's menu, and the rest of a
-folder with more than 256 songs, get theirs before the queue is saved, or
-when the file is deleted on the player. `queue.bin` (`YQU2`) holds the
+folder with more than 256 songs, get theirs from the card in the next pause,
+before the card goes to a computer or the player goes off, or when the file
+is deleted on the player; not before the first song (up to 560 sectors). `queue.bin` (`YQU2`) holds the
 names; the older `YQU1` is read, its items without names.
 
 ### 6.6 Playlists

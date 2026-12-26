@@ -183,6 +183,8 @@ then passed with it).
 | An MP3 with frame checksums (`lame -p`): the Info tag was not found, its frame played, delay and padding not cut | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_info_tag_of_a_file_with_checksums` | new |
 | MP3 files joined with `cat`: behind an APEv2 tag as much sound was lost as the tag was long; a tag whose header lay across the ring's end was searched for frames | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_tags_in_the_stream_cost_no_sound` | new |
 | After a failed seek the next one landed at the old target (MP3) or did not move (AAC in ADTS) | 12-26 | VER-2 | `orpheus-codec-conformance` `tests/recovery.rs::regress_a_seek_after_a_failed_one_went_elsewhere` | new |
+| A FLAC file whose seek table is wrong (cut without rewriting it): a seek landed where the table said, too late or at the end | 12-26 | VER-2 | `orpheus-codec-flac` `tests::made::regress_a_wrong_seek_table_was_believed` | new |
+| A FLAC seek into a damaged frame cut the start of the next one | 12-26 | VER-2 | `orpheus-codec-flac` `tests::made::regress_a_seek_into_a_damaged_frame_cut_the_next` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

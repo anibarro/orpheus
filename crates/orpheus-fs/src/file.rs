@@ -8,6 +8,8 @@ use crate::dir::{
 use crate::volume::{Link, Volume, ZERO};
 use crate::{Error, Result};
 
+pub mod replace;
+
 const CONTIG: u8 = 1;
 const WRITE: u8 = 2;
 const DIRTY: u8 = 4;
@@ -62,10 +64,12 @@ pub struct File {
     loc: EntryLoc,
     flags: u8,
     attr: u8,
+    /// `Volume::stamp` when the clusters above were known to be this file's.
+    stamp: u16,
 }
 
 impl File {
-    fn from_info(info: &EntryInfo, cbits: u32, exfat: bool, write: bool) -> File {
+    fn from_info(info: &EntryInfo, cbits: u32, exfat: bool, write: bool, stamp: u16) -> File {
         let mut clusters = info.size.div_ceil(1u64 << cbits).min(u64::from(u32::MAX)) as u32;
         if info.first_cluster != 0 && clusters == 0 {
             clusters = 1;
@@ -84,6 +88,7 @@ impl File {
                 | if write { WRITE } else { 0 }
                 | if info.twin { TWIN } else { 0 },
             attr: info.attr,
+            stamp,
         }
     }
 
@@ -186,7 +191,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                 if write && info.attr & ATTR_RO != 0 {
                     return Err(Error::ReadOnly);
                 }
-                let mut f = File::from_info(&info, cbits, exfat, write);
+                let mut f = File::from_info(&info, cbits, exfat, write, self.stamp);
                 if mode == OpenMode::Truncate && f.size != 0 {
                     self.set_len(&mut f, 0).await?;
                 }
@@ -212,7 +217,7 @@ impl<D: BlockDevice> Volume<'_, D> {
             twin: false,
         };
         let info = self.create_entry(&mut parent, name, ne, EntryLoc::NONE).await?;
-        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true))
+        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true, self.stamp))
     }
 
     /// Open a file by path, read-only, and say where its entry is: a
@@ -229,7 +234,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
         let loc =
             Locator { dir: w.parent.first, index: info.index | if w.parent.contig { 1 << 31 } else { 0 } };
-        Ok((File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false), loc))
+        Ok((File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false, self.stamp), loc))
     }
 
     /// Open, read-only, the file whose entry `loc` points at, if it is
@@ -245,7 +250,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         if info.is_dir() {
             return Err(Error::IsADirectory);
         }
-        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false))
+        Ok(File::from_info(&info, self.g.cbits(), self.g.is_exfat(), false, self.stamp))
     }
 
     /// Open a file found by `read_dir`/`stat`, read-only.
@@ -253,7 +258,7 @@ impl<D: BlockDevice> Volume<'_, D> {
         if e.is_dir() {
             return Err(Error::IsADirectory);
         }
-        Ok(File::from_info(&e.info, self.g.cbits(), self.g.is_exfat(), false))
+        Ok(File::from_info(&e.info, self.g.cbits(), self.g.is_exfat(), false, self.stamp))
     }
 
     /// Cluster holding file cluster index `idx`; updates the run cache.
@@ -383,7 +388,12 @@ impl<D: BlockDevice> Volume<'_, D> {
     }
 
     /// Read at the current position; returns bytes read (0 at the end).
+    /// `NotFound`: the file's content was replaced ([`Volume::save`]) since
+    /// it was opened; open it again.
     pub async fn read(&mut self, f: &mut File, buf: &mut [u8]) -> Result<usize, D::Error> {
+        if f.stamp != self.stamp {
+            self.still_there(f).await?;
+        }
         if f.pos >= f.size {
             return Ok(0);
         }
@@ -512,6 +522,9 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
         if buf.is_empty() {
             return Ok(0);
+        }
+        if f.stamp != self.stamp {
+            self.still_there(f).await?;
         }
         let end = f.pos.checked_add(buf.len() as u64).ok_or(Error::FileTooLarge)?;
         if !self.g.is_exfat() && end > FAT_MAX {

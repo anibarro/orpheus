@@ -178,6 +178,9 @@ pub struct Volume<'c, D: BlockDevice> {
     pub(crate) free: u32,
     /// Next-free hint.
     pub(crate) next_free: u32,
+    /// Changes when a file's content is replaced and its old clusters go
+    /// (`File::stamp`: a handle opened before is looked at again).
+    pub(crate) stamp: u16,
     pub(crate) fsinfo_dirty: bool,
     /// The on-disk dirty flag has been set by us.
     pub(crate) marked_dirty: bool,
@@ -316,6 +319,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             now: DateTime::DEFAULT,
             free: u32::MAX,
             next_free: 2,
+            stamp: 0,
             fsinfo_dirty: false,
             marked_dirty: false,
             upcase_std: false,

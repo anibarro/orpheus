@@ -30,11 +30,28 @@ A game also pauses when the screen goes off or another screen covers it,
 and waits for **OK to continue**. Settings that change the rules apply
 from the next game ("From the next game"); the others at once.
 
+## Sounds
+
+**In progress**: only in the simulator; not in the player's firmware yet.
+
+Moves, joins, shots, bricks and the end of a game sound, over your music
+or alone. **Back**, then **Sounds** has the settings, one set for all games:
+
+| Setting | What it does |
+|---|---|
+| Sound effects | On or off |
+| Volume | Low, Medium or High, next to the music; the volume keys change both |
+| Lower music | Makes the music quieter while you play, until you pause or leave (in 4096: ten seconds after your last slide) |
+
+![Sounds](../shots/games_sounds_dark.png)
+
+There are none while the screen reader speaks, or with the radio, the
+microphone, the jack tools or the USB sound card.
+
 ## Saves and scores
 
-The game in progress is saved when you pause or quit, when you switch the
-player off, and before the card goes to a computer over USB; it survives a
-restart. When a game ends its save is removed and the result goes into the
+The game in progress is saved when you pause or quit, switch the player
+off, or give the card to a computer over USB. When a game ends its save is removed and the result goes into the
 score table, kept per game and per combination of rule settings. Files are
 in `/.orpheus/games/` on the card. Opening or quitting a game while music
 plays causes no dropouts (measured on the player).
@@ -87,5 +104,4 @@ only (best effort).
 
 ## Not yet
 
-**In progress**: sound effects over the music, and names in the score
-table.
+**In progress**: names in the score table.

@@ -465,3 +465,79 @@ fn the_hit_queue_holds_every_track_at_its_densest() {
     assert_eq!(s.dropped(), 0);
     assert!(n >= (8 * 4 + 2 * 4) * 60, "{n}");
 }
+
+/// Made in place as the YM03 makes them (zeroed memory, then `reset` and
+/// `init`), the project and the player are the new ones; a player made
+/// anew after playing keeps nothing.
+#[test]
+fn made_in_place_they_are_new() {
+    use orpheus_seq::orpheus_synth::Engine;
+    let mut p: Box<Project> = bytemuck::zeroed_box();
+    p.reset();
+    let new = Box::new(Project::NEW);
+    let mut q = p.clone();
+    // The revisions apart, which `reset` moves on.
+    q.clone_from(&new);
+    q.reset();
+    assert_eq!(*p, *q);
+    let mut s: Box<Sequencer> = bytemuck::zeroed_box();
+    s.init(44_100);
+    let want = format!("{:?}", Sequencer::new(44_100));
+    assert_eq!(format!("{s:?}"), want);
+    let mut e = Box::new(Engine::new(44_100, 1));
+    let song = project();
+    s.set_midi_clock(true);
+    s.play();
+    s.live(9, 60, 100);
+    s.set_fill(true);
+    s.render_i16(&song, &mut e, &mut [0; 2 * 30_000]);
+    assert_ne!(format!("{s:?}"), want);
+    s.init(44_100);
+    assert_eq!(format!("{s:?}"), want);
+}
+
+/// `Sequencer::engine_new` (the engine's memory held a file meanwhile): the
+/// project's kits and sounds are in the new engine from the first note.
+#[test]
+fn a_new_engine_gets_the_projects_sounds() {
+    use orpheus_seq::orpheus_synth::Engine;
+    let mut p = project();
+    demo::song(&mut p);
+    let mut out = [vec![0i16; 2 * 20_000], vec![0i16; 2 * 20_000]];
+    let (mut s, mut e) = (Sequencer::new(44_100), Box::new(Engine::new(44_100, 1)));
+    s.play();
+    s.render_i16(&p, &mut e, &mut out[0]);
+    s.stop();
+    s.render_i16(&p, &mut e, &mut [0; 2]);
+    e.init(44_100, 1);
+    s.engine_new();
+    s.play();
+    s.render_i16(&p, &mut e, &mut out[1]);
+    assert!(out[0].iter().any(|x| x.unsigned_abs() > 1000));
+    assert!(out[0] == out[1]);
+}
+
+/// The YM03 writes files and exports through the chorus's line
+/// (`Engine::chorus_memory`): whatever lies there, a song sounds the same
+/// (a project sends nothing to the chorus).
+#[test]
+fn the_choruss_line_is_free_for_other_things() {
+    use orpheus_seq::orpheus_synth::Engine;
+    let mut p = project();
+    demo::song(&mut p);
+    let play = |scribble: bool| {
+        let (mut s, mut e) = (Sequencer::new(44_100), Box::new(Engine::new(44_100, 1)));
+        let mut out = vec![0i16; 2 * 96 * 2000];
+        s.play();
+        for (k, b) in out.chunks_mut(2 * 96).enumerate() {
+            if scribble {
+                let m = e.chorus_memory();
+                assert_eq!(m.len(), 4096);
+                m.fill(0x55 ^ k as u8);
+            }
+            s.render_i16(&p, &mut e, b);
+        }
+        out
+    };
+    assert!(play(true) == play(false));
+}

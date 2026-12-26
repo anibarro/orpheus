@@ -101,7 +101,7 @@ pub const fn tick_units((m, d): (u64, u64)) -> u64 {
 }
 
 /// The clock's state inside the player.
-#[derive(Clone, Copy, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, Debug)]
 pub(crate) struct State {
     /// Turned on (takes effect at the next play).
     pub on: bool,

@@ -701,6 +701,7 @@ dependencies = [
  "orpheus-power",
  "orpheus-proto",
  "orpheus-rec",
+ "orpheus-seq",
  "orpheus-settings",
  "orpheus-steps",
  "orpheus-synth",
@@ -884,6 +885,7 @@ name = "orpheus-apps"
 version = "0.1.0"
 dependencies = [
  "orpheus-books",
+ "orpheus-dsp",
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
@@ -893,6 +895,7 @@ dependencies = [
  "orpheus-otp",
  "orpheus-power",
  "orpheus-rec",
+ "orpheus-seq",
  "orpheus-steps",
  "orpheus-ui",
  "orpheus-update",
@@ -1180,6 +1183,15 @@ dependencies = [
 [[package]]
 name = "orpheus-sdcard"
 version = "0.1.0"
+
+[[package]]
+name = "orpheus-seq"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "orpheus-midi",
+ "orpheus-synth",
+]
 
 [[package]]
 name = "orpheus-settings"

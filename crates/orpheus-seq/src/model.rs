@@ -88,7 +88,7 @@ pub const LEVEL_DEFAULT: u8 = 80;
 /// ```
 ///
 /// That is also its form in the project file.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Step {
     a: u8,
     b: u8,
@@ -243,7 +243,7 @@ impl Step {
 /// That is also its form in the project file. A chord ([`Chord`], built
 /// on the note in the project's scale) plays once: its ratchet is
 /// ignored.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SynthStep {
     a: u8,
     b: u8,
@@ -367,10 +367,11 @@ impl SynthStep {
 }
 
 /// A parameter a step can lock (its own value for that step only).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
 pub enum LockParam {
     /// Drum tracks: tune, quarter semitones + 96 (0–192: ±24 semitones).
-    Tune,
+    Tune = 0,
     /// Drum tracks: decay scale × 50 (5–200), as a kit entry's.
     Decay,
     /// Drum tracks: tone, per cent.
@@ -460,7 +461,7 @@ impl LockParam {
 
 /// One parameter lock: track `track`'s step `step` plays `param` at
 /// `value` (in [`LockParam`]'s units).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Lock {
     /// Step, 0–63.
     pub step: u8,
@@ -475,7 +476,7 @@ pub struct Lock {
 /// A pattern's parameter locks: a sparse store of at most [`LOCKS`],
 /// sorted by step, track and parameter. A lock more than the store holds
 /// is refused ([`LockStore::set`] returns false) and nothing changes.
-#[derive(Clone, Copy, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, Debug)]
 pub struct LockStore {
     n: u8,
     items: [Lock; LOCKS],
@@ -583,7 +584,7 @@ impl LockStore {
 
 /// A pattern: its length, the steps of every track, its transpose (synth
 /// tracks) and its parameter locks.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Pattern {
     len: u8,
     transpose: i8,
@@ -756,7 +757,7 @@ impl Pattern {
 }
 
 /// A drum track: which kit note it plays, its level, mute, solo and kit.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Track {
     /// The kit note (MIDI note number, 0–127).
     pub note: u8,
@@ -783,7 +784,7 @@ pub const SYNTH_PRESETS: [&str; SYNTH_TRACKS] = ["square-bass", "saw-lead"];
 
 /// A synth track: its sound (a patch of `orpheus-synth`), level, sends,
 /// mute and solo.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Debug)]
 pub struct SynthTrack {
     /// The sound.
     pub patch: Patch,
@@ -830,7 +831,7 @@ pub const SEED_DEFAULT: u32 = 0x05E0_0001;
 pub const DEFAULT_NOTES: [u8; TRACKS] = [36, 38, 39, 42, 46, 45, 50, 37];
 
 /// One entry of the song: a pattern played `repeats` times.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SongEntry {
     /// Pattern index, 0–15.
     pub pattern: u8,
@@ -839,7 +840,7 @@ pub struct SongEntry {
 }
 
 /// The song: a chain of patterns.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Song {
     len: u8,
     entries: [SongEntry; SONG_LEN],
@@ -928,19 +929,20 @@ impl Song {
 }
 
 /// How the transport walks through the patterns.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(bytemuck::Zeroable, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
 pub enum PlayMode {
     /// The current pattern loops; a pattern chosen while playing starts at
     /// the end of the current one.
     #[default]
-    Pattern,
+    Pattern = 0,
     /// The song's chain, from its first entry, round again at its end (an
     /// empty song plays the current pattern).
     Song,
 }
 
 /// A whole project.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(bytemuck::Zeroable, Clone, Debug, PartialEq)]
 pub struct Project {
     name: Name,
     tempo: u16,

@@ -108,16 +108,25 @@ read-only. Raw-LBA writes through `device()` are outside this check.
   the cache) before the entry; a cut leaves the old file, the new one, or
   new data under the old entry (its length), never a volume needing repair
   (`tests/rewrite.rs`, a cut after every write on FAT16, FAT32 and exFAT).
-* `rename` removes the old entry (flushed) before writing the new one: a cut
-  in between loses the name, the clusters leak (fsck recovers them); it never
-  leaves two entries sharing clusters. A failed rename restores the old entry.
+* `rename` writes the new name before the old one goes: a cut leaves the file
+  whole under one of them or both. A file that is replaced stays until its
+  entry becomes the new one's, in one sector write (two for an exFAT entry set
+  that another system placed across two sectors: the player reads the old or
+  the new file from either half). While both names exist they share clusters and are marked so
+  (FAT: bit 0x40 of `DIR_NTRes`; exFAT: bit 0 of the file entry's first
+  reserved byte): the clusters of a marked entry are never freed, so removing
+  or truncating a name that a cut left over cannot harm the other; at worst
+  they stay lost until `fsck`. A failed rename leaves the old name. (Until
+  2026-12-26 the old name went first, and a cut lost the file.)
 * New FAT directories: `.`/`..` reach the medium before the parent entry.
 * Dirty flag: FAT16/32 `FAT[1]` clean bit, exFAT `VolumeFlags.VolumeDirty`,
   set (written through) at the first change, cleared by `flush`.
 
 The rules after a cut at any point: no file loses data it had before the
 operation (except what the operation itself takes away), no cluster is both
-free and in a chain, no cluster is in two chains. Lost clusters are allowed.
+free and in a chain, no cluster is in two chains but under the two marked
+names of a rename that was cut off (above; `fsck -n` reports those). Lost
+clusters are allowed.
 
 | Operation | Order of the writes | A cut leaves |
 |---|---|---|
@@ -131,6 +140,7 @@ free and in a chain, no cluster is in two chains. Lost clusters are allowed.
 | `reserve` | as append, no entry | clusters without a use: FAT: at the file's chain, exFAT: lost |
 | delete | entries → the chain is freed, from its start | the file; or its short name without the long one; or lost clusters |
 | `create_dir` | bitmap, FAT → cluster zeroed, `.`/`..` → entry in the parent | as create, and a lost cluster |
+| `rename` | the old name marked → the new name's entries, marked (over a file: its entry becomes the new one's, one sector) → the old name goes → a replaced file's chain is freed → the mark goes | the file whole under the old name, the new one or both; a replaced file whole until then |
 | folder growth | bitmap, FAT entry of the new cluster → cluster zeroed → link → (exFAT) length in the parent's entry set | the folder as it was, its chain longer |
 | `flush`, `close` | everything above → FSINFO → sync → dirty mark cleared → sync | the mark set, a free count that is off |
 
@@ -147,15 +157,21 @@ Three things make it hold where a sector is not enough:
 * **A link to a lower FAT sector** (the file goes on in an older gap): the
   new cluster's entry is written at once, before the link (`Volume::link`).
 
-What is left: `rename` (above); on FAT12 the end of a chain that *another*
+What is left: on FAT12 the end of a chain that *another*
 system put on such an entry, when the file is truncated there; a PC's repair
 run before the player's next change of a file deletes a parted set of another
 system.
 
+A folder whose rename was cut off is one folder with two names: what is
+removed from it is gone under both. On FAT the `..` of a folder that moved may
+still be the old one (nothing here reads it, `fsck` puts it right). The firmware
+renames no folders.
+
 `tests/powercut_every.rs` records every sector write of these operations and
 cuts after each one (about 56,000 cuts on FAT12/16/32 and exFAT with 2, 4 and
 8 slots, files in one piece and in many; random scripts besides, `ORPHEUS_FS_CUT_SEEDS`
-for more). A reader of its own (`tests/common/check.rs`, no code of the
+for more), and after each write of 60,000 more of renames (plain, over a file,
+folders, across folders, with 2 to 8 slots). A reader of its own (`tests/common/check.rs`, no code of the
 crate) checks the rules; many cut cards are mounted, read and used
 further; some go to `fsck -n`. `tests/powercut.rs` adds multi-sector writes
 torn in the middle.

@@ -107,7 +107,7 @@ async fn run(test_id: u32, secs: u32) {
         min1 = min1.min(s.ladder1);
         min2 = min2.min(s.ladder2);
         ear |= keys::earphones_present(s);
-        let (ev, n) = deb.feed(keys::decode(s));
+        let (ev, n) = deb.feed(keys::decode(s), orpheus_input::stamp(Instant::now().as_micros()));
         for e in &ev[..n] {
             edges += 1;
             if e.down {

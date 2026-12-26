@@ -72,7 +72,9 @@ pub use recorder::RecorderScreen;
 pub use remote::{PresentScreen, RemoteListScreen, RemoteView};
 pub use rows::{MAX_ROWS, RowData, Rows};
 #[cfg(feature = "seq")]
-pub use seq::{GridScreen, KeysScreen, LiveScreen, SeqEdit, SeqEditScreen, SeqListScreen, SongScreen};
+pub use seq::{
+    GridScreen, KeysScreen, LiveScreen, SeqEdit, SeqEditScreen, SeqListScreen, SongScreen, WithProject,
+};
 #[cfg(feature = "sound-card")]
 pub use soundcard::SoundCardScreen;
 pub use steps::{DAY_SHORT, StepsScreen, push_distance, push_energy, push_grouped, steps_hint};
@@ -337,15 +339,17 @@ pub enum AppScreen {
     #[cfg(feature = "seq")]
     SeqList(SeqListScreen),
     #[cfg(feature = "seq")]
-    SeqGrid(GridScreen),
+    SeqGrid(WithProject<GridScreen>),
     #[cfg(feature = "seq")]
-    SeqEdit(SeqEditScreen),
+    SeqEdit(WithProject<SeqEditScreen>),
     #[cfg(feature = "seq")]
-    SeqSong(SongScreen),
+    SeqSettings(SeqEditScreen),
     #[cfg(feature = "seq")]
-    SeqKeys(KeysScreen),
+    SeqSong(WithProject<SongScreen>),
     #[cfg(feature = "seq")]
-    SeqLive(LiveScreen),
+    SeqKeys(WithProject<KeysScreen>),
+    #[cfg(feature = "seq")]
+    SeqLive(WithProject<LiveScreen>),
     #[cfg(feature = "jack")]
     JackList(JackListScreen),
     #[cfg(feature = "jack")]
@@ -414,6 +418,8 @@ macro_rules! each {
             AppScreen::SeqGrid($s) => $e,
             #[cfg(feature = "seq")]
             AppScreen::SeqEdit($s) => $e,
+            #[cfg(feature = "seq")]
+            AppScreen::SeqSettings($s) => $e,
             #[cfg(feature = "seq")]
             AppScreen::SeqSong($s) => $e,
             #[cfg(feature = "seq")]
@@ -623,25 +629,25 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             #[cfg(feature = "seq")]
             SEQ => AppScreen::SeqList(SeqListScreen::default()),
             #[cfg(feature = "seq")]
-            SEQ_GRID => AppScreen::SeqGrid(GridScreen::default()),
+            SEQ_GRID => AppScreen::SeqGrid(WithProject::default()),
             #[cfg(feature = "seq")]
-            SEQ_TRANSPORT => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Transport)),
+            SEQ_TRANSPORT => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Transport))),
             #[cfg(feature = "seq")]
-            SEQ_STEP => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Step)),
+            SEQ_STEP => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Step))),
             #[cfg(feature = "seq")]
-            SEQ_TRACK => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Track)),
+            SEQ_TRACK => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Track))),
             #[cfg(feature = "seq")]
-            SEQ_MIXER => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Mixer)),
+            SEQ_MIXER => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Mixer))),
             #[cfg(feature = "seq")]
-            SEQ_SOUND => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Sound)),
+            SEQ_SOUND => AppScreen::SeqEdit(WithProject(SeqEditScreen::new(SeqEdit::Sound))),
             #[cfg(feature = "seq")]
-            SEQ_SETTINGS => AppScreen::SeqEdit(SeqEditScreen::new(SeqEdit::Settings)),
+            SEQ_SETTINGS => AppScreen::SeqSettings(SeqEditScreen::new(SeqEdit::Settings)),
             #[cfg(feature = "seq")]
-            SEQ_SONG => AppScreen::SeqSong(SongScreen::default()),
+            SEQ_SONG => AppScreen::SeqSong(WithProject::default()),
             #[cfg(feature = "seq")]
-            SEQ_KEYS => AppScreen::SeqKeys(KeysScreen::default()),
+            SEQ_KEYS => AppScreen::SeqKeys(WithProject::default()),
             #[cfg(feature = "seq")]
-            SEQ_LIVE => AppScreen::SeqLive(LiveScreen::default()),
+            SEQ_LIVE => AppScreen::SeqLive(WithProject::default()),
             #[cfg(feature = "jack")]
             JACK => AppScreen::JackList(JackListScreen::new(JackList::Tools)),
             #[cfg(feature = "jack")]
@@ -728,7 +734,9 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             #[cfg(feature = "seq")]
             AppScreen::SeqGrid(_) => SEQ_GRID,
             #[cfg(feature = "seq")]
-            AppScreen::SeqEdit(e) => e.screen_id(),
+            AppScreen::SeqEdit(e) => e.0.screen_id(),
+            #[cfg(feature = "seq")]
+            AppScreen::SeqSettings(_) => SEQ_SETTINGS,
             #[cfg(feature = "seq")]
             AppScreen::SeqSong(_) => SEQ_SONG,
             #[cfg(feature = "seq")]
@@ -810,7 +818,9 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             #[cfg(feature = "seq")]
             AppScreen::SeqGrid(_) => "SeqGrid",
             #[cfg(feature = "seq")]
-            AppScreen::SeqEdit(e) => e.name(),
+            AppScreen::SeqEdit(e) => e.0.name(),
+            #[cfg(feature = "seq")]
+            AppScreen::SeqSettings(e) => e.name(),
             #[cfg(feature = "seq")]
             AppScreen::SeqSong(_) => "SeqSong",
             #[cfg(feature = "seq")]

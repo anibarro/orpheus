@@ -87,6 +87,10 @@ pub(crate) fn sat16(x: f32) -> i16 {
 
 /// Delay line length, samples.
 pub const DELAY_LEN: usize = 12_288;
+/// The line as built: none without the `delay` feature (24 KiB of the
+/// player's pool that nothing would write; SEQ-FW: the Sequencer's project
+/// lies there).
+const LINE: usize = if cfg!(feature = "delay") { DELAY_LEN } else { 0 };
 /// Longest delay as a multiple of the line (the line then stores every
 /// fourth sample).
 pub const DELAY_MAX_K: usize = 4;
@@ -125,7 +129,7 @@ impl DelayParams {
 /// The delay.
 #[derive(bytemuck::Zeroable, Clone, Debug)]
 pub struct Delay {
-    line: [i16; DELAY_LEN],
+    line: [i16; LINE],
     pos: usize,
     /// Delay of the left and right taps, samples.
     time: usize,
@@ -203,7 +207,6 @@ impl Delay {
         {
             let _ = (rate, bpm);
             self.params = *p;
-            return;
         }
         #[cfg(feature = "delay")]
         self.set_on(p, rate, bpm);
@@ -298,7 +301,6 @@ impl Delay {
         #[cfg(not(feature = "delay"))]
         {
             let _ = (input, l, r);
-            return;
         }
         #[cfg(feature = "delay")]
         self.process_on(input, l, r);
@@ -332,7 +334,7 @@ impl Delay {
             }
             return;
         }
-        let read = |line: &[i16; DELAY_LEN], newest: usize, (back, fr): (usize, f32)| {
+        let read = |line: &[i16; LINE], newest: usize, (back, fr): (usize, f32)| {
             let a = f32::from(line[wrap(newest + DELAY_LEN - back)]);
             let b = f32::from(line[wrap(newest + DELAY_LEN - back - 1)]);
             (a + (b - a) * fr) * DQ
@@ -402,6 +404,8 @@ pub struct Chorus {
     level: f32,
     zero_run: usize,
     params: ChorusParams,
+    /// The line is somebody's scratch memory ([`Chorus::lend`]).
+    lent: bool,
 }
 
 impl Chorus {
@@ -424,7 +428,16 @@ impl Chorus {
         self.level = 0.0;
         self.zero_run = CHORUS_LEN;
         self.params = ChorusParams::DEFAULT;
+        self.lent = false;
         self.set(&ChorusParams::DEFAULT, 48_000.0);
+    }
+
+    /// The line's memory for something else; the chorus is silent until
+    /// [`Chorus::init`].
+    pub fn lend(&mut self) -> &mut [u8] {
+        self.lent = true;
+        self.zero_run = CHORUS_LEN;
+        bytemuck::cast_slice_mut(&mut self.line)
     }
 
     /// Current settings.
@@ -469,6 +482,9 @@ impl Chorus {
 
     /// Process the mono send `input`, adding the wet signal to `l` and `r`.
     pub fn process(&mut self, input: &[f32], l: &mut [f32], r: &mut [f32]) {
+        if self.lent {
+            return;
+        }
         if self.zero_run >= CHORUS_LEN && input.iter().all(|&x| x == 0.0) {
             self.phase = self.phase.wrapping_add(self.inc.wrapping_mul(input.len() as u32));
             return;

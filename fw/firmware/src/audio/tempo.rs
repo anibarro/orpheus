@@ -21,7 +21,7 @@ use orpheus_dsp::stretch::{self, SPEED_ONE, Stretch, Tempo, TempoSink};
 
 use super::{
     Beside, CHAIN, CLICK_AT, Fed, Ordering, PIECE_WORDS, PcmBlock, PcmOut, SPARE, Spare, beside_decoder,
-    click_mix, speech,
+    click_mix, effects, media, speech,
 };
 
 /// Samples of the piece buffer the feeder uses (all of it).
@@ -89,6 +89,9 @@ impl TempoSink for Pieces<'_, '_> {
         let (n, ch) = (s.len(), 1 + usize::from(self.stereo));
         if CLICK_AT.load(Ordering::Relaxed) != u32::MAX {
             click_mix(s, n, ch, orpheus_dsp::click::mix_i16);
+        }
+        if effects::wanted() {
+            effects::mix_i16(s, n, ch);
         }
         if speech::wanted() {
             speech::mix_i16(s, n, ch);

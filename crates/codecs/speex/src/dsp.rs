@@ -449,64 +449,33 @@ pub fn lsp_unquant(kind: LspKind, lsp: &mut [f32], buf: &[u8], bits: &mut Bits) 
     const DIV_256: f32 = 0.003_906_2;
     const DIV_512: f32 = 0.001_953_1;
     const DIV_1024: f32 = 0.000_976_56;
-    let c = |v: i8, k: f32| k * f32::from(v);
-    match kind {
-        LspKind::Nb => {
-            for (i, l) in lsp.iter_mut().enumerate() {
-                *l = 0.25 * i as f32 + 0.25;
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..10 {
-                lsp[i] += c(tables::CDBK_NB[id * 10 + i], DIV_256);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i] += c(tables::CDBK_NB_LOW1[id * 5 + i], DIV_512);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i] += c(tables::CDBK_NB_LOW2[id * 5 + i], DIV_1024);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i + 5] += c(tables::CDBK_NB_HIGH1[id * 5 + i], DIV_512);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i + 5] += c(tables::CDBK_NB_HIGH2[id * 5 + i], DIV_1024);
-            }
+    // Six bits choose the vector of `cdbk` that is added to `lsp`.
+    let mut add = |lsp: &mut [f32], cdbk: &[i8], k: f32| {
+        let id = bits.unpack(buf, 6) as usize;
+        let n = lsp.len();
+        for (l, &v) in lsp.iter_mut().zip(&cdbk[id * n..]) {
+            *l += k * f32::from(v);
         }
-        LspKind::Lbr => {
-            for (i, l) in lsp.iter_mut().enumerate() {
-                *l = 0.25 * i as f32 + 0.25;
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..10 {
-                lsp[i] += c(tables::CDBK_NB[id * 10 + i], DIV_256);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i] += c(tables::CDBK_NB_LOW1[id * 5 + i], DIV_512);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..5 {
-                lsp[i + 5] += c(tables::CDBK_NB_HIGH1[id * 5 + i], DIV_512);
-            }
-        }
-        LspKind::High => {
-            let order = lsp.len();
-            for (i, l) in lsp.iter_mut().enumerate() {
-                *l = 0.3125 * i as f32 + 0.75;
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..order {
-                lsp[i] += c(tables::HIGH_LSP_CDBK[id * order + i], DIV_256);
-            }
-            let id = bits.unpack(buf, 6) as usize;
-            for i in 0..order {
-                lsp[i] += c(tables::HIGH_LSP_CDBK2[id * order + i], DIV_512);
-            }
-        }
+    };
+    let (step, first) = if kind == LspKind::High { (0.3125, 0.75) } else { (0.25, 0.25) };
+    for (i, l) in lsp.iter_mut().enumerate() {
+        *l = step * i as f32 + first;
+    }
+    if kind == LspKind::High {
+        add(lsp, &tables::HIGH_LSP_CDBK, DIV_256);
+        add(lsp, &tables::HIGH_LSP_CDBK2, DIV_512);
+        return;
+    }
+    add(lsp, &tables::CDBK_NB, DIV_256);
+    // Per half: a table, and the finer one that only `Nb` has.
+    let (low, high) = lsp.split_at_mut(5);
+    add(low, &tables::CDBK_NB_LOW1, DIV_512);
+    if kind == LspKind::Nb {
+        add(low, &tables::CDBK_NB_LOW2, DIV_1024);
+    }
+    add(high, &tables::CDBK_NB_HIGH1, DIV_512);
+    if kind == LspKind::Nb {
+        add(high, &tables::CDBK_NB_HIGH2, DIV_1024);
     }
 }
 

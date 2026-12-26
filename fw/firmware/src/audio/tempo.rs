@@ -113,11 +113,20 @@ impl TempoSink for Pieces<'_, '_> {
     }
 }
 
+/// A new stretch. Out of line: once when the speed leaves 1×, and `ready`,
+/// which runs per block, had 16 B more than its lines (hot.toml,
+/// `tempo-run`).
+#[cold]
+#[inline(never)]
+fn fresh(mem: &mut [u8]) -> Option<Stretch<'_>> {
+    Stretch::new_in(mem)
+}
+
 /// The stretch made ready for the next block (a new one when the speed has
 /// just left 1×). None: no memory, or a format it cannot take.
 #[inline(never)]
 fn ready<'m>(out: &mut PcmOut, chain: &orpheus_dsp::Chain, mem: &'m mut [u8]) -> Option<Stretch<'m>> {
-    let mut s = if out.tempo { Stretch::find(mem) } else { Stretch::new_in(mem) }?;
+    let mut s = if out.tempo { Stretch::find(mem) } else { fresh(mem) }?;
     out.tempo = s.set_format(chain.output_rate(), usize::from(chain.format().channels));
     s.set_speed(media::speed());
     out.tempo.then_some(s)

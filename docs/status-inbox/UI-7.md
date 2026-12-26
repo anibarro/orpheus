@@ -30,9 +30,20 @@ simulator draws. What was a fault or a small gap is fixed, each with a
 * Manual and plan: names of settings, radio over Bluetooth, Home's grid,
   update files.
 
+## Second look (coordinator, 2026-12-26)
+
+The test for cut texts left out lists in Russian and Japanese and lines
+joined of several texts ("WAV · 44.1 kHz · Mono"). With both it found 116
+more in the two packs, all shortened; the Japanese "write", "preparing",
+"dropped" and "caution" were transliterated for want of glyphs (28 added to
+the simulator's subset from Unifont 17.0.05). Left out: the Sequencer, lists
+in large text (the focused row scrolls), values other than the ones the
+scripts and defaults show. In the firmware's English: "Clear caches?" lost
+its last line; the camera profile's row is shorter.
+
 ## Missing translations
 
-580 of 1,280 texts (b28bacf9 merged) have no Russian and 620 no Japanese
+573 of 1,280 texts (9e5b5c77) have no Russian and 610 no Japanese
 one; they show in English. The packs exist only in the simulator and are not reviewed
 (decision 2026-12-26: not translated now). `sim/tests/packs.rs` fails when
 the number grows.

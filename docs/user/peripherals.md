@@ -43,7 +43,7 @@ adapter shutter-release.md
 level -6
 toggle "Focus" right tone 10kHz
 button "Shoot" left pulse 200ms tone 10kHz
-sequence "Every 10 s, 100 times" repeat 100
+sequence "Every 10 s, 100x" repeat 100
   press "Shoot"
   wait 10s
 end

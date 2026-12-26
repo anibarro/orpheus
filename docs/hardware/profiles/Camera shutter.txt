@@ -15,7 +15,7 @@ sequence "Focus, shoot"
   wait 300ms
 end
 
-sequence "Every 10 s, 100 times" repeat 100
+sequence "Every 10 s, 100x" repeat 100
   press "Shoot"
   wait 10s
 end

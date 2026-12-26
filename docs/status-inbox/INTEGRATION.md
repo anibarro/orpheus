@@ -8,6 +8,7 @@ Still off, on in the simulator:
 |---|---|---|
 | `usb-audio` | M16 (UAC-1/2/4) | as delivered: resident 4,068 B over, stack margin negative, 11,790 B of code room short. **Do not install an image with it.** |
 | `jack`, `ir` | JACK-0/1/3, JACK-2 | `ir` needs `jack`, so both or neither. As they are the common code needs 113 of the 112 pages. With the remote's screens and parsers in the bank `jack` and the clusters' places given up, the image links with 29,900 B of room (32 KB wanted), 3 common pages free (4) and 400 B of resident memory (500) |
+| `remote` | UI-6b, BT-4 | as delivered: room for code 2,408 B with it (19,368 B without), stack margin 4,104 B (8 B above the budget); resident +180 B |
 
 **Before a release**: the manual (README, playlists, files, music, faq,
 troubleshooting), site/pages/index.html and CHANGELOG.md call playlists and

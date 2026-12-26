@@ -1074,7 +1074,11 @@ fn analyse(an: &mut Analysis, cfg: &Config) -> Report {
 
 pub(crate) fn artefact_paths(args: &mut Args) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
     let a = artefacts("firmware");
-    let elf = args.value("elf").map_or(a.elf, Into::into);
+    let explicit = args.value("elf");
+    if explicit.is_none() {
+        crate::buildstate::require("firmware")?;
+    }
+    let elf = explicit.map_or(a.elf, Into::into);
     let map = args.value("map").map_or(a.map, Into::into);
     if !elf.exists() || !map.exists() {
         bail!("{} / {} missing; run `cargo xtask build` first", elf.display(), map.display());

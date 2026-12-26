@@ -16,6 +16,10 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Added
 
+- **Remote** (UI-6b, a row in the Bluetooth app, simulator only): presentation
+  remote with a timer or countdown and a slide counter, keys for PowerPoint,
+  Keynote, Google Slides, Impress, browsers and media players, or your own;
+  over the USB cable, as the Bluetooth module takes no keys yet.
 - **IR remote** (JACK-2, in the Jack tools, simulator only): infrared codes for an LED adapter
   in the headphone jack in twelve protocols, built-in remotes, remotes from
   the card (own text format, Pronto hex, LIRC, CSV), favourites, macros and a

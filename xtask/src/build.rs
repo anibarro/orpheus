@@ -1,10 +1,12 @@
 //! Firmware and bring-up image builds (device workspace in `fw/`).
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
 use crate::args::Args;
+use crate::buildstate;
 use crate::util::{cargo, out_dir, root, run};
 
 pub struct Built {
@@ -17,18 +19,26 @@ pub struct Built {
 /// Build package `pkg` (binary `bin`) in the device workspace and write the
 /// flat image next to the ELF in `target/orpheus/` (RAM-only images).
 pub fn build_fw(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Result<Built> {
+    let building = buildstate::begin(bin, None)?;
     let elf = cargo_build(pkg, bin, release, features)?;
     let (bytes, load_addr) = flatten(&elf)?;
     let bin_path = out_dir().join(format!("{bin}.bin"));
     std::fs::write(&bin_path, &bytes)?;
     let elf_copy = out_dir().join(format!("{bin}.elf"));
     std::fs::copy(&elf, &elf_copy)?;
+    building.done(buildstate::inputs(bin, release)?)?;
     Ok(Built { elf: elf_copy, bin: bin_path, load_addr, size: bytes.len() })
 }
 
 /// `cargo build` of package `pkg` (binary `bin`) in the device workspace;
 /// returns the ELF cargo produced.
 pub fn cargo_build(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Result<PathBuf> {
+    run(&mut cargo_command(pkg, bin, release, features))?;
+    Ok(crate::savedlink::profile_dir(release).join(bin))
+}
+
+/// The command of [`cargo_build`].
+pub fn cargo_command(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Command {
     let fw = root().join("fw");
     let mut c = cargo();
     c.current_dir(&fw).args(["build", "--package", pkg, "--bin", bin]);
@@ -55,9 +65,7 @@ pub fn cargo_build(pkg: &str, bin: &str, release: bool, features: Option<&str>) 
             c.env_remove(k);
         }
     }
-    run(&mut c)?;
-    let profile = if release { "release" } else { "debug" };
-    Ok(fw.join("target/thumbv7em-none-eabihf").join(profile).join(bin))
+    c
 }
 
 /// Flat binary of all loadable segments with file contents, from the lowest

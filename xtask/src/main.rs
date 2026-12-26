@@ -10,6 +10,7 @@ mod banks;
 mod brand;
 mod bt_controller;
 mod build;
+mod buildstate;
 mod cover;
 mod demo;
 mod dev;

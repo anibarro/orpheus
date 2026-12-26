@@ -34,12 +34,16 @@ use core::task::{Context, Poll};
 
 use atj2157_hal::time;
 use embassy_time::Timer;
-use orpheus_apps::services::{ArtSize, FileRef, PicError, PicFormat, PicInfo, PicSource, PicState};
+#[cfg(not(feature = "photos"))]
+use orpheus_apps::services::FileRef;
+use orpheus_apps::services::{ArtSize, PicError, PicFormat, PicInfo, PicSource, PicState};
 use orpheus_audio::{ByteSource, SeekSource};
 use orpheus_fs::{DirEntry, File, Locator, OpenMode};
+#[cfg(not(feature = "photos"))]
+use orpheus_img::Orient;
 use orpheus_img::art::{Tee, cover_rank};
 use orpheus_img::thumb::{ART, ART_BIG, CacheFile, CacheKind, ThumbKey, ThumbMeta};
-use orpheus_img::{Decoder, Fit, Format, Info, Options, Orient, Placement, RowSink, Scaler, Step, Target};
+use orpheus_img::{Decoder, Fit, Format, Info, Options, Placement, RowSink, Scaler, Step, Target};
 use orpheus_index::card::spin;
 use orpheus_meta::{MetaStep, Opts, TagReader, Tags};
 use orpheus_player::TrackRef;
@@ -48,7 +52,7 @@ use crate::audio::{Ring, boost};
 use crate::media::{self, PicJob, Server, Vol};
 
 /// Panel width: the frame buffer's stride.
-const STRIDE: usize = 128;
+pub(crate) const STRIDE: usize = 128;
 
 /// The current track's album art in the cache: the key of its small copy
 /// (the big copy has the same key at 128 × 128).
@@ -66,6 +70,10 @@ pub async fn serve_playing(vol: &mut Vol, srv: &Server, j: &PicJob) {
     }
     let st = match j.req.src {
         PicSource::File(_) => PicState::Busy,
+        #[cfg(feature = "photos")]
+        PicSource::Thumbs { first, need } => crate::photos::thumbs(vol, j, first, need).await,
+        #[cfg(feature = "photos")]
+        PicSource::Wallpaper { .. } => PicState::Nothing, // `photos::wallpaper_job` had it
         PicSource::Art(size) => show_art(vol, srv, j, size).await,
     };
     media::picture_done(j, st);
@@ -79,9 +87,16 @@ pub async fn serve_idle(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &
     }
     let st = match j.req.src {
         PicSource::Art(size) => show_art(vol, srv, j, size).await,
+        #[cfg(feature = "photos")]
+        PicSource::Thumbs { first, need } => crate::photos::thumbs(vol, j, first, need).await,
+        #[cfg(feature = "photos")]
+        PicSource::Wallpaper { .. } => PicState::Nothing, // `photos::wallpaper_job` had it
         PicSource::File(f) => {
             boost(true);
+            #[cfg(not(feature = "photos"))]
             let st = show_file(vol, ring, arena, j, f).await;
+            #[cfg(feature = "photos")]
+            let st = crate::photos::show_file(vol, ring, arena, j, f).await;
             boost(false);
             st
         }
@@ -90,13 +105,13 @@ pub async fn serve_idle(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &
 }
 
 /// The job's box, if it lies inside the panel.
-fn job_box(j: &PicJob) -> Option<(usize, usize, u16, u16)> {
+pub(crate) fn job_box(j: &PicJob) -> Option<(usize, usize, u16, u16)> {
     let (x, y, w, h) = (usize::from(j.x), usize::from(j.y), u16::from(j.w), u16::from(j.h));
     (w > 0 && h > 0 && x + usize::from(w) <= STRIDE && y + usize::from(h) <= STRIDE).then_some((x, y, w, h))
 }
 
 /// The frame buffer the UI lent for `j`.
-fn frame_buffer(j: &PicJob) -> &'static mut [u16] {
+pub(crate) fn frame_buffer(j: &PicJob) -> &'static mut [u16] {
     // SAFETY: `j.fb` is the UI's 128 × 128 frame buffer (an `&mut [u16]`
     // the UI task holds and does not touch while a job is out:
     // `media::picture_start` succeeded and `picture_done` has not been
@@ -106,6 +121,7 @@ fn frame_buffer(j: &PicJob) -> &'static mut [u16] {
 }
 
 /// A picture file into the job's box.
+#[cfg(not(feature = "photos"))]
 async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &PicJob, f: FileRef) -> PicState {
     let Some((x, y, w, h)) = job_box(j) else { return PicState::Failed(PicError::Io) };
     let mut e = DirEntry::new();
@@ -127,7 +143,7 @@ async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &PicJob,
         return PicState::Failed(PicError::TooLarge);
     };
     let Some(dec) = decoder_in(rest) else { return PicState::Failed(PicError::TooLarge) };
-    let r = run(vol, ring, &mut file, dec, &mut sink, ui_cancelled).await;
+    let r = run(vol, ring, &mut file, dec, &mut sink, ui_cancelled, u64::MAX).await;
     let _ = vol.close(file).await;
     match r {
         Ok(()) => dec.info().map_or(PicState::Failed(PicError::Corrupt), |i| PicState::Shown(pic_info(i))),
@@ -174,11 +190,21 @@ async fn show_art(vol: &mut Vol, srv: &Server, j: &PicJob, size: ArtSize) -> Pic
     }
 }
 
+// (The rest is the fields of `photos`.)
+#[cfg_attr(not(feature = "photos"), expect(clippy::needless_update))]
 fn art_info(m: ThumbMeta) -> PicInfo {
-    PicInfo { width: u32::from(m.orig_w), height: u32::from(m.orig_h), format: None, reduced: m.approximate }
+    PicInfo {
+        width: u32::from(m.orig_w),
+        height: u32::from(m.orig_h),
+        format: None,
+        reduced: m.approximate,
+        ..PicInfo::default()
+    }
 }
 
-fn pic_info(i: Info) -> PicInfo {
+// (The rest is the fields of `photos`.)
+#[cfg_attr(not(feature = "photos"), expect(clippy::needless_update))]
+pub(crate) fn pic_info(i: Info) -> PicInfo {
     let format = match i.format {
         Format::Jpeg => PicFormat::Jpeg,
         Format::Png => PicFormat::Png,
@@ -186,12 +212,19 @@ fn pic_info(i: Info) -> PicInfo {
         Format::Bmp => PicFormat::Bmp,
         Format::Qoi => PicFormat::Qoi,
     };
-    PicInfo { width: i.width, height: i.height, format: Some(format), reduced: i.interlaced }
+    PicInfo {
+        width: i.width,
+        height: i.height,
+        format: Some(format),
+        reduced: i.interlaced,
+        ..PicInfo::default()
+    }
 }
 
-fn pic_error(e: orpheus_img::Error) -> PicError {
+pub(crate) fn pic_error(e: orpheus_img::Error) -> PicError {
     use orpheus_img::Error as E;
     match e {
+        E::Unsupported(orpheus_img::Unsupported::Pixels) => PicError::TooLarge,
         E::UnknownFormat | E::Unsupported(_) => PicError::Unsupported,
         E::Arena { .. } => PicError::TooLarge,
         E::Corrupt | E::Truncated => PicError::Corrupt,
@@ -201,14 +234,14 @@ fn pic_error(e: orpheus_img::Error) -> PicError {
 // ------------------------------------------------------------ decoding
 
 /// Why a decode ended early.
-enum Stop {
+pub(crate) enum Stop {
     Cancelled,
     Io,
     Img(orpheus_img::Error),
 }
 
 /// The UI cancelled the running job (a key).
-fn ui_cancelled() -> bool {
+pub(crate) fn ui_cancelled() -> bool {
     media::PIC_CANCEL.load(Ordering::Relaxed)
 }
 
@@ -217,17 +250,22 @@ fn player_waiting() -> bool {
     !media::PLAY.is_empty()
 }
 
+/// The longest a cover may take to make: the track waits for it. One that
+/// takes longer counts as none (remembered, as a damaged one is).
+const ART_US: u64 = 10_000_000;
+
 /// Run a decoder over the file `f` through the stream ring until the
 /// picture is complete. Sleeps briefly after every 8 ms of work: the card
 /// task runs on the RT executor, thread mode (UI, USB, the watchdog's
 /// beats) must keep running during a long decode.
-async fn run(
+pub(crate) async fn run(
     vol: &mut Vol,
     ring: &mut Ring,
     f: &mut File,
     dec: &mut Decoder<'_>,
     sink: &mut dyn RowSink,
     cancelled: fn() -> bool,
+    limit_us: u64,
 ) -> Result<(), Stop> {
     let start = time::now_us();
     let mut t0 = start;
@@ -242,6 +280,13 @@ async fn run(
     // Each step does some work or needs data the next fill brings: bounded
     // by the file, the bound only stops a broken decoder.
     for _ in 0..4_000_000u32 {
+        // A part of a large picture: past the rows before it.
+        #[cfg(feature = "photos")]
+        if let Some(to) = dec.seek_to()
+            && to > ring.position()
+        {
+            let _ = ring.seek(to);
+        }
         match dec.step(ring, sink) {
             Ok(Step::Done) => {
                 r = Ok(());
@@ -263,6 +308,10 @@ async fn run(
         }
         if cancelled() {
             r = Err(Stop::Cancelled);
+            break;
+        }
+        if time::now_us() - start > limit_us {
+            r = Err(Stop::Img(orpheus_img::Error::Truncated));
             break;
         }
         if time::now_us() >= next_note {
@@ -324,7 +373,7 @@ pub(crate) fn place<T>(buf: &mut [u8], v: impl FnOnce() -> T) -> Option<(&mut T,
 }
 
 /// A decoder whose memory is the rest of `buf` after the decoder itself.
-fn decoder_in(buf: &mut [u8]) -> Option<&mut Decoder<'_>> {
+pub(crate) fn decoder_in(buf: &mut [u8]) -> Option<&mut Decoder<'_>> {
     let need = core::mem::size_of::<Decoder<'static>>() + core::mem::align_of::<Decoder<'static>>();
     if buf.len() < need {
         return None;
@@ -334,7 +383,7 @@ fn decoder_in(buf: &mut [u8]) -> Option<&mut Decoder<'_>> {
 }
 
 /// `n` words from the start of `buf` (aligned), and the rest.
-fn carve_u32(buf: &mut [u8], n: usize) -> Option<(&mut [u32], &mut [u8])> {
+pub(crate) fn carve_u32(buf: &mut [u8], n: usize) -> Option<(&mut [u32], &mut [u8])> {
     let off = buf.as_ptr().align_offset(4);
     let end = off.checked_add(n * 4)?;
     if end > buf.len() {
@@ -348,7 +397,7 @@ fn carve_u32(buf: &mut [u8], n: usize) -> Option<(&mut [u32], &mut [u8])> {
 }
 
 /// `n` pixels from the start of `buf` (aligned), and the rest.
-fn carve_u16(buf: &mut [u8], n: usize) -> Option<(&mut [u16], &mut [u8])> {
+pub(crate) fn carve_u16(buf: &mut [u8], n: usize) -> Option<(&mut [u16], &mut [u8])> {
     let off = buf.as_ptr().align_offset(2);
     let end = off.checked_add(n * 2)?;
     if end > buf.len() {
@@ -365,10 +414,10 @@ fn carve_u16(buf: &mut [u8], n: usize) -> Option<(&mut [u16], &mut [u8])> {
 /// A bucket file of the art cache, read and written synchronously (the
 /// `CacheFile` trait) by spinning the file system with the card task's
 /// context, like the index files (`orpheus_index::card`).
-struct CardFile<'a, 'c> {
-    vol: &'a mut Vol,
-    cx: &'a mut Context<'c>,
-    f: &'a mut File,
+pub(crate) struct CardFile<'a, 'c> {
+    pub(crate) vol: &'a mut Vol,
+    pub(crate) cx: &'a mut Context<'c>,
+    pub(crate) f: &'a mut File,
 }
 
 impl CacheFile for CardFile<'_, '_> {
@@ -422,7 +471,12 @@ impl BucketPath {
 
 /// Open the bucket of `key`; for writing it is created (with its folders,
 /// all under `/.orpheus/`).
-async fn open_bucket(vol: &mut Vol, kind: &CacheKind, key: &ThumbKey, write: bool) -> Option<File> {
+pub(crate) async fn open_bucket(
+    vol: &mut Vol,
+    kind: &CacheKind,
+    key: &ThumbKey,
+    write: bool,
+) -> Option<File> {
     let p = BucketPath::new(kind, key);
     if !write {
         return vol.open(p.as_str(), OpenMode::Read).await.ok();
@@ -437,7 +491,7 @@ async fn open_bucket(vol: &mut Vol, kind: &CacheKind, key: &ThumbKey, write: boo
 }
 
 /// What the cache holds for `key` (no pixels read).
-async fn cached_meta(vol: &mut Vol, kind: &CacheKind, key: &ThumbKey) -> Option<ThumbMeta> {
+pub(crate) async fn cached_meta(vol: &mut Vol, kind: &CacheKind, key: &ThumbKey) -> Option<ThumbMeta> {
     let mut f = open_bucket(vol, kind, key, false).await?;
     let r = poll_fn(|cx| Poll::Ready(kind.meta(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, key))).await;
     let _ = vol.close(f).await;
@@ -445,7 +499,7 @@ async fn cached_meta(vol: &mut Vol, kind: &CacheKind, key: &ThumbKey) -> Option<
 }
 
 /// The cached picture of `key` into `fb` at `at` (rows of [`STRIDE`]).
-async fn show_cached(
+pub(crate) async fn show_cached(
     vol: &mut Vol,
     kind: &CacheKind,
     key: &ThumbKey,
@@ -463,7 +517,13 @@ async fn show_cached(
 }
 
 /// Store a picture (`kind.w × kind.h` pixels) under `key`.
-async fn store(vol: &mut Vol, kind: &CacheKind, key: &ThumbKey, meta: &ThumbMeta, px: &[u16]) -> bool {
+pub(crate) async fn store(
+    vol: &mut Vol,
+    kind: &CacheKind,
+    key: &ThumbKey,
+    meta: &ThumbMeta,
+    px: &[u16],
+) -> bool {
     let Some(mut f) = open_bucket(vol, kind, key, true).await else { return false };
     let r =
         poll_fn(|cx| Poll::Ready(kind.store(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, key, meta, px)))
@@ -483,12 +543,12 @@ async fn store_none(vol: &mut Vol, arena: &mut [u8], key: &ThumbKey) {
 }
 
 /// `key` for the thumbnails of `kind`.
-fn sized(key: ThumbKey, kind: &CacheKind) -> ThumbKey {
+pub(crate) fn sized(key: ThumbKey, kind: &CacheKind) -> ThumbKey {
     ThumbKey { w: kind.w, h: kind.h, ..key }
 }
 
 /// The key of a file's art (04 §6.3 locator, size, modification time).
-fn file_key(serial: u32, e: &DirEntry) -> ThumbKey {
+pub(crate) fn file_key(serial: u32, e: &DirEntry) -> ThumbKey {
     let t = TrackRef::new(serial, e.locator(), e.name());
     let mut locator = [0u8; 16];
     for (i, v) in [t.serial, t.dir, t.index, t.name_hash].into_iter().enumerate() {
@@ -802,11 +862,11 @@ async fn decode_art(
         let t = Target { buf: &mut *bpx, stride: usize::from(ART_BIG.w), x: 0, y: 0 };
         let mut s2 = Scaler::new(wb, art(&ART_BIG), t).map_err(|_| Stop::Io)?;
         let dec = decoder_in(rest).ok_or(Stop::Io)?;
-        let r = run(vol, ring, f, dec, &mut Tee::new(&mut s1, &mut s2), player_waiting).await;
+        let r = run(vol, ring, f, dec, &mut Tee::new(&mut s1, &mut s2), player_waiting, ART_US).await;
         (r, dec.info(), Some(bpx))
     } else {
         let dec = decoder_in(rest).ok_or(Stop::Io)?;
-        let r = run(vol, ring, f, dec, &mut s1, player_waiting).await;
+        let r = run(vol, ring, f, dec, &mut s1, player_waiting, ART_US).await;
         (r, dec.info(), None)
     };
     r?;

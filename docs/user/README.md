@@ -35,6 +35,7 @@ what it does (the open checks are in [USER-CHECKS.md](../USER-CHECKS.md)).
 | Authenticator | [authenticator.md](authenticator.md) | One-time codes behind a PIN, typed over USB | On the player, being checked |
 | USB Drive | [usb-drive.md](usb-drive.md) | Start a computer from an ISO or disk image on the card | Works; starting a real PC being checked |
 | USB sound card | [usb-sound-card.md](usb-sound-card.md) | The player as a computer's headphone output and microphone | Not in the released firmware yet (simulator only) |
+| Remote | [remote.md](remote.md) | Presentation remote with a timer, over the USB cable | Not in the released firmware yet (simulator only) |
 | Games | [games.md](games.md) | Blocks, 4096, Solitaire, Salvo and Bricks | Works |
 | Books | [books.md](books.md) | Read TXT, Markdown, FB2 and EPUB books | Works; known issues on the page |
 | Settings | [settings.md](settings.md) | Sound, playback, display, power, radio, USB, accessibility and more | Works; exceptions on the page |

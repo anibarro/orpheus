@@ -20,6 +20,8 @@ use super::{
     Notice, PICTURE_VIEW, PICTURES, PROPERTIES, PictureScreen, RECORDINGS, TEXT_VIEW,
 };
 use crate::browse::{DirId, EntryKind, FileRef};
+#[cfg(feature = "photos")]
+use crate::photos::{CELLS, Grid};
 use crate::services::{
     BrowseFilter, BrowseService, LibList, Pick, PlayerCmd, QUEUE_MAX, Services, SortBy, data, other,
     playlist, playlist_event,
@@ -173,6 +175,9 @@ pub struct FilesScreen {
     /// The file Delete…'s question is about: the listing may change before
     /// the answer.
     asked: FileRef,
+    /// Pictures as thumbnails; the list's focus and top row are the grid's.
+    #[cfg(feature = "photos")]
+    grid: Option<Grid>,
 }
 
 // Menu ids.
@@ -189,6 +194,8 @@ const M_CARD: u16 = 9;
 const M_SLIDESHOW: u16 = 10;
 const M_PLAYLIST: u16 = 11;
 const M_MOUNT: u16 = 12;
+#[cfg(feature = "photos")]
+const M_GRID: u16 = 13;
 const DLG_DELETE: u16 = 6;
 
 impl FilesScreen {
@@ -243,9 +250,20 @@ impl FilesScreen {
         self.sorted = l.sorted;
         self.complete = l.complete;
         self.list.invalidate();
+        #[cfg(feature = "photos")]
+        {
+            let on =
+                self.mode == BrowseMode::Pictures && svc.setting(id::PICTURE_GRID) != 0 && svc.photos_built();
+            self.grid = on.then(Grid::default);
+        }
     }
 
     fn want<S: Services + ?Sized>(&self, svc: &mut S) {
+        #[cfg(feature = "photos")]
+        if self.grid.is_some() {
+            svc.want(self.list.top, CELLS);
+            return;
+        }
         svc.want(self.list.top, ROWS + 1);
     }
 
@@ -260,6 +278,13 @@ impl FilesScreen {
     fn focus_on<S: Services + ?Sized>(&mut self, svc: &S, row: u32, now: orpheus_ui::Instant) {
         let src = DirSource::new(svc, self.count, row).images(self.mode == BrowseMode::DiskImages);
         let mut l = self.list;
+        #[cfg(feature = "photos")]
+        if self.grid.is_some() {
+            l.focus = row.min(self.count.saturating_sub(1));
+            l.top = Grid::top_for(l.focus, l.top);
+            self.list = l;
+            return;
+        }
         l.set_focus(&src, row, ROWS, now);
         self.list = l;
     }
@@ -358,6 +383,13 @@ impl FilesScreen {
                 Nav::Stay
             }
             M_CARD => Nav::Push(INFO, Arg(1)),
+            #[cfg(feature = "photos")]
+            M_GRID => {
+                let v = cx.svc.setting(id::PICTURE_GRID);
+                cx.svc.set_setting(id::PICTURE_GRID, 1 - v);
+                self.rebrowse(cx);
+                Nav::Stay
+            }
             _ => Nav::Stay,
         }
     }
@@ -399,6 +431,12 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             Event::Data(d) if d.tag == data::BROWSE => {
                 let l = cx.svc.listing();
                 let resorted = l.sorted != self.sorted;
+                #[cfg(feature = "photos")]
+                if let Some(g) = &mut self.grid
+                    && (resorted || l.count != self.count)
+                {
+                    g.invalidate();
+                }
                 let empty = self.count == 0 && self.complete;
                 self.count = l.count;
                 self.sorted = l.sorted;
@@ -430,7 +468,35 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 return Nav::Stay;
             }
             Event::Service(ServiceEvent::CardRemoved) => return Nav::Home,
+            #[cfg(feature = "photos")]
+            Event::Data(d) if d.tag == data::THUMBS => {
+                if let Some(g) = &mut self.grid {
+                    g.more();
+                }
+                return Nav::Stay;
+            }
+            #[cfg(feature = "photos")]
+            Event::Data(d) if d.tag == data::PICTURE => {
+                let st = cx.svc.picture_state();
+                if self.grid.as_mut().is_some_and(|g| g.answer(st)) {
+                    cx.ui.redraw();
+                }
+                return Nav::Stay;
+            }
             _ => {}
+        }
+        #[cfg(feature = "photos")]
+        if let Some(g) = &mut self.grid {
+            let lc = cx.list();
+            return match g.handle(ev, &mut self.list.focus, &mut self.list.top, self.count, lc) {
+                ListAction::Activated(i) => self.open(cx, i),
+                ListAction::Moved => {
+                    self.remember_focus(cx.svc);
+                    self.want(cx.svc);
+                    Nav::Stay
+                }
+                ListAction::None => Nav::Stay,
+            };
         }
         let act = {
             let src = DirSource::new(&*cx.svc, self.count, self.list.focus)
@@ -464,6 +530,11 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 };
                 g.text_in(4, h / 2, w - 8, self.lang.get(empty), FontId::Ui, dim, Align::Center);
             }
+            return;
+        }
+        #[cfg(feature = "photos")]
+        if let Some(grid) = &mut self.grid {
+            grid.draw(&*cx.svc, g, dirty == Dirty::All, self.list.focus, self.list.top, self.count);
             return;
         }
         let src =
@@ -502,6 +573,10 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             None => {
                 if self.mode == BrowseMode::Pictures {
                     out.action(M_SLIDESHOW, l.get(Str::Slideshow));
+                    #[cfg(feature = "photos")]
+                    if cx.svc.photos_built() {
+                        out.toggle(M_GRID, l.get(Str::PicGrid), self.grid.is_some());
+                    }
                 } else {
                     out.action(M_PLAY, l.get(Str::PlayFolder));
                     out.action(M_SHUFFLE, l.get(Str::ShuffleFolder));
@@ -552,6 +627,9 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 #[cfg(feature = "jack")]
                 BrowseMode::Profiles => Str::JackPeripherals,
             })),
+            #[cfg(feature = "photos")]
+            strip: if self.grid.is_some() { StripUse::Content } else { StripUse::Auto },
+            #[cfg(not(feature = "photos"))]
             strip: StripUse::Auto,
             ..Wants::default()
         }

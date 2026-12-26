@@ -102,10 +102,22 @@ rebuilding the `embassy-usb` device and re-attaching.
 | **Disk image** | Mass storage (image file as disk or CD-ROM) | as above | §3 |
 | **Keyboard** | HID boot keyboard (8-byte report) | 1 interrupt IN | Authenticator typing (§5). Playback keeps running |
 | **USB sound card** (M16, §2.7) | UAC2 (UAC1 for older hosts): speaker + microphone, HID consumer control | iso OUT, iso feedback IN, iso IN, interrupt IN | Host audio out to the jack and Bluetooth; microphone in to the host |
+| **Remote** (UI-6b, §4.3.1; feature `remote`) | HID keyboard + consumer control in one interface (report ids 1 and 2, the module's own format; no boot protocol) | 1 interrupt IN | Presenter remote. Playback keeps running. The Authenticator's boot keyboard is a personality of its own, unchanged |
 | Recovery | — | — | "Recovery mode" reboots into the ROM's ADFU |
 
 Every personality also answers the **developer channel** on endpoint 0 (§2.5),
 so tools work regardless of what the player is presenting.
+
+**Who takes the cable from whom, the remote's side (UI-6b).** The remote is
+only ever started by the user (Connect):
+
+| Personality | When the remote connects | Chosen while the remote is on |
+|---|---|---|
+| File transfer, Disk image | Connect is refused: the computer would lose a drive in use | the remote's keys are released, then it goes; its screen says "in use elsewhere" and OK connects again |
+| USB sound card | ends | as above |
+| Keyboard (Authenticator types a code) | a code being typed is cut short; the computer sees the keyboard unplugged and releases its keys | as above |
+| Charge only, developer channel | replaced | Disconnect: keys released, back to the default |
+| Power off, restart | — | keys released first |
 
 Identity: the Rockbox port borrows Actions' vendor id (`10D6:1157`). Orpheus
 uses the pid.codes test id `1209:0001` during development and a product id
@@ -475,6 +487,7 @@ high speed, DAC and ADC together at any two rates.
   | Jack tools | the card ends | end |
   | IR remote (it drives the jack) | the card ends when the app is opened | loses the output; its screen says so, OK takes it back |
   | A book read aloud | the card ends | waits until the card ends |
+  | Remote (§4.3.1; makes no sound) | the card ends on Connect | loses the cable; its screen says so, OK takes it back |
   | Alarm, timer | sounds instead of the computer, at the player's volume; the card stays | rings on |
   | Screen reader | speaks over the lowered computer, at the player's volume; the card stays | speaks on |
   | Key click | silent | silent |
@@ -727,6 +740,22 @@ relative mouse with wheel, optional absolute pointer), report builders, key
 press/release sequencing with auto-release on link loss, and a transport
 trait with three implementations: Bluetooth module (BT-4), USB (USB-5), and
 the simulator/WASM back end that renders what the computer would see.
+
+**As built (BT-4 host part, 2026-12-25)**, in `orpheus-hid`:
+
+* `combo`: the module's 83-byte descriptor and builders for its two reports
+  (keyboard: modifiers and three keys; consumer: one byte), ready for BT-3.
+* `keys::Keys`: one press at a time, held 24 ms, released by itself, 12 ms
+  apart, six waiting at most. `stop` drops what waits and releases; a lost
+  link forgets the queue and owes a release of both reports, sent first on
+  the next link. The property test `what_was_pressed_is_released` runs
+  random sequences of taps, stops, link losses and failed sends.
+* `Transport`: `report(&[u8])`. Back ends: the simulator's computer
+  (`host::RemoteHost`, names what it got), USB (`fw/firmware/src/remote.rs`,
+  a personality of its own, §2.3), and `keys::Bluetooth`, which answers
+  "not available" until BT-3 finds the command.
+* A computer that sleeps takes no reports. If it falls asleep within the
+  24 ms of a press, the release is the first report after it wakes.
 
 **Step 1 continued (2026-11-24, lead)**: with the module connected for
 audio, BlueZ's `ConnectProfile(0x1124)` **succeeds**: the host gets a HID

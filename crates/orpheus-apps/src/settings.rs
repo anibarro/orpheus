@@ -294,6 +294,8 @@ pub mod id {
     pub const LOCK_DELAY: SettingId = SettingId(0x0303);
     pub const THEME: SettingId = SettingId(0x0304);
     pub const ACCENT: SettingId = SettingId(0x0305);
+    /// Settings › Display › Wallpaper: 1 the picture last set in Pictures.
+    pub const WALLPAPER: SettingId = SettingId(0x0306);
     pub const SCREEN_SAVER: SettingId = SettingId(0x0307);
     pub const ANIMATIONS: SettingId = SettingId(0x0308);
     pub const ROTATE: SettingId = SettingId(0x0309);
@@ -328,6 +330,9 @@ pub mod id {
     pub const FILES_SORT: SettingId = SettingId(0x0D01);
     pub const SHOW_HIDDEN: SettingId = SettingId(0x0D02);
     pub const NP_VIEW: SettingId = SettingId(0x0D03);
+    /// Pictures › Menu › Thumbnails: 1 (default) the grid, 0 the list.
+    #[cfg(feature = "photos")]
+    pub const PICTURE_GRID: SettingId = SettingId(0x0D04);
     /// Custom 1 bands 0..5, then Custom 2 bands 0..5.
     pub const EQ_BAND0: SettingId = SettingId(0x0D10);
     pub const SPEED: SettingId = SettingId(0x0206);
@@ -514,7 +519,7 @@ const DISPLAY: &[Setting] = &[
         0,
     ),
     c(0x0305, Str::Accent, ch![S(Str::Blue), S(Str::Green), S(Str::Pink), S(Str::Red), S(Str::Grey)], 0),
-    c(0x0306, Str::Wallpaper, ch![S(Str::None_)], 0),
+    c(0x0306, Str::Wallpaper, WALLPAPERS, 0),
     c(0x0307, Str::ScreenSaver, ch![S(Str::Off), S(Str::Clock)], 0),
     t(0x0308, Str::Animations, 1),
     t(0x0309, Str::Rotate, 0),
@@ -721,6 +726,12 @@ pub const EQ_GAINS: [[i8; 5]; 9] = [
     [-2, 0, 3, 4, 1],
 ];
 
+/// Display › Wallpaper.
+#[cfg(feature = "photos")]
+const WALLPAPERS: &[Choice] = ch![S(Str::None_), S(Str::PicOfCard)];
+#[cfg(not(feature = "photos"))]
+const WALLPAPERS: &[Choice] = ch![S(Str::None_)];
+
 /// Steps › Units.
 pub const STEP_UNITS: &[Choice] = ch![S(Str::Kilometres), S(Str::Miles)];
 /// Steps › Count in background.
@@ -734,6 +745,8 @@ pub const APP_ITEMS: &[Setting] = &[
     c(0x0D01, Str::SortBy, ch![S(Str::SortName), S(Str::SortDate), S(Str::SortSize)], 0),
     t(0x0D02, Str::ShowHidden, 0),
     c(0x0D03, Str::NpView, NP_VIEWS, 0),
+    #[cfg(feature = "photos")]
+    t(0x0D04, Str::PicGrid, 1),
     r(0x0D10, Str::EqCustom1, -12, 12, 1, Unit::Db, 0),
     r(0x0D11, Str::EqCustom1, -12, 12, 1, Unit::Db, 0),
     r(0x0D12, Str::EqCustom1, -12, 12, 1, Unit::Db, 0),
@@ -848,16 +861,20 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
     let books: &'static [Setting] = &[];
     #[cfg(feature = "seq")]
     let seq: &'static [Setting] = &crate::seq::SETTINGS;
-    #[cfg(all(not(feature = "seq"), any(feature = "jack", feature = "sound-card")))]
+    #[cfg(all(not(feature = "seq"), any(feature = "jack", feature = "sound-card", feature = "remote")))]
     let seq: &'static [Setting] = &[];
     #[cfg(feature = "jack")]
     let jack: &'static [Setting] = &crate::jack::SETTINGS;
-    #[cfg(all(not(feature = "jack"), feature = "sound-card"))]
+    #[cfg(all(not(feature = "jack"), any(feature = "sound-card", feature = "remote")))]
     let jack: &'static [Setting] = &[];
     #[cfg(feature = "ir")]
     let ir: &'static [Setting] = &crate::ir::SETTINGS;
-    #[cfg(all(not(feature = "ir"), feature = "sound-card"))]
+    #[cfg(all(not(feature = "ir"), any(feature = "sound-card", feature = "remote")))]
     let ir: &'static [Setting] = &[];
+    #[cfg(feature = "sound-card")]
+    let card: &'static [Setting] = &crate::soundcard::SETTINGS;
+    #[cfg(all(not(feature = "sound-card"), feature = "remote"))]
+    let card: &'static [Setting] = &[];
     [
         SOUND,
         PLAYBACK,
@@ -875,19 +892,23 @@ static LISTS: [&[Setting]; LIST_COUNT] = {
         games,
         books,
         ACCESSIBILITY,
-        #[cfg(any(feature = "seq", feature = "jack", feature = "sound-card"))]
+        #[cfg(any(feature = "seq", feature = "jack", feature = "sound-card", feature = "remote"))]
         seq,
-        #[cfg(any(feature = "jack", feature = "sound-card"))]
+        #[cfg(any(feature = "jack", feature = "sound-card", feature = "remote"))]
         jack,
-        #[cfg(any(feature = "ir", feature = "sound-card"))]
+        #[cfg(any(feature = "ir", feature = "sound-card", feature = "remote"))]
         ir,
-        #[cfg(feature = "sound-card")]
-        &crate::soundcard::SETTINGS,
+        #[cfg(any(feature = "sound-card", feature = "remote"))]
+        card,
+        #[cfg(feature = "remote")]
+        &crate::remote::SETTINGS,
     ]
 };
 
 /// Number of lists (high bytes `0x01..=LIST_COUNT`).
-const LIST_COUNT: usize = if cfg!(feature = "sound-card") {
+const LIST_COUNT: usize = if cfg!(feature = "remote") {
+    21
+} else if cfg!(feature = "sound-card") {
     20
 } else if cfg!(feature = "ir") {
     19
@@ -963,9 +984,24 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 /// the reading settings' word with `books`, the Sequencer's word with
 /// `seq`, the screen reader's speech rate and word with `screen-reader`,
 /// the signal generator's with `jack`, the IR remote's with `ir`, the USB
-/// sound card's word with `sound-card`).
-pub const STORED: usize =
-    99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED + JACK_STORED + IR_STORED + CARD_STORED;
+/// sound card's word with `sound-card`, Pictures' view with `photos`, the
+/// presenter remote's four with `remote`).
+pub const STORED: usize = 99
+    + PHOTOS_STORED
+    + GAMES_STORED
+    + BOOKS_STORED
+    + SEQ_STORED
+    + READER_STORED
+    + JACK_STORED
+    + IR_STORED
+    + CARD_STORED
+    + REMOTE_STORED;
+/// Pictures › Thumbnails.
+const PHOTOS_STORED: usize = cfg!(feature = "photos") as usize;
+#[cfg(feature = "remote")]
+const REMOTE_STORED: usize = crate::remote::STORED_SETTINGS;
+#[cfg(not(feature = "remote"))]
+const REMOTE_STORED: usize = 0;
 #[cfg(feature = "jack")]
 const JACK_STORED: usize = crate::jack::STORED_SETTINGS;
 #[cfg(not(feature = "jack"))]

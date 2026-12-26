@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
 
 [lints]
 workspace = true

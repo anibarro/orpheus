@@ -487,4 +487,22 @@ mod tests {
         assert_eq!(unmatched_roots(&roots), vec!["atj2157_hal::log::init"]);
         assert!(unmatched_roots(&roots[1..]).is_empty());
     }
+
+    /// Regression (2026-12-26, REC-FIX): alarms were silent beside the
+    /// Recorder and the tape, which keep the card task. Each of their starts
+    /// in the card task goes through `alarm::beside` (it also ends speech
+    /// that sounds alone, whose ring nobody would stop).
+    #[test]
+    fn regress_alarm_beside_every_mode() {
+        let t = std::fs::read_to_string(root().join("fw/firmware/src/audio.rs")).unwrap();
+        let starts: Vec<usize> = ["crate::rec::run(", "crate::tape::run_in_arena("]
+            .iter()
+            .flat_map(|f| t.match_indices(f).map(|(i, _)| i))
+            .collect();
+        assert!(starts.len() >= 2, "{starts:?}");
+        for i in starts {
+            let next = t[i..].lines().nth(1).unwrap_or("");
+            assert!(next.contains("alarm::beside("), "started without the alert beside it: {next}");
+        }
+    }
 }

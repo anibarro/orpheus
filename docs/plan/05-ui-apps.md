@@ -1144,7 +1144,8 @@ it, "Monitor howled" when it switched itself off. Without the feature the
 Monitor row is gone: it did nothing. Not built: split on mark, rename.
 **Changed (2026-12-26):** a recording goes on in a new file, without a gap and
 without a message, after the Auto split time and always before 2 GiB (04 §5.2);
-the time starts at 0:00 with each file.
+the time starts at 0:00 with each file. A recording that lost sound says so at
+its end: "Saved · Gaps: 2 · name", counted over all its files (REC-FIX).
 
 **Acceptance**: state machine incl. pause, mark, split, card-full (stops and
 saves cleanly at 1 MiB free) and card-removed; file validity checked with

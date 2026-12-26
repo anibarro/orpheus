@@ -94,14 +94,14 @@ impl Meter {
     pub fn feed(&mut self, block: &[i16], channels: u8, ms: u32) {
         let ch = usize::from(channels.clamp(1, 2));
         let mut peak = [0u32; 2];
-        let mut clipped = false;
-        for f in block.chunks_exact(ch) {
-            for (p, &s) in peak.iter_mut().zip(f) {
-                let a = u32::from(s.unsigned_abs());
-                *p = (*p).max(a);
-                clipped |= a >= CLIP_AMP;
+        for (c, p) in peak.iter_mut().enumerate().take(ch) {
+            let mut top = 0;
+            for &s in block.iter().skip(c).step_by(ch) {
+                top = top.max(i32::from(s).unsigned_abs());
             }
+            *p = top;
         }
+        let clipped = peak[0].max(peak[1]) >= CLIP_AMP;
         if ch == 1 {
             peak[1] = peak[0];
         }

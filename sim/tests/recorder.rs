@@ -151,6 +151,8 @@ fn a_card_stall_drops_blocks_and_says_so() {
     let i = s.sys.recorder();
     assert!(i.drops >= 1, "{i:?}");
     run(&mut s, "hold:ok next ok wait:200");
+    let e = s.sys.recorder();
+    assert!(e.ended == Some(RecEnd::Saved) && e.drops >= i.drops, "the note at the end tells them: {e:?}");
     let (path, b) = last_file(&mut s);
     assert!(b.windows(7).any(|w| w == b"dropout"), "the file says where");
     let (_, _, frames) = decode_file(&path, &b);

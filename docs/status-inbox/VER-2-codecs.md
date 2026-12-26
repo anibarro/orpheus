@@ -10,7 +10,7 @@ with the tests of the codec crates and the conformance crate.
 
 | Crate | Lines | Regions | Branches |
 |---|---|---|---|
-| mp3 | 89.4 → 99.4 | 89.9 → 99.9 | 80.9 → 98.7 |
+| mp3 | 89.4 → 99.4 | 89.9 → 99.9 | 80.9 → 98.3 |
 | alac | 93.1 → 99.4 | 93.4 → 98.8 | 77.7 → 96.4 |
 | flac | 91.0 → 98.8 | 91.1 → 99.9 | 78.9 → 99.6 |
 | speex | 88.0 → 97.7 | 89.4 → 99.2 | 80.4 → 100 |
@@ -22,9 +22,6 @@ with the tests of the codec crates and the conformance crate.
 | ape | 98.3 → 98.9 | 98.5 → 99.5 | 95.6 → 97.8 |
 | opus (container only) | 96.9 → 97.4 | 97.0 → 97.5 | 90.1 → 91.4 |
 | aac (not worked on) | 97.0 → 97.6 | 94.9 → 95.9 | 83.9 → 85.8 |
-
-(mp3: the last test, MPEG-2 scalefactors, came after the measurement; its two
-regions are counted as covered.)
 
 ## Tests
 
@@ -63,9 +60,9 @@ So no encoder's file here did. Seeks are not part of that comparison.
 ## Size and speed
 
 Both firmwares built, before → after, bytes of the per-block code:
-mp3-frame 9,034 → 8,838, flac-frame 6,242 → 6,254, vorbis-frame 10,820 →
+mp3-frame 9,034 → 8,868, flac-frame 6,242 → 6,254, vorbis-frame 10,820 →
 10,776, wavpack-frame 6,248 → 6,152, alac-frame 9,528 → 9,446, wav-frame
-6,786 → 6,522, opus-frame 3,658 → 3,622. (mp3 before the intensity fix.) The
+6,786 → 6,522, opus-frame 3,658 → 3,622. The
 cycle model was **not** run again; the inner loops are the same source, except
 where a check that could never fail is gone.
 

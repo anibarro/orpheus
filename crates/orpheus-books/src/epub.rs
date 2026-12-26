@@ -373,6 +373,12 @@ impl Epub {
         matches!(self.st, St::Data { .. }) && self.ent.method == DEFLATED
     }
 
+    /// The scratch holds an entry's window: lost, the job starts again.
+    #[must_use]
+    pub fn holds_scratch(&self) -> bool {
+        self.needs_scratch() && self.deflating
+    }
+
     fn fail(&mut self, f: Fail) {
         self.st = St::Failed(f);
     }

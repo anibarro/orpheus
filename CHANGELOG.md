@@ -64,6 +64,13 @@ the player, but not yet tried by a person; the open checks are in
 - **WavPack and Monkey's Audio** (`.wv`, `.ape`): decoders built and tested on
   the host and part of the simulator and browser versions. In the firmware
   since 2026-12-25, not yet run on the player.
+- **High sample rates and fast playback** (DSP-96; tested on the host, not yet
+  run on the player): FLAC, ALAC, Vorbis and the 2:1 filter for 96 kHz files
+  need about half the work; the equaliser runs after the change of speed;
+  loud 96 kHz/24-bit FLAC files, whose frames are larger than the read-ahead,
+  play. A file or a speed that is too much for the player is noticed in the
+  first moments: it says "kHz rate too high" and skips the file, or "Too fast,
+  now 1.5×" and goes on at the nearest speed that works.
 - **Code banks** (PG-4): the apps' code shares one 128 KiB window of
   addresses, which made room for the two lines above and playlists. Not yet
   run on the player as a whole firmware.

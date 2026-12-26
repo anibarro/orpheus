@@ -1587,11 +1587,20 @@ impl Host for HostServices {
             }
             // A file the player had to skip.
             "skipped" => {
-                anyhow::ensure!(v == "ape-level", "skipped: ape-level");
-                evs.push(Event::Service(ServiceEvent::Other {
-                    kind: services::other::PLAYER,
-                    value: services::player_event::APE_LEVEL,
-                }));
+                let value = match v {
+                    "ape-level" => services::player_event::APE_LEVEL,
+                    "rate" => services::player_event::RATE,
+                    _ => anyhow::bail!("skipped: ape-level, rate"),
+                };
+                evs.push(Event::Service(ServiceEvent::Other { kind: services::other::PLAYER, value }));
+            }
+            // The player cannot decode the track faster than this (percent).
+            "speedcap" => {
+                let cap: u8 = v.parse()?;
+                anyhow::ensure!((100..=200).contains(&cap), "speedcap: 100 to 200");
+                self.media.speed_cap = cap;
+                let value = services::player_event::SPEED + u32::from(cap - 100);
+                evs.push(Event::Service(ServiceEvent::Other { kind: services::other::PLAYER, value }));
             }
             "playlists" => self.media.add_playlist_demo(),
             "queue" => {
@@ -1643,6 +1652,7 @@ impl Host for HostServices {
             "dual" => self.dual_boot = on,
             "vault" => self.auth.set_vault(v)?,
             "otpfile" => self.auth.set_file(v),
+            "otpentry" => self.auth.entry_on = v == "on",
             "provision" => self.auth.set_provision(),
             "wrongpin" => self.auth.wrong_pins(v.parse()?),
             "volume" => self.volume = v.parse()?,
@@ -2120,6 +2130,25 @@ impl AuthService for HostServices {
     }
     fn provision_pending(&self) -> Option<AuthEntry> {
         self.auth.provision_pending()
+    }
+    fn auth_typing(&self) -> bool {
+        self.auth.entry_on
+    }
+    fn auth_kind(&self) -> orpheus_apps::services::SecretKind {
+        self.auth.core.kind()
+    }
+    fn auth_can_switch(&self) -> bool {
+        self.auth.core.can_switch()
+    }
+    fn draft(&self) -> &orpheus_apps::services::AuthDraft {
+        &self.auth.draft
+    }
+    fn draft_mut(&mut self) -> &mut orpheus_apps::services::AuthDraft {
+        &mut self.auth.draft
+    }
+    fn draft_code(&mut self) -> Option<Code> {
+        let t = self.unix_time();
+        self.auth.draft.code(t)
     }
 }
 

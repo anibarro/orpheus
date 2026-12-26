@@ -31,7 +31,8 @@ use crate::widgets::bars::{
     mini_player_overflow,
 };
 use crate::widgets::dialog::{Dialog, DialogResult};
-use crate::widgets::list::{ListCx, marquee_offset};
+use crate::widgets::list::ListCx;
+use crate::widgets::marquee::{Marquee, text_id};
 use crate::widgets::overlay::{Toast, VOLUME_MS, VolumeOverlay};
 
 /// What the shell needs from the system, beyond what screens use.
@@ -125,12 +126,55 @@ enum StripKey {
     Mini { hash: u32, playing: bool, progress: u16, scroll: i16 },
 }
 
-fn hash(s: &str) -> u32 {
-    s.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
-}
-
 /// Ticks are delivered at this period while anything animates.
 pub const TICK_MS: u32 = 33;
+/// The UI looks at least this often.
+pub const REST_MS: u32 = 1000;
+/// After a key a player screen looks this often for [`KEY_MS`]: what the
+/// key asked for (another track, a seek, a pause) comes from the audio task
+/// a moment later, and nothing says so.
+pub const AFTER_KEY_MS: u32 = 100;
+pub const KEY_MS: u64 = 2000;
+
+/// What the UI loop's rest depends on ([`rest_ms`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Rest {
+    pub screen_on: bool,
+    /// Something animates ([`Shell::wants_ticks`]).
+    pub ticks: bool,
+    /// The screen shows the player's own clock ([`Shell::on_player`]).
+    pub player: bool,
+    /// Since the last key (ms).
+    pub since_key: u64,
+    /// While something plays: the place in the track (ms) and the speed in
+    /// percent.
+    pub playing: Option<(u32, u16)>,
+}
+
+/// How long the UI loop may rest (ms) when no event ends it sooner. Each
+/// wake-up runs code paged from the NOR: 20 a second for a screen that did
+/// not move held the clock at 288 MHz through every MP3, with the screen
+/// off as well (2026-12-26).
+#[must_use]
+pub fn rest_ms(r: Rest) -> u32 {
+    if !r.screen_on {
+        return REST_MS;
+    }
+    if r.ticks {
+        return TICK_MS;
+    }
+    if !r.player {
+        return REST_MS;
+    }
+    if r.since_key < KEY_MS {
+        return AFTER_KEY_MS;
+    }
+    // To the next second of the track, and a little over so that it has
+    // begun.
+    r.playing.map_or(REST_MS, |(pos, percent)| {
+        ((1000 - pos % 1000) * 100 / u32::from(percent.max(1)) + 5).clamp(TICK_MS, REST_MS)
+    })
+}
 
 pub struct Shell<T, S: ?Sized> {
     stack: NavStack,
@@ -150,9 +194,11 @@ pub struct Shell<T, S: ?Sized> {
     /// `mic_wanted` at the last [`Shell::mic_wakes`].
     mic_was: bool,
     strip_drawn: StripKey,
-    strip_since: Instant,
-    strip_hash: u32,
-    strip_scrolls: bool,
+    /// The mini player's title.
+    strip_title: Marquee,
+    /// When a key last woke the screen; a key came while it was dark.
+    woke: Instant,
+    dark_key: bool,
     modal_fresh: bool,
     now: Instant,
     /// [`System::list_roll_around`], read at each key.
@@ -213,9 +259,9 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             mic_drawn: false,
             mic_was: false,
             strip_drawn: StripKey::None,
-            strip_since: now,
-            strip_hash: 0,
-            strip_scrolls: false,
+            strip_title: Marquee::new(),
+            woke: now,
+            dark_key: false,
             modal_fresh: false,
             now,
             roll: svc.list_roll_around(),
@@ -296,6 +342,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
     }
 
+    /// The screen on top shows the player's own clock.
+    #[must_use]
+    pub fn on_player(&self) -> bool {
+        self.top.wants().is_player
+    }
+
     /// True while the caller should call [`Shell::tick`] every [`TICK_MS`].
     #[must_use]
     pub fn wants_ticks(&self, svc: &S) -> bool {
@@ -303,7 +355,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             || self.toast.is_some()
             || self.volume.is_some()
             || self.sheet.as_ref().is_some_and(MenuSheet::wants_ticks)
-            || (self.strip_scrolls && svc.mini_player().is_some())
+            || (self.strip_title.runs() && svc.mini_player().is_some())
     }
 
     /// A key event from the [`KeyMapper`](crate::input::KeyMapper).
@@ -314,6 +366,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     #[inline(never)]
     pub fn key(&mut self, svc: &mut S, k: Key, p: KeyPhase, now: Instant) -> Requests {
         self.now = now;
+        self.dark_key |= !self.gate.screen_on;
         self.roll = svc.list_roll_around();
         let mut req = Requests::default();
         #[cfg(feature = "key-rules")]
@@ -558,12 +611,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     /// asked for it.
     pub fn tick(&mut self, svc: &mut S, now: Instant) -> Requests {
         self.now = now;
-        if self.toast.is_some_and(|t| now >= t.until) {
+        if let Some(t) = self.toast.filter(|t| now >= t.until) {
             self.toast = None;
             self.strip_drawn = StripKey::None;
             // Screens that own the strip area must repaint under the toast.
             let w = self.top.wants();
-            if w.strip == StripUse::Content || w.full_screen {
+            if t.two || w.strip == StripUse::Content || w.full_screen {
                 self.content_all = true;
             }
             if self.sheet.is_some() || self.dialog.is_some() {
@@ -605,6 +658,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             if let Some(ms) = self.ui.toast_ms.take() {
                 toast.until = now.add_ms(u64::from(ms));
             }
+            // One line after two: the content under the first is needed.
+            self.content_all |= self.toast.is_some_and(|t| t.two);
             self.toast = Some(toast);
             self.toast_drawn = false;
         }
@@ -633,6 +688,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.replace_top(e.id);
         let mut cx = Cx { svc, ui: &mut self.ui, now, roll: self.roll };
         self.top.enter(&mut cx, e.arg);
+        // Round again on the new screen, or not there at all (Now Playing).
+        self.strip_title = Marquee::new();
         if restore {
             self.top.restore(&mut cx, &e.resume);
         }
@@ -723,8 +780,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
         g.text = text;
         let now = self.now;
+        if core::mem::take(&mut self.dark_key) {
+            self.woke = now;
+        }
+        g.woke = self.woke;
         let wants = self.top.wants();
         let modal = self.sheet.is_some() || self.dialog.is_some();
+        g.still = modal;
         let full = wants.full_screen;
         let content = if full {
             SCREEN
@@ -794,6 +856,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             self.toast_drawn = false;
             self.volume_drawn = false;
         }
+        g.still = false;
         if let Some(s) = self.sheet.as_mut() {
             s.draw(g, now);
         }
@@ -803,17 +866,18 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         // So may a partial one, or a menu or dialog redrawn under a shown
         // overlay (a focus moving under the volume overlay): draw the
         // overlay on top again (VER-4 finding F-UI-2).
-        if g.drew_into(VolumeOverlay::rect()) {
-            self.volume_drawn = false;
-        }
-        if g.drew_into(Toast::rect().inset(-2, -1)) {
+        if self.toast.is_some_and(|t| g.drew_into(t.rect().inset(-2, -1))) {
             self.toast_drawn = false;
         }
-        if let Some(t) = &self.toast
+        if let Some(t) = &mut self.toast
             && !self.toast_drawn
         {
             t.draw(g);
             self.toast_drawn = true;
+        }
+        // Asked after the toast: one of two lines reaches under the volume.
+        if g.drew_into(VolumeOverlay::rect()) {
+            self.volume_drawn = false;
         }
         if let Some(v) = &self.volume
             && !self.volume_drawn
@@ -878,21 +942,16 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         let mini = if is_player { None } else { svc.mini_player() };
         let key = match (&mini, use_) {
             (Some(m), _) => {
-                let h = hash(m.title);
-                if h != self.strip_hash {
-                    self.strip_hash = h;
-                    self.strip_since = now;
-                }
-                let over = if g.motion { mini_player_overflow(g, m.title) } else { 0 };
-                self.strip_scrolls = over > 0;
-                let scroll = marquee_offset(now.since(self.strip_since), over);
+                let h = text_id(m.title);
+                let over = mini_player_overflow(g, m.title);
+                let scroll = self.strip_title.show(g, h, over, now);
                 StripKey::Mini { hash: h, playing: m.playing, progress: m.progress, scroll }
             }
-            (None, StripUse::Hint(h)) => StripKey::Hint(hash(h)),
+            (None, StripUse::Hint(h)) => StripKey::Hint(text_id(h)),
             _ => StripKey::Blank,
         };
         if !matches!(key, StripKey::Mini { .. }) {
-            self.strip_scrolls = false;
+            self.strip_title.rest();
         }
         if key == self.strip_drawn {
             return;
@@ -954,7 +1013,37 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use super::saver_spot;
+    use super::{AFTER_KEY_MS, REST_MS, Rest, TICK_MS, rest_ms, saver_spot};
+
+    /// 2026-12-26, on the player: with Now Playing open the UI loop woke 16
+    /// to 20 times a second whatever it showed, the screen off or on: 2,600
+    /// line loads a second and 288 MHz for an MP3 that takes 96 on Home.
+    #[test]
+    fn regress_now_playing_woke_the_ui_twenty_times_a_second() {
+        let still = Rest {
+            screen_on: true,
+            ticks: false,
+            player: true,
+            since_key: 60_000,
+            playing: Some((61_250, 100)),
+        };
+        // Once a second, just after the clock's next second.
+        assert_eq!(rest_ms(still), 755);
+        assert_eq!(rest_ms(Rest { playing: Some((61_000, 100)), ..still }), REST_MS);
+        assert_eq!(rest_ms(Rest { playing: Some((61_999, 100)), ..still }), TICK_MS);
+        // At 2x the track's seconds are half as long, at 0.5x twice.
+        assert_eq!(rest_ms(Rest { playing: Some((61_000, 200)), ..still }), 505);
+        assert_eq!(rest_ms(Rest { playing: Some((61_000, 50)), ..still }), REST_MS);
+        assert_eq!(rest_ms(Rest { playing: None, ..still }), REST_MS);
+        // A key's effect shows at once; what moves, moves.
+        assert_eq!(rest_ms(Rest { since_key: 300, ..still }), AFTER_KEY_MS);
+        assert_eq!(rest_ms(Rest { ticks: true, ..still }), TICK_MS);
+        assert_eq!(rest_ms(Rest { player: false, since_key: 0, ..still }), REST_MS);
+        // Nobody sees an animation on a dark screen.
+        for (ticks, since_key) in [(true, 60_000), (false, 0), (true, 0)] {
+            assert_eq!(rest_ms(Rest { screen_on: false, ticks, since_key, ..still }), REST_MS);
+        }
+    }
 
     /// The screen saver's clock moves every minute and its 28 px numerals
     /// (up to "12:59", 70 px wide) stay on the panel all day.

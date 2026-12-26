@@ -71,6 +71,17 @@ fn regress_f_ui_1_volume_corners_compounded() {
     }
 }
 
+/// Found by the `ui_keys` corpus on 2026-12-26, the day toasts took a second
+/// line: such a toast reaches five rows under the volume overlay and was
+/// drawn over its lower edge when it came second.
+#[test]
+fn regress_two_line_toast_over_the_volume() {
+    for s in ["goto:BtPaired vol+ ok", "goto:BtPaired vol+ ok vol-", "goto:BtPaired ok vol+ wait:300 ok"] {
+        same_at_the_end(s);
+        same_as_a_full_repaint(s);
+    }
+}
+
 /// Found by `ui_keys` on 2026-12-25: the Lock screen was drawn again only when
 /// the minute changed, so a station tuned while it came up (or the next
 /// track's title) stayed wrong for up to its two seconds.

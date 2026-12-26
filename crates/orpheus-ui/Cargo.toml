@@ -31,9 +31,17 @@ book-fonts = []
 # build; off in the firmware until its speech output exists (no code or
 # RAM there without it).
 screen-reader = []
+# `trace`: a record of every text drawn (what was cut, on which colours),
+# for the simulator's tests (UI-7). Uses `std`; never in the firmware.
+text-trace = []
 
 [dependencies]
 embedded-graphics-core = "0.4"
+# `widgets::text_entry`: typed text may be a secret.
+zeroize = { version = "1.8", default-features = false }
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

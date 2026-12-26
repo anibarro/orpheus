@@ -10,8 +10,11 @@
 # to some binaries (all when absent). The cache is direct-mapped (a line's
 # place is its address modulo 32 KiB, 02 §3.1): `fits_with` names clusters
 # that run with this one, and pagelink warns when any two of them share a
-# physical line. `starts_over = "NAME"` starts a cluster on the physical
-# line NAME starts on (the code window before it left empty). The fault
+# physical line. `at_lines = [N, M]` puts a cluster on physical lines N to M
+# (M < N: past line 31): it starts on N, and the build fails when it ends
+# after M. pagelink fills what the cluster before leaves up to N with code
+# of no cluster, so none is needed only to fill (PG-4). `starts_over =
+# "NAME"` does the same with the line NAME starts on. The fault
 # profiler (WP-T-8, `xtask dev prof --update-hot`) regenerates clusters
 # from a capture; `resident_constants = N` makes the plain constants of at
 # most N bytes that the cluster's code reads resident (PG-2b); `cargo xtask
@@ -128,7 +131,11 @@ symbols = [
     "orpheus_codec_opus::entdec::*",
     "orpheus_ogg::assembled::PacketReader>::next_packet",
     "orpheus_ogg::crc_view",
-    "orpheus_audio::source::View>::*",
+    # `copy_to`, `range` and `u16_le` are in `play-bits`.
+    "orpheus_audio::source::View>::starts_with_at",
+    "orpheus_audio::source::View>::find",
+    "orpheus_audio::source::View>::u16_be",
+    "orpheus_audio::source::View>::u32_*",
     # The range check of `copy_within` (not inlined; called per band):
     # elsewhere it shared a physical line with `quant_band` and the two
     # evicted each other ~50 times in a frame with short blocks.
@@ -140,6 +147,7 @@ symbols = [
 
 [[cluster]]
 name = "opus-silk"
+at_lines = [12, 2]
 bins = ["firmware"]
 symbols = [
     # Transient CELT frames only: kept out of `opus-celt` so that it and
@@ -176,13 +184,13 @@ symbols = [
 # "the block path") and each codec's `decode` is a function of its own.
 # Four clusters in this order, consecutive (after `steps-sample`):
 # `mp3-frame` + `play-pcm` + `play-block` + `play-fill` fit the 32
-# physical lines together (no two of their lines share one: 11 + 5 + 10 +
-# 6 as built; `play-pcm`, the part a synth source shares, split off
+# physical lines together (no two of their lines share one: 10 + 5 + 11 +
+# 6: 8-17, 18-22, 23-1, 2-7; `play-pcm`, the part a synth source shares, split off
 # `play-block` in SYN-3, 2026-11-26, with the per-block writer and note
-# that were in no cluster). `flac-frame` starts on `mp3-frame`'s
-# physical lines (only one decoder runs; `starts_over`, the code window
-# left empty before it), clear of the other three while it is no longer
-# than 32 - (play-pcm + play-block + play-fill) lines. Between them the chores' clusters that run with
+# that were in no cluster). The other decoders start on `mp3-frame`'s
+# physical line (only one decoder runs), clear of the other three while they
+# are no longer than its ten lines; `vorbis-frame` needs twelve and shares
+# lines 6 and 7 with `play-fill`, which runs only on a refill of the ring. Between them the chores' clusters that run with
 # `play-fill` while music plays (`games-io`, `dir-walk`; AU-PERF games
 # pieces, 2026-11-25). `fits_with` makes `pagelink` warn when an edit
 # breaks that (`cargo xtask build` prints the warning and each cluster's
@@ -212,20 +220,12 @@ symbols = [
 # ByteSource`).
 [[cluster]]
 name = "mp3-frame"
+at_lines = [8, 17]
 bins = ["firmware"]
 fits_with = ["play-pcm", "play-block", "play-fill"]
 symbols = [
     "<orpheus_codec_mp3::Mp3Decoder as orpheus_audio::decoder::Decoder>::decode",
     "orpheus_codec_mp3::Mp3Decoder>::find",
-    "orpheus_audio::probe::MpegHeader>::parse",
-    "orpheus_audio::probe::MpegHeader>::frame_len",
-    # The stream reads went to `play-bits` (2026-12-25). Rare ones of the
-    # ring and the output instead: this cluster keeps its 11 lines, which
-    # hold the places of all that follow.
-    "<firmware::audio::Ring>::show_handed",
-    "<firmware::audio::Ring>::fill::*",
-    "<firmware::audio::Ring as orpheus_audio::source::SeekSource>::seek",
-    "<firmware::audio::PcmOut>::hush::*",
 ]
 
 # The playback path a synth source shares with the codecs (SYN-3,
@@ -239,6 +239,7 @@ symbols = [
 # shared with `mp3-frame`'s, two loads every MP3 block).
 [[cluster]]
 name = "play-pcm"
+at_lines = [18, 22]
 bins = ["firmware"]
 symbols = [
     # Every wake-up: the task's poll, `run_player`'s (lines 19–20 run).
@@ -273,6 +274,7 @@ symbols = [
 # per wake-up, comes last.
 [[cluster]]
 name = "play-block"
+at_lines = [23, 1]
 bins = ["firmware"]
 symbols = [
     "firmware::audio::Apart<firmware::audio::player_request::*>::poll",
@@ -280,7 +282,6 @@ symbols = [
     "firmware::audio::decode_timed",
     "firmware::audio::after_block",
     "firmware::audio::chore_due",
-    "firmware::audio::need_of",
     "firmware::audio::reader_check",
     "firmware::audio::Apart<firmware::audio::play_file::*>::poll",
     "firmware::audio::play_file::{closure#0}",
@@ -290,6 +291,7 @@ symbols = [
 # half for FLAC): the card read path.
 [[cluster]]
 name = "play-fill"
+at_lines = [2, 7]
 bins = ["firmware"]
 symbols = [
     "firmware::audio::Ring>::fill_in::*",
@@ -307,6 +309,10 @@ symbols = [
     # The busy wait after a CMD12 (PERF-SD round 2: DAT0, U-SD-4); every
     # multi-block read ends with one.
     "atj2157_hal::sd::Sd>::wait_dat0::*",
+    # Not a refill: once per block at another speed than 1×. In the free end
+    # of line 7, as `tempo-run` has no room; one exchange with
+    # `tempo-stretch` per block.
+    "firmware::audio::tempo::ready",
 ]
 
 # A games card operation while music plays (`serve:games`, `job:games`:
@@ -334,6 +340,7 @@ symbols = [
 [[cluster]]
 # Generated by `cargo xtask hot --name games-io` from the static call graph: 45 patterns, 14007 B (14 lines); 25381 B (25 lines) of paged code are reachable from the roots. Closest to the roots first.
 name = "games-io"
+at_lines = [8, 21]
 bins = ["firmware"]
 fits_with = ["play-fill", "dir-walk"]
 from = [
@@ -404,6 +411,7 @@ symbols = [
 # Packed together it loads a few lines.
 [[cluster]]
 name = "dir-walk"
+at_lines = [22, 31]
 bins = ["firmware"]
 fits_with = ["play-fill"]
 symbols = [
@@ -421,8 +429,7 @@ symbols = [
 ]
 
 # The synth source's cold code (SYN-3): the open, scan and seek steps,
-# the engine's init, a program change's patch install. In the code
-# window's hole before `flac-frame` (physical lines 1–6: no page).
+# the engine's init, a program change's patch install.
 [[cluster]]
 name = "synth-cold"
 bins = ["firmware"]
@@ -432,17 +439,17 @@ symbols = [
     "<orpheus_synth::engine::Engine>::set_patch",
 ]
 
-# The FLAC decoder per frame (see above: on `mp3-frame`'s physical lines;
-# after `games-io` and `dir-walk`, the code window is left empty up to
-# there, `starts_over`).
+# The FLAC decoder per frame (see above: on `mp3-frame`'s physical lines).
 [[cluster]]
 name = "flac-frame"
+at_lines = [8, 17]
 bins = ["firmware"]
 fits_with = ["play-pcm", "play-block", "play-fill"]
-starts_over = "mp3-frame"
 symbols = [
     "<orpheus_codec_flac::FlacDecoder as orpheus_audio::decoder::Decoder>::decode",
     "orpheus_codec_flac::FlacDecoder>::sync",
+    # Frames above 14 KiB, channel by channel.
+    "orpheus_codec_flac::FlacDecoder>::parts",
     "orpheus_codec_flac::frame::*",
 ]
 
@@ -457,6 +464,7 @@ symbols = [
 # 32 samples later.
 [[cluster]]
 name = "synth-rare"
+at_lines = [16, 22]
 bins = ["firmware"]
 symbols = [
     "<orpheus_synth::drum::DrumVoice>::tom",
@@ -487,15 +495,15 @@ symbols = [
 # kinds, the parser, the governor's shedding — each in a cluster of its
 # own, run only when a song asks), and with `synth-inner` and `play-pcm`
 # it takes 31 of the 32 physical lines: lines 24–31 and 0–9,
-# `starts_over` `play-block`, clear of `play-pcm` (19–23) and
+# from `play-block`'s first, clear of `play-pcm` (19–23) and
 # `synth-inner` (10–17). `budget_lines`: the three together (`xtask stack
 # --check`, which also fails when the cluster and its `fits_with` outgrow
 # the cache's 32 lines; `regress_synth_working_set_over_the_cache`).
 [[cluster]]
 name = "synth-render"
+at_lines = [23, 8]
 bins = ["firmware"]
 fits_with = ["synth-inner", "play-pcm"]
-starts_over = "play-block"
 from = [
     "*firmware::audio::Apart<firmware::audio::synth::pieces::*>::poll",
 ]
@@ -593,6 +601,7 @@ symbols = [
 # measured before PG-2), underruns from `ub: dec=`.
 [[cluster]]
 name = "synth-inner"
+at_lines = [9, 16]
 bins = ["firmware"]
 fits_with = ["synth-render", "play-pcm"]
 resident_constants = 256
@@ -645,6 +654,7 @@ symbols = [
 # Its small constants are resident too (as `synth-inner`'s, PG-2b).
 [[cluster]]
 name = "synth-block"
+at_lines = [17, 23]
 bins = ["firmware"]
 resident_constants = 256
 symbols = [
@@ -661,6 +671,7 @@ symbols = [
 # that an event loads a few lines, not one per function.
 [[cluster]]
 name = "synth-note"
+at_lines = [24, 4]
 bins = ["firmware"]
 symbols = [
     "<orpheus_synth::engine::Engine>::apply",
@@ -724,6 +735,7 @@ symbols = ["bringup_pagetoy::generated::work_40", "bringup_pagetoy::generated::w
 # of them.
 [[cluster]]
 name = "idle-home"
+at_lines = [6, 17]
 bins = ["firmware"]
 constants_of = [
     "orpheus_apps::settings::LISTS",
@@ -753,6 +765,7 @@ symbols = [
 # reader runs without playback, so the playback clusters' lines are free.
 [[cluster]]
 name = "usb-msc"
+at_lines = [18, 30]
 bins = ["firmware"]
 symbols = [
     # The card reader's and USB Drive's loops (in the pool since RAM-1;
@@ -806,6 +819,7 @@ symbols = [
 # tables.
 [[cluster]]
 name = "speech-render"
+at_lines = [31, 14]
 bins = ["firmware"]
 from = [
     "?firmware::speech::step", # feature `speech`
@@ -874,6 +888,7 @@ symbols = [
 # stop, on 16–20 (the mixer over music is in `speech-render`).
 [[cluster]]
 name = "speech-out"
+at_lines = [15, 19]
 bins = ["firmware"]
 symbols = [
     "firmware::audio::speech::wait::*",
@@ -901,8 +916,8 @@ symbols = [
 # (the task's poll).
 [[cluster]]
 name = "tape-work"
+at_lines = [23, 1]
 bins = ["firmware"]
-starts_over = "play-block"
 fits_with = ["play-fill", "play-pcm"]
 symbols = [
     "firmware::audio::Apart<firmware::tape::run_in_arena::*>::poll",
@@ -920,29 +935,13 @@ symbols = [
     "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::write::{closure#0}",
 ]
 
-# WavPack and Monkey's Audio (AU-11): what runs once a track, in the code
-# window's hole before `wavpack-frame` (physical lines 1–6: no page), and a
-# bench tool that fills it up (it must stay within 6 lines: `starts_over`
-# would leave 31 empty after it).
-[[cluster]]
-name = "lossless-cold"
-bins = ["firmware"]
-symbols = [
-    "orpheus_codecs::open_wavpack",
-    "orpheus_codec_wavpack::head::parse",
-    "orpheus_codecs::open_ape",
-    "orpheus_codec_ape::head::parse",
-    "orpheus_codec_ape::ApeDecoder>::load",
-    "firmware::audio::Apart<firmware::bench::hs_scan::*>*::poll",
-]
-
 # The WavPack decoder per block, on `mp3-frame`'s physical lines, clear of
 # the PCM path's.
 [[cluster]]
 name = "wavpack-frame"
+at_lines = [8, 17]
 bins = ["firmware"]
 fits_with = ["play-pcm", "play-block", "play-fill"]
-starts_over = "mp3-frame"
 symbols = [
     "<orpheus_codec_wavpack::WavPackDecoder as orpheus_audio::decoder::Decoder>::decode",
     "orpheus_codec_wavpack::words::*",
@@ -952,24 +951,12 @@ symbols = [
     "orpheus_codec_wavpack::head::Meta>::parse",
 ]
 
-# The filling of the hole before `ape-frame` (23 lines at most): large
-# functions of rare use (a seek, a track found, a request during a MIDI file;
-# until PG-4 `Desk::step_with` and the card's formatting, now in banks).
-[[cluster]]
-name = "window-fill"
-bins = ["firmware"]
-symbols = [
-    "firmware::audio::seek_to::*",
-    "*firmware::audio::Apart<firmware::audio::locate::*",
-    "*firmware::audio::Apart<firmware::audio::synth::command::*",
-]
-
 # The Monkey's Audio decoder per part, on the same physical lines.
 [[cluster]]
 name = "ape-frame"
+at_lines = [8, 17]
 bins = ["firmware"]
 fits_with = ["play-pcm", "play-block", "play-fill"]
-starts_over = "mp3-frame"
 symbols = [
     "<orpheus_codec_ape::ApeDecoder as orpheus_audio::decoder::Decoder>::decode",
     "orpheus_codec_ape::predict::*",
@@ -980,13 +967,12 @@ symbols = [
 # AAC and ALAC per frame (AU-10, 2026-12-25; firmware features `aac` and
 # `alac`; without them these clusters are empty and take no room). AAC's
 # 20 lines do not fit the cache beside the playback clusters' 21, like Vorbis
-# and Opus, which also play at High. ALAC's 11 do, on the lines of
-# `mp3-frame` (PG-4: before, it shared 5 with `play-pcm`); AAC fills most of
-# the hole before it (5 lines stay empty instead of 25). Not measured on the
-# player: `xtask dev prof --faults` of both. They come last so that they do
-# not move the clusters above, whose places count.
+# and Opus, which also play at High. ALAC's 9 do, on the lines of
+# `mp3-frame` (PG-4: before, it shared 5 with `play-pcm`). Not measured on
+# the player: `xtask dev prof --faults` of both.
 [[cluster]]
 name = "aac-frame"
+at_lines = [14, 1]
 bins = ["firmware"]
 symbols = [
     "<orpheus_codec_aac::AacDecoder as orpheus_audio::decoder::Decoder>::decode",
@@ -999,11 +985,11 @@ symbols = [
 # The small functions of every block and every wake-up, whatever the codec
 # (2026-12-25): in no cluster, or in one they do not run with, they lay on
 # the decoders' lines (MP3: `turn` on lines 7-8, `job_kind` and `books_due`
-# on `peek`'s; `dev prof --faults`). In the hole before `alac-frame`
-# (physical lines 2-6, 5 lines at most), where only a refill (`play-fill`)
-# meets them.
+# on `peek`'s; `dev prof --faults`). On physical lines 2-6 (5 lines, 5,120 B
+# at most; 4,936 with PG-4), where only a refill (`play-fill`) meets them.
 [[cluster]]
 name = "play-bits"
+at_lines = [2, 6]
 bins = ["firmware"]
 fits_with = ["play-pcm", "play-block"]
 symbols = [
@@ -1013,56 +999,80 @@ symbols = [
     "<firmware::audio::PcmOut>::tail",
     "orpheus_player::Player>::position",
     "firmware::media::Server>::position",
-    "<firmware::media::Server>::job_kind",
-    "firmware::audio::books_due",
-    "*Channel<*, firmware::media::PlayReq, 4>>::try_receive",
-    "*Channel<*, firmware::media::Req, 4>>::try_peek",
-    "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::play_block::*>>",
     # Every block of a 24-bit file and of any with the equaliser on. In no
     # cluster it lay on line 15 in one image and on play-pcm's lines 19-20
     # in the next (a merge that did not touch it): a third more line loads.
     "<orpheus_dsp::dither::Ditherer>::quantize",
+    # The order counts: this far on lines 2 and 3, clear of Vorbis' line 6
+    # and of `speex-dsp`'s 4-7 (`quantize` was on 6 on 2026-12-26).
+    # A block's header read, whatever the codec: on the decoders' line 10
+    # before, one exchange of the line per block (MP3, ADPCM).
+    "<orpheus_audio::source::View>::copy_to",
+    "<orpheus_audio::source::View>::range",
+    "*Channel<*, firmware::media::PlayReq, 4>>::try_receive",
+    "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::play_block::*>>",
+    "firmware::audio::books_due",
+    "<orpheus_audio::source::View>::u16_le",
+    # After a refill, when a request may wait.
+    "*Channel<*, firmware::media::Req, 4>>::try_peek",
+    # When a chore is due. From `play-block`, which outgrew its 11 lines by
+    # 28 B with photos and moved `play-fill` one line further onto every
+    # decoder's (PG-4).
+    "firmware::audio::need_of",
+    "<firmware::media::Server>::job_kind",
+    # Per frame of an MP3; `mp3-frame` has ten lines beside the playback,
+    # with these it filled them to 6 B.
+    "<orpheus_audio::probe::MpegHeader>::parse",
+    "<orpheus_audio::probe::MpegHeader>::frame_len",
+    # The way from 88.2/96 kHz down to the DAC's rate: a third of the time
+    # at 96 kHz (`HalfBand::process`), on the WAV decoder's lines before.
+    # By module: new functions of it stay here (wp/dsp96). Last: only these
+    # rates run it, and not with Speex or, hardly, Vorbis.
+    "*orpheus_dsp::decimate::*",
 ]
 
 [[cluster]]
 name = "alac-frame"
+at_lines = [8, 17]
 bins = ["firmware"]
 fits_with = ["play-pcm", "play-block", "play-fill"]
-starts_over = "mp3-frame"
 symbols = [
     "<orpheus_codec_alac::AlacDecoder as orpheus_audio::decoder::Decoder>::decode",
     "orpheus_codec_alac::frame::*",
     "<orpheus_codec_alac::frame::*",
-    "<orpheus_mp4::track::Track>::next",
+    "<orpheus_codec_alac::AlacDecoder>::element_done",
 ]
 
 # Playback at another speed than 1× (AU-6): the feeder and the time stretch
-# (`orpheus_dsp::stretch`), run for every block then and never at 1×.
-# Packed so that it is a few lines; with the four playback clusters (32
-# lines) it shares physical lines with some of them. Last in the list: the
-# clusters above are placed one after another, with holes that are filled
-# exactly (`lossless-cold`, `window-fill`).
+# (`orpheus_dsp::stretch`), run for every block then and never at 1×. Until
+# 2026-12-25 one cluster of 8 lines on 18-25, all of `play-pcm`'s and three
+# of `play-block`'s; 1.5× and 2× with the equaliser lost sound at 288 MHz.
+# No place of 8 lines is clear beside a decoder, so two: the inner loops
+# where only a refill meets them (`play-fill`; `orpheus_dsp::decimate` at 96
+# kHz), at most 3 lines (3,072 B), and the feeder over `play_file`, whose
+# lines 29 and 30 open a file and whose 31-1 hold two calls per block, at
+# most 5 lines (5,120 B).
 [[cluster]]
-name = "play-tempo"
+name = "tempo-stretch"
+at_lines = [5, 7]
 bins = ["firmware"]
+fits_with = ["play-pcm", "play-block"]
 symbols = [
-    "firmware::audio::Apart<firmware::audio::tempo::block::*>::poll",
-    "firmware::audio::tempo::run::*",
-    "firmware::audio::tempo::ready",
     "<orpheus_dsp::stretch::Stretch>::*",
     "orpheus_dsp::stretch::dot::*",
 ]
 
-# The filling of the hole before `wav-frame` (13 lines at most): functions
-# of rare use, a file created on the card and a WAV file opened.
 [[cluster]]
-name = "wav-fill"
+name = "tempo-run"
+at_lines = [29, 1]
 bins = ["firmware"]
+fits_with = ["play-pcm", "tempo-stretch"]
 symbols = [
-    "<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::create_entry::*",
-    "orpheus_codec_wav::header::parse",
-    "orpheus_codec_wav::header::finish",
-    "orpheus_codec_wav::stream_info",
+    "firmware::audio::tempo::run::*",
+    # Once per piece while stretching (DSP-96: the equaliser runs behind it).
+    "orpheus_dsp::chain::Chain<*>>::to16",
+    # 10-17 times per block, from the feeder (`Stretch::ready`, `shift`).
+    "<orpheus_dsp::stretch::Plan>::*",
 ]
 
 # The WAV, AIFF and AU decoder per block (2026-12-25), on `mp3-frame`'s
@@ -1070,9 +1080,9 @@ symbols = [
 # image of PG-4 it met `play-pcm` and `play-block` on up to 7 lines.
 [[cluster]]
 name = "wav-frame"
+at_lines = [8, 17]
 bins = ["firmware"]
 fits_with = ["play-pcm", "play-block", "play-fill"]
-starts_over = "mp3-frame"
 symbols = [
     "<orpheus_codec_wav::WavDecoder as orpheus_audio::decoder::Decoder>::decode",
     "<orpheus_codec_wav::WavDecoder>::walk",
@@ -1080,53 +1090,97 @@ symbols = [
     "orpheus_codec_wav::conv::*",
 ]
 
-# The filling of the hole before `vorbis-frame` (25 lines at most): what
-# Vorbis runs once a file or in a seek, the headers, the setup, the pages.
-[[cluster]]
-name = "vorbis-setup"
-bins = ["firmware"]
-symbols = [
-    "orpheus_codecs::open_vorbis",
-    "<orpheus_codec_vorbis::VorbisDecoder>::header_packets",
-    "<orpheus_codec_vorbis::VorbisDecoder>::load_setup",
-    "orpheus_codec_vorbis::setup::book",
-    "orpheus_codec_vorbis::setup::book::*",
-    "orpheus_codec_vorbis::setup::setup",
-    "orpheus_codec_vorbis::setup::floor",
-    "orpheus_codec_vorbis::setup::floor_order",
-    "orpheus_codec_vorbis::setup::residue",
-    "orpheus_codec_vorbis::setup::mapping",
-    "<orpheus_codec_vorbis::bits::Bits>::float32",
-    "orpheus_codec_vorbis::math::fill_quarter",
-    "orpheus_codec_vorbis::math::window",
-    "orpheus_ogg::sync_page",
-    "orpheus_ogg::crc_page_bytes",
-    "<orpheus_ogg::PageHeader>::parse",
-    "<orpheus_ogg::seek::Bisect>::step",
-    "<orpheus_ogg::ranges::Reader>::commit",
-    "orpheus_ogg::ranges::peek_packets",
-    "orpheus_ogg::ranges::header",
-]
-
 # The Vorbis decoder per packet (2026-12-25), on `mp3-frame`'s physical
 # lines. In no cluster before, so its place was chance: `step` and
 # `audio_packet` came to lie on `play-block`'s lines with a merge that did
 # not touch them, and Vorbis went from 192 to 288 MHz. The setup (once a
-# file) stays outside.
+# file) stays outside. 14 lines since DSP-96: the first four hold what runs
+# once per packet, over a refill, the time stretch and `play-bits`' MP3 and
+# 96 kHz parts.
 [[cluster]]
 name = "vorbis-frame"
+at_lines = [4, 17]
 bins = ["firmware"]
-fits_with = ["play-pcm", "play-block", "play-fill"]
-starts_over = "mp3-frame"
+fits_with = ["play-pcm", "play-block"]
 symbols = [
+    # Once per packet, on lines 4 to 6.
+    "orpheus_ogg::ranges::assemble",
+    "<orpheus_ogg::ranges::Reader>::commit",
+    "<orpheus_ogg::ranges::Reader>::next",
     "<orpheus_codec_vorbis::VorbisDecoder as orpheus_audio::decoder::Decoder>::decode",
-    "<orpheus_codec_vorbis::VorbisDecoder>::step",
     "<orpheus_codec_vorbis::VorbisDecoder>::finish_packet",
+    "<orpheus_codec_vorbis::VorbisDecoder>::step",
     "<orpheus_codec_vorbis::VorbisDecoder>::audio_packet",
     "<orpheus_codec_vorbis::setup::Book>::decode",
+    "<orpheus_codec_vorbis::setup::Book>::add_pairs",
     "<orpheus_codec_vorbis::bits::Bits>::read",
     "<orpheus_codec_vorbis::bits::Bits>::bit",
-    "orpheus_codec_vorbis::audio::line",
-    "orpheus_codec_vorbis::math::cs",
-    "<orpheus_ogg::ranges::Reader>::next",
+    "<orpheus_codec_vorbis::bits::Bits>::refill",
+    "orpheus_codec_vorbis::audio::*",
+    "orpheus_codec_vorbis::math::fft",
+    "orpheus_codec_vorbis::math::dct4",
 ]
+
+# The packets' table of an MP4 file (ALAC, AAC), beside `alac-frame`, which
+# it does not fit with the ten lines a decoder has. With it, for the free
+# end of line 6, what the time stretch runs once per block.
+[[cluster]]
+name = "mp4-track"
+bins = ["firmware"]
+at_lines = [5, 6]
+fits_with = ["play-pcm", "play-block", "alac-frame"]
+symbols = [
+    "<orpheus_mp4::track::Track>::next",
+    "<orpheus_mp4::track::Track>::done",
+    "firmware::audio::Apart<firmware::audio::tempo::block::*>::poll",
+]
+
+# The bit reader and the CRC of FLAC, ALAC and AAC.
+[[cluster]]
+name = "bit-reader"
+bins = ["firmware"]
+at_lines = [7, 7]
+fits_with = ["play-pcm", "play-block"]
+symbols = [
+    "<orpheus_audio::bits::BitReader>::*",
+    "orpheus_audio::crc::crc16",
+]
+
+# Whether the player keeps up (`orpheus_power::trial`): once per block above
+# 1x and in the first second of a file above 48 kHz. On the decoders' last
+# line, which MP3, Vorbis and Speex use.
+[[cluster]]
+name = "trial"
+bins = ["firmware"]
+at_lines = [17, 17]
+fits_with = ["play-pcm", "play-block"]
+symbols = ["firmware::audio::measure"]
+
+# The Speex decoder per frame (2026-12-25; in no cluster before: 1,641 line
+# loads/s, on all of `play-block`). Its 13 lines have two holes beside the
+# playback: 9-17 here, 4-7 in `speex-dsp`. The first two lines run once per
+# packet and meet `next_packet` (`opus-frame`), which does too.
+[[cluster]]
+name = "speex-frame"
+bins = ["firmware"]
+at_lines = [9, 17]
+fits_with = ["play-pcm", "play-block", "play-bits"]
+symbols = [
+    "<orpheus_codec_speex::SpeexDecoder as orpheus_audio::decoder::Decoder>::decode",
+    "<orpheus_codec_speex::SpeexDecoder>::take_packet",
+    "orpheus_codec_speex::nb_low",
+    "orpheus_codec_speex::sb::decode",
+    "orpheus_codec_speex::nb::read_mode",
+    "orpheus_codec_speex::nb::decode",
+    "<orpheus_codec_speex::bits::Bits>::*",
+    "orpheus_codec_speex::math::sqrt",
+    "orpheus_codec_speex::dsp::interp_pitch",
+]
+
+# Meets only `play-fill`, and in `play-bits` what Speex does not run.
+[[cluster]]
+name = "speex-dsp"
+bins = ["firmware"]
+at_lines = [4, 7]
+fits_with = ["play-pcm", "play-block", "speex-frame"]
+symbols = ["orpheus_codec_speex::dsp::*"]

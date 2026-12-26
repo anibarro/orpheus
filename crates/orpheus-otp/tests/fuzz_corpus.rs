@@ -23,6 +23,72 @@ fn otp_vault_corpus() {
     replay::replay("otp_vault", bodies::otp_vault);
 }
 
+#[test]
+fn otp_journal_corpus() {
+    replay::replay("otp_journal", bodies::otp_journal);
+}
+
+fn journal_seeds() -> Vec<(String, Vec<u8>)> {
+    let with = |flags: u8, ops: &[u8], img: &[u8]| {
+        let mut d = vec![flags, ops.len() as u8];
+        d.extend_from_slice(ops);
+        d.extend_from_slice(img);
+        d
+    };
+    let whole = vault_image(2, 0);
+    let mut torn = whole.clone();
+    torn[76..80].fill(0xFF);
+    let mut newer = whole.clone();
+    newer[4] = 2;
+    let mut both = whole.clone();
+    both.resize(SECTOR, 0xFF);
+    both.extend_from_slice(&vault_image(3, 0));
+    let mut v = vec![
+        ("journal-whole".to_string(), with(0, &[], &whole)),
+        ("journal-torn".to_string(), with(0, &[2, 5, 1, 9, 9, 9, 9, 9, 9, 9, 9, 9], &torn)),
+        ("journal-newer".to_string(), with(0, &[], &newer)),
+        ("both".to_string(), with(1, &[], &both)),
+        // Unreadable bytes, without the vault's mark and with it; a change
+        // cut in the first claim.
+        ("foreign".to_string(), with(2, &[6, 3, 0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9], &[0x5A; 64])),
+        ("cut-journal".to_string(), with(0, &[6, 3, 0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9], &[0x5A; 64])),
+        ("first-claim".to_string(), with(2, &[6, 2, 0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9], &[])),
+    ];
+    for cut in 0..14u8 {
+        let ops = [
+            6,
+            cut,
+            0x21 + cut,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            1,
+            cut,
+            0x43,
+            2,
+            15,
+            4,
+            9,
+            8,
+            7,
+            6,
+            5,
+            4,
+            3,
+            2,
+            1,
+        ];
+        v.push((format!("cut-{cut}"), with(0, &ops, &[])));
+    }
+    v
+}
+
 fn uri_seeds() -> Vec<(String, Vec<u8>)> {
     let mut v: Vec<(String, Vec<u8>)> = [
         "otpauth://totp/Example:alice@google.com?secret=JBSWY3DPEHPK3PXP&issuer=Example",
@@ -117,6 +183,13 @@ fn seeds() {
     let vs = vault_seeds();
     for (_, d) in &vs {
         bodies::otp_vault(d);
+    }
+    {
+        let js = journal_seeds();
+        for (_, d) in &js {
+            bodies::otp_journal(d);
+        }
+        replay::write_seeds("otp_journal", &js);
     }
     replay::write_seeds("otp_uri", &u);
     replay::write_seeds("otp_vault", &vs);

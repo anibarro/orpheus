@@ -859,6 +859,51 @@ HOTP (RFC 4226) and TOTP (RFC 6238): SHA-1, SHA-256, SHA-512; 6 or 8 digits;
   and are zeroised on lock, screen-off and before any reboot into ADFU
   (the RAM survives resets).
 
+*As built (OTP-2b, 2026-12-25). The first four points are in every
+firmware; passphrases need the feature `otp-entry`, off in the firmware:*
+
+* **Journal sector.** Every change of the vault rewrites its one sector; a
+  power cut in between lost all accounts. With a second sector
+  (`layout::full::VAULT_JOURNAL`, `0x7D9000`, the last of the full layout's
+  reserved region; lead's decision, 2026-12-25) the new contents are
+  first written, read back and committed there, then copied, then the
+  journal is erased. The next start finishes what a cut left; a start
+  without a cut before it writes nothing, and there is no migration. A cut
+  leaves the old vault or the new one, never neither, and no copy that the
+  old PIN or passphrase opens. The vault sector's format has not changed.
+  No journal in the dual-boot layout (that sector is slot A's there).
+* **Whose sector.** The journal is written only over a blank sector, one
+  that begins with our magic, or one proven ours. Anything else is left
+  alone: the change is written straight to the vault sector, as before, and
+  the log says `vault: 0x7D9000 is not ours`. The proof is a mark in
+  reserved bytes of the vault sector (`0x060`, `7D9000=J`). A change
+  programs it, without an erase, while the journal sector is blank or
+  begins with our magic, and before that sector is written or erased. A cut
+  in the journal's own erase or first word can leave any bytes; with the
+  mark they are a cut journal, and the next start erases them. Older images
+  do not read the mark, and lose it with every write of theirs; the next
+  change here sets it again.
+* **Older images** (the other slot) do not know the journal. After a cut
+  they find the old vault or the new one, or, if the cut fell between the
+  vault sector's erase and its commit word, say "Vault damaged"; a start of
+  this firmware then brings it back. Do not wipe it there: a vault that is
+  only wiped comes back too; one newly made there stays, and so does every
+  other change the older image makes (the journal names the vault it
+  replaces and is dropped if that is no longer there).
+* **The present PIN or passphrase** is asked for before another one can be
+  set (lead's decision, 2026-12-25), in the service, not only on the screen.
+  It counts as an unlock attempt, with the same delays; a wrong one locks
+  the vault. Wipe vault… does not ask: it is offered on the locked pad too.
+* **PIN ↔ passphrase** re-encrypts the vault under a new salt and key and is
+  offered only with the journal. The header's `kind` byte (there since OTP-1)
+  says which it is; a firmware without the feature shows a passphrase vault
+  as "made by a newer firmware" and leaves it alone.
+* The passphrase goes through the same PBKDF2-HMAC-SHA-256 with the default
+  6,000 iterations; calibration at set-up is not built (needs the player).
+* A record's nonce now also depends on its plaintext, so a write repeated
+  after a cut cannot reuse a nonce with other contents even if the entropy
+  pool was poor.
+
 ### 5.3 Time
 
 TOTP needs UTC within a few seconds. Sources: the developer channel's TIME
@@ -889,7 +934,7 @@ test session.
   keep old copies. Or the PROVISION request of the developer channel
   (`cargo xtask dev otp-add 'otpauth://…'`; only while the vault is
   unlocked, added after an on-screen confirmation). Or manual entry with the
-  Base32 keyboard (not built yet).
+  Base32 keyboard (OTP-2b, 05 §7.9; off in the firmware).
 * Output: on screen; typed over the USB keyboard interface (boot-protocol
   keyboard, so it also works in firmware set-up screens and full-disk-
   encryption prompts), digits as top-row or keypad usages (setting, for
@@ -906,8 +951,8 @@ test session.
   are decrypted one at a time on demand, and changes borrow 3.8 KiB of the
   frame buffer for the moment of the write (wiped after, screen redrawn).
   The key derivation runs to the end in one UI step (≈ 0.3 s at 144 MHz).
-  Device id for the KDF: a fixed label until the eFuse words can be read
-  without PMU writes (§5.2; changing it later needs a new vault).
+  Device id for the KDF: a fixed label, which stays (lead, 2026-12-25:
+  another would orphan existing vaults; SECURITY.md). The eFuse words cannot be read without PMU writes anyway.
 
 ### 5.5 Later, optional: FIDO U2F / CTAP2
 

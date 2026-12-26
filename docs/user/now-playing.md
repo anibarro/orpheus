@@ -3,8 +3,9 @@
 The screen of the playing track: the cover with the file's format beside
 it (type, sample rate, bit depth, bit rate) and its place in the queue;
 below them, on one line across the whole screen, the artist and the title,
-which scroll by when they are too long (they stay still, cut short with
-"…", when Settings › Display › Animations is off or in Battery saver);
+which scroll by three times when they are too long, then stay still, cut
+short with "…" (always still when Settings › Display › Animations is off
+or in Battery saver);
 then the progress bar and the time. Large text shows the title, artist and
 album in big letters instead of the cover.
 
@@ -60,7 +61,10 @@ dropout at the start of a track (known issue).
 * **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a
   piece. Very low notes can warble. MIDI files, stereo Opus files and a few
   very large FLAC files always play at 1.0× (no memory is left beside their
-  decoders); the menu shows that. New, not yet checked on the player
+  decoders); the menu shows that. A song that takes too much work to decode
+  at the speed you chose goes on at the nearest one that works: the player
+  says "Too fast, now 1.5×", and the menu shows it. The next song starts at
+  your speed again. New, not yet checked on the player
 
 ## Sound
 

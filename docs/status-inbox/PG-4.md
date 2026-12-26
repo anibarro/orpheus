@@ -5,9 +5,9 @@ Design and as-built description: docs/plan/02-architecture.md §3.7.
 ## What was done
 
 * **Code banks.** The last 16 of the 128 code pages are a window that up to 15
-  groups of code share. Five are used: `books`, `games`, `pictures`, `system`
-  (authenticator, updates, storage care, USB Drive, Bluetooth and clock
-  screens, steps) and `dev` (the developer channel's tests).
+  groups of code share. Six are used: `books`, `games`, `pictures`, `auth`
+  (authenticator, vault, USB keyboard), `system` (updates, storage care, USB
+  Drive, Bluetooth and clock screens, steps) and `dev` (the developer channel's tests).
 * **On in the firmware now**: `playlists`, `wavpack`, `ape`, `alac`, `aac`,
   `mp4`, `speed`, `photos`. Still off: `jack` with `ir` (see below), `remote`
   and `usb-audio`.
@@ -83,6 +83,112 @@ handed to the picture scaler, 160 for the test picture, in the card task.
 Limits of the count: the host inlines differently, and code that only the
 firmware has is not in it (reading aloud: one change per pass, by reading).
 
+## Places in the code cache (2026-12-26)
+
+On `29847454` of `wp/device`. Host and link only; the player's figures come
+from the device worker.
+
+* **A cluster names its lines** (`at_lines` in hot.toml, first and last). The
+  build fails when it grows past them or when more than 16 KB stay empty
+  before it; what lies between two clusters is filled with loose code. The
+  four filling clusters are gone.
+* **Clear of `play-pcm` (18–22) and `play-block` (23–1)**: every decoder but
+  Opus and AAC, which do not fit beside them. New: `speex-frame` and
+  `speex-dsp`, `mp4-track`; Vorbis with its two functions per packet. The
+  other decoders start on line 8 and no longer meet a refill of the ring.
+* **The time stretch** (8 lines) has no clear place: its inner loops are on
+  5–7, the feeder on 29–1 over the part of `play_file` that opens a file.
+  Budgets: 3,072 B (2,974 used) and 5,120 B (4,956 used).
+* **After the first measurement on the player** (nearly all rows better, FLAC
+  with the equaliser on worse, 96 kHz FLAC given up): `FlacDecoder::metadata`
+  was called in every block and lay on `Ditherer::quantize`'s line 6.
+  `decode` now asks first, and `quantize` is on lines 2–3, where it also no
+  longer meets Vorbis, Speex and the time stretch. `orpheus_dsp::decimate`
+  (88.2/96 kHz only) is on 4–6. Not yet measured again.
+* **`flac-frame`** has 8,438 of 10,240 B: 1,802 B free.
+* **`play-bits`** (2–6) also holds the header reads of a block, MP3's header
+  parser and `orpheus_dsp::decimate`; 184 B are free.
+
+| | `29847454` | With the places |
+|---|---|---|
+| Room for code | 48,136 B | 66,124 B |
+| Common code pages (112) | 107, 5 free | 104, 8 free |
+| Left empty in the code window | 10,240 B | 0 |
+| Resident, `.bss`, stack margin | 59,296 B, 139,752 B, 13,388 B | the same |
+
+**Per-block check** (`cargo xtask per-block`, in `stack --check`; 07 §5.6): a
+list, counted on the host, of what 30 cases run per block; no two functions
+of one block may lie on one line. A merge that moves
+such a function, or adds one nobody has counted, now fails at the desk. It
+found five functions without a place (FLAC's and ALAC's bit reader,
+`element_done`, `Track::done`, `Plan::within`, which runs 10 to 17 times per
+block) and gave them one. Exceptions with reasons: Opus, AAC, `play_midi`,
+the level display; small functions that share a line.
+
+`wav-fill` had cost 7 KB: it held `create_entry` (7,780 B, `[cold]`) in the
+code window.
+
+## Step 1: the bank `auth` (2026-12-26)
+
+With `wp/otp2` at `89b76b5c` (the vault's journal always on; `otp-entry` a
+feature, off), `integration-2026-12` at `561f5d89` and `wp/device` at
+`c99e1b92`. The authenticator, its vault and the USB keyboard left `system`.
+
+| | Bytes | Pages of 16 |
+|---|---|---|
+| `auth` | 46,950 | 6 |
+| `system` | 49,534 | 7 |
+
+| | Before (`76ea3b41`) | Step 1 |
+|---|---|---|
+| Room for code | 66,124 B | 65,926 B |
+| Common code pages free | 8 | 8 |
+| Resident | 59,296 B | 59,408 B |
+| `.bss` | 139,752 B | 139,752 B |
+| Stack margin | 13,388 B | 13,604 B |
+| Slot | 1,810,432 B | 1,818,624 B |
+
+**The journal and an erased NOR.** Its code is all in the bank `auth`. What
+runs between the erase or program command and the chip's "ready" is
+`atj2157_hal::nor`, with interrupts masked. That module is a root of
+`check-resident`: all code and constants it reaches are resident, or the
+build's check fails. A page fault cannot happen while the NOR is busy,
+whatever bank the caller is in.
+
+`bank-run` runs SHA-1 (`auth`) and SHA-256 (`system`) to their end in the
+emulator, interrupted at each of the first 60 instructions and at random ones
+after them.
+
+## Merge of `wp/dsp96` at `59301f24` (2026-12-26)
+
+Placement in `hot.toml` for what DSP-96 changed:
+
+| Cluster | Lines | Bytes | What is new |
+|---|---|---|---|
+| `play-block` | 23 to 1 | 11,032 of 11,264 | the trial's state is out of the loop |
+| `trial` (new) | 17 | 1,000 of 1,024 | `measure`: per block above 1×, and in the first second above 48 kHz |
+| `vorbis-frame` | 4 to 17 | 14,264 of 14,336 | the new transform, `Book::add_pairs`, `Bits::refill` |
+| `flac-frame` | from 8 | 8,106 | `FlacDecoder::parts`, frames above 14 KiB |
+| `mp4-track` | 5 to 6 | 1,980 of 2,048 | `tempo::block`, once per block of the time stretch |
+| `bit-reader` (new) | 7 | 1,010 of 1,024 | the bit reader and CRC of FLAC, ALAC, AAC |
+
+`tempo::block` shares a line with the middle of `tempo-stretch`, once per
+block: `tempo-run` has no room for it (`[[share]]` in
+`tests/per-block/rules.toml`).
+
+| | Step 1 | With DSP-96 |
+|---|---|---|
+| Room for code | 65,926 B | 71,782 B |
+| Common code pages free | 8 | 8 |
+| Resident | 59,408 B | 59,480 B |
+| `.bss` | 139,752 B | 139,952 B |
+| Stack margin | 13,604 B | 13,068 B |
+| Slot | 1,818,624 B | 1,810,432 B |
+
+Outside every cluster, each call site read: `track_starts` (once a track),
+`try_out` (another sound or speed), `slow_down`, `slower`, `refused`,
+`damaged` (a trial that failed, damaged data), `PcmOut::new`.
+
 ## Per codec
 
 No decoder code is in a bank, cold parts included: MP3, FLAC, WAV, Vorbis,
@@ -144,7 +250,7 @@ targets, ASan, coverage, the browser build. Nothing ran on a player.
 4. Playlists with music playing: a big folder into a list, screen and USB
    responsive, no watchdog reset; then a list played, Delete file….
 5. `dev update` onto the inactive slot, and the on-player Update screen with
-   music playing: both run from the bank `system` while the NOR is erased.
+   music playing: both run from the bank `system` between the NOR's erases.
 6. The first start: the library is built again (version 3), so that `.m4a`
    files get their tags. Note how long it takes on the owner's card, with and
    without music playing. "Recently added" is by file date afterwards.

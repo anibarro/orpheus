@@ -207,6 +207,9 @@ pub struct Media {
     /// the card needs this many ms to say so. (Elsewhere the simulator
     /// answers at once; the player never does.)
     pub empty_after_ms: Option<u64>,
+    /// Set: a folder's listing comes in pieces of this many entries, one in
+    /// 100 ms, and stays unsorted: the player's while music plays.
+    pub list_piece: Option<u32>,
     /// The card task cannot answer the text viewer (a failed read, or the
     /// profiler has the memory the window goes through): requests are lost.
     pub text_lost: bool,
@@ -286,6 +289,8 @@ pub struct Media {
     /// The current track plays at 1× only: what the audio output found (the
     /// browser build), else as far as its kind says (`fixed_speed`).
     pub fixed: Option<bool>,
+    /// The most percent the current track plays at (`set:speedcap`; 0: any).
+    pub speed_cap: u8,
     /// The sound at the position (stereo, 64 ms), from the audio output.
     pub heard: Option<Vec<i16>>,
     hold: std::cell::Cell<orpheus_dsp::spectrum::Hold>,
@@ -351,6 +356,7 @@ impl Media {
             win0: 0,
             pending_win: None,
             empty_after_ms: None,
+            list_piece: None,
             text_lost: false,
             empty_left: None,
             empty_list: LibList::Artists,
@@ -395,6 +401,7 @@ impl Media {
             speed: 100,
             pos_frac: 0,
             fixed: None,
+            speed_cap: 0,
             heard: None,
             hold: std::cell::Cell::default(),
         }
@@ -506,7 +513,11 @@ impl Media {
     /// The speed the current track plays at, percent.
     #[must_use]
     pub fn speed(&self) -> u16 {
-        if self.fixed_speed() { 100 } else { self.speed }
+        match (self.fixed_speed(), self.speed_cap) {
+            (true, _) => 100,
+            (_, 0) => self.speed,
+            (_, cap) => self.speed.min(u16::from(cap)),
+        }
     }
 
     /// The automatic bookmarks (path, ms), the most recently left last.
@@ -696,6 +707,9 @@ impl Media {
         self.rows = rows;
         self.filter = filter;
         self.listing = Listing { dir, count, sorted: !big, complete: true };
+        if self.list_piece.is_some() {
+            self.listing = Listing { dir, count: 0, sorted: false, complete: false };
+        }
         self.win0 = 0;
         self.pending_win = None;
         self.listing
@@ -1457,6 +1471,13 @@ impl Media {
             self.win0 = w;
             self.data(data::BROWSE);
         }
+        if let Some(n) = self.list_piece.filter(|_| !self.listing.complete) {
+            let all = u32::try_from(self.rows.len()).unwrap_or(u32::MAX);
+            let steps = u32::try_from(ms.div_ceil(100)).unwrap_or(1);
+            self.listing.count = self.listing.count.saturating_add(n * steps).min(all);
+            self.listing.complete = self.listing.count == all;
+            self.data(data::BROWSE);
+        }
         if let Some(left) = self.empty_left.filter(|l| *l > 0) {
             self.empty_left = Some(left.saturating_sub(ms));
             if left <= ms {
@@ -1501,6 +1522,7 @@ impl Media {
             buffer_pct: 87,
             cpu_pct: 23,
             fixed_speed: self.fixed_speed(),
+            max_speed: self.speed_cap,
             art: self.art_for.map_or(0, |s| s.max(1)),
         }
     }

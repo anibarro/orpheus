@@ -669,56 +669,66 @@ fn pause_fades_out_and_in_over_60_ms() {
     assert_eq!(run16(&mut c, &x[..2 * 4410], 441), &x[..2 * 4410]);
 }
 
-/// `process_to16` (the way into the time stretch) is `process` on a copy:
-/// the same samples for 16-bit and wider sources, with stages on, through
-/// the decimator, in buffers of any size and alignment.
+/// `to16` (the way into the time stretch) is the source in 16 bits at the
+/// output rate and nothing else, whatever stages are on, in buffers of any
+/// size; `after_stretch` then does what `process` does behind the decimator,
+/// and leaves the samples alone when no stage is on.
 #[test]
-fn process_to16_is_process_on_a_copy() {
+fn to16_and_after_stretch_are_process_in_two() {
     let x = music16(6000, 5);
     let wide: Vec<i32> = x.iter().map(|&v| (i32::from(v) << 16) | 0x5A00).collect();
-    let chain = |fmt: Format| {
-        let mut c = Chain::new(OutWidth::Bits16, false);
-        c.set_format(fmt).unwrap();
-        c.set_bass(600);
-        c
-    };
     let hi = Format { rate: 96_000, ..FMT24 };
-    for fmt in [FMT16, FMT24, hi] {
-        for (len, skip) in [(700usize, 0usize), (701, 1), (333, 0), (5, 1)] {
-            let (mut a, mut b) = (chain(fmt), chain(fmt));
-            let (mut src16, mut src32) = (x.clone(), wide.clone());
-            let src = if fmt.kind == SampleKind::I16 {
-                PcmBlock::I16(&mut src16)
-            } else {
-                PcmBlock::I32(&mut src32)
+    for (fmt, bass) in [(FMT16, 600), (FMT24, 600), (hi, 600), (FMT16, 0), (FMT24, 0), (hi, 0)] {
+        for len in [700usize, 333, 90, 5] {
+            let chain = || {
+                let mut c = Chain::new(OutWidth::Bits16, false);
+                c.set_format(fmt).unwrap();
+                c.set_bass(bass);
+                c.reset();
+                c
             };
-            let mut buf = vec![0i16; len + skip];
-            let (mut at, mut out) = (0, 0);
+            let mut a = chain();
+            let (mut src16, mut src32) = (x.clone(), wide.clone());
+            let i16s = fmt.kind == SampleKind::I16;
+            let src = if i16s { PcmBlock::I16(&mut src16) } else { PcmBlock::I32(&mut src32) };
+            let mut buf = vec![0i16; len];
+            let (mut at, mut front) = (0, Vec::new());
             loop {
-                let (used, made) = a.process_to16(&src, at, &mut buf[skip..]);
+                let (used, made) = a.to16(&src, at, &mut buf);
                 if used == 0 {
                     break;
                 }
                 assert!(used % 2 == 0 && made <= used);
-                let want: Vec<i16> = if fmt.kind == SampleKind::I16 {
-                    let mut v = x[at..at + used].to_vec();
-                    let n = b.process(&mut PcmBlock::I16(&mut v));
-                    v[..n].to_vec()
-                } else {
-                    let mut v = wide[at..at + used].to_vec();
-                    let n = b.process(&mut PcmBlock::I32(&mut v));
-                    v[..n].iter().map(|&s| (s >> 16) as i16).collect()
-                };
-                assert_eq!(&buf[skip..skip + made], &want[..], "{fmt:?} {len} at {at}");
+                front.extend_from_slice(&buf[..made]);
                 at += used;
-                out += made;
             }
-            // A buffer without room for one wide frame takes nothing.
-            if at > 0 || len > 5 {
-                assert_eq!(at, x.len(), "{fmt:?} {len}");
-                let div = if fmt.rate == 96_000 { 2 } else { 1 };
-                assert!(out.abs_diff(x.len() / div) <= 2, "{fmt:?} {len}: {out}");
+            assert_eq!(at, x.len());
+            if i16s {
+                assert_eq!(front, x);
+            } else if fmt.rate == 48_000 {
+                let want: Vec<i16> =
+                    wide.iter().map(|&v| (((v >> 4) + 2048) >> 12).min(32767) as i16).collect();
+                assert_eq!(front, want);
+            } else {
+                assert_eq!(front.len(), x.len() / 2);
             }
+            let mut got = front.clone();
+            for s in got.chunks_mut(2 * 123) {
+                a.after_stretch(s);
+            }
+            if bass == 0 {
+                assert_eq!(got, front, "no second dither");
+                continue;
+            }
+            // A chain of 16-bit samples at the output rate.
+            let mut b = Chain::new(OutWidth::Bits16, false);
+            b.set_format(Format { rate: if fmt.rate == 96_000 { 48_000 } else { fmt.rate }, ..FMT16 })
+                .unwrap();
+            b.set_bass(bass);
+            b.reset();
+            let mut want = front;
+            b.process_i16(&mut want);
+            assert_eq!(got, want, "{fmt:?} {len}");
         }
     }
 }

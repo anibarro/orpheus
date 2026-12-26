@@ -383,6 +383,7 @@ scrambled resource; the NOR driver reads it with the hardware descrambler on.
 | `0x200000–0x3FFFFF` | slot B (2 MiB; the updater writes the inactive slot) |
 | `0x400000–0x63FFFF` | resources: font pack generated from an open font (GNU Unifont, same 33-byte record format), language packs, wallpapers |
 | `0x640000–0x7CFFFF` | reserved |
+| `0x7D9000–0x7D9FFF` | the vault's journal (OTP-2b, 06 §5.2; only over a blank sector or its own, by its magic or the vault's mark) |
 | `0x7D0000–0x7DEFFF` | settings, vault, step history |
 | `0x7DF000–0x7DFFFF` | stage 2 |
 | `0x7E0000–0x7FFFFF` | spare |
@@ -750,9 +751,15 @@ interleaved in `AnyDecoder::decode`). Clusters `mp3-frame` (11 lines) +
 `play-fill`. Before: `play-block` was 77 lines and its MP3 frame lines
 shared physical lines with the PCM push loop's.
 
-2026-12-25: `play-bits` (2 lines, in the hole before `alac-frame`) holds the
-small functions of every block that had no cluster or lay on the decoders'
-lines, `wav-frame` (7) the WAV decoder. Every decoder's per-block code has a
+2026-12-25: `play-bits` (5 lines, 2–6) holds the small functions of every
+block that had no cluster or lay on the decoders' lines, and the decimation
+from 88.2/96 kHz; `wav-frame` (7), `vorbis-frame` (12) and `speex-frame` with
+`speex-dsp` (9 + 4) those decoders. Clusters name their physical line
+(`at_lines`): the decoders start on 8 (Vorbis on 6), `play-pcm` is 18–22,
+`play-block` 23–1, `play-fill` 2–7. The time stretch, 8 lines, has no place
+clear of all of them: its inner loops are on 5–7 (`tempo-stretch`), its
+feeder on 29–1 (`tempo-run`), over the part of `play_file` that opens a
+file. Every decoder's per-block code has a
 cluster clear of `play-pcm` and `play-block`, or a reason in
 `pagelink::DECODERS_ALONE`; `stack --check` looks at the built layout.
 

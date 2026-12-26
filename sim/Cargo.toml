@@ -13,8 +13,8 @@ window = ["dep:minifb"]
 
 [dependencies]
 orpheus-dsp = { path = "../crates/orpheus-dsp" }
-orpheus-ui = { path = "../crates/orpheus-ui", features = ["screen-reader"] }
-orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "game-sound", "books", "midi", "seq", "jack", "photos", "ir", "playlists", "sound-card", "remote", "screen-reader", "read-aloud", "speed", "voice-rec"] }
+orpheus-ui = { path = "../crates/orpheus-ui", features = ["screen-reader", "text-trace"] }
+orpheus-apps = { path = "../crates/orpheus-apps", features = ["games", "salvo", "bricks", "game-sound", "books", "midi", "seq", "jack", "photos", "ir", "playlists", "sound-card", "remote", "screen-reader", "read-aloud", "speed", "voice-rec", "otp-entry"] }
 # The screen reader's speech (A11Y-1): text to 16 kHz audio.
 orpheus-tts = { path = "../crates/orpheus-tts" }
 orpheus-books = { path = "../crates/orpheus-books" }

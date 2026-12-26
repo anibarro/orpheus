@@ -54,6 +54,9 @@ pub mod full {
     pub const RESOURCES_SIZE: u32 = 0x0024_0000;
     /// Reserved up to the settings store (the old dual-boot slot lies here).
     pub const RESERVED: u32 = 0x0064_0000;
+    /// The vault's journal sector (OTP-2b), the last of the reserved
+    /// region. Only in this layout: in the dual one it is slot A's.
+    pub const VAULT_JOURNAL: u32 = 0x007D_9000;
     /// One past the last byte orpheus may write (the vendor data above is
     /// kept).
     pub const FREE_END: u32 = 0x007E_0000;
@@ -108,6 +111,9 @@ mod tests {
         assert_eq!(full::RESOURCES + full::RESOURCES_SIZE, full::RESERVED);
         const { assert!(full::RESERVED <= dual::SETTINGS) };
         assert_eq!(full::FREE_END, dual::FREE_END);
+        assert_eq!(full::VAULT_JOURNAL + dual::VAULT_SIZE, dual::SETTINGS);
+        const { assert!(full::VAULT_JOURNAL >= full::RESERVED) };
+        assert!(full_writable(full::VAULT_JOURNAL, dual::VAULT_SIZE));
         assert!(!full_writable(0, 0x1000));
         assert!(!full_writable(0xFFF, 2));
         assert!(full_writable(0x1000, 0x1000));

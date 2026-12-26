@@ -159,6 +159,8 @@ pub mod tag {
     pub const OTP: u16 = 0x100;
     /// Playlists: `playlist_event` in the low byte.
     pub const LISTS: u16 = 0x200;
+    /// Nothing to fetch: the player's state changed ([`super::player_changed`]).
+    pub const PLAYER: u16 = 0x300;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -556,6 +558,12 @@ impl TextWin {
         TextWin { file: FileRef { dir: 0, index: 0 }, offset: u32::MAX, len: 0, buf: [0; TEXT_WIN] };
 }
 
+/// [`PlayerSnap::say`]: a file was skipped for its Monkey's Audio level, or
+/// for a sample rate too high for the player. From 100 on: the speed
+/// (percent) a track goes on at.
+pub const SAY_APE: u8 = orpheus_apps::services::player_event::APE_LEVEL as u8;
+pub const SAY_RATE: u8 = orpheus_apps::services::player_event::RATE as u8;
+
 #[derive(Clone, Copy)]
 pub struct PlayerSnap {
     pub source: Source,
@@ -580,6 +588,9 @@ pub struct PlayerSnap {
     /// The time stretch has no room beside this decoder (`audio::tempo`).
     #[cfg(feature = "speed")]
     pub fixed_speed: bool,
+    /// The most percent this track plays at (`audio::slow_down`; 255: any).
+    #[cfg(feature = "speed")]
+    pub speed_cap: u8,
     /// Average bit rate, kbit/s (`orpheus_apps::services::average_kbps`).
     pub kbps: u16,
     pub a_ms: Option<u32>,
@@ -588,8 +599,10 @@ pub struct PlayerSnap {
     pub sleep_min: Option<u16>,
     /// Counts sleep timers that ran out (the UI then resets the setting).
     pub sleep_fired: u16,
-    /// Counts Monkey's Audio files skipped for their level.
-    pub ape_level: u8,
+    /// Changes when the user is to hear something about a track
+    /// ([`PlayerSnap::say`]), and what (`services::player_event`).
+    pub said: u8,
+    pub said_what: u8,
     /// `title` can be resumed (offered while idle).
     pub resume: bool,
     /// Changes when the queue or its order changes (Up-next window).
@@ -626,6 +639,29 @@ impl PlayerSnap {
         }
     }
 
+    #[cfg_attr(not(feature = "speed"), allow(clippy::unused_self, clippy::needless_pass_by_ref_mut))]
+    pub fn cap_speed(&mut self, _cap: u8) {
+        #[cfg(feature = "speed")]
+        {
+            self.speed_cap = _cap;
+        }
+    }
+
+    /// The most percent this track plays at; 255: any.
+    #[must_use]
+    pub const fn max_speed(&self) -> u8 {
+        #[cfg(feature = "speed")]
+        return self.speed_cap;
+        #[cfg(not(feature = "speed"))]
+        0xFF
+    }
+
+    /// Tell the user `what` (`services::player_event`).
+    pub fn say(&mut self, what: u8) {
+        self.said = self.said.wrapping_add(1);
+        self.said_what = what;
+    }
+
     pub const IDLE: PlayerSnap = PlayerSnap {
         source: Source::Idle,
         position_ms: 0,
@@ -644,12 +680,15 @@ impl PlayerSnap {
         bits: 0,
         #[cfg(feature = "speed")]
         fixed_speed: false,
+        #[cfg(feature = "speed")]
+        speed_cap: 0xFF,
         kbps: 0,
         a_ms: None,
         b_ms: None,
         sleep_min: None,
         sleep_fired: 0,
-        ape_level: 0,
+        said: 0,
+        said_what: 0,
         resume: false,
         qgen: 0,
         bm_gen: 0,
@@ -778,6 +817,15 @@ pub fn set_focus(f: Option<FileRef>) {
 
 pub fn player_update(f: impl FnOnce(&mut PlayerSnap)) {
     critical_section::with(|cs| f(&mut PLAYER.borrow(cs).borrow_mut()));
+}
+
+/// [`player_update`] for what a screen shows at once (another track, pause,
+/// the end, a seek, the art): the UI may rest for a second
+/// (`orpheus_ui::shell::rest_ms`) and is woken for it. Not for each block.
+/// With its queue full it is about to look anyway.
+pub fn player_changed(f: impl FnOnce(&mut PlayerSnap)) {
+    player_update(f);
+    ready(tag::PLAYER);
 }
 
 // ------------------------------------------------------------ player glue
@@ -1381,7 +1429,7 @@ impl Server {
             self.art_gen = self.art_gen.wrapping_add(1).max(1);
         }
         let g = if art.is_some() { self.art_gen } else { 0 };
-        player_update(|p| p.art = g);
+        player_changed(|p| p.art = g);
     }
 
     async fn browse(
@@ -2669,7 +2717,7 @@ impl Server {
             {
                 let title = Name::title(e.name());
                 self.can_resume = true;
-                player_update(|p| p.title = title);
+                player_changed(|p| p.title = title);
             }
         }
         self.publish();

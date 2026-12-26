@@ -68,3 +68,33 @@ fn ring_and_whole_file_agree() {
 fn struct_size() {
     std::eprintln!("VorbisDecoder {} B", core::mem::size_of::<VorbisDecoder<'_>>());
 }
+
+/// The block output in runs is the sample-by-sample formula: every pair of
+/// block sizes, from every place on.
+#[test]
+fn runs_are_the_formula() {
+    let slope: Vec<f32> = (0..64).map(|i| (i as f32 + 0.5) / 64.0).collect();
+    for (n, m) in [(256usize, 256usize), (256, 128), (128, 256), (128, 128)] {
+        let u: Vec<f32> = (0..n / 2).map(|i| ((i * 7919) % 97) as f32 / 97.0 - 0.5).collect();
+        let v: Vec<f32> = (0..m / 2).map(|i| ((i * 6421) % 89) as f32 / 89.0 - 0.5).collect();
+        for t in 0..n {
+            let mut out = [0i16; 300];
+            let made = audio::flat(out.iter_mut(), audio::run(&u, n, t));
+            assert!(made > 0 && made <= n - t);
+            for (i, &o) in out[..made].iter().enumerate() {
+                assert_eq!(o, audio::sample(audio::y(&u, n, t + i)));
+            }
+            for at in 0..64 {
+                let tp = m / 2 + (t + at) % (m / 2);
+                let mut out = [0i16; 300];
+                let (a, b) = (audio::run(&u, n, t), audio::run(&v[..m / 4], m, tp));
+                let made = audio::overlap(out.iter_mut(), a, b, &slope[at..], &slope[..64 - at]);
+                assert!(made > 0 || t >= 3 * n / 4, "n {n} m {m} t {t} tp {tp}");
+                for (i, &o) in out[..made].iter().enumerate() {
+                    let (x, y) = (audio::y(&u, n, t + i), audio::y(&v, m, tp + i));
+                    assert_eq!(o, audio::sample(slope[at + i] * x + slope[63 - at - i] * y));
+                }
+            }
+        }
+    }
+}

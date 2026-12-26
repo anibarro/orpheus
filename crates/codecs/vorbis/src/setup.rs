@@ -625,6 +625,24 @@ impl Book {
         }
         let tree = nodes.get(self.nodes as usize..(self.nodes + self.nnodes) as usize)?;
         let mut node = 0usize;
+        // No code is longer than 32 bits.
+        if let Some(mut w) = b.peek32() {
+            for n in 1..=32 {
+                let child = tree.get(node)?[(w & 1) as usize];
+                w >>= 1;
+                if child == 0 || child & LEAF != 0 || n == 32 {
+                    b.skip(n);
+                }
+                if child == 0 {
+                    break;
+                }
+                if child & LEAF != 0 {
+                    return Some(u32::from(child & !LEAF));
+                }
+                node = usize::from(child);
+            }
+            return None;
+        }
         for _ in 0..32 {
             let child = tree.get(node)?[usize::from(b.bit())];
             if b.eop || child == 0 {
@@ -638,22 +656,75 @@ impl Book {
         None
     }
 
+    /// [`decode`](Self::decode) and [`vq`](Self::vq) for a partition of two
+    /// interleaved channels, a whole number of entries of even length: `l`
+    /// and `r` hold as many samples of it. `None`: invalid code or end of
+    /// packet.
+    #[inline(never)]
+    pub(crate) fn add_pairs(
+        &self,
+        nodes: &[[u16; 2]],
+        vals: &[u16],
+        b: &mut Bits<'_>,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) -> Option<()> {
+        let v = vals.get(self.vals as usize..(self.vals + self.nvals) as usize).unwrap_or(&[]);
+        let (n, dims) = (self.nvals.max(1), usize::from(self.dims).max(2));
+        let (delta, min) = (self.delta, self.min);
+        for (l, r) in l.chunks_exact_mut(dims / 2).zip(r.chunks_exact_mut(dims / 2)) {
+            let mut e = self.decode(nodes, b)?;
+            let at = e as usize * dims;
+            let mut digit = || {
+                let rest = e / n;
+                let x = v.get((e - rest * n) as usize).copied();
+                e = rest;
+                x
+            };
+            if self.lookup == 1 {
+                for (l, r) in l.iter_mut().zip(r) {
+                    if let Some(x) = digit() {
+                        *l += f32::from(x) * delta + min;
+                    }
+                    if let Some(x) = digit() {
+                        *r += f32::from(x) * delta + min;
+                    }
+                }
+            } else {
+                let v = v.get(at..).unwrap_or(&[]).as_chunks::<2>().0;
+                for ((l, r), x) in l.iter_mut().zip(r).zip(v) {
+                    *l += f32::from(x[0]) * delta + min;
+                    *r += f32::from(x[1]) * delta + min;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Whether [`add_pairs`](Self::add_pairs) does a partition of `len`.
+    #[inline]
+    pub(crate) fn pairs(&self, len: usize) -> bool {
+        let dims = usize::from(self.dims);
+        dims >= 2 && dims.is_multiple_of(2) && len.is_multiple_of(dims) && self.seq_p == 0
+    }
+
     /// Call `f(j, value)` for each of the `dims` components of VQ entry `e`.
     #[inline]
     pub(crate) fn vq(&self, vals: &[u16], e: u32, mut f: impl FnMut(usize, f32)) {
         let Some(v) = vals.get(self.vals as usize..(self.vals + self.nvals) as usize) else { return };
         let mut last = 0.0f32;
         if self.lookup == 1 {
+            // The digits of `e` to the base `n`, the lowest first.
             let n = self.nvals.max(1);
-            let mut div = 1u32;
+            let mut e = e;
             for j in 0..usize::from(self.dims) {
-                let idx = (e / div) % n;
-                let x = f32::from(v[idx as usize]) * self.delta + self.min + last;
+                let rest = e / n;
+                let x = f32::from(v[(e - rest * n) as usize]) * self.delta + self.min + last;
                 if self.seq_p != 0 {
                     last = x;
                 }
                 f(j, x);
-                div = div.saturating_mul(n);
+                e = rest;
             }
         } else {
             let base = e as usize * usize::from(self.dims);

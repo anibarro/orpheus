@@ -1004,7 +1004,9 @@ dependencies = [
  "md-5",
  "orpheus-audio",
  "orpheus-codecs",
+ "orpheus-dsp",
  "orpheus-meta",
+ "orpheus-midi",
  "orpheus-mp4",
  "orpheus-ogg",
  "proptest",
@@ -1438,6 +1440,8 @@ name = "orpheus-ui"
 version = "0.1.0"
 dependencies = [
  "embedded-graphics-core",
+ "proptest",
+ "zeroize",
 ]
 
 [[package]]

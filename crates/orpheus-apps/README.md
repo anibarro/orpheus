@@ -237,8 +237,8 @@ Icons: 15 × 144 B rodata.
 Home order editing (only visibility); wallpaper choice; Diagnostics and
 firmware update show a "not available yet" notice; the Lock screen shows a
 numeric date (no month names yet); the 120 ms screen slide animation.
-Files: Rename…, New folder… and Add to playlist… wait for `TextEntry`
-(UI-6) and playlists; Mount on USB… for USB Drive (UI-6); properties do
+Files: Rename…, New folder… and Add to playlist… are to use `TextEntry`
+(OTP-2b, `Charset::FileName`) and wait for playlists; Mount on USB… for USB Drive (UI-6); properties do
 not show tags yet. Music: the tag-library lists (Artists, Albums, Songs,
 Genres, Playlists, Recently added) and "Go to album/artist" wait for the
 library index (04 §6.4); playlists open a notice; the folder stack is the

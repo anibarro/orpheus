@@ -599,6 +599,7 @@ impl Player {
         if failed {
             self.cancel_prefetch(out);
         } else {
+            self.failures = 0;
             self.auto_done(store);
         }
         // Repeat-one after a failure would retry the same broken file.
@@ -648,6 +649,11 @@ impl Player {
     pub fn position(&mut self, frame: u64, out: &mut Actions) {
         let Some(c) = &mut self.cur else { return };
         c.frame = frame;
+        // It plays (a track the player cannot decode in time is given up in
+        // its first second, after it was opened).
+        if frame >= 2 * u64::from(c.rate) {
+            self.failures = 0;
+        }
         if let (Some(a), Some(b)) = self.ab
             && frame >= b
         {
@@ -670,7 +676,6 @@ impl Player {
                     c.rate = rate;
                     c.frames = frames;
                 }
-                self.failures = 0;
                 self.state = if self.open_paused { State::Paused } else { State::Playing };
                 match self.start_at.take() {
                     Some(0) => {}

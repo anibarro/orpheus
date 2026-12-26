@@ -35,7 +35,8 @@ const LIMIT_ONES: u32 = 16;
 pub(crate) struct Bits<'a> {
     cur: &'a [u8],
     next: &'a [u8],
-    /// Bit buffer and the bits in it (25–32 after [`Bits::fill`]).
+    /// Bit buffer and the bits in it (25–32 after [`Bits::fill`]). Above
+    /// them lies nothing or what comes next in the data.
     pub sr: u32,
     pub bc: u32,
     /// Filler bits put in after the end.
@@ -61,6 +62,25 @@ impl<'a> Bits<'a> {
     /// endless unary code, which ends the block as corrupt).
     #[inline]
     fn fill(&mut self) {
+        if self.bc > 24 {
+            return;
+        }
+        if let Some(w) = self.cur.first_chunk::<4>() {
+            // As many whole bytes as fit; the bits of the next one that come
+            // along are the same when it is taken.
+            self.sr |= u32::from_le_bytes(*w) << self.bc;
+            let n = (32 - self.bc) / 8;
+            self.cur = self.cur.get(n as usize..).unwrap_or(&[]);
+            self.bc += 8 * n;
+            return;
+        }
+        self.fill_slowly();
+    }
+
+    /// [`Bits::fill`] at the end of a range.
+    #[cold]
+    #[inline(never)]
+    fn fill_slowly(&mut self) {
         while self.bc <= 24 {
             if self.cur.is_empty() {
                 self.cur = core::mem::take(&mut self.next);

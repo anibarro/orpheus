@@ -936,11 +936,26 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             // The timer or an alarm rings: the alert goes over whatever
             // is shown (an older alert under it closes itself).
             ServiceEvent::Other { kind: other::TOOLS, value: tools_event::ALERT } => Nav::Push(ALERT, Arg(0)),
-            // One call for both: this frame is on the deepest stack chain.
-            ServiceEvent::CardRemoved
-            | ServiceEvent::Other { kind: other::PLAYER, value: player_event::APE_LEVEL } => {
-                let removed = matches!(se, ServiceEvent::CardRemoved);
-                cx.ui.toast(lang.get(if removed { Str::CardRemoved } else { Str::ApeLevelTooHigh }));
+            // One call for all: this frame is on the deepest stack chain.
+            ServiceEvent::CardRemoved | ServiceEvent::Other { kind: other::PLAYER, .. } => {
+                let mut b = orpheus_ui::text::StrBuf::<48>::new();
+                cx.ui.toast(match se {
+                    ServiceEvent::Other { value: player_event::APE_LEVEL, .. } => {
+                        lang.get(Str::ApeLevelTooHigh)
+                    }
+                    ServiceEvent::Other { value: player_event::RATE, .. } => lang.get(Str::RateTooHigh),
+                    ServiceEvent::Other { value, .. } => {
+                        b.push_str(lang.get(Str::TooFastNow));
+                        b.push(' ');
+                        b.push_u32(value / 100);
+                        b.push('.');
+                        let c = value % 100;
+                        b.push_u32(if c % 10 == 0 { c / 10 } else { c });
+                        b.push('×');
+                        b.as_str()
+                    }
+                    _ => lang.get(Str::CardRemoved),
+                });
                 Nav::Stay
             }
             ServiceEvent::SettingChanged(k) if [id::THEME.0, id::ACCENT.0, id::LANGUAGE.0].contains(&k) => {

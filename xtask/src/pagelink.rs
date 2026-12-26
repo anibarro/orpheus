@@ -148,7 +148,7 @@ pub struct PagesInfo {
     /// Bytes of paged sections (without padding).
     pub code_bytes: u32,
     pub rodata_bytes: u32,
-    /// Code window left empty before `starts_over` clusters.
+    /// Code window left empty before clusters with a place of their own.
     #[serde(default)]
     pub code_padding: u32,
     /// Bytes of code in no cluster placed in the line before a cluster's
@@ -515,7 +515,8 @@ pub struct Plan {
     pub nro: u32,
     /// Where the `hot.toml` clusters of code went.
     pub clusters: Vec<ClusterInfo>,
-    /// Bytes left empty before `starts_over` clusters.
+    /// Whole lines left empty before clusters with a place (`at_lines`,
+    /// `starts_over`): nothing was left to fill them.
     pub padding: u32,
     /// Bytes of unclustered code placed in the line before a cluster's
     /// start.
@@ -635,10 +636,9 @@ fn phys_lines(c: &ClusterInfo) -> Vec<u32> {
 /// Decoders whose per-block code cannot lie clear of the playback's
 /// clusters, and why. Every other one must ([`decoder_problems`],
 /// [`decoder_overlaps`]).
-pub const DECODERS_ALONE: [(&str, &str); 3] = [
-    ("aac", "20 lines: with play-pcm and play-block more than the cache"),
-    ("opus", "three clusters of 55 lines in all; plays at High and above"),
-    ("speex", "narrow-band speech, a few blocks a second; not placed"),
+pub const DECODERS_ALONE: [(&str, &str); 2] = [
+    ("aac", "20.5 KB per block: with play-pcm and play-block (16 lines) more than the 32 lines"),
+    ("opus", "25.8 KB (SILK) to 50.6 KB (hybrid) per block: the cache or more by itself"),
 ];
 /// What runs with every decoder in every block.
 const EVERY_BLOCK: [&str; 2] = ["play-pcm", "play-block"];
@@ -738,6 +738,11 @@ pub fn fit_warnings(hot: &[Cluster], placed: &[ClusterInfo]) -> Vec<String> {
     }
     out
 }
+
+/// The most a cluster's place may leave empty: with `usb-audio` on, a
+/// cluster 16 B longer than its ten lines moved the next one and left 31 KB
+/// empty, which only a line of the log said (2026-12-25).
+const MAX_HOLE: u32 = 16 * LINE_SIZE;
 
 fn align_up(v: u32, a: u32) -> u32 {
     let a = a.max(1);
@@ -987,7 +992,30 @@ pub fn pack_cold_sharing(
             // that fits it (2026-11-26: 7,458 B of what 18 clusters left
             // empty). It shares a line only with the end of the
             // cluster before, so it evicts nothing that cluster does not.
-            let line_end = align_up(cur, LINE_SIZE);
+            // With `at_lines` or `starts_over` also the whole lines up to
+            // the cluster's place (PG-4: 8 KB empty, 34 KB of code named
+            // in clusters only to fill such holes, 7.8 KB of it `[cold]`
+            // code that then could not leave the window).
+            let mut line_end = align_up(cur, LINE_SIZE);
+            let want = match cluster.map(|ci| &hot[ci]) {
+                Some(Cluster { at_lines: Some([a, b]), starts_over: None, .. }) if *a.max(b) < PHYS_LINES => {
+                    Some(*a)
+                }
+                Some(Cluster { at_lines: Some(_), name, .. }) => {
+                    bail!("cluster {name}: at_lines are lines 0-{}, without starts_over", PHYS_LINES - 1)
+                }
+                Some(Cluster { starts_over: Some(over), name, .. }) => {
+                    let Some(o) = plan.clusters.iter().find(|c| c.name == *over) else {
+                        bail!("cluster {name}: starts_over `{over}` is not a cluster placed before it");
+                    };
+                    Some((o.va - CODE_WIN) / LINE_SIZE % PHYS_LINES)
+                }
+                _ => None,
+            };
+            if let Some(want) = want {
+                let have = line_end / LINE_SIZE % PHYS_LINES;
+                line_end += (want + PHYS_LINES - have) % PHYS_LINES * LINE_SIZE;
+            }
             let mut i = 0;
             while cur < line_end && i < fillers.len() {
                 let f = fillers[i];
@@ -1001,19 +1029,15 @@ pub fn pack_cold_sharing(
                 }
                 i += 1;
             }
-            cur = align_up(cur, LINE_SIZE);
-            if let Some(ci) = cluster
-                && let Some(over) = &hot[ci].starts_over
-            {
-                let Some(o) = plan.clusters.iter().find(|c| c.name == *over) else {
-                    bail!("cluster {}: starts_over `{over}` is not a cluster placed before it", hot[ci].name);
-                };
-                let want = (o.va - CODE_WIN) / LINE_SIZE % PHYS_LINES;
-                let have = cur / LINE_SIZE % PHYS_LINES;
-                let pad = (want + PHYS_LINES - have) % PHYS_LINES;
-                plan.padding += pad * LINE_SIZE;
-                cur += pad * LINE_SIZE;
+            let hole = line_end - align_up(cur, LINE_SIZE);
+            if hole > MAX_HOLE {
+                bail!(
+                    "{hole} B of the code window stay empty before cluster {}: no code of no cluster is left to fill them (at most {MAX_HOLE}); place the cluster elsewhere in hot.toml",
+                    cluster.map_or("", |ci| hot[ci].name.as_str())
+                );
             }
+            plan.padding += hole;
+            cur = line_end;
         }
         let s = &g.nodes[n];
         cur = align_up(cur, s.align);
@@ -1035,11 +1059,23 @@ pub fn pack_cold_sharing(
         prev = cluster;
         cur += s.size;
     }
+    for c in &plan.clusters {
+        let Some([a, b]) = hot.iter().find(|h| h.name == c.name).and_then(|h| h.at_lines) else { continue };
+        let (has, may) = (c.bytes.div_ceil(LINE_SIZE), (b + PHYS_LINES - a) % PHYS_LINES + 1);
+        if has > may {
+            bail!(
+                "cluster {} is {} B, {} B more than the {may} lines {a} to {b} it may take (hot.toml, at_lines): take a rare function out, or find it another place",
+                c.name,
+                c.bytes,
+                c.bytes - may * LINE_SIZE
+            );
+        }
+    }
     plan.code_size = cur;
     plan.ncode = cur.div_ceil(PAGE_SIZE);
     if plan.ncode > max_code_pages {
         bail!(
-            "paged code needs {} pages ({} B, {} of it left empty before starts_over clusters: does a filling cluster of hot.toml still fit its hole?), the code window holds {max_code_pages} ({} B) beside the banks",
+            "paged code needs {} pages ({} B, {} of it left empty before clusters with a place of their own), the code window holds {max_code_pages} ({} B) beside the banks",
             plan.ncode,
             cur,
             plan.padding,
@@ -1773,7 +1809,7 @@ pub fn print_summary(l: &Layout) {
         l.slot.layout
     ));
     if l.pages.code_padding > 0 {
-        log(&format!("  code window left empty before starts_over clusters: {} B", l.pages.code_padding));
+        log(&format!("  code window left empty before clusters with a place: {} B", l.pages.code_padding));
     }
     let window = l.pages.code_max * PAGE_SIZE;
     let used = l.groups.iter().find(|g| g.kind == "code").map_or(0, |g| g.size);
@@ -2144,6 +2180,26 @@ sections = [".rodata.cst4"]
         assert_eq!(decoder_problems(&hot, &codecs).len(), 1);
     }
 
+    /// What `hot.toml` promises (`at_lines`): a cluster that says it runs
+    /// with `play-pcm` or `play-block` has no line of theirs. The build
+    /// keeps the promise ([`pack_cold_sharing`]).
+    #[test]
+    fn hot_toml_lines_beside_the_playback_are_clear() {
+        let hot = rules::load_hot(&crate::util::root().join("hot.toml"), "firmware").unwrap();
+        let lines = |c: &Cluster| -> Vec<u32> {
+            let [a, b] = c.at_lines.unwrap_or_else(|| panic!("{}: no at_lines", c.name));
+            (a..=a + (b + PHYS_LINES - a) % PHYS_LINES).map(|l| l % PHYS_LINES).collect()
+        };
+        let of = |n: &str| lines(hot.iter().find(|c| c.name == n).unwrap());
+        assert_eq!((of("play-pcm").len(), of("play-block").len()), (5, 11));
+        for n in EVERY_BLOCK {
+            let there = of(n);
+            for c in hot.iter().filter(|c| c.name != n && c.fits_with.iter().any(|f| f == n)) {
+                assert!(lines(c).iter().all(|l| !there.contains(l)), "{} has a line of {n}", c.name);
+            }
+        }
+    }
+
     #[test]
     fn decoder_names() {
         let d = "<orpheus_codec_wav::WavDecoder as orpheus_audio::decoder::Decoder>::decode";
@@ -2235,36 +2291,56 @@ sections = [".rodata.cst4"]
         assert_eq!(addrs[&12], 0x30_8000);
     }
 
-    /// `starts_over`: the cluster starts on the physical line of the one it
-    /// names (one alias block later here), the window between left empty;
-    /// the script places it there.
+    /// 2026-12-25: 10 KB of the code window stood empty before clusters
+    /// with a place of their own, and 57 KB of code had been named in
+    /// filling clusters to keep it at that (7.8 KB of it `[cold]`, which
+    /// then could not leave the window). `at_lines` and `starts_over` fill
+    /// the lines up to the cluster's place with code of no cluster; a hole
+    /// above `MAX_HOLE` fails the build (31 KB with `usb-audio`: a line of
+    /// the log).
     #[test]
-    fn starts_over_pads_to_the_named_clusters_line() {
-        let g = sample();
+    fn regress_lines_before_a_placed_cluster_stood_empty() {
+        let mut g = sample();
+        g.nodes[7].size = 3000;
         let r = rules();
         let roots = resolve_roots(&g, &r);
         let (p, _) = classify(&g, &r, &roots);
-        let cl = |name: &str, sym: &str, over: Option<&str>| Cluster {
+        let cl = |name: &str, sym: &str, line: Option<[u32; 2]>, over: Option<&str>| Cluster {
             name: name.into(),
             symbols: vec![sym.into()],
             starts_over: over.map(str::to_string),
+            at_lines: line,
             ..Cluster::default()
         };
-        let hot = vec![cl("a", "app::hot_a", None), cl("b", "app::hot_b", Some("a"))];
+        let hot = vec![cl("a", "app::hot_a", None, None), cl("b", "app::hot_b", Some([5, 5]), None)];
         let plan = pack(&g, &p, &hot, &crates(&g)).unwrap();
-        // a: line 0 (700 B, then the cold `planted` in the rest of the
-        // line); b would start on line 1: 31 lines of padding (not filled).
-        assert_eq!(plan.code, vec![(10, 0, true), (7, 700, false), (9, 0x8000, true)]);
-        assert_eq!(plan.padding, 31 * LINE_SIZE);
-        assert_eq!(phys_lines(&plan.clusters[1]), vec![0]);
+        // a: 700 B of line 0; `planted` (3,000 B, in no cluster) fills up to
+        // 3,700 B, nothing is left for line 4.
+        assert_eq!(plan.code, vec![(10, 0, true), (7, 700, false), (9, 5 * LINE_SIZE, true)]);
+        assert_eq!(plan.padding, LINE_SIZE);
+        assert_eq!(phys_lines(&plan.clusters[1]), vec![5]);
         let s = script(&g, &plan, Path::new("/l"), "t");
         assert!(
-            s.contains("        . = ALIGN(0x400);\n        . += 0x7c00;\n        *(\".text.hot_b\")"),
+            s.contains("        . = ALIGN(0x400);\n        . += 0x400;\n        *(\".text.hot_b\")"),
             "{s}"
         );
-        // Not placed before it: an error.
-        let hot = vec![cl("b", "app::hot_b", Some("a")), cl("a", "app::hot_a", None)];
-        assert!(pack(&g, &p, &hot, &crates(&g)).is_err());
+        // 500 B more than its line: the build fails, and says by how much.
+        let mut big = sample();
+        big.nodes[9].size = LINE_SIZE + 500;
+        let e = pack(&big, &p, &hot, &crates(&big)).unwrap_err().to_string();
+        assert!(e.contains("cluster b is 1524 B, 500 B more than the 1 lines 5 to 5"), "{e}");
+        // On a's line again: 31 lines, and too little code to fill them.
+        let hot = vec![cl("a", "app::hot_a", None, None), cl("b", "app::hot_b", None, Some("a"))];
+        let e = pack(&g, &p, &hot, &crates(&g)).unwrap_err().to_string();
+        assert!(e.contains("stay empty before cluster b"), "{e}");
+        // Not placed before it, no such line, or both ways: an error.
+        for hot in [
+            vec![cl("b", "app::hot_b", None, Some("a")), cl("a", "app::hot_a", None, None)],
+            vec![cl("a", "app::hot_a", Some([32, 32]), None)],
+            vec![cl("a", "app::hot_a", None, None), cl("b", "app::hot_b", Some([0, 1]), Some("a"))],
+        ] {
+            assert!(pack(&g, &p, &hot, &crates(&g)).is_err());
+        }
     }
 
     #[test]

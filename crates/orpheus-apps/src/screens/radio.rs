@@ -31,7 +31,8 @@ use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
 use orpheus_ui::theme::Role;
 use orpheus_ui::widgets::dialog::DialogSpec;
-use orpheus_ui::widgets::list::{Accessory, Item, ListAction, ListSource, ListView, Row, marquee_offset};
+use orpheus_ui::widgets::list::{Accessory, Item, ListAction, ListSource, ListView, Row};
+use orpheus_ui::widgets::marquee::{Marquee, text_id as hash};
 use orpheus_ui::widgets::misc::{draw_big_value, draw_progress, draw_spinner};
 
 use super::RADIO_PRESETS;
@@ -167,17 +168,12 @@ struct Shown {
     tape_s: u32,
 }
 
-fn hash(s: &str) -> u32 {
-    s.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
-}
-
 #[derive(Default)]
 pub struct RadioScreen {
     lang: Lang,
     shown: Option<Shown>,
-    /// Marquee of the text line: since when it shows this text, its
-    /// overflow, the offset drawn.
-    text_since: Instant,
+    /// The text line, its overflow, the offset drawn.
+    line: Marquee,
     text_over: i16,
     scroll: i16,
     spin: Option<u8>,
@@ -307,7 +303,11 @@ impl RadioScreen {
         if self.text_over > 0 || tape {
             let x = left - self.scroll;
             g.with_clip(r, |g| {
-                g.text(x, TEXT_Y, s, FontId::Ui, c);
+                if self.scroll > 0 {
+                    g.text(x, TEXT_Y, s, FontId::Ui, c);
+                } else {
+                    g.text_in(x, TEXT_Y, r.w, s, FontId::Ui, c, Align::Left);
+                }
             });
         } else {
             g.text_in(4, TEXT_Y, w - 8, s, FontId::Ui, c, Align::Center);
@@ -560,16 +560,15 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
         };
         let shows_text =
             matches!(info.phase, RadioPhase::Playing | RadioPhase::Off | RadioPhase::NotResponding);
-        // The text line's marquee restarts when the text changes.
         if self.shown.is_none_or(|s| s.text != sh.text) {
-            self.text_since = cx.now;
             let (w, _) = g.size();
             let room = if self.taping { w - 4 - TAPE_TEXT_X } else { w - 8 };
             self.text_over = (g.measure(text, FontId::Ui) - room).max(0);
         }
-        let scroll = if shows_text && g.motion {
-            marquee_offset(cx.now.since(self.text_since), self.text_over)
+        let scroll = if shows_text {
+            self.line.show(g, sh.text, self.text_over, cx.now)
         } else {
+            self.line.rest();
             0
         };
         let spinning = matches!(info.phase, RadioPhase::Starting | RadioPhase::Seeking);
@@ -579,7 +578,7 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
         self.scanning = info.phase == RadioPhase::Scanning;
         // Ticks while something moves (the firmware's UI loop also picks
         // up the radio's progress on them).
-        self.ticks = spinning || self.scanning || (shows_text && self.text_over > 0) || self.taping;
+        self.ticks = spinning || self.scanning || self.line.runs() || self.taping;
         if dirty == Dirty::All || self.shown != Some(sh) {
             self.scroll = scroll;
             self.draw_all(svc, g, &info, &sh);

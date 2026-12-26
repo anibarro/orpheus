@@ -46,6 +46,9 @@ card is changed.
 * **Monkey's Audio** (`.ape`): levels Fast, Normal and High, made with version
   3.99 or later. Extra High and Insane need more than the player has and are
   skipped. Seeking is slower than in other formats.
+* **High sample rates**: WAV, FLAC and ALAC are meant to play up to 96 kHz.
+  Monkey's Audio and WavPack -hh at 96 kHz and most 192 kHz files are
+  skipped with "kHz rate too high". Not yet checked on the player.
 * **Gapless**: consecutive tracks join without a gap. MP3 joins are clean;
   the first FLAC join after a queue starts can tick (known issue).
 * **Resume**: the player remembers the queue and the position when it is
@@ -64,9 +67,9 @@ What the player shows while playing is on [Now Playing](now-playing.md).
 any other song, with pause and seek. The player's own synthesiser plays
 them with the project's own General MIDI sound set (32 sounds shared by
 the 128 instruments), so they sound different from a computer.
-A heavy file makes the player run its processor faster (up to 288 MHz in [Automatic](power.md)); if even that is not
-enough, it leaves out the effects (chorus, delay, reverb) and then some
-notes rather than stop. The lyrics of `.kar` files show in the
+For a heavy file the processor runs faster (up to 288 MHz in
+[Automatic](power.md)); if that is not enough, the player leaves out the
+effects (chorus, delay, reverb), then some notes. The lyrics of `.kar` files show in the
 simulator; on the player that view is **in progress**.
 
 ## Playlists and speed

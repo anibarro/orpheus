@@ -69,8 +69,8 @@ speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus
 # Touch `src/main.rs` before a build with other features (cargo may keep
 # the other link).
 books = ["orpheus-apps/books"]
-# Now Playing › Speed (AU-6, 04 §5.1): the time stretch between the DSP
-# chain and the PCM ring (`src/audio/tempo.rs`). On since PG-4. Without it the
+# Now Playing › Speed (AU-6, 04 §5.1): the time stretch between the
+# decoder and the DSP chain (`src/audio/tempo.rs`). On since PG-4. Without it the
 # menus do not offer Speed; fades and the Levels view are in either way.
 speed = ["orpheus-apps/speed"]
 # Playlists (UI-4b, 05 §7.1): their card work in the card task
@@ -96,6 +96,10 @@ jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
 # The IR remote in the Jack tools (JACK-2; `src/ir.rs`). Off: it needs
 # `jack`, and more room than there is.
 ir = ["jack", "orpheus-apps/ir"]
+# Accounts typed on the player, rename and passphrases in the Authenticator
+# (OTP-2b, 05 §7.9; the vault's journal sector is always there). Off
+# until the room plan is done; it fits (docs/status-inbox/OTP-2b.md).
+otp-entry = ["orpheus-apps/otp-entry"]
 # Read aloud (M15, 05 §7.15; BOOK-3): the open book's text through the
 # speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
 read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]

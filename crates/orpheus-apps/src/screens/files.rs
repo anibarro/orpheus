@@ -172,6 +172,10 @@ pub struct FilesScreen {
     sorted: bool,
     complete: bool,
     focus_file: Option<FileRef>,
+    /// The row to go back to while the listing does not reach it yet: a
+    /// folder is read again after another screen, in pieces while music
+    /// plays. Until it is there, or a key moves the focus.
+    back_to: Option<u32>,
     /// The file Delete…'s question is about: the listing may change before
     /// the answer.
     asked: FileRef,
@@ -287,6 +291,14 @@ impl FilesScreen {
         }
         l.set_focus(&src, row, ROWS, now);
         self.list = l;
+    }
+
+    /// Back to the remembered file, or to `row` while its row is not known;
+    /// as far as the listing goes for now ([`Self::back_to`]).
+    fn return_to<S: Services + ?Sized>(&mut self, svc: &S, row: u32, now: orpheus_ui::Instant) {
+        let row = self.focus_file.and_then(|f| svc.position(f)).unwrap_or(row);
+        self.focus_on(svc, row, now);
+        self.back_to = (row >= self.count && !self.complete).then_some(row);
     }
 
     fn open<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, i: u32) -> Nav {
@@ -410,8 +422,7 @@ impl FilesScreen {
     fn rebrowse<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
         self.remember_focus(cx.svc);
         self.browse(cx.svc);
-        let row = self.focus_file.and_then(|f| cx.svc.position(f)).unwrap_or(self.list.focus);
-        self.focus_on(cx.svc, row.min(self.count.saturating_sub(1)), cx.now);
+        self.return_to(cx.svc, self.list.focus, cx.now);
         self.want(cx.svc);
     }
 }
@@ -447,7 +458,11 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 }
                 if resorted && let Some(row) = self.focus_file.and_then(|f| cx.svc.position(f)) {
                     // The index is ready: keep the focused item in place.
+                    self.back_to = None;
                     self.focus_on(cx.svc, row, cx.now);
+                    self.want(cx.svc);
+                } else if let Some(row) = self.back_to {
+                    self.return_to(cx.svc, row, cx.now);
                     self.want(cx.svc);
                 }
                 self.list.invalidate();
@@ -491,6 +506,7 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             return match g.handle(ev, &mut self.list.focus, &mut self.list.top, self.count, lc) {
                 ListAction::Activated(i) => self.open(cx, i),
                 ListAction::Moved => {
+                    self.back_to = None;
                     self.remember_focus(cx.svc);
                     self.want(cx.svc);
                     Nav::Stay
@@ -509,6 +525,7 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
         match act {
             ListAction::Activated(i) => self.open(cx, i),
             ListAction::Moved => {
+                self.back_to = None;
                 self.remember_focus(cx.svc);
                 self.want(cx.svc);
                 Nav::Stay
@@ -636,8 +653,12 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
     }
 
     fn save(&self) -> Resume {
-        let mut r =
-            Resume { focus: self.list.focus, top: self.list.top, handle: self.dir.0, ..Resume::default() };
+        let mut r = Resume {
+            focus: self.back_to.unwrap_or(self.list.focus),
+            top: self.list.top,
+            handle: self.dir.0,
+            ..Resume::default()
+        };
         if let Some(f) = self.focus_file {
             r.data[..8].copy_from_slice(&f.to_bytes());
             r.data[8] = 1;
@@ -647,13 +668,12 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
 
     fn restore(&mut self, cx: &mut Cx<'_, S>, r: &Resume) {
         let f = (r.data[8] == 1).then(|| FileRef::from_bytes(&r.data[..8]));
-        let row = f.and_then(|f| cx.svc.position(f)).unwrap_or(r.focus);
         self.focus_file = f;
         if let Some(f) = f {
             cx.svc.focus_hint(f);
         }
         self.list.top = r.top;
-        self.focus_on(cx.svc, row, cx.now);
+        self.return_to(cx.svc, r.focus, cx.now);
         self.want(cx.svc);
     }
 

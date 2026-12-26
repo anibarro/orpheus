@@ -145,6 +145,34 @@ are decimated by 2 or 4 with a half-band FIR unless docs/hw/audio.md shows the
 DAC accepts them directly. 24-bit sources are dithered to 16 bits (TPDF)
 unless a 24-bit FIFO mode exists, in which case they pass through.
 
+**As built (DSP-96, 2026-12-26; host-tested, not yet run on a player).** The
+decimator is first in the chain: everything after it, level meter included,
+costs per output sample. Two half-band stages, `HB81` (81 taps; 2:1) and
+`HB27` before it (4:1), the taps as before; the arithmetic is new: 32 × 32
+high products (`smmla`, from plain Rust) of the sums of tap pairs, two outputs
+at a time, each parity's samples in a run of their own that is moved once a
+block. Data are Q4.27.
+
+| What | Measured on the host (`crates/orpheus-dsp/tests/decimate.rs`) |
+|---|---|
+| Pass band | ±0.0002 dB to 0.2125 × the source's rate: 20.4 kHz at 96 kHz, 18.7 kHz at 88.2 kHz |
+| 20 kHz | 96 kHz: +0.0000 dB, its image −114 dB; **88.2 kHz: −0.206 dB, its image (24.1 kHz) only −32.6 dB** |
+| Stop band | ≥ 93.9 dB |
+| Error against the filter in `f64` | ≤ 10 steps of Q4.27, −157.8 dBFS rms and less |
+| Any split into blocks | the same output |
+
+A filter of 129 to 131 taps would keep 20 kHz at 88.2 kHz clean and cost 60 %
+more products; not built.
+
+**Rates the player cannot decode in time.** A track above 48 kHz is measured
+from its first blocks at 288 MHz (`orpheus_power::trial`): the work a block
+costs against the sound it holds. When it falls 16 ms behind the track is
+refused, with "kHz rate too high" on the screen, and the player goes on with
+the next. A track that costs twice what it may is refused before the DAC
+starts, one just over the limit before the 64 ms in the PCM ring have run out.
+When a second of sound has kept up, the clock goes down to the level the
+measurement asks for. A rate above 192 kHz is refused with the same words.
+
 ### 3.3 Volume
 
 User volume is 0–40 in steps that are equal in dB. It maps to the DAC's own
@@ -254,6 +282,37 @@ for codec mathematics: docs/hw/audio.md §7 found none usable for decoding (the 
 integer code on the core), so the Cortex-M4 DSP instructions and the FPU are the
 only accelerators and are used through plain Rust arithmetic that LLVM lowers
 to them (checked in disassembly for the hot loops).
+
+**Model (DSP-96, 2026-12-26).** Cycles per input frame of whole files, decoder
+to PCM ring, on an emulated Cortex-M4 (Unicorn runs the release code, each
+instruction with its cycles, memory without waits). It is a count, **not a
+measurement on the player**. The profile of a 96 kHz WAV there says the player
+needs 2.1 to 2.4 times as many, for its memory and code lines; the last column
+uses that.
+
+| Stereo, 96 kHz, 24 bits | Before | Flat | Equaliser, bass, crossfeed | Clock expected |
+|---|---|---|---|---|
+| WAV | 417 | 327 | 529 | 66–75, 107–122 MHz |
+| FLAC | 1,030 | 542 | 745 | 109–125, 150–172 MHz |
+| ALAC | 1,340 | 813 | 1,014 | 164–187, 204–234 MHz |
+| WavPack fast | 1,042 | 894 | 1,097 | 180–206, 221–253 MHz |
+| WavPack | 1,247 | 1,101 | 1,303 | 222–254, 263–300 MHz |
+| WavPack -hh | 1,575 | 1,429 | 1,631 | 288–329 MHz: refused |
+| APE Fast, Normal, High | 2,004, 2,638, 3,800 | 1,648, 2,279, 3,431 | | 332 MHz and more: refused |
+
+At 192 kHz (24 bits): WAV 405 (163–187 MHz) and 586 with the equaliser
+(236–270 MHz); FLAC 584 (235–269 MHz), with the equaliser 743 (300–342 MHz:
+no); ALAC, WavPack and APE no.
+
+| 44.1 kHz, 16 bits, per **output** frame | 1×, flat | 2×, flat | 1.5×, equaliser … | 2×, equaliser … |
+|---|---|---|---|---|
+| MP3 | 519 | 1,355 | 1,546 | 1,927 |
+| FLAC | 275 | 849 | 1,154 | 1,393 |
+| Vorbis | 727 (1,504 before) | 1,749 | 1,890 | 2,275 |
+
+288 MHz give 6,530 cycles per output frame, about 2,700 to 3,100 of these. So
+2× with the equaliser should do for MP3 and FLAC; Vorbis takes 73 to 84 % of
+the clock and may fall back to 1.5×.
 
 ### 4.4 Metadata
 
@@ -389,6 +448,19 @@ it sounds.
 decimator and the dither were already there and in the firmware's chain;
 speed, the other fades and the Levels tap are new.
 
+**Speed since DSP-96 (2026-12-26; not yet run on a player).** The time stretch
+now lies between the decimator and the rest of the chain
+(`Chain::to16`, `Chain::after_stretch`), so that the equaliser runs once for
+what is heard; before, it ran over twice the sound at 2×. The source goes into
+the stretch in 16 bits (a 24-bit one is rounded there, only while its speed is
+not 1×). Above 1× a track is measured as above, at the full clock from the
+change of speed on. If it falls behind it goes on at the nearest lower choice
+that the measurement allows (`Trial::slower`; 90 % of the clock at most), with
+the notice "Too fast, now 1.5×", for the rest of the track; Now Playing's menu
+shows that speed. A faster choice for the same track gives the notice again.
+Should eight halves be lost all the same it goes one step lower, and only at
+1× is it given up.
+
 * **Speed** (`orpheus_dsp::stretch::Stretch`): WSOLA, after Verhelst and
   Hermans (ICASSP 1993), our own derivation. Exactly 4,096 B of state. A cut
   every 17 ms with a 3 ms overlap, placed by a search over 18 ms (16.9 ms at
@@ -410,10 +482,8 @@ speed, the other fades and the Levels tap are new.
 
   The cost is a cycle model (`orpheus_dsp::cost`), not a measurement on the
   M4. Decoding at 2× also costs twice as much a second; the governor's floor
-  is one level higher above 1× (`governor::tempo_floor`). A decoder that
-  still does not keep up (Monkey's Audio at High by the estimate of §4.3,
-  files of 96 kHz) plays the rest of its track at 1×, and only then is the
-  track given up as too slow (`orpheus_audio::pcm::too_slow`; fw `slower`).
+  is one level higher above 1× (`governor::tempo_floor`), and the measured
+  one if that is higher (DSP-96, above).
 * **Where the state lives**: at the end of the decoder arena's spare part
   (`stretch::room`, `pool::Beside::claim_end`, fw `audio/tempo.rs` `state`), no static RAM. It takes
   what is free up to 4,096 B, aligned to 4, and works from **2,336 B** up.
@@ -2116,7 +2186,7 @@ and every demo song ended `synth: gave up, nothing can play at 288 …`.
 * **The render whole** (`synth-render`, 18 lines, 18,360 B): `render_i16`,
   the SVF and envelope steps, `Svf::set`, `exp2`, `log2`, the pan gains,
   kick, snare, hats, clap, cymbal. Physical lines 24–31 and 0–9
-  (`starts_over` `play-block`). The rare drum kinds (tom, rim, cowbell,
+  (from `play-block`'s first). The rare drum kinds (tom, rim, cowbell,
   clave, shaker) and the parser's next event go to `synth-rare` (lines
   17–23: those of the wake-up and of the PCM path's half-boundary and
   position code, which run once a piece or less — never the render's,

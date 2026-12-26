@@ -67,6 +67,7 @@ fn is_on(feature: &str) -> bool {
     match feature {
         "photos" => cfg!(feature = "photos"),
         "screen-reader" => cfg!(feature = "screen-reader"),
+        "voice-rec" => cfg!(feature = "voice-rec"),
         f => panic!("settings::id has a constant of the feature {f}: add it here"),
     }
 }

@@ -291,12 +291,18 @@ pub const REMOTE_KEYS: ScreenId = ScreenId(97);
 #[cfg(feature = "remote")]
 pub const REMOTE_KEY: ScreenId = ScreenId(98);
 
+/// What stopping the tape keeps: a song cut off is dropped unless Partial
+/// songs is on (05 §7.3.1).
+pub(crate) fn tape_stop_text<S: Services + ?Sized>(svc: &S) -> Str {
+    if svc.setting(crate::settings::id::TAPE_PARTIAL) != 0 { Str::TapeStopText } else { Str::TapeStopLoses }
+}
+
 /// What is being recorded: the text of the question before it ends.
 fn captures<S: Services + ?Sized>(svc: &S) -> Option<Str> {
     use crate::services::{RecPhase, TapePhase};
     let r = svc.recorder().phase;
     if matches!(svc.tape().phase, TapePhase::Starting | TapePhase::Recording | TapePhase::Paused) {
-        Some(Str::TapeStopText)
+        Some(tape_stop_text(svc))
     } else if r.is_recording() && r != RecPhase::Saving {
         Some(Str::StopRecText)
     } else {
@@ -325,7 +331,7 @@ pub(crate) fn end_capture<S: Services + ?Sized>(cx: &mut Cx<'_, S>) -> bool {
     if !cx.ui.ask(d) {
         return false;
     }
-    if text == Str::TapeStopText {
+    if text != Str::StopRecText {
         cx.svc.tape_request(crate::services::TapeRequest::Stop);
     } else {
         cx.svc.rec_request(crate::services::RecRequest::Stop);

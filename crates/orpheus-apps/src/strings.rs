@@ -1805,6 +1805,8 @@ strings! {
     AuthChanging = "Changing…",
     #[cfg(feature = "otp-entry")]
     AuthCurrentPhrase = "Current passphrase",
+    // UI-7: Stop recording? while a tape runs, Partial songs off.
+    TapeStopLoses = "Finished songs are kept, this one is not.",
 }
 
 /// Number of strings.

@@ -127,6 +127,10 @@ photos = ["orpheus-apps/photos", "orpheus-img/region"]
 # writes that leave the card busy, and the driver's mode for them. Off:
 # not tried on a player yet; `games-io` in hot.toml has no lines for it.
 card-late = ["atj2157-hal/late-write", "yoton-bsp/late-write"]
+# Developer: every card operation and every step of the recorder of 50 ms and
+# more in the log (`card: w LBA+N MS @T`, `rec: KIND MS ms ops=N @T`).
+# `card bench paced` writes at the pace of a recording.
+card-trace = ["yoton-bsp/card-trace"]
 # Measurement runs with the cable out (M13, MEAS-2, `src/meas.rs`, 07
 # §5.11). Off: a tool, and no room for code until PG-4
 # (docs/status-inbox/MEAS.md has the bytes).

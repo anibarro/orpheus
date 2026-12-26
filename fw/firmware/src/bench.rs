@@ -15,6 +15,9 @@
 //! `card bench late [n]` (feature `card-late`): writes that leave the card
 //! busy.
 //!
+//! `card bench paced [secs] [grow]` (feature `card-trace`): the writes of a
+//! WAV recording, and which card operations took 50 ms and more.
+//!
 //! Reply: `bench w=<KB/s> r=<KB/s> mib=<n> bad=<words> clk=<level> sd=<kHz>`
 //! or `bench failed <step> state=<SD_STATE> cmd=<index>`.
 
@@ -43,6 +46,79 @@ fn check(buf: &[u8], k: u32) -> u32 {
     buf.chunks_exact(4).enumerate().filter(|(i, w)| **w != word(k, *i as u32).to_le_bytes()).count() as u32
 }
 
+/// `card: w LBA+BLOCKS MS @END` for the operations `yoton_bsp::card::SLOW`
+/// holds.
+#[cfg(feature = "card-trace")]
+#[inline(never)]
+pub(crate) fn slow_log() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let n = yoton_bsp::card::SLOW_N.swap(0, Relaxed) as usize;
+    let slots = &yoton_bsp::card::SLOW;
+    for k in n.saturating_sub(slots.len())..n {
+        let Some([a, b, c]) = slots.get(k % slots.len()) else { continue };
+        let (a, b) = (a.load(Relaxed), b.load(Relaxed));
+        let mut l = atj2157_hal::log::LineBuf::new();
+        l.push_str(if a >> 31 != 0 { "card: w " } else { "card: r " }).push_u32(a & 0x7FFF_FFFF);
+        l.push_str("+").push_u32(b >> 16).push_str(" ").push_u32(b & 0xFFFF);
+        l.push_str(" @").push_u32(c.load(Relaxed));
+        l.emit();
+    }
+}
+
+/// `card bench paced [secs] [grow]` (`card-trace`): the test file written at
+/// the pace of a WAV recording (44.1 kHz stereo: 8 KiB every 46.4 ms), its
+/// clusters reserved first (`grow`: found as it grows, as `rec.rs` does).
+/// Reply: `paced writes=N slow=N longest=US reserve=US late=MS`, the most the
+/// writer was behind; the slow operations are in the log.
+#[cfg(feature = "card-trace")]
+#[inline(never)]
+async fn paced(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
+    const CHUNK: usize = 8 * 1024;
+    let mut it = args.split_whitespace();
+    let secs: u64 = it.next().and_then(|a| a.parse().ok()).unwrap_or(60).clamp(1, 180);
+    let grow = it.next() == Some("grow");
+    let Some(buf) = arena.get_mut(..CHUNK) else { return };
+    fill(buf, 0);
+    let n = secs * 176_400 / CHUNK as u64;
+    let (mut longest, mut late, mut slow, mut reserve, mut ok) = (0u64, 0u64, 0u32, 0u64, false);
+    yoton_bsp::card::SLOW_N.store(0, core::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut f) = vol.open(PATH, OpenMode::Truncate).await {
+        ok = true;
+        if !grow {
+            let t0 = time::now_us();
+            ok = vol.reserve(&mut f, n * CHUNK as u64).await.is_ok() && vol.flush().await.is_ok();
+            reserve = time::now_us() - t0;
+        }
+        let start = time::now_us();
+        for k in 0..n {
+            let due = start + k * CHUNK as u64 * 1_000_000 / 176_400;
+            let now = time::now_us();
+            if now < due {
+                // WAITS: rest
+                embassy_time::Timer::after_micros(due - now).await;
+            } else {
+                late = late.max(now - due);
+                // WAITS: rest
+                embassy_time::Timer::after_millis(1).await;
+            }
+            let t0 = time::now_us();
+            ok &= vol.write(&mut f, buf).await.is_ok();
+            let took = time::now_us() - t0;
+            longest = longest.max(took);
+            slow += u32::from(took >= 50_000);
+        }
+        let _ = vol.close(f).await;
+    }
+    let _ = vol.remove(PATH).await;
+    let _ = vol.flush().await;
+    slow_log();
+    reply(|w| {
+        w.s(if ok { b"paced writes=" } else { b"paced FAILED writes=" }).u(n);
+        w.s(b" slow=").u(u64::from(slow)).s(b" longest=").u(longest);
+        w.s(b" reserve=").u(reserve).s(b" late=").u(late / 1000);
+    });
+}
+
 /// KB/s of `bytes` in `us`.
 fn kbps(bytes: u64, us: u64) -> u64 {
     bytes * 1000 / us.max(1)
@@ -52,6 +128,10 @@ pub async fn card_bench(vol: &mut Volume<'static, Card>, arena: &mut [u8], args:
     #[cfg(feature = "card-late")]
     if let Some(a) = args.trim_start().strip_prefix("late") {
         return late(vol, arena, a).await;
+    }
+    #[cfg(feature = "card-trace")]
+    if let Some(a) = args.trim_start().strip_prefix("paced") {
+        return paced(vol, arena, a).await;
     }
     let mut it = args.split_whitespace();
     let mib: u32 = it.next().and_then(|a| a.parse().ok()).unwrap_or(8).clamp(1, 256);

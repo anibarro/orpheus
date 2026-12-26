@@ -572,6 +572,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             let mut cx = Cx { svc: &mut *svc, ui: &mut self.ui, now, roll: self.roll };
             self.top.event(&mut cx, &ev)
         };
+        // The screen under an open menu or dialog may show what this event
+        // changed (a toggle picked in a menu that stays open, rows that
+        // arrived): it is drawn again, with the scrim and the menu (F-UI-5).
+        // Not at each tick: clocks and marquees stand still there.
+        if !matches!(ev, Event::Tick(_)) && (self.sheet.is_some() || self.dialog.is_some()) {
+            self.modal_fresh = true;
+        }
         self.apply_nav(svc, nav, now);
         self.apply_requests(svc, now);
     }

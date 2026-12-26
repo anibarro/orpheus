@@ -10,7 +10,8 @@
 //! (simulated time is bounded); the navigation stack is never empty nor
 //! deeper than its capacity; every frame is drawn inside the 128 × 128
 //! panel; a long Back press with no dialog, unlocked and with the screen on
-//! returns to Home; and a full redraw at any moment produces exactly the
+//! returns to Home (or, with Power or Menu held down at the same time, to
+//! what that key's own hold opens: 05 §3 gives each key its hold); and a full redraw at any moment produces exactly the
 //! frame the incremental redraws left on the panel (golden-consistent
 //! redraws: nothing stale, nothing missing).
 
@@ -126,26 +127,21 @@ pub fn command(op: u8, a: u8, b: u8) -> String {
     }
 }
 
-/// Pixels the redraw comparison skips while an overlay is up: the
-/// anti-aliased corners of the volume overlay, which blend over whatever is
-/// under them and compound when the overlay is redrawn over itself
-/// (finding F-UI-1, open).
-fn known_stale(sim: &AppSim, i: usize) -> bool {
-    if !sim.shell.overlay_shown() {
-        return false;
-    }
-    let r = orpheus_ui::widgets::overlay::VolumeOverlay::rect();
-    let (x, y) = ((i % 128) as i16, (i / 128) as i16);
-    let near =
-        |p: i16, lo: i16, len: i16| (lo..lo + 10).contains(&p) || (lo + len - 10..lo + len).contains(&p);
-    near(x, r.x, r.w) && near(y, r.y, r.h)
-}
-
 /// Now Playing's Levels view redraws at most every 66 ms by design (the
 /// meters move between two draws): no comparison there.
 fn rate_limited(sim: &AppSim) -> bool {
     use orpheus_apps::services::SettingsService;
     sim.screen() == "NowPlaying" && sim.sys.setting(orpheus_apps::settings::id::NP_VIEW) == 5
+}
+
+/// Where a long Back may lead: Home, or the screen opened by the hold of
+/// another key that is down at the same time (05 §3: Power 1.5 s opens the
+/// power menu, Menu the quick panel; each key has its hold to itself).
+fn back_led_right(sim: &AppSim, held: &[bool; KEYS.len()]) -> bool {
+    let down = |k: &str| KEYS.iter().position(|n| *n == k).is_some_and(|i| held[i]);
+    sim.at_home()
+        || (down("power") && sim.screen() == "PowerMenu")
+        || (down("menu") && sim.screen() == "QuickPanel")
 }
 
 /// A full redraw gives the frame the incremental redraws left.
@@ -157,7 +153,7 @@ fn check_redraw(sim: &mut AppSim) {
     let before = sim.fb.clone();
     sim.shell.invalidate();
     sim.draw();
-    if let Some(diff) = (0..before.len()).find(|&i| sim.fb[i] != before[i] && !known_stale(sim, i)) {
+    if let Some(diff) = (0..before.len()).find(|&i| sim.fb[i] != before[i]) {
         panic!("stale frame on {}: a full redraw differs at ({}, {})", sim.screen(), diff % 128, diff / 128);
     }
 }
@@ -182,6 +178,8 @@ pub fn ui_keys(data: &[u8]) {
     let every = usize::from(sel % 8) + 1;
     let mut sim = AppSim::new();
     check(&mut sim);
+    // Keys left down by `press:` (a tap or a hold ends with the release).
+    let mut held = [false; KEYS.len()];
     for (i, op) in ops.chunks_exact(3).take(MAX_OPS).enumerate() {
         if sim.now.0 > MAX_MS {
             break;
@@ -191,12 +189,20 @@ pub fn ui_keys(data: &[u8]) {
             && !sim.shell.dialog_open()
             && !sim.shell.gate.locked
             && sim.shell.gate.screen_on;
+        let was = held;
+        let key = usize::from(op[1]) % KEYS.len();
+        match op[0] % 16 {
+            0..=6 | 8 => held[key] = false,
+            7 => held[key] = true,
+            15 => held[5] = false,
+            _ => {}
+        }
         if let Err(e) = sim.run_script(&cmd) {
             panic!("script command `{cmd}` refused: {e:#}");
         }
         check(&mut sim);
         if back_home && !sim.shell.dialog_open() {
-            assert!(sim.at_home(), "long Back from {cmd} left {} on top", sim.screen());
+            assert!(back_led_right(&sim, &was), "long Back from {cmd} left {} on top", sim.screen());
         }
         if i % every == 0 {
             check_redraw(&mut sim);

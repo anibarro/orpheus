@@ -40,6 +40,9 @@ then passed with it).
 | F-PLY-1, F-PLY-2: old shuffle order on an empty queue; repeat one on an empty queue | 11-24 | `5c6dd83e` | `tests/regress/player_resume/` | covered (corpus) |
 | F-UI-2: content or menu redrawn over the volume overlay | 11-24 | `5c6dd83e` | `tests/regress/ui_keys/content-…`, `menu-redrawn-over-volume-overlay` | covered (corpus) |
 | F-UI-3: remaining time a second off | 11-24 | `5c6dd83e` | `tests/regress/ui_keys/remaining-time-off-by-one` | covered (corpus) |
+| F-UI-1: the volume overlay's corners grew darker with each step | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_1_volume_corners_compounded`; `tests/regress/ui_keys/volume-overlay-corners` | new, R |
+| F-UI-4: Now Playing's bar moved up to a second late (two roundings) | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_4_now_playing_bar_rounded_two_ways`; `tests/regress/ui_keys/now-playing-redraw-left-of-elapsed-time` | new, R |
+| F-UI-5: a toggle picked in an open menu left the list under it stale | 12-25 | UIFIX | `sim/tests/redraw.rs::regress_f_ui_5_menu_pick_left_the_screen_under_it_stale`; `tests/regress/ui_keys/files-first-row-stale-after-menu` | new, R |
 | Screen under an open menu redrawn with a moved marquee | 11-24 | `9d9cdfa6` | `tests/regress/ui_keys/menu-underlay-marquee-moved` (corpus input `58133401…`, kept) | covered (corpus) |
 | Stopwatch: the Prev release paged the alarm list | 11-24 | `9d9cdfa6` | `sim/tests/tools.rs::alarm_list_edits` | covered |
 | Rolling round hid a settings group's title | 11-24 | `9d9cdfa6` | `orpheus_ui::widgets::list::rolling_to_the_top_shows_the_header_above` | covered |
@@ -177,10 +180,7 @@ Playing with the look off. The test fails with either part reverted.
 
 ## Still open (not fixed)
 
-F-SET-2 (`remove` on a full store), F-UI-1 (overlay corners), F-UI-4 (Now
-Playing redraw), F-UI-5 (Files: a menu item chosen under the volume overlay,
-then Volume and Up: the first row differs from a full redraw;
-`tests/regress-open/ui_keys/files-first-row-stale-after-menu`), RTC stopped after some resets, AU-0b ticking, the first
+F-SET-2 (`remove` on a full store), RTC stopped after some resets, AU-0b ticking, the first
 FLAC gapless join (3–4 underruns), album-art dropouts, "Start original
 firmware" offered in the full layout (`dual_boot()`), no language packs on
 the player.

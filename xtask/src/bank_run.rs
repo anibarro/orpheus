@@ -36,7 +36,7 @@ const PYTHON: &str = "ORPHEUS_UNICORN_PYTHON";
 /// of the host's own versions (`bankrun.py`, `functions`).
 const REAL: [(&str, &str); 4] = [
     ("games_crc32", "orpheus_games::save::crc32"),
-    ("pictures_crc32", "orpheus_img::thumb::crc32"),
+    ("pictures_ycc", "orpheus_img::jpeg::ycc"),
     ("books_name_hash", "orpheus_books::zip::name_hash"),
     ("system_sha1_update", "sha1::Sha1 as digest::Update>::update"),
 ];
@@ -186,7 +186,12 @@ fn plan(dir: &Path, bin: &str, banked: bool) -> Result<Value> {
     symbols.insert("reboot".into(), find("atj2157_hal::wdt::reboot_after_fault")?.into());
     if banked {
         for (k, name) in REAL {
-            symbols.insert(k.into(), find(name)?.into());
+            let a = find(name)?;
+            ensure!(
+                matches!(orpheus_pager::Page::of(a), Some(orpheus_pager::Page::Bank(..))),
+                "`{name}` is in no bank any more: name another function of that bank (REAL, bankrun.py)"
+            );
+            symbols.insert(k.into(), a.into());
         }
     }
     let within = |f: &dyn Fn(orpheus_pager::Page) -> bool| {
@@ -245,7 +250,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         return Ok(slot);
     }
     let Some(p) = python(args.value("python")) else {
-        bail!("{slot}; the emulated run did NOT run: no Python with `unicorn` (07 §2; name it in {PYTHON})");
+        bail!(
+            "{slot}; the emulated run did NOT run: no Unicorn (docs/dev/how-to/bank-run.md; its Python is named in {PYTHON})"
+        );
     };
     Ok(format!("{slot}; {}", emulate(&p, args)?))
 }

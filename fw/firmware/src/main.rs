@@ -38,7 +38,11 @@ mod ir;
 mod jack;
 mod kbd;
 mod library;
+#[cfg(feature = "meas")]
+mod meas;
 mod media;
+#[cfg(feature = "photos")]
+mod photos;
 mod pictures;
 #[cfg(feature = "playlists")]
 mod playlists;
@@ -67,6 +71,8 @@ mod speech {
         });
     }
 }
+#[cfg(feature = "remote")]
+mod remote;
 mod state;
 mod tape;
 #[cfg(feature = "usb-audio")]
@@ -106,6 +112,10 @@ async fn input() {
     let mut ear = (false, 0u8);
     loop {
         ticker.next().await;
+        #[cfg(feature = "meas")]
+        if meas::holds() {
+            meas::tick();
+        }
         let s = keys::sample();
         let level = s.ladder1 & 0x3FF;
         let sensed = if level >= 592 { Some(false) } else { keys::earphones_present(s).then_some(true) };
@@ -130,6 +140,10 @@ async fn input() {
 #[inline(never)]
 fn send_keys(ev: &[orpheus_input::Edge]) {
     for e in ev {
+        #[cfg(feature = "meas")]
+        if meas::owner_key(e.key, e.down) {
+            continue;
+        }
         let _ = KEYS.try_send((e.key, e.down));
     }
 }
@@ -176,6 +190,10 @@ async fn power() {
         });
         if drain::active() {
             drain_sample(mv, i, pct, charge);
+        }
+        #[cfg(feature = "meas")]
+        if meas::holds() {
+            meas::second(mv, gauge::raw_to_mv(i.battery_raw), pct);
         }
         if pct != last_pct {
             last_pct = pct;
@@ -254,6 +272,10 @@ pub static GOV_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 /// Settings › Power › Power mode as the governor follows it (Automatic
 /// under a host test, `ui::POWER_MODE`).
 pub fn power_mode() -> governor::PowerMode {
+    #[cfg(feature = "meas")]
+    if let Some(p) = meas::power_mode() {
+        return p;
+    }
     governor::PowerMode::from_setting(i16::from(
         crate::ui::POWER_MODE.load(core::sync::atomic::Ordering::Relaxed),
     ))

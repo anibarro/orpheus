@@ -1,0 +1,25 @@
+[package]
+name = "orpheus-meas"
+description = "Unplugged measurement runs (M13, MEAS-2): the plan file, the run engine with its interlocks, the 10-second log and its files on the card (07 §5.11)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The simulated player (host tests, `xtask meas`).
+sim = ["orpheus-fs/std"]
+
+[dependencies]
+orpheus-fs = { path = "../orpheus-fs" }
+orpheus-input = { path = "../orpheus-input" }
+orpheus-power = { path = "../orpheus-power" }
+orpheus-proto = { path = "../orpheus-proto" }
+
+[dev-dependencies]
+orpheus-meas = { path = ".", features = ["sim"] }
+proptest.workspace = true
+
+[lints]
+workspace = true

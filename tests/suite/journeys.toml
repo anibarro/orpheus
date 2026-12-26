@@ -171,10 +171,10 @@ rects = [
 
 # Pictures opens at the card's /Pictures (UI-PIC). The player's (the demo
 # card's) starts with the folder "Full size", the simulator's with a
-# picture: Down on the player puts the focus on a picture in both, so the
-# menu is a picture's (with Delete…). At the card's root (Pictures not
-# found, or listed from the wrong entry) the second row is a folder and
-# the menu has no Delete…: the shot fails.
+# picture: Down on the player (a row of the grid) puts the focus on a
+# picture in both, so the menu is a picture's (with Delete…). At the card's
+# root (Pictures not found, or listed from the wrong entry) the focus is on
+# a folder and the menu has no Delete…: the shot fails.
 [[journey]]
 name = "pictures"
 about = "Pictures at the card's pictures folder (listing masked) and a picture's menu"
@@ -185,11 +185,15 @@ dev: down
 menu shot:pictures_menu back
 """
 
+[journey.shot.pictures]
+rects = [{ x = 0, y = 112, w = 128, h = 14, why = "strip: the focused file's name and place (the player's card); its edges are compared" }]
+
 [journey.shot.pictures_menu]
 defaults = false
 rects = [
     { x = 0, y = 0, w = 128, h = 14, why = "status bar" },
-    { x = 0, y = 14, w = 128, h = 29, why = "folder listing behind the sheet (its scroll bar beside the sheet's corners)" },
+    { x = 0, y = 14, w = 128, h = 31, why = "folder listing behind the sheet (its scroll bar and focus beside the sheet's corners)" },
+    { x = 88, y = 67, w = 40, h = 19, why = "Thumbnails switch (a setting)" },
 ]
 
 [[journey]]
@@ -199,6 +203,12 @@ script = """
 next*3 ok expect-screen:Bluetooth shot:bt
 down*2 shot:bt_rows
 """
+
+[journey.shot.bt]
+rects = [{ x = 124, y = 14, w = 4, h = 96, why = "scroll bar: one row more (Remote) with the firmware feature `remote`" }]
+
+[journey.shot.bt_rows]
+rects = [{ x = 124, y = 14, w = 4, h = 96, why = "scroll bar: one row more (Remote) with the firmware feature `remote`" }]
 
 [[journey]]
 name = "radio"

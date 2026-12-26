@@ -417,3 +417,15 @@ clock_floor_level = 1
 # First sound after a request (alone: the DAC starts after 32 ms of speech
 # is queued, `audio/speech.rs` START): not measured on the player.
 first_sound_ms = 150
+
+# Limits for the measurement runs' figures (07 §5.11, `xtask meas report`).
+# A line is `"STEP/FIGURE" = { min = N, max = N }` (one of the two or both),
+# STEP and FIGURE as the report names them; it holds for both channels. A
+# figure outside is listed on top of the report. None yet: the first
+# accepted runs on the player give them, with the measured number here.
+# For example: "thd-level/THD+N worst from -10 dBFS" = { max = N }
+[audio]
+
+# The same for the battery and the processor, for example
+# "music, screen off/voltage falls" = { max = N }
+[battery]

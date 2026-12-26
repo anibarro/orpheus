@@ -84,8 +84,13 @@ mod tests {
         let pics: Vec<_> = committed().into_iter().filter(|f| f.path.starts_with("/Pictures/")).collect();
         assert_eq!(pics.len(), 5);
         for f in pics {
-            let (px, info) = orpheus_sim::pictures::decode(&f.data, 128, 128, false, 0)
-                .unwrap_or_else(|e| panic!("{}: {e:?}", f.path));
+            let (px, info) = orpheus_sim::pictures::decode(
+                &f.data,
+                (128, 128),
+                orpheus_sim::pictures::Show { fit: orpheus_sim::pictures::Fit::Contain, turns: 0 },
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{}: {e:?}", f.path));
             assert!(info.width >= 184 && info.height >= 135, "{}: {}x{}", f.path, info.width, info.height);
             let distinct: std::collections::BTreeSet<u16> = px.iter().copied().collect();
             assert!(distinct.len() > 16, "{}: {} colours", f.path, distinct.len());

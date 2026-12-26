@@ -149,6 +149,12 @@ then passed with it).
 | The IR remote's `end` (the mode is left) polled every 1 ms on the RT executor for the UI to let go of its memory: a signal now (found by the check of the short waits when the branches met; the feature was never in an image for the player) | 12-25 | JACK-2 | `xtask waits::regress_rt_polled_for_thread_mode` | covered |
 | With `mp4` switched on, `.m4a` files that a library knew would have kept their rows without tags | 12-25 | PG-4 (`orpheus_library::VERSION` 3) | `orpheus-library/tests/library.rs::regress_mp4_files_would_have_kept_their_rows_without_tags` | new |
 | Jack tools' `quiet` polled every 1 ms on the RT executor for the UI: a signal now (the feature is off; not run on a player) | 12-25 | PG-4 | `xtask waits::regress_rt_polled_for_thread_mode` | covered |
+| A 4 KiB JPEG claiming 26,982 × 29,039 pixels decoded zeros for every block of the claimed size (19 s of a workstation) | 12-25 | AU-14b | `orpheus-img` `jpeg::tests::regress_blocks_decoded_after_the_data_ended`, `regress_every_scan_went_over_all_blocks` (blocks counted); input in `tests/regress/decode/` | new, R |
+| Pictures: Delete's question named one file and the answer deleted the one current by then (list, grid, viewer, slideshow) | 12-25 | AU-14b (as `e3956fc6` on wp/au12b) | `sim/tests/photos.rs::regress_delete_takes_the_file_it_asked_about`, `regress_delete_during_a_slideshow` | new, R |
+| `xtask build` after a build with other features gave the image of that build (cargo ran no link, pagelink took the saved one) | 12-25 | AU-14b | `xtask::buildstate::regress_the_saved_link_is_of_the_build_asked_for` | infra, new |
+| `size`, `stack` and `check-resident` passed after a failed build: they judged the image before it (AU-6) | 12-25 | AU-14b | `xtask::buildstate::regress_checks_refuse_an_older_image` | infra, new |
+| With `photos` on, thumbnails were made one after the other without a rest around their card work, and one that took seconds held up an alert, speech and a book read aloud (found by reading at the merge with AU-12b; never in an image for the player) | 12-25 | AU-14b | `xtask` `waits::regress_thumbnails_rest_and_give_way` (the source) | needs a check on the player |
+| A BMP's "move" of 255 rows was one decoder step: no key was answered in it | 12-25 | AU-14b | `orpheus-img/tests/steps.rs::regress_no_step_is_long` (every format) | new, R |
 | Format card failed on a card that stays busy for more than a second (the write was given up at 1.0 s) | 12-25 | DEVICE | `orpheus_sdcard::regress_write_given_up_while_the_card_was_still_busy`; `dev ram sd --test sd --arg 0xE4A5E001 --arg LBA` (overwrites that part of the card) | new |
 | After a failed format, or with an unreadable card, the card task ended: no second try, storage requests never answered | 12-25 | DEVICE | on the player: Settings › Storage › Format card with an unreadable card | device (card task glue) |
 | Format card on an unreadable card failed at once (RAM-1 with the rescue path: the card's only bounce block was taken for good by the first, dropped `Card`) | 12-25 | DEVICE | `orpheus_sdcard::regress_card_opened_once_only`; on the player as the row above | new |
@@ -192,7 +198,9 @@ Playing with the look off. The test fails with either part reverted.
 ## Still open (not fixed)
 
 F-SET-2 (`remove` on a full store), F-UI-1 (overlay corners), F-UI-4 (Now
-Playing redraw), RTC stopped after some resets, AU-0b ticking, the first
+Playing redraw), F-UI-5 (Files: a menu item chosen under the volume overlay,
+then Volume and Up: the first row differs from a full redraw;
+`tests/regress-open/ui_keys/files-first-row-stale-after-menu`), RTC stopped after some resets, AU-0b ticking, the first
 FLAC gapless join (3–4 underruns), album-art dropouts, "Start original
 firmware" offered in the full layout (`dual_boot()`), no language packs on
 the player.

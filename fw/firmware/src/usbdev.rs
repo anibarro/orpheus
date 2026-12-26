@@ -217,6 +217,11 @@ impl Target for Fw {
             crate::uac::test_command(rest);
             return true;
         }
+        // UI-6b: `remote …` (`crate::remote::test_command`).
+        #[cfg(feature = "remote")]
+        if let Some(rest) = data.strip_prefix(b"remote ") {
+            return crate::remote::test_command(rest);
+        }
         if data == b"usb kbd" {
             MODE.signal(Personality::Keyboard);
             return true;
@@ -367,6 +372,13 @@ impl Target for Fw {
         }
         if let Some(rest) = data.strip_prefix(b"drain ") {
             return crate::drain::test_command(rest);
+        }
+        // MEAS-2: measurement runs (`arm` and `read`: the card task's).
+        #[cfg(feature = "meas")]
+        if let Some(rest) = data.strip_prefix(b"meas ")
+            && crate::meas::test_command(rest)
+        {
+            return true;
         }
         // WP-T-8: the PC sampler and the fault log.
         if let Some(rest) = data.strip_prefix(b"prof ") {
@@ -674,10 +686,18 @@ static mut MSC_CLASS: MscClass = MscClass;
 static mut HID_STATE: embassy_usb::class::hid::State<'static> = embassy_usb::class::hid::State::new();
 static mut KBD_REQUESTS: crate::kbd::Requests = crate::kbd::Requests;
 static mut KBD_BUS: crate::kbd::Bus = crate::kbd::Bus;
+#[cfg(feature = "remote")]
+static mut REMOTE_REQUESTS: crate::remote::Requests = crate::remote::Requests;
+#[cfg(feature = "remote")]
+static mut REMOTE_BUS: crate::remote::Bus = crate::remote::Bus;
 /// The personality presented (INFO): 0 developer, 1 card reader, 2
 /// keyboard, 3 disk image, 4 sound card.
 pub static CURRENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 pub const CURRENT_CARD_READER: u8 = 1;
+#[cfg(feature = "remote")]
+pub const CURRENT_IMAGE: u8 = 3;
+#[cfg(feature = "remote")]
+pub const CURRENT_REMOTE: u8 = 5;
 
 /// Personality requests (from the UI's USB dialog or the TEST channel).
 /// Latest request wins; sending never fails.
@@ -773,6 +793,10 @@ pub enum Personality {
     /// `crate::uac`.
     #[cfg(feature = "usb-audio")]
     SoundCard,
+    /// The presenter remote: keyboard and consumer control in one HID
+    /// interface (+ developer channel): UI-6b, `crate::remote`.
+    #[cfg(feature = "remote")]
+    Remote,
 }
 
 /// Class requests of the mass-storage interface: GET MAX LUN = 0, reset.
@@ -1438,6 +1462,45 @@ async fn run_kbd() -> Personality {
     }
 }
 
+/// The presenter remote (UI-6b): as the keyboard, with the remote's own
+/// report descriptor (report ids: no boot protocol). It waits for a
+/// computer as long as it is wanted, and releases every key before it goes.
+#[cfg(feature = "remote")]
+async fn run_remote() -> Personality {
+    use embassy_usb::class::hid::{Config as HidConfig, HidBootProtocol, HidSubclass, HidWriter};
+    let mut b = builder("YM03 remote");
+    if dev_channel() {
+        orpheus_usb::webusb::dev_interface(&mut b, false);
+    }
+    // SAFETY: as in `builder`: one device at a time; the previous one
+    // (and its borrows of these statics) is gone.
+    b.handler(unsafe { &mut *(&raw mut REMOTE_BUS) });
+    let config = HidConfig {
+        report_descriptor: &orpheus_hid::combo::DESCRIPTOR,
+        // SAFETY: as above.
+        request_handler: Some(unsafe { &mut *(&raw mut REMOTE_REQUESTS) }),
+        poll_ms: 4,
+        max_packet_size: 8,
+        hid_subclass: HidSubclass::No,
+        hid_boot_protocol: HidBootProtocol::None,
+    };
+    // SAFETY: as above.
+    let mut w = HidWriter::<_, 8>::new(&mut b, unsafe { &mut *(&raw mut HID_STATE) }, config);
+    let mut dev = b.build();
+    let next = async {
+        let p = next_mode(Personality::Remote).await;
+        crate::remote::release().await;
+        p
+    };
+    let r =
+        embassy_futures::select::select4(dev.run(), supervisor(), next, crate::remote::pump(&mut w)).await;
+    usb::set_attached(false);
+    match r {
+        embassy_futures::select::Either4::Third(p) => p,
+        _ => Personality::Dev,
+    }
+}
+
 /// The USB sound card (M16): the card task lends memory and converters,
 /// the USB interrupt moves the packets (`crate::uac`). The developer
 /// channel is there on EP0; the developer *interface* is not (four
@@ -1491,9 +1554,13 @@ pub async fn usb() {
                 Personality::Image => 3,
                 #[cfg(feature = "usb-audio")]
                 Personality::SoundCard => 4,
+                #[cfg(feature = "remote")]
+                Personality::Remote => CURRENT_REMOTE,
             },
             Ordering::Relaxed,
         );
+        #[cfg(feature = "remote")]
+        crate::remote::personality(mode == Personality::Remote);
         mode = match mode {
             Personality::Dev => run_dev().await,
             Personality::FileTransfer => run_msc().await,
@@ -1502,6 +1569,8 @@ pub async fn usb() {
             Personality::Image => run_image().await,
             #[cfg(feature = "usb-audio")]
             Personality::SoundCard => crate::frame::Own(run_uac()).await,
+            #[cfg(feature = "remote")]
+            Personality::Remote => crate::frame::Own(run_remote()).await,
         };
         usb::shutdown();
         Timer::after_millis(200).await;

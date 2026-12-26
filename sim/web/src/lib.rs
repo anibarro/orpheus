@@ -479,7 +479,7 @@ impl Web {
         let (desc, arena, ms) = self.engine.describe();
         let track = sim.sys.media.now_audio().map(|n| n.path).unwrap_or_default();
         format!(
-            "{{\"screen\":{},\"now_ms\":{},\"frames\":{},\"dirty_pixels\":{},\"card_bytes\":{},\"track\":{},\"codec\":{},\"arena\":{},\"audio_ms\":{},\"audio_rate\":{},\"tracks_started\":{},\"audio_error\":{},\"volume\":{}}}",
+            "{{\"screen\":{},\"now_ms\":{},\"frames\":{},\"dirty_pixels\":{},\"card_bytes\":{},\"track\":{},\"codec\":{},\"arena\":{},\"audio_ms\":{},\"audio_rate\":{},\"tracks_started\":{},\"audio_error\":{},\"volume\":{},\"computer_keys\":{}}}",
             json(sim.screen()),
             sim.now.0,
             sim.frames,
@@ -493,6 +493,7 @@ impl Web {
             self.engine.started,
             json(self.engine.last_error.unwrap_or("")),
             sim.sys.volume,
+            json(&sim.sys.remote.pressed(sim.sys.kbd_layout()).join(", ")),
         )
     }
 }

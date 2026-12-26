@@ -39,6 +39,12 @@ pub trait System {
     fn status(&self) -> Status;
     /// Step the volume by `delta`; returns (level, max).
     fn volume_step(&mut self, delta: i8) -> (u8, u8);
+    /// A key arrives with the screen on or dark and the keys locked or
+    /// not: what an app wants done with it. Asked before the key gate.
+    #[cfg(feature = "key-rules")]
+    fn key_rules(&mut self, _screen_on: bool, _locked: bool) -> crate::input::KeyRules {
+        crate::input::KeyRules { dark_keys: false, volume_to_screen: true }
+    }
     /// What plays, if anything (drives the mini-player).
     fn mini_player(&self) -> Option<MiniPlayer<'_>>;
     /// The **List roll-around** setting (Settings › Display, 05 §3): every
@@ -151,6 +157,9 @@ pub struct Shell<T, S: ?Sized> {
     now: Instant,
     /// [`System::list_roll_around`], read at each key.
     roll: bool,
+    /// [`System::key_rules`], asked at each key.
+    #[cfg(feature = "key-rules")]
+    volume_to_screen: bool,
     /// When the open menu or dialog opened: the screen under it is drawn
     /// as of that moment (a marquee or clock under the scrim stays still,
     /// so redrawing it there gives the same frame).
@@ -210,6 +219,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             modal_fresh: false,
             now,
             roll: svc.list_roll_around(),
+            #[cfg(feature = "key-rules")]
+            volume_to_screen: true,
             underlay_at: now,
             saver_drawn: None,
             text: svc.text_size(),
@@ -299,6 +310,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.now = now;
         self.roll = svc.list_roll_around();
         let mut req = Requests::default();
+        #[cfg(feature = "key-rules")]
+        {
+            let r = svc.key_rules(self.gate.screen_on, self.gate.locked);
+            self.gate.dark_keys = r.dark_keys;
+            self.volume_to_screen = r.volume_to_screen;
+        }
         let gate = self.gate.filter(k, p);
         if !matches!(gate, Gate::Drop) {
             match p {
@@ -328,8 +345,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
 
     fn key_pass(&mut self, svc: &mut S, k: Key, p: KeyPhase, now: Instant, req: &mut Requests) {
         // A screen may take the volume keys (05 §7.18).
+        #[cfg(all(feature = "volume-keys", not(feature = "key-rules")))]
+        let to_screen = true;
+        #[cfg(feature = "key-rules")]
+        let to_screen = self.volume_to_screen;
         #[cfg(feature = "volume-keys")]
-        if matches!(k, Key::VolUp | Key::VolDown)
+        if to_screen
+            && matches!(k, Key::VolUp | Key::VolDown)
             && self.sheet.is_none()
             && self.dialog.is_none()
             && self.top.wants().volume_keys
@@ -514,6 +536,13 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             self.apply_nav(svc, nav, now);
             self.apply_requests(svc, now);
         }
+    }
+
+    /// A line over the strip for `ms` milliseconds that no screen asked for
+    /// (the firmware's own, e.g. a measurement run's).
+    pub fn notice(&mut self, svc: &mut S, text: &str, ms: u16, now: Instant) {
+        self.ui.toast_for(text, ms);
+        self.apply_requests(svc, now);
     }
 
     /// Timers: overlay expiry, marquee, and `Event::Tick` for screens that

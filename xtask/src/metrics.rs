@@ -28,7 +28,11 @@ pub const COVERAGE_HEADER: &str = "commit,date,source,crate,lines_total,lines_co
 pub const STATIC_HEADER: &str = "commit,date,build_id,metric,key,value";
 
 pub fn cmd(args: &mut Args) -> Result<String> {
-    let elf = args.value("elf").map_or_else(|| artefacts("firmware").elf, PathBuf::from);
+    let explicit = args.value("elf");
+    if explicit.is_none() {
+        crate::buildstate::require("firmware")?;
+    }
+    let elf = explicit.map_or_else(|| artefacts("firmware").elf, PathBuf::from);
     let dir = root().join("metrics");
     std::fs::create_dir_all(&dir)?;
     let date = git_date();

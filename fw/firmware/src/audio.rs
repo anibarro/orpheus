@@ -692,6 +692,12 @@ fn books_due() -> bool {
             || critical_section::with(|cs| ASIDE.borrow(cs).get()).may(now_ms()))
 }
 
+/// A chore of a playback loop is running: it must not sleep.
+#[cfg(feature = "photos")]
+pub(crate) fn in_piece() -> bool {
+    critical_section::with(|cs| PIECE.borrow(cs).get().is_some())
+}
+
 /// A chore piece of `kind` starts with `budget` (µs).
 #[inline(never)]
 fn piece_begin(kind: usize, budget: u32) {
@@ -1095,6 +1101,12 @@ static HEAD_MIN: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::
 pub fn dma_frames() -> u32 {
     let r = PcmOut::reading();
     r.played.wrapping_mul(HALF as u32).wrapping_add(r.at)
+}
+
+/// Time spent decoding and blocks decoded, since the last `play`.
+#[cfg(feature = "meas")]
+pub fn decoded() -> (u32, u32) {
+    (DEC_US.load(Ordering::Relaxed), DEC_N.load(Ordering::Relaxed))
 }
 
 /// Take the headroom low-water mark (reset to "none").
@@ -3399,6 +3411,8 @@ pub fn init_chain() {
     // SRAM3, one after the other, before any task runs (here, not in the
     // resident `main`).
     crate::drain::init();
+    #[cfg(feature = "meas")]
+    crate::meas::init();
     crate::sensor::init();
     crate::fm::init();
     crate::rec::init();
@@ -3690,6 +3704,8 @@ pub(crate) async fn drain_flush(vol: &mut Volume<'static, Card>, buf: &mut [u8])
 /// Append what the battery log has due to its file, formatted in `buf`
 /// (2 KiB or more). Nothing before [`drain_prepare`] chose the file.
 pub(crate) async fn drain_flush_rows(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
+    #[cfg(feature = "meas")]
+    crate::meas::flush(vol, buf).await;
     let mut path = [0u8; 64];
     let Some((n, rows, pl)) = crate::drain::begin_write(buf, &mut path) else { return };
     let ok = match path.get(..pl).map(core::str::from_utf8) {
@@ -4666,6 +4682,16 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             if srv.wants_build() && !work_waiting() && !speaking {
                 Apart(build_slot(vol, srv, arena)).await;
             }
+            // The thumbnails a page of Pictures waits for, one a pass.
+            #[cfg(feature = "photos")]
+            if crate::photos::due() && !work_waiting() && !speaking {
+                Apart(crate::photos::build(vol, ring, arena)).await;
+                if !work_waiting() {
+                    // WAITS: rest (its longer ones are in `build`)
+                    Timer::after_micros(u64::from(chore::rest_us(0))).await;
+                    continue;
+                }
+            }
             // Card info's free space (counted once, then the volume's own).
             if !work_waiting() && !speaking {
                 Apart(count_free(vol)).await;
@@ -4698,6 +4724,10 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         let cmd = match r {
             Either3::First(c) => c,
             Either3::Second(Req::Picture(j)) => {
+                #[cfg(feature = "photos")]
+                if Apart(crate::photos::wallpaper_job(vol, &j)).await {
+                    continue;
+                }
                 // No track loaded: the whole arena for the picture.
                 Apart(crate::pictures::serve_idle(vol, ring, arena, srv, &j)).await;
                 continue;
@@ -4760,6 +4790,14 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 continue;
             }
         };
+        #[cfg(feature = "meas")]
+        let mut cmd = cmd;
+        #[cfg(feature = "meas")]
+        let run = cmd.text.starts_with(b"meas ");
+        #[cfg(feature = "meas")]
+        if run && Apart(crate::meas::serve(vol, arena, &mut cmd)).await {
+            continue;
+        }
         let text = core::str::from_utf8(&cmd.text[..cmd.len]).unwrap_or("");
         if text == "release" {
             Apart(hand_over(vol, srv, arena)).await;
@@ -4767,7 +4805,12 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         } else if let Some(arg) = text.strip_prefix("playdir ") {
             // The player's queue on a folder, as Files → OK (in folder
             // order: shuffle off, for repeatable tests).
-            match Apart(resolve_dir(vol, arg.trim())).await {
+            let found = Apart(resolve_dir(vol, arg.trim())).await;
+            #[cfg(feature = "meas")]
+            if run {
+                crate::meas::played(found.is_some(), true);
+            }
+            match found {
                 Some((entry, start)) => {
                     reply(|w| {
                         w.s(t!(b"playdir ok"));
@@ -4798,6 +4841,10 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             }
             let r = select(Apart(play_path(vol, ring, arena, p.trim(), srv)), core::future::pending::<()>())
                 .await;
+            #[cfg(feature = "meas")]
+            if run {
+                crate::meas::played(matches!(r, Either::First(Ok(_))), false);
+            }
             match r {
                 Either::First(Ok(_)) => reply(|w| {
                     w.s(b"played frames=")

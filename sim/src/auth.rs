@@ -12,9 +12,9 @@ use embassy_futures::block_on;
 use orpheus_apps::services::{
     AuthEntry, AuthOutcome, AuthRequest, Code, UsbState, VaultState, auth_event, other,
 };
+use orpheus_hid::Layout;
 use orpheus_hid::host::FakeHost;
 use orpheus_hid::typist::{self, Transport, TypistConfig};
-use orpheus_hid::{KeyboardReport, Layout};
 use orpheus_otp::service::{Authenticator, Event as AuthEvent, Job, SCRATCH};
 use orpheus_otp::vault::SECTOR;
 use orpheus_otp::{Storage, service};
@@ -72,8 +72,8 @@ struct Wire<'a>(&'a mut FakeHost);
 
 impl Transport for Wire<'_> {
     type Error = ();
-    async fn send(&mut self, r: &KeyboardReport) -> Result<(), ()> {
-        self.0.feed(&r.bytes());
+    async fn report(&mut self, b: &[u8]) -> Result<(), ()> {
+        self.0.feed(b.try_into().map_err(|_| ())?);
         Ok(())
     }
 }

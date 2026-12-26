@@ -86,7 +86,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         step("test miri", crate::sanitize::miri(None));
     }
     if !emulated {
-        results.push(("bank-run", "not run (no Python with `unicorn`, 07 §2)".into()));
+        results.push(("bank-run", "not run: no Unicorn (docs/dev/how-to/bank-run.md)".into()));
     }
     if skip_dev {
         results.push(("dev hil smoke", "not run (--no-dev)".into()));

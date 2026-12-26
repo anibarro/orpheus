@@ -219,8 +219,13 @@ symbols = [
     "orpheus_codec_mp3::Mp3Decoder>::find",
     "orpheus_audio::probe::MpegHeader>::parse",
     "orpheus_audio::probe::MpegHeader>::frame_len",
-    "<orpheus_audio::ring::StreamRing as orpheus_audio::source::ByteSource>::*",
-    "<firmware::audio::Ring as orpheus_audio::source::ByteSource>::*",
+    # The stream reads went to `play-bits` (2026-12-25). Rare ones of the
+    # ring and the output instead: this cluster keeps its 11 lines, which
+    # hold the places of all that follow.
+    "<firmware::audio::Ring>::show_handed",
+    "<firmware::audio::Ring>::fill::*",
+    "<firmware::audio::Ring as orpheus_audio::source::SeekSource>::seek",
+    "<firmware::audio::PcmOut>::hush::*",
 ]
 
 # The playback path a synth source shares with the codecs (SYN-3,
@@ -287,12 +292,6 @@ symbols = [
 name = "play-fill"
 bins = ["firmware"]
 symbols = [
-    # Once a block (AU-6), here because `play-block` and `play-pcm` have no
-    # line free; first, clear of `mp3-frame`, which the last line of this
-    # cluster meets.
-    "<firmware::audio::PcmOut>::tail",
-    "orpheus_player::Player>::position",
-    "firmware::media::Server>::position",
     "firmware::audio::Ring>::fill_in::*",
     "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::read::*",
     "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::cluster_at::*",
@@ -991,6 +990,30 @@ symbols = [
     "<orpheus_codec_aac::Adts>::*",
 ]
 
+# The small functions of every block and every wake-up, whatever the codec
+# (2026-12-25): in no cluster, or in one they do not run with, they lay on
+# the decoders' lines (MP3: `turn` on lines 7-8, `job_kind` and `books_due`
+# on `peek`'s; `dev prof --faults`). In the hole before `alac-frame`
+# (physical lines 2-6, 5 lines at most), where only a refill (`play-fill`)
+# meets them.
+[[cluster]]
+name = "play-bits"
+bins = ["firmware"]
+fits_with = ["play-pcm", "play-block"]
+symbols = [
+    "<orpheus_audio::ring::StreamRing as orpheus_audio::source::ByteSource>::*",
+    "<firmware::audio::Ring as orpheus_audio::source::ByteSource>::*",
+    "<firmware::audio::PcmOut>::turn::*",
+    "<firmware::audio::PcmOut>::tail",
+    "orpheus_player::Player>::position",
+    "firmware::media::Server>::position",
+    "<firmware::media::Server>::job_kind",
+    "firmware::audio::books_due",
+    "*Channel<*, firmware::media::PlayReq, 4>>::try_receive",
+    "*Channel<*, firmware::media::Req, 4>>::try_peek",
+    "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::play_block::*>>",
+]
+
 [[cluster]]
 name = "alac-frame"
 bins = ["firmware"]
@@ -1018,4 +1041,31 @@ symbols = [
     "firmware::audio::tempo::ready",
     "<orpheus_dsp::stretch::Stretch>::*",
     "orpheus_dsp::stretch::dot::*",
+]
+
+# The filling of the hole before `wav-frame` (13 lines at most): functions
+# of rare use, a file created on the card and a WAV file opened.
+[[cluster]]
+name = "wav-fill"
+bins = ["firmware"]
+symbols = [
+    "<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::create_entry::*",
+    "orpheus_codec_wav::header::parse",
+    "orpheus_codec_wav::header::finish",
+    "orpheus_codec_wav::stream_info",
+]
+
+# The WAV, AIFF and AU decoder per block (2026-12-25), on `mp3-frame`'s
+# physical lines. In no cluster before, so its place was chance: in the
+# image of PG-4 it met `play-pcm` and `play-block` on up to 7 lines.
+[[cluster]]
+name = "wav-frame"
+bins = ["firmware"]
+fits_with = ["play-pcm", "play-block", "play-fill"]
+starts_over = "mp3-frame"
+symbols = [
+    "<orpheus_codec_wav::WavDecoder as orpheus_audio::decoder::Decoder>::decode",
+    "<orpheus_codec_wav::WavDecoder>::walk",
+    "orpheus_codec_wav::frames_in",
+    "orpheus_codec_wav::conv::*",
 ]

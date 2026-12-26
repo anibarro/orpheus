@@ -766,6 +766,17 @@ only a window is in RAM. Shuffle is a keyed permutation of the index range
 with O(1) memory, "previous" works exactly, and the order survives a restart
 via the stored seed. "Play next" and "Add to queue" edit the file.
 
+As built, all 256 items are in RAM, 10 bytes each (`orpheus_player::queue::
+Item`): the locator and 16 bits of the file name's hash. The entry alone does
+not say which file it is: a deleted file's entry goes to the next new file.
+An item whose entry is free or has another name is passed over with the
+notice "Song not found", in Up next it is "?", and it does not go into a playlist
+made from the queue. Names come from where the item comes from (folder,
+library, playlist); an item added from a file's menu, and the rest of a
+folder with more than 256 songs, get theirs before the queue is saved, or
+when the file is deleted on the player. `queue.bin` (`YQU2`) holds the
+names; the older `YQU1` is read, its items without names.
+
 ### 6.6 Playlists
 
 **As built (AU-12/UI-4b, 2026-12-25; host, simulator; in the firmware the

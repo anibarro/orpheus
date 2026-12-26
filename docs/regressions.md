@@ -263,6 +263,7 @@ then passed with it).
 | Library: 0:00 for an MP3 whose Info tag counts 0 frames; a file with frame checksums taken for one of constant rate; joined files with the length of the first | 12-26 | VER-2 | `orpheus-meta` `length::tests::regress_mpeg_lengths_the_decoder_knew_better` | new |
 | A WAV at 96 kHz kept 288 MHz with 56 % idle for as long as it played: the trial raised the clock and the step down asked for more room than 192 MHz has | 12-26 | DSP-96 | `orpheus-power` `governor::tests::regress_max_was_kept_after_the_trial` | new |
 | Above 1× a track that keeps up on average but is late by parts of a half (Vorbis at 2×: 18 to 22 losses in 8 s) played on broken: the fall-back counted only whole halves | 12-26 | DSP-96 | `orpheus-power` `governor::tests::regress_broken_sound_above_1x_played_on` | new |
+| A queued song was deleted (in Files or on a computer) and a new file, a tape or a recording for one, took its directory entry: the queue played that file in its place, also after a restart | 12-26 | QUEUE | `orpheus-player` `tests/card.rs::regress_queue_played_the_file_that_took_a_deleted_songs_place` (FAT32 and exFAT, the queue in RAM and from `queue.bin`) | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

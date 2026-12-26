@@ -1432,7 +1432,8 @@ impl PlayerService for Fw {
         use media::PlayReq;
         use orpheus_fs::Locator;
         use orpheus_player::Command;
-        use orpheus_player::queue::Edit;
+        use orpheus_player::queue::{Edit, Item};
+        let item = |f: FileRef| Item::unnamed(Locator { dir: f.dir, index: f.index });
         let r = match c {
             PlayerCmd::PlayPause => PlayReq::Cmd(Command::Toggle),
             PlayerCmd::Stop => PlayReq::Stop,
@@ -1463,8 +1464,8 @@ impl PlayerService for Fw {
             PlayerCmd::Remove(p) => PlayReq::Edit(Edit::Remove(p)),
             PlayerCmd::MoveUp(p) => PlayReq::Edit(Edit::MoveUp(p)),
             PlayerCmd::MoveDown(p) => PlayReq::Edit(Edit::MoveDown(p)),
-            PlayerCmd::PlayNext(f) => PlayReq::Edit(Edit::PlayNext(Locator { dir: f.dir, index: f.index })),
-            PlayerCmd::AddToQueue(f) => PlayReq::Edit(Edit::Add(Locator { dir: f.dir, index: f.index })),
+            PlayerCmd::PlayNext(f) => PlayReq::Edit(Edit::PlayNext(item(f))),
+            PlayerCmd::AddToQueue(f) => PlayReq::Edit(Edit::Add(item(f))),
             #[cfg(feature = "playlists")]
             PlayerCmd::Enqueue { .. }
             | PlayerCmd::Hold(_)

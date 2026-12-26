@@ -21,13 +21,13 @@ player builds in the background.
 OK on a song plays it, and the list it is in becomes the **queue** (the
 rest of the album or folder, in list order). OK on an artist, album or
 folder opens it. **Menu** on any of them: Play, Shuffle, Play next, Add to
-queue (up to 256 songs).
+queue (up to 256 songs). A song no longer on the card is passed over.
 
 ## The library
 
 The first time the player sees a card (or after you add music) it reads
-the tags of every file while you use it; until it is done the library
-entries show "Building library…" and Folders and Shuffle all still work.
+the tags of every file while you use it; until then the library entries
+show "Building library…" and Folders and Shuffle all still work.
 On a card with about 5,700 files the first build took about 11 minutes;
 later builds only read what changed. Settings › Storage › Rebuild library
 starts over.

@@ -10,7 +10,7 @@ use orpheus_ui::event::{Event, Instant, Key, ServiceEvent};
 use orpheus_ui::gfx::{DirtySet, Gfx};
 use orpheus_ui::input::{KeyMapper, ScreenTimer};
 use orpheus_ui::nav::Arg;
-use orpheus_ui::shell::{Requests, Shell, TICK_MS};
+use orpheus_ui::shell::{self, Requests, Shell};
 use yoton_bsp::display::{self, Backlight, Display, Duty};
 use yoton_bsp::settings::{NorRegion, Store};
 
@@ -1085,6 +1085,21 @@ pub fn request_screen_off() {
     });
 }
 
+/// How long the loop may rest when no event comes ([`shell::rest_ms`]);
+/// `since_key`: ms since the last key.
+#[inline(never)]
+fn rest(ui: &Ui, since_key: u64) -> u32 {
+    let p = &ui.fw.player;
+    shell::rest_ms(shell::Rest {
+        screen_on: ui.screen_on,
+        ticks: ui.shell.wants_ticks(&*ui.fw),
+        player: ui.shell.on_player(),
+        since_key,
+        playing: (p.source == orpheus_ui::event::Source::Playing)
+            .then(|| (p.position_ms, crate::media::speed())),
+    })
+}
+
 /// The UI task's side of the hooks (every loop).
 fn soak_hooks(ui: &mut Ui) {
     use orpheus_apps::services::SettingsService;
@@ -1392,9 +1407,7 @@ pub async fn ui() {
         if let Some(d) = reader::deadline(ui, t.0) {
             deadline = deadline.min(d);
         }
-        if ui.shell.wants_ticks(&*ui.fw) {
-            deadline = deadline.min(t.0 + u64::from(TICK_MS));
-        }
+        deadline = deadline.min(t.0 + u64::from(rest(ui, t.0.saturating_sub(last_key_ms))));
         // UI-5d: the timer's end on time; the alert's backlight flashes.
         if let Some(end) = ui.fw.tools.timer.ends_at() {
             deadline = deadline.min(end.max(t.0 + 1));

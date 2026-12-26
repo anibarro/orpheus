@@ -76,7 +76,8 @@ use orpheus_audio::{
 use orpheus_fs::{CacheSlot, DirEntry, File, MountOptions, OpenMode, Volume};
 use orpheus_index::Progress;
 use orpheus_index::card::{CardIo, Handles, Mode};
-use orpheus_player::image::{IMAGE_LEN, decode_queue, encode_queue, queue_file_len};
+use orpheus_player::card;
+use orpheus_player::image::{IMAGE_LEN, decode_queue, queue_file_len};
 use orpheus_player::{Command, Event, TrackRef};
 use orpheus_power::pace;
 use orpheus_power::trial::{self, Trial};
@@ -425,6 +426,8 @@ static CODEC_FLOOR: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8:
 static LOSSES: critical_section::Mutex<core::cell::Cell<orpheus_power::governor::Losses>> =
     critical_section::Mutex::new(core::cell::Cell::new(orpheus_power::governor::Losses::new()));
 
+/// The track's rate is above 48 kHz (`governor::Input::high_rate`).
+pub static HIGH_RATE: AtomicBool = AtomicBool::new(false);
 /// The DSP chain works (the last [`dsp_clock_floor`]'s argument).
 static DSP_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// A picture decodes (the card task, [`boost`]).
@@ -464,27 +467,33 @@ fn dsp_clock_floor(dsp_active: bool) {
 fn track_clock(floor: u8) {
     critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
     CODEC_FLOOR.store(floor, Ordering::Relaxed);
+    HIGH_RATE.store(false, Ordering::Relaxed);
 }
 
 /// Sound was lost. Unless a request's or a chore's card work was just
-/// before, a second time soon raises the track's floor
-/// (`governor::Losses`).
+/// before, a second time soon raises the track's floor, above 48 kHz the
+/// first time at Turbo; again and again at the full clock, above 1×, lowers
+/// its speed ([`measure`]; `governor::Losses`).
 #[cold]
 #[inline(never)]
 fn lost_sound() {
+    use orpheus_power::governor::Lost;
     let now_ms = now_ms();
     if now_ms.wrapping_sub(LAST_SERVE_MS.load(Ordering::Relaxed)) <= 500 {
         return;
     }
-    let up = critical_section::with(|cs| {
+    let v = critical_section::with(|cs| {
         let c = LOSSES.borrow(cs);
         let mut l = c.get();
-        let up = l.lost(now_ms, atj2157_hal::clock::current());
+        let v = l.lost(now_ms, atj2157_hal::clock::current(), HIGH_RATE.load(Ordering::Relaxed));
         c.set(l);
-        up
+        v
     });
-    if up {
+    if v == Lost::Raise {
         dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    }
+    if v == Lost::AtTop && TRYING.load(Ordering::Relaxed) == TRY_ON {
+        TRYING.store(TRY_LATE, Ordering::Relaxed);
     }
 }
 
@@ -1087,6 +1096,16 @@ impl Ring {
         }
     }
 
+    /// Paused: the files stay readable however many others are saved
+    /// meanwhile (`Volume::keep`; one that is gone is found when read).
+    #[cold]
+    #[inline(never)]
+    fn keep(&mut self, vol: &Volume<'static, Card>) {
+        for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
+            let _ = vol.keep(f);
+        }
+    }
+
     /// Read into free space (sector-sized pieces where it can): the
     /// current file (`f`, else the ring's own) to its end, then the file
     /// read ahead.
@@ -1324,6 +1343,9 @@ static TRYING: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(
 const TRY_NOT: u8 = 0;
 const TRY_ON: u8 = 1;
 const TRY_NEW: u8 = 2;
+/// [`TRY_ON`], and the sound breaks at the full clock ([`lost_sound`]):
+/// above 1× [`measure`] slows the track down.
+const TRY_LATE: u8 = 3;
 
 /// The fade-out before a seek or a skip, the fade-in after a seek or at a
 /// start inside a track, ms.
@@ -1975,6 +1997,36 @@ impl<F: Future> Future for Apart<F> {
     }
 }
 
+/// [`Apart`], and the drop is a function of its own too. In the audio task's
+/// loop: what [`idle`] and [`player_request`] may be waiting for is dropped
+/// by the task's poll, which runs at every wake-up (`hot.toml` `play-pcm`),
+/// and that code only when they are over.
+struct DropApart<F>(core::mem::ManuallyDrop<Apart<F>>);
+
+impl<F> DropApart<F> {
+    fn new(f: F) -> DropApart<F> {
+        DropApart(core::mem::ManuallyDrop::new(Apart(f)))
+    }
+}
+
+impl<F: Future> Future for DropApart<F> {
+    type Output = F::Output;
+
+    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> Poll<F::Output> {
+        // SAFETY: structural pinning of the only field: it is never moved
+        // out, and `drop` drops it in place.
+        unsafe { self.map_unchecked_mut(|s| &mut *s.0) }.poll(cx)
+    }
+}
+
+impl<F> Drop for DropApart<F> {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: once, here: nothing uses the field after `drop`.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.0) }
+    }
+}
+
 /// The PCM ring has room for a half (or a stop is asked for).
 struct Room<'a>(&'a Book);
 
@@ -2103,6 +2155,8 @@ enum Chore {
     /// Books card work (`crate::books::chore`), after the listing pieces.
     Books,
     Meta,
+    /// The battery or the step log ([`log_due`]), when none of these waits.
+    Log,
 }
 
 /// What `play_block` found.
@@ -2324,6 +2378,7 @@ fn track_starts(
     // A new track, any speed again.
     out.cap = NO_CAP;
     out.keep = Keep::new(info.rate, track_floor(d, info.rate));
+    HIGH_RATE.store(info.rate > 48_000, Ordering::Relaxed);
     media::player_update(|p| p.cap_speed(NO_CAP));
     critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
     out.keep.asked = media::speed();
@@ -2346,21 +2401,30 @@ fn try_out(out: &mut PcmOut, speed: u16, decoded: u32) {
     TRYING.store(if trying { TRY_ON } else { TRY_NOT }, Ordering::Relaxed);
 }
 
+/// Another sound or speed while the track plays ([`TRY_NEW`]): measured
+/// from here on.
+#[cold]
+#[inline(never)]
+fn try_again(b: &Blk<'_>, out: &mut PcmOut, speed: u16) {
+    let asked = media::speed();
+    if asked != out.keep.asked && asked > speed && tempo::is_some(&b.stretch) {
+        // Too fast for this track, as found before.
+        media::player_changed(|p| p.say(out.cap));
+    }
+    out.keep.asked = asked;
+    try_out(out, speed, b.decode_us as u32);
+    dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+}
+
 /// While [`TRYING`]: a block is decoded and not written yet. Does the player
 /// keep up (`orpheus_power::trial`)? If not, the track goes on at the
 /// nearest speed that works, before the sound breaks. False: there is none.
 #[inline(never)]
 fn measure(b: &mut Blk<'_>, out: &mut PcmOut, block: &PcmBlock<'_>) -> bool {
     let (speed, decoded) = (track_speed(b, out), b.decode_us as u32);
-    if TRYING.load(Ordering::Relaxed) == TRY_NEW {
-        let asked = media::speed();
-        if asked != out.keep.asked && asked > speed && tempo::is_some(&b.stretch) {
-            // Too fast for this track, as found before.
-            media::player_changed(|p| p.say(out.cap));
-        }
-        out.keep.asked = asked;
-        try_out(out, speed, decoded);
-        dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    let trying = TRYING.load(Ordering::Relaxed);
+    if trying == TRY_NEW {
+        try_again(b, out, speed);
     }
     let samples = match block {
         PcmBlock::I16(s) => s.len(),
@@ -2374,7 +2438,11 @@ fn measure(b: &mut Blk<'_>, out: &mut PcmOut, block: &PcmBlock<'_>) -> bool {
     let step = decoded.wrapping_sub(k.decoded);
     let rest = out.fed.wrapping_sub(k.at).saturating_sub(out.idle.wrapping_sub(k.idle));
     k.decoded = decoded;
-    let v = k.trial.block(sound, step, rest, speed);
+    let mut v = k.trial.block(sound, step, rest, speed);
+    if trying == TRY_LATE && orpheus_power::governor::Lost::AtTop.slower(speed) {
+        // It keeps up on average, but not with every block.
+        v = trial::Verdict::Short;
+    }
     let mut on = true;
     match v {
         trial::Verdict::Open => {}
@@ -2420,6 +2488,8 @@ fn slow_down(b: &Blk<'_>, out: &mut PcmOut, speed: u16) {
     let to = out.keep.trial.slower(speed, &orpheus_apps::settings::SPEEDS).min(200) as u8;
     out.cap = to;
     SLOW_UNDERRUNS.store(0, Ordering::Relaxed);
+    // What the losses taught about the clock was for the other speed.
+    critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
     media::player_changed(|p| {
         p.cap_speed(to);
         p.say(to);
@@ -2548,11 +2618,18 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
 static DUE: AtomicU32 = AtomicU32::new(0);
 static DUE_WAIT_MS: AtomicU32 = AtomicU32::new(0);
 
-/// The battery or step log (kind `kind`) may write now: never forced (no
-/// wait), only roomy, only when its need fits, only when no chore waits.
-/// Returns the budget.
+/// The battery log or the step counter's file and trace wait, and may be
+/// written now: never forced (no wait), only roomy, only when its need
+/// fits, only when no chore waits.
 #[inline(never)]
-fn log_due(b: &Blk<'_>, out: &mut PcmOut, kind: usize) -> Option<u32> {
+fn log_due(b: &Blk<'_>, out: &mut PcmOut) -> Option<Due> {
+    let kind = if crate::drain::due() {
+        K_DRAIN
+    } else if crate::sensor::card_due() {
+        K_SENSOR
+    } else {
+        return None;
+    };
     if b.chore_since != 0 {
         return None;
     }
@@ -2565,7 +2642,21 @@ fn log_due(b: &Blk<'_>, out: &mut PcmOut, kind: usize) -> Option<u32> {
         dec_us: b.dec.0,
         busy_us: out.busy_us(),
     };
-    chore::decide(&a).budget()
+    let budget = chore::decide(&a).budget()?;
+    Some(Due { what: Chore::Log, kind, budget, starved: false })
+}
+
+/// The log of [`log_due`], a chore of its own.
+async fn log_rows(due: Due, vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
+    let t0 = now32();
+    piece_begin(due.kind, due.budget);
+    if due.kind == K_DRAIN {
+        drain_flush_rows(vol, buf).await;
+    } else {
+        sensor_flush_rows(vol, buf).await;
+    }
+    piece_end(due.kind, false);
+    note_as(UB_SERVE, due.kind as u8, t0);
 }
 
 /// The current file's last bytes are near: the player hears of the
@@ -2722,7 +2813,7 @@ async fn pause(
         }
         stats_set(0xFFF, if faded { orpheus_dsp::PAUSE_FADE_MS } else { 0 });
         media::player_changed(|p| p.source = Source::Paused);
-        save_store(vol, srv, spare).await;
+        Apart(save_store(vol, srv, spare)).await;
     }
     // TTS-3: the screen reader alone while paused (Music while speaking
     // › Paused, or a pause by hand).
@@ -2786,6 +2877,10 @@ async fn chores(
     srv: &mut Server,
     spare: &mut [u8],
 ) -> Option<Result<End, &'static [u8]>> {
+    if due.what == Chore::Log {
+        Apart(log_rows(due, vol, spare)).await;
+        return None;
+    }
     mark(2);
     let t0 = now32();
     piece_begin(due.kind, due.budget);
@@ -2974,31 +3069,12 @@ async fn play_block(
                 // A request may be waiting: served as a chore.
                 b.serve_due = true;
             }
-            if let Some(due) = chore_due(b, ring, srv, out)
+            // The logs (PWR-5, SENS-1) after the chores, and one `await` for
+            // both: what a chore holds is dropped in one place.
+            if let Some(due) = chore_due(b, ring, srv, out).or_else(|| log_due(b, out))
                 && let Some(e) = Apart(chores(b, due, vol, ring, srv, spare.bytes())).await
             {
                 return Went::End(e);
-            }
-            // The battery log (PWR-5): only with room to spare and its
-            // need covered, never forced like the chores above.
-            if crate::drain::due()
-                && let Some(budget) = log_due(b, out, K_DRAIN)
-            {
-                let t0 = now32();
-                piece_begin(K_DRAIN, budget);
-                Apart(drain_flush_rows(vol, spare.bytes())).await;
-                piece_end(K_DRAIN, false);
-                note_as(UB_SERVE, K_DRAIN as u8, t0);
-            }
-            // The step counter's file and trace (SENS-1): the same rule.
-            if crate::sensor::card_due()
-                && let Some(budget) = log_due(b, out, K_SENSOR)
-            {
-                let t0 = now32();
-                piece_begin(K_SENSOR, budget);
-                Apart(sensor_flush_rows(vol, spare.bytes())).await;
-                piece_end(K_SENSOR, false);
-                note_as(UB_SERVE, K_SENSOR as u8, t0);
             }
             reader_check(b, ring, srv);
             if b.fading && b.paused && chain.fade_done() {
@@ -3295,7 +3371,7 @@ async fn play_file(
         // A track change: save while the DAC is not running yet (at a
         // gapless one it runs: the next safe moment saves).
         if !out.running {
-            save_store(vol, srv, spare.bytes()).await;
+            Apart(save_store(vol, srv, spare.bytes())).await;
         }
     }
     PLAYING.store(true, Ordering::Relaxed);
@@ -3350,6 +3426,7 @@ async fn play_file(
             }
             if b.paused {
                 Apart(pause(&mut b, vol, srv, out, spare.bytes())).await;
+                ring.keep(vol);
                 continue;
             }
             out.rested();
@@ -3816,20 +3893,9 @@ async fn open_target(
     Some((track, ext, n as u8))
 }
 
-/// Open a file for writing under `/.orpheus/`, creating the folder if needed.
-async fn create(vol: &mut Volume<'static, Card>, path: &str, mode: OpenMode) -> Option<File> {
-    match vol.open(path, mode).await {
-        Ok(f) => Some(f),
-        Err(_) => {
-            let _ = vol.create_dir("/.orpheus").await;
-            vol.open(path, mode).await.ok()
-        }
-    }
-}
-
 /// Write the changed part of the player store to `/.orpheus/player.bin`
-/// (in place: each value has its own CRC, the resume slots alternate) and
-/// flush the volume. Called only while no audio is being output (pause,
+/// (each value has its own CRC, the resume slots alternate) and flush the
+/// volume. Called only while no audio is being output (pause,
 /// stop, track change, before a card hand-over or power-off): a card write
 /// can take longer than the PCM ring holds.
 async fn save_store(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) {
@@ -3837,18 +3903,16 @@ async fn save_store(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: 
     if srv.queue_dirty && save_queue(vol, scratch, srv).await {
         srv.queue_dirty = false;
     }
-    let Some(range) = srv.store.dirty_range() else { return };
+    if !srv.store.is_dirty() {
+        return;
+    }
     let Some(img) = scratch.first_chunk_mut::<IMAGE_LEN>() else { return };
     let Some(pl) = srv.player.as_ref() else { return };
-    srv.store.image(pl.bookmarks(), pl.auto_marks(), img);
     mark(11);
-    let Some(mut f) = create(vol, media::PLAYER_FILE, OpenMode::Create).await else { return };
-    let range = if f.size() < IMAGE_LEN as u64 { 0..IMAGE_LEN } else { range };
-    f.set_position(range.start as u64);
-    let wrote = vol.write(&mut f, &img[range]).await.is_ok();
-    let ok = vol.close(f).await.is_ok() && wrote && vol.flush().await.is_ok();
-    if ok {
-        srv.store.clear_dirty();
+    let saved = card::save_store(vol, &mut srv.store, pl.bookmarks(), pl.auto_marks(), img).await;
+    if saved == card::Saved::Tell {
+        use orpheus_apps::services::playlist_event as ev;
+        media::ready(media::tag::LISTS | ev::BOOKMARKS_NOT_SAVED as u16);
     }
     mark(0);
 }
@@ -4019,13 +4083,7 @@ pub(crate) async fn sensor_flush_rows(vol: &mut Volume<'static, Card>, buf: &mut
 
 async fn steps_save(vol: &mut Volume<'static, Card>, _buf: &mut [u8], force: bool) {
     let Some(img) = crate::sensor::begin_save(force) else { return };
-    let ok = match vol.open(orpheus_steps::history::FILE, OpenMode::Truncate).await {
-        Ok(mut f) => {
-            let wrote = vol.write(&mut f, &img).await.is_ok();
-            vol.close(f).await.is_ok() && wrote && vol.flush().await.is_ok()
-        }
-        Err(_) => false,
-    };
+    let ok = vol.save(orpheus_steps::history::FILE, &img).await.is_ok();
     crate::sensor::end_save(ok);
 }
 
@@ -4127,11 +4185,8 @@ async fn ram_tone(secs: u32) {
 /// Write the queue to `/.orpheus/queue.bin` (encoded in `arena`, free
 /// decoder-arena memory: 2,068 bytes for 256 items). True if written.
 async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &Server) -> bool {
-    let Some(n) = encode_queue(vol.serial(), &srv.queue[..srv.qlen as usize], arena) else { return false };
     mark(12);
-    let Some(mut f) = create(vol, media::QUEUE_FILE, OpenMode::Truncate).await else { return false };
-    let wrote = vol.write(&mut f, &arena[..n]).await.is_ok();
-    let ok = vol.close(f).await.is_ok() && wrote && vol.flush().await.is_ok();
+    let ok = card::save_queue(vol, &srv.queue[..srv.qlen as usize], arena).await;
     mark(0);
     ok
 }
@@ -4165,7 +4220,7 @@ async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &
     srv.play_req(PlayReq::Cmd(Command::Stop));
     #[cfg(feature = "playlists")]
     Apart(crate::playlists::finish(vol, srv, scratch)).await;
-    save_store(vol, srv, scratch).await;
+    Apart(save_store(vol, srv, scratch)).await;
     if crate::drain::due() {
         drain_flush(vol, scratch).await;
     }
@@ -4285,7 +4340,7 @@ async fn request_flow(
             srv.feed(Event::Shutdown);
             #[cfg(feature = "playlists")]
             Apart(crate::playlists::finish(vol, srv, arena)).await;
-            save_store(vol, srv, arena).await;
+            Apart(save_store(vol, srv, arena)).await;
             // The battery log's last rows (the UI ended it), the steps.
             drain_flush(vol, arena).await;
             sensor_flush(vol, arena, true).await;
@@ -4755,8 +4810,11 @@ pub async fn audio() {
     };
     loop {
         let Some(v) = vol.as_mut() else { return };
-        match Apart(idle(v, &mut ring, arena, srv)).await {
-            Idle::Play(p) => Apart(player_request(v, &mut ring, arena, srv, p)).await,
+        match DropApart::new(idle(v, &mut ring, arena, srv)).await {
+            Idle::Play(p) => {
+                let r = player_request(v, &mut ring, arena, srv, p);
+                DropApart::new(r).await;
+            }
             Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
             #[cfg(feature = "seq")]
             Idle::Seq => Apart(seq::run(v, srv, &mut ring, arena)).await,

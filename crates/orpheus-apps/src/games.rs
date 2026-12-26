@@ -800,6 +800,16 @@ const IO_QUEUE: usize = 8;
 pub struct GamesIo {
     queue: [Option<CardOp>; IO_QUEUE],
     out: Option<CardOp>,
+    lost: Lost,
+}
+
+/// Whether what was to be written is on the card.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lost {
+    No,
+    /// It is not, and the user has not heard.
+    Tell,
+    Told,
 }
 
 impl Default for GamesIo {
@@ -811,7 +821,25 @@ impl Default for GamesIo {
 impl GamesIo {
     #[must_use]
     pub const fn new() -> GamesIo {
-        GamesIo { queue: [None; IO_QUEUE], out: None }
+        GamesIo { queue: [None; IO_QUEUE], out: None, lost: Lost::No }
+    }
+
+    /// The user is to hear that a game or the scores could not be written:
+    /// true once, until a write goes well again.
+    pub fn take_not_saved(&mut self) -> bool {
+        let tell = self.lost == Lost::Tell;
+        if tell {
+            self.lost = Lost::Told;
+        }
+        tell
+    }
+
+    fn wrote(&mut self, ok: bool) {
+        if ok {
+            self.lost = Lost::No;
+        } else if self.lost == Lost::No {
+            self.lost = Lost::Tell;
+        }
     }
 
     /// The operation out (sent to the card side, not answered yet).
@@ -944,7 +972,11 @@ impl GamesIo {
                 true
             }
             CardOp::Write(g) => {
-                hub.set_saved(g, a.ok);
+                // (Not written: the one of before is still there.)
+                if a.ok {
+                    hub.set_saved(g, true);
+                }
+                self.wrote(a.ok);
                 true
             }
             CardOp::Remove(g) => {
@@ -952,7 +984,10 @@ impl GamesIo {
                 true
             }
             // A failed write is made again with the next score change.
-            CardOp::WriteScores => false,
+            CardOp::WriteScores => {
+                self.wrote(a.ok);
+                false
+            }
         }
     }
 }
@@ -997,21 +1032,18 @@ fn poll_apart<F: core::future::Future>(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
     /// Open the file and read it (`Load`: the score table), or (`Write`)
-    /// rewrite it in place when it exists and its cluster holds the bytes
-    /// (`Volume::rewrite`: nothing freed or allocated), its entry into
-    /// the sector cache.
+    /// write over it when it is as long and one sector
+    /// (`Volume::rewrite`: nothing freed or allocated), into the
+    /// sector cache.
     Open,
-    /// `Write`: the file is missing (or its clusters do not fit): the
-    /// volume's next-free hint moved to a free cluster, [`SPACE_SECTORS`]
+    /// `Write`: the file is missing or of another length: the volume's
+    /// next-free hint moved to a free cluster, [`SPACE_SECTORS`]
     /// allocation sectors per step (`Volume::find_free_step`; `k` steps so
     /// far, after [`SPACE_STEPS`] the allocation searches the rest).
     Space(u8),
-    /// `Write`: open truncated (creating the file), write the bytes and
-    /// the entry into the sector cache; `true` once the folders were made.
-    Alloc(bool),
-    /// `Write`: the file could not be created; make `/.orpheus` (0) and
-    /// [`DIR`] (1), then [`Stage::Alloc`] again.
-    MakeDir(u8),
+    /// `Write`: the new bytes beside the old file, then in its place
+    /// (`Volume::save_step`; it makes the folders too).
+    Save(orpheus_fs::Save),
     /// `Load`: does the save file of `Game::ALL[k]` exist? `Remove`: does
     /// the file exist (`k` 0)?
     Exists(u8),
@@ -1032,11 +1064,12 @@ enum Stage {
 /// files under [`DIR`] (CLAUDE.md rule 5). No file handle is kept between
 /// steps (a few bytes of state in the card task).
 ///
-/// A save that exists is rewritten in place (its one cluster holds any
-/// save): a truncating open freed its cluster and the write allocated one,
+/// Wherever a power cut comes, the file is the old one or the new one
+/// (`orpheus_fs::Volume::save`), and after an error the old one. A save of
+/// the old length is written over it in place: a truncating open freed its cluster and the write allocated one,
 /// on the owner's card (exFAT keeps no next-free hint) a search of 452
 /// bitmap sectors in the first step after every start, one 41 ms stretch
-/// (2026-11-25). A new file's allocation is prepared in bounded steps
+/// (2026-11-25). Any other's allocation is prepared in bounded steps
 /// ([`Stage::Space`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CardRun {
@@ -1156,8 +1189,8 @@ impl CardRun {
     }
 
     /// The stages a save of an existing file, a read and a score load do
-    /// not go through: [`Stage::Space`], [`Stage::Alloc`],
-    /// [`Stage::MakeDir`], and a removal's [`Stage::Exists`] and
+    /// of the old length do not go through: [`Stage::Space`], [`Stage::Save`],
+    /// and a removal's [`Stage::Exists`] and
     /// [`Stage::Remove`].
     async fn rare_step<D: orpheus_fs::BlockDevice>(
         &mut self,
@@ -1169,13 +1202,21 @@ impl CardRun {
             Stage::Space(k) => {
                 self.stage = match vol.find_free_step(SPACE_SECTORS).await {
                     Ok(false) if k < SPACE_STEPS => Stage::Space(k + 1),
-                    _ => Stage::Alloc(false),
+                    _ => Stage::Save(orpheus_fs::Save::Start),
                 };
             }
-            Stage::Alloc(made) => return self.open_write(vol, path, buf, made).await,
-            Stage::MakeDir(k) => {
-                let _ = vol.create_dir(if k == 0 { "/.orpheus" } else { DIR }).await;
-                self.stage = if k == 0 { Stage::MakeDir(1) } else { Stage::Alloc(true) };
+            Stage::Save(mut at) => {
+                let data = buf.get(..usize::from(self.len)).unwrap_or(&[]);
+                self.stage = match vol.save_step(&mut at, path, data, 0..data.len()).await {
+                    Ok(false) if at != orpheus_fs::Save::Flush => Stage::Save(at),
+                    Ok(_) => Stage::Flush,
+                    // The old file stays; what was done is still written
+                    // back.
+                    Err(_) => {
+                        self.answer.ok = false;
+                        Stage::Flush
+                    }
+                };
             }
             Stage::Exists(_) => {
                 if !vol.exists(path).await.unwrap_or(false) {
@@ -1209,18 +1250,9 @@ impl CardRun {
         u16::try_from(n).ok()
     }
 
-    /// The bytes over the file's own cluster and its directory entry (into
-    /// the sector cache; [`Stage::Flush`] writes them back), or, if the
-    /// file is missing or its clusters do not fit, on to
-    /// [`Stage::Space`].
-    ///
-    /// Power cut: the data sector reaches the card before the entry (the
-    /// cache's order), so a cut leaves the old file, the new bytes with
-    /// the old length, or the new file; the volume never needs repair (no
-    /// cluster changes hands). A save is framed with its length and a CRC
-    /// (`orpheus_games::save::open`): new bytes under an old length of
-    /// another size read as no save, as the truncated empty file a cut
-    /// left before.
+    /// The bytes over the file's own (into the sector cache;
+    /// [`Stage::Flush`] writes them back), or, if it is missing or that
+    /// would not be safe, on to [`Stage::Space`].
     async fn rewrite<D: orpheus_fs::BlockDevice>(
         &mut self,
         vol: &mut orpheus_fs::Volume<'_, D>,
@@ -1243,32 +1275,6 @@ impl CardRun {
                 }
             }
         }
-    }
-
-    /// Open truncated, write the bytes and the directory entry (into the
-    /// sector cache; [`Stage::Flush`] writes them back). `made`: the
-    /// folders were made already.
-    async fn open_write<D: orpheus_fs::BlockDevice>(
-        &mut self,
-        vol: &mut orpheus_fs::Volume<'_, D>,
-        path: &str,
-        buf: &[u8],
-        made: bool,
-    ) -> Option<CardAnswer> {
-        let mut f = match vol.open(path, orpheus_fs::OpenMode::Truncate).await {
-            Ok(f) => f,
-            Err(_) if !made => {
-                self.stage = Stage::MakeDir(0);
-                return None;
-            }
-            Err(_) => return self.fail(),
-        };
-        let data = buf.get(..usize::from(self.len)).unwrap_or(&[]);
-        let wrote = vol.write(&mut f, data).await.is_ok_and(|n| n == data.len());
-        // What was done is still written back.
-        self.answer.ok = wrote && vol.write_entry(&mut f).await.is_ok();
-        self.stage = Stage::Flush;
-        None
     }
 
     fn fail(&mut self) -> Option<CardAnswer> {
@@ -1742,6 +1748,7 @@ mod tests {
                     let mut most = (0u64, 0u64);
                     let a = loop {
                         let (r0, w0) = (vol.device().reads, vol.device().writes);
+                        let begins = run.stage == Stage::Save(orpheus_fs::Save::Start);
                         let mut first = true;
                         let mut more = || core::mem::replace(&mut first, !one_step);
                         let a = block_on(run.piece(&mut vol, &mut buf, &mut more));
@@ -1750,7 +1757,7 @@ mod tests {
                         most = (most.0.max(r), most.1.max(w));
                         // Making the games folder zeroes its cluster
                         // (once in a card's life): not bounded here.
-                        let made_dir = matches!(run.stage, Stage::MakeDir(1) | Stage::Alloc(true));
+                        let made_dir = begins && run.stage == Stage::Save(orpheus_fs::Save::Start);
                         if one_step && !made_dir {
                             // FAT32's truncating open: the dirty flag in
                             // both FATs and the freed chain's FAT sector.
@@ -1797,6 +1804,124 @@ mod tests {
             assert!(a[6].ok && !a[7].ok && a[8].ok, "removed; read fails; nothing to remove");
             assert_eq!(a[9].saved, 0);
         }
+    }
+
+    /// Bug (2026-12-26): a save of another length than the one before was
+    /// written over it or into the emptied file: a power cut in between left
+    /// no save, or bytes that are none; the score table the same. The card
+    /// stops taking writes at every point, in steps as the firmware does it.
+    /// And a card that is full, or refuses, leaves the save of before.
+    #[test]
+    fn regress_game_save_lost_by_a_power_cut() {
+        use orpheus_fs::host::{CowDisk, FaultyDisk, RamDisk, block_on};
+        use orpheus_fs::{CacheSlot, FsKind, MountOptions, OpenMode, Volume};
+        use orpheus_games::SAVE_MAX;
+        type Vol<'c> = Volume<'c, FaultyDisk<CowDisk>>;
+        fn on<R>(d: CowDisk, writes: Option<u64>, f: impl FnOnce(&mut Vol<'_>) -> R) -> (R, CowDisk) {
+            let mut cache = std::vec![CacheSlot::EMPTY; 8];
+            let opts = MountOptions { read_only: false, write_prefix: Some("/.orpheus"), partition: None };
+            let mut vol = block_on(Volume::mount(FaultyDisk::new(d, writes), &mut cache, opts)).unwrap();
+            let r = f(&mut vol);
+            (r, vol.into_device().inner)
+        }
+        fn run(vol: &mut Vol<'_>, op: CardOp, data: &[u8]) -> (CardAnswer, [u8; SAVE_MAX]) {
+            let mut buf = [0u8; SAVE_MAX];
+            buf[..data.len()].copy_from_slice(data);
+            let mut run = CardRun::new(op, data.len());
+            loop {
+                let mut first = true;
+                if let Some(a) = block_on(run.piece(vol, &mut buf, || core::mem::take(&mut first))) {
+                    return (a, buf);
+                }
+            }
+        }
+        // Its undo list makes a Solitaire longer with every move, a game
+        // played for the first time the table.
+        let cards = |draws| {
+            let (mut b, mut g) = ([0u8; SAVE_MAX], solitaire::Solitaire::new(solitaire::Config::DEFAULT, 4));
+            for _ in 0..draws {
+                assert!(g.draw());
+            }
+            let n = Session::Solitaire(g).encode(&mut b).unwrap();
+            b[..n].to_vec()
+        };
+        let table = |games: &[u8]| {
+            let (mut b, mut t) = ([0u8; SAVE_MAX], orpheus_games::Scores::new());
+            for &g in games {
+                t.add_to_bank(g, 5, true);
+            }
+            let n = t.encode(&mut b).unwrap();
+            b[..n].to_vec()
+        };
+        let (small, large, other) = (cards(0), cards(9), cards(8));
+        assert!(small.len() < other.len() && other.len() < large.len());
+        let (one, two) = (table(&[gid::SOLITAIRE]), table(&[gid::SOLITAIRE, gid::TILES]));
+        assert!(one.len() < two.len());
+        let write = CardOp::Write(gid::SOLITAIRE);
+        let reads = CardOp::Read(gid::SOLITAIRE);
+        for kind in [FsKind::Fat32, FsKind::ExFat] {
+            let mut d = RamDisk::new(300 * 2048);
+            let mut b = std::vec![[0u8; 512]; 64];
+            block_on(orpheus_fs::format::format(&mut d, Some(kind), 7, &mut b)).unwrap();
+            let empty = CowDisk::new(d);
+            for (op, read, old, new) in [
+                (write, reads, &small, &large),
+                (write, reads, &large, &small),
+                (write, reads, &other, &large),
+                (CardOp::WriteScores, CardOp::Load, &one, &two),
+                (CardOp::WriteScores, CardOp::Load, &two, &one),
+            ] {
+                let (_, base) = on(empty.clone(), None, |v| assert!(run(v, op, old).0.ok));
+                let (mut olds, mut news) = (0, 0);
+                for cut in 0.. {
+                    let (saved, disk) = on(base.clone(), Some(cut), |v| run(v, op, new).0.ok);
+                    let (a, got) = on(disk, None, |v| run(v, read, &[])).0;
+                    let got = &got[..usize::from(a.len)];
+                    let at = std::format!("{kind:?}, {op:?}, {} to {} B, cut at {cut}", old.len(), new.len());
+                    assert!(a.ok && (got == new || got == old && !saved), "{at}: {} B", got.len());
+                    olds += u32::from(got == old);
+                    news += u32::from(got == new);
+                    if saved {
+                        break;
+                    }
+                }
+                assert!(olds > 0 && news > 0);
+            }
+            // Full.
+            let (_, base) = on(empty, None, |v| assert!(run(v, write, &small).0.ok));
+            on(base, None, |v| {
+                let free = u64::from(block_on(v.free_clusters()).unwrap()) * u64::from(v.cluster_size());
+                let mut f = block_on(v.open("/.orpheus/fill", OpenMode::Create)).unwrap();
+                block_on(v.reserve(&mut f, free)).unwrap();
+                assert!(!run(v, write, &large).0.ok);
+                let (a, got) = run(v, reads, &[]);
+                assert!(a.ok && got[..usize::from(a.len)] == small[..]);
+                block_on(v.set_len(&mut f, 0)).unwrap();
+                block_on(v.close(f)).unwrap();
+                assert!(run(v, write, &large).0.ok);
+            });
+        }
+    }
+
+    /// The user hears once that a game is not saved, again after one that
+    /// was; the save of before stays offered.
+    #[test]
+    fn a_game_not_saved_is_told_once() {
+        let mut hub = Hub::new();
+        hub.set_saved(gid::TILES, true);
+        let mut io = GamesIo::new();
+        let mut answer = |io: &mut GamesIo, op, ok| {
+            io.out = Some(op);
+            io.done(&mut hub, CardAnswer { ok, len: 0, saved: 0 }, &[]);
+            assert!(hub.has_save(gid::TILES));
+            io.take_not_saved()
+        };
+        let write = CardOp::Write(gid::TILES);
+        assert!(!answer(&mut io, write, true));
+        assert!(answer(&mut io, write, false));
+        assert!(!answer(&mut io, CardOp::WriteScores, false));
+        assert!(!answer(&mut io, write, true));
+        assert!(answer(&mut io, CardOp::WriteScores, false));
     }
 
     /// Casino: the deal is charged, a game left pays its cards out.

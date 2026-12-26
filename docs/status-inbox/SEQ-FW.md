@@ -86,20 +86,9 @@ effect either, it has no effect at all.
 
 ## Card
 
-A save may lose the last change, never the project. It writes `SEQnn.NEW` and
-syncs, renames the file of before to `SEQnn.OLD`, the new one to `SEQnn.OSQ`,
-syncs, and removes the old one. The list and opening take the newest whole one
-(CRC) and put the names right. Tested with the writes ending at every point of
-a save, and for each of them at every point of the recovery, through the list
-and through opening:
-
-| | Cuts of the save: old / new project found | Cuts of the recovery |
-|---|---|---|
-| FAT32, second save / first | 14 / 23; none or new / 12 | 516; 300 |
-| exFAT, second save / first | 11 / 16; none or new / 9 | 282; 656 |
-
-No project in none of them (but for a first save not finished, which had
-none before).
+A save may lose the last change, never the project. (First as `SEQnn.NEW` and
+`.OLD` with a recovery; since SAFE-SAVE through `Volume::replace`, without a
+second name: `docs/status-inbox/SAFE-SAVE.md`.)
 
 **The cause was `orpheus-fs`'s `rename`**: it deleted the old name before it
 wrote the new one. It now writes the new name first; a file that is replaced
@@ -119,11 +108,8 @@ Who used `rename` in this way:
 | Sequencer: projects, exports | the project gone; an export gone |
 | Everything else | does not rename: playlists append and overwrite in place, settings are in the flash |
 
-Not changed, found by reading, not tested: files written over with
-`OpenMode::Truncate`, without a second copy. A cut leaves them empty or cut
-short: `queue.bin` (the queue), the step history, the Jack presets, a game's
-save and a book's position when their length changes. Library, caches and
-layouts of Books are written so too, but are made again.
+Files written over with `OpenMode::Truncate`, without a second copy, found by
+reading here: replaced in SAFE-SAVE.
 
 **Merged with FS-CUT (`wp/uifix`, 620a6d39), 2026-12-26.** Its fix for the
 folder fault below stayed, this package's went. `tests/powercut_every.rs` now

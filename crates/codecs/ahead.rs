@@ -7,10 +7,15 @@ use orpheus_audio::mp4::Mp4Track;
 use orpheus_audio::{ByteSource, ContainerInfo, Format, Plan, Probe, WindowSource, probe};
 
 /// Windows read for the format (leading tags are skipped by offset), then
-/// for the boxes of an MP4: a `moov` before or after the media takes one to
-/// four, one with long tables one more for each table stepped over.
+/// for the boxes of an MP4.
 const READS: u8 = 4;
-const BOX_READS: u8 = 12;
+const BOX_READS: u8 = 60;
+/// Boxes walked in one window: about 30 to 50 in a song, and one piece of
+/// them all took 43 ms on the player (2026-12-26), more than the DAC has
+/// ahead: sound was lost, and the pieces after it had to wait for so long
+/// that the join came first. A window read again costs 1 to 3 ms.
+#[cfg(feature = "mp4")]
+const BOXES: u32 = 8;
 
 /// What the hand-over needs of a file taken apart ahead.
 #[derive(Debug, Clone, Copy)]
@@ -32,8 +37,12 @@ enum State {
     Idle,
     /// Which format?
     Probe,
+    /// The walk, and where the container starts.
     #[cfg(feature = "mp4")]
     Boxes(orpheus_mp4::Head, u64),
+    /// The track is known, not the decoder's plan.
+    #[cfg(feature = "mp4")]
+    Track(Mp4Track, u64),
     Ready(Prepared, Option<Mp4Track>),
 }
 
@@ -100,11 +109,15 @@ impl Ahead {
     pub fn window(&mut self, buf: &[u8], len: u64, ext: Option<&[u8]>) {
         self.reads += 1;
         let mut src = WindowSource::new(buf, self.at, Some(len));
-        if matches!(self.state, State::Probe) {
-            self.format(&mut src, ext);
+        // One stage a window: each is a piece of its own for the caller.
+        match self.state {
+            State::Probe => self.format(&mut src, ext),
+            #[cfg(feature = "mp4")]
+            State::Boxes(..) => self.boxes(&src),
+            #[cfg(feature = "mp4")]
+            State::Track(t, start) => self.plan(&src, t, start),
+            _ => {}
         }
-        #[cfg(feature = "mp4")]
-        self.boxes(&src);
         // Too many reads, or a jump past the end: left to the hand-over.
         let max = if matches!(self.state, State::Probe) { READS } else { READS + BOX_READS };
         if self.next_read().is_some_and(|at| self.reads >= max || at >= len) {
@@ -150,20 +163,25 @@ impl Ahead {
         use orpheus_mp4::HeadStep;
         let State::Boxes(head, start) = &mut self.state else { return };
         let start = *start;
-        self.state = match head.step(src) {
+        self.state = match head.step_some(src, BOXES) {
             Ok(HeadStep::Goto(at)) => {
                 self.at = at;
                 return;
             }
-            Ok(HeadStep::Done(t)) => {
-                let hint = ContainerInfo { format: Format::Mp4, mp4: Some(&t), ..ContainerInfo::default() };
-                match crate::inspect(Format::Mp4, src, &hint) {
-                    Ok(plan) => State::Ready(Prepared { format: Format::Mp4, plan, start }, Some(t)),
-                    Err(_) => State::Idle,
-                }
-            }
+            Ok(HeadStep::Done(t)) => State::Track(t, start),
             // A window is longer than anything waited for.
             Ok(HeadStep::NeedData(_)) | Err(_) => State::Idle,
+        };
+    }
+
+    /// The decoder's plan for the track found.
+    #[cfg(feature = "mp4")]
+    #[inline]
+    fn plan(&mut self, src: &WindowSource<'_>, t: Mp4Track, start: u64) {
+        let hint = ContainerInfo { format: Format::Mp4, mp4: Some(&t), ..ContainerInfo::default() };
+        self.state = match crate::inspect(Format::Mp4, src, &hint) {
+            Ok(plan) => State::Ready(Prepared { format: Format::Mp4, plan, start }, Some(t)),
+            Err(_) => State::Idle,
         };
     }
 }

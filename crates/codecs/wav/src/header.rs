@@ -5,7 +5,7 @@
 //! (large `LIST`/`id3 `/picture chunks before the audio), in which case the
 //! decoder walks the remaining chunks itself, consuming as it goes.
 
-use orpheus_audio::{MAX_PEEK, OpenError, Unsupported, View};
+use orpheus_audio::{MAX_PEEK, OpenError, Unsupported, View, next_chunk};
 
 use crate::conv::Enc;
 
@@ -146,7 +146,7 @@ fn wav(v: &View<'_>, end: bool) -> Result<Layout, OpenError> {
             }
             _ => {}
         }
-        off = body + size as usize + (size as usize & 1);
+        off = next_chunk(body, size);
     }
 }
 
@@ -255,7 +255,7 @@ fn aiff(v: &View<'_>, end: bool, aifc: bool) -> Result<Layout, OpenError> {
             return finish(Layout { data: Some(d), resume: d.0, ..l });
         }
         // COMM after the sound data (rare): walk on to find it.
-        off = body + size as usize + (size as usize & 1);
+        off = next_chunk(body, size);
     }
 }
 

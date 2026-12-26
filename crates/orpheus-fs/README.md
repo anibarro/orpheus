@@ -59,7 +59,11 @@ pub trait BlockDevice {                    // 512-byte sectors, absolute LBAs
 | `read`, `read_exact_or_eof`, `write`, `File::seek/set_position` | Seek is free (no I/O); writing past the end zero-fills the gap |
 | `set_len` | FAT: zero-fills; exFAT: allocates only (valid-data length unchanged, reads as zeros) |
 | `mark_valid` | exFAT: valid length := size (raw-LBA scratch files) |
-| `rewrite(&mut File, data) -> bool` | Whole content replaced inside the file's own clusters when they are as many as `data` needs: nothing freed or allocated, no data sector read; `false` (untouched) otherwise |
+| `save(path, data)` | **The way to save a small file.** The whole content replaced: a cut or an error leaves the old file or the new one, whole. Makes missing folders and the file. An error means not saved, the old file is as it was |
+| `save_step(&mut Save, path, data, changed) -> bool` | `save` in steps of at most two sector writes, for beside music: call until `true`, with the same data. `changed` (also `save_range`): the bytes that differ, when the caller knows; everything otherwise |
+| `replace()` → `replace_write`, `replace_done(path)` / `replace_drop` | The same for content that comes in pieces: it goes into free clusters, the name changes last |
+| `rewrite(&mut File, data) -> bool` | Written over in place: only where that is one sector write (same length, at most 512 bytes); `false` (untouched) otherwise |
+| `keep(&mut File)` | A handle held for long without use stays valid (below); RAM only |
 | `write_entry` + `flush_step` | `close` in steps: the entry into the cache, then one dirty sector (or the sync and clean flag) per call |
 | `find_free_step(sectors)` | The allocation search in stretches of at most `sectors` FAT/bitmap sectors: the next-free hint moves to a free cluster |
 | `flush_file` / `close` | Writes the entry (size, first cluster, time, exFAT checksum), then `flush()` — fsync semantics |
@@ -104,10 +108,27 @@ read-only. Raw-LBA writes through `device()` are outside this check.
   next allocation takes it without a search; FAT32 keeps the hint in
   FSINFO, exFAT only in RAM, so the first search after mounting starts at
   cluster 2 unless `find_free_step` or a free moved it).
-* `rewrite`: data sectors (whole ones at once, the partial last one through
-  the cache) before the entry; a cut leaves the old file, the new one, or
-  new data under the old entry (its length), never a volume needing repair
-  (`tests/rewrite.rs`, a cut after every write on FAT16, FAT32 and exFAT).
+* `save`, `replace_done`: new clusters → data → flush → the entry, in one
+  sector write → flush → the old clusters are freed. No second name, nothing
+  to clean up after a cut. (An exFAT entry set that another system
+  placed across two sectors takes two, as for `rename` below: old or new from
+  either half.) Where the new content is as
+  long as the old and at most 512 bytes, `save` writes the one data sector
+  over (`rewrite`): one sector write is old or new, or, on a card that damages
+  a sector when the power goes, neither: files the player reads back keep
+  their CRC or magic. The function decides by offset and length; a caller
+  cannot ask for it wrongly. (Until 2026-12-26 `rewrite` also took longer
+  files, and a cut left new data in the old file.)
+* A save that fails (card full, a write refused) frees its new clusters and
+  leaves the old file; `tests/replace.rs` refuses every single write, once and
+  for good.
+* A file whose content was replaced may be open elsewhere, and its old
+  clusters soon another file's. The volume remembers the last 12 replaced
+  files (100 bytes): a handle from before is refused with `NotFound` when it
+  reads, writes or is closed, never given another file's bytes. A handle not
+  used while more than 12 different files were replaced is refused too, as
+  nobody can tell any more: `keep` it now and then (the player does for a
+  paused song).
 * `rename` writes the new name before the old one goes: a cut leaves the file
   whole under one of them or both. A file that is replaced stays until its
   entry becomes the new one's, in one sector write (two for an exFAT entry set
@@ -142,6 +163,7 @@ clusters are allowed.
 | `create_dir` | bitmap, FAT → cluster zeroed, `.`/`..` → entry in the parent | as create, and a lost cluster |
 | `rename` | the old name marked → the new name's entries, marked (over a file: its entry becomes the new one's, one sector) → the old name goes → a replaced file's chain is freed → the mark goes | the file whole under the old name, the new one or both; a replaced file whole until then |
 | folder growth | bitmap, FAT entry of the new cluster → cluster zeroed → link → (exFAT) length in the parent's entry set | the folder as it was, its chain longer |
+| `save`, `replace_done` | bitmap, FAT → the new clusters' data → entry (one sector) → the old chain is freed | the old file or the new one, whole; lost clusters |
 | `flush`, `close` | everything above → FSINFO → sync → dirty mark cleared → sync | the mark set, a free count that is off |
 
 Three things make it hold where a sector is not enough:

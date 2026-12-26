@@ -8,6 +8,7 @@ use orpheus_codec_conformance::drive::{Cfg, decode_file};
 use orpheus_codec_conformance::join::{self, DEVICE_RING, decode_gapless, decode_gapless_counted};
 use orpheus_codec_conformance::mp4gen::Mp4;
 use orpheus_codec_conformance::rng::Rng;
+use orpheus_codecs::ahead::Ahead;
 
 const ARENA: usize = 64 * 1024;
 const FLAC: &[u8] = include_bytes!("../../flac/tests/data/sine_44100_2.flac");
@@ -138,6 +139,38 @@ fn regress_m4a_boxes_walked_at_the_join() {
     }
 }
 
+/// Measured on the player on 2026-12-26: walked in one piece, the boxes of a
+/// file read ahead took 43 ms, more than the DAC had ahead: sound was lost,
+/// and the next pieces waited until the join had come. The walk is taken in
+/// pieces of a few boxes, the plan is one of its own.
+#[test]
+fn regress_m4a_prepared_in_one_piece() {
+    let t = Tools { rate_index: 4, channels: 2, noise: false, long_only: false };
+    let samples = aacgen::blocks(t, 40, &mut Rng::new(15));
+    let items: Vec<_> = (0..24u8).map(|i| ([0xA9, b'a', b'a', b'a' + i], 1, vec![b'x'; 9])).collect();
+    for moov_first in [true, false] {
+        let m = Mp4 {
+            config: aacgen::config(t),
+            samples: samples.clone(),
+            items: items.clone(),
+            moov_first,
+            ..Mp4::default()
+        };
+        let file = m.write();
+        let mut a = Ahead::new();
+        a.begin();
+        let mut windows = 0;
+        while let Some(at) = a.next_read() {
+            let at = at as usize;
+            a.window(&file[at..file.len().min(at + 8192)], file.len() as u64, Some(b"m4a"));
+            windows += 1;
+        }
+        assert!(a.ready().is_some());
+        // Format, 40 boxes and more by eights, the plan.
+        assert!((7..=20).contains(&windows), "{windows} windows");
+    }
+}
+
 /// Damaged and cut files: the preparation ends, and never says that a file
 /// is ready whose container the hand-over would not find.
 #[test]
@@ -172,5 +205,37 @@ fn corpus_album_splits() {
     );
     for j in join::manifest(&dir) {
         join::check(&j).unwrap_or_else(|e| panic!("{}: {e}", j.name));
+    }
+}
+
+/// An MP3 album's parts with tags behind their sound (ID3v1; a cover in an
+/// APEv2 tag, larger than the ring): the decoder ends at the sound's end,
+/// what is left of the file is dropped at the hand-over, and the joined
+/// output is each part's sound, nothing more or less (VER-2).
+#[test]
+fn mp3_parts_with_tags_behind_them_join_exactly() {
+    let tag = |size: usize| {
+        let mut t = Vec::new();
+        for flags in [0xA000_0000u32, 0x8000_0000] {
+            t.extend(b"APETAGEX");
+            for x in [2000, size as u32, 1, flags, 0, 0] {
+                t.extend(x.to_le_bytes());
+            }
+            if t.len() == 32 {
+                t.resize(size, 0xFF);
+            }
+        }
+        t
+    };
+    let mut id3v1 = b"TAG".to_vec();
+    id3v1.resize(128, b' ');
+    let one = alone(MP3, "mp3");
+    assert_eq!(one.len(), 13_230);
+    let mut arena = vec![0u8; ARENA];
+    for behind in [vec![], id3v1.clone(), tag(3000), tag(20_000), [tag(100_000), id3v1].concat()] {
+        let part = [MP3, &behind].concat();
+        let (out, corrupt) = decode_gapless(&[&part, &part, &part], &[Some("mp3"); 3], &mut arena).unwrap();
+        assert_eq!((corrupt, out.len()), (0, 3 * one.len()), "{} bytes behind", behind.len());
+        assert!(out.chunks(one.len()).all(|p| p == one), "{} bytes behind", behind.len());
     }
 }

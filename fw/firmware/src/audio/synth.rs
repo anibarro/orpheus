@@ -68,12 +68,11 @@ use yoton_bsp::card::Card;
 
 use super::{
     Blk, CHAIN, CODEC_FLOOR, D_SYN, DEC_LOADS, DEC_MAX_US, DEC_N, DEC_US, DECODE_US, DSP_ON, End, FRAMES,
-    K_DRAIN, K_JOB, K_SENSOR, K_SERVE, LAST_DEC_US, LAST_SERVE_MS, Out, PLAY_US, PLAYING, PcmOut, RATE,
-    ROOMY, Ring, SCRATCH_FRAMES, SPARE, STOP, Shown, Start, T_DECODE, UB_DECODER, begin_block,
-    dsp_clock_floor, failed, full_level, log_due, mark, ms_at, need_of, note_as, pager_loads, pause,
-    pause_fades, piece_begin, piece_end, reply, resumed, save_store, serve_one, sound_active, track_clock,
+    K_JOB, K_SERVE, LAST_DEC_US, LAST_SERVE_MS, Out, PLAY_US, PLAYING, PcmOut, RATE, ROOMY, Ring,
+    SCRATCH_FRAMES, SPARE, STOP, Shown, Start, T_DECODE, UB_DECODER, begin_block, dsp_clock_floor, failed,
+    full_level, log_due, log_rows, mark, ms_at, need_of, note_as, pager_loads, pause, pause_fades,
+    piece_begin, piece_end, reply, resumed, save_store, serve_one, sound_active, track_clock,
 };
-use super::{drain_flush_rows, sensor_flush_rows};
 use crate::media::{self, PlayReq, Req, Server};
 use crate::pool;
 
@@ -859,7 +858,7 @@ pub(super) async fn play_midi(
     if let Some(track) = st.track {
         flow = srv.feed(Event::Opened { track, rate: RATE_HZ, frames: Some(duration) });
         if !out.running {
-            save_store(vol, srv, spare.bytes()).await;
+            super::Apart(save_store(vol, srv, spare.bytes())).await;
         }
     }
     PLAYING.store(true, Ordering::Relaxed);
@@ -994,23 +993,8 @@ pub(super) async fn play_midi(
         {
             break 'play e;
         }
-        if crate::drain::due()
-            && let Some(budget) = log_due(&b, out, K_DRAIN)
-        {
-            let t0 = super::now32();
-            piece_begin(K_DRAIN, budget);
-            super::Apart(drain_flush_rows(vol, spare.bytes())).await;
-            piece_end(K_DRAIN, false);
-            note_as(super::UB_SERVE, K_DRAIN as u8, t0);
-        }
-        if crate::sensor::card_due()
-            && let Some(budget) = log_due(&b, out, K_SENSOR)
-        {
-            let t0 = super::now32();
-            piece_begin(K_SENSOR, budget);
-            super::Apart(sensor_flush_rows(vol, spare.bytes())).await;
-            piece_end(K_SENSOR, false);
-            note_as(super::UB_SERVE, K_SENSOR as u8, t0);
+        if let Some(due) = log_due(&b, out) {
+            super::Apart(log_rows(due, vol, spare.bytes())).await;
         }
         if b.fading && b.paused && chain.fade_done() {
             super::Apart(pause(&mut b, vol, srv, out, spare.bytes())).await;

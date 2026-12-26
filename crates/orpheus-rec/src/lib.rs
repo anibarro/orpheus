@@ -51,6 +51,7 @@ pub mod encoder;
 pub mod fake;
 pub mod flac;
 pub mod fmgain;
+pub mod load;
 pub mod meter;
 #[cfg(feature = "monitor")]
 pub mod monitor;

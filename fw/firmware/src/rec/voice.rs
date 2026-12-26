@@ -334,10 +334,7 @@ impl Mode {
         reply(|w| {
             w.s(b"rec started ").s(path.as_str().as_bytes());
         });
-        // Speex needs a good part of the top level (04 §5.2).
-        let floor = if s.params.format == Format::Speex { 4 } else { 1 };
-        crate::CLOCK_FLOOR.fetch_max(floor, Relaxed);
-        crate::raise_to_floor(floor);
+        super::hold_clock(&s);
         CLOSED.reset();
         let cell = RefCell::new(ss);
         let mut pending: Option<Cmd> = None;
@@ -351,8 +348,12 @@ impl Mode {
             };
             follow(&cap, &s);
             let frames_per_half = cap.frames_per_half() as u64;
+            let mut share = orpheus_power::pace::Capture::new(crate::audio::now32());
             loop {
-                match select(cap.next_heard(), REQ.receive()).await {
+                let t0 = crate::audio::now32();
+                let got = select(cap.next_heard(), REQ.receive()).await;
+                share.took(t0, crate::audio::now32(), atj2157_hal::wake::thread_asleep());
+                match got {
                     Either::First((half, lost)) => {
                         let mut ss = cell.borrow_mut();
                         if lost > 0 {
@@ -401,6 +402,7 @@ impl Mode {
                     }
                 }
                 WRITER.signal(());
+                super::turn(&mut share).await;
             }
             WRITER.signal(());
             if !queued {
@@ -554,6 +556,8 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
     loop {
         cmd = match cmd {
             Cmd::Arm(s) => {
+                // (The mode's memory is planned for the format.)
+                let s = RecSettings { params: super::fit(s.params, &s.chain), ..s };
                 armed = Some(s);
                 m.meter(s).await
             }
@@ -566,6 +570,7 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
                 } else if !adc::rate_supported(s.params.rate) {
                     set_ended(RecEnd::NoSource);
                 } else {
+                    let s = RecSettings { params: super::fit(s.params, &s.chain), ..s };
                     if let Some(n) = m.record(vol, s, fm_khz, dev).await {
                         cmd = n;
                         continue;

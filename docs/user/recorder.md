@@ -34,7 +34,7 @@ recording?" first. See also [keys](keys.md).
 
 | Item | Choices |
 |---|---|
-| **Format** | WAV (16-bit), WAV ADPCM (about a quarter of the size), FLAC (lossless), Speex* (for speech: 6 to 13 MB an hour) |
+| **Format** | WAV (16-bit), WAV ADPCM (about a quarter of the size), FLAC (lossless), Speex* (for speech: 6 to 13 MB an hour). In Battery saver a format that needs a higher clock than it allows is recorded as WAV (Speex as WAV ADPCM) |
 | **Quality** | Voice (16 kHz), Standard (44.1 kHz) or High (48 kHz); the line under the meters shows the rate. With Speex always 16 kHz, and more or fewer bits for it |
 | **Auto gain** | On (the default) keeps the level even; off, Up/Down set it |
 | **Voice start** | Off, −50, −40, −30 dB: writes only while the sound is above the level, and 2 s after |

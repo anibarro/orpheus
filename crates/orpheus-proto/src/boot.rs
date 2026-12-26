@@ -13,13 +13,15 @@
 //! "nothing tried yet" (cold boot); the old stage 2's `"BMY" << 8 | tries`
 //! is the same word with `tripped = 0`.
 //!
-//! **Order of candidates**: the valid (`"YFW1"`) slots in [`SLOTS`] order;
-//! once a slot has tripped, also the superseded slots (magic word cleared by
-//! an update, [`crate::slot::SUPERSEDED`]; the image behind it is intact
-//! and stage 2 checks its resident sum as for a valid one), in the same
-//! order — after an update A → B the old image is only superseded, and it
-//! is the one to go back to when B keeps crashing. A slot whose bit is set
-//! in `tripped` is skipped.
+//! **Order of candidates**: the valid (`"YFW1"`) slots in [`SLOTS`] order,
+//! then the superseded ones (magic word cleared by an update,
+//! [`crate::slot::SUPERSEDED`]; the image behind it is intact and stage 2
+//! checks its resident sum as for a valid one), in the same order. After an
+//! update A → B the old image is only superseded, and it is the one to go
+//! back to when B keeps crashing, and also when B is not there: an update
+//! made while running that fallback erases B first, and if it is cut short
+//! the superseded A is the only complete image (VER-2). A slot whose bit is
+//! set in `tripped` is skipped.
 //!
 //! Nothing here writes NOR; the state lives in the two RAM words, so a
 //! power cycle (RAM lost) starts again from the first valid slot.
@@ -76,7 +78,7 @@ pub fn decide(count: u32, mut startable: impl FnMut(usize, u32) -> bool) -> Deci
         let magic = if pass == 0 { MAGIC } else { SUPERSEDED };
         let mut i = 0;
         while i < N_SLOTS {
-            if tripped & 1 << i == 0 && (pass == 0 || tripped != 0) && startable(i, magic) {
+            if tripped & 1 << i == 0 && startable(i, magic) {
                 if u32::from(tries) < BOOT_COUNT_LIMIT {
                     tries += 1;
                     let info = BootInfo { path: PATH_FIRMWARE, attempt: tripped << 4 | tries, keys: i as u8 };
@@ -254,13 +256,36 @@ mod tests {
         assert_eq!(run(0, [Empty, Empty, Empty]).0.slot, None);
         let (d, calls) = run(0, [Empty, Empty, Empty]);
         assert_eq!(info(&d), BootInfo { path: PATH_ADFU_NOIMAGE, attempt: 0, keys: 0 });
-        // Superseded slots are not candidates before something tripped.
-        assert_eq!(calls, [(0, MAGIC), (1, MAGIC), (2, MAGIC)]);
-        assert_eq!(run(0, [Superseded, Empty, Empty]).0.slot, None);
+        assert_eq!(
+            calls,
+            [0, 1, 2]
+                .map(|i| (i, MAGIC))
+                .into_iter()
+                .chain([0, 1, 2].map(|i| (i, SUPERSEDED)))
+                .collect::<Vec<_>>()
+        );
+        // A superseded slot comes after every valid one.
         assert_eq!(run(0, [Superseded, Valid, Empty]).0.slot, Some(1));
+        assert_eq!(run(0, [Superseded, Empty, Valid]).0.slot, Some(2));
         // A superseded slot that tripped is not retried.
         let (d, _) = run(count_word(0b011, 3), [Superseded, Valid, Valid]);
         assert_eq!(d.slot, None);
+    }
+
+    /// VER-2, 2026-12-26: with B crashing the player runs the superseded A;
+    /// an update from there erases B first. If it was cut short (power,
+    /// card error) no slot was valid any more, and stage 2 looked at
+    /// superseded slots only after a slot had tripped, which a power cycle
+    /// forgets: the player went to USB recovery with a complete image in A.
+    #[test]
+    fn regress_superseded_slot_starts_when_no_slot_is_valid() {
+        let slots = [Superseded, Empty, Empty];
+        let (d, _) = run(0xDEAD_BEEF, slots);
+        assert_eq!(d.slot, Some(0));
+        assert_eq!((info(&d).path, info(&d).tries(), info(&d).tripped()), (PATH_FIRMWARE, 1, 0));
+        // It has its three tries like any other.
+        assert_eq!(crashes(slots, 4), (std::vec![Some(0), Some(0), Some(0), None], 0));
+        assert_eq!(run(0, [Empty, Superseded, Empty]).0.slot, Some(1));
     }
 
     #[test]

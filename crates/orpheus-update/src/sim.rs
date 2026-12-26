@@ -223,3 +223,42 @@ pub fn ofw_header(img: &[u8], version: &str, changes: &str) -> [u8; HEADER_SIZE]
     }
     .to_bytes(changes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The other tests prove what the installer does against this chip, so
+    /// the chip has to be as strict as the real one.
+    #[test]
+    fn the_chip_behaves_as_nor() {
+        let mut n = SimNor::default();
+        assert!(n.data.iter().all(|&b| b == 0xFF));
+        n.program(0x2000, &[0xF0, 0x0F]).unwrap();
+        assert_eq!(n.unerased, 0);
+        // Programming only clears bits; one that would have to set them is
+        // counted.
+        n.program(0x2000, &[0xCC]).unwrap();
+        assert_eq!((n.data[0x2000], n.unerased), (0xC0, 1));
+        // Whole aligned sectors, at most one page, inside it.
+        assert_eq!(n.erase_sector(0x2100), Err(SimError::Range));
+        assert_eq!(n.program(0x20FF, &[0, 0]), Err(SimError::Range));
+        assert_eq!(n.program(0x2000, &[]), Err(SimError::Range));
+        assert_eq!(n.program(0x2000, &[0; 257]), Err(SimError::Range));
+        assert_eq!(n.read(NOR_SIZE - 1, &mut [0; 2]), Err(SimError::Range));
+        assert!(!n.reader()(NOR_SIZE - 1, &mut [0; 2]));
+        assert_eq!((n.data[0x2000], n.ops), (0xC0, 2));
+        n.erase_sector(0x2000).unwrap();
+        assert_eq!(n.data[0x2000..0x2002], [0xFF, 0xFF]);
+        // Without power nothing answers, and what was there stays.
+        n.program(0x2000, &[0]).unwrap();
+        n.cut_after = Some(n.ops);
+        assert_eq!(n.program(0x2001, &[0]), Err(SimError::PowerLost));
+        assert_eq!(n.read(0x2000, &mut [0]), Err(SimError::PowerLost));
+        assert_eq!(n.erase_sector(0x2000), Err(SimError::PowerLost));
+        n.power_on();
+        let mut b = [0xAA];
+        n.read(0x2000, &mut b).unwrap();
+        assert_eq!((b, n.forbidden), ([0], 0));
+    }
+}

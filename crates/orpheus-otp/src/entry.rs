@@ -158,3 +158,45 @@ impl Entry {
         Code::new(v, self.digits)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOTP: Kind = Kind::Totp { period: 30 };
+
+    #[test]
+    fn refuses_what_no_code_can_be_made_of() {
+        let new = |kind, digits, secret: &[u8]| {
+            Entry::new(kind, Algorithm::Sha1, digits, secret, "", "").map(|_| ()).err()
+        };
+        assert_eq!(new(TOTP, 6, b""), Some(EntryError::EmptySecret));
+        assert_eq!(new(TOTP, 6, &[1; MAX_SECRET + 1]), Some(EntryError::SecretTooLong));
+        assert_eq!(new(TOTP, 6, &[1; MAX_SECRET]), None);
+        for (digits, want) in
+            [(5, Some(EntryError::BadDigits)), (6, None), (8, None), (9, Some(EntryError::BadDigits))]
+        {
+            assert_eq!(new(TOTP, digits, b"x"), want, "{digits}");
+        }
+        for (period, want) in [
+            (0, Some(EntryError::BadPeriod)),
+            (1, None),
+            (MAX_PERIOD, None),
+            (MAX_PERIOD + 1, Some(EntryError::BadPeriod)),
+        ] {
+            assert_eq!(new(Kind::Totp { period }, 6, b"x"), want, "{period}");
+        }
+        assert_eq!(new(Kind::Hotp { counter: u64::MAX }, 6, b"x"), None);
+    }
+
+    /// An entry printed (a test's failure, a log line) shows its names, not
+    /// its secret.
+    #[test]
+    fn debug_does_not_show_the_secret() {
+        let e = Entry::new(TOTP, Algorithm::Sha1, 6, b"SECRET", "GitHub", "me").unwrap();
+        let s = std::format!("{e:?}");
+        assert!(s.contains("GitHub") && s.contains("secret_len: 6"), "{s}");
+        assert!(!s.contains("SECRET") && !s.contains("83, 69, 67"), "{s}");
+        assert!(!e.issuer.is_empty() && Text::<4>::new("").is_empty());
+    }
+}

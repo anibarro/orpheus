@@ -202,6 +202,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_long_change_list_is_cut_between_characters() {
+        // The 256 bytes end inside the two bytes of an e acute.
+        let mut text = std::string::String::from("x");
+        while text.len() < 2 * CHANGES_MAX {
+            text.push('\u{e9}');
+        }
+        let img = image(1, 0x1800, 1);
+        let h = ofw_header(&img, "1.0", &text);
+        assert!(check(&h, &img[..128]).is_ok());
+        assert_eq!(changes(&h), &text[..CHANGES_MAX - 1]);
+        assert_eq!(h[HEADER_SIZE - 1], 0);
+    }
+
+    #[test]
     fn every_damaged_header_byte_is_caught() {
         let img = image(2, 0x1800, 1);
         let h = ofw_header(&img, "1.0", "x");

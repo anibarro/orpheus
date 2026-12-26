@@ -266,11 +266,11 @@ M9/M10; M13 measures it, M11 verifies it.
 
 | WP | Content | Spec | Dev | Size | User |
 |---|---|---|---|---|---|
-| UAC-0 | Hardware first: isochronous IN/OUT endpoints with the controller's FIFOs and DMA, SOF/frame counter, DAC and ADC at once; answers U-USB-12, U-USB-15, U-AUD-14 with a bring-up personality | 06 §2.7, 01 §9 | D | M | — |
-| UAC-1 | `orpheus-usb` UAC2 class (and UAC1 variant): descriptors, clock source/selector, feature units, class requests; host tests with golden descriptors | 06 §2.7 | H | M | — |
-| UAC-2 | Playback: isochronous OUT into the DAC ring by DMA, asynchronous feedback from the DAC position against SOF counts (host-tested calculator), rate and width switching, volume and mute both ways; resampler fallback | 06 §2.7, 04 §3 | H+D | L | Play music from the computer |
-| UAC-3 | Capture: microphone (and radio, loopback) through the ADC into isochronous IN, sample-accurate packet sizing, gain and mute | 06 §2.7, 04 §5.2 | H+D | M | Use it in a call |
-| UAC-4 | Personality and UI: composite with the developer channel and HID consumer control, USB dialog and Settings › USB entry, sound-card screen (format, meters, route, source, monitor), first-use safety notice, screen-off operation | 06 §2.7, 05 §6.5 | H+D | M | — |
+| UAC-0 | (**done 2026-12-25**) Hardware first: isochronous IN/OUT endpoints with the controller's FIFOs and DMA, SOF/frame counter, DAC and ADC at once; answers U-USB-12, U-USB-15, U-AUD-14 with a bring-up personality | 06 §2.7, 01 §9 | D | M | — |
+| UAC-1 | (host part done 2026-12-25) `orpheus-usb` UAC2 class (and UAC1 variant): descriptors, clock source/selector, feature units, class requests; host tests with golden descriptors | 06 §2.7 | H | M | — |
+| UAC-2 | (built behind `usb-audio`, simulated; device part open) Playback: isochronous OUT into the DAC ring by DMA, asynchronous feedback from the DAC position against SOF counts (host-tested calculator), rate and width switching, volume and mute both ways; resampler fallback | 06 §2.7, 04 §3 | H+D | L | Play music from the computer |
+| UAC-3 | (built behind `usb-audio`, simulated; device part open) Capture: microphone (and radio, loopback) through the ADC into isochronous IN, sample-accurate packet sizing, gain and mute | 06 §2.7, 04 §5.2 | H+D | M | Use it in a call |
+| UAC-4 | (built (simulator; firmware behind `usb-audio`); device part open) Personality and UI: composite with the developer channel and HID consumer control, USB dialog and Settings › USB entry, sound-card screen (format, meters, route, source, monitor), first-use safety notice, screen-off operation | 06 §2.7, 05 §6.5 | H+D | M | — |
 | UAC-5 | Verification: ALSA HIL (enumeration, every format, an hour without xruns, playback via the Bluetooth capture, capture via loopback), `usb-audio` soak scenario, suspend/resume and re-plug; Windows and macOS user check | 06 §2.7, 07 §5 | H+D | M | Try it on Windows and macOS |
 
 ### M17 — Synth engine, MIDI and Sequencer (owner's requirement 2026-11-25)

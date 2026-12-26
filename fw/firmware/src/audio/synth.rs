@@ -506,7 +506,7 @@ enum Run {
 /// Something waits for the outer part: a stop, a player or card request,
 /// the player's actions, a fade to pause, a log to write.
 #[inline(never)]
-fn attention(b: &Blk) -> bool {
+fn attention(b: &Blk<'_>) -> bool {
     STOP.load(Ordering::Relaxed)
         || b.fading
         || !b.flow.is_empty()
@@ -519,7 +519,7 @@ fn attention(b: &Blk) -> bool {
 /// One piece's render of `want` frames, timed (`dec:` in `status`):
 /// `Ready((frames, µs, µs of them in the pager's line loads))`.
 #[inline(never)]
-fn render_piece(st: &mut MidiState, b: &mut Blk, want: usize) -> Pull<(usize, u32, u32)> {
+fn render_piece(st: &mut MidiState, b: &mut Blk<'_>, want: usize) -> Pull<(usize, u32, u32)> {
     let (t0, l0, u0) = (time::now_us(), pager_loads(), super::now32());
     let p0 = atj2157_hal::pager::LOAD_US.load(Ordering::Relaxed);
     let n = match st.player.render(st.pcm.get_mut(..2 * want).unwrap_or_default()) {
@@ -552,7 +552,7 @@ fn render_piece(st: &mut MidiState, b: &mut Blk, want: usize) -> Pull<(usize, u3
 #[allow(clippy::too_many_arguments)]
 async fn pieces(
     st: &mut MidiState,
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     out: &mut PcmOut,
     chain: &mut orpheus_dsp::Chain,
     rested: &mut u64,
@@ -622,7 +622,7 @@ enum Head {
 /// A request that arrived, a stop, the player's actions (as `head` does
 /// for a codec; a seek is the caller's).
 async fn head(
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     got: Option<Result<PlayReq, Req>>,
     vol: &mut Volume<'static, Card>,
     srv: &mut Server,
@@ -683,15 +683,20 @@ async fn head(
 /// A request or a listing piece as a chore, when `chore::decide` lets it
 /// run (the codec loop's rules). `Some`: the file's playback ends.
 async fn chore_step(
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     vol: &mut Volume<'static, Card>,
     srv: &mut Server,
     out: &mut PcmOut,
     spare: &mut [u8],
+    at_top: bool,
 ) -> Option<Result<End, &'static [u8]>> {
     let req = media::REQS.try_peek().ok().map(|r| r.kind());
+    // Books take turns with a playlist's work, as beside a decoder.
+    let long = srv.long_job();
+    let books = req.is_none() && chore::books_first(super::books_due(), srv.has_job(), long, b.job_ran);
     let (serve, kind) = match req {
         Some(r) => (true, K_SERVE + r),
+        None if books => (false, K_JOB + media::JOB_BOOKS + crate::books::kind()),
         None if srv.has_job() => (false, K_JOB + srv.job_kind()),
         None => {
             b.chore_since = 0;
@@ -711,7 +716,12 @@ async fn chore_step(
         dec_us: b.dec.0,
         busy_us: out.busy_us(),
     };
-    let v = chore::decide(&a);
+    // What can wait leaves the ring as full as the load governor wants it.
+    let v = if books || !serve && long {
+        chore::decide_beside_synth(&a, load::HEAD_FULL_US + load::PIECE_US, at_top)
+    } else {
+        chore::decide(&a)
+    };
     let budget = v.budget()?;
     b.chore_since = 0;
     let t0 = super::now32();
@@ -721,8 +731,12 @@ async fn chore_step(
         if !serve_one(vol, srv, spare).await {
             end = Some(Ok(End::Pending));
         }
+    } else if books {
+        b.job_ran = false;
+        super::Apart(crate::books::chore(vol, spare)).await;
     } else {
-        srv.step(vol).await;
+        b.job_ran = true;
+        srv.step(vol, spare).await;
     }
     note_as(super::UB_SERVE, kind as u8, t0);
     piece_end(kind, matches!(v, Verdict::Starved { .. }));
@@ -824,6 +838,7 @@ pub(super) async fn play_midi(
         rate: RATE_HZ,
         channels: 2,
         bits: 16,
+        fixed_speed: true,
         size,
         kbps: orpheus_apps::services::average_kbps(0, size, duration_ms),
     };
@@ -861,6 +876,8 @@ pub(super) async fn play_midi(
         dsp: DSP_ON.load(Ordering::Relaxed),
         driven,
         pos,
+        stretch: super::tempo::Held::default(),
+        floor: super::NO_FLOOR,
         frames: 0,
         flow,
         sound_gen,
@@ -877,6 +894,7 @@ pub(super) async fn play_midi(
         lib_find: None,
         prev_dir: u32::MAX,
         chore_since: 0,
+        job_ran: false,
         dec: DecPeak(0),
         join: 0,
         early: None,
@@ -908,10 +926,11 @@ pub(super) async fn play_midi(
                 Head::End(e) => break 'play e,
                 Head::Seek(t) => {
                     // The DAC stops for the re-scan (not an underrun).
-                    out.stop();
+                    out.hush().await;
                     if state.player.seek(t).is_err() || !run_steps(vol, file, state, blocks).await {
                         break 'play failed(srv, b.driven, t!(b"seek failed"));
                     }
+                    out.edge.rise(super::fade_frames(super::EDGE_MS));
                     b.pos = state.player.position();
                     // Not measured for a while (cold notes and patches).
                     state.gov.restart();
@@ -971,7 +990,9 @@ pub(super) async fn play_midi(
                 b.flow.merge(srv.feed(Event::Tick { ms }));
             }
         }
-        if let Some(e) = super::Apart(chore_step(&mut b, vol, srv, out, spare.bytes())).await {
+        if let Some(e) =
+            super::Apart(chore_step(&mut b, vol, srv, out, spare.bytes(), state.gov.at_top())).await
+        {
             break 'play e;
         }
         if crate::drain::due()
@@ -1017,9 +1038,7 @@ pub(super) async fn play_midi(
         out.finish().await;
         end
     } else {
-        if out.running {
-            out.stop();
-        }
+        out.hush().await;
         end
     };
     // `crc on`: the CRC of every frame written (with `dsp off`, the

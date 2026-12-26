@@ -84,7 +84,7 @@ impl Target for Fw {
         out[2] = usb::DMA_ERRORS.load(Ordering::Relaxed);
         out[3] = executor::idle_us();
         let p = atj2157_hal::pager::stats();
-        let n = out.len().min(dc::usb::WORDS);
+        let n = out.len().min(dc::banks::WORDS);
         let v = [
             p.loads,
             p.code_faults,
@@ -118,6 +118,9 @@ impl Target for Fw {
             usb::INITS.load(Ordering::Relaxed),
             usb::COMABTS.load(Ordering::Relaxed),
             LIVE_STATE.load(Ordering::Relaxed),
+            // PG-4 (`orpheus_proto::devchan::banks`).
+            p.bank_calls,
+            p.bank_switches,
         ];
         out[4..n].copy_from_slice(&v[..n - 4]);
         n
@@ -206,6 +209,12 @@ impl Target for Fw {
             if crate::drive::test_command(rest) {
                 MODE.signal(Personality::Image);
             }
+            return true;
+        }
+        // M16: `usb audio …` (`crate::uac::test_command`).
+        #[cfg(feature = "usb-audio")]
+        if let Some(rest) = data.strip_prefix(b"usb audio") {
+            crate::uac::test_command(rest);
             return true;
         }
         if data == b"usb kbd" {
@@ -389,6 +398,11 @@ impl Target for Fw {
             crate::tape::test_command(rest);
             return true;
         }
+        #[cfg(feature = "jack")]
+        if data == b"jack status" {
+            crate::jack::status_reply();
+            return true;
+        }
         if data == b"alarm status" {
             crate::services::alarm_status();
             return true;
@@ -413,6 +427,12 @@ impl Target for Fw {
         }
         if data == b"ui screen-off" {
             crate::ui::request_screen_off();
+            return true;
+        }
+        // Playlists (UI-4b): `lists test on|off` (CLAUDE.md rule 5).
+        #[cfg(feature = "playlists")]
+        if let Some(on) = data.strip_prefix(b"lists test ") {
+            crate::playlists::set_test(on == b"on");
             return true;
         }
         // Books (BOOK-1/2 wiring): `books status` (RAM), `books test on|off`.
@@ -653,7 +673,7 @@ static mut HID_STATE: embassy_usb::class::hid::State<'static> = embassy_usb::cla
 static mut KBD_REQUESTS: crate::kbd::Requests = crate::kbd::Requests;
 static mut KBD_BUS: crate::kbd::Bus = crate::kbd::Bus;
 /// The personality presented (INFO): 0 developer, 1 card reader, 2
-/// keyboard, 3 disk image.
+/// keyboard, 3 disk image, 4 sound card.
 pub static CURRENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 pub const CURRENT_CARD_READER: u8 = 1;
 
@@ -747,6 +767,10 @@ pub enum Personality {
     /// An image file as a disk or CD-ROM (+ developer channel): USB-6,
     /// `crate::drive`.
     Image,
+    /// The USB sound card with media keys (+ developer channel): M16,
+    /// `crate::uac`.
+    #[cfg(feature = "usb-audio")]
+    SoundCard,
 }
 
 /// Class requests of the mass-storage interface: GET MAX LUN = 0, reset.
@@ -1031,6 +1055,14 @@ fn card_done(card: &yoton_bsp::card::Card, t0: u32) {
 }
 
 fn builder(product: &'static str) -> Builder<'static, usb::Driver> {
+    // SAFETY: one UsbDevice exists at a time; the previous one is dropped
+    // before the next builder borrows this buffer again.
+    builder_in(product, unsafe { &mut *(&raw mut CONFIG_DESC) })
+}
+
+/// A builder with `config_desc` for the configuration descriptor.
+#[inline(always)]
+fn builder_in(product: &'static str, config_desc: &'static mut [u8]) -> Builder<'static, usb::Driver> {
     // A recovery asked for before this fresh controller is already done.
     REINIT.reset();
     let driver = usb::Driver::new();
@@ -1046,7 +1078,7 @@ fn builder(product: &'static str) -> Builder<'static, usb::Driver> {
         Builder::new(
             driver,
             config,
-            &mut *(&raw mut CONFIG_DESC),
+            config_desc,
             &mut *(&raw mut BOS_DESC),
             &mut *(&raw mut MSOS_DESC),
             &mut *(&raw mut CONTROL_BUF),
@@ -1404,6 +1436,47 @@ async fn run_kbd() -> Personality {
     }
 }
 
+/// The USB sound card (M16): the card task lends memory and converters,
+/// the USB interrupt moves the packets (`crate::uac`). The developer
+/// channel is there on EP0; the developer *interface* is not (four
+/// interfaces are `embassy-usb`'s limit as built, and the card has four).
+#[cfg(feature = "usb-audio")]
+async fn run_uac() -> Personality {
+    let Some(mut lease) = crate::uac::borrow().await else {
+        crate::uac::ended();
+        return Personality::Dev;
+    };
+    let config = core::mem::take(&mut lease.config);
+    let mut b = builder_in("YM03 sound card", config);
+    let built = orpheus_usb::uac::desc::build(&mut b, &lease.card);
+    b.handler(lease.class(built.map));
+    usb::iso::force_full_speed(lease.card.version == orpheus_usb::uac::Version::Uac1);
+    let mut dev = b.build();
+    let pump = async {
+        match built.keys {
+            Some(mut ep) => crate::uac::keys_pump(&mut ep).await,
+            None => core::future::pending().await,
+        }
+    };
+    let r =
+        embassy_futures::select::select4(dev.run(), supervisor(), next_mode(Personality::SoundCard), pump)
+            .await;
+    usb::set_attached(false);
+    drop(dev);
+    // No packet interrupt may find the memory gone.
+    usb::shutdown();
+    usb::iso::force_full_speed(false);
+    crate::uac::give_back();
+    let next = match r {
+        embassy_futures::select::Either4::Third(p) => p,
+        _ => Personality::Dev,
+    };
+    if next != Personality::SoundCard {
+        crate::uac::ended();
+    }
+    next
+}
+
 #[embassy_executor::task]
 pub async fn usb() {
     let mut mode = Personality::Dev;
@@ -1414,6 +1487,8 @@ pub async fn usb() {
                 Personality::FileTransfer => 1,
                 Personality::Keyboard => 2,
                 Personality::Image => 3,
+                #[cfg(feature = "usb-audio")]
+                Personality::SoundCard => 4,
             },
             Ordering::Relaxed,
         );
@@ -1423,6 +1498,8 @@ pub async fn usb() {
             // (Its own poll function, in the cold code: the keyboard is rare.)
             Personality::Keyboard => crate::frame::Own(run_kbd()).await,
             Personality::Image => run_image().await,
+            #[cfg(feature = "usb-audio")]
+            Personality::SoundCard => crate::frame::Own(run_uac()).await,
         };
         usb::shutdown();
         Timer::after_millis(200).await;

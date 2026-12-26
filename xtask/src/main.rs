@@ -5,6 +5,8 @@
 //! one-line verdict last.
 
 mod args;
+mod bank_run;
+mod banks;
 mod brand;
 mod bt_controller;
 mod build;
@@ -14,6 +16,7 @@ mod dev;
 mod drain;
 mod gate;
 mod hot;
+mod jackmeas;
 mod linkgraph;
 mod linkmap;
 mod metrics;
@@ -65,6 +68,12 @@ usage: cargo xtask <command> [options]
                                    in total with interrupt nesting (stack.toml);
                                    --check enforces budgets.toml's margin and the
                                    line budgets of hot.toml clusters with `from`
+  bank-run [--static] [--python PATH] [--unbanked DIR] [--rounds N] [--seed N]
+                                   the code banks in the finished slot image (02 §3.7):
+                                   every branch against the ELF, then the image run in
+                                   an emulated Cortex-M4 (tools/bankrun, needs Python
+                                   with `unicorn`); --unbanked: target/orpheus of a
+                                   build without banks, for the change of slot
   hot [--name NAME] [--from PATTERN]… [--stop PATTERN]… [--lines N] [--fits-with A,B]
       [--top N] [--write]          the paged code reachable from PATTERN (static call
                                    graph): size by crate and cluster, the largest
@@ -113,6 +122,11 @@ usage: cargo xtask <command> [options]
                                    the browser's files plus complete recordings and
                                    full-size pictures (downloads into the cache, ffmpeg);
                                    upload: `dev demo-card --outside-orpheus`
+  jack-measure REC.wav [--fs-volts V]
+                                   the output's swing, response, phase, crosstalk and
+                                   droop from a line-input recording of
+                                   tests/jack/output.txt (U-AUD-15, 07 §5.11; reads the
+                                   file, talks to no player)
   settings-matrix [--check] [--strict] [--manifest PATH]
                                    setting -> effect coverage (VER-13, 07 §5.12): every
                                    setting of the tree against tests/settings/effects.toml
@@ -141,6 +155,7 @@ fn main() -> ExitCode {
         "check-resident" => resident::cmd(&mut args),
         "size" => size::cmd(&mut args),
         "stack" => stack::cmd(&mut args),
+        "bank-run" => bank_run::cmd(&mut args),
         "hot" => hot::cmd(&mut args),
         "test" => test::cmd(&mut args),
         "gate" => gate::cmd(&mut args),
@@ -154,6 +169,7 @@ fn main() -> ExitCode {
         "wasm" => wasm::cmd(&mut args),
         "demo-card" => demo::cmd(&mut args),
         "tts-lexicon" => tts::cmd(&mut args),
+        "jack-measure" => jackmeas::cmd(&mut args),
         "settings-matrix" => settings_matrix::cmd(&mut args),
         // `settings coverage` is the same report (VER-13).
         "settings" if args.next_positional().as_deref() == Some("coverage") => {

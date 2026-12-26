@@ -16,6 +16,9 @@ MEMORY
      * halves only: the groups have fixed addresses); cold code groups
      * (.px_gN) are executable. */
     PAGED_RO   (rx)  : ORIGIN = 0x00300000, LENGTH = 0x100000
+    /* Link addresses of the code banks (PG-4, 02 §3.7), 256 KiB each;
+     * the last 256 KiB below 0x800000 are the pager's return gates. */
+    PAGED_BANK (rx)  : ORIGIN = 0x00400000, LENGTH = 0x3C0000
 }
 
 ORPHEUS_FLAT_PASS = 0;

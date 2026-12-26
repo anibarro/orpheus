@@ -41,10 +41,12 @@ cargo xtask dev <subcommand>
 
   state                         what runs on the player
   adfu                          bring it to ADFU + ymon
-  ram IMAGE.bin|NAME [--test T] [--wait S] [--arg N]...
+  ram IMAGE.bin|NAME [--test T] [--wait S] [--arg N]... [--expect-fault ADDR]
                                 load a RAM image at 0x100000 and start it;
                                 NAME builds fw/bringup/NAME first; with --test,
-                                arm test mode and collect the results
+                                arm test mode and collect the results;
+                                --expect-fault: the test must end in a
+                                MemManage whose record names ADDR
   hil SUITE                     run an on-device suite (smoke)
   usbtest [--cycles N]          USB-1 acceptance: enumerate, control sizes, re-enumeration
   usb-cancel [--rounds N]       USB-W1: provoke abandoned control transfers (firmware held
@@ -342,7 +344,7 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
                 }
                 return Ok(out);
             }
-            let r = d.control_in(orpheus_proto::devchan::REQ_STATS, 0, 0, 128)?;
+            let r = d.control_in(orpheus_proto::devchan::REQ_STATS, 0, 0, 256)?;
             let w: Vec<u32> =
                 r.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
             let g = |i: usize| w.get(i).copied().unwrap_or(0);
@@ -381,9 +383,12 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
                 } else {
                     String::new()
                 },
-            ) + &orpheus_proto::devchan::usb::Counters::from_words(&w)
-                .map(|u| format!("\n{}", soak::usb_line(&u)))
-                .unwrap_or_default())
+            ) + &orpheus_proto::devchan::banks::from_words(&w)
+                .map(|(c, n)| format!(", code banks: {c} calls and returns by fault, {n} changes"))
+                .unwrap_or_default()
+                + &orpheus_proto::devchan::usb::Counters::from_words(&w)
+                    .map(|u| format!("\n{}", soak::usb_line(&u)))
+                    .unwrap_or_default())
         }
         "put" => {
             let local = args.positional("LOCAL file")?;

@@ -23,7 +23,7 @@ fn decode<'a, D: Decoder<'a>>(file: &[u8], arena: &'a mut Vec<u8>) -> (StreamInf
         match d.decode(&mut src) {
             Ok(Step::Pcm(PcmBlock::I16(s))) => out.extend(s.iter().map(|&x| i32::from(x))),
             Ok(Step::Pcm(PcmBlock::I32(s))) => out.extend(s.iter().map(|&x| x >> 16)),
-            Ok(Step::NeedData(_)) => panic!("all data was there"),
+            Ok(Step::NeedData(_) | Step::Goto(_)) => panic!("all data was there"),
             Ok(Step::EndOfStream) => return (info, out),
             // A file cut by a power loss ends in the middle of a frame.
             Err(_) if CUT.with(std::cell::Cell::get) => return (info, out),

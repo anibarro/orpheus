@@ -1,0 +1,150 @@
+# PG-4: code banks, and the finished features on (2026-12-25, branch `wp/room`)
+
+Design and as-built description: docs/plan/02-architecture.md §3.7.
+
+## What was done
+
+* **Code banks.** The last 16 of the 128 code pages are a window that up to 15
+  groups of code share. Five are used: `books`, `games`, `pictures`, `system`
+  (authenticator, updates, storage care, USB Drive, Bluetooth and clock
+  screens, steps) and `dev` (the developer channel's tests).
+* **On in the firmware now**: `playlists`, `wavpack`, `ape`, `alac`, `aac`,
+  `mp4`, `speed`. Still off: `jack` with `ir` (see below) and `usb-audio`.
+* **Merged**: `wp/au12b-device` at `2f375752` (RAM-1, AU-6, AU-12b with
+  `b583aef1`, JACK-2, UAC-4, the player fixes up to `734780fc`, the boot
+  log's line on the last reset).
+* **Checks**: `stack --check` fails when an interrupt handler or a function
+  with an audio deadline reaches a bank, or when more than 16 changes can
+  nest; `size --check` has floors for the room in the slot and for free common
+  code pages. STATS and `dev prof` count bank calls and changes.
+* **The finished slot image is checked before a player sees it** (`cargo xtask
+  bank-run`, two steps of the gate): all 10,017 long branches of the five banks
+  lead where the linker's do. Then the image runs in an emulated Cortex-M4 with
+  the NOR, DMA and MPU modelled. All of it passed: the start-up to the
+  executor; all 703 banked functions called from thread mode and back; an
+  interrupt at 507 points inside banked code that calls other banks (the
+  results stay right); 16 changes nested; five wrong jumps, each ending in the
+  right fault record; the other slot with an image without banks, and back.
+* **`hot.toml` names constants by what refers to them** (`constants_of`);
+  `check-resident` fails on a pattern that matches nothing. 46 such patterns
+  and 29 names of constants went; no code cluster moved. The settings tables had
+  shared two physical lines again and now share none.
+* **Found on the way, fixed with tests**: fault records lost the MemManage
+  status and address; playlists and the Jack tools polled the UI from the RT
+  executor (docs/regressions.md).
+
+## Numbers
+
+| | Before banks | Banks, without the merge | **Now** | Trial with `jack` and `ir` |
+|---|---|---|---|---|
+| Room for code (32 KB wanted) | 10,273 B | 77,918 B | **63,698 B** | 29,900 B |
+| Common code pages (112, 4 to stay free) | – | 103 | **105, 7 free** | 109, 3 free |
+| Resident image (budget 61,440 B) | 59,872 B | 60,288 B | **60,304 B** | 61,040 B |
+| `.bss` | 139,464 B | 139,120 B | **139,496 B** | not noted |
+| Slot (2,093,056 B) | 1,630,208 B | 1,769,472 B | **1,785,856 B** | 1,884,160 B |
+| Stack margin (floor 4,096 B) | not noted | 13,252 B | **12,716 B** | not noted |
+| Changes of bank nested (limit 16) | – | 4 | **4** | not noted |
+
+"Before" is the firmware with speech and Books, without the new features.
+The trial (before the last-reset line, +232 B resident) had the remote's screens and parsers in the bank `jack` and the
+decoders' clusters not in their places: as the features are, the common code
+needs 113 pages and the image does not link.
+
+**Changes of bank per frame** (limits: 20 changes, 200 calls by link address).
+Counted with `tests/banks/frames.py` in the simulator under callgrind, each function placed where the
+firmware's link put it. Every call from common code into a bank is a change
+and back, 16 µs at 144 MHz.
+
+| Screen | Changes per drawn frame |
+|---|---|
+| Home, Now Playing, Files, Settings, quick panel | 0 |
+| Blocks | 1 |
+| Salvo | 2 |
+| Bricks | 2.3 |
+| 4096 | 4.4 |
+| List of games; reader; list of books | 10; 11; 16 |
+| Bluetooth | 2 |
+
+The lists and the reader look high because the simulator passes its loop 8 to 14
+times for each frame that changes something; one pass makes at most 3 changes
+(48 µs at 144 MHz). Stopwatch, Steps and USB Drive drew nothing new in the
+test and made 1 change per pass. The list titles made another 2 to 3 per pass
+until they became common. Calls by link address inside a bank: one per row
+handed to the picture scaler, 160 for the test picture, in the card task.
+
+Limits of the count: the host inlines differently, and code that only the
+firmware has is not in it (reading aloud: one change per pass, by reading).
+
+## Per codec
+
+No decoder code is in a bank, cold parts included: MP3, FLAC, WAV, Vorbis,
+Opus, Speex, WavPack, APE, ALAC, AAC, MP4 container, synthesiser. The card
+task opens the next file while the last one plays (gapless join), so opening,
+headers and seek tables have a deadline too. `alac-frame` now lies on the
+lines of `mp3-frame` (before, it shared 5 with `play-pcm`). AAC's 20 lines do
+not fit beside the playback clusters.
+
+## Checks run
+
+On the merge `69338ce3`, passed: host tests of the workspace, golden images,
+`settings-matrix --check`, `site --check`, fmt and clippy of both workspaces
+(the firmware also with `ir`), the firmware build with `size --check`,
+`stack --check`, `check-resident` and `bank-run` (static, emulated, other
+slot). `tests/banks/frames.py`: 1.0 to 1.7 changes of bank per UI loop, none
+on Home, Now Playing, Files, Settings and the quick panel. Its Solitaire
+figure (31.5) is too high: it counts calls that the firmware has inlined.
+
+`proto_records` was fuzzed for 60 s before the merge, not again after it.
+Not run: the full gate, the other fuzz targets, ASan, coverage, the browser
+build. Nothing ran on a player.
+
+## Not covered
+
+* The firmware with banks has not run on a player. Only `bankjump` has.
+* `stack --check` stops at `audio::chores` and `Server::serve` (`bank_jobs` in
+  stack.toml). These jobs do reach banks, so their cost in a change of bank
+  and its line loads counts against the chore budgets; not measured.
+* The emulated run executes few of the banks' branches (`bank-run --static`
+  checks all of them), and has no clocks, timing, NOR errors or real
+  interrupts: the RT executor's interrupt is entered by the script, and what
+  it polls there is the script's choice of banked and common functions, not
+  the card task itself.
+* Three functions left their `hot.toml` clusters when they were renamed, some
+  time before PG-4: `audio::prepare` (now `Apart<…prepare…>::poll`, 688 B),
+  the methods of `WindowSource` (236 B) and the USB task's poll (2.6 KB).
+  Putting them back moves the playback clusters, whose places were measured
+  on the player: to do with `dev prof --faults`.
+* `play-fill` shares one physical line with each decoder's cluster (as in the
+  integration image): the clusters of playback need 33 of the 32 lines since
+  AU-6. Not measured what a refill costs now.
+* `play-pcm` (5 lines), `lossless-cold` and `window-fill` must fit their
+  places in `hot.toml`: one byte over a line and up to 32 KB per hole stay
+  empty. It happened three times in these merges. `cargo xtask build` prints
+  "code window left empty before starts_over clusters": 9,216 B is normal.
+* Which physical lines two banks that alternate use was not tuned.
+
+## Checks wanted on the player (after the lead's review)
+
+1. Start, `status`, the start-up log; `dev prof` for bank changes per second:
+   idle Home, each app, and 0 in steady playback of every format.
+2. Line loads of idle Home and of music against the image before (`dev prof
+   --faults`): the constants of the cluster `idle-home` moved.
+3. AAC, ALAC, WavPack and APE: underruns, and `dev prof --faults` of AAC and
+   ALAC; gapless joins between formats.
+4. Playlists with music playing: a big folder into a list, screen and USB
+   responsive, no watchdog reset; then a list played, Delete file….
+5. `dev update` onto the inactive slot, and the on-player Update screen with
+   music playing: both run from the bank `system` while the NOR is erased.
+6. The first start: the library is built again (version 3), so that `.m4a`
+   files get their tags. Note how long it takes on the owner's card, with and
+   without music playing. "Recently added" is by file date afterwards.
+7. Speed at 0.5×, 1.5× and 2× with MP3, FLAC and AAC: underruns. Stereo Opus
+   must show 1.0×.
+8. Storage care, authenticator, games (Bricks with music), Books with reading
+   aloud, pictures with music: no fault, no underrun.
+
+## Open questions
+
+* What makes room for `jack` and `ir`: the remote's parsers and screens into a
+  bank (32 KB of common code), then one more common page and about 100 B of
+  resident memory. Photos and the authenticator's text entry come first.

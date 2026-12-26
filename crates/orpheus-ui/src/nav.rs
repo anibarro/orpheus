@@ -60,6 +60,11 @@ pub struct Wants {
     /// no context menu opens. Holding Menu still opens the quick panel.
     /// Honoured with the `menu-key` feature (the Games app turns it on).
     pub menu_key: bool,
+    /// The volume keys are the screen's (the IR remote: they press the
+    /// remote's volume buttons); under a dialog or a menu they are the
+    /// player's volume as everywhere. Honoured with the `volume-keys`
+    /// feature.
+    pub volume_keys: bool,
 }
 
 impl Default for Wants {
@@ -71,6 +76,7 @@ impl Default for Wants {
             title: None,
             is_player: false,
             menu_key: false,
+            volume_keys: false,
         }
     }
 }
@@ -106,14 +112,16 @@ pub struct UiRequests {
 }
 
 impl UiRequests {
-    /// Show a one-line toast over the strip for 2 s.
+    /// Show a one-line toast over the strip for 2 s. Never inlined: each
+    /// copy had 52 B of the caller's stack frame, on the UI's deepest chain.
+    #[inline(never)]
     pub fn toast(&mut self, text: &str) {
         self.toast = Some(StrBuf::from(text));
     }
 
     /// Show a toast for `ms` milliseconds instead of 2 s.
     pub fn toast_for(&mut self, text: &str, ms: u16) {
-        self.toast = Some(StrBuf::from(text));
+        self.toast(text);
         self.toast_ms = Some(ms);
     }
 

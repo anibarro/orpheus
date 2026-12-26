@@ -11,7 +11,8 @@
 //! * the arena one byte smaller than `inspect` planned: `open` refuses or
 //!   decodes the same; and a reused arena (filled with another track's
 //!   bytes, as on the player) decodes exactly what a zeroed one does;
-//! * length fields of WAV, FLAC, ID3v2 and Ogg at their edge values;
+//! * length fields of WAV, FLAC, ID3v2, Ogg, WavPack and Monkey's Audio at
+//!   their edge values;
 //! * the tag readers on every cut and every damaged byte of tagged seeds.
 //!
 //! The every-byte run over whole files is `#[ignore]`d
@@ -21,17 +22,21 @@
 mod adversarial;
 
 use adversarial::{damaged, edges, prefixes, put_be, put_le};
-use orpheus_audio::{DecodeError, Format, OggCodec, SliceSource, Step, Unsupported};
+use orpheus_audio::{ContainerInfo, DecodeError, Format, OggCodec, SliceSource, Step, Unsupported};
 use orpheus_codec_conformance::drive::{self, Cfg, Fail};
 use orpheus_codec_conformance::fuzz;
 
-const CODECS: [(&str, Format); 6] = [
+const CODECS: [(&str, Format); 10] = [
     ("wav", Format::Wav),
     ("mp3", Format::Mpeg),
     ("flac", Format::Flac),
     ("vorbis", Format::Ogg(OggCodec::Vorbis)),
     ("opus", Format::Ogg(OggCodec::Opus)),
     ("speex", Format::Ogg(OggCodec::Speex)),
+    ("aac", Format::Adts),
+    ("mp4", Format::Mp4),
+    ("wavpack", Format::WavPack),
+    ("ape", Format::Ape),
 ];
 
 /// The seed files of a target, without the fuzz bodies' 3-byte prefix.
@@ -108,7 +113,8 @@ fn decode_with_arena(
 ) -> Option<(Vec<i32>, Option<DecodeError>)> {
     let cfg = Cfg { ring: 32 * 1024, chunk: 4096, arena: usize::MAX, force: Some(format) };
     let mut src = SliceSource::ring(file, cfg.ring);
-    let (format, hint) = drive::probe(&mut src, &cfg, None).ok()?;
+    let (format, mp4) = drive::probe(&mut src, &cfg, None).ok()?;
+    let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     // The plan first (inspect), then the open with the arena given.
     let mut big = vec![0u8; 1 << 20];
     let Ok((_, _, plan)) = drive::open(&mut src, &cfg, format, &hint, &mut big) else { return None };
@@ -134,6 +140,12 @@ fn decode_with_arena(
             }
             Ok(Step::NeedData(_)) => {
                 if orpheus_audio::ByteSource::at_end(&src) {
+                    break;
+                }
+                src.trickle(4096);
+            }
+            Ok(Step::Goto(p)) => {
+                if orpheus_audio::SeekSource::seek(&mut src, p).is_err() {
                     break;
                 }
                 src.trickle(4096);
@@ -276,7 +288,7 @@ fn flac_metadata_lengths_at_their_edges() {
 
 #[test]
 fn ogg_page_fields_at_their_edges() {
-    for (target, format) in &CODECS[3..] {
+    for (target, format) in &CODECS[3..6] {
         for (_, seed) in seeds(target) {
             let file = &seed[3..seed.len().min(3 + 4096)];
             // The first three pages: segment counts, lacing values, the
@@ -314,6 +326,136 @@ fn ogg_page_fields_at_their_edges() {
                 }
                 let body: usize = file[o + 27..o + 27 + segs].iter().map(|&x| usize::from(x)).sum();
                 o += 27 + segs + body;
+            }
+        }
+    }
+}
+
+/// Every box of an MP4 file, down to the sample tables: its size and the
+/// first words of its payload (counts, sizes, offsets) at their edges.
+#[test]
+fn mp4_boxes_at_their_edges() {
+    fn walk(file: &[u8], from: usize, to: usize, f: &mut dyn FnMut(&[u8], u64)) {
+        const INSIDE: [&[u8; 4]; 8] =
+            [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts", b"udta", b"ilst"];
+        let mut o = from;
+        while o + 8 <= to {
+            let len = u32::from_be_bytes(file[o..o + 4].try_into().unwrap()) as usize;
+            let kind: &[u8; 4] = file[o + 4..o + 8].try_into().unwrap();
+            with_field(file, o, 4, true, len as u64, f);
+            let end = (o + len).min(to);
+            if INSIDE.contains(&kind) {
+                walk(file, o + 8, end, f);
+            } else if kind != b"mdat" {
+                for at in (o + 8..end.min(o + 48)).step_by(4) {
+                    with_field(file, at, 4, true, 0, f);
+                }
+            }
+            if len < 8 {
+                break;
+            }
+            o += len;
+        }
+    }
+    use orpheus_codec_conformance::mp4gen::Mp4;
+    for (_, seed) in seeds("aac").into_iter().take(1) {
+        let adts = &seed[3..];
+        let mut samples = Vec::new();
+        let mut o = 0;
+        while let Some(h) = adts.get(o..o + 7) {
+            let n = usize::from(h[3] & 3) << 11 | usize::from(h[4]) << 3 | usize::from(h[5] >> 5);
+            let Some(f) = adts.get(o + 7..o + n) else { break };
+            samples.push(f.to_vec());
+            o += n;
+        }
+        assert!(samples.len() > 4);
+        samples.truncate(12);
+        for moov_first in [true, false] {
+            let m = Mp4 {
+                samples: samples.clone(),
+                per_chunk: vec![3, 2],
+                moov_first,
+                edits: vec![(100, 1024)],
+                items: vec![(*b"\xA9nam", 1, b"Title".to_vec()), (*b"covr", 13, vec![0xFF; 40])],
+                smpb: Some((2112, 100, 9000)),
+                ..Mp4::default()
+            };
+            let file = m.write();
+            walk(&file, 0, file.len(), &mut |b, _| {
+                let mut d = vec![0, 0, 0];
+                d.extend_from_slice(b);
+                fuzz::mp4(&d);
+            });
+        }
+    }
+}
+
+#[test]
+fn wavpack_header_fields_at_their_edges() {
+    for (_, seed) in seeds("wavpack") {
+        let file = &seed[3..seed.len().min(3 + 8192)];
+        // The first two blocks: size, version, index, frames, flags, CRC.
+        let mut o = 0;
+        for _ in 0..2 {
+            if o + 32 > file.len() || &file[o..o + 4] != b"wvpk" {
+                break;
+            }
+            for (f, n) in [(4, 4), (8, 2), (10, 1), (11, 1), (12, 4), (16, 4), (20, 4), (24, 4), (28, 4)] {
+                let real = (0..n).fold(0, |v, i| v | u64::from(file[o + f + i]) << (8 * i));
+                with_field(file, o + f, n, false, real, &mut |b, _| decode_forced(b, Format::WavPack));
+            }
+            // Every flag bit alone.
+            for bit in 0..32 {
+                let mut b = file.to_vec();
+                b[o + 24 + bit / 8] ^= 1 << (bit % 8);
+                decode_forced(&b, Format::WavPack);
+            }
+            // The metadata pieces: every id and size.
+            let end = (o + 8 + le32(file, o + 4) as usize).min(file.len());
+            let mut p = o + 32;
+            while p + 4 <= end {
+                for v in 0..=255u8 {
+                    for at in [p, p + 1] {
+                        let mut b = file.to_vec();
+                        b[at] = v;
+                        decode_forced(&b, Format::WavPack);
+                    }
+                }
+                let large = file[p] & 0x80 != 0;
+                let size = usize::from(file[p + 1]) * 2
+                    + if large { usize::from(file[p + 2]) << 9 | usize::from(file[p + 3]) << 17 } else { 0 };
+                p += if large { 4 } else { 2 } + size;
+            }
+            o += 8 + le32(file, o + 4) as usize;
+        }
+    }
+}
+
+#[test]
+fn ape_header_fields_at_their_edges() {
+    for (_, seed) in seeds("ape") {
+        let file = &seed[3..seed.len().min(3 + 8192)];
+        if &file[..4] != b"MAC " {
+            continue;
+        }
+        // Descriptor, header, the first seek table entries.
+        let fields = [(4, 2), (6, 2), (52, 2), (54, 2), (68, 2), (70, 2), (72, 4)];
+        let words = (8..36).step_by(4).chain([56, 60, 64]).chain((76..92).step_by(4));
+        for (f, n) in fields.into_iter().chain(words.map(|f| (f, 4))) {
+            let real = (0..n).fold(0, |v, i| v | u64::from(file[f + i]) << (8 * i));
+            with_field(file, f, n, false, real, &mut |b, _| decode_forced(b, Format::Ape));
+            // With a seek too (the table's entries lead it).
+            with_field(file, f, n, false, real, &mut |b, _| {
+                let mut d = vec![3, 0xFA, 0xFF];
+                d.extend_from_slice(b);
+                fuzz::ape(&d);
+            });
+        }
+        // The first frame's checksum word and special codes.
+        let o = le32(file, 76) as usize;
+        if o + 12 <= file.len() {
+            for f in [o, o + 4] {
+                with_field(file, f, 4, false, le32(file, f), &mut |b, _| decode_forced(b, Format::Ape));
             }
         }
     }

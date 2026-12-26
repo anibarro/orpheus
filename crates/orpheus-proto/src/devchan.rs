@@ -372,6 +372,24 @@ impl Info {
     }
 }
 
+/// Code bank counters in `STATS` group 0 (PG-4, 02 §3.7), after the USB
+/// words; a request must ask for more than 128 bytes to get them.
+pub mod banks {
+    /// Calls through a link address and returns through a gate (one
+    /// exception each).
+    pub const W_CALLS: usize = 31;
+    /// Changes of the bank in the window: none in steady playback.
+    pub const W_CHANGES: usize = 32;
+    /// Words in group 0.
+    pub const WORDS: usize = 33;
+
+    /// `(calls, changes)`; `None` for firmware without them.
+    #[must_use]
+    pub fn from_words(w: &[u32]) -> Option<(u32, u32)> {
+        (w.len() >= WORDS).then(|| (w[W_CALLS], w[W_CHANGES]))
+    }
+}
+
 /// USB controller counters in `STATS` group 0 (USB-W1, 06-connectivity
 /// §2.6). Words 0–2 have always been bus resets, SETUP packets read and
 /// USB DMA errors; words 24–30 follow the soak words.

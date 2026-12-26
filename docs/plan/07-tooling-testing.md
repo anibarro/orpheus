@@ -44,7 +44,9 @@ talk to the player.
 | `xtask build [--release] [--layout dual\|full] [--features …]` | Build the firmware ELF, then run `pagelink`; outputs `target/orpheus/firmware.yfw` (partition image), `resident.bin`, `pages.bin`, `firmware.map`, `layout.json` |
 | `xtask pagelink` | The two-pass link and page packing (02 §"Demand paging") |
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
-| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section (§4.3) |
+| `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` and `hot.toml` must match something or start with `?` (with the reason), and none of `hot.toml` may name an anonymous constant (`constants_of` names what refers to it); the resident per-block code has no unlisted paged neighbour (§4.3) |
+| `xtask bank-run [--static] [--unbanked DIR]` | The code banks of the finished slot image (02 §3.7): every long branch against the ELF, then the image run in an emulated Cortex-M4 by `tools/bankrun/bankrun.py`. Needs a Python with Unicorn (`python3 -m venv V && V/bin/pip install unicorn`, then `ORPHEUS_UNICORN_PYTHON=V/bin/python`; GPL-2.0, a tool only, nothing of it is in Orpheus); `--static` does not. `--unbanked`: `target/orpheus` of a build without banks, for the change of slot |
+| `python3 tests/banks/frames.py` | Changes of code bank per drawn frame, counted in the simulator under valgrind's callgrind (cases in `tests/banks/cases.txt`; first `cargo build -p orpheus-sim` and `cargo xtask build`). Run it for a screen that goes into a bank; limit about 20 a frame |
 | `xtask sim [--script file] [--shot dir]` | Run the desktop simulator, optionally scripted and headless |
 | `xtask test [host\|golden\|codecs\|fuzz-smoke\|all]` | Host test suites (§3) |
 | `xtask test fuzz-seeds` | Rewrite the committed seed inputs of every fuzz target (§3.4) |
@@ -58,7 +60,7 @@ talk to the player.
 | `xtask bringup <name>` | Build one bring-up image (small RAM-only binary under `bringup/`) |
 | `xtask dev state` *(dev)* | Which mode the player is in: ADFU ROM, ymon, Orpheus (any personality), Rockbox, stock; battery voltage if readable |
 | `xtask dev adfu` *(dev)* | Bring the player to ADFU + ymon from whatever is running (vendor SCSI reboot command for Rockbox/stock, EP0 request for Orpheus, nothing if already there) |
-| `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot |
+| `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot; with `--expect-fault ADDR` the test passes when the image ends in a MemManage fault whose record names `ADDR` (PG-4) |
 | `xtask dev stage [--layout …]` *(dev)* | Write the firmware partition (and page store) to NOR with verify; refuses without verified backups; never touches sector 0 |
 | `xtask dev install-boot --i-have-a-backup` *(dev)* | Install or update the boot stages; the only command that writes sector 0 |
 | `xtask dev install-full --i-have-a-backup` *(dev)* | Switch to the full-flash layout (02 §2.4); user decision D-2 only |
@@ -149,12 +151,14 @@ impulses, multitone, silence, a 20 s music-like mix) at every supported sample
 rate, channel layout and a spread of bitrates and encoder modes (CBR/VBR/joint
 stereo; FLAC levels 0–8 and block sizes; Vorbis q0–q10; Opus 16–256 kbit/s in
 SILK, CELT and hybrid ranges; ADPCM variants; with and without tags, gapless
-info and seek tables). Reference decodes come from `ffmpeg`.
+info and seek tables). Reference decodes come from `ffmpeg`. AAC and ALAC
+streams that use the syntax ffmpeg's encoder leaves out come from generators
+in the harness (`orpheus-codec-conformance gen DIR`, AU-10).
 
 | Check | Threshold |
 |---|---|
 | Lossless formats (WAV, FLAC, ALAC, APE, WavPack lossless) | Bit-exact; FLAC also verifies the MD5 in STREAMINFO |
-| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample) |
+| Lossy formats | RMS difference to the reference ≤ −80 dBFS for float-reference codecs (MP3: ISO compliance "limited accuracy" at minimum), no sample offset (gapless trims exact to the sample). AAC (AU-10): ≤ −100 dBFS and 16 LSB; where bands are coded as noise, the level of each band within 1 dB |
 | Seeking | After seeking to 20 random positions, output from the seek point matches the linear decode from the same frame boundary |
 | Robustness | Truncated and bit-flipped files: decoder returns an error or resynchronises; never panics, never loops forever (iteration budget), never reads out of bounds (run under Miri for the small codecs, plain tests + fuzzing for the rest) |
 | Memory | Each decoder runs inside its fixed arena size (04-audio table); the test harness arena fails the test on exhaustion and reports the high-water mark |
@@ -413,6 +417,38 @@ resident. `xtask check-resident`:
    printing the chain `vector → … → offender`;
 5. lists indirect calls (`blx rN`) found in the walk so that a human or the
    worker can confirm their targets are covered by `#[resident_root]`.
+
+Two more checks on `resident.toml` itself (2026-12-25, AU-6; for the
+`firmware` image, whose lists they are):
+
+6. **Every pattern matches something.** Not only a root: every entry of
+   `[resident]`, `[paged]`, `[bin.firmware.*]` (symbols, sections, files,
+   exclude, the border's lists) that matches no section of the image is an
+   error. A leading `?` marks one that may match nothing (a feature a build
+   leaves out, a function the compiler inlines at present), with the reason
+   in a comment beside or above it.
+7. **The border of the resident per-block code** (`[bin.firmware.border]`).
+   `of` names the code whose resident functions form the set (the DSP chain
+   and the MP3 kernels). A paged function they call, or one that calls into
+   them, must be in a `hot.toml` cluster or in `calls` / `callers` with the
+   reason. So per-sample code split off under a new name is found at the call
+   to it, with its size, even when every pattern still matches.
+
+   Tried on the case it is for (2026-12-24: 5,916 B of the chain's stages
+   paged, all gates green): with that change put back, both checks fail
+   (7 patterns without a match; `Chain::process -> Chain::stages (5916 B
+   paged)`).
+
+   **Not seen**: resident code inlined into a paged function (no call is
+   left; check 6 sees it only if the pattern then matches nothing and has no
+   `?`); calls through a function pointer or a trait object; a paged
+   function that only paged code calls, so one split off a cluster's function
+   (`xtask stack --check` counts those for clusters with `from`); constants
+   that moved; per-block code outside `of`. That a cluster is still a good
+   place is `xtask stack --check`'s and the profiler's question.
+
+The check reads the last image built: after a failed build it repeats the
+answer for the one before.
 
 The run-time counterpart: the fault handler records "fault taken while an
 exception was active" with the stacked PC in the persistent trace (02
@@ -1235,6 +1271,22 @@ and no Orpheus tool talks to it** (CLAUDE.md rule 9): it is not connected
 to the workstation's USB while any `xtask dev` command runs, and never put
 into recovery mode.
 
+**Output measurement for the Jack tools (U-AUD-15, U-AUD-16; JACK-0).
+Written 2026-12-25, NOT RUN.** Needs an image with the feature `jack` and a
+line input. (1) With nothing in the jack, over USB: `xtask dev suite
+jack_tools`. (2) Copy `tests/jack/output.txt` to the card's `/Peripherals`
+(the owner, or with their word: outside `/.orpheus/`). (3) Unplug USB, then
+connect the jack to the line input; record in stereo at 96 kHz/24 bit; open
+the profile, OK on "Measure" (27 s); unplug the jack before USB goes back.
+(4) `cargo xtask jack-measure REC.wav [--fs-volts V]`: swing at −20 to
+0 dBFS, 20 Hz to 19 kHz, phase, crosstalk, and the droop of a 40 ms level as
+a time constant (the input's own coupling is in it: measure that first with
+`rig-check`). (5) U-AUD-16, the anti-phase method: generator, sine 19 kHz,
+Right channel › Upside down: 180° and the level of 1 kHz expected. Not
+covered: levels held longer than 50 ms, the impedance (repeat (3) with a
+known load), the IR adapter, and 96 kHz, which stay refused
+(`orpheus_jack::limits`) until (3) says what the output does.
+
 **Run engine (MEAS-2, firmware).** A plan compiled by `xtask meas` into a
 small binary file under `/.orpheus/meas/` (uploaded with `dev put`) and armed
 over USB: steps such as play file/tone set at volume V, clock level or
@@ -1426,8 +1478,8 @@ matrix, measured like code coverage.
 * **Second round (2026-11-26)**: Key click, Fade on pause, Gapless,
   Resume at start-up, Seek step and Auto-bookmark long files have their
   effect (04 §2.2, 04 §5.1, 05 §3, §6.1, §7.1 "As built (VER-13)");
-  16 settings remain `gap` (Speed: 04 §5.1's time stretch is not built,
-  see its entry), 63 reviewed exclusions.
+  16 settings remain `gap` (Speed, 0x0206, was one until AU-6 built the
+  time stretch, 2026-12-25), 63 reviewed exclusions.
 * **Display, Power, Date & time, USB (VER-13 follow-up, 2026-11-26).**
   Backlight timeout, Lock delay, Screen saver, Animations, Rotate, Power
   mode, Keys when locked, Time zone, Correction, Set from RDS, Read-only
@@ -1458,6 +1510,8 @@ xtask build --release          # both layouts once the full layout exists
 xtask size --check
 xtask check-resident
 xtask stack --check            # static worst-case stack depth with nesting (§4.4)
+xtask bank-run --static        # the banks in the slot image against the ELF (02 §3.7)
+xtask bank-run                 # ... and run in an emulator; not run without Unicorn
 xtask dev hil smoke            # plus the suites named by the work package
 ```
 

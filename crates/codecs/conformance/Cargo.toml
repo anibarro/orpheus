@@ -12,6 +12,7 @@ orpheus-audio = { path = "../../orpheus-audio" }
 orpheus-codecs = { path = ".." }
 orpheus-meta = { path = "../../orpheus-meta" }
 orpheus-ogg = { path = "../ogg" }
+orpheus-mp4 = { path = "../mp4" }
 md-5 = "0.10"
 
 [dev-dependencies]

@@ -21,7 +21,7 @@ use super::{
 use crate::App;
 use crate::services::{
     BootSlot, FsKind, LibList, LibraryState, PlayerCmd, PowerRequest, Services, StorageRequest, UsbMode,
-    other,
+    other, playlist,
 };
 use crate::settings::{self, Action, GROUPS, Info, Kind, SettingId, format_value, id};
 use crate::strings::{Lang, Str};
@@ -58,6 +58,7 @@ const T_NP: u16 = 200;
 const T_RESUME: u16 = 201;
 const T_SHUFFLE_ALL: u16 = 202;
 const T_LIBRARY: u16 = 210;
+const T_PLAYLISTS: u16 = T_LIBRARY + 4;
 const T_FOLDERS: u16 = 220;
 const T_BOOKMARKS: u16 = 221;
 const T_BUILDING: u16 = 222;
@@ -95,18 +96,24 @@ fn music_rows<S: Services + ?Sized>(svc: &S, l: Lang, rows: &mut Rows) {
         r.dim = true;
     }
     let ready = lib == LibraryState::Ready;
-    for (i, s) in [Str::Artists, Str::Albums, Str::Songs, Str::Genres, Str::Playlists, Str::RecentlyAdded]
-        .iter()
-        .enumerate()
-    {
-        if let Some(r) = rows.push(l.get(*s), T_LIBRARY + u16::try_from(i).unwrap_or(0)) {
-            r.dim = !ready;
+    // The library's lists by their number after `T_LIBRARY`; Playlists and
+    // Folders are files and need no library.
+    for (tag, s) in [
+        (T_LIBRARY, Str::Artists),
+        (T_LIBRARY + 1, Str::Albums),
+        (T_LIBRARY + 2, Str::Songs),
+        (T_LIBRARY + 3, Str::Genres),
+        (T_PLAYLISTS, Str::Playlists),
+        (T_FOLDERS, Str::Folders),
+        (T_LIBRARY + 5, Str::RecentlyAdded),
+    ] {
+        if let Some(r) = rows.push(l.get(s), tag) {
+            r.dim = !ready && !(tag == T_FOLDERS || playlist::ON && tag == T_PLAYLISTS);
             r.acc = Accessory::Chevron;
+            if tag == T_FOLDERS {
+                r.icon = Some(&orpheus_ui::icons::FOLDER);
+            }
         }
-    }
-    if let Some(r) = rows.push(l.get(Str::Folders), T_FOLDERS) {
-        r.acc = Accessory::Chevron;
-        r.icon = Some(&orpheus_ui::icons::FOLDER);
     }
     if let Some(r) = rows.push(l.get(Str::Bookmarks), T_BOOKMARKS) {
         r.acc = Accessory::Chevron;
@@ -215,6 +222,8 @@ const fn action_code(a: Action) -> u16 {
         Action::FactoryReset => 8,
         Action::Recovery => 9,
         Action::Developer => 10,
+        #[cfg(feature = "sound-card")]
+        Action::SoundCard => 11,
     }
 }
 
@@ -332,6 +341,10 @@ impl ListScreen {
                     if s.kind == Kind::Action(Action::Developer) && !svc.developer() {
                         continue;
                     }
+                    #[cfg(feature = "sound-card")]
+                    if s.kind == Kind::Action(Action::SoundCard) && !svc.usb_audio_built() {
+                        continue;
+                    }
                     let v = svc.setting(s.id);
                     let Some(r) = rows.push(l.get(s.label), s.id.0) else { break };
                     match s.kind {
@@ -374,6 +387,11 @@ impl ListScreen {
                 match d.kind {
                     Kind::Choice(cs) => {
                         for (i, c) in cs.iter().enumerate() {
+                            // As in the question when a computer is there.
+                            #[cfg(feature = "sound-card")]
+                            if sid == id::USB_WHEN_CONNECTED && i == 5 && !svc.usb_audio_built() {
+                                continue;
+                            }
                             let mut text = StrBuf::<40>::new();
                             settings::format_choice(*c, l, &mut text);
                             // Choices render through the value buffer when
@@ -699,6 +717,8 @@ impl ListScreen {
                     Kind::Action(Action::SetTime) => Nav::Push(PICKER, Arg(0)),
                     Kind::Action(Action::SetDate) => Nav::Push(PICKER, Arg(1)),
                     Kind::Action(Action::Developer) => Nav::Push(DEVELOPER, Arg(0)),
+                    #[cfg(feature = "sound-card")]
+                    Kind::Action(Action::SoundCard) => Nav::Push(super::SOUND_CARD, Arg(0)),
                     Kind::Action(Action::CheckCard) => {
                         Self::storage(cx, lang, StorageRequest::CheckCard);
                         Nav::Stay
@@ -780,6 +800,7 @@ impl ListScreen {
                 T_FOLDERS => Nav::Push(MUSIC_FOLDERS, Arg(0)),
                 T_BOOKMARKS => Nav::Push(BOOKMARKS, Arg(0)),
                 T_BUILDING => Nav::Stay,
+                T_PLAYLISTS if playlist::ON => Nav::Push(LIBRARY, LibraryScreen::arg(LibList::Playlists)),
                 t if cx.svc.library() == LibraryState::Ready && (T_LIBRARY..T_LIBRARY + 6).contains(&t) => {
                     let list = match t - T_LIBRARY {
                         0 => LibList::Artists,
@@ -787,7 +808,6 @@ impl ListScreen {
                         2 => LibList::Songs,
                         3 => LibList::Genres,
                         5 => LibList::Recent,
-                        // Playlists (later package).
                         _ => return Nav::Push(NOTICE, Arg(Notice::NotYet(App::Music).arg())),
                     };
                     Nav::Push(LIBRARY, LibraryScreen::arg(list))
@@ -818,6 +838,14 @@ impl ListScreen {
                         cx.svc.set_setting(id::USB_WHEN_CONNECTED, 4);
                     }
                     return Nav::Replace(super::USB_DRIVE, Arg(0));
+                }
+                #[cfg(feature = "sound-card")]
+                if tag == 4 {
+                    // Its screen offers the card (after the notice).
+                    if self.always {
+                        cx.svc.set_setting(id::USB_WHEN_CONNECTED, 5);
+                    }
+                    return Nav::Replace(super::SOUND_CARD, Arg(0));
                 }
                 let mode = match tag {
                     1 => UsbMode::FileTransfer,

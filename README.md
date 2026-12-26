@@ -87,8 +87,8 @@ Licensed under either of
 * Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 * MIT license ([LICENSE-MIT](LICENSE-MIT))
 
-at your option. The Opus and Speex decoder ports keep the BSD-3-Clause
-licence of the Xiph originals, and the bundled fonts keep theirs; see
+at your option. The Opus, Speex, WavPack and Monkey's Audio decoder
+ports keep the BSD-3-Clause licence of their originals, and the bundled fonts keep theirs; see
 [THIRD-PARTY.md](THIRD-PARTY.md).
 
 Unless you explicitly state otherwise, any contribution intentionally

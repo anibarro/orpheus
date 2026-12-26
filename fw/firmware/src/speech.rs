@@ -122,6 +122,13 @@ pub(crate) fn gains() -> Gains {
     Gains::of(g & 0xF, MusicMode::from_index(g >> 4))
 }
 
+/// [`gains`] over a computer's sound (the USB sound card).
+#[cfg(feature = "usb-audio")]
+pub(crate) fn computer_gains() -> Gains {
+    let g = GAINS.load(Ordering::Relaxed);
+    Gains::over_computer(g & 0xF, MusicMode::from_index(g >> 4))
+}
+
 /// The last speech-alone session's samples in three places (AQ-0b,
 /// developer `ui speech` `tap=`): as taken from the speech ring
 /// (pre-mixer), as written to the PCM ring (post-mixer), as the DMA played
@@ -262,20 +269,296 @@ impl mix::Source for RingSource {
 /// What the UI task's reader speaks through (`ui.rs`).
 pub struct FwSpeech;
 
+/// One utterance whose fate the UI follows (UAC-4: the computer hears the
+/// microphone once the user hears that it does).
+#[cfg(feature = "usb-audio")]
+mod notice {
+    use orpheus_ui::a11y::mic::{Notice, NoticeVoice};
+
+    use super::*;
+
+    static STATE: AtomicU8 = AtomicU8::new(OVER);
+    /// It is the next text in the queue; it is spoken, its first sample at
+    /// [`AT`] of the ring; spoken; stopped, not heard or heard in part.
+    const WAITS: u8 = 0;
+    const SOUNDS: u8 = 1;
+    const OVER: u8 = 2;
+    const CUT: u8 = 3;
+    const CUT_SHORT: u8 = 4;
+    static AT: AtomicU32 = AtomicU32::new(0);
+
+    impl NoticeVoice for FwSpeech {
+        fn notice(&mut self, text: &str) {
+            self.stop();
+            self.say(text);
+            STATE.store(WAITS, Ordering::Relaxed);
+        }
+
+        fn noticed(&self) -> Notice {
+            match STATE.load(Ordering::Relaxed) {
+                // (The card task took of it: heard within 10 ms.)
+                SOUNDS
+                    if TAIL.load(Ordering::Relaxed).wrapping_sub(AT.load(Ordering::Relaxed)) as i32 > 0 =>
+                {
+                    Notice::Sounds
+                }
+                WAITS | SOUNDS => Notice::Waits,
+                CUT => Notice::Cut(false),
+                CUT_SHORT => Notice::Cut(true),
+                _ => Notice::Over,
+            }
+        }
+
+        fn speaking(&self) -> bool {
+            speaking()
+        }
+    }
+
+    /// All speech is dropped.
+    pub(super) fn stopped() {
+        match FwSpeech.noticed() {
+            Notice::Waits => STATE.store(CUT, Ordering::Relaxed),
+            Notice::Sounds => STATE.store(CUT_SHORT, Ordering::Relaxed),
+            _ => {}
+        }
+    }
+
+    /// The speech task is done with an utterance, and begins `text`.
+    pub(super) fn next(text: bool) {
+        match STATE.load(Ordering::Relaxed) {
+            SOUNDS => STATE.store(OVER, Ordering::Relaxed),
+            WAITS if text => {
+                AT.store(HEAD.load(Ordering::Relaxed), Ordering::Relaxed);
+                STATE.store(SOUNDS, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What sounds or waits is dropped and faded out.
+fn flush() {
+    #[cfg(feature = "usb-audio")]
+    notice::stopped();
+    critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().clear());
+    FLUSH_TO.store(HEAD.load(Ordering::Relaxed), Ordering::Relaxed);
+    GEN.fetch_add(1, Ordering::Release);
+    wake_rt();
+    WAKE.signal(());
+}
+
+/// Read aloud (BOOK-3, 05 §7.15): the open book's text through the same
+/// queue, in pieces, as one long utterance ([`orpheus_books::aloud`] is its
+/// other end, in the UI task). The screen reader's speech cuts it off; the
+/// reader starts it again once that is over. The UI task is woken when a
+/// word it waits for is spoken, when half of the queue is free, and when
+/// the reading was cut off or is over.
+#[cfg(feature = "read-aloud")]
+pub mod read {
+    use orpheus_books::aloud::{Run, Voice};
+    use orpheus_ui::a11y::Piece;
+
+    use super::*;
+
+    /// How the text fares: [`Run`]'s values, `OFF` without one.
+    static RUN: AtomicU8 = AtomicU8::new(OFF);
+    const OFF: u8 = 0;
+    const GOING: u8 = 1;
+    const CUT: u8 = 2;
+    const DONE: u8 = 3;
+    /// The last word spoken (`u32::MAX`: none yet), the word waited for.
+    static HEARD: AtomicU32 = AtomicU32::new(u32::MAX);
+    static WATCH: AtomicU32 = AtomicU32::new(u32::MAX);
+    /// Its speed (quarters), voice and pitch: `rate | voice << 8 |
+    /// pitch << 16`.
+    static CFG: AtomicU32 = AtomicU32::new(4);
+    /// The screen reader's speech sounds or waits; a start was refused for
+    /// it; more text was asked for.
+    static OTHER: AtomicBool = AtomicBool::new(false);
+    static REFUSED: AtomicBool = AtomicBool::new(false);
+    static ASKED: AtomicBool = AtomicBool::new(false);
+
+    /// The settings from the next batch on (its own speed and voice, the
+    /// screen reader's volume and Music while speaking).
+    pub fn configure(cfg: &Config) {
+        let pitch = u32::from(cfg.pitch.to_le_bytes()[0]);
+        CFG.store(u32::from(cfg.rate) | u32::from(cfg.voice) << 8 | pitch << 16, Ordering::Relaxed);
+        set_gains(cfg);
+    }
+
+    pub(super) fn config() -> (u8, u8, i8) {
+        let c = CFG.load(Ordering::Relaxed).to_le_bytes();
+        (c[0], c[1], i8::from_le_bytes([c[2]]))
+    }
+
+    /// The screen reader speaks (`other`) or silences: what is read is
+    /// dropped.
+    pub(super) fn cut(other: bool) {
+        OTHER.store(other, Ordering::Relaxed);
+        if RUN.load(Ordering::Relaxed) == GOING {
+            RUN.store(CUT, Ordering::Relaxed);
+            flush();
+            wake();
+        }
+    }
+
+    /// Nothing is left to say.
+    pub(super) fn idle() {
+        OTHER.store(false, Ordering::Relaxed);
+        if REFUSED.swap(false, Ordering::Relaxed) {
+            wake();
+        }
+    }
+
+    /// The text from the queue into the speaker, as much as it takes; true
+    /// once all of it went in.
+    #[inline(never)]
+    pub(super) fn feed(sp: &mut Speaker) -> bool {
+        let mut buf = [0u8; 64];
+        let end = loop {
+            match critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().read(&mut buf)) {
+                Piece::Bytes(n) => {
+                    let took = sp.feed(&buf[..n]);
+                    critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().read_taken(took));
+                    if took < n {
+                        break false;
+                    }
+                }
+                Piece::Later => break false,
+                Piece::End => {
+                    sp.finish();
+                    break true;
+                }
+            }
+        };
+        if !end && room() >= 512 && !ASKED.swap(true, Ordering::Relaxed) {
+            wake();
+        }
+        end
+    }
+
+    /// The word at `at` starts sounding (within the ring's 128 ms).
+    pub(super) fn word(at: u32) {
+        HEARD.store(at, Ordering::Relaxed);
+        if at >= WATCH.load(Ordering::Relaxed) {
+            WATCH.store(u32::MAX, Ordering::Relaxed);
+            wake();
+        }
+    }
+
+    /// The UI task's loop is to run (out of the render's lines).
+    #[inline(never)]
+    fn wake() {
+        crate::books::wake();
+    }
+
+    /// Before the UI task draws a page of the book (which holds the speech
+    /// task up: one executor): the ring filled, so that a page may take
+    /// half as long again as with what the last batch left
+    /// (`sim/tests/read_aloud_gaps.rs`). Two batches at the most, a few
+    /// times a minute more than without.
+    pub async fn top_up() {
+        for _ in 0..4 {
+            let used = HEAD.load(Ordering::Relaxed).wrapping_sub(TAIL.load(Ordering::Relaxed)) as usize;
+            if RUN.load(Ordering::Relaxed) != GOING || used > RING - CHUNK {
+                return;
+            }
+            WAKE.signal(());
+            embassy_futures::yield_now().await;
+        }
+    }
+
+    /// All of it was spoken.
+    pub(super) fn done() {
+        RUN.store(DONE, Ordering::Relaxed);
+        wake();
+    }
+
+    fn room() -> usize {
+        // A piece's tag and length, and the end's tag.
+        critical_section::with(|cs| QUEUE.borrow(cs).borrow().free()).saturating_sub(4)
+    }
+
+    /// `ui speech`: how the text fares and the last word spoken.
+    pub(super) fn status() -> (u32, u32) {
+        (u32::from(RUN.load(Ordering::Relaxed)), HEARD.load(Ordering::Relaxed))
+    }
+
+    impl Voice for FwSpeech {
+        fn start(&mut self, base: u32) -> bool {
+            if OTHER.load(Ordering::Relaxed) {
+                REFUSED.store(true, Ordering::Relaxed);
+                return false;
+            }
+            HEARD.store(u32::MAX, Ordering::Relaxed);
+            WATCH.store(u32::MAX, Ordering::Relaxed);
+            ASKED.store(false, Ordering::Relaxed);
+            RUN.store(GOING, Ordering::Relaxed);
+            critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().push_read(base));
+            started();
+            true
+        }
+
+        fn room(&self) -> usize {
+            room()
+        }
+
+        fn feed(&mut self, text: &[u8]) {
+            critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().push_read_text(text));
+            ASKED.store(false, Ordering::Relaxed);
+            WAKE.signal(());
+        }
+
+        fn finish(&mut self) {
+            critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().push_read_end());
+            WAKE.signal(());
+        }
+
+        fn stop(&mut self) {
+            if RUN.load(Ordering::Relaxed) == GOING {
+                RUN.store(OFF, Ordering::Relaxed);
+                flush();
+            }
+        }
+
+        fn heard(&self) -> (Option<u32>, Run) {
+            let at = HEARD.load(Ordering::Relaxed);
+            let run = match RUN.load(Ordering::Relaxed) {
+                CUT => Run::Cut,
+                DONE => Run::Done,
+                _ => Run::Going,
+            };
+            ((at != u32::MAX).then_some(at), run)
+        }
+
+        fn watch(&mut self, at: u32) {
+            WATCH.store(at, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Without read aloud nothing is cut off.
+#[cfg(not(feature = "read-aloud"))]
+mod read {
+    pub(super) fn cut(_: bool) {}
+    pub(super) fn idle() {}
+}
+
+fn set_gains(cfg: &Config) {
+    GAINS.store((cfg.volume & 0xF) | (cfg.music.min(15) << 4), Ordering::Relaxed);
+}
+
 impl SpeechService for FwSpeech {
     fn stop(&mut self) {
-        let busy = speaking();
-        critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().clear());
-        FLUSH_TO.store(HEAD.load(Ordering::Relaxed), Ordering::Relaxed);
-        GEN.fetch_add(1, Ordering::Release);
-        if busy {
+        if speaking() {
             STOPS.fetch_add(1, Ordering::Relaxed);
         }
-        wake_rt();
-        WAKE.signal(());
+        read::cut(false);
+        flush();
     }
 
     fn say(&mut self, text: &str) {
+        read::cut(true);
         critical_section::with(|cs| {
             QUEUE.borrow(cs).borrow_mut().push_text(text);
             let mut l = LAST.borrow(cs).borrow_mut();
@@ -287,6 +570,7 @@ impl SpeechService for FwSpeech {
     }
 
     fn earcon(&mut self, e: Earcon) {
+        read::cut(true);
         critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().push_earcon(e));
         EARCONS.fetch_add(1, Ordering::Relaxed);
         started();
@@ -296,7 +580,7 @@ impl SpeechService for FwSpeech {
         RATE_Q.store(cfg.rate.clamp(1, 40), Ordering::Relaxed);
         VOICE.store(cfg.voice, Ordering::Relaxed);
         PITCH.store(cfg.pitch, Ordering::Relaxed);
-        GAINS.store((cfg.volume & 0xF) | (cfg.music.min(15) << 4), Ordering::Relaxed);
+        set_gains(cfg);
     }
 }
 
@@ -365,6 +649,11 @@ pub fn status_reply() {
         ] {
             r.s(k).u(u64::from(v));
         }
+        #[cfg(feature = "read-aloud")]
+        {
+            let (run, at) = read::status();
+            r.s(b" read=").u(u64::from(run)).s(b" heard=").u(u64::from(at));
+        }
         // AQ-0b: pre n/crc, post n/crc, played n/crc, zeros post/played
         // (hex), and whether the DMA played what the mixer wrote.
         r.s(b" tap=");
@@ -386,7 +675,18 @@ pub fn status_reply() {
 enum Playing {
     Idle,
     Speech,
-    Tone { hz: (u16, u16), level: u8, at: u32, total: u32 },
+    Tone {
+        hz: (u16, u16),
+        level: u8,
+        at: u32,
+        total: u32,
+    },
+    /// The book from `base` on; `end`: all of its text was fed.
+    #[cfg(feature = "read-aloud")]
+    Read {
+        base: u32,
+        end: bool,
+    },
 }
 
 struct State {
@@ -435,11 +735,23 @@ fn speaker() -> &'static mut Speaker {
 /// The settings `configure` left, from the next utterance on.
 fn apply(sp: &mut Speaker, st: &mut State) {
     let want = (RATE_Q.load(Ordering::Relaxed), VOICE.load(Ordering::Relaxed), PITCH.load(Ordering::Relaxed));
+    set_voice(sp, st, want);
+}
+
+/// A step looks for a change at every batch of a book; the change itself is
+/// out of the render's lines ([`change_voice`]).
+#[inline]
+fn set_voice(sp: &mut Speaker, st: &mut State, want: (u8, u8, i8)) {
     if st.applied != Some(want) {
-        sp.set_speed(Speed::from_quarters(want.0.clamp(1, 40)));
-        sp.set_voice(voice(want.1, want.2));
+        change_voice(sp, want);
         st.applied = Some(want);
     }
+}
+
+#[inline(never)]
+fn change_voice(sp: &mut Speaker, want: (u8, u8, i8)) {
+    sp.set_speed(Speed::from_quarters(want.0.clamp(1, 40)));
+    sp.set_voice(voice(want.1, want.2));
 }
 
 /// A stop: the speaker's own fade is not heard (the card task fades what
@@ -461,6 +773,8 @@ fn silence(sp: &mut Speaker) {
 fn next_utterance(sp: &mut Speaker, st: &mut State) -> bool {
     let mut text = StrBuf::<255>::new();
     let u = critical_section::with(|cs| QUEUE.borrow(cs).borrow_mut().pop(&mut text));
+    #[cfg(feature = "usb-audio")]
+    notice::next(matches!(u, Some(Utterance::Text)));
     match u {
         Some(Utterance::Text) => {
             apply(sp, st);
@@ -482,6 +796,13 @@ fn next_utterance(sp: &mut Speaker, st: &mut State) -> bool {
             st.playing = Playing::Tone { hz: (t.hz[0], t.hz[1]), level: t.level, at: 0, total };
             true
         }
+        #[cfg(feature = "read-aloud")]
+        Some(Utterance::Read(base)) => {
+            st.playing = Playing::Read { base, end: false };
+            true
+        }
+        #[cfg(not(feature = "read-aloud"))]
+        Some(Utterance::Read(_)) => false,
         None => false,
     }
 }
@@ -493,10 +814,33 @@ fn next_utterance(sp: &mut Speaker, st: &mut State) -> bool {
 fn render(sp: &mut Speaker, st: &mut State, out: &mut [i16]) -> usize {
     match st.playing {
         Playing::Idle => 0,
+        #[cfg(not(feature = "read-aloud"))]
         Playing::Speech => {
             let n = sp.render(out, |_, _| {});
             if n < out.len() || sp.is_idle() {
                 st.playing = Playing::Idle;
+            }
+            n
+        }
+        // (One call: the renderer is in the image once more for each.)
+        #[cfg(feature = "read-aloud")]
+        Playing::Speech | Playing::Read { .. } => {
+            let book = if let Playing::Read { base, end } = st.playing { Some((base, end)) } else { None };
+            let n = sp.render(out, |_, e| {
+                if let (Some((base, _)), orpheus_tts::Event::Word { pos, .. }) = (book, e) {
+                    read::word(base + pos);
+                }
+            });
+            match book {
+                // More of it is to come.
+                Some((_, false)) => {}
+                Some(_) if sp.is_idle() => {
+                    st.playing = Playing::Idle;
+                    read::done();
+                }
+                Some(_) => {}
+                None if n < out.len() || sp.is_idle() => st.playing = Playing::Idle,
+                None => {}
             }
             n
         }
@@ -518,13 +862,14 @@ fn step(sp: &mut Speaker, st: &mut State) -> Next {
     let g = GEN.load(Ordering::Acquire);
     if g != st.seen {
         st.seen = g;
-        if matches!(st.playing, Playing::Speech) {
+        if !matches!(st.playing, Playing::Idle | Playing::Tone { .. }) {
             silence(sp);
         }
         st.playing = Playing::Idle;
     }
     if matches!(st.playing, Playing::Idle) && !next_utterance(sp, st) {
         SOUNDING.store(false, Ordering::Relaxed);
+        read::idle();
         // An utterance queued between the pop and the store.
         if !queued().0 {
             SOUNDING.store(true, Ordering::Relaxed);
@@ -538,6 +883,11 @@ fn step(sp: &mut Speaker, st: &mut State) -> Next {
     if room < CHUNK {
         ROOM_ASKED.store(true, Ordering::Release);
         return Next::Room;
+    }
+    #[cfg(feature = "read-aloud")]
+    if let Playing::Read { base, end: false } = st.playing {
+        set_voice(sp, st, read::config());
+        st.playing = Playing::Read { base, end: read::feed(sp) };
     }
     // One batch (TTS-3b): up to `BATCH` samples straight into the ring
     // (at most two pieces, at its wrap), then one wake-up of the card task.
@@ -558,6 +908,11 @@ fn step(sp: &mut Speaker, st: &mut State) -> Next {
     RENDERED.fetch_add(n as u32, Ordering::Relaxed);
     if n > 0 {
         wake_rt();
+    }
+    #[cfg(feature = "read-aloud")]
+    if n == 0 && matches!(st.playing, Playing::Read { .. }) {
+        // The text is late: woken when it comes.
+        return Next::Work;
     }
     Next::Yield
 }

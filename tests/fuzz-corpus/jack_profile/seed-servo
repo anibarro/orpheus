@@ -1,0 +1,18 @@
+# One hobby servo through docs/hardware/servo-level.md.
+# NOT BUILT OR TRIED BY ANYONE YET.
+name Servo
+adapter servo-level.md (comparator)
+level -6
+
+slider "Angle" left servo 1000us 2000us start 1500us step 10us
+
+sequence "Sweep" repeat forever
+  set "Angle" 1000us
+  wait 1s
+  set "Angle" 1500us
+  wait 1s
+  set "Angle" 2000us
+  wait 1s
+  set "Angle" 1500us
+  wait 1s
+end

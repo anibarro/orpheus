@@ -16,6 +16,10 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Added
 
+- **IR remote** (JACK-2, in the Jack tools, simulator only): infrared codes for an LED adapter
+  in the headphone jack in twelve protocols, built-in remotes, remotes from
+  the card (own text format, Pronto hex, LIRC, CSV), favourites, macros and a
+  search for an unknown device's power code.
 - **Boot and memory**: Rust boot stage 2 that starts the first valid
   slot and, when a slot fails three starts in a row, the next one — after
   an update also the old, superseded image (installed and tested on the
@@ -40,6 +44,25 @@ the player, but not yet tried by a person; the open checks are in
   bookmarks; shuffle, repeat, A–B repeat, sleep timer; music library
   (artists, albums, songs, genres, recently added) built in the
   background; album art from tags or folder covers.
+- **Playlists** (in the firmware since 2026-12-25; nothing of them has run on
+  a player): Music › Playlists with
+  Favourites, the queue and the `.m3u`, `.m3u8` and `.pls` files on the
+  card; Add to Favourites, Add to playlist…, Remove from list; Play next and
+  Add to queue on albums, artists, genres, folders and playlists; `.cue`
+  sheets as a list of tracks; Go to folder and Delete file… in Now Playing.
+  The player's lists are ordinary files in `/Playlists` on the card.
+- **AAC-LC and Apple Lossless** (`.m4a`, `.mp4`, `.aac`; seeking, gapless
+  joins): decoders, MP4 container and tags are built and tested on the host
+  and part of the browser version. In the firmware since 2026-12-25, not yet
+  run on the player. The first start with this firmware builds the music
+  library again, to read their tags; "Recently added" then goes by the files'
+  dates.
+- **WavPack and Monkey's Audio** (`.wv`, `.ape`): decoders built and tested on
+  the host and part of the simulator and browser versions. In the firmware
+  since 2026-12-25, not yet run on the player.
+- **Code banks** (PG-4): the apps' code shares one 128 KiB window of
+  addresses, which made room for the two lines above and playlists. Not yet
+  run on the player as a whole firmware.
 - **MIDI and the synthesiser**: `.mid`, `.midi`, `.kar` and `.rmi` files
   play from Music and Files through Orpheus's own synthesiser (band-limited
   oscillators, FM, drum models, filters, chorus, delay, reverb) and its own
@@ -70,7 +93,9 @@ the player, but not yet tried by a person; the open checks are in
   games. Played by hand on the player: "all worked well".
 - **Books**: a library of TXT, Markdown, FB2 and EPUB books with contents,
   bookmarks, Go to and reading settings (fonts, sizes, spacing, themes);
-  on the player and on by default since 2026-11-27.
+  on the player and on by default since 2026-11-27. Read aloud: the
+  player reads an English book, the sentence marked and the pages
+  following (not yet checked on the player).
 - **Accessibility and speech**: a screen reader for every screen with
   Orpheus's own English formant speech voice (speech rate 0.25×–10×,
   voice, pitch, verbosity, sound cues, music lowered or paused while
@@ -114,6 +139,12 @@ the player, but not yet tried by a person; the open checks are in
   on the player yet): a
   drum machine with 8 drum and 2 synth tracks, patterns, per-step
   parameter locks, songs, live recording and export to WAV and MIDI.
+- **Jack tools** (simulator only: the firmware has no room for them yet, and
+  nothing of them has run on a player): a signal generator (twelve
+  waveforms, sweeps, multi-tones, bursts, two independent channels, presets)
+  and Peripherals, which controls devices through adapters in the headphone
+  jack from profiles on the card (pulses, tones, servo, serial, timed
+  sequences); adapter designs that nobody has built or checked yet
 - **Tools**: `cargo xtask` for building, size, stack and residency
   budgets, tests, 1,826 golden images, codec conformance, fuzz targets
   with committed corpora, adversarial-input suites, coverage, sanitizers,
@@ -147,7 +178,11 @@ the player, but not yet tried by a person; the open checks are in
   (decision D-4 as revised).
 - Restart (power menu) and a reboot save the place first, so the track
   reopens paused where it was.
-- Playback speed is hidden from the menus until time stretching is built.
+- Playback speed (0.5× to 2×, the pitch kept) is in Now Playing's menu again
+  (not yet checked on the player). MIDI and stereo Opus files play at 1.0×.
+- A skip or a seek fades out and in (10 ms), and a decoder that comes late
+  leaves a short silence instead of the last 64 ms again (not yet checked on
+  the player).
 - Brightness uses the original firmware's levels 1–11 (default 6); a
   brightness chosen before is not carried over.
 - Bluetooth volume: the player always plays at its own volume and sends
@@ -211,8 +246,7 @@ the player, but not yet tried by a person; the open checks are in
 - Menus are English only on the player; Russian and Japanese run in the
   simulator. CJK file names need the font pack (in progress).
 - Storage › Clear caches, Check card and Format card, System ›
-  Diagnostics, and Now Playing's Lyrics and Levels views do nothing on the
-  player yet.
+  Diagnostics, and Now Playing's Lyrics view do nothing on the player yet.
 - Hybrid-mode Opus still causes more flash reads than other codecs.
 
 [Unreleased]: https://github.com/timschmidt/orpheus/commits/main

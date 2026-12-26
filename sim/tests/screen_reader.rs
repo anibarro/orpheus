@@ -80,6 +80,7 @@ impl SpeechService for Capture {
 const PLAY: &str = "set:queue=takk set:track=1 set:pos=47000";
 const BOOKS: &str = "set:books=on goto:Books wait:50 expect-screen:Books";
 const SEQ: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 expect-screen:Sequencer";
+const JACK: &str = "set:jack=on set:0x121D=1";
 const GRID: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 down ok wait:50 expect-screen:SeqGrid";
 const DRIVE: &str = "down*2 next ok wait:100 expect-screen:UsbDrive";
 const GAMES: &str = "set:games=on set:gameseed=7 prev*3 ok wait:100 expect-screen:Games";
@@ -99,9 +100,12 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("notice", "set:card=absent ok expect-screen:Notice".into()),
         ("music", "ok wait:100 expect-screen:Music".into()),
         ("bookmarks", "ok wait:100 up ok wait:100 expect-screen:Bookmarks".into()),
-        ("folders", "ok down*8 ok wait:100 expect-screen:Folders".into()),
+        ("folders", "ok down*7 ok wait:100 expect-screen:Folders".into()),
         ("library", "set:library=ready ok down ok wait:100 expect-screen:MusicLibrary".into()),
         ("library albums", "set:library=ready ok down ok wait:100 ok wait:100 expect-screen:MusicLibrary".into()),
+        ("playlists", "set:playlists=demo ok down*6 ok wait:100 expect-screen:MusicLibrary".into()),
+        ("playlist entries", "set:playlists=demo ok down*6 ok wait:100 down*4 ok wait:100 down".into()),
+        ("add to playlist", "set:playlists=demo ok down*6 ok wait:100 down*4 menu down*4 ok wait:100".into()),
         ("now playing", format!("{PLAY} goto:NowPlaying wait:100")),
         ("now playing views", format!("{PLAY} goto:NowPlaying wait:100 down wait:50")),
         ("up next", format!("{PLAY} goto:NowPlaying wait:100 down*3 wait:100")),
@@ -110,7 +114,7 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("equaliser", "goto:Equaliser wait:50".into()),
         ("files", "next ok wait:100 expect-screen:Files".into()),
         ("files big", "next ok down*2 ok ok wait:600".into()),
-        ("properties", "next ok wait:100 menu down*2 ok wait:100 expect-screen:Properties".into()),
+        ("properties", "next ok wait:100 menu down*5 ok wait:100 expect-screen:Properties".into()),
         ("text", "next ok ok wait:100 ok wait:200 expect-screen:TextViewer".into()),
         ("pictures", "next*5 ok wait:100 expect-screen:Pictures".into()),
         ("picture", "next*5 ok wait:100 ok wait:100 expect-screen:PictureViewer".into()),
@@ -146,6 +150,11 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
                 "{DRIVE} ok wait:100 expect-screen:DriveFiles down ok expect-screen:DriveOptions ok wait:400 \
                  expect-screen:DriveStatus"
             ),
+        ),
+        ("sound card notice", "goto:SoundCard wait:50 expect-screen:SoundCard".into()),
+        (
+            "sound card",
+            "set:uachost=both goto:SoundCard wait:50 ok set:usb=host wait:200 expect-screen:SoundCard".into(),
         ),
         ("settings", "prev ok expect-screen:Settings".into()),
         ("choice", "prev ok down*2 ok down*3 ok expect-screen:Choice".into()),
@@ -199,6 +208,28 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
                 .into(),
         ),
         ("seq keys", format!("{GRID} down*8 menu down*10 ok wait:50 expect-screen:SeqKeys")),
+        ("jack tools", format!("{JACK} goto:JackTools")),
+        (
+            "jack profiles",
+            format!("{JACK} set:profiles=demo goto:JackTools down ok wait:50 expect-screen:Peripherals"),
+        ),
+        ("jack generator", format!("{JACK} goto:JackTools ok wait:50 expect-screen:Generator")),
+        ("jack sweep", format!("{JACK} set:0x1201=7 goto:JackTools ok wait:50 expect-screen:Generator")),
+        ("jack presets", format!("{JACK} goto:JackTools ok wait:50 menu ok wait:50 expect-screen:JackPresets")),
+        ("jack settings", format!("{JACK} goto:JackTools ok wait:50 menu down ok wait:50 expect-screen:JackSettings")),
+        (
+            "jack profile",
+            format!("{JACK} set:profiles=demo goto:JackTools down ok wait:50 down*3 ok wait:50 expect-screen:Peripheral"),
+        ),
+        (
+            "jack profile error",
+            format!("{JACK} set:profile=nope goto:JackTools down ok wait:50 ok wait:50 expect-screen:Peripheral"),
+        ),
+        ("ir remotes", "set:irdemo=1 goto:JackTools down*2 ok wait:50 expect-screen:IrList".into()),
+        ("ir remote", "set:irdemo=1 goto:JackTools down*2 ok wait:50 down*4 ok wait:50 expect-screen:IrRemote ok wait:300".into()),
+        ("ir list", "set:irdemo=1 goto:JackTools down*2 ok wait:50 down*2 ok wait:50 expect-screen:IrRemote".into()),
+        ("ir favourites", "goto:JackTools down*2 ok wait:50 ok wait:50 expect-screen:IrRemote".into()),
+        ("ir search", "goto:JackTools down*2 ok wait:50 down ok wait:50 expect-screen:IrSearch".into()),
     ];
     for g in 0..13 {
         v.push(("settings group", format!("prev ok down*{g} ok expect-screen:SettingsGroup")));
@@ -280,6 +311,15 @@ const ALL_SCREENS: &[&str] = &[
     "SeqSong",
     "SeqKeys",
     "SeqLive",
+    "JackTools",
+    "Generator",
+    "JackPresets",
+    "JackSettings",
+    "Peripherals",
+    "Peripheral",
+    "IrList",
+    "IrRemote",
+    "IrSearch",
 ];
 
 /// What the reader would say on entering what `s` shows, at `v`.
@@ -433,6 +473,15 @@ fn spoken_journeys() -> Vec<(&'static str, &'static str)> {
             "set:0x1004=1 set:timers=run set:0x0302=0 wait:2500 wait:4000 next wait:2500 ok wait:2500 back wait:2000",
         ),
         ("interrupt", "set:0x1004=1 wait:300 ok wait:200 down down down wait:2500"),
+        // The USB sound card (UAC-4): in use, its volume, its menu, where am
+        // I, and stopped by ear alone.
+        (
+            "sound_card",
+            "set:0x1004=1 set:0x1405=1 set:uachost=both set:usb=host wait:2500 down*4 wait:2500 ok wait:6000 \
+             down wait:1500 vol- wait:1500 menu wait:2500 down*4 wait:2500 ok wait:2500 back wait:1500 back \
+             wait:2500 chord:back+ok:800 wait:8000 back wait:4000 prev wait:1500 ok wait:3000 back wait:4000 ok \
+             wait:4000",
+        ),
     ]
 }
 

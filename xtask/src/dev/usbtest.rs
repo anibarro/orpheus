@@ -15,7 +15,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let cycles = args.value("cycles").map(|s| num(&s)).transpose()?.unwrap_or(20);
     let b = crate::build::build_bringup("usb", true)?;
     let blob = std::fs::read(&b.bin)?;
-    super::ram::run_image(&blob, None, Duration::from_secs(5), None, "usb")?;
+    super::ram::run_image(&blob, None, Duration::from_secs(5), None, "usb", None)?;
     let t0 = Instant::now();
     let d = DevChannel::open(Duration::from_secs(15))?;
     log(&format!("enumerated after {:.2} s, speed {:?}", t0.elapsed().as_secs_f32(), d.speed()));

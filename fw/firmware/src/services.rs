@@ -56,6 +56,8 @@ pub struct Fw {
     pub qwin: &'static mut media::QueueWin,
     pub bms: &'static mut media::BmWin,
     pub player: media::PlayerSnap,
+    /// The Levels view's hold marks.
+    pub hold: core::cell::Cell<orpheus_dsp::spectrum::Hold>,
     /// Up next has asked for queue rows from this far after the current
     /// track (the window then follows the track); the last window
     /// requested (first, queue generation).
@@ -64,6 +66,7 @@ pub struct Fw {
     /// Last bookmark generation copied, sleep-timer expiries seen.
     bm_seen: u32,
     sleep_seen: u16,
+    ape_level_seen: u8,
     /// Folders entered from the root: id, own entry, name.
     path: [(DirId, FileRef, media::Name); 8],
     depth: usize,
@@ -142,11 +145,22 @@ pub struct Fw {
     rec_seq: u32,
     /// USB Drive: the export's change counter last seen, its file name.
     drive_gen: u32,
+    /// The Jack tools' change counter and the cable, as last seen.
+    #[cfg(feature = "jack")]
+    jack_seen: (u32, bool),
+    #[cfg(feature = "ir")]
+    ir_seen: u32,
+    /// The sound card's volume as last shown; `None`: it is off (M16).
+    #[cfg(feature = "usb-audio")]
+    card_volume: Option<(u8, u8)>,
     drive_name: StrBuf<{ crate::drive::NAME_LEN }>,
     rec_name: StrBuf<40>,
     /// The Games app (`crate::games`): the hub and its card queue, in
     /// their static.
     pub games: &'static mut crate::games::GamesRam,
+    /// Read aloud (BOOK-3; stepped by the UI loop, [`Fw::read_step`]).
+    #[cfg(feature = "read-aloud")]
+    pub reading: orpheus_apps::read_aloud::Reading,
     /// Seeds handed out (two new games in the same microsecond differ).
     game_seeds: u32,
 }
@@ -254,10 +268,12 @@ impl Fw {
             qwin: UI_QWIN.take(),
             bms: UI_BMS.take(),
             player: media::PlayerSnap::IDLE,
+            hold: core::cell::Cell::new(orpheus_dsp::spectrum::Hold::new()),
             qwant: None,
             qreq: (u32::MAX, u32::MAX),
             bm_seen: 0,
             sleep_seen: 0,
+            ape_level_seen: 0,
             path: [(DirId::ROOT, FileRef { dir: 0, index: 0 }, media::Name::EMPTY); 8],
             depth: 0,
             text_pos: [(FileRef { dir: u32::MAX, index: 0 }, 0); 8],
@@ -308,11 +324,19 @@ impl Fw {
             otp_seq: 0,
             kbd_seen: None,
             games: crate::games::ram(),
+            #[cfg(feature = "read-aloud")]
+            reading: orpheus_apps::read_aloud::Reading::new(),
             game_seeds: 0,
             rec: RecInfo::default(),
             rec_seq: 0,
             rec_name: StrBuf::new(),
             drive_gen: 0,
+            #[cfg(feature = "jack")]
+            jack_seen: (0, true),
+            #[cfg(feature = "ir")]
+            ir_seen: 0,
+            #[cfg(feature = "usb-audio")]
+            card_volume: None,
             drive_name: StrBuf::new(),
         }
     }
@@ -440,6 +464,15 @@ impl Fw {
         if tag == media::tag::OTP {
             self.otp_sync();
         }
+        if tag & 0xFF00 == media::tag::LISTS {
+            use services::playlist_event as ev;
+            let value = u32::from(tag & 0xFF);
+            if matches!(value, ev::ADDED | ev::FAVOURITE | ev::REMOVED | ev::DELETED) {
+                // What is listed may be older than the card.
+                self.browse.listing.complete = false;
+            }
+            self.pending.push(Event::Service(ServiceEvent::Other { kind: services::other::PLAYLIST, value }));
+        }
         if tag == crate::games::TAG {
             self.games_poll(now_ms());
         }
@@ -482,6 +515,13 @@ impl Fw {
             if self.settings.set(id::SLEEP_TIMER, 0) {
                 self.pending.push(Event::Service(ServiceEvent::SettingChanged(id::SLEEP_TIMER.0)));
             }
+        }
+        if p.ape_level != self.ape_level_seen {
+            self.ape_level_seen = p.ape_level;
+            self.pending.push(Event::Service(ServiceEvent::Other {
+                kind: services::other::PLAYER,
+                value: services::player_event::APE_LEVEL,
+            }));
         }
         if let Some(off) = self.qwant {
             self.want_rows(p.queue_pos.saturating_add(off), 7);
@@ -889,7 +929,11 @@ impl Fw {
             {
                 FileRef { dir: d, index }
             } else {
-                crate::drive::entry(dir.0)?
+                #[cfg(feature = "jack")]
+                let f = crate::jack::entry(dir.0);
+                #[cfg(not(feature = "jack"))]
+                let f = None;
+                f.or_else(|| crate::drive::entry(dir.0))?
             };
             self.depth = 0;
             return Some(f);
@@ -1079,6 +1123,10 @@ impl PlaybackService for Fw {
                 progress: 0,
             });
         }
+        #[cfg(feature = "jack")]
+        if crate::jack::on() {
+            return Some(Playing { source: Source::Jack, title: "", artist: "", progress: 0 });
+        }
         let p = &self.player;
         if p.source == Source::Idle {
             return None;
@@ -1091,6 +1139,10 @@ impl PlaybackService for Fw {
         Some(Playing { source: p.source, title: p.title.as_str(), artist: "", progress })
     }
     fn volume_step(&mut self, delta: i8) -> (u8, u8) {
+        #[cfg(feature = "usb-audio")]
+        if crate::uac::is_on() {
+            return crate::uac::volume_key(delta);
+        }
         let max = u8::try_from(self.settings.get(id::VOLUME_LIMIT)).unwrap_or(30);
         let v = i16::from(self.volume) + i16::from(delta);
         self.set_volume(u8::try_from(v.clamp(0, i16::from(max))).unwrap_or(0));
@@ -1108,6 +1160,15 @@ pub fn apply_volume(v: u8) {
     } else {
         atj2157_hal::dac::VOL_0DB.saturating_sub(8 + 4 * (30u8.saturating_sub(v.min(30))))
     };
+    // The Jack tools play at a fixed level; this one comes after them.
+    #[cfg(feature = "jack")]
+    if crate::jack::user_volume(code) {
+        return;
+    }
+    #[cfg(feature = "usb-audio")]
+    if crate::uac::user_volume(code) {
+        return;
+    }
     atj2157_hal::dac::set_volume(code, code);
 }
 
@@ -1187,16 +1248,24 @@ impl BrowseService for Fw {
         self.path[..self.depth].iter().find(|p| p.0 == dir).map_or("", |p| p.2.as_str())
     }
     fn file_op(&mut self, op: FileOp) -> bool {
-        // Writes only inside /.orpheus/ (CLAUDE.md rule 5) until FS-3;
-        // the one exception is deleting a recording in /Recordings (UI-5b,
-        // checked again by the card task).
+        // Without the playlists' desk only a recording in /Recordings is
+        // deleted (UI-5b, checked again by the card task).
         match op {
             FileOp::Delete(f) => {
                 let dir = crate::rec::rec_dir();
                 // In `/Recordings`, or below it (a radio tape's folder,
                 // UI-5e): the card task checks the folder again.
                 let inside = f.dir == dir || self.path[..self.depth].iter().any(|p| p.0.0 == dir);
-                let ok = dir != 0 && inside && media::try_request(media::Req::Delete(f));
+                // Any file with the playlists' desk (UI-4b).
+                if !cfg!(feature = "playlists") && (dir == 0 || !inside) {
+                    return false;
+                }
+                // The track that plays gives way first (its file is read
+                // until then), and only that one is skipped.
+                if self.player.source != Source::Idle && self.player.file == f {
+                    media::play(media::PlayReq::Cmd(orpheus_player::Command::Next));
+                }
+                let ok = media::try_request(media::Req::Delete(f));
                 if ok {
                     // The screen browses again at once: the card task serves
                     // that after the delete (one queue), so the cached listing
@@ -1259,6 +1328,7 @@ impl PlayerService for Fw {
             b_ms: p.b_ms,
             buffer_pct: 0,
             cpu_pct: 0,
+            fixed_speed: p.is_fixed_speed(),
             art: p.art,
         }
     }
@@ -1297,7 +1367,11 @@ impl PlayerService for Fw {
         None
     }
     fn levels(&self) -> Levels {
-        Levels::default()
+        let (peak, bands) = crate::audio::levels::levels();
+        let mut hold = self.hold.get();
+        let marks = hold.update(peak);
+        self.hold.set(hold);
+        Levels { peak, hold: marks, bands }
     }
     fn resume_title(&self) -> Option<&str> {
         let p = &self.player;
@@ -1350,10 +1424,40 @@ impl PlayerService for Fw {
             PlayerCmd::MoveDown(p) => PlayReq::Edit(Edit::MoveDown(p)),
             PlayerCmd::PlayNext(f) => PlayReq::Edit(Edit::PlayNext(Locator { dir: f.dir, index: f.index })),
             PlayerCmd::AddToQueue(f) => PlayReq::Edit(Edit::Add(Locator { dir: f.dir, index: f.index })),
-            // Favourites need playlists (later package).
-            PlayerCmd::Favourite => return,
+            #[cfg(feature = "playlists")]
+            PlayerCmd::Enqueue { .. }
+            | PlayerCmd::Hold(_)
+            | PlayerCmd::AddTo(_)
+            | PlayerCmd::Unlist { .. }
+            | PlayerCmd::OpenList(_) => return self.lists(c),
+            #[cfg(not(feature = "playlists"))]
+            PlayerCmd::Enqueue { .. }
+            | PlayerCmd::Hold(_)
+            | PlayerCmd::AddTo(_)
+            | PlayerCmd::Unlist { .. }
+            | PlayerCmd::OpenList(_) => return,
         };
         media::play(r);
+    }
+}
+
+#[cfg(feature = "playlists")]
+impl Fw {
+    fn lists(&mut self, c: PlayerCmd) {
+        use crate::playlists::Ask;
+        let a = match c {
+            PlayerCmd::Enqueue { pick, next } => Ask::Enqueue { pick, next },
+            PlayerCmd::Hold(p) => Ask::Hold(p),
+            PlayerCmd::AddTo(l) => Ask::AddTo(l),
+            PlayerCmd::Unlist { list, row } => Ask::Unlist { list, row },
+            PlayerCmd::OpenList(f) => {
+                // Another file may be the list `OPENED` now.
+                self.browse.listing.complete = false;
+                Ask::Open(f)
+            }
+            _ => return,
+        };
+        media::request(media::Req::Lists(a));
     }
 }
 
@@ -1389,6 +1493,7 @@ impl LibraryService for Fw {
             id: r.file.index,
             name: r.name.as_str(),
             duration_ms: u32::try_from(r.size).unwrap_or(0),
+            missing: r.file.dir == crate::library::MISSING,
         })
     }
     fn lib_want(&mut self, first: u32, count: u32) {
@@ -1447,6 +1552,59 @@ impl UsbService for Fw {
     }
     fn select_usb(&mut self, mode: UsbMode) {
         self.actions.push(Action::Usb(mode));
+    }
+}
+
+/// The USB sound card is offered to a computer (M16): the output is
+/// the computer's, and the player is not idle.
+pub fn sound_card_on() -> bool {
+    #[cfg(feature = "usb-audio")]
+    return crate::uac::is_on();
+    #[cfg(not(feature = "usb-audio"))]
+    false
+}
+
+#[cfg(feature = "usb-audio")]
+impl orpheus_apps::soundcard::SoundCardService for Fw {
+    fn sound_card(&self) -> orpheus_apps::soundcard::Info {
+        crate::uac::info(state::snapshot().cable)
+    }
+    fn sound_card_request(&mut self, r: orpheus_apps::soundcard::Request) {
+        use orpheus_apps::soundcard::{Request, Source as Input, options};
+        let o = options(self);
+        if r == Request::Start {
+            // The output is the computer's, and the microphone may be:
+            // whatever has them ends (06 §2.7). The music keeps its place;
+            // a recording and the tape end for `rec::Cmd::SoundCard`.
+            media::play(media::PlayReq::Cmd(orpheus_player::Command::Stop));
+            #[cfg(feature = "jack")]
+            crate::jack::interrupt();
+        }
+        if (r == Request::Start || r == Request::Apply && crate::uac::is_on())
+            && o.source != Input::Radio
+            && self.radio_on()
+        {
+            // The radio goes on when it is what the computer records.
+            self.radio_request(RadioRequest::Stop);
+        }
+        crate::uac::request(r, o);
+    }
+}
+
+#[cfg(feature = "usb-audio")]
+impl Fw {
+    /// The volume bar follows the computer's changes; the music's volume
+    /// comes back when the sound card ends (every UI loop).
+    pub fn sync_sound_card(&mut self) {
+        let now = crate::uac::is_on().then(crate::uac::volume);
+        if now == self.card_volume {
+            return;
+        }
+        self.card_volume = now;
+        match now {
+            Some((level, _)) => self.pending.push(Event::Service(ServiceEvent::Volume(level))),
+            None => apply_volume(self.volume),
+        }
     }
 }
 
@@ -1585,6 +1743,10 @@ impl RadioService for Fw {
         if starts && matches!(self.player.source, Source::Playing | Source::Paused) {
             PlayerService::command(self, PlayerCmd::Stop);
         }
+        #[cfg(feature = "usb-audio")]
+        if starts && !crate::uac::hears_radio() {
+            crate::uac::end();
+        }
         let req = match r {
             // The radio starts where it was last.
             RadioRequest::Start => {
@@ -1659,6 +1821,148 @@ impl RadioService for Fw {
             }));
         }
         ok
+    }
+}
+
+impl Fw {
+    /// The Jack tools have the output.
+    #[allow(clippy::unused_self)]
+    #[must_use]
+    pub fn jack_on(&self) -> bool {
+        #[cfg(feature = "jack")]
+        return crate::jack::on();
+        #[cfg(not(feature = "jack"))]
+        false
+    }
+
+    /// The Jack tools keep the player on. An output only kept for the IR
+    /// remote, with nothing going on, does not.
+    #[must_use]
+    pub fn jack_busy(&self) -> bool {
+        #[cfg(feature = "ir")]
+        if crate::jack::state().kept {
+            return orpheus_apps::ir::busy(self);
+        }
+        self.jack_on()
+    }
+
+    /// M18, JACK-2: the IR remote's codes to the jack, its changes to the
+    /// screens.
+    #[cfg(feature = "ir")]
+    #[inline(never)]
+    pub fn sync_ir(&mut self, now_ms: u32) {
+        let new = orpheus_apps::ir::pump(self, now_ms);
+        let g = crate::ir::GEN.load(Ordering::Relaxed);
+        if core::mem::replace(&mut self.ir_seen, g) != g || new {
+            self.pending.push(Event::Service(ServiceEvent::Other { kind: services::other::IR, value: 0 }));
+        }
+    }
+
+    /// M18: the Jack tools' changes to the screens; a cable plugged in
+    /// ends the mode (the computer's ground meets whatever is at the
+    /// jack; a charger's cable looks the same).
+    #[cfg(feature = "jack")]
+    #[inline(never)]
+    pub fn sync_jack(&mut self) {
+        let cable = state::snapshot().cable;
+        if core::mem::replace(&mut self.jack_seen.1, cable) != cable && cable {
+            crate::jack::interrupt();
+        }
+        crate::jack::nudge();
+        let g = crate::jack::GEN.load(Ordering::Relaxed);
+        if core::mem::replace(&mut self.jack_seen.0, g) != g {
+            let src = if crate::jack::on() { Source::Jack } else { self.player.source };
+            self.pending.push(Event::Service(ServiceEvent::Playback(src)));
+            self.pending.push(Event::Service(ServiceEvent::Other { kind: services::other::JACK, value: 0 }));
+        }
+    }
+
+    /// Room for the Jack tools: the music stops with its place kept (a
+    /// paused track's decoder holds the arena), the radio and a recording
+    /// stop.
+    #[cfg(feature = "jack")]
+    fn jack_begin(&mut self) {
+        if crate::jack::on() {
+            return;
+        }
+        #[cfg(feature = "usb-audio")]
+        crate::uac::end();
+        if matches!(self.player.source, Source::Playing | Source::Paused) {
+            media::play(media::PlayReq::Cmd(orpheus_player::Command::Stop));
+        }
+        if self.radio.phase.is_on() {
+            crate::fm::request(orpheus_fm::Req::Off);
+        }
+        if self.rec.phase.is_recording() || crate::rec::tape_on() {
+            crate::rec::request(crate::rec::Cmd::Stop);
+        }
+        // The volume to come back to.
+        self.apply_dac();
+    }
+}
+
+#[cfg(feature = "jack")]
+impl orpheus_apps::jack::JackService for Fw {
+    fn jack(&self) -> orpheus_apps::jack::JackState {
+        crate::jack::state()
+    }
+    fn jack_profile(&self, f: &mut dyn FnMut(&orpheus_jack::profile::Profile)) {
+        crate::jack::with_profile(f);
+    }
+    fn jack_preset(&self, i: usize) -> Option<orpheus_jack::generator::Config> {
+        crate::jack::preset(i)
+    }
+    fn jack_saved(&self) -> Option<bool> {
+        crate::jack::saved()
+    }
+    fn jack_request(&mut self, r: orpheus_apps::jack::JackRequest) {
+        use orpheus_apps::jack::JackRequest;
+        if matches!(r, JackRequest::Generate(_) | JackRequest::Open(_) | JackRequest::Keep) {
+            self.jack_begin();
+        }
+        crate::jack::request(r, orpheus_apps::jack::limits(self));
+    }
+    fn jack_code(
+        &mut self,
+        code: &orpheus_jack::keyed::Code<{ orpheus_apps::jack::CODE_SEGMENTS }>,
+        held: bool,
+    ) -> bool {
+        self.jack_begin();
+        crate::jack::code(code, held, orpheus_apps::jack::limits(self))
+    }
+    fn jack_release(&mut self) {
+        crate::jack::release();
+    }
+    fn jack_dir(&mut self) -> Option<DirId> {
+        let d = crate::jack::dir();
+        (d != 0).then_some(DirId(d))
+    }
+}
+
+#[cfg(feature = "ir")]
+impl orpheus_apps::ir::IrService for Fw {
+    fn ir(&self) -> Option<&orpheus_apps::ir::IrState> {
+        crate::ir::state()
+    }
+    fn ir_mut(&mut self) -> Option<&mut orpheus_apps::ir::IrState> {
+        crate::ir::state_mut()
+    }
+    fn ir_lease(&self) -> orpheus_apps::ir::Lease {
+        crate::ir::lease()
+    }
+    fn ir_request(&mut self, r: orpheus_apps::ir::IrRequest) {
+        use orpheus_apps::jack::JackService;
+        if !crate::jack::state().kept {
+            self.jack_request(orpheus_apps::jack::JackRequest::Keep);
+        }
+        crate::ir::request(r);
+    }
+    fn ir_send(&mut self, held: bool) -> bool {
+        use orpheus_apps::jack::JackService;
+        crate::ir::state().is_some_and(|s| self.jack_code(s.deck.code(), held))
+    }
+    fn ir_end(&mut self) {
+        crate::ir::leave();
     }
 }
 
@@ -1802,9 +2106,96 @@ impl orpheus_apps::books::BooksService for Fw {
     fn books_request(&mut self, r: orpheus_books::shelf::Req) {
         crate::books::request(r);
     }
+
+    #[cfg(feature = "read-aloud")]
+    fn reading(&self) -> &orpheus_books::aloud::Aloud {
+        &self.reading.aloud
+    }
+
+    #[cfg(feature = "read-aloud")]
+    fn read_aloud(&mut self, c: orpheus_apps::read_aloud::Cmd) {
+        self.reading.ask(c);
+    }
+}
+
+#[cfg(feature = "read-aloud")]
+impl Fw {
+    /// Read aloud's step (each UI loop, after the screen reader looked;
+    /// the simulator's `HostServices::read_aloud` is the reference).
+    /// `home`: the root screen shows; `key`: a key is held.
+    pub fn read_step(&mut self, home: bool, key: bool) {
+        // Here, outside the bank `books`: every UI loop asks.
+        if self.reading.awake() {
+            self.read_awake(home, key);
+        }
+    }
+
+    /// [`Fw::read_step`] while a book is read: in the bank `books` with all
+    /// it calls (PG-4: from common code it went into the bank 20 ways).
+    #[inline(never)]
+    fn read_awake(&mut self, home: bool, key: bool) {
+        use orpheus_apps::read_aloud::{Around, voice_config};
+        if self.reading.starts() && self.radio_on() {
+            // As music does: the radio stops for it.
+            RadioService::radio_request(self, services::RadioRequest::Stop);
+        }
+        #[cfg(feature = "jack")]
+        if self.reading.starts() {
+            // The Jack tools too: they have the output for themselves.
+            crate::jack::interrupt();
+        }
+        #[cfg(feature = "usb-audio")]
+        if self.reading.starts() {
+            crate::uac::end();
+        }
+        let hold = self.tools.ringing().is_some()
+            || crate::rec::active()
+            || self.radio_on()
+            || self.jack_on()
+            || sound_card_on()
+            || (key && services::reader_config(self).on);
+        crate::speech::read::configure(&voice_config(self));
+        let around =
+            Around { sleep: self.settings.get(id::SLEEP_TIMER), hold, left: home, now_ms: now_ms() as u32 };
+        let face = orpheus_apps::books::Face::of(self);
+        let sh = crate::books::ui_shelf();
+        let out = self.reading.step(sh, &mut crate::speech::FwSpeech, &face, &around);
+        // What the reader asked of the book.
+        if core::mem::take(&mut sh.asked) {
+            crate::books::work();
+        }
+        if let Some(value) = out.event {
+            self.pending.push(Event::Service(ServiceEvent::Other { kind: services::other::ALOUD, value }));
+        }
+        if out.slept {
+            self.set_setting(id::SLEEP_TIMER, 0);
+            if self.player.source == orpheus_ui::event::Source::Playing {
+                self.command(PlayerCmd::PlayPause);
+            }
+        }
+    }
 }
 
 impl Fw {
+    /// The open book is read aloud (BOOK-3), or paused in it.
+    #[cfg(feature = "speech")]
+    pub fn read_aloud_on(&self) -> bool {
+        #[cfg(feature = "read-aloud")]
+        let on = self.reading.aloud.is_on();
+        #[cfg(not(feature = "read-aloud"))]
+        let on = false;
+        on
+    }
+
+    /// It is being read.
+    pub fn read_aloud_speaks(&self) -> bool {
+        #[cfg(feature = "read-aloud")]
+        let on = self.reading.speaks();
+        #[cfg(not(feature = "read-aloud"))]
+        let on = false;
+        on
+    }
+
     /// Card work changed the Books model: the screens look again (every
     /// UI loop).
     pub fn books_poll(&mut self) {
@@ -1970,6 +2361,10 @@ impl SystemService for Fw {
         // The list itself: `App::on_player` (host-tested). Books is in it
         // when the image has it (the feature `books`, on by default since
         // BOOK-1/2, 2026-11-27; without it `App::Books` does not exist).
+        #[cfg(feature = "jack")]
+        if app == App::JackTools {
+            return true;
+        }
         app.on_player()
     }
     fn dual_boot(&self) -> bool {
@@ -1978,7 +2373,7 @@ impl SystemService for Fw {
         !atj2157_hal::nor::full_layout()
     }
     fn usb_audio_built(&self) -> bool {
-        false
+        cfg!(feature = "usb-audio")
     }
     fn keys_locked(&self) -> bool {
         self.locked
@@ -2010,6 +2405,11 @@ impl System for Fw {
         PlaybackService::volume_step(self, delta)
     }
     fn mini_player(&self) -> Option<MiniPlayer<'_>> {
+        // Kept for the IR remote, whose screens say what goes out.
+        #[cfg(feature = "ir")]
+        if crate::jack::state().kept {
+            return None;
+        }
         services::mini_player(self)
     }
     fn list_roll_around(&self) -> bool {
@@ -2021,6 +2421,8 @@ impl System for Fw {
     fn key_click(&mut self) {
         if orpheus_apps::services::key_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && !self.radio.phase.is_on()
+            && !self.jack_on()
+            && !sound_card_on()
         {
             crate::audio::click(self.player.source != orpheus_ui::event::Source::Playing);
         }
@@ -2030,6 +2432,8 @@ impl System for Fw {
     fn key_hold_click(&mut self) {
         if orpheus_apps::services::hold_click(self.settings.get(id::KEY_CLICK), &self.recorder())
             && !self.radio.phase.is_on()
+            && !self.jack_on()
+            && !sound_card_on()
         {
             crate::audio::click(self.player.source != orpheus_ui::event::Source::Playing);
         }
@@ -2043,9 +2447,21 @@ impl System for Fw {
     // Not inlined: a player command's frame in the UI task's poll frame.
     #[inline(never)]
     fn transport(&mut self, k: orpheus_ui::event::Key, p: orpheus_ui::event::KeyPhase) {
+        #[cfg(feature = "usb-audio")]
+        if orpheus_apps::soundcard::locked_key(self, k, p) {
+            return;
+        }
+        #[cfg(feature = "read-aloud")]
+        if orpheus_apps::read_aloud::locked_key(self, k, p) {
+            return;
+        }
         services::locked_transport(self, k, p);
     }
     fn saver_clock(&self) -> Option<(u8, u8)> {
         services::saver_clock(self)
+    }
+    #[cfg(feature = "usb-audio")]
+    fn mic_wanted(&self) -> bool {
+        crate::uac::mic_wanted()
     }
 }

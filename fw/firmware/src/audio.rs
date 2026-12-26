@@ -40,7 +40,13 @@
 //! sounds it alone while nothing plays ([`click`]). `status` shows `fade=`,
 //! `gapless=` and `clicks=`.
 //!
-//! Not yet: the fades of 04 §2.2 around seek, periodic resume
+//! Fades (AU-6; `orpheus_audio::pcm::Edge`, at the PCM ring): a seek and a
+//! skip fade the queued sound out over 10 ms before the DAC stops, a seek
+//! fades in again; a decoder that comes late leaves 5 ms of decay, then
+//! silence, and fades in again. Now Playing › Speed is [`tempo`], the Levels
+//! view [`levels`].
+//!
+//! Not yet: periodic resume
 //! saves while playing (a card write between blocks could underrun; the
 //! state is saved at pause, stop, track change, card hand-over and
 //! power-off instead; a gapless track change does not save).
@@ -59,13 +65,13 @@ use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::Timer;
 use orpheus_apps::services::StorageRequest;
 use orpheus_audio::chore::{self, Ask, Costs, DecPeak, Piece, Spent, Verdict};
-use orpheus_audio::pcm::{self, Book, Fed, Feeder, Look, Reading, Sink};
-use orpheus_audio::pool::{PIECE_WORDS, SPARE, Spare, USB_BUFFER, USB_EXTENTS, Use, beside_decoder};
+use orpheus_audio::pcm::{self, Book, Edge, Fed, Feeder, Frames, Look, Reading, Sink};
+use orpheus_audio::pool::{Beside, PIECE_WORDS, SPARE, Spare, USB_BUFFER, USB_EXTENTS, Use, beside_decoder};
 use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
 use orpheus_audio::{
     ByteSource, ContainerInfo, OpenError, PcmBlock, Probe, SeekSource, SeekStep, SourceError, Step,
-    StreamRing, probe,
+    StreamRing, Unsupported, probe,
 };
 use orpheus_fs::{CacheSlot, DirEntry, File, MountOptions, OpenMode, Volume};
 use orpheus_index::Progress;
@@ -94,6 +100,25 @@ macro_rules! t {
     }};
 }
 
+/// The screen reader's speech over the USB sound card (`uac.rs`): whether
+/// it sounds or the computer is still lowered for it.
+#[cfg(feature = "usb-audio")]
+pub(crate) fn speech_wanted() -> bool {
+    speech::wanted()
+}
+
+/// Its next samples; see `speech::over_computer`.
+#[cfg(feature = "usb-audio")]
+pub(crate) fn speech_over_computer(s: &mut [i16], rate: u32) -> u32 {
+    speech::over_computer(s, rate)
+}
+
+/// The sound card ends.
+#[cfg(feature = "usb-audio")]
+pub(crate) fn speech_end_over_computer() {
+    speech::end_over_computer();
+}
+
 /// Speech over music and alone (TTS-3): feature `speech`.
 #[cfg(feature = "speech")]
 pub(crate) mod speech;
@@ -107,6 +132,12 @@ pub(crate) mod speech {
     }
     pub(super) fn mix_i16(_s: &mut [i16], _n: usize, _ch: usize) {}
     pub(super) fn mix_i32(_s: &mut [i32], _n: usize, _ch: usize) {}
+    #[cfg(feature = "usb-audio")]
+    pub(super) fn over_computer(_s: &mut [i16], _rate: u32) -> u32 {
+        orpheus_usb::uac::ring::FULL
+    }
+    #[cfg(feature = "usb-audio")]
+    pub(super) fn end_over_computer() {}
     #[inline(always)]
     pub(super) fn alone() -> bool {
         false
@@ -124,8 +155,77 @@ pub(crate) mod speech {
         core::future::pending().await
     }
 }
+/// The Levels view (AU-6).
+pub mod levels;
 /// Synth sources: the engine in the pool, MIDI files, the bench (SYN-3).
 mod synth;
+/// Playback speed (AU-6).
+#[cfg(feature = "speed")]
+mod tempo;
+#[cfg(not(feature = "speed"))]
+mod tempo {
+    //! Without feature `speed`: every track at 1×.
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
+    use super::{Beside, PcmBlock, PcmOut, Spare};
+
+    pub(super) type Held<'m> = core::marker::PhantomData<&'m ()>;
+
+    /// Ready at once. Not `core::future::Ready`: its "polled after
+    /// completion" was a second message for `expect_failed`, for which every
+    /// caller of that then passed its own (56 B resident, 2026-12-25).
+    pub(super) struct Now<T>(Option<T>);
+
+    impl<T: Unpin> Future for Now<T> {
+        type Output = T;
+        #[inline(always)]
+        fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<T> {
+            self.0.take().map_or(Poll::Pending, Poll::Ready)
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn state<'m>(_beside: &mut Beside<'m>) -> Held<'m> {
+        core::marker::PhantomData
+    }
+    #[inline(always)]
+    pub(super) fn is_some(_s: &Held<'_>) -> bool {
+        false
+    }
+    #[inline(always)]
+    pub(super) fn keeps(_s: &mut Held<'_>) -> bool {
+        true
+    }
+    #[inline(always)]
+    pub(super) fn give_up(_out: &mut PcmOut, _s: &mut Held<'_>) {}
+    #[inline(always)]
+    pub(super) fn wanted(_out: &PcmOut, _s: &Held<'_>) -> bool {
+        false
+    }
+    pub(super) fn block<'b>(
+        _out: &mut PcmOut,
+        _chain: &mut orpheus_dsp::Chain,
+        _s: &mut Held<'_>,
+        _spare: &mut Spare<'_>,
+        block: PcmBlock<'b>,
+        _frames: &mut u32,
+    ) -> Now<Result<usize, PcmBlock<'b>>> {
+        Now(Some(Err(block)))
+    }
+    pub(super) fn run_out(_out: &mut PcmOut, _s: &mut Held<'_>, _spare: &mut Spare<'_>) -> Now<()> {
+        Now(Some(()))
+    }
+    pub(super) fn run_out_in(_out: &mut PcmOut, _arena: &mut [u8]) -> Now<()> {
+        Now(Some(()))
+    }
+    pub(super) async fn finish(out: &mut PcmOut, _s: &mut Held<'_>, _spare: &mut Spare<'_>) {
+        out.finish().await;
+    }
+    pub(super) async fn finish_in(out: &mut PcmOut, _arena: &mut [u8]) {
+        out.finish().await;
+    }
+}
 
 pub const CMD_LEN: usize = 120;
 
@@ -343,6 +443,13 @@ pub(crate) fn boost(on: bool) {
     dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
 }
 
+/// Clock floor Mid while the USB sound card is offered (M16).
+#[cfg(feature = "usb-audio")]
+pub(crate) fn uac_floor(on: bool) {
+    CODEC_FLOOR.store(u8::from(on), Ordering::Relaxed);
+    dsp_clock_floor(false);
+}
+
 /// Clock floor High while Books has card work and a track plays (the
 /// card task: `chore_due` while playing, `books` when the work is done).
 /// At Base an MP3 at 48 kHz left the DAC 2,283 frames ahead after every
@@ -356,7 +463,8 @@ pub(crate) fn books_boost(on: bool) {
 
 fn sound_active() -> bool {
     DSP_ON.load(Ordering::Relaxed)
-        && critical_section::with(|cs| !media::SOUND.borrow(cs).borrow().chain_default())
+        && (media::speed() != orpheus_dsp::stretch::SPEED_ONE
+            || critical_section::with(|cs| !media::SOUND.borrow(cs).borrow().chain_default()))
 }
 
 /// Underruns after which a track is abandoned as undecodable in time.
@@ -435,7 +543,7 @@ fn jadd(i: usize, v: u32) {
     jset(i, if was == J_NONE { v } else { was.saturating_add(v).min(J_NONE - 1) });
 }
 
-fn now32() -> u32 {
+pub(crate) fn now32() -> u32 {
     time::now_us() as u32
 }
 
@@ -492,12 +600,17 @@ const SEED_US: [u32; KINDS] = [
     // conversion piece (a 512-byte read, up to two writes), a layout
     // piece (a 512-byte read), a sector of the layout's index written
     20_000, 20_000, 15_000, 15_000, 15_000, 20_000,
+    // playlists (`crate::playlists`, one step of the desk): reads (at most
+    // 4 sectors in its smallest piece), writes (at most 11 written), the
+    // lists' folder made once (a whole cluster zeroed)
+    15_000, 20_000, 40_000,
     // requests: browse, want, text, queue-win, release, image, picture,
     // lib-list, rebuild, drain, sensor, alert, otp, delete, update, games
     // (its first piece, as `job:games`), books (a wake-up while playing),
-    // care (only noted for the idle loop while playing)
+    // care (only noted for the idle loop while playing), lists (noted: the
+    // work is `job:l…`)
     10_000, 15_000, 15_000, 2_000, 1_000, 1_000, 30_000, 20_000, 1_000, 15_000, 15_000, 1_000, 25_000, 30_000,
-    30_000, 15_000, 1_000, 1_000,
+    30_000, 15_000, 1_000, 1_000, 1_000,
 ];
 
 /// The chore kinds' measured needs (zeros: the seeds stand until measured;
@@ -962,14 +1075,20 @@ static PCM_WAKER: AtomicWaker = AtomicWaker::new();
 
 fn on_dac_dma() {
     let what = dma::clear(DAC_CH);
-    let mut n = 0;
-    if what & 2 != 0 {
-        n += 1;
+    // Bit 1: the first half was played; bit 0: the second.
+    let n = (what & 1) + (what >> 1 & 1);
+    // `Release` without its `dmb`: the count is read on this core only, by
+    // what this interrupt interrupts.
+    core::sync::atomic::compiler_fence(Ordering::Release);
+    // The half just played is silent until the writer is there again: a
+    // writer that comes late leaves silence, not the last lap
+    // (`pcm::Edge`). The writer runs only after this interrupt. Speech alone
+    // clears for itself (and its tap reads the half back).
+    let half = PLAYED.fetch_add(n, Ordering::Relaxed) as usize % 2 * HALF;
+    if !speech::alone_running() {
+        // SAFETY: a half of the PCM ring in SRAM3; the DMA is in the other.
+        unsafe { (PCM_ADDR as *mut u32).add(half).write_bytes(0, HALF) };
     }
-    if what & 1 != 0 {
-        n += 1;
-    }
-    PLAYED.fetch_add(n, Ordering::Release);
     PCM_WAKER.wake();
 }
 
@@ -1045,8 +1164,14 @@ fn head_log(l: Look, r: Reading, b: &Book, by: By) {
 
 /// The PCM ring's writer; the accounting is `orpheus_audio::pcm::Book`
 /// (host-tested).
-struct PcmOut {
+pub(crate) struct PcmOut {
     book: Book,
+    /// The fades around seek, skip and underrun (AU-6).
+    edge: Edge,
+    /// The time stretch holds sound of this output (`tempo`), and how many
+    /// source frames of it.
+    tempo: bool,
+    lag: u16,
     running: bool,
     crc: u32,
     /// When the loop last waited for room (`now32`): thread mode ran then
@@ -1058,11 +1183,45 @@ struct PcmOut {
     share: pace::Share,
 }
 
+/// The fade-out before a seek or a skip, the fade-in after a seek or at a
+/// start inside a track, ms.
+const EDGE_MS: u32 = 10;
+/// The fades into and out of an underrun, ms.
+const LATE_MS: u32 = 5;
+/// Frames left alone ahead of the DMA while the ring is changed under it
+/// (≥ 5 ms: a few code lines may page in).
+const HUSH_MARGIN: u32 = 256;
+
+/// `ms` in frames at the DAC's rate.
+fn fade_frames(ms: u32) -> u32 {
+    RATE.load(Ordering::Relaxed) * ms / 1000
+}
+
+/// The PCM ring by absolute frame (`pcm::Edge`).
+struct RingMem;
+
+impl Frames for RingMem {
+    #[inline(always)]
+    fn get(&self, at: u32) -> u32 {
+        // SAFETY: inside the PCM ring in SRAM3.
+        unsafe { core::ptr::read_volatile((PCM_ADDR as *const u32).add(at as usize % PCM_FRAMES)) }
+    }
+    #[inline(always)]
+    fn set(&mut self, at: u32, frame: u32) {
+        // SAFETY: inside the PCM ring in SRAM3; `Edge` writes only frames
+        // the DMA has passed or will not reach before the margin.
+        unsafe { core::ptr::write_volatile((PCM_ADDR as *mut u32).add(at as usize % PCM_FRAMES), frame) }
+    }
+}
+
 impl PcmOut {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let now = now32();
         Self {
             book: Book::new(HALF as u32),
+            edge: Edge::new(),
+            tempo: false,
+            lag: 0,
             running: false,
             crc: 0xFFFF_FFFF,
             waited: now,
@@ -1109,9 +1268,13 @@ impl PcmOut {
     /// Write one frame. True when it finished a half while the DAC runs:
     /// the writer then waits for room ([`PcmOut::half`]) before the next.
     #[inline(always)]
-    fn put(&mut self, frame: u32) -> bool {
-        // SAFETY: inside the PCM ring in SRAM3; the DMA reads the other half.
-        unsafe { core::ptr::write_volatile(self.slot(), frame) };
+    pub(crate) fn put(&mut self, frame: u32) -> bool {
+        let faded = if self.edge.rising() { self.edge.risen(frame) } else { Some(frame) };
+        if let Some(f) = faded {
+            // SAFETY: inside the PCM ring in SRAM3; the DMA reads the other
+            // half.
+            unsafe { core::ptr::write_volatile(self.slot(), f) };
+        }
         if CRC_ON.load(Ordering::Relaxed) {
             self.crc = crc32_update(self.crc, &frame.to_le_bytes());
         }
@@ -1134,7 +1297,7 @@ impl PcmOut {
 
     /// Wait while both halves hold unplayed data, then the half boundary's
     /// look ([`PcmOut::after_half`]).
-    async fn half(&mut self) {
+    pub(crate) async fn half(&mut self) {
         mark(3);
         let t0 = now32();
         Room(&self.book).await;
@@ -1167,6 +1330,7 @@ impl PcmOut {
         // keep up still yields (otherwise the RT executor never returns,
         // thread mode starves and the watchdog fires).
         let l = self.book.boundary(r);
+        self.edge.resume(&self.book, l, r, fade_frames(LATE_MS));
         self.account(l, r, By::Half);
     }
 
@@ -1184,8 +1348,42 @@ impl PcmOut {
         if self.running {
             let r = Self::reading();
             let l = self.book.look(r);
-            self.account(l, r, By::Block);
+            if self.account(l, r, By::Block) < 0 {
+                self.edge.mute();
+            }
         }
+    }
+
+    /// After a block: its end decays to silence in case the next one comes
+    /// late (`Edge::tail`).
+    #[inline(never)]
+    fn tail(&mut self) {
+        if self.running {
+            self.edge.tail(&self.book, Self::reading(), fade_frames(LATE_MS), &mut RingMem);
+        }
+    }
+
+    /// The DAC stops for a seek or a skip: what is queued fades out over
+    /// [`EDGE_MS`] first (about 15 ms in all).
+    async fn hush(&mut self) {
+        if self.running {
+            self.hush_ring();
+            // At most the margin and the fade (the bound is for a DMA that
+            // stands still).
+            for _ in 0..20 {
+                if self.book.headroom(Self::reading()) <= 0 {
+                    break;
+                }
+                // WAITS: hardware (the DAC's DMA)
+                Timer::after_millis(2).await;
+            }
+        }
+        self.stop();
+    }
+
+    #[inline(never)]
+    fn hush_ring(&mut self) {
+        self.edge.hush(&mut self.book, Self::reading(), HUSH_MARGIN, fade_frames(EDGE_MS), &mut RingMem);
     }
 
     /// Frames the DAC has ahead of it: the written halves it has not
@@ -1259,7 +1457,7 @@ impl PcmOut {
     }
 
     /// Pad the current half with silence, let everything play out, stop.
-    async fn finish(&mut self) {
+    pub(crate) async fn finish(&mut self) {
         if !self.running && self.book.written == 0 && self.book.fill == 0 {
             return;
         }
@@ -1274,11 +1472,14 @@ impl PcmOut {
         self.stop();
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         // SAFETY: channel 5 belongs to this module.
         unsafe { DmaCh::steal(DAC_CH) }.abort();
         self.running = false;
         self.book.reset();
+        self.edge = Edge::new();
+        self.tempo = false;
+        self.lag = 0;
     }
 }
 
@@ -1287,13 +1488,15 @@ impl PcmOut {
 const ARENA: usize = pool::ARENA;
 /// The largest decoder, the spare bytes and the music library's build
 /// state (the arena's last bytes, `crate::library::STATE`) fit.
-const _: () = assert!(60_008 + SPARE + crate::library::STATE <= ARENA);
+const _: () = assert!(orpheus_codecs::opus_arena(2) + SPARE + crate::library::STATE <= ARENA);
 
 /// USB Drive's extent table (USB-6) in the card task's arena: right after
 /// the part the USB transfer buffer takes of it (`orpheus_audio::pool::Use::
 /// Drive`; filled before the pool is lent).
 const EXTENTS_AT: usize = USB_BUFFER - RING;
 const _: () = assert!(EXTENTS_AT + USB_EXTENTS + crate::library::STATE <= ARENA);
+#[cfg(feature = "jack")]
+const _: () = assert!(crate::jack::ARENA + crate::library::STATE <= ARENA);
 
 /// The extent area of the arena (the card task's view: inside its arena
 /// slice, before the library state).
@@ -1429,7 +1632,7 @@ fn codec_name(ext: Option<&[u8]>) -> &'static str {
 
 /// Serve at most one media request from inside playback. False: a request
 /// for the idle loop arrived (card hand-over, power-off); the file ends.
-async fn serve_one(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) -> bool {
+pub(crate) async fn serve_one(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) -> bool {
     match media::REQS.try_receive() {
         Ok(r) => {
             let (name, t0) = (r.name(), time::now_us());
@@ -1474,6 +1677,19 @@ static LAST_SERVE_MS: AtomicU32 = AtomicU32::new(0);
 static SLOW_UNDERRUNS: AtomicU32 = AtomicU32::new(0);
 /// Turns the playback loop had to give thread mode (`PcmOut::turn`).
 pub static TURNS: AtomicU32 = AtomicU32::new(0);
+
+/// [`PcmOut::hush`], then [`seek_to`]: one wait for its caller (two kept 96 B
+/// of `head`'s locals twice in the audio task's future).
+async fn hush_seek(
+    out: &mut PcmOut,
+    dec: &mut orpheus_codecs::AnyDecoder<'_>,
+    ring: &mut Ring,
+    vol: &mut Volume<'static, Card>,
+    frame: u64,
+) -> Option<u64> {
+    out.hush().await;
+    seek_to(dec, ring, vol, out, frame).await
+}
 
 /// Seek the decoder to `frame`, refilling the ring (its own file) from the
 /// new position. Returns the frame it landed on.
@@ -1555,7 +1771,9 @@ fn inspect_head(src: &mut orpheus_audio::WindowSource<'_>, ext: Option<&[u8]>) -
     for _ in 0..16 {
         match probe(&*src, ext) {
             Probe::Found(format) => {
-                let hint = ContainerInfo { format, gapless: None, stream_len: None };
+                // An MP4's tables may be anywhere in it: found at the
+                // hand-over, through the ring.
+                let hint = ContainerInfo { format, ..ContainerInfo::default() };
                 let start = src.position();
                 return match orpheus_codecs::inspect(format, &*src, &hint) {
                     Ok(plan) => HeadStep::Ready(Prepared { format, plan, start }),
@@ -1669,6 +1887,7 @@ struct Shown {
     rate: u32,
     channels: u8,
     bits: u8,
+    fixed_speed: bool,
     size: u64,
     kbps: u16,
 }
@@ -1682,6 +1901,7 @@ impl Shown {
         p.rate = self.rate;
         p.channels = self.channels;
         p.bits = self.bits;
+        p.fix_speed(self.fixed_speed);
         p.size = self.size;
         p.kbps = self.kbps;
         p.track_ready = has_track;
@@ -1695,7 +1915,7 @@ fn ms_at(rate: u64, frame: u64) -> u32 {
 }
 
 /// The playback loop's state for one file (`play_file`).
-struct Blk {
+struct Blk<'m> {
     st: Start,
     info: orpheus_audio::StreamInfo,
     show: Shown,
@@ -1707,8 +1927,14 @@ struct Blk {
     dsp: bool,
     /// The player drives this file (`st.track`).
     driven: bool,
-    /// Source frames to the current position.
+    /// Source frames decoded; the position is what the time stretch still
+    /// holds (`PcmOut::lag`) behind it.
     pos: u64,
+    /// The time stretch's state, at the arena's end (`tempo`; none beside a
+    /// decoder that leaves it no room).
+    stretch: tempo::Held<'m>,
+    /// The codec's clock floor at 1× (`NO_FLOOR`: the synth's own).
+    floor: u8,
     /// Frames written to the PCM ring.
     frames: u32,
     flow: Flow,
@@ -1734,6 +1960,8 @@ struct Blk {
     /// keeps its art: an album's cover).
     prev_dir: u32,
     chore_since: u64,
+    /// The last job or books chore was a job (`chore::books_first`).
+    job_ran: bool,
     /// The longest recent decoder call (`chore::margin_us`).
     dec: DecPeak,
     /// A gapless join being measured: 1 until the first block, 2 until two
@@ -1861,7 +2089,7 @@ impl Sink<i32> for Out<'_> {
 /// `play_block` carries the pause out once the fade is done, `pause` lets
 /// the faded end play out). True while it fades: go on decoding.
 #[inline(never)]
-fn pause_fades(b: &mut Blk, out: &PcmOut, chain: &mut orpheus_dsp::Chain) -> bool {
+fn pause_fades(b: &mut Blk<'_>, out: &PcmOut, chain: &mut orpheus_dsp::Chain) -> bool {
     if !b.fading && !b.held && b.dsp && out.running && media::opts() & media::opt::FADE != 0 {
         b.fading = chain.begin_pause(true);
     }
@@ -1872,7 +2100,7 @@ fn pause_fades(b: &mut Blk, out: &PcmOut, chain: &mut orpheus_dsp::Chain) -> boo
 /// its fade-out ran (back up from where it is). Out of `play_block`: its
 /// lines are the per-block code's (hot.toml `play-block`).
 #[inline(never)]
-fn resumed(b: &mut Blk, chain: &mut orpheus_dsp::Chain) {
+fn resumed(b: &mut Blk<'_>, chain: &mut orpheus_dsp::Chain) {
     if b.held {
         b.held = false;
         set_paused(false);
@@ -1913,7 +2141,7 @@ fn sound_change(chain: &mut orpheus_dsp::Chain) {
 /// A new block: the end of a gapless join's hand-over, a change of the
 /// sound settings.
 #[inline(never)]
-fn begin_block(b: &mut Blk, chain: &mut orpheus_dsp::Chain) {
+fn begin_block(b: &mut Blk<'_>, chain: &mut orpheus_dsp::Chain) {
     // TTS-3: speech alone had the DAC (paused): the music's again.
     if speech::alone_running() {
         speech::end_alone();
@@ -1929,19 +2157,30 @@ fn begin_block(b: &mut Blk, chain: &mut orpheus_dsp::Chain) {
     let g = media::SOUND_GEN.load(Ordering::Acquire);
     if g != b.sound_gen {
         b.sound_gen = g;
+        if b.floor != NO_FLOOR {
+            CODEC_FLOOR.store(tempo_floor(b.floor), Ordering::Relaxed);
+        }
         sound_change(chain);
     }
+}
+
+/// [`Blk::floor`] of a synth source: its governor sets the clock.
+const NO_FLOOR: u8 = 0xFF;
+
+/// The codec's clock floor at the current speed.
+fn tempo_floor(floor: u8) -> u8 {
+    orpheus_power::governor::tempo_floor(floor, media::speed())
 }
 
 /// After a block's frames are written: the position (UI, player), the
 /// player's events, the gapless join's end. Returns whether the stream
 /// ring wants a refill.
 #[inline(never)]
-fn after_block(b: &mut Blk, ring: &mut Ring, srv: &mut Server, samples: usize) -> bool {
+fn after_block(b: &mut Blk<'_>, ring: &mut Ring, srv: &mut Server, samples: usize, lag: u16) -> bool {
     // Source frames: the player's time line (the DSP may decimate).
     b.pos += (samples / b.ch) as u64;
     FRAMES.store(b.frames, Ordering::Relaxed);
-    let (rate, pos) = (b.rate, b.pos);
+    let (rate, pos) = (b.rate, b.pos.saturating_sub(u64::from(lag)));
     media::player_update(|p| p.position_ms = ms_at(rate, pos));
     if let (Some(item), Some(track)) = (b.early.take(), b.st.track) {
         // Now the player hears that the previous track ended (it answers
@@ -1981,7 +2220,7 @@ fn after_block(b: &mut Blk, ring: &mut Ring, srv: &mut Server, samples: usize) -
 /// The first chore due, if `chore::decide` lets it run now (`ROOMY`); the
 /// others wait behind it. `None`: none now.
 #[inline(never)]
-fn chore_due(b: &mut Blk, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Option<Due> {
+fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Option<Due> {
     b.dec = b.dec.after(LAST_DEC_US.load(Ordering::Relaxed));
     // Requests and listing pieces wait while the current file's last bytes
     // play (≤ 0.7 s: the hand-over comes first).
@@ -1998,12 +2237,12 @@ fn chore_due(b: &mut Blk, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Option
         (Chore::Prepare, K_PREP)
     } else if let Some(r) = req {
         (Chore::Serve, K_SERVE + r)
+    } else if !tail && chore::books_first(books_due(), srv.has_job(), srv.long_job(), b.job_ran) {
+        books_boost(true);
+        (Chore::Books, K_JOB + media::JOB_BOOKS + crate::books::kind())
     } else if srv.has_job() && !tail {
         // A listing being made in pieces (Files while playing).
         (Chore::Job, K_JOB + srv.job_kind())
-    } else if books_due() && !tail {
-        books_boost(true);
-        (Chore::Books, K_JOB + media::JOB_BOOKS + crate::books::kind())
     } else if b.meta != 0 && b.join == 0 && u64::from(b.frames) * 1000 >= META_AFTER_MS * b.rate {
         // The gapless track's library place and art once its first seconds
         // have played.
@@ -2058,7 +2297,7 @@ static DUE_WAIT_MS: AtomicU32 = AtomicU32::new(0);
 /// wait), only roomy, only when its need fits, only when no chore waits.
 /// Returns the budget.
 #[inline(never)]
-fn log_due(b: &Blk, out: &mut PcmOut, kind: usize) -> Option<u32> {
+fn log_due(b: &Blk<'_>, out: &mut PcmOut, kind: usize) -> Option<u32> {
     if b.chore_since != 0 {
         return None;
     }
@@ -2078,7 +2317,7 @@ fn log_due(b: &Blk, out: &mut PcmOut, kind: usize) -> Option<u32> {
 /// reader's end once (it answers with `Prefetch`: the next file is read
 /// after this one, gapless).
 #[inline(never)]
-fn reader_check(b: &mut Blk, ring: &Ring, srv: &mut Server) {
+fn reader_check(b: &mut Blk<'_>, ring: &Ring, srv: &mut Server) {
     if b.driven && !b.reader_end && ring.s.file_left().is_some_and(|l| l <= READ_AHEAD_LEAD) {
         b.reader_end = true;
         b.flow.merge(srv.feed(Event::ReaderAtEnd));
@@ -2089,7 +2328,7 @@ fn reader_check(b: &mut Blk, ring: &Ring, srv: &mut Server) {
 /// the file's playback ends.
 #[allow(clippy::too_many_arguments)]
 async fn head(
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     got: Option<Result<PlayReq, Req>>,
     dec: &mut orpheus_codecs::AnyDecoder<'_>,
     ring: &mut Ring,
@@ -2163,9 +2402,9 @@ async fn head(
             // Stop the DAC for the seek: the bisection reads the card for a
             // while, which is not an underrun (and must not count towards
             // the too-slow abort).
-            out.stop();
-            match seek_to(dec, ring, vol, out, target).await {
+            match hush_seek(out, dec, ring, vol, target).await {
                 Some(at) => {
+                    out.edge.rise(fade_frames(EDGE_MS));
                     b.pos = at;
                     b.reader_end = false;
                     let (rate, pos) = (b.rate, b.pos);
@@ -2182,12 +2421,34 @@ async fn head(
     None
 }
 
+/// One piece of a job outside playback. `shared`: something of this
+/// executor runs beside it (the sound card). Then, and in a playlist's
+/// work, which may take minutes, a rest follows (`chore::rest_us`).
+pub(crate) async fn job_piece(
+    vol: &mut Volume<'static, Card>,
+    srv: &mut Server,
+    mem: &mut [u8],
+    shared: bool,
+) {
+    #[cfg(any(feature = "playlists", feature = "usb-audio"))]
+    let t0 = (shared || srv.long_job()).then(now32);
+    #[cfg(not(any(feature = "playlists", feature = "usb-audio")))]
+    let _ = shared;
+    srv.step(vol, mem).await;
+    #[cfg(any(feature = "playlists", feature = "usb-audio"))]
+    if let Some(t0) = t0 {
+        let took = now32().wrapping_sub(t0);
+        // WAITS: rest
+        Timer::after_micros(u64::from(chore::rest_us(took))).await;
+    }
+}
+
 /// Paused: the pause carried out once (DAC stopped, state saved); then the
 /// battery log, the step counter's file and trace, and a listing in pieces
 /// while the DAC is stopped; an alert sounds (the UI paused the music for
 /// it).
 async fn pause(
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     vol: &mut Volume<'static, Card>,
     srv: &mut Server,
     out: &mut PcmOut,
@@ -2229,7 +2490,12 @@ async fn pause(
         alert_tone(out).await;
     }
     while srv.has_job() && media::REQS.is_empty() && media::PLAY.is_empty() {
-        srv.step(vol).await;
+        job_piece(vol, srv, spare, false).await;
+        speech::alone();
+        if srv.long_job() && (crate::books::wants() || ALERT.load(Ordering::Relaxed)) {
+            // The rest in the loop's next passes.
+            break;
+        }
     }
     // Books card work while the DAC is stopped (no scratch: the decoder
     // is loaded; folders may be made).
@@ -2254,7 +2520,7 @@ pub(super) async fn paused_wait(vol: &mut Volume<'static, Card>, spare: &mut [u8
 /// One chore (the first due, in this order). `Some`: the file's playback
 /// ends (a request for the idle loop).
 async fn chores(
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     due: Due,
     vol: &mut Volume<'static, Card>,
     ring: &mut Ring,
@@ -2289,10 +2555,12 @@ async fn chores(
             end = Some(Ok(End::Pending));
         }
     } else if due.what == Chore::Job {
-        srv.step(vol).await;
+        b.job_ran = true;
+        srv.step(vol, spare).await;
         T_SERVE.fetch_add(now32().wrapping_sub(t0), Ordering::Relaxed);
         note_as(UB_SERVE, due.kind as u8, t0);
     } else if due.what == Chore::Books {
+        b.job_ran = false;
         Apart(crate::books::chore(vol, spare)).await;
         T_SERVE.fetch_add(now32().wrapping_sub(t0), Ordering::Relaxed);
         note_as(UB_SERVE, due.kind as u8, t0);
@@ -2327,12 +2595,30 @@ async fn chores(
     end
 }
 
+/// The decoder does not keep up: whether the track goes on, at 1× from here
+/// (it was faster, which asks more of the decoder than playing does). Now
+/// Playing then says that this track's speed is fixed.
+#[cold]
+#[inline(never)]
+fn slower(b: &mut Blk<'_>, out: &mut PcmOut) -> bool {
+    let speed = if tempo::is_some(&b.stretch) { media::speed() } else { 100 };
+    let lost = SLOW_UNDERRUNS.load(Ordering::Relaxed);
+    if orpheus_audio::pcm::too_slow(lost, MAX_UNDERRUNS, speed) != orpheus_audio::pcm::TooSlow::PlainSpeed {
+        return false;
+    }
+    tempo::give_up(out, &mut b.stretch);
+    SLOW_UNDERRUNS.store(0, Ordering::Relaxed);
+    b.show.fixed_speed = true;
+    media::player_update(|p| p.fix_speed(true));
+    true
+}
+
 /// One pass of the playback loop while playing: a request (unless `polled`
 /// is false: the paused loop took it), then one block of the decoder to
 /// the PCM ring, the refill, the chores, the logs.
 #[allow(clippy::too_many_arguments)]
 async fn play_block(
-    b: &mut Blk,
+    b: &mut Blk<'_>,
     polled: bool,
     dec: &mut orpheus_codecs::AnyDecoder<'_>,
     ring: &mut Ring,
@@ -2357,7 +2643,7 @@ async fn play_block(
     if b.held || b.fading && !b.paused {
         resumed(b, chain);
     }
-    if SLOW_UNDERRUNS.load(Ordering::Relaxed) >= MAX_UNDERRUNS {
+    if SLOW_UNDERRUNS.load(Ordering::Relaxed) >= MAX_UNDERRUNS && !slower(b, out) {
         // The decoder cannot keep up (Opus on paged code): stop the track
         // rather than starve the rest of the system.
         return Went::End(failed(srv, b.driven, b"decoder too slow for this player"));
@@ -2369,9 +2655,15 @@ async fn play_block(
         Ok(Step::Pcm(block)) => {
             begin_block(b, chain);
             let (dsp, stereo, ch) = (b.dsp, b.stereo, b.ch);
+            let block = if tempo::wanted(out, &b.stretch) {
+                Apart(tempo::block(out, chain, &mut b.stretch, spare, block, &mut b.frames)).await
+            } else {
+                Err(block)
+            };
             let mut feed = Feeder::new();
             let samples = match block {
-                PcmBlock::I16(s) => {
+                Ok(n) => n,
+                Err(PcmBlock::I16(s)) => {
                     let sc = spare.piece16(SCRATCH_FRAMES * ch);
                     while feed.run(s, sc, ch, &mut Out { out, chain, dsp, stereo, frames: &mut b.frames })
                         == Fed::Wait
@@ -2380,7 +2672,7 @@ async fn play_block(
                     }
                     s.len()
                 }
-                PcmBlock::I32(s) => {
+                Err(PcmBlock::I32(s)) => {
                     let sc = spare.piece32(SCRATCH_FRAMES * ch);
                     while feed.run(s, sc, ch, &mut Out { out, chain, dsp, stereo, frames: &mut b.frames })
                         == Fed::Wait
@@ -2390,8 +2682,9 @@ async fn play_block(
                     s.len()
                 }
             };
+            out.tail();
             out.keep_up();
-            if after_block(b, ring, srv, samples) {
+            if after_block(b, ring, srv, samples, out.lag) {
                 let (a, head) = (now32(), out.headroom());
                 mark(1);
                 // The next file's head only with room to spare: near a
@@ -2435,6 +2728,7 @@ async fn play_block(
             }
             reader_check(b, ring, srv);
             if b.fading && b.paused && chain.fade_done() {
+                Apart(tempo::run_out(out, &mut b.stretch, spare)).await;
                 return Went::Pause;
             }
             Went::On
@@ -2460,6 +2754,17 @@ async fn play_block(
             b.serve_due = true;
             Went::On
         }
+        Ok(Step::Goto(p)) => {
+            // The next data is elsewhere (an MP4's tables, media in parts).
+            ring.s.skip_to(p);
+            let (a, head) = (now32(), out.headroom());
+            {
+                let _urgent = yoton_bsp::card::Urgent::enter();
+                ring.fill_in(vol, None, head >= ROOMY).await;
+            }
+            note(UB_FILL, a);
+            Went::On
+        }
         Ok(Step::EndOfStream) => {
             b.natural = true;
             Went::End(Ok(End::Idle))
@@ -2472,6 +2777,40 @@ async fn play_block(
             Went::On
         }
     }
+}
+
+/// The container stage of an MP4 file (AU-10): walk to its audio track,
+/// reading at the few places its boxes are. The track lies at the start of
+/// the arena while the file plays (in the playback future it would be
+/// static RAM for every format; in `play_file`'s frame, stack under all it
+/// calls); returns it and the rest of the arena.
+#[cfg(feature = "mp4")]
+async fn locate<'a>(
+    vol: &mut Volume<'static, Card>,
+    ring: &mut Ring,
+    arena: &'a mut [u8],
+) -> Result<(&'a orpheus_audio::mp4::Mp4Track, &'a mut [u8]), &'static [u8]> {
+    use crate::pictures::place;
+    use orpheus_codecs::mp4::{Head, HeadStep};
+    const FULL: &[u8] = b"arena too small";
+    const BAD: &[u8] = b"unsupported stream";
+    let (h, _) = place(&mut *arena, Head::new).ok_or(FULL)?;
+    // A few steps per box; damaged files end long before.
+    for _ in 0..4096 {
+        match h.step(ring).map_err(|_| BAD)? {
+            HeadStep::Done(t) => {
+                // The next file is read ahead after the media data.
+                ring.s.limit(t.media_end);
+                let (t, rest) = place(arena, || t).ok_or(FULL)?;
+                return Ok((t, rest));
+            }
+            HeadStep::Goto(p) => ring.s.skip_to(p),
+            HeadStep::NeedData(_) if ring.eof() => break,
+            HeadStep::NeedData(_) => {}
+        }
+        ring.fill(vol, None).await;
+    }
+    Err(BAD)
 }
 
 /// Play the ring's file (`Ring::file`).
@@ -2528,24 +2867,36 @@ async fn play_file(
             }
         }
     };
-    let hint = ContainerInfo { format, gapless: None, stream_len: None };
+    #[cfg(feature = "mp4")]
+    let (mp4, arena) = if format == orpheus_audio::Format::Mp4 {
+        let (t, rest) = Apart(locate(vol, ring, arena)).await?;
+        (Some(t), rest)
+    } else {
+        (None, arena)
+    };
+    #[cfg(not(feature = "mp4"))]
+    let mp4 = None;
+    // (Built where it is used: across an `await` it would be static RAM.)
+    let hint = || ContainerInfo { format, mp4, ..ContainerInfo::default() };
     let plan = if let Some(p) = prepared {
         p.plan
     } else {
         loop {
-            match orpheus_codecs::inspect(format, ring, &hint) {
+            match orpheus_codecs::inspect(format, ring, &hint()) {
                 Ok(p) => break p,
                 Err(OpenError::NeedData(_)) if !ring.eof() => {
                     ring.fill(vol, None).await;
                 }
+                Err(OpenError::Unsupported(u)) => {
+                    // The user hears why. (Read ahead: when its turn comes.)
+                    if matches!(u, Unsupported::Compression(_)) && !st.gapless {
+                        media::player_update(|p| p.ape_level = p.ape_level.wrapping_add(1));
+                    }
+                    return Err(u.reason().as_bytes());
+                }
                 Err(_) => return Err(b"unsupported stream"),
             }
         }
-    };
-    // The decoder's part of the arena and what lies beside it. A feature
-    // that needs memory while the file plays claims it from `beside`.
-    let Some((dec_mem, beside)) = beside_decoder(arena, plan.arena) else {
-        return Err(b"arena too small");
     };
     // SAFETY: initialised at the start of the audio task, which is the only
     // user.
@@ -2555,6 +2906,25 @@ async fn play_file(
         // opens again, fresh (`play_item`).
         return Ok(End::Again);
     }
+    // Not `plan` itself: it would stay in this future over the wait below.
+    let (used, channels) = (plan.arena, plan.info.channels);
+    // The time stretch lives on across a gapless join unless this track
+    // leaves it no room, or less than it has (MP3, then Opus: the decoder
+    // would open over it), or has another channel count.
+    let keeps = match beside_decoder(arena, used) {
+        Some((_, mut beside)) => tempo::keeps(&mut tempo::state(&mut beside)),
+        None => return Err(b"arena too small"),
+    };
+    if !keeps || chain.format().channels != channels {
+        Apart(tempo::run_out_in(out, arena)).await;
+    }
+    // The decoder's part of the arena and what lies beside it. A feature
+    // that needs memory while the file plays claims it from `beside`.
+    let Some((dec_mem, mut beside)) = beside_decoder(arena, used) else {
+        return Err(b"arena too small");
+    };
+    let stretch = tempo::state(&mut beside);
+    let room = tempo::is_some(&stretch);
     // The rest is for the DSP's pieces, and for file reads and writes while
     // it plays (text window, player state).
     let Some(mut spare) = beside.spare() else { return Err(b"arena too small") };
@@ -2563,7 +2933,7 @@ async fn play_file(
     // used by reference: moved out of the `Result` by value it took two
     // copies (976 B each) in this poll function's frame, above the playback
     // loop's deepest chains (VER-10).
-    let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint);
+    let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint());
     let Ok((dec, info)) = &mut opened else { return Err(b"open decoder failed") };
     let info: &orpheus_audio::StreamInfo = info;
     if info.channels == 0 || info.channels > 2 {
@@ -2584,20 +2954,31 @@ async fn play_file(
     let sound_gen = media::SOUND_GEN.load(Ordering::Acquire);
     // Vorbis and Opus need High at the moment (paged decoders), and so do
     // the sources the chain decimates (TTS-3b: a 96 kHz FLAC was given up
-    // at Base); FLAC needs Mid (AQ-0: it underran at Base).
+    // at Base); FLAC needs Mid (AQ-0: it underran at Base). WavPack and
+    // Monkey's Audio by estimate (AU-11, 04 §4.3): up to about 1,000 and
+    // 1,700 cycles per frame.
     use orpheus_power::governor::{Decoding, track_floor};
-    let d = match codec_name(ext) {
-        "Vorbis" | "Opus" => Decoding::Paged,
-        "FLAC" => Decoding::Blocky,
+    // An .m4a may hold either codec.
+    let codec = || match info.codec {
+        orpheus_audio::CodecId::Alac => "ALAC",
+        _ => codec_name(ext),
+    };
+    let d = match codec() {
+        "Vorbis" | "Opus" | "AAC" | "APE" => Decoding::Paged,
+        "FLAC" | "ALAC" | "WavPack" => Decoding::Blocky,
         _ => Decoding::Light,
     };
-    CODEC_FLOOR.store(track_floor(d, info.rate), Ordering::Relaxed);
+    let floor = track_floor(d, info.rate);
+    CODEC_FLOOR.store(if room { tempo_floor(floor) } else { floor }, Ordering::Relaxed);
     dsp_clock_floor(sound_active());
     // Start inside the track (resume, bookmark): before any output.
     let mut pos = 0u64;
     if st.frame > 0 {
         match seek_to(dec, ring, vol, out, st.frame).await {
-            Some(at) => pos = at,
+            Some(at) => {
+                pos = at;
+                out.edge.rise(info.rate.min(48_000) * EDGE_MS / 1000);
+            }
             None => {
                 CODEC_FLOOR.store(0, Ordering::Relaxed);
                 dsp_clock_floor(false);
@@ -2623,10 +3004,11 @@ async fn play_file(
         paused: st.paused,
         start_ms: ms_at(rate, pos),
         duration_ms,
-        codec: codec_name(ext),
+        codec: codec(),
         rate: info.rate,
         channels: info.channels,
         bits: info.bits,
+        fixed_speed: !room,
         size,
         // The decoder's average, else size over duration (a 48 kHz MP3
         // showed 0 kbit/s, 2026-11-24).
@@ -2663,6 +3045,8 @@ async fn play_file(
         dsp,
         driven,
         pos,
+        stretch,
+        floor: if room { floor } else { NO_FLOOR },
         frames: 0,
         flow,
         sound_gen,
@@ -2679,6 +3063,7 @@ async fn play_file(
         lib_find: None,
         prev_dir: u32::MAX,
         chore_since: 0,
+        job_ran: false,
         dec: DecPeak(0),
         join: if st.gapless { 1 } else { 0 },
         early: st.early,
@@ -2712,7 +3097,7 @@ async fn play_file(
             Went::End(e) => break 'play e,
         }
     };
-    let Blk { early, join, natural, decode_us, show, .. } = b;
+    let Blk { early, join, natural, decode_us, show, mut stretch, .. } = b;
     if let (Some(item), Some(track)) = (early, st.track) {
         // Ended before its first block (a request for the idle loop, a
         // stop): the player still hears of the change.
@@ -2764,12 +3149,12 @@ async fn play_file(
             Some(mut o) => {
                 // Gapless off (nothing read ahead), a pause, another rate.
                 stats_set(0x3000, 2 << 12);
-                out.finish().await;
+                Apart(tempo::finish(out, &mut stretch, spare)).await;
                 o.gapless = false;
                 Ok(End::Open(o))
             }
             None => {
-                out.finish().await;
+                Apart(tempo::finish(out, &mut stretch, spare)).await;
                 if !fl.stop {
                     srv.feed(Event::Drained);
                 }
@@ -2777,12 +3162,11 @@ async fn play_file(
             }
         }
     } else if natural {
-        out.finish().await;
+        Apart(tempo::finish(out, &mut stretch, spare)).await;
         end
     } else {
-        if out.running {
-            out.stop();
-        }
+        // A skip, a stop, another queue.
+        out.hush().await;
         end
     };
     CRC.store(!out.crc, Ordering::Relaxed);
@@ -3051,7 +3435,7 @@ async fn play_item(
             None => {
                 // The previous track's end plays out (after a gapless
                 // hand-over that could not go on, too).
-                Apart(out.finish()).await;
+                Apart(tempo::finish_in(out, arena)).await;
                 let Some(h) = Apart(open_target(vol, srv, o.target, None, &mut ring.file)).await else {
                     return after(srv.feed(Event::OpenFailed));
                 };
@@ -3377,6 +3761,32 @@ static SINE: [i16; 32] = [
     -3062, -4445, -5657, -6652, -7391, -7846, -8000, -7846, -7391, -6652, -5657, -4445, -3062, -1561,
 ];
 
+/// The alert's sound at `rate`: four 100 ms beeps of 2 kHz, 100 ms apart,
+/// every 1.2 s.
+pub(crate) struct Beeps {
+    step: u32,
+    beep: u32,
+    cycle: u32,
+    phase: u32,
+    n: u32,
+}
+
+impl Beeps {
+    pub(crate) fn new(rate: u32) -> Beeps {
+        let step = ((2000u64 << 32) / u64::from(rate.max(1))) as u32;
+        Beeps { step, beep: (rate / 10).max(1), cycle: (rate * 6 / 5).max(1), phase: 0, n: 0 }
+    }
+
+    pub(crate) fn next(&mut self) -> i16 {
+        let t = self.n % self.cycle;
+        let on = t < 8 * self.beep && (t / self.beep) % 2 == 0;
+        let v = if on { SINE.get((self.phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
+        self.phase = self.phase.wrapping_add(self.step);
+        self.n = self.n.wrapping_add(1);
+        v
+    }
+}
+
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
 /// for the card task (it comes back to sound on). At most a minute (the
@@ -3390,20 +3800,11 @@ async fn alert_tone(out: &mut PcmOut) {
     if !out.running {
         dac::set_rate(rate);
     }
-    let step = ((2000u64 << 32) / u64::from(rate)) as u32;
-    let beep = (rate / 10).max(1);
-    let cycle = rate * 6 / 5;
-    let mut phase = 0u32;
-    let mut n = 0u32;
+    let mut beeps = Beeps::new(rate);
     let t0 = time::now_us();
     while ALERT.load(Ordering::Relaxed) && !work_waiting() && time::now_us() - t0 < 61_000_000 {
         for _ in 0..256 {
-            let t = n % cycle;
-            let on = t < 8 * beep && (t / beep) % 2 == 0;
-            let v = if on { SINE.get((phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
-            phase = phase.wrapping_add(step);
-            n = n.wrapping_add(1);
-            let s = u32::from(v as u16);
+            let s = u32::from(beeps.next() as u16);
             out.push(s | s << 16).await;
         }
     }
@@ -3473,6 +3874,8 @@ async fn load_state(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut
 /// gone; Resume continues later) and its state is saved.
 async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) {
     srv.play_req(PlayReq::Cmd(Command::Stop));
+    #[cfg(feature = "playlists")]
+    Apart(crate::playlists::finish(vol, srv, scratch)).await;
     save_store(vol, srv, scratch).await;
     if crate::drain::due() {
         drain_flush(vol, scratch).await;
@@ -3579,11 +3982,16 @@ async fn request_flow(
     srv: &mut Server,
     r: PlayReq,
 ) -> Option<Flow> {
-    let fl = match r {
+    // The request's new queue: where it starts, shuffled or not.
+    #[cfg(feature = "playlists")]
+    let mut place = None;
+    let (start, shuffle) = match r {
         PlayReq::Shutdown => {
             // The resume record with the position, then the volume: before
             // `SHUT_DOWN` lets the power go.
             srv.feed(Event::Shutdown);
+            #[cfg(feature = "playlists")]
+            Apart(crate::playlists::finish(vol, srv, arena)).await;
             save_store(vol, srv, arena).await;
             // The battery log's last rows (the UI ended it), the steps.
             drain_flush(vol, arena).await;
@@ -3592,30 +4000,38 @@ async fn request_flow(
             media::SHUT_DOWN.store(true, Ordering::Release);
             return None;
         }
-        PlayReq::PlayDir { entry, start, shuffle } => {
-            let s = srv.build_queue(vol, entry, start).await;
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
-            srv.start_queue(s, shuffle, time::now_us() as u32)
-        }
+        PlayReq::PlayDir { entry, start, shuffle } => (srv.build_queue(vol, entry, start).await, shuffle),
         PlayReq::ShuffleAll => {
             let seed = time::now_us() as u32;
             // A sample of the library; without one, a walk of the card.
             if !crate::library::sample(vol, srv, seed).await {
                 srv.build_all_queue(vol, seed).await;
             }
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
-            srv.start_queue(None, true, seed)
+            (None, true)
+        }
+        #[cfg(feature = "playlists")]
+        PlayReq::PlayLib { list: orpheus_apps::services::LibList::Playlist(id), start, shuffle } => {
+            // Nothing in it that is on the card: the old queue stays.
+            let (at, ms) = crate::playlists::queue(vol, srv, arena, id, start).await?;
+            // A CUE sheet's track: a place in its file.
+            place = ms.filter(|_| start.is_some());
+            (start.map(|_| at), shuffle)
         }
         // Without a library (gone with the card) the old queue stays.
-        PlayReq::PlayLib { .. } if srv.lib.lib.is_none() => Flow::default(),
+        PlayReq::PlayLib { .. } if srv.lib.lib.is_none() => return Some(Flow::default()),
         PlayReq::PlayLib { list, start, shuffle } => {
-            let s = crate::library::queue(vol, srv, list, start).await;
-            srv.queue_dirty = !save_queue(vol, arena, srv).await;
-            srv.start_queue(s, shuffle, time::now_us() as u32)
+            (crate::library::queue(vol, srv, list, start).await, shuffle)
         }
-        PlayReq::Edit(e) => srv.edit(e, vol.serial()),
-        r => srv.play_req(r),
+        PlayReq::Edit(e) => return Some(srv.edit(e, vol.serial())),
+        r => return Some(srv.play_req(r)),
     };
+    srv.queue_dirty = !save_queue(vol, arena, srv).await;
+    let fl = srv.start_queue(start, shuffle, time::now_us() as u32);
+    #[cfg(feature = "playlists")]
+    if let Some(ms) = place {
+        // Known to the player before the file is opened (no actions).
+        srv.feed(Event::Command(Command::StartAt(ms)));
+    }
     Some(fl)
 }
 
@@ -4009,6 +4425,9 @@ enum Idle {
     /// the tape's wake-ups loaded again: 2026-11-28, the fault profile's
     /// first section).
     Tape(orpheus_tape::Config, u32),
+    /// The Jack tools (M18, `crate::jack`), polled as the tape is.
+    #[cfg(feature = "jack")]
+    Jack,
 }
 
 /// The card task (AU-PERF): start-up, then the idle loop and the player in
@@ -4039,6 +4458,8 @@ pub async fn audio() {
         match Apart(idle(v, &mut ring, arena, srv)).await {
             Idle::Play(p) => Apart(player_request(v, &mut ring, arena, srv, p)).await,
             Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
+            #[cfg(feature = "jack")]
+            Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
             Idle::Release { find_dirs, care, lend } => {
                 // The volume leaves its slot for `release` and comes back
                 // to it (`None` there: the remount failed).
@@ -4085,11 +4506,18 @@ async fn open_card(slot: &mut Option<Volume<'static, Card>>) -> bool {
     true
 }
 
+/// [`on_dac_dma`] at every half of the PCM ring (off while the USB sound card
+/// runs a ring of its own there, `crate::uac`).
+pub(crate) fn dac_irq() {
+    dma::clear(DAC_CH);
+    // SAFETY: DMA channel 5 is the DAC's.
+    unsafe { DmaCh::steal(DAC_CH) }.enable_irq_with(on_dac_dma, Level::Deadline);
+}
+
 /// DAC up, the card opened and mounted into `slot`, the state loaded. The
 /// pool (`crate::pool`) and the server are this task's from here on.
 async fn start(slot: &mut Option<Volume<'static, Card>>) -> Option<(&'static mut [u8], &'static mut Server)> {
-    // SAFETY: DMA channel 5 is the DAC's.
-    unsafe { DmaCh::steal(DAC_CH) }.enable_irq_with(on_dac_dma, Level::Deadline);
+    dac_irq();
     dac::power_up(44100, dac::VOL_0DB - 40);
     atj2157_hal::log::line(b"audio: dac up");
     // The arena's last bytes hold the music library's build state (never
@@ -4158,7 +4586,12 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         } else {
             // A listing left in pieces by playback: finished now.
             while srv.has_job() && !work_waiting() {
-                Apart(srv.step(vol)).await;
+                Apart(job_piece(vol, srv, arena, false)).await;
+                speech::alone();
+                if srv.long_job() && (crate::books::wants_idle() || ALERT.load(Ordering::Relaxed)) {
+                    // A playlist's work goes on below, after those.
+                    break;
+                }
             }
             // Books card work (05 §7.15), before anything else uses the
             // arena in this pass: its first 35,072 bytes are an EPUB's
@@ -4178,6 +4611,9 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 speech::end_alone();
                 let mut out = PcmOut::new();
                 Apart(alert_tone(&mut out)).await;
+            }
+            if srv.long_job() && !work_waiting() {
+                continue;
             }
             // TTS-3: the screen reader alone (the DAC at 16 kHz).
             let speaking = speech::alone();
@@ -4271,6 +4707,17 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 // The radio's tape (UI-5e): the arena is the tape's until
                 // it is over (run by the task's loop: `Idle::Tape`).
                 return Idle::Tape(cfg, khz);
+            }
+            #[cfg(feature = "jack")]
+            Either3::Third(Either::Second(crate::rec::Cmd::Jack)) => {
+                speech::end_alone();
+                return Idle::Jack;
+            }
+            #[cfg(feature = "usb-audio")]
+            Either3::Third(Either::Second(crate::rec::Cmd::SoundCard)) => {
+                speech::end_alone();
+                Apart(crate::uac::run(vol, srv, arena)).await;
+                continue;
             }
             Either3::Third(Either::Second(c)) => {
                 // Recording (AU-13): the arena is the recorder's until it

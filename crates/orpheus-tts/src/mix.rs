@@ -74,6 +74,17 @@ impl MusicMode {
         }
     }
 
+    /// The gain of a computer's sound (the USB sound card) while speech
+    /// sounds (Q16). The player cannot pause a computer: with
+    /// [`MusicMode::Pause`] it is not heard meanwhile.
+    #[must_use]
+    pub const fn computer_q16(self) -> u32 {
+        match self {
+            MusicMode::Pause => 0,
+            m => m.duck_q16(),
+        }
+    }
+
     /// The music's gain while speech sounds (Q16).
     #[must_use]
     pub const fn duck_q16(self) -> u32 {
@@ -149,6 +160,12 @@ impl Gains {
     #[must_use]
     pub const fn of(volume: u8, music: MusicMode) -> Gains {
         Gains { speech: speech_q15(volume), duck: music.duck_q16() }
+    }
+
+    /// [`Gains::of`] over a computer's sound.
+    #[must_use]
+    pub const fn over_computer(volume: u8, music: MusicMode) -> Gains {
+        Gains { speech: speech_q15(volume), duck: music.computer_q16() }
     }
 }
 
@@ -460,6 +477,24 @@ mod tests {
             let mut buf = vec![-7_000i16; 2 * 2205];
             m.mix_i16(&mut buf, 2, Gains::of(0, mode), &mut src);
             assert!(buf.iter().all(|&x| x == -7_000), "{mode:?}");
+        }
+    }
+
+    /// Over a computer's sound, which cannot be paused, Paused silences it.
+    #[test]
+    fn a_computer_is_silenced_instead_of_paused() {
+        for (mode, low) in [(MusicMode::Lower, 16_462), (MusicMode::Pause, 0), (MusicMode::Keep, Q16_ONE)] {
+            let mut src = List::new(vec![1000; 3200]);
+            let mut m = Mixer::new(48_000);
+            let mut buf = [0i16; 4800];
+            let g = Gains::over_computer(0, mode);
+            m.mix_i16(&mut buf, 1, g, &mut src);
+            assert_eq!(m.music_gain(), low, "{mode:?}");
+            src.sounding = false;
+            for _ in 0..7 {
+                m.mix_i16(&mut buf, 1, g, &mut src);
+            }
+            assert_eq!(m.music_gain(), Q16_ONE, "{mode:?}");
         }
     }
 

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use orpheus_audio::{CodecId, OpenError};
+use orpheus_audio::{CodecId, Format, OggCodec, OpenError};
 
 use crate::compare::{self, Diff};
 use crate::drive::{self, Cfg, Decoded, Fail};
@@ -16,6 +16,8 @@ pub struct Entry {
     pub reference: Option<PathBuf>,
     /// Reference is `s32le` (else `s16le`).
     pub wide: bool,
+    /// The stream has noise bands (`s16~`): compare spectra, not samples.
+    pub noise: bool,
     /// The decoder must refuse the file (`Unsupported`).
     pub expect_unsupported: bool,
     /// Frames of the source signal, when the decode must reproduce its
@@ -40,6 +42,7 @@ pub fn manifest(dir: &Path) -> Result<Vec<Entry>, String> {
             file: dir.join(f[0]),
             reference: (f[1] != "-").then(|| dir.join(f[1])),
             wide: f[2] == "s32",
+            noise: f[2].ends_with('~'),
             expect_unsupported: f[3] == "unsupported",
             src_frames: f[4].parse().ok(),
         });
@@ -60,6 +63,9 @@ pub fn budget_for(file: &[u8], name: &str) -> usize {
         },
         "opus" => 64 * 1024,
         "spx" => 12 * 1024,
+        "m4a" | "mp4" | "aac" => 40 * 1024,
+        "wv" => 24 * 1024,
+        "ape" => 40 * 1024,
         _ => 4 * 1024,
     }
 }
@@ -104,6 +110,63 @@ fn ext(name: &str) -> Option<&str> {
     name.rsplit_once('.').map(|(_, e)| e)
 }
 
+/// The format a corpus file (or a seed cut from one) was made in, by its
+/// name.
+#[must_use]
+pub fn own_format(name: &str) -> Option<Format> {
+    Some(match ext(name)? {
+        "wav" => Format::Wav,
+        "aif" | "aiff" | "aifc" => Format::Aiff,
+        "au" | "snd" => Format::Au,
+        "mp1" | "mp2" | "mp3" => Format::Mpeg,
+        "flac" => Format::Flac,
+        "oga" => Format::Ogg(OggCodec::Flac),
+        "ogg" => Format::Ogg(OggCodec::Vorbis),
+        "opus" => Format::Ogg(OggCodec::Opus),
+        "spx" => Format::Ogg(OggCodec::Speex),
+        "m4a" | "mp4" => Format::Mp4,
+        "aac" => Format::Adts,
+        "wv" => Format::WavPack,
+        "ape" => Format::Ape,
+        _ => return None,
+    })
+}
+
+/// Extensions a file may wrongly have; those the probe looks at come first.
+pub const EXTENSIONS: [Option<&str>; 11] = [
+    None,
+    Some("mp3"),
+    Some("aac"),
+    Some("m4a"),
+    Some("wv"),
+    Some("ape"),
+    Some("flac"),
+    Some("ogg"),
+    Some("opus"),
+    Some("wav"),
+    Some("txt"),
+];
+
+/// Whether the probe finds `want` in this file whatever it is called and
+/// however little of it is there at first.
+pub fn probes_as(file: &[u8], want: Format) -> Result<(), String> {
+    let device = Cfg::device(0);
+    for (label, cfg) in [
+        ("whole file", Cfg::whole(0)),
+        ("device ring", device),
+        ("firmware ring", Cfg { ring: 16 * 1024, ..device }),
+        ("trickle ring", Cfg { chunk: 61, ..device }),
+    ] {
+        for ext in EXTENSIONS {
+            match drive::format_of(file, &cfg, ext) {
+                Ok(f) if f == want => {}
+                r => return Err(format!("probed as {r:?}, is {want:?} ({label}, extension {ext:?})")),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn fail_text(f: &Fail) -> String {
     format!("{f:?}")
 }
@@ -119,6 +182,15 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
     };
     let ext = ext(&e.name);
     row.budget = budget_for(&file, &e.name);
+    crate::set_context(&format!("{} probe", e.name));
+    match own_format(&e.name) {
+        Some(want) => {
+            if let Err(why) = probes_as(&file, want) {
+                row.failures.push(why);
+            }
+        }
+        None => row.failures.push("no format known for this name (checks::own_format)".into()),
+    }
     crate::set_context(&format!("{} linear decode", e.name));
     let linear = drive::decode_file(&file, &Cfg::whole(row.budget), ext);
     if e.expect_unsupported {
@@ -162,17 +234,27 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
         row.realtime = (frames as f64 / f64::from(a.info.rate.max(1))) / (a.decode_ns as f64 * 1e-9);
     }
     // Restartability: the device ring and a trickling ring give the same
-    // samples as the whole file at once. The Ogg codecs also through the
-    // firmware's 16 KiB ring (one-second pages of 10–28 KB do not fit in
-    // it: they are read packet by packet).
-    let ogg = matches!(a.info.codec, CodecId::Opus | CodecId::Speex | CodecId::Vorbis);
+    // samples as the whole file at once. The Ogg codecs, AAC, ALAC, WavPack
+    // and Monkey's Audio also through the firmware's 16 KiB ring (pages,
+    // blocks and frames of 10 KB to 1 MB do not fit in it: they are read
+    // piece by piece).
+    let small = matches!(
+        a.info.codec,
+        CodecId::Opus
+            | CodecId::Speex
+            | CodecId::Vorbis
+            | CodecId::Aac
+            | CodecId::Alac
+            | CodecId::WavPack
+            | CodecId::Ape
+    );
     let firmware = Cfg { ring: 16 * 1024, ..Cfg::device(row.budget) };
     for (label, cfg) in [
         ("device ring", Cfg::device(row.budget)),
         ("trickle ring", Cfg { chunk: 1531, ..Cfg::device(row.budget) }),
         ("firmware ring", firmware),
     ] {
-        if label == "firmware ring" && !ogg {
+        if label == "firmware ring" && !small {
             continue;
         }
         crate::set_context(&format!("{} {label}", e.name));
@@ -188,14 +270,18 @@ pub fn check(e: &Entry, opts: Opts) -> Row {
     }
     let full = if a.wide { 2_147_483_648.0 } else { 32768.0 };
     compare_reference(e, &a, full, &mut row);
-    if a.info.codec == CodecId::Flac
-        && let Some(want) = compare::flac_streaminfo_md5(&file)
-    {
-        let ok = compare::flac_md5(&a.pcm, a.wide, a.info.bits) == want;
-        row.md5 = Some(ok);
-        if !ok {
-            row.failures.push("FLAC MD5 mismatch".into());
+    row.md5 = match a.info.codec {
+        CodecId::Flac => compare::flac_streaminfo_md5(&file)
+            .map(|want| compare::flac_md5(&a.pcm, a.wide, a.info.bits) == want),
+        CodecId::WavPack => {
+            compare::wavpack_md5(&file).map(|want| compare::flac_md5(&a.pcm, a.wide, a.info.bits) == want)
         }
+        // Of the file's bytes: the samples are under the frames' checksums.
+        CodecId::Ape => compare::ape_file_md5_ok(&file),
+        _ => None,
+    };
+    if row.md5 == Some(false) {
+        row.failures.push("MD5 mismatch".into());
     }
     if let Some(n) = e.src_frames
         && n != frames as u64
@@ -228,6 +314,17 @@ fn compare_reference(e: &Entry, a: &Decoded, full: f64, row: &mut Row) {
         return;
     }
     let r = compare::load_raw(&rb, e.wide);
+    if e.noise {
+        let worst = compare::spectra(&a.pcm, &r, usize::from(a.info.channels.max(1)));
+        row.reference = format!("noise: band levels within {worst:.2} dB");
+        if a.pcm.len() != r.len() {
+            row.failures.push(format!("length {} vs reference {}", a.pcm.len(), r.len()));
+        }
+        if worst > NOISE_DB {
+            row.failures.push(format!("band levels {worst:.2} dB apart > {NOISE_DB}"));
+        }
+        return;
+    }
     let d: Diff = compare::diff(&a.pcm, &r, full);
     if d.exact() {
         row.reference = "bit-exact".into();
@@ -235,12 +332,23 @@ fn compare_reference(e: &Entry, a: &Decoded, full: f64, row: &mut Row) {
     }
     row.reference =
         format!("rms {:.1} dBFS, max {} LSB, len {}/{}", d.rms_db, d.max_abs, d.len_ours, d.len_ref);
-    if lossy(a.info.codec) {
+    if a.info.codec == CodecId::WavPack && a.info.bits == 32 {
+        // The decoder leaves out the bits below 24 (its crate header).
+        if d.len_ours != d.len_ref || d.max_abs > 0x100 {
+            row.failures.push("more than one 24-bit step off".into());
+        }
+    } else if lossy(a.info.codec) {
         if d.len_ours != d.len_ref {
             row.failures.push(format!("length {} vs reference {} (gapless)", d.len_ours, d.len_ref));
         }
-        if d.rms_db > -80.0 {
-            row.failures.push(format!("rms difference {:.1} dBFS > -80", d.rms_db));
+        // AAC: the bound of 04 §4.5. The generated streams drive filters
+        // to nine times full scale, where single precision costs 9 LSB.
+        let (rms, max) = if a.info.codec == CodecId::Aac { (-100.0, 16) } else { (-80.0, i64::MAX) };
+        if d.rms_db > rms {
+            row.failures.push(format!("rms difference {:.1} dBFS > {rms}", d.rms_db));
+        }
+        if d.max_abs > max {
+            row.failures.push(format!("difference {} LSB > {max}", d.max_abs));
         }
     } else {
         row.failures.push(format!("not bit-exact: first mismatch at {:?}", d.first_mismatch));
@@ -311,6 +419,10 @@ fn seek_check(e: &Entry, file: &[u8], a: &Decoded, n: usize, row: &mut Row) {
         }
     );
 }
+
+/// Largest difference of a band's long-term level where the samples are
+/// noise of each decoder's own.
+const NOISE_DB: f64 = 1.0;
 
 /// Seek tolerance for Opus after the pre-roll (see `seek_check`).
 const OPUS_SEEK_DB: f64 = -50.0;

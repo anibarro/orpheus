@@ -103,13 +103,17 @@ pub enum Step<'a> {
     /// `n` is larger than what is buffered now and at most
     /// [`crate::MAX_PEEK`].
     NeedData(usize),
+    /// Move the read position to this offset of the file and call again
+    /// (the MP4 decoders: a sample table, media data that does not follow
+    /// on). Never the position the source is at.
+    Goto(u64),
     /// The stream is finished; further calls return `EndOfStream` again.
     EndOfStream,
 }
 
 /// What the container layer knows when the decoder is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ContainerInfo {
+pub struct ContainerInfo<'t> {
     /// Format found by [`crate::probe()`].
     pub format: Format,
     /// Gapless information found in tags outside the codec stream (iTunSMPB
@@ -118,6 +122,10 @@ pub struct ContainerInfo {
     /// Length of the codec stream when known (file length minus trailing
     /// tags), counted from the decoder's start position.
     pub stream_len: Option<u64>,
+    /// The audio track of an MP4 file ([`Format::Mp4`]), found before the
+    /// decoder opens. (Borrowed: the firmware keeps this struct in static
+    /// RAM, and the track in the arena.)
+    pub mp4: Option<&'t crate::mp4::Mp4Track>,
 }
 
 /// Why a stream cannot be played. Reported to the user (04 §1 item 4).
@@ -130,6 +138,9 @@ pub enum Unsupported {
     Channels(u8),
     Rate(u32),
     BitDepth(u8),
+    /// A compression level that takes more memory or time than the player
+    /// has (Monkey's Audio: 4000 Extra High, 5000 Insane).
+    Compression(u16),
     /// A frame or block larger than the decoder's limits.
     FrameTooLarge,
     /// The arena lease is too small for this stream.
@@ -139,6 +150,24 @@ pub enum Unsupported {
     },
     /// Header fields are inconsistent.
     BadHeader,
+}
+
+impl Unsupported {
+    /// Why, in a few words (logs, the test console).
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NotThisFormat => "unknown format",
+            Self::Encoding => "unsupported variant of the format",
+            Self::Channels(_) => "channels not supported",
+            Self::Rate(_) => "rate not supported",
+            Self::BitDepth(_) => "bit depth not supported",
+            Self::Compression(_) => "compression level too high for this player (Extra High, Insane)",
+            Self::FrameTooLarge => "blocks too large",
+            Self::ArenaTooSmall { .. } => "arena too small",
+            Self::BadHeader => "damaged header",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

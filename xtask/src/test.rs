@@ -363,6 +363,32 @@ impl Gen {
         Ok(())
     }
 
+    /// Register `rel` with `wav`, what its reference decoder (`wvunpack`,
+    /// `mac`) wrote, as the reference.
+    fn add_wav(&mut self, rel: &str, r: Ref, wav: &Path, gapless_src: Option<&Path>) -> Result<()> {
+        let (ext, codec) = if r == Ref::S32 { ("s32", "pcm_s32le") } else { ("s16", "pcm_s16le") };
+        let ref_rel = format!("ref/{}.{ext}", rel.replace('/', "_"));
+        let rf = self.path(&ref_rel)?;
+        ffmpeg(&[s(&["-i"]), vec![p(wav)], s(&["-f", &codec[4..], "-c:a", codec]), vec![p(&rf)]].concat())?;
+        let frames = gapless_src.map(frames_of).transpose()?.map_or("-".into(), |f| f.to_string());
+        writeln!(self.manifest, "{rel}\t{ref_rel}\t{ext}\tok\t{frames}")?;
+        self.files += 1;
+        Ok(())
+    }
+
+    /// `wavpack <args> src -o out`, decoded by `wvunpack`.
+    fn wavpack(&mut self, src: &Path, rel: &str, args: &[&str], r: Ref) -> Result<()> {
+        let out = self.path(rel)?;
+        tool("wavpack", &[s(&["-q", "-y"]), s(args), vec![p(src)], s(&["-o"]), vec![p(&out)]].concat())?;
+        let wav = self.dir.join("ref/decoded.wav");
+        self.path("ref/x")?;
+        tool("wvunpack", &[s(&["-q", "-y", "-w"]), vec![p(&out)], s(&["-o"]), vec![p(&wav)]].concat())?;
+        // soxi reads no file with fewer valid bits than its samples have.
+        self.add_wav(rel, r, &wav, frames_of(src).is_ok().then_some(src))?;
+        std::fs::remove_file(&wav)?;
+        Ok(())
+    }
+
     /// A file the decoders must refuse.
     fn refuse(&mut self, rel: &str) -> Result<()> {
         writeln!(self.manifest, "{rel}\t-\t-\tunsupported\t-")?;
@@ -386,7 +412,7 @@ impl Gen {
 }
 
 fn generate(dir: &Path) -> Result<usize> {
-    for t in ["ffmpeg", "sox", "soxi", "flac"] {
+    for t in ["ffmpeg", "sox", "soxi", "flac", "wavpack", "wvunpack", "mac"] {
         if Command::new(t).arg("--help").output().is_err() {
             bail!("`{t}` is needed to generate the codec corpus");
         }
@@ -404,6 +430,11 @@ fn generate(dir: &Path) -> Result<usize> {
     vorbis(&mut g)?;
     opus(&mut g)?;
     speex(&mut g)?;
+    alac(&mut g)?;
+    aac(&mut g)?;
+    generated(&mut g)?;
+    wavpack(&mut g)?;
+    ape(&mut g)?;
     gapless(&mut g)?;
     std::fs::write(dir.join("manifest.tsv"), &g.manifest)?;
     std::fs::write(dir.join("gapless.tsv"), &g.joins)?;
@@ -666,6 +697,165 @@ fn flac(g: &mut Gen) -> Result<()> {
     Ok(())
 }
 
+/// WavPack (WP AU-11): the `wavpack` encoder's modes, block sizes, sample
+/// widths and hybrid rates; `wvunpack` is the reference. Files above 24 bits
+/// are compared within a tolerance (`checks.rs`).
+fn wavpack(g: &mut Gen) -> Result<()> {
+    use Ref::{S16, S32};
+    let music = g.source(Sig::Music, 44100, 2, 3.0, 16)?;
+    let mix = g.source(Sig::Mix, 44100, 2, 3.0, 16)?;
+    let lossless: &[(&str, &[&str])] = &[
+        ("fast", &["-f"]),
+        ("normal", &[]),
+        ("high", &["-h"]),
+        ("veryhigh", &["-hh"]),
+        ("extra4", &["-x4"]),
+        ("high_extra6", &["-hh", "-x6"]),
+        ("left_right", &["-j0"]),
+        ("mid_side", &["-j1"]),
+        ("block512", &["--blocksize=512"]),
+        ("block131072", &["--blocksize=131072"]),
+        ("md5_tagged", &["-m", "-w", "Title=Tagged", "-w", "Artist=Yoton"]),
+    ];
+    for (name, args) in lossless {
+        g.wavpack(&music, &format!("wavpack/{name}_44100_2.wv"), args, S16)?;
+    }
+    g.wavpack(&mix, "wavpack/mix_44100_2.wv", &["-hh"], S16)?;
+    for (name, args) in [
+        ("b2.2", &["-b2.2"][..]),
+        ("b4", &["-b4"]),
+        ("b4_fast", &["-f", "-b4"]),
+        ("b6_high", &["-hh", "-b6"]),
+        ("b320k", &["-b320"]),
+        ("b4_x3", &["-b4", "-x3"]),
+        ("b4_shaped", &["-b4", "-s0.7"]),
+        ("b4_unjoined", &["-b4", "-j0"]),
+        ("b4_block1024", &["-b4", "--blocksize=1024"]),
+    ] {
+        g.wavpack(&mix, &format!("wavpack/hybrid_{name}.wv"), args, S16)?;
+    }
+    for (rate, bits, r) in [(22050, 16, S16), (48000, 24, S32), (22050, 8, S16)] {
+        let mono = g.source(Sig::Sweep, rate, 1, 2.0, bits)?;
+        g.wavpack(&mono, &format!("wavpack/s{bits}_{rate}_1.wv"), &["-h"], r)?;
+        g.wavpack(&mono, &format!("wavpack/hybrid_s{bits}_{rate}_1.wv"), &["-b4"], r)?;
+    }
+    for rate in [48000, 96000] {
+        let s24 = g.source(Sig::Mix, rate, 2, 1.5, 24)?;
+        g.wavpack(&s24, &format!("wavpack/s24_{rate}_2.wv"), &["-x"], S32)?;
+        g.wavpack(&s24, &format!("wavpack/hybrid_s24_{rate}_2.wv"), &["-b6"], S32)?;
+    }
+    for bits in [12, 20] {
+        let src = g.path(&format!("src/valid{bits}.wav"))?;
+        g.wavpack(&src, &format!("wavpack/s{bits}_44100_2.wv"), &[], if bits > 16 { S32 } else { S16 })?;
+    }
+    for sig in [Sig::Silence, Sig::Impulse, Sig::Noise, Sig::Square] {
+        let src = g.source(sig, 44100, 2, 1.0, 16)?;
+        g.wavpack(&src, &format!("wavpack/{}_44100_2.wv", sig.name()), &[], S16)?;
+        g.wavpack(&src, &format!("wavpack/hybrid_{}_44100_2.wv", sig.name()), &["-b3"], S16)?;
+    }
+    // Two equal channels (stored as one), an unusual rate, a header chunk
+    // before the audio.
+    let mono = g.source(Sig::Mix, 22050, 1, 3.0, 16)?;
+    for (name, effect) in [("same_channels", &["remix", "1", "1"][..]), ("rate47000", &["rate", "47000"])] {
+        let src = g.path(&format!("src/{name}.wav"))?;
+        sox(&[vec![p(&mono), p(&src)], s(effect)].concat())?;
+        g.wavpack(&src, &format!("wavpack/{name}.wv"), &[], S16)?;
+    }
+    let bext = g.dir.join("wav/bext_44100_2.wav");
+    g.wavpack(&bext, "wavpack/bext_44100_2.wv", &[], S16)?;
+    // 32-bit integers and floats.
+    for (name, codec, scale) in [
+        ("s32", "pcm_s32le", "0.7"),
+        ("f32", "pcm_f32le", "0.7"),
+        ("f32_loud", "pcm_f32le", "5"),
+        ("f32_quiet", "pcm_f32le", "0.0001"),
+    ] {
+        let src = g.path(&format!("src/{name}.wav"))?;
+        ffmpeg(
+            &[
+                s(&["-i"]),
+                vec![p(&music)],
+                s(&["-af", &format!("volume={scale}:precision=double"), "-c:a", codec]),
+                vec![p(&src)],
+            ]
+            .concat(),
+        )?;
+        g.wavpack(&src, &format!("wavpack/{name}_44100_2.wv"), &[], S32)?;
+        g.wavpack(&src, &format!("wavpack/hybrid_{name}_44100_2.wv"), &["-b6"], S32)?;
+    }
+    // ffmpeg's encoder.
+    let out = g.path("wavpack/ffmpeg_44100_2.wv")?;
+    ffmpeg(&[s(&["-i"]), vec![p(&mix)], s(&["-c:a", "wavpack"]), vec![p(&out)]].concat())?;
+    g.add("wavpack/ffmpeg_44100_2.wv", S16, Some(&mix))?;
+    // Six channels: refused.
+    let out = g.path("wavpack/six_48000.wv")?;
+    let six = g.dir.join("src/six_48000.wav");
+    tool("wavpack", &[s(&["-q", "-y"]), vec![p(&six)], s(&["-o"]), vec![p(&out)]].concat())?;
+    g.refuse("wavpack/six_48000.wv")?;
+    Ok(())
+}
+
+/// Monkey's Audio (WP AU-11): every level the decoder takes; the SDK's
+/// `mac -d` is the reference.
+fn ape(g: &mut Gen) -> Result<()> {
+    use Ref::{S16, S32};
+    let add = |g: &mut Gen, src: &Path, rel: &str, level: u16, r: Ref| -> Result<()> {
+        let out = g.path(rel)?;
+        tool("mac", &[p(src), p(&out), format!("-c{level}")])?;
+        let wav = g.path("ref/decoded.wav")?;
+        tool("mac", &[p(&out), p(&wav), "-d".into()])?;
+        g.add_wav(rel, r, &wav, Some(src))?;
+        std::fs::remove_file(&wav)?;
+        Ok(())
+    };
+    let six = g.dir.join("src/six_48000.wav");
+    for (level, name) in [(1000, "fast"), (2000, "normal"), (3000, "high")] {
+        for sig in [Sig::Music, Sig::Mix] {
+            // Longer than one frame (73,728 samples at Fast, four times that
+            // above) for one of them.
+            let src = g.source(sig, 44100, 2, if matches!(sig, Sig::Music) { 8.0 } else { 3.0 }, 16)?;
+            add(g, &src, &format!("ape/{name}_{}_44100_2.ape", sig.name()), level, S16)?;
+        }
+        for sig in [Sig::Silence, Sig::Impulse, Sig::Noise, Sig::Square] {
+            let src = g.source(sig, 44100, 2, 1.0, 16)?;
+            add(g, &src, &format!("ape/{name}_{}_44100_2.ape", sig.name()), level, S16)?;
+        }
+        for (rate, bits, r) in [(22050, 16, S16), (48000, 24, S32), (22050, 8, S16)] {
+            let mono = g.source(Sig::Sweep, rate, 1, 2.0, bits)?;
+            add(g, &mono, &format!("ape/{name}_s{bits}_{rate}_1.ape"), level, r)?;
+        }
+        for rate in [48000, 96000] {
+            let s24 = g.source(Sig::Mix, rate, 2, 1.5, 24)?;
+            add(g, &s24, &format!("ape/{name}_s24_{rate}_2.ape"), level, S32)?;
+        }
+        let s8 = g.source(Sig::Mix, 44100, 2, 1.0, 8)?;
+        add(g, &s8, &format!("ape/{name}_s8_44100_2.ape"), level, S16)?;
+        // Full-scale 24-bit noise: the encoder's 32-bit sums overflow.
+        let loud = g.path("src/loud24.wav")?;
+        sox(&[
+            s(&["-n", "-r", "44100", "-c", "2", "-b", "24"]),
+            vec![p(&loud)],
+            s(&["synth", "1", "square", "50", "square", "71", "gain", "-0.1"]),
+        ]
+        .concat())?;
+        add(g, &loud, &format!("ape/{name}_loud24_44100_2.ape"), level, S32)?;
+        // Two equal channels (stored as one).
+        let same = g.dir.join("src/same_channels.wav");
+        add(g, &same, &format!("ape/{name}_same_channels.ape"), level, S16)?;
+        let out = g.path(&format!("ape/{name}_six_48000.ape"))?;
+        tool("mac", &[p(&six), p(&out), format!("-c{level}")])?;
+        g.refuse(&format!("ape/{name}_six_48000.ape"))?;
+    }
+    let mix = g.source(Sig::Mix, 44100, 2, 1.0, 16)?;
+    for (level, name) in [(4000, "extrahigh"), (5000, "insane")] {
+        let rel = format!("ape/{name}_44100_2.ape");
+        let out = g.path(&rel)?;
+        tool("mac", &[p(&mix), p(&out), format!("-c{level}")])?;
+        g.refuse(&rel)?;
+    }
+    Ok(())
+}
+
 /// Ogg Opus (WP AU-8): libopus through ffmpeg in its SILK, hybrid and CELT
 /// ranges, every frame duration, CBR/VBR, mono/stereo, and opus-tools'
 /// `opusenc` (its own muxer, a picture in OpusTags). References come from
@@ -872,6 +1062,144 @@ fn speex(g: &mut Gen) -> Result<()> {
     Ok(())
 }
 
+/// AAC-LC from ffmpeg's encoder (rates, bit rates, each stereo tool, TNS
+/// and noise bands on and off, ADTS and MP4), then the generated streams
+/// with everything the syntax has ([`generated`]). ffmpeg plays the
+/// encoder's delay skipped but the padding at the end in full, so
+/// references are cut to the source's length.
+fn aac(g: &mut Gen) -> Result<()> {
+    let add = |g: &mut Gen, src: &Path, rel: &str, args: &[&str]| -> Result<()> {
+        let out = g.path(rel)?;
+        ffmpeg(&[s(&["-i"]), vec![p(src)], s(&["-c:a", "aac"]), s(args), vec![p(&out)]].concat())?;
+        // Noise bands (on by default) sound different in every decoder.
+        let noise = !args.windows(2).any(|a| a == ["-aac_pns", "0"]);
+        let mp4 = rel.ends_with(".m4a");
+        let ref_rel = format!("ref/{}.s16", rel.replace('/', "_"));
+        let rf = g.path(&ref_rel)?;
+        let frames = frames_of(src)?;
+        let cut = if mp4 { s(&["-af", &format!("atrim=end_sample={frames}")]) } else { Vec::new() };
+        ffmpeg(
+            &[s(&["-i"]), vec![p(&out)], cut, s(&["-f", "s16le", "-c:a", "pcm_s16le"]), vec![p(&rf)]]
+                .concat(),
+        )?;
+        let kind = if noise { "s16~" } else { "s16" };
+        let frames = if mp4 { frames.to_string() } else { "-".into() };
+        writeln!(g.manifest, "{rel}\t{ref_rel}\t{kind}\tok\t{frames}")?;
+        g.files += 1;
+        Ok(())
+    };
+    let music = g.source(Sig::Music, 44100, 2, 4.0, 16)?;
+    let mix = g.source(Sig::Mix, 44100, 2, 4.0, 16)?;
+    let flat = ["-aac_pns", "0"];
+    for (name, src) in [("music", &music), ("mix", &mix)] {
+        for kbps in ["64k", "128k", "256k"] {
+            let args = [&["-b:a", kbps][..], &flat].concat();
+            add(g, src, &format!("aac/mp4/{name}_{kbps}.m4a"), &args)?;
+            add(g, src, &format!("aac/adts/{name}_{kbps}.aac"), &args)?;
+        }
+        add(g, src, &format!("aac/mp4/{name}_noise_96k.m4a"), &["-b:a", "96k", "-movflags", "+faststart"])?;
+        for (tool, args) in [
+            ("ms", ["-aac_ms", "1", "-aac_is", "0", "-aac_tns", "0"]),
+            ("is", ["-aac_ms", "0", "-aac_is", "1", "-aac_tns", "0"]),
+            ("tns", ["-aac_ms", "0", "-aac_is", "0", "-aac_tns", "1"]),
+        ] {
+            let args = [&["-b:a", "96k"][..], &flat, &args].concat();
+            add(g, src, &format!("aac/adts/{name}_{tool}.aac"), &args)?;
+        }
+    }
+    for (rate, ch) in [
+        (96000, 2),
+        (88200, 1),
+        (64000, 2),
+        (48000, 2),
+        (32000, 1),
+        (24000, 2),
+        (22050, 1),
+        (16000, 1),
+        (11025, 1),
+        (8000, 1),
+    ] {
+        let src = g.source(Sig::Music, rate, ch, 2.0, 16)?;
+        add(g, &src, &format!("aac/mp4/music_{rate}_{ch}.m4a"), &flat)?;
+    }
+    for sig in [Sig::Silence, Sig::Impulse, Sig::Square, Sig::Noise, Sig::Sweep] {
+        let src = g.source(sig, 44100, 2, 2.0, 16)?;
+        add(g, &src, &format!("aac/mp4/{}.m4a", sig.name()), &flat)?;
+    }
+    let six = g.dir.join("src/six_48000.wav");
+    let out = g.path("aac/mp4/six_48000.m4a")?;
+    ffmpeg(&[s(&["-i"]), vec![p(&six)], s(&["-c:a", "aac"]), vec![p(&out)]].concat())?;
+    g.refuse("aac/mp4/six_48000.m4a")?;
+    Ok(())
+}
+
+/// The streams the conformance crate generates (`aacgen`, `alacgen`), with
+/// ffmpeg's decode as the reference.
+fn generated(g: &mut Gen) -> Result<()> {
+    let out = conformance().arg("gen").arg(&g.dir).output().context("run the stream generator")?;
+    if !out.status.success() {
+        bail!("stream generator: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let Some((rel, kind)) = line.split_once('\t') else { bail!("bad generator line: {line}") };
+        let f = kind.trim_end_matches('~');
+        let ref_rel = format!("ref/{}.{f}", rel.replace('/', "_"));
+        let rf = g.path(&ref_rel)?;
+        ffmpeg(
+            &[
+                s(&["-i"]),
+                vec![p(&g.dir.join(rel))],
+                s(&["-f", &format!("{f}le"), "-c:a", &format!("pcm_{f}le")]),
+                vec![p(&rf)],
+            ]
+            .concat(),
+        )?;
+        writeln!(g.manifest, "{rel}\t{ref_rel}\t{kind}\tok\t-")?;
+        g.files += 1;
+    }
+    Ok(())
+}
+
+/// Apple Lossless in MP4 from ffmpeg's encoder: depths, rates, orders,
+/// signals that make it write plain frames, `moov` before and after the
+/// media, 24-bit frames larger than the firmware's 16 KiB ring.
+fn alac(g: &mut Gen) -> Result<()> {
+    use Ref::{S16, S32};
+    let enc = |extra: &[&'static str]| -> Vec<&'static str> { [&["-c:a", "alac"][..], extra].concat() };
+    let music = g.source(Sig::Music, 44100, 2, 4.0, 16)?;
+    let mix = g.source(Sig::Mix, 44100, 2, 4.0, 16)?;
+    let deep = g.source(Sig::Mix, 48000, 2, 3.0, 24)?;
+    g.ff(&music, "alac/music_44100_2.m4a", &enc(&["-movflags", "+faststart"]), S16, true)?;
+    g.ff(&mix, "alac/mix_44100_2.m4a", &enc(&[]), S16, true)?;
+    for (lo, hi) in [("1", "1"), ("4", "4"), ("5", "7"), ("8", "8"), ("30", "30")] {
+        let orders = ["-min_prediction_order", lo, "-max_prediction_order", hi];
+        g.ff(
+            &mix,
+            &format!("alac/order{lo}_{hi}.m4a"),
+            &[&["-c:a", "alac"][..], &orders].concat(),
+            S16,
+            true,
+        )?;
+    }
+    g.ff(&deep, "alac/mix24_48000_2.m4a", &enc(&["-sample_fmt", "s32p"]), S32, true)?;
+    let noise = g.source(Sig::Noise, 96000, 2, 2.0, 24)?;
+    g.ff(&noise, "alac/noise24_96000_2.m4a", &enc(&["-sample_fmt", "s32p"]), S32, true)?;
+    for (rate, ch, bits) in [(8000, 1, 16), (22050, 1, 16), (32000, 2, 16), (88200, 1, 24), (96000, 2, 24)] {
+        let src = g.source(Sig::Music, rate, ch, 2.0, bits)?;
+        let (args, r) = if bits == 24 { (enc(&["-sample_fmt", "s32p"]), S32) } else { (enc(&[]), S16) };
+        g.ff(&src, &format!("alac/music{bits}_{rate}_{ch}.m4a"), &args, r, true)?;
+    }
+    for sig in [Sig::Silence, Sig::Impulse, Sig::Square, Sig::Noise, Sig::Sweep] {
+        let src = g.source(sig, 44100, 2, 2.0, 16)?;
+        g.ff(&src, &format!("alac/{}.m4a", sig.name()), &enc(&[]), S16, true)?;
+    }
+    let six = g.dir.join("src/six_48000.wav");
+    let out = g.path("alac/six_48000.m4a")?;
+    ffmpeg(&[s(&["-i"]), vec![p(&six)], s(&["-c:a", "alac"]), vec![p(&out)]].concat())?;
+    g.refuse("alac/six_48000.m4a")?;
+    Ok(())
+}
+
 /// A stereo music-like test signal quantised to `valid` bits, stored
 /// left-justified in `container`-bit samples of a WAVE_FORMAT_EXTENSIBLE
 /// file (no tool here writes such files).
@@ -991,7 +1319,11 @@ fn gapless(g: &mut Gen) -> Result<()> {
     let codecs: &[(&str, &str, &[&str], bool)] = &[
         ("flac", "flac", &["-c:a", "flac"], true),
         ("wav", "wav", &["-c:a", "pcm_s16le"], true),
+        ("alac", "m4a", &["-c:a", "alac"], true),
+        ("wavpack", "wv", &["-c:a", "wavpack"], true),
+        ("ape", "ape", &[], true),
         ("mp3", "mp3", &["-c:a", "libmp3lame", "-b:a", "192k"], false),
+        ("aac", "m4a", &["-c:a", "aac", "-b:a", "160k", "-aac_pns", "0"], false),
         ("vorbis", "ogg", &["-c:a", "libvorbis", "-q:a", "5"], false),
     ];
     for &(name, ext, args, exact) in codecs {
@@ -1000,13 +1332,20 @@ fn gapless(g: &mut Gen) -> Result<()> {
         for (k, w) in wavs.iter().enumerate() {
             let rel = format!("gapless/{name}_part{k}.{ext}");
             let out = g.path(&rel)?;
-            ffmpeg(&[s(&["-i"]), vec![p(w)], s(args), vec![p(&out)]].concat())?;
+            if ext == "ape" {
+                // ffmpeg only decodes it.
+                tool("mac", &[p(w), p(&out), "-c2000".into()])?;
+            } else {
+                ffmpeg(&[s(&["-i"]), vec![p(w)], s(args), vec![p(&out)]].concat())?;
+            }
             let rref = format!("gapless/{name}_part{k}.s16");
+            // ffmpeg plays the padding at the end of an AAC file.
+            let cut = format!("atrim=end_sample={}", frames_of(w)?);
             ffmpeg(
                 &[
                     s(&["-i"]),
                     vec![p(&out)],
-                    s(&["-f", "s16le", "-c:a", "pcm_s16le"]),
+                    s(&["-af", &cut, "-f", "s16le", "-c:a", "pcm_s16le"]),
                     vec![p(&g.dir.join(&rref))],
                 ]
                 .concat(),
@@ -1096,6 +1435,10 @@ fn seed_fuzz_corpus(target: &str, corpus_dir: &Path, out: &Path) -> Result<()> {
         "vorbis" | "ogg" => &["vorbis/"],
         "opus" => &["opus/"],
         "speex" => &["speex/"],
+        "aac" => &["aac/adts/"],
+        "mp4" => &["aac/mp4/", "alac/"],
+        "wavpack" => &["wavpack/"],
+        "ape" => &["ape/"],
         "meta" => &["mp3/", "flac/", "wav/"],
         _ => &[""],
     };
@@ -1177,6 +1520,10 @@ fn codec_seeds(target: &str, corpus: &Path, out: &Path) -> Result<usize> {
         "vorbis" => (&["vorbis/"], &[0, 0, 0]),
         "opus" => (&["opus/"], &[0, 0, 0]),
         "speex" => (&["speex/"], &[0, 0, 0]),
+        "aac" => (&["aac/adts/"], &[0, 0, 0]),
+        "mp4" => (&["aac/mp4/", "alac/"], &[0, 0, 0]),
+        "wavpack" => (&["wavpack/"], &[0, 0, 0]),
+        "ape" => (&["ape/"], &[0, 0, 0]),
         "decode_any" => (&[""], &[0, 0, 0]),
         "ogg" => (&["vorbis/", "opus/", "speex/"], &[0]),
         "meta" => (&["mp3/", "flac/", "wav/", "aiff/"], &[0]),
@@ -1242,7 +1589,7 @@ fn fuzz_seeds() -> Result<String> {
         }
     }
     // The other targets' seeds come from their crates' tests.
-    let tests: [(&str, &str); 17] = [
+    let tests: [(&str, &str); 18] = [
         ("orpheus-otp", "fuzz_corpus"),
         ("orpheus-bt", "fuzz_corpus"),
         ("orpheus-usb", "fuzz_corpus"),
@@ -1260,6 +1607,7 @@ fn fuzz_seeds() -> Result<String> {
         ("orpheus-tts", "fuzz_corpus"),
         ("orpheus-midi", "fuzz_corpus"),
         ("orpheus-fm", "fuzz_corpus"),
+        ("orpheus-ir", "fuzz_corpus"),
     ];
     for (pkg, test) in tests {
         run(cargo()
@@ -1274,7 +1622,7 @@ fn fuzz_seeds() -> Result<String> {
 // Code size on the device target
 
 /// Codec crates measured by `codec-size`.
-const SIZE_CRATES: [&str; 10] = [
+const SIZE_CRATES: [&str; 13] = [
     "orpheus-audio",
     "orpheus-codec-wav",
     "orpheus-codec-mp3",
@@ -1283,6 +1631,9 @@ const SIZE_CRATES: [&str; 10] = [
     "orpheus-codec-vorbis",
     "orpheus-codec-opus",
     "orpheus-codec-speex",
+    "orpheus-mp4",
+    "orpheus-codec-aac",
+    "orpheus-codec-alac",
     "orpheus-meta",
     "orpheus-player",
 ];

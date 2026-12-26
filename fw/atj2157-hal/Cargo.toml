@@ -11,14 +11,27 @@ publish = false
 # firmware enables it: small images (the ymon payloads) have no room for
 # the profiler's code and state.
 prof = []
+# PG-4: the pager behind MemManage (`pager::init`). An image that pages
+# nothing records every MemManage as a crash and does not carry the
+# pager's code and tables: the ymon payloads run in 6 KiB.
+paging = []
 # PG-2: cold code in the rodata window and the trampoline that runs an
 # instruction whose constant shares its physical line (`pager`,
 # `orpheus_pager::bounce`). Only the firmware enables it: without it such a
 # fault is fatal, as before PG-2, and the payloads keep their room.
-cold-code = []
-# UAC-0 (M16): isochronous endpoints (`usb::iso`). Not measured on the
-# player: only the bring-up image `uac` and the firmware's `usb-audio`
-# feature (off) enable it; without it `usb` compiles as before.
+cold-code = ["paging"]
+# PG-4: calls into code banks and their gates (`pager`, 02 §3.7). As
+# `cold-code`: the firmware only; without it a fetch at a bank's link
+# address is fatal, and the payloads keep their room.
+code-banks = ["paging"]
+# PG-4: the page store is in RAM (`pager::init` takes its address) and the
+# last jump into a bank is kept: the bring-up image `bankjump` only, which
+# runs the real handler without anything on the NOR.
+bank-probe = ["code-banks"]
+# UAC-0 (M16): isochronous endpoints (`usb::iso`). Measured on the
+# player by the bring-up image (01 §9 U-USB-12). Only that image and the
+# firmware's `usb-audio` feature (off) enable it; without it `usb`
+# compiles as before.
 usb-iso = []
 
 [dependencies]

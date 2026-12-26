@@ -94,6 +94,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bringup-bankjump"
+version = "0.1.0"
+dependencies = [
+ "atj2157-hal",
+ "embassy-executor",
+ "embassy-sync",
+ "embassy-time",
+ "orpheus-pager",
+ "orpheus-proto",
+ "static_cell",
+]
+
+[[package]]
 name = "bringup-charge"
 version = "0.1.0"
 dependencies = [
@@ -676,12 +689,14 @@ dependencies = [
  "orpheus-img",
  "orpheus-index",
  "orpheus-input",
+ "orpheus-jack",
  "orpheus-library",
  "orpheus-meta",
  "orpheus-midi",
  "orpheus-otp",
  "orpheus-pager",
  "orpheus-player",
+ "orpheus-playlist",
  "orpheus-power",
  "orpheus-proto",
  "orpheus-rec",
@@ -871,6 +886,8 @@ dependencies = [
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-ir",
+ "orpheus-jack",
  "orpheus-otp",
  "orpheus-power",
  "orpheus-rec",
@@ -898,6 +915,30 @@ dependencies = [
 [[package]]
 name = "orpheus-bt"
 version = "0.1.0"
+
+[[package]]
+name = "orpheus-codec-aac"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-mp4",
+]
+
+[[package]]
+name = "orpheus-codec-alac"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-mp4",
+]
+
+[[package]]
+name = "orpheus-codec-ape"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "orpheus-audio",
+]
 
 [[package]]
 name = "orpheus-codec-flac"
@@ -949,22 +990,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-codec-wavpack"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "orpheus-audio",
+]
+
+[[package]]
 name = "orpheus-codecs"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-aac",
+ "orpheus-codec-alac",
+ "orpheus-codec-ape",
  "orpheus-codec-flac",
  "orpheus-codec-mp3",
  "orpheus-codec-opus",
  "orpheus-codec-speex",
  "orpheus-codec-vorbis",
  "orpheus-codec-wav",
+ "orpheus-codec-wavpack",
+ "orpheus-mp4",
 ]
 
 [[package]]
 name = "orpheus-dsp"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "orpheus-audio",
 ]
 
@@ -1005,6 +1060,21 @@ name = "orpheus-input"
 version = "0.1.0"
 
 [[package]]
+name = "orpheus-ir"
+version = "0.1.0"
+dependencies = [
+ "orpheus-jack",
+]
+
+[[package]]
+name = "orpheus-jack"
+version = "0.1.0"
+dependencies = [
+ "orpheus-dsp",
+ "orpheus-synth",
+]
+
+[[package]]
 name = "orpheus-library"
 version = "0.1.0"
 dependencies = [
@@ -1029,6 +1099,13 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "orpheus-synth",
+]
+
+[[package]]
+name = "orpheus-mp4"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
 ]
 
 [[package]]
@@ -1061,6 +1138,14 @@ version = "0.1.0"
 dependencies = [
  "orpheus-fs",
  "orpheus-proto",
+]
+
+[[package]]
+name = "orpheus-playlist"
+version = "0.1.0"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-meta",
 ]
 
 [[package]]
@@ -1139,6 +1224,7 @@ dependencies = [
  "embassy-futures",
  "embassy-usb",
  "embassy-usb-driver",
+ "orpheus-dsp",
  "orpheus-fs",
  "orpheus-proto",
 ]

@@ -104,6 +104,32 @@ impl CrateSizes {
     }
 }
 
+/// Whole pages of the code window beside the banks that new common code can
+/// take: those free, and those with `[cold]` code that pagelink brought back.
+pub fn common_pages_free(l: &crate::pagelink::Layout) -> u32 {
+    l.pages.code_room / orpheus_pager::PAGE_SIZE
+}
+
+/// The common code pages: in use, in the window beside the banks, free.
+pub fn common_line(l: &crate::pagelink::Layout) -> String {
+    let (max, free) = (l.pages.code_max, common_pages_free(l));
+    format!("  common code pages: {} of {max} needed, {free} free", max.saturating_sub(free))
+}
+
+/// The slot's use and the room left in it (the image is header, resident
+/// part and page store; `budgets.toml` `slot_bytes_*`).
+pub fn slot_line(l: &crate::pagelink::Layout) -> String {
+    let key = if l.slot.layout == "full" { "slot_bytes_full" } else { "slot_bytes_dual" };
+    match budgets().ok().and_then(|b| budget(&b, "firmware", key)) {
+        Some(max) => format!(
+            "  slot: {} of {max} B, room {} B",
+            l.slot.bytes,
+            i64::try_from(max).unwrap_or(i64::MAX) - i64::from(l.slot.bytes)
+        ),
+        None => format!("  slot: {} B", l.slot.bytes),
+    }
+}
+
 fn paged_report(l: &Layout) -> Vec<String> {
     let mut by_crate: BTreeMap<&str, CrateSizes> = BTreeMap::new();
     for s in &l.sections {
@@ -180,6 +206,8 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             "  room for code             {:>8} bytes (code window free {}, [cold] back {}, rodata free {})",
             l.pages.code_room, l.pages.code_free, l.pages.cold_back, l.pages.rodata_free
         ));
+        log(&slot_line(l));
+        log(&common_line(l));
         for line in paged_report(l) {
             log(&line);
         }
@@ -221,6 +249,24 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             {
                 fails.push(format!("{what} {val} > budget {max}"));
             }
+        }
+        if !is_bringup
+            && let (Some(min), Some(max)) =
+                (budget(&b, "firmware", "slot_room_min_bytes"), budget(&b, section, slot_key))
+            && u64::from(l.slot.bytes) + min > max
+        {
+            fails.push(format!(
+                "slot room {} B < slot_room_min_bytes {min}",
+                max.saturating_sub(u64::from(l.slot.bytes))
+            ));
+        }
+        // PG-4: the pages beside the bank window are what every feature
+        // shares, in a bank or not.
+        if !is_bringup
+            && let Some(min) = budget(&b, "firmware", "common_pages_free_min")
+            && u64::from(common_pages_free(l)) < min
+        {
+            fails.push(format!("{} < common_pages_free_min {min}", common_line(l).trim()));
         }
         // PG-3: the code window filled silently until a package no longer
         // fit (128/128 pages, 2026-11-28). A floor on the room for code.

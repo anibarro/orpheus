@@ -13,10 +13,12 @@ No. Music, Files, Now Playing, MIDI files, Pictures, Radio, Bluetooth
 audio, the games, Books and Settings run on the player every day; the
 Recorder, Steps, Stopwatch, the Authenticator, USB Drive and the screen
 reader run there but wait for a person's check of some functions. The
-[manual's app table](README.md#apps) says which is which. Playlists, the
-Bluetooth presenter remote, a USB sound card and reading books aloud are
-planned. Nothing has been released yet. [STATUS.md](../STATUS.md) is the
-detailed log, and the [changelog](../../CHANGELOG.md) summarises it.
+[manual's app table](README.md#apps) says which is which. Playlists
+are new and not yet checked on the player. The Bluetooth
+presenter remote and a USB sound card are planned; reading books aloud is
+built and waits for its first check on a player. Nothing has been released
+yet. [STATUS.md](../STATUS.md) is the detailed log, and the
+[changelog](../../CHANGELOG.md) summarises it.
 
 ## Can I try it without a player?
 
@@ -51,7 +53,8 @@ it needs (saved games and bookmarks are lost).
 
 MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI files (`.mid`,
 `.midi`, `.kar`, `.rmi`), which the player's own synthesiser plays with its own set of
-instruments. AAC, ALAC, WavPack and APE are planned.
+instruments. AAC, ALAC, WavPack and APE are new and not yet checked on the
+player.
 
 ## Does the battery last as long as with the original firmware?
 

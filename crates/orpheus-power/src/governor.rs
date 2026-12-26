@@ -286,6 +286,15 @@ pub const fn track_floor(d: Decoding, rate: u32) -> u8 {
     }
 }
 
+/// A codec track's floor at a playback speed (`percent`; AU-6): above 1×
+/// the decoder makes up to twice the sound a second and the time stretch
+/// adds its searches (≤ 15 % of 48 MHz), one level more; at 1× and slower
+/// the track's own.
+#[must_use]
+pub const fn tempo_floor(track: u8, percent: u16) -> u8 {
+    if percent > 100 && track < 4 { track + 1 } else { track }
+}
+
 /// The audio task's clock floor (0 Base, 1 Mid, 2 High, 3 Turbo, 4 Max:
 /// [`Level::from_floor`]): the track's (`track`, the codec's or the
 /// synth's), at least Mid while the DSP chain works — **none while the
@@ -736,6 +745,9 @@ mod tests {
         assert_eq!(track_floor(Light, 48_000), 0);
         assert_eq!(track_floor(Light, 44_100), 0);
         assert_eq!(track_floor(Paged, 44_100), 2);
+        // Playback speed: one level more above 1×.
+        assert_eq!([50, 100, 110, 200].map(|p| tempo_floor(track_floor(Paged, 44_100), p)), [2, 2, 3, 3]);
+        assert_eq!((tempo_floor(4, 200), tempo_floor(0, 125)), (4, 1));
         assert_eq!(audio_floor(track_floor(Blocky, 96_000), false, false, false), 2);
         assert_eq!(audio_floor(track_floor(Blocky, 96_000), false, true, false), 0);
     }

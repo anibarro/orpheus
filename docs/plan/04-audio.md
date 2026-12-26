@@ -181,8 +181,8 @@ are budgets to design against and are replaced by measured numbers in
 | A | Speex (Ogg) | 12 KiB | Narrow/wide/ultra-wide band |
 | B | AAC-LC (MP4/M4A, ADTS) | 40 KiB | No SBR/PS in v1 (HE-AAC plays its LC core at half rate) |
 | B | ALAC (MP4) | 40 KiB | Block ≤ 4096 |
-| B | WavPack (lossless and hybrid lossy) | 24 KiB | |
-| B | Monkey's Audio (APE) | 40 KiB | Fast, Normal, High levels; Extra High/Insane refused (CPU) |
+| B | WavPack (lossless and hybrid lossy) | 5.5 KiB (budget 24) | Built (AU-11, §4.6); no `.wvc`, DSD or more than 2 channels |
+| B | Monkey's Audio (APE) | 9 KiB + 4 B per APE frame, at most 25 KiB (budget 40) | Built (AU-11, §4.6): Fast, Normal, High levels, version 3.99 on; Extra High/Insane refused (CPU) |
 | C | WMA Standard | — | Only if a permissively licensed reference can be ported; the stock firmware has it, so parity is desirable but not required |
 | C | Tracker modules (MOD, S3M, XM) | file size | Files that fit the arena only |
 | C | CUE sheets, `.m3u/.m3u8`, `.pls` | — | Index and playlist formats, not codecs |
@@ -210,10 +210,10 @@ starting points:
 | Vorbis | Tremor (low-memory branch) | BSD-3 |
 | Opus | libopus fixed-point decoder (RFC 6716) | BSD-3 |
 | Speex | libspeex fixed-point decoder | BSD-3 |
-| AAC-LC | ISO reference behaviour; Symphonia's decoder as Rust prior art | MPL-2.0 (file-level copyleft; decide per D-1) |
+| AAC-LC | ISO 14496-3's behaviour (AU-10); code books and band tables from the VisualOn AAC encoder | Apache-2.0 |
 | ALAC | Apple ALAC | Apache-2.0 |
-| WavPack | WavPack "tiny decoder" | BSD-3 |
-| APE | Monkey's Audio SDK (check current licence terms before use) | to verify |
+| WavPack | WavPack 5.8.1 (the library the "tiny decoder" is cut from) | BSD-3 |
+| APE | Monkey's Audio SDK 13.73 | BSD-3 (checked 2026-12-25 in its `License.txt` and on its site; another version's own text would have to be checked) |
 
 Crates the research found that may save the porting work (all young; adopt
 only after they pass our tests inside the fixed arena): `nanomp3-core` or
@@ -271,6 +271,93 @@ embedded USLT/`LYRICS`. Album art: embedded picture, else `cover.jpg`,
 `folder.jpg`, `front.jpg`, `AlbumArt*.jpg` in the file's directory; decoded
 once to a 56 × 56 RGB565 thumbnail cached under `.orpheus/cache/art/`.
 
+### 4.5 MP4, AAC-LC and ALAC (as built, AU-10, 2026-12-25)
+
+**Stages.** The probe knows MP4 files (`Format::Mp4`) and raw AAC frames
+(`Format::Adts`, two headers in a row). An MP4 file has one stage more than
+the others: `orpheus_mp4::Head::step` walks the boxes before `inspect` and
+asks its caller for bytes (`NeedData`) or another place in the file
+(`Goto`), so `moov` may lie before or after the media and nothing of it is
+buffered. Its result, `Mp4Track` (codec, configuration, table places,
+trimming), goes to the decoder in `ContainerInfo::mp4`. Decoders may answer
+`Step::Goto(offset)`: the source moves there and calls again.
+
+**Tables.** `orpheus_mp4::Track` keeps two windows of the sample tables in
+the arena (256 chunks, 256 sizes; about 3 KiB) and visits the tables again
+when one runs out. While frames end where the table says and chunks follow
+each other, sizes are not read, so that a song in one piece costs one visit;
+after a damaged frame they are, so that only that frame is lost. `stco` and
+`co64`, constant and listed sizes, QuickTime sample descriptions. Fragmented
+files are refused.
+
+**Gapless.** `iTunSMPB`, else the edit list, else the samples' playing time
+(ALAC's short last frame). Raw AAC has no such information and plays whole.
+
+**AAC-LC** (`orpheus-codec-aac`): all of the LC syntax in mono and stereo at
+the twelve rates from 8 to 96 kHz, 1024-sample frames. HE-AAC plays its core.
+Refused: Main, SSR, LTP, 960-sample frames, more than two channels; a
+coupling channel makes its frame undecodable. Single-precision floats. The
+overlap is kept as half a DCT-IV per channel, unfolded when the next frame
+needs it. The seed of the noise bands comes from the frame number, so that a
+seek plays the same samples as playing through. Intensity bands under the
+"all bands" mask are phase-inverted like those with a mask bit of their own:
+the specification's text was not at hand to settle this; ffmpeg writes and
+plays it so.
+
+**ALAC** (`orpheus-codec-alac`): 16, 20 and 24 bits, mono and stereo, frames
+of up to 4096 samples. A 24-bit stereo frame may exceed the firmware's
+16 KiB ring, so the decoder stops and goes on inside a frame, 256 samples at
+a time. Refused: 32 bits, more channels, longer frames.
+
+**Memory.** Everything is in the arena: AAC 33,476 B (stereo, MP4) or
+30,404 B (ADTS), ALAC 36,864 B; all below the 40 KiB of §4.1.
+
+**Conformance** (against ffmpeg, `cargo xtask test codecs`): ALAC bit-exact.
+AAC: rms error at most −100 dBFS and 16 LSB (measured: −114 dBFS or better;
+1 LSB, but 9 LSB in one generated stream whose noise shaping filter runs to
+nine times full scale); files with noise bands have random values, so there
+the level of each band down to 50 dB below the loudest must be within 1 dB. Besides
+ffmpeg's own encoder, two generators write streams that use all of the
+syntax at random (`conformance/src/aacgen.rs`, `alacgen.rs`), since that
+encoder leaves out pulses, mixed window shapes, most predictor orders and
+20 bits.
+
+### 4.6 As built: WavPack and Monkey's Audio (AU-11, 2026-12-25)
+
+`crates/codecs/wavpack` and `crates/codecs/ape`, rewritten in Rust from the
+two BSD-3 references (§4.2), without `unsafe` and allocation. Host only so
+far: nothing here was measured on the player.
+
+* **No block or frame is buffered.** A WavPack block and an APE frame can be
+  larger than the 16 KiB stream ring (an APE frame of High at 44.1 kHz is
+  6.7 s of audio, about 700 KB). Both decoders decode parts of at most 512
+  sample frames and keep the entropy coder's state between parts. They wait
+  for 1 KiB (or the end) before a part and ask for 4 KiB.
+* **WavPack**: every lossless mode, hybrid without `.wvc`, mono, stereo,
+  joint, false stereo; 8–24 bits bit-exact. **Floats and 32-bit integers are
+  converted** to 24 significant bits (the output path has no more), so the
+  extension stream is not read. DSD, more than two channels and streams
+  before 4.02 are refused. The blocks' CRC is checked over the decoded
+  samples; a damaged block is reported after it has played. Seeks go by
+  interpolation over the block headers (no index is needed), then by
+  decoding from the block's start.
+* **Monkey's Audio**: Fast, Normal and High of version 3.99 on. The seek
+  table is kept in the arena, 4,096 entries at most (every second, third…
+  frame of longer files). A seek decodes from its frame's start. Each
+  frame's CRC is checked. Extra High and Insane are refused as
+  `Unsupported::Compression(level)`: the player shows "APE level too high"
+  and goes on with the next track.
+* **24-bit APE files of versions 5.01 to 8.51** added the predictions up in
+  64 bits, all others in 32 bits that wrap; the header does not tell them
+  apart. The SDK decodes a frame again when its checksum fails; a stream
+  cannot. 32 bits are assumed until a value out of range or a checksum says
+  otherwise, so of such a file the first frame whose sums overflow (loud
+  treble only) is noise and the rest is right. No such file was at hand:
+  the test encoder writes both kinds, and `mac` 12.63 decodes both exactly.
+* **Clock floor**: WavPack as FLAC (Mid), APE High. This is an estimate from
+  the operation counts (about 1,000 cycles per stereo frame for
+  `wavpack -hh`, 1,700 for `mac -c3000`), to be replaced by a measurement.
+
 ## 5. DSP, recording and radio audio
 
 ### 5.1 DSP stages (each inserted only when enabled)
@@ -293,11 +380,84 @@ once to a 56 × 56 RGB565 thumbnail cached under `.orpheus/cache/art/`.
 §7.1), driven by Settings › Sound › Fade on pause. The firmware decodes on
 after a pause until the fade is done, lets the faded end play out
 (`PcmOut::finish`) and then stops the DAC; `status` `fade=` is the last
-pause's fade (60, or 0 when it stopped at once). Fades around seek, skip and
-underrun are not built. The key click (`orpheus_dsp::click`) is mixed into
-each piece after the chain only while it sounds. Speed (the WSOLA row) is
-not built: Now Playing's Speed has no effect (05 §7.1 "As built
-(VER-13)").
+pause's fade (60, or 0 when it stopped at once). The key click
+(`orpheus_dsp::click`) is mixed into each piece after the chain only while
+it sounds.
+
+**As built (AU-6, 2026-12-25; host-tested, not yet run on a player).** The
+decimator and the dither were already there and in the firmware's chain;
+speed, the other fades and the Levels tap are new.
+
+* **Speed** (`orpheus_dsp::stretch::Stretch`): WSOLA, after Verhelst and
+  Hermans (ICASSP 1993), our own derivation. Exactly 4,096 B of state. A cut
+  every 17 ms with a 3 ms overlap, placed by a search over 18 ms (16.9 ms at
+  44.1 kHz stereo, 15.0 ms at 48 kHz stereo: what the state holds). A cut
+  waits for an onset to pass, so that a transient is neither skipped nor
+  played twice. At 1× the samples are the source's.
+  Host measurements (`crates/orpheus-dsp/tests/stretch.rs`), 0.5× to 2×:
+
+  | What | Measured |
+  |---|---|
+  | Pitch of tones ≥ 60 Hz (44.1 kHz), ≥ 80 Hz (48 kHz stereo) | within 0.8 cents |
+  | THD+N of those tones | −21 to −93 dB |
+  | Below that | warbles: 60 Hz at 48 kHz stereo and 2×, +34 cents, −13 dB; 50 Hz worse |
+  | Level | tones within 0.1 dB, music 0.02 dB, voice −0.25 dB at 2×; peaks never above the source's |
+  | Length over a minute | −30 to +6 ms; the reported place within 0.9 frame |
+  | Clicks lost, of 40 | 0 up to 1.5×, 1 at 2× |
+  | Clicks heard twice, of 40 | 5 at 0.5×, 1 at 0.75× and 0.9× |
+  | Estimated cost, of 48 MHz | 44.1 kHz stereo 1.5–13.8 % (16–150 cycles a frame), 48 kHz stereo ≤ 14.6 %, 44.1 kHz mono ≤ 10.8 % |
+
+  The cost is a cycle model (`orpheus_dsp::cost`), not a measurement on the
+  M4. Decoding at 2× also costs twice as much a second; the governor's floor
+  is one level higher above 1× (`governor::tempo_floor`). A decoder that
+  still does not keep up (Monkey's Audio at High by the estimate of §4.3,
+  files of 96 kHz) plays the rest of its track at 1×, and only then is the
+  track given up as too slow (`orpheus_audio::pcm::too_slow`; fw `slower`).
+* **Where the state lives**: at the end of the decoder arena's spare part
+  (`stretch::room`, `pool::Beside::claim_end`, fw `audio/tempo.rs` `state`), no static RAM. It takes
+  what is free up to 4,096 B, aligned to 4, and works from **2,336 B** up.
+  Needs of the decoders on the player, of an arena of 64,416 B of which file
+  I/O keeps 2,048 B:
+
+  | Decoder | Needs | State |
+  |---|---|---|
+  | MP3 | 21,102 B | 4,096 B |
+  | FLAC, stereo, blocks of 4,608 | 38,413 B | 4,096 B |
+  | Vorbis q10 | 55,140 B | 4,096 B |
+  | Opus, stereo | 60,032 B | 2,336 B, packed; none in a firmware with `playlists`, whose state takes 2,312 B of the arena |
+  | FLAC, stereo, blocks of 7,311 to 7,602 | 60,037 to 62,365 B | refused |
+  | A Vorbis file whose set-up needs 60,033 to 62,368 B | | refused |
+  | WavPack, any file | 5,444 B | 4,096 B |
+  | Monkey's Audio, by its length | 9,176 B to about 25 KiB | 4,096 B |
+  | AAC in MP4; ALAC | 33,476 B; 36,864 B | 4,096 B |
+  | MIDI | the whole pool | refused |
+
+  (FLAC or Vorbis files that need more do not open at all.) Refused: the
+  track plays at 1× and the menu shows 1.0×.
+* **The small state** keeps stereo as the mean of the channels in 16 bits and
+  their difference in 8 (logarithmic), once for two frames; 48 kHz then has
+  12.8 ms to search. Host figures against the full state, 0.75× to 2×:
+  voices of 75 to 250 Hz join as well within 1.1 dB; equal channels are
+  exact; the difference of others has an error of −52 dB of the music and
+  loses its treble above about 10 kHz; at most 18.1 % of 48 MHz (2×, above the
+  15 % aimed at; Opus runs at 144 MHz or more). Keeping whole samples left
+  9.9 ms (voices below 100 Hz up to 8 dB rougher), half the side again gained
+  1 dB at 75 Hz for half the stereo bandwidth.
+* **Feature `speed`** of the firmware is **off by default** until PG-4 is
+  in (2026-12-25): with read aloud and RAM-1 the room for code falls below
+  its floor (sizes in docs/status-inbox/AU-6.md). Without it the menus do
+  not offer Speed; the simulator and the web player have it. The fades and
+  the silence after an underrun do not depend on it. `cargo clippy -p
+  firmware --features speed` keeps it building.
+* **Fades** (`orpheus_audio::pcm::Edge`): a seek and a skip fade what the
+  ring still holds out over 10 ms and the new sound in over 10 ms. An
+  underrun decays over 5 ms to silence and fades back in; the DMA interrupt
+  silences each half it has played, so a late decoder no longer repeats the
+  ring's last lap (`regress_underrun_replayed_the_last_lap`).
+* **Levels** (`orpheus_dsp::spectrum`): read from the PCM ring when the view
+  draws, at most every 66 ms and only while it shows, so the audio path does
+  no work for it. Peaks of 64 ms per channel, a 256-point FFT into 16 bands,
+  0–255 for −60 to 0 dBFS, and hold marks.
 
 Fixed point first; the FPU where the benchmark says so. The DAC path itself
 has no EQ, tone or rate-conversion hardware (audio.md §7), but the SoC has an
@@ -457,6 +617,59 @@ only a window is in RAM. Shuffle is a keyed permutation of the index range
 (a 4-round Feistel network with cycle walking), so any queue length shuffles
 with O(1) memory, "previous" works exactly, and the order survives a restart
 via the stored seed. "Play next" and "Add to queue" edit the file.
+
+### 6.6 Playlists
+
+**As built (AU-12/UI-4b, 2026-12-25; host, simulator; in the firmware the
+feature `playlists`, on since package PG-4; not
+run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
+
+* **Formats** (`scan`): `.m3u`/`.m3u8` (extended or not), `.pls` (its
+  entries in the order they stand), `.cue` (a row per `TRACK` with its
+  `TITLE` and `INDEX 01`). Read through a 1 KiB window: a list is never in
+  RAM and no index of it is written; 48 marks (`Marks`) find any row again
+  (each entry marked up to 48, one in 32 at 1,500). A file over 4 MiB is
+  not read past that; a line longer than the window is an entry that is
+  missing.
+* **Paths** (`path`): relative to the list's folder or from the card's root;
+  `/` and `\`; a drive letter (`E:\Music\…`) is the card's root; `.`, `..`,
+  `file://` and `%20`. UTF-8 when the bytes are, else the Tag code page
+  (Settings › Playback). Web addresses, paths over 508 bytes and what the
+  player cannot play are rows shown as missing, and passed over.
+* **Which lists**: every `.m3u`, `.m3u8` and `.pls` in the card's visible
+  folders, at most 10 deep, by name; the first 64 found (Files opens the
+  others). CUE sheets are opened from Files only.
+* **Where the player's own lists live: `/Playlists/` in the card's root**,
+  as UTF-8 `.m3u8` with paths relative to it: `Favourites.m3u8` (made with
+  its first entry) and `Playlist 1.m3u8`, … Not in `/.orpheus/`, which §6
+  calls a cache that may be deleted at any time: these are the user's own
+  data, and other programs can play them. Automated tests on the player
+  switch to `/.orpheus/test/Playlists` first (`lists test on`), and then
+  nothing outside `/.orpheus/` can be changed or deleted.
+* **Writes** (`edit`): an entry is appended behind the end that the folder
+  entry states; a removal turns the entry's lines into comments where they
+  stand (no byte moves, the list keeps them); a new list never replaces a
+  file. A power cut at any write leaves the list as it was or as it should
+  be (`tests/desk.rs`, `tests/card.rs`: the power cut at every write, FAT32
+  and exFAT).
+* **Turns** (`desk`): one engine for all of it, driven by the simulator and
+  the firmware's card task (`src/playlists.rs`), in pieces of at most 4
+  sectors read, or 4 read and 11 written, as chores of their own kinds
+  (`job:lread`, `lwrite`, `lfolder`) that ask `piece_left` before each card
+  operation. A long action takes turns with a book's card work and lets an
+  alert through (`chore::books_first`, `Server::long_job`): a book read
+  aloud goes on. While the jack tools have the output it waits. Making
+  `/Playlists` zeroes one cluster (256 sectors on a card
+  with 128 KiB clusters) and is a kind of its own; it happens once per
+  card.
+* **A list as the queue**: the entries from 128 before the row asked for on,
+  until 256 tracks are there; missing ones take no place, and 1,024 entries
+  are tried at most. A track of a CUE sheet starts at its place
+  (`Command::StartAt`, before its file is opened): not where the file was
+  left, and not in the next track if the file is skipped.
+* **RAM**: 2.3 KB of state in the corner of the decoder arena no decoder
+  uses, after the library's build state; 2 KiB of the memory lent to a
+  chore during a step.
 
 ## 7. Picture decoding
 
@@ -843,6 +1056,8 @@ voice. **Off by default: it does not fit the code window** (below).
     a key click is dropped under it, an alert ends it; a block of music
     takes the DAC back (`begin_block` → `end_alone`), the speech not yet
     heard going on over the music.
+  * *over a computer* (the USB sound card, 06 §2.7): resampled as over
+    music, laid over the stream's ring 3 ms ahead of the DAC.
 * **Stops.** `stop` clears the queue and marks the ring's head (`FLUSH_TO`,
   then `GEN`): the card task fades what it still has of the stopped speech
   over 3 ms (`Mixer`, `Source::stopped`) and drops the rest; alone it also
@@ -980,6 +1195,18 @@ ring, neither visible to its counters:
   tap differs then by design. Journey `speech_tap`. Over music the speech
   goes through the resampler and mixer into the music's blocks; that path
   had no clearing and is not tapped (its joins are TTS-3b's open item).
+
+**As built (BOOK-3, 2026-12-25, not yet on the player): a book as one
+utterance.** Read aloud (05 §7.15) feeds the text in pieces through the
+same `UtteranceQueue<1024>` (`Utterance::Read(place)`, then text pieces and
+an end), the speech task 64 bytes at a time into the converter as it has
+room, so a batch converts two words ahead as before and nothing starts new
+at a page's or a chapter's end. The first batch of a text (205 ms over
+music) comes only at a start, a skip and after another voice. The
+converter takes three control bytes in its text: 0x00 skipped (keeps the
+positions), 0x0B a line's end, 0x0C a paragraph's. `speech-render` reaches
+21 lines of its 22 with it (19 without; `Dsp::new` and `Resampler::new`,
+once at an utterance's end, are no longer followed).
 
 ## 9. Synthesis and MIDI (M17; owner's requirement 2026-11-25)
 
@@ -1490,6 +1717,14 @@ play from Files and Music.** Firmware module `audio::synth` (a child of
   duration from the scan (Now Playing shows codec `MIDI`, 44.1 kHz). Clock
   floor **High** while it plays (scan included). Lyrics and the
   mute/solo/tempo view are not on the player yet.
+* **Card work beside the synth** (AU-12b, 2026-12-25; the rule host-tested,
+  not run on the player): `chore_step` serves requests and listing pieces
+  under the ordinary chore rule. Books and a playlist's work take turns, and
+  a piece of theirs leaves at least `HEAD_FULL_US` and one render piece
+  (34 ms) queued (`chore::decide_beside_synth`): below that the governor
+  would raise the clock or shed. A step that never fits runs starved after
+  2 s while a faster clock is left, not at the top clock. Speech is mixed in
+  behind the synth as behind a decoder.
 * **Load governor** (first cut, replaced the same day by the
   budget-aware `orpheus_synth::load::Governor`: below; `VoiceGov`, host-tested): the
   render of each block is timed (paging included); above 60 % of the

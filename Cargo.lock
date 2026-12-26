@@ -927,6 +927,8 @@ dependencies = [
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
+ "orpheus-ir",
+ "orpheus-jack",
  "orpheus-otp",
  "orpheus-power",
  "orpheus-rec",
@@ -953,6 +955,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "orpheus-fs",
+ "orpheus-tts",
  "proptest",
 ]
 
@@ -964,6 +967,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-codec-aac"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-codec-conformance",
+ "orpheus-codecs",
+ "orpheus-mp4",
+]
+
+[[package]]
+name = "orpheus-codec-alac"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-codec-conformance",
+ "orpheus-mp4",
+]
+
+[[package]]
+name = "orpheus-codec-ape"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "md-5",
+ "orpheus-audio",
+]
+
+[[package]]
 name = "orpheus-codec-conformance"
 version = "0.1.0"
 dependencies = [
@@ -972,6 +1003,7 @@ dependencies = [
  "orpheus-audio",
  "orpheus-codecs",
  "orpheus-meta",
+ "orpheus-mp4",
  "orpheus-ogg",
  "proptest",
 ]
@@ -1027,22 +1059,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-codec-wavpack"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "md-5",
+ "orpheus-audio",
+]
+
+[[package]]
 name = "orpheus-codecs"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-aac",
+ "orpheus-codec-alac",
+ "orpheus-codec-ape",
  "orpheus-codec-flac",
  "orpheus-codec-mp3",
  "orpheus-codec-opus",
  "orpheus-codec-speex",
  "orpheus-codec-vorbis",
  "orpheus-codec-wav",
+ "orpheus-codec-wavpack",
+ "orpheus-mp4",
 ]
 
 [[package]]
 name = "orpheus-dsp"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "orpheus-audio",
 ]
 
@@ -1129,6 +1176,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-ir"
+version = "0.1.0"
+dependencies = [
+ "orpheus-ir",
+ "orpheus-jack",
+ "proptest",
+]
+
+[[package]]
+name = "orpheus-jack"
+version = "0.1.0"
+dependencies = [
+ "orpheus-dsp",
+ "orpheus-synth",
+ "proptest",
+]
+
+[[package]]
 name = "orpheus-library"
 version = "0.1.0"
 dependencies = [
@@ -1146,6 +1211,7 @@ name = "orpheus-meta"
 version = "0.1.0"
 dependencies = [
  "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]
@@ -1156,6 +1222,14 @@ dependencies = [
  "orpheus-proto",
  "orpheus-synth",
  "proptest",
+]
+
+[[package]]
+name = "orpheus-mp4"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-codec-conformance",
 ]
 
 [[package]]
@@ -1195,6 +1269,15 @@ version = "0.1.0"
 dependencies = [
  "orpheus-fs",
  "orpheus-proto",
+ "proptest",
+]
+
+[[package]]
+name = "orpheus-playlist"
+version = "0.1.0"
+dependencies = [
+ "orpheus-fs",
+ "orpheus-meta",
  "proptest",
 ]
 
@@ -1258,6 +1341,7 @@ dependencies = [
  "orpheus-books",
  "orpheus-codec-flac",
  "orpheus-codec-wav",
+ "orpheus-dsp",
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
@@ -1265,10 +1349,13 @@ dependencies = [
  "orpheus-host",
  "orpheus-img",
  "orpheus-index",
+ "orpheus-ir",
+ "orpheus-jack",
  "orpheus-library",
  "orpheus-meta",
  "orpheus-midi",
  "orpheus-otp",
+ "orpheus-playlist",
  "orpheus-power",
  "orpheus-proto",
  "orpheus-rec",
@@ -1350,6 +1437,7 @@ dependencies = [
  "embassy-futures",
  "embassy-usb",
  "embassy-usb-driver",
+ "orpheus-dsp",
  "orpheus-fs",
  "orpheus-proto",
  "proptest",
@@ -2100,6 +2188,7 @@ dependencies = [
  "orpheus-apps",
  "orpheus-host",
  "orpheus-input",
+ "orpheus-jack",
  "orpheus-midi",
  "orpheus-pager",
  "orpheus-power",

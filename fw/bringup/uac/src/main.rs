@@ -13,6 +13,7 @@
 //!   into RAM rings (`status`: both rates against T0, the FIFO error flags).
 //! * **U-USB-16**: two interrupt IN endpoints on the one FIFO left
 //!   (`share on`): `0x83` and `0x84`, the FIFO handed from one to the other.
+//!   Answered: no.
 //!
 //! The DAC's digital volume is 0 (silent) unless `tone on`. The image
 //! reboots into the installed firmware after 15 minutes without a command
@@ -65,8 +66,6 @@ const RING_BYTES: usize = RING_FRAMES * 4;
 const TARGET: i32 = (RING_FRAMES / 2) as i32;
 /// ADC ring: 1,024 mono samples.
 const ADC_SAMPLES: usize = 1024;
-/// Chain test: bytes per DMA (8 packets of 48 frames).
-const CHAIN: usize = 1536;
 
 #[repr(C, align(4))]
 struct Aligned<const N: usize>([u8; N]);
@@ -74,7 +73,6 @@ static mut DAC_RING: Aligned<{ RING_BYTES + OUT_MPS as usize }> = Aligned([0; RI
 static mut ADC_RING: Aligned<{ ADC_SAMPLES * 2 }> = Aligned([0; ADC_SAMPLES * 2]);
 static mut IN_PKT: Aligned<{ IN_MPS as usize }> = Aligned([0; IN_MPS as usize]);
 static mut FB_PKT: Aligned<4> = Aligned([0; 4]);
-static mut CHAIN_BUF: Aligned<CHAIN> = Aligned([0; CHAIN]);
 static mut INT_PKT: Aligned<8> = Aligned([0; 8]);
 
 const SRC_MIC: u32 = 0;
@@ -85,7 +83,6 @@ static RATE: AtomicU32 = AtomicU32::new(48_000);
 static SOURCE: AtomicU32 = AtomicU32::new(SRC_MIC);
 static CHECK: AtomicBool = AtomicBool::new(false);
 static HBW: AtomicU32 = AtomicU32::new(0);
-static CHAIN_ON: AtomicBool = AtomicBool::new(false);
 static SHARE: AtomicBool = AtomicBool::new(false);
 static CONFIGURED: AtomicBool = AtomicBool::new(false);
 static ALT_OUT: AtomicU32 = AtomicU32::new(0);
@@ -142,11 +139,6 @@ struct Counts {
     in_gap_max: u32,
     in_dma_max: u32,
     irq_max: u32,
-    // chain test
-    chain_done: u32,
-    chain_fail: u32,
-    chain_bad: u32,
-    chain_us_max: u32,
     // shared FIFO
     int_a: u32,
     int_b: u32,
@@ -187,10 +179,6 @@ const ZERO: Counts = Counts {
     in_gap_max: 0,
     in_dma_max: 0,
     irq_max: 0,
-    chain_done: 0,
-    chain_fail: 0,
-    chain_bad: 0,
-    chain_us_max: 0,
     int_a: 0,
     int_b: 0,
     int_drop: 0,
@@ -515,13 +503,7 @@ const CLOCK_ID: u8 = 1;
 
 fn open_out() {
     iso::open(&iso::Setup { fifo: F_FB, ep: EP_FB, max_packet: 4, transactions: HBW.load(Relaxed) as u8 });
-    if CHAIN_ON.load(Relaxed) {
-        // The chain task runs the FIFO's DMA; no interrupt.
-        iso::open(&iso::Setup { fifo: F_OUT, ep: EP_OUT, max_packet: OUT_MPS, transactions: 0 });
-        iso::mask(F_OUT);
-    } else {
-        iso::open(&iso::Setup { fifo: F_OUT, ep: EP_OUT, max_packet: OUT_MPS, transactions: 0 });
-    }
+    iso::open(&iso::Setup { fifo: F_OUT, ep: EP_OUT, max_packet: OUT_MPS, transactions: 0 });
 }
 
 fn silence() {
@@ -777,8 +759,6 @@ fn status() {
         r.kv("fail", c.in_fail).kv("gap_min", c.in_gap_min).kv("gap_max", c.in_gap_max);
         r.kv("dma_us", c.in_dma_max);
         r.s("\niso").kv("seq_err", ev[0]).kv("abort", ev[1]).kv("zlp_tx", ev[2]).kv("zlp_rx", ev[3]);
-        r.s("\nchain").kv("done", c.chain_done).kv("fail", c.chain_fail).kv("bad", c.chain_bad);
-        r.kv("us_max", c.chain_us_max);
         r.s("\nshare").kv("a", c.int_a).kv("b", c.int_b).kv("dropped", c.int_drop);
     });
 }
@@ -840,7 +820,7 @@ fn command(cmd: &[u8]) -> bool {
             s.map(|s| SOURCE.store(s, Relaxed)).is_some()
         }
         b"check" => done(onoff(arg), &|on| CHECK.store(on, Relaxed)),
-        // The three below take effect when the host opens the stream next.
+        // The two below take effect when the host opens the stream next.
         b"hbw" => match arg {
             [d @ b'0'..=b'3'] => {
                 HBW.store(u32::from(d - b'0'), Relaxed);
@@ -848,7 +828,6 @@ fn command(cmd: &[u8]) -> bool {
             }
             _ => false,
         },
-        b"chain" => done(onoff(arg), &|on| CHAIN_ON.store(on, Relaxed)),
         b"share" => done(onoff(arg), &|on| SHARE.store(on, Relaxed)),
         b"tone" => done(onoff(arg), &|on| {
             // −30 dB: 80 steps of 0.375 dB below full scale.
@@ -1043,62 +1022,6 @@ async fn supervisor() {
     }
 }
 
-/// `chain on`: one DMA over many packets, as the bulk data phases use it:
-/// does the controller pack isochronous packets one behind the other?
-#[embassy_executor::task]
-async fn chain() {
-    let buf = (&raw mut CHAIN_BUF).cast::<u8>();
-    let mut expect: Option<u16> = None;
-    loop {
-        Timer::after_millis(1).await;
-        if !CHAIN_ON.load(Relaxed) || ALT_OUT.load(Relaxed) == 0 {
-            expect = None;
-            continue;
-        }
-        let t0 = time::now_us_raw();
-        // SAFETY: only this task uses CHAIN_BUF; the DMA ends (or is
-        // stopped) below before the buffer is read or used again.
-        if !unsafe { iso::start(F_OUT, buf, CHAIN, false) } {
-            continue;
-        }
-        let ok = loop {
-            match iso::state(F_OUT) {
-                iso::Dma::Done => break true,
-                iso::Dma::Failed => break false,
-                iso::Dma::Busy if time::now_us_raw().wrapping_sub(t0) > 50_000 => break false,
-                iso::Dma::Busy => Timer::after_micros(200).await,
-            }
-        };
-        let us = time::now_us_raw().wrapping_sub(t0);
-        if !ok {
-            let _ = iso::finish(F_OUT, 0);
-        }
-        let mut bad = 0;
-        if ok {
-            for i in (0..CHAIN).step_by(4) {
-                // SAFETY: inside CHAIN_BUF, whose DMA has ended.
-                let (l, r) = unsafe {
-                    (buf.add(i).cast::<u16>().read_volatile(), buf.add(i + 2).cast::<u16>().read_volatile())
-                };
-                if r != !l || expect.is_some_and(|e| e != l) {
-                    bad += 1;
-                }
-                expect = Some(l.wrapping_add(1));
-            }
-        }
-        critical_section::with(|cs| {
-            let c = &mut SHARED.borrow(cs).borrow_mut().c;
-            if ok {
-                c.chain_done += 1
-            } else {
-                c.chain_fail += 1
-            }
-            c.chain_bad += bad;
-            c.chain_us_max = c.chain_us_max.max(us);
-        });
-    }
-}
-
 /// `share on`: a report on `0x83`, one on `0x84`, and so on, every 20 ms,
 /// all through FIFO 3. A report's first byte is its endpoint, the second a
 /// counter per endpoint: the host sees at once if one came the wrong way.
@@ -1194,7 +1117,6 @@ extern "C" fn main() -> ! {
     MAIN.init(executor::MainExecutor::new()).run(|s: Spawner| {
         s.spawn(usb_task(dev).unwrap());
         s.spawn(supervisor().unwrap());
-        s.spawn(chain().unwrap());
         s.spawn(share().unwrap());
     })
 }

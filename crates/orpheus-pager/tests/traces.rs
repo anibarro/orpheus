@@ -465,6 +465,7 @@ fn cold_program_traces_keep_the_invariants() {
             let limit = match page {
                 Page::Code(_) => code_end,
                 Page::Rodata(q) => ro_page_va(u32::from(q & !1)) + 2 * PAGE_SIZE,
+                Page::Bank(..) => unreachable!("no banks here"),
             };
             if pc + len > limit {
                 pc = CODE_WIN;
@@ -526,6 +527,8 @@ fn reference_trace_fault_counts() {
         evictions: 7329,
         fatal: 0,
         bounces: 0,
+        bank_calls: 0,
+        bank_switches: 0,
     };
     assert_eq!(got, want, "faults {}", m.faults);
     assert_eq!(m.faults, 8689);

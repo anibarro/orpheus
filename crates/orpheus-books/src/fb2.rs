@@ -26,6 +26,7 @@ enum El {
     FirstName,
     MiddleName,
     LastName,
+    Lang,
     Body,
     Section,
     Title,
@@ -56,6 +57,7 @@ fn element(name: &[u8]) -> El {
         b"first-name" => El::FirstName,
         b"middle-name" => El::MiddleName,
         b"last-name" => El::LastName,
+        b"lang" => El::Lang,
         b"body" => El::Body,
         b"section" => El::Section,
         b"title" => El::Title,
@@ -156,6 +158,8 @@ struct Parse {
     author: MetaText<48>,
     authors: u8,
     last_name: MetaText<24>,
+    /// `<lang>`: the language tag's first bytes (BOOK-3).
+    lang: MetaText<4>,
 }
 
 impl Default for Fb2 {
@@ -218,6 +222,7 @@ impl Fb2 {
                 author: MetaText::default(),
                 authors: 0,
                 last_name: MetaText::default(),
+                lang: MetaText::default(),
             },
         }
     }
@@ -226,6 +231,12 @@ impl Fb2 {
     #[must_use]
     pub fn meta(&self) -> (MetaText<64>, MetaText<48>) {
         (self.p.title, self.p.author)
+    }
+
+    /// The book's language tag, its first bytes (zeros: none).
+    #[must_use]
+    pub fn lang(&self) -> [u8; 4] {
+        self.p.lang.buf
     }
 
     pub fn char(&mut self, c: char, ev: &mut impl Events) {
@@ -408,6 +419,7 @@ impl Parse {
                 El::BookTitle => self.title.push(c),
                 El::FirstName | El::MiddleName if self.authors == 1 => self.author.push(c),
                 El::LastName if self.authors == 1 => self.last_name.push(c),
+                El::Lang if c.is_ascii() => self.lang.push(c),
                 _ => {}
             }
         }

@@ -23,6 +23,12 @@ fn books_layout_corpus() {
 }
 
 #[test]
+fn books_say_corpus() {
+    let n = replay::replay("books_say", bodies::books_say);
+    assert!(n >= 6, "{n} inputs");
+}
+
+#[test]
 fn books_zip_corpus() {
     let n = replay::replay("books_zip", bodies::books_zip);
     assert!(n >= 6, "{n} inputs");
@@ -242,6 +248,28 @@ fn seeds() {
         "garbage".into(),
         vec![50, 9, 0x10, 0xFF, 0x08, b'a', 0x1F, 0x13, 0xE2, 0x82, b' ', b' ', b'x'],
     ));
+    // Read aloud (BOOK-3) of the same streams, and of what its rules are
+    // about.
+    let mut say: Vec<(String, Vec<u8>)> = layout
+        .iter()
+        .enumerate()
+        .map(|(k, (n, v))| (n.clone(), [&[k as u8 * 11, k as u8 * 40], &v[2..]].concat()))
+        .collect();
+    say.push((
+        "rules".into(),
+        [
+            &[6u8, 0][..],
+            b"\x11CHAPTER XIV. THE \x09LAST\x08 DAY\x10Mr. J. R. Hale (No. 5, p. 3) said: \xE2\x80\x9CStop! \
+              Now?\xE2\x80\x9D he cried. . . . \x09\xE2\x80\x9CI\x08 won\xE2\x80\x99t.\xE2\x80\x9D It was 3.5 a.m. \
+              in the U.S. The end\x171. one\x172. two\x18\x15verse\x15lines\xE2\x80",
+        ]
+        .concat(),
+    ));
+    replay::write_seeds("books_say", &say);
+    for (n, v) in &say {
+        eprintln!("seed books_say/{n}");
+        bodies::books_say(v);
+    }
     replay::write_seeds("books_convert", &convert);
     replay::write_seeds("books_layout", &layout);
     for (n, v) in &convert {

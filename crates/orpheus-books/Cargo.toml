@@ -11,6 +11,8 @@ publish = false
 orpheus-fs = { path = "../orpheus-fs" }
 
 [dev-dependencies]
+# The speech engine read aloud feeds (its words, pauses and positions).
+orpheus-tts = { path = "../orpheus-tts" }
 orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
 # Reference compressor for the inflate and EPUB tests (host only).
 flate2 = "1"

@@ -161,6 +161,26 @@ pub struct Ask {
     pub busy_us: u32,
 }
 
+/// Whether books card work goes before the piece of a job (a listing, an
+/// Up next title, a playlist's step) when both may wait. A listing is short
+/// and goes first. A playlist's work (`long`: a folder of thousands of
+/// tracks into a list, entries looked up one by one) takes turns with it:
+/// a book being read aloud needs its next page within seconds.
+#[must_use]
+pub fn books_first(books: bool, job: bool, long: bool, job_ran: bool) -> bool {
+    books && (!job || (long && job_ran))
+}
+
+/// How long the card task sleeps after a piece of a job that took
+/// `took_us`, where nothing plays (idle, paused) or something else shares
+/// its executor (the sound card): as long as the piece took, so that thread
+/// mode (the screen, USB, the watchdog's feeding) keeps half of the CPU. A
+/// piece spins on the card and never yields by itself.
+#[must_use]
+pub fn rest_us(took_us: u32) -> u32 {
+    took_us.clamp(2_000, 100_000)
+}
+
 /// What [`decide`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -240,6 +260,31 @@ impl Aside {
     #[must_use]
     pub fn may(&self, now_ms: u32) -> bool {
         self.since == 0 || now_ms.wrapping_sub(self.since) >= ASIDE_MS
+    }
+}
+
+/// [`decide`] for work that can wait (books, a playlist's) beside the
+/// synthesiser. Its load governor takes a ring shorter than
+/// `orpheus_synth::load::HEAD_FULL_US` for a render that falls behind: it
+/// raises the clock and, with none left (`at_top`), sheds effects and
+/// voices. So `keep_us` stay queued after the piece (that and a render
+/// piece), and a step that never fits runs starved only while there is a
+/// faster clock; at the top it waits for a calmer passage.
+#[must_use]
+pub fn decide_beside_synth(a: &Ask, keep_us: u32, at_top: bool) -> Verdict {
+    let room = frames_us(a.head, a.rate) - i64::from(keep_us);
+    let room = if a.head == i32::MAX { u32::MAX } else { room.clamp(0, i64::from(u32::MAX - 1)) as u32 };
+    match decide(a) {
+        Verdict::Run { budget_us } if room >= a.need_us && room > 0 => {
+            Verdict::Run { budget_us: budget_us.min(room) }
+        }
+        // It fits the ring, not what has to stay in it: starved, later.
+        Verdict::Run { budget_us } | Verdict::Starved { budget_us }
+            if !at_top && a.head >= a.roomy && a.waited_us >= STARVE_US =>
+        {
+            Verdict::Starved { budget_us: budget_us.min(room) }
+        }
+        _ => Verdict::Wait,
     }
 }
 
@@ -1111,6 +1156,112 @@ mod tests {
         let p = Piece::new(0, 10_000, 0).with_io(0x1_FFFF);
         assert!(!p.worked(0x1_FFFF) && p.worked(0x2_0000));
         assert_eq!(core::mem::size_of::<Option<Piece>>(), 28);
+    }
+
+    /// 2026-12-25, found while merging read aloud with the playlists: the
+    /// books' card work came after every job, and a playlist's (thousands
+    /// of entries, one or a few a chore) is one job for minutes: the book
+    /// read aloud over the music fell silent until it was done.
+    #[test]
+    fn regress_a_long_playlist_leaves_read_aloud_its_turns() {
+        // 1000 steps of a playlist's work; a book asks all the time.
+        let (mut ran, mut wait, mut most) = (false, 0, 0);
+        let mut left = 1000;
+        while left > 0 {
+            if books_first(true, true, true, ran) {
+                (ran, wait) = (false, 0);
+            } else {
+                (ran, wait, left) = (true, wait + 1, left - 1);
+                most = most.max(wait);
+            }
+        }
+        assert_eq!(most, 1, "jobs in a row while the book waited");
+        // A listing goes first, and nothing waits for work that is not there.
+        assert!(!books_first(true, true, false, true));
+        assert!(books_first(true, false, false, true));
+        assert!(!books_first(false, true, true, true));
+        assert!(!books_first(false, false, false, false));
+    }
+
+    /// 2026-12-25, found by reading: the MIDI loop had no books chore, so
+    /// while a MIDI file played a book did not open, turn past its window or
+    /// read on aloud. Now it has one, and here it runs beside a dense song:
+    /// the book gets on, and the ring never gets as short as makes the
+    /// synth's load governor shed (`HEAD_FULL_US`, 30 ms) unless a faster
+    /// clock is left.
+    #[test]
+    fn regress_a_book_gets_on_beside_a_midi_file() {
+        const RATE: u32 = 44_100;
+        const RING: i64 = 3072;
+        const FULL_US: i64 = 30_000;
+        const PIECE_US: i64 = 4_000;
+        // (a step's need, its true time, at the top clock) -> steps in 20 s
+        // at least, and whether the ring may get under the mark.
+        for (need, took, at_top, least, under) in [
+            (15_000u32, 12_000i64, true, 100, false),
+            (15_000, 12_000, false, 100, false),
+            (30_000, 30_000, true, 50, false),
+            // Never fits: not at the top clock, else every 2 s.
+            (37_000, 37_000, true, 0, false),
+            (37_000, 37_000, false, 8, true),
+        ] {
+            let (mut head, mut t, mut since, mut ran) = (RING, 0i64, 0i64, 0);
+            let mut lowest = i64::MAX;
+            while t < 20_000_000 {
+                // 256 frames rendered in 55 % of their time (the governor's
+                // whole budget), then the wait for room in the ring.
+                let real = 256 * 1_000_000 / i64::from(RATE);
+                let us = real * 55 / 100;
+                head = (head - us * i64::from(RATE) / 1_000_000).max(0) + 256;
+                t += us;
+                if head > RING {
+                    t += (head - RING) * 1_000_000 / i64::from(RATE);
+                    head = RING;
+                }
+                let a = Ask {
+                    head: head as i32,
+                    rate: RATE,
+                    roomy: 2304,
+                    need_us: need,
+                    waited_us: (t - since) as u32,
+                    dec_us: us as u32,
+                    busy_us: 0,
+                };
+                if let Some(budget) = decide_beside_synth(&a, (FULL_US + PIECE_US) as u32, at_top).budget() {
+                    ran += 1;
+                    since = t + took;
+                    t += took;
+                    head -= took * i64::from(RATE) / 1_000_000;
+                    lowest = lowest.min(head * 1_000_000 / i64::from(RATE));
+                    assert!(under || i64::from(budget) >= took, "{need}: budget {budget}");
+                }
+            }
+            let what = std::format!("need {need}, at the top: {at_top}: {ran} steps, lowest {lowest} us");
+            assert!(ran >= least && (least > 0 || ran == 0), "{what}");
+            assert!(lowest > if under { 22_000 } else { FULL_US }, "{what}");
+        }
+        // The DAC not running: one piece, no longer than its need.
+        let idle = Ask {
+            head: i32::MAX,
+            rate: RATE,
+            roomy: 2304,
+            need_us: 40_000,
+            waited_us: 0,
+            dec_us: 0,
+            busy_us: 0,
+        };
+        assert_eq!(decide_beside_synth(&idle, 34_000, true), Verdict::Run { budget_us: 40_000 });
+    }
+
+    /// Thread mode keeps half of the CPU beside a job of thousands of
+    /// pieces, whatever a piece takes, up to 100 ms each.
+    #[test]
+    fn a_rest_is_as_long_as_the_piece() {
+        for took in [0, 300, 1_999, 2_000, 9_000, 100_000] {
+            let rest = rest_us(took);
+            assert!(rest >= took && rest >= 2_000, "{took}: {rest}");
+        }
+        assert_eq!(rest_us(3_000_000), 100_000);
     }
 
     /// A book's layout as a background chore from the start of the track:

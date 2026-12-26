@@ -36,7 +36,8 @@ fn assert_sane(h: &ofw::Header, s: &SlotHeader) {
     assert!(h.version_str().is_some());
     let res_end = u64::from(s.resident_off) + u64::from(s.resident_len);
     assert!(res_end <= u64::from(h.image_len));
-    let pages = (u64::from(s.code_pages) + u64::from(s.rodata_pages)) * u64::from(slot::PAGE_SIZE);
+    let banks: u64 = s.bank_pages.iter().map(|&p| u64::from(p)).sum();
+    let pages = (u64::from(s.code_pages) + u64::from(s.rodata_pages) + banks) * u64::from(slot::PAGE_SIZE);
     assert!(u64::from(s.pages_off) + pages <= u64::from(h.image_len));
     assert!(s.resident_off >= 0x1000 && s.pages_off >= 0x1000);
 }

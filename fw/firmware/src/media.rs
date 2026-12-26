@@ -111,15 +111,17 @@ pub const FIND_SETS: u32 = 16;
 /// card work's kinds from [`JOB_BOOKS`] on (`crate::books::kind`,
 /// `orpheus_books::shelf::Kind`: writes, the library search, reads, a
 /// conversion piece, a layout piece, the layout's index written).
-pub const JOB_KINDS: usize = 7 + orpheus_books::shelf::KINDS;
+pub const JOB_KINDS: usize = JOB_LISTS + 3;
+/// Playlists (`crate::playlists::kind`): reads, writes, their folder made.
+pub const JOB_LISTS: usize = JOB_BOOKS + orpheus_books::shelf::KINDS;
 pub const JOB_BOOKS: usize = 7;
 pub const JOB_NAMES: [&str; JOB_KINDS] = [
     "count", "index", "focus", "rows", "win", "qtitle", "games", "bwrite", "bscan", "bread", "bconv", "blay",
-    "bindex",
+    "bindex", "lread", "lwrite", "lfolder",
 ];
 const _: () = {
     let n = orpheus_books::shelf::KIND_NAMES;
-    assert!(n.len() == JOB_KINDS - JOB_BOOKS);
+    assert!(n.len() == JOB_LISTS - JOB_BOOKS);
 };
 
 /// A listing being made while a track plays, one piece per chore.
@@ -153,6 +155,8 @@ pub mod tag {
     pub use orpheus_apps::services::data::{BROWSE, LIBRARY, PICTURE, QUEUE, TEXT};
     /// The Authenticator's import file was read or deleted (`OtpJob`).
     pub const OTP: u16 = 0x100;
+    /// Playlists: `playlist_event` in the low byte.
+    pub const LISTS: u16 = 0x200;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -209,10 +213,18 @@ pub enum Req {
     /// Settings › Storage's card work (`crate::care`): for the idle loop,
     /// which hands the card over as for USB, runs it, and takes it back.
     Care(orpheus_apps::services::StorageRequest),
+    /// Playlists (`crate::playlists`).
+    #[cfg_attr(not(feature = "playlists"), allow(dead_code))]
+    Lists(ListAsk),
 }
 
+#[cfg(feature = "playlists")]
+pub type ListAsk = crate::playlists::Ask;
+#[cfg(not(feature = "playlists"))]
+pub type ListAsk = core::convert::Infallible;
+
 /// Request kinds ([`Req::kind`]) and their names for the log.
-pub const REQ_KINDS: usize = 18;
+pub const REQ_KINDS: usize = 19;
 pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "browse",
     "want",
@@ -232,6 +244,7 @@ pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "games",
     "books",
     "care",
+    "lists",
 ];
 
 impl Req {
@@ -258,6 +271,7 @@ impl Req {
             Req::Games(_) => 15,
             Req::Books => 16,
             Req::Care(_) => 17,
+            Req::Lists(_) => 18,
         }
     }
 
@@ -407,13 +421,15 @@ pub fn try_request(r: Req) -> bool {
     REQS.try_send(r).is_ok()
 }
 
-/// Send a player request.
-pub fn play(r: PlayReq) {
-    let _ = PLAY.try_send(r);
+/// Send a player request; false if the queue is full.
+#[inline(never)] // named in stack.toml
+pub fn play(r: PlayReq) -> bool {
+    PLAY.try_send(r).is_ok()
 }
 
-pub(crate) fn ready(t: u16) {
-    let _ = READY.try_send(t);
+/// Tell the UI; false if its queue is full.
+pub(crate) fn ready(t: u16) -> bool {
+    READY.try_send(t).is_ok()
 }
 
 // ------------------------------------------------------------------ names
@@ -546,6 +562,9 @@ pub struct PlayerSnap {
     pub rate: u32,
     pub channels: u8,
     pub bits: u8,
+    /// The time stretch has no room beside this decoder (`audio::tempo`).
+    #[cfg(feature = "speed")]
+    pub fixed_speed: bool,
     /// Average bit rate, kbit/s (`orpheus_apps::services::average_kbps`).
     pub kbps: u16,
     pub a_ms: Option<u32>,
@@ -554,6 +573,8 @@ pub struct PlayerSnap {
     pub sleep_min: Option<u16>,
     /// Counts sleep timers that ran out (the UI then resets the setting).
     pub sleep_fired: u16,
+    /// Counts Monkey's Audio files skipped for their level.
+    pub ape_level: u8,
     /// `title` can be resumed (offered while idle).
     pub resume: bool,
     /// Changes when the queue or its order changes (Up-next window).
@@ -572,6 +593,24 @@ pub struct PlayerSnap {
 }
 
 impl PlayerSnap {
+    /// This track plays at 1× whatever the setting (without the feature
+    /// `speed`, every one: nobody asks, no room is kept for the answer).
+    #[must_use]
+    pub const fn is_fixed_speed(&self) -> bool {
+        #[cfg(feature = "speed")]
+        return self.fixed_speed;
+        #[cfg(not(feature = "speed"))]
+        true
+    }
+
+    #[cfg_attr(not(feature = "speed"), allow(clippy::unused_self, clippy::needless_pass_by_ref_mut))]
+    pub fn fix_speed(&mut self, _fixed: bool) {
+        #[cfg(feature = "speed")]
+        {
+            self.fixed_speed = _fixed;
+        }
+    }
+
     pub const IDLE: PlayerSnap = PlayerSnap {
         source: Source::Idle,
         position_ms: 0,
@@ -588,11 +627,14 @@ impl PlayerSnap {
         rate: 0,
         channels: 0,
         bits: 0,
+        #[cfg(feature = "speed")]
+        fixed_speed: false,
         kbps: 0,
         a_ms: None,
         b_ms: None,
         sleep_min: None,
         sleep_fired: 0,
+        ape_level: 0,
         resume: false,
         qgen: 0,
         bm_gen: 0,
@@ -1125,8 +1167,36 @@ impl Server {
     /// bytes): free decoder-arena memory for file reads; `idle`: it is the
     /// whole idle arena (no playback), so small folders are indexed at once.
     pub async fn serve(&mut self, vol: &mut Vol, r: Req, scratch: &mut [u8], idle: bool) -> bool {
+        #[cfg(feature = "playlists")]
+        let r = match r {
+            Req::Lists(ListAsk::Folder(f)) => match crate::playlists::placed(f) {
+                Some(r) => r,
+                None => return true,
+            },
+            r => r,
+        };
         match r {
+            // Go to folder: a folder no listing led to.
+            #[cfg(feature = "playlists")]
+            Req::Browse { dir, entry: None, filter }
+                if dir != DirId::ROOT && dir.0 != vol.root().dir_cluster() =>
+            {
+                crate::playlists::hide();
+                self.start_listing(dir);
+                self.lib.list = None;
+                crate::playlists::find(dir, filter);
+                true
+            }
+            #[cfg(feature = "playlists")]
+            Req::Lists(a) => {
+                crate::playlists::ask(vol, a);
+                true
+            }
+            #[cfg(not(feature = "playlists"))]
+            Req::Lists(a) => match a {},
             Req::Browse { dir, entry, filter } => {
+                #[cfg(feature = "playlists")]
+                crate::playlists::hide();
                 Own(self.browse(vol, dir, entry, filter, idle.then_some(scratch))).await;
                 true
             }
@@ -1173,9 +1243,18 @@ impl Server {
                 true
             }
             Req::Delete(f) => {
-                Own(crate::rec::delete(vol, f)).await;
-                // The file may be queued: Up next titles are looked up again.
-                self.titles_stale();
+                // Any file: the desk answers when it is gone.
+                #[cfg(feature = "playlists")]
+                crate::playlists::delete(f);
+                #[cfg(not(feature = "playlists"))]
+                {
+                    use orpheus_apps::services::playlist_event as ev;
+                    let gone = Own(crate::rec::delete(vol, f)).await;
+                    // The file may be queued: Up next titles are looked up
+                    // again.
+                    self.titles_stale();
+                    ready(tag::LISTS | if gone { ev::DELETED as u16 } else { ev::FAILED as u16 });
+                }
                 true
             }
             Req::Update(op) => {
@@ -1382,7 +1461,48 @@ impl Server {
     /// A listing piece is waiting (while a track plays).
     #[must_use]
     pub fn has_job(&self) -> bool {
+        #[cfg(feature = "playlists")]
+        if crate::playlists::busy() {
+            return true;
+        }
         self.job.is_some() || self.qjob.is_some() || self.games.is_some()
+    }
+
+    /// The next job is a playlist's work, which may take minutes (a big
+    /// folder into a list): the loops take turns with it, a book read
+    /// aloud and an alert do not wait for its end.
+    #[must_use]
+    pub fn long_job(&self) -> bool {
+        cfg!(feature = "playlists") && self.job_kind() >= JOB_LISTS
+    }
+
+    /// The current track's play position.
+    #[cfg(feature = "playlists")]
+    #[must_use]
+    pub fn current_pos(&self) -> u32 {
+        self.player.as_ref().and_then(|p| p.current()).map_or(0, |c| c.pos)
+    }
+
+    /// Track `i` of the queue in play order.
+    #[cfg(feature = "playlists")]
+    #[must_use]
+    pub fn queued(&self, i: u32) -> Option<Locator> {
+        let p = self.player.as_ref().filter(|p| i < p.len().min(self.qlen))?;
+        self.queue.get(p.item_at(i) as usize).copied()
+    }
+
+    /// Go to folder: there is no such folder (any more).
+    #[cfg(feature = "playlists")]
+    pub fn no_folder(&self) {
+        let (dir, lgen) = (self.dir, self.lgen);
+        critical_section::with(|cs| {
+            let mut w = BROWSE.borrow(cs).borrow_mut();
+            w.listing = Listing { dir, count: 0, sorted: true, complete: true };
+            w.lgen = lgen;
+            w.first = 0;
+            w.n = 0;
+        });
+        ready(tag::BROWSE);
     }
 
     /// A games card operation is left in pieces.
@@ -1411,6 +1531,8 @@ impl Server {
             return 5;
         }
         match self.job {
+            #[cfg(feature = "playlists")]
+            None if crate::playlists::busy() => JOB_LISTS + crate::playlists::kind(),
             Some(Job::Count { .. }) | None => 0,
             Some(Job::Find { .. } | Job::Unsorted) => 1,
             Some(Job::Rows { start: u32::MAX, .. }) => 2,
@@ -1425,7 +1547,7 @@ impl Server {
     /// rows. Up next titles come first, one per operation. The window is
     /// published as it fills, with `complete: false` until it is whole (the
     /// UI asks for nothing meanwhile).
-    pub async fn step(&mut self, vol: &mut Vol) {
+    pub async fn step(&mut self, vol: &mut Vol, mem: &mut [u8]) {
         if self.games.is_some() {
             Own(self.games_step(vol)).await;
             return;
@@ -1444,7 +1566,10 @@ impl Server {
             return;
         }
         match self.job.take() {
-            None => {}
+            #[cfg(feature = "playlists")]
+            None => Own(crate::playlists::step(vol, self, mem)).await,
+            #[cfg(not(feature = "playlists"))]
+            None => _ = mem,
             Some(Job::Count { mut cur, mut sig, mut n }) => {
                 let mut e = DirEntry::new();
                 let mut k = 0;
@@ -1979,7 +2104,7 @@ impl Server {
     /// Queued files may have changed on the card: a new queue generation,
     /// so no title is kept from the window ([`Server::keep_titles`]) and
     /// the UI asks for it again.
-    fn titles_stale(&mut self) {
+    pub(crate) fn titles_stale(&mut self) {
         self.qgen = self.qgen.wrapping_add(1);
         self.qjob = None;
         self.publish();
@@ -2408,7 +2533,7 @@ impl Server {
         let Some(pl) = self.player.as_ref() else { return Flow::default() };
         let len = pl.len().min(self.qlen);
         let Some(cur) = pl.current().filter(|_| len > 0) else {
-            let (Edit::PlayNext(l) | Edit::Add(l)) = e else { return Flow::default() };
+            let (Edit::PlayNext(l) | Edit::Insert(_, l) | Edit::Add(l)) = e else { return Flow::default() };
             self.queue[0] = l;
             self.set_queue_len(serial, 1);
             self.queue_dirty = true;
@@ -2561,6 +2686,8 @@ pub struct Sound {
 pub mod opt {
     pub const FADE: u8 = 1;
     pub const RESUME: u8 = 2;
+    /// Now Playing › Speed (0x0206): the choice in three bits from here.
+    pub const SPEED_SHIFT: u8 = 2;
     pub const VALID: u8 = 0x80;
 }
 
@@ -2587,6 +2714,17 @@ pub static SOUND: Mutex<RefCell<Sound>> = Mutex::new(RefCell::new(Sound {
 pub fn opts() -> u8 {
     critical_section::with(|cs| SOUND.borrow(cs).borrow().opts)
 }
+
+/// Now Playing › Speed (0x0206), percent (100 until the UI has published
+/// it).
+#[must_use]
+pub fn speed() -> u16 {
+    if cfg!(feature = "speed") { u16::from(SPEED.load(core::sync::atomic::Ordering::Relaxed)) } else { 100 }
+}
+
+/// [`speed`], taken out of [`Sound::opts`] when they are published: read
+/// several times a block.
+static SPEED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(100);
 pub static SOUND_GEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Publish new Sound settings (no-op when unchanged).
@@ -2598,6 +2736,11 @@ pub fn publish_sound(s: Sound) {
         c
     });
     if changed {
+        let speed = orpheus_apps::settings::SPEEDS.get(usize::from(s.opts >> opt::SPEED_SHIFT & 7));
+        let speed = speed.and_then(|&p| u8::try_from(p).ok()).unwrap_or(100);
+        if cfg!(feature = "speed") {
+            SPEED.store(speed, core::sync::atomic::Ordering::Relaxed);
+        }
         SOUND_GEN.fetch_add(1, core::sync::atomic::Ordering::Release);
     }
 }

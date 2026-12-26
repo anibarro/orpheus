@@ -2144,8 +2144,17 @@ pub fn alarm_status() {
 impl Fw {
     /// The games' card queue (every UI loop, on its data tag, after each
     /// request): the screens hear `other::GAMES` when the hub changed.
-    #[inline(never)]
     pub fn games_poll(&mut self, now_ms: u64) {
+        // Here, outside the bank `games`: every UI loop asks.
+        if self.games.due(now_ms) {
+            self.games_due(now_ms);
+        }
+    }
+
+    /// [`Fw::games_poll`] with something to do: in the bank `games` with the
+    /// saved games' formats (PG-4).
+    #[inline(never)]
+    fn games_due(&mut self, now_ms: u64) {
         if self.games.pump(now_ms) {
             self.pending.push(Event::Service(ServiceEvent::Other {
                 kind: orpheus_apps::services::other::GAMES,

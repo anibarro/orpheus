@@ -27,3 +27,5 @@ bluetooth | goto:Bluetooth wait:100 | down wait:50 down wait:50 up wait:50
 quickpanel | goto:Home wait:100 goto:QuickPanel wait:50 | down wait:50 down wait:50 up wait:50
 settings | goto:Settings wait:100 | down wait:50 down wait:50 up wait:50
 files | goto:Files wait:100 | down wait:50 down wait:50 up wait:50
+radio | goto:Radio wait:300 expect-screen:Radio | next wait:500 prev wait:500
+recorder | goto:Recorder wait:300 expect-screen:Recorder | press:ok release:ok wait:2000

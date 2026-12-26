@@ -23,4 +23,15 @@
 # regions and branches from the totals; `regions_excluded` in
 # target/orpheus/coverage/summary.csv and metrics/coverage.csv shows how many.
 #
-# Initially empty.
+
+[[exclude]]
+path = "crates/codecs/speex/src/modes.rs"
+function = "orpheus_codec_speex::modes::split"
+reason = "const fn, called only from the initialisers of the `static`/`const` mode tables in the same file: the compiler runs it, no call is left in the program."
+approved-by = "pending owner"
+
+[[exclude]]
+path = "crates/codecs/speex/src/modes.rs"
+function = "orpheus_codec_speex::modes::sm"
+reason = "const fn, called only from the initialisers of the `static`/`const` mode tables in the same file: the compiler runs it, no call is left in the program."
+approved-by = "pending owner"

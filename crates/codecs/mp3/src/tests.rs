@@ -186,6 +186,100 @@ fn regress_info_tag_of_a_file_with_checksums() {
     assert_eq!((info, &pcm), (want, &all));
 }
 
+/// [`SINE`]'s audio in frames of 40 kbit/s with a CRC: the same sound, the
+/// main data as far back in the reservoir as it goes.
+fn sine_with_checksums() -> Vec<u8> {
+    let (_, mut at) = sine_parts();
+    // Side information, and where the main data starts in all of it.
+    let (mut side, mut from, mut main) = (Vec::new(), Vec::new(), Vec::new());
+    while at + 4 <= SINE.len() {
+        let h = MpegHeader::parse(SINE[at..at + 4].try_into().unwrap()).unwrap();
+        let len = h.frame_len(0) as usize;
+        let s: [u8; 17] = SINE[at + 4..at + 21].try_into().unwrap();
+        from.push(main.len() - (usize::from(s[0]) << 1 | usize::from(s[1]) >> 7));
+        side.push(s);
+        main.extend(&SINE[at + 21..at + len]);
+        at += len;
+    }
+    from.push(main.len());
+    // 130 bytes a frame, 23 of them before the main data.
+    const ROOM: usize = 130 - 23;
+    let mut new = std::vec![0u8; ROOM * side.len()];
+    let mut end = 0usize;
+    for (i, s) in side.iter_mut().enumerate() {
+        let start = end.max((ROOM * i).saturating_sub(511));
+        let data = &main[from[i]..from[i + 1]];
+        end = start + data.len();
+        assert!(start <= ROOM * i && end <= ROOM * (i + 1));
+        new[start..end].copy_from_slice(data);
+        let back = ROOM * i - start;
+        (s[0], s[1]) = ((back >> 1) as u8, s[1] & 0x7F | (back as u8 & 1) << 7);
+    }
+    let mut f = Vec::new();
+    for (s, m) in side.iter().zip(new.chunks(ROOM)) {
+        // (The decoder does not check the CRC.)
+        f.extend([0xFF, 0xFA, 0x20, 0xC0, 0, 0]);
+        f.extend(s);
+        f.extend(m);
+    }
+    f
+}
+
+/// Seeks in a stream with CRCs: the walk counts how much main data each
+/// frame brings, and goes back far enough to have what the target needs.
+#[test]
+fn seeks_with_checksums() {
+    let (_, audio) = sine_parts();
+    let (_, all, _) = decode_all(&SINE[audio..], 4096);
+    let f = sine_with_checksums();
+    let (_, pcm, corrupt) = decode_all(&f, 4096);
+    assert_eq!((pcm.len(), corrupt), (all.len(), 0));
+    assert!(pcm == all);
+    let frames = all.len() as u64 / 1152;
+    for frame in 0..frames {
+        let mut src = SliceSource::ring(&f, 4096);
+        let mut arena = std::vec![0u8; ARENA];
+        let (mut d, _) = Mp3Decoder::open(&mut src, &mut arena, &ContainerInfo::default()).unwrap();
+        while let SeekStep::NeedData(_) = d.seek(&mut src, frame * 1152).unwrap() {
+            src.refill();
+        }
+        loop {
+            match d.decode(&mut src).unwrap() {
+                Step::Pcm(PcmBlock::I16(s)) => {
+                    let t = frame as usize * 1152;
+                    assert!(*s == all[t..t + s.len()], "frame {frame}");
+                    break;
+                }
+                Step::NeedData(_) => src.refill(),
+                _ => panic!("frame {frame}: no sound"),
+            }
+        }
+    }
+}
+
+/// 2026-12-26: the mode extension was read whatever the mode: a mono file
+/// with its intensity bit set lost its sound, and in plain stereo one
+/// channel was written over by the other. It speaks only in joint stereo.
+#[test]
+fn regress_the_bits_of_joint_stereo_in_other_modes() {
+    for b in 0..=255u8 {
+        let h = header::Header([0xFF, 0xFB, 0x90, b]);
+        let (joint, ext) = (b >> 6 == 1, b >> 4 & 3);
+        assert_eq!((h.is_i_stereo(), h.is_ms_stereo()), (joint && ext & 1 != 0, joint && ext & 2 != 0));
+    }
+    let (_, audio) = sine_parts();
+    let (_, all, _) = decode_all(&SINE[audio..], 0);
+    let (mut f, mut at) = (SINE[audio..].to_vec(), 0);
+    while at + 4 <= f.len() {
+        let h = MpegHeader::parse(f[at..at + 4].try_into().unwrap()).unwrap();
+        f[at + 3] |= 0x30;
+        at += h.frame_len(0) as usize;
+    }
+    let (info, pcm, corrupt) = decode_all(&f, 0);
+    assert_eq!((info.channels, corrupt), (1, 0));
+    assert!(pcm == all);
+}
+
 /// A silent frame of 417 bytes: MPEG-1, 128 kbit/s, 44.1 kHz, stereo.
 fn silent() -> Vec<u8> {
     let mut f = std::vec![0u8; 417];

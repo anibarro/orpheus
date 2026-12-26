@@ -780,6 +780,11 @@ fn refused_setups() {
     assert_eq!(flip(floor - 14), Err(OpenError::Unsupported(bad)), "a time transform");
     assert_eq!(flip(floor), Err(OpenError::Unsupported(no)), "floor 0");
     assert_eq!(flip(floor + 2), Err(OpenError::Unsupported(bad)), "floor 5");
+    // Class 0 with subclasses, chosen by a book that is not there.
+    let mut p = whole.clone();
+    let subs = floor + 16 + 5 + 4 * (good.floor.1.len() / FLOOR_DIMS) + 3;
+    (p.0[subs], p.0[subs + 2 + 7]) = (true, true);
+    assert_eq!(of(good.ident(), p.bytes()), Err(OpenError::Unsupported(bad)), "book 130");
     let map = find(&|h| (h.maps[0].subs, h.maps[0].mux) = (vec![0, 0], vec![0, 1]));
     assert_eq!(flip(map - 16), Err(OpenError::Unsupported(bad)), "mapping 1");
     assert_eq!(flip(map + 2), Err(OpenError::Unsupported(bad)), "reserved bits");
@@ -943,7 +948,7 @@ fn odd_files() {
     // The arena of a smaller file.
     let f = ogggen::stream(7, &heads, 3, 4);
     let plan = VorbisDecoder::inspect(&SliceSource::new(&f), &hint).unwrap();
-    for less in (1..plan.arena).step_by(61) {
+    for less in (1..plan.arena).step_by(3) {
         let mut arena = vec![0u8; plan.arena - less];
         let mut src = SliceSource::new(&f);
         match VorbisDecoder::open(&mut src, &mut arena, &hint) {

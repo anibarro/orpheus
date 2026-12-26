@@ -191,6 +191,7 @@ then passed with it).
 | Joined Speex streams of one serial number: the second one's headers were played as noise | 12-26 | VER-2 | `orpheus-codec-speex` `tests::made::regress_headers_in_the_middle_were_played` | new |
 | A seek behind the end of a cut Monkey's Audio or WavPack file failed (the track was given up) | 12-26 | VER-2 | `orpheus-codec-conformance` `tests/recovery.rs::regress_a_seek_behind_the_cut_failed`, `orpheus-codec-wavpack` `tests::made::regress_seeks_in_a_cut_file_failed` | new |
 | A seek behind the end of a WAV, AIFF or AU file written to a pipe (its length unknown) failed | 12-26 | VER-2 | `orpheus-codec-wav` `tests::made::regress_seeks_behind_the_end_of_an_unknown_length` | new |
+| An MP3 in mono or plain stereo with the intensity bit set in its headers: silence, or one channel written over the other (the bit counts only in joint stereo) | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_the_bits_of_joint_stereo_in_other_modes` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

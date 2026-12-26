@@ -436,6 +436,25 @@ fn long_forms() {
     let long = [words(&[1]), b"mdat".to_vec(), words(&[0, n + 8])].concat();
     wide.splice(at..at + 8, long);
     same(&wide, "mdat of 64 bits");
+    // Whatever of it is there so far, byte by byte; and never the rest.
+    let mut src = SliceSource::ring(&wide, 4096);
+    src.seek(0).unwrap();
+    let mut h = Head::new();
+    let t = loop {
+        match h.step(&mut src).unwrap() {
+            HeadStep::Done(t) => break t,
+            HeadStep::Goto(p) => src.seek(p).unwrap(),
+            HeadStep::NeedData(n) => {
+                assert!(n > src.available());
+                src.trickle(1);
+            }
+        }
+    };
+    assert_eq!(Ok(t), walk(&wide));
+    for n in 0..17 {
+        let e = Err(OpenError::Unsupported(Unsupported::Encoding));
+        assert_eq!(walk(&wide[..at + n]), e, "{n} bytes of it");
+    }
     let mut open = f.clone();
     let moov = open.len() - moov_of(&f).len();
     open[moov..moov + 4].fill(0);

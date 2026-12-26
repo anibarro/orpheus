@@ -219,7 +219,29 @@ pub(crate) fn read_history(v: &View<'_>, passes: &mut [Pass], ch: usize, skip: u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orpheus_audio::SliceSource;
     use std::vec::Vec;
+
+    /// A history that ends inside a pass is refused, also in the middle of
+    /// a number; one that ends between two leaves the rest at 0.
+    #[test]
+    fn histories_cut_short() {
+        // 0x100 and 0x200: the logarithms of 1 and 2.
+        let bytes = [0u8, 1, 0, 2, 0, 1, 0, 2];
+        for (term, need) in [(-1i32, 4usize), (17, 8), (2, 8)] {
+            for n in 0..=8 {
+                let src = SliceSource::new(&bytes[..n]);
+                let mut p = [Pass { term, delta: 2, w: [0; 2], h: [[9; 8]; 2] }];
+                let r = read_history(&View::of(&src), &mut p, 2, 0);
+                assert_eq!(r.is_some(), n == 0 || n == need, "term {term}, {n} bytes");
+                if n == need {
+                    // (17: both samples of a channel, then the other's.)
+                    let want = if term == 17 { (1, 1) } else { (1, 2) };
+                    assert_eq!((p[0].h[0][0], p[0].h[1][0]), want, "term {term}");
+                }
+            }
+        }
+    }
 
     /// What the encoder does (`pack.c`): the residual is what the
     /// prediction misses, and moves the weight. Every term, one and two

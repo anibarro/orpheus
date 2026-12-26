@@ -204,7 +204,7 @@ pub(crate) fn decode_scalefactors(
         scf_size[2] = part & 3;
         scf_size[3] = part & 3;
     } else {
-        let ist = (hdr.test_i_stereo() && ch != 0) as usize;
+        let ist = (hdr.is_i_stereo() && ch != 0) as usize;
         let mut sfc = (gr.scalefac_compress >> ist) as i32;
         let mut k = ist * 3 * 4;
         while sfc >= 0 {

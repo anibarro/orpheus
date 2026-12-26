@@ -100,7 +100,7 @@ impl State {
                         ch1.fill(0.0);
                     }
                     let gr = &self.gr_info[igr * nch..];
-                    self.grbuf1_dirty = u8::from(nch == 2 || hdr.test_i_stereo() || gr[0].n_short_sfb != 0);
+                    self.grbuf1_dirty = u8::from(nch == 2 || gr[0].n_short_sfb != 0);
                     let active = decode_granule(
                         hdr,
                         &mut bs,
@@ -159,13 +159,13 @@ fn decode_granule(
         layer3::decode_scalefactors(hdr, &mut ist_pos[ch], bs, &gr_info[ch], scf, ch);
         nonzero[ch] = layer3::huffman(&mut grbuf[576 * ch..], bs, &gr_info[ch], scf, layer3gr_limit);
     }
-    if hdr.test_i_stereo() || hdr.is_ms_stereo() {
+    if hdr.is_i_stereo() || hdr.is_ms_stereo() {
         // Stereo processing mixes the channels.
         let n = nonzero[0].max(nonzero[1]);
         nonzero = [n; 2];
     }
 
-    if hdr.test_i_stereo() {
+    if hdr.is_i_stereo() {
         layer3::intensity_stereo(grbuf, &mut ist_pos[1], gr_info, hdr);
     } else if hdr.is_ms_stereo() {
         layer3::midside_stereo(grbuf, 0, 576);

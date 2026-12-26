@@ -28,8 +28,10 @@ impl Header {
     pub fn test_mpeg1(self) -> bool {
         self.0[1] & 0x8 != 0
     }
-    pub fn test_i_stereo(self) -> bool {
-        self.0[3] & 0x10 != 0
+    /// Intensity stereo: the mode extension speaks only in joint stereo
+    /// (ISO 11172-3 §2.4.2.3).
+    pub fn is_i_stereo(self) -> bool {
+        self.0[3] & 0xD0 == 0x50
     }
     pub fn test_ms_stereo(self) -> bool {
         self.0[3] & 0x20 != 0

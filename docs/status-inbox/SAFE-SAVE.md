@@ -81,4 +81,29 @@ one of them per block where it could be both. `play-block` is 288 B smaller.
 * Reader and writer open while the file is replaced, once and twice, with a
   third file on the freed clusters; a full card; the write prefix.
 
-RESULTS
+## Checked, on the merge with integration-2026-12 (cf1f3929)
+
+* `cargo test -p orpheus-fs` (all) and the workspace without it (3,451 tests):
+  passed. clippy (workspace and `fw`), formatting, `settings-matrix --check`:
+  passed. `mount_walk` with the saves in it: 52,906 runs in 10 minutes, no
+  finding.
+* Firmware: `build`, `stack --check` (margin 11,956 of 25,600 B; budget
+  4,096), `check-resident`: passed. Resident 59,472 B, `.bss` 140,856 B;
+  `games-io` 15 of 15 lines. The per-block list was made again
+  (`xtask per-block --update`): three drop functions and `log_rows` new, no
+  count changed.
+* Failed: `site --check`, for `docs/user/recorder.md` (615 words of 600), which
+  came with the merge; UI-7 has the shorter page (04e26358).
+* With `game-sound` the firmware builds. With `seq` it had not compiled since
+  AU-10 (`Ring::prepared`); it compiles again, but `play-pcm` is 8 B over its
+  five lines: open, for PG-4.
+* Not run: the player, the full gate, ASan, Miri, coverage.
+
+## Open
+
+* Books keeps files of the open book. If no page is read while more than 12
+  different files are saved, its next read is refused and the page stays
+  empty: `Volume::keep` on them, or open them again on `NotFound`. For
+  `wp/books`.
+* On the player: save beside music (games, bookmark, steps) and look at
+  `status` for underruns; the two messages with a full card.

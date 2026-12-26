@@ -798,7 +798,11 @@ pub trait ToolsService {
 
 // ---------------------------------------------------------------- Authenticator
 
+#[cfg(feature = "otp-entry")]
+pub use crate::auth_draft::AuthDraft;
 pub use orpheus_otp::Code;
+#[cfg(feature = "otp-entry")]
+pub use orpheus_otp::SecretKind;
 pub use orpheus_otp::service::{ImportReport, State as VaultState, Work as VaultWork};
 
 /// One account as the app shows it (never the secret).
@@ -915,6 +919,8 @@ impl Pin {
 pub enum AuthRequest {
     /// A key was pressed in the app (restarts the 60-s relock timer).
     Touch,
+    /// Open the vault; of an open one: the present PIN again, which
+    /// `ChangePin` needs just before it. Wrong, it locks the vault.
     Unlock(Pin),
     Create(Pin),
     ChangePin(Pin),
@@ -929,6 +935,12 @@ pub enum AuthRequest {
     Type(u8),
     /// The user's answer to a provisioning request.
     Provision(bool),
+    /// Do what the draft is for ([`AuthService::draft`]): add the account,
+    /// rename, open, make or change the vault with the passphrase. The
+    /// service wipes the draft once it is used (an account that could not
+    /// be saved stays).
+    #[cfg(feature = "otp-entry")]
+    Draft,
     Wipe,
 }
 
@@ -967,6 +979,11 @@ pub enum AuthOutcome {
     Added,
     AlreadyThere,
     PinChanged,
+    #[cfg(feature = "otp-entry")]
+    Renamed,
+    /// No room for the account (32 accounts, or the bytes).
+    #[cfg(feature = "otp-entry")]
+    NoRoom,
     /// The vault could not be written or read.
     Failed,
 }
@@ -983,6 +1000,26 @@ pub trait AuthService {
     fn auth_outcome(&self) -> AuthOutcome;
     /// A provisioning request waiting for confirmation.
     fn provision_pending(&self) -> Option<AuthEntry>;
+    /// Offer the typed parts. The simulator says no unless a script asks
+    /// (`set:otpentry=on`), so that it shows what the shipped firmware does
+    /// (the device suite compares the two), like the Jack tools.
+    #[cfg(feature = "otp-entry")]
+    fn auth_typing(&self) -> bool;
+    /// What opens the vault.
+    #[cfg(feature = "otp-entry")]
+    fn auth_kind(&self) -> SecretKind;
+    /// PIN and passphrase can be exchanged (there is a journal sector).
+    #[cfg(feature = "otp-entry")]
+    fn auth_can_switch(&self) -> bool;
+    /// What is being typed. The service wipes it when the vault locks, the
+    /// screen goes off, and after 60 s without a key.
+    #[cfg(feature = "otp-entry")]
+    fn draft(&self) -> &AuthDraft;
+    #[cfg(feature = "otp-entry")]
+    fn draft_mut(&mut self) -> &mut AuthDraft;
+    /// The code of the account in the draft: TOTP now, HOTP the first.
+    #[cfg(feature = "otp-entry")]
+    fn draft_code(&mut self) -> Option<Code>;
 }
 
 // ---------------------------------------------------------------- Recorder
@@ -2039,6 +2076,11 @@ pub mod player_event {
     /// A Monkey's Audio file of a level the player has neither the memory
     /// nor the time for was skipped.
     pub const APE_LEVEL: u32 = 1;
+    /// A file was skipped: the player cannot decode its sample rate in time.
+    pub const RATE: u32 = 2;
+    /// From here on: the speed (percent) this track goes on at, for the one
+    /// asked for is too fast for it.
+    pub const SPEED: u32 = 100;
 }
 
 /// `ServiceEvent::Other { kind: other::PLAYLIST, value }` values.
@@ -2209,6 +2251,9 @@ pub struct PlayerState {
     /// The current track plays at 1× whatever Now Playing › Speed says: its
     /// decoder leaves the time stretch no memory (AU-6: MIDI, FLAC with very large blocks).
     pub fixed_speed: bool,
+    /// The most percent the current track plays at (0 or 255: any): the
+    /// player could not decode it any faster.
+    pub max_speed: u8,
     /// Album art of the current track: 0 while there is none (yet), else
     /// a value that changes when it does (Now Playing redraws then and
     /// asks for it with `PictureService::show_picture`).

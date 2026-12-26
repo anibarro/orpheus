@@ -37,6 +37,11 @@ text-trace = []
 
 [dependencies]
 embedded-graphics-core = "0.4"
+# `widgets::text_entry`: typed text may be a secret.
+zeroize = { version = "1.8", default-features = false }
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

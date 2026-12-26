@@ -14,6 +14,9 @@
 //! PIN pad keys: Up/Down/Prev/Next move over the 3 × 4 keys, OK presses
 //! one, Back deletes a digit (with none, leaves), hold OK finishes.
 
+#[cfg(feature = "otp-entry")]
+mod entry;
+
 use orpheus_ui::event::{Event, Key, KeyPhase, ServiceEvent, UiEvent};
 use orpheus_ui::font::FontId;
 use orpheus_ui::geom::Rect;
@@ -30,6 +33,8 @@ use crate::services::{
     AuthOutcome, AuthRequest, Code, Pin, Services, VaultState, VaultWork, auth_event, other,
 };
 use crate::strings::{Lang, Str};
+#[cfg(feature = "otp-entry")]
+use crate::{auth_draft::Purpose, services::SecretKind};
 
 /// Rows on screen (content 114 px with the strip: 5 × 19 + a 19-px line).
 const ROWS: usize = 5;
@@ -47,10 +52,26 @@ const M_CHANGE: u16 = 7;
 const M_LOCK: u16 = 8;
 const M_WIPE: u16 = 9;
 const M_TYPE: u16 = 10;
+#[cfg(feature = "otp-entry")]
+const M_ADD: u16 = 11;
+#[cfg(feature = "otp-entry")]
+const M_RENAME: u16 = 12;
+/// A passphrase in place of the PIN, or another passphrase.
+#[cfg(feature = "otp-entry")]
+const M_PHRASE: u16 = 13;
+/// A PIN in place of the passphrase.
+#[cfg(feature = "otp-entry")]
+const M_PIN: u16 = 14;
 const DLG_DELETE: u16 = 0x400;
 const DLG_WIPE: u16 = 0x401;
 const DLG_PROVISION: u16 = 0x402;
 const DLG_INFO: u16 = 0x403;
+#[cfg(feature = "otp-entry")]
+const DLG_DISCARD: u16 = 0x404;
+#[cfg(feature = "otp-entry")]
+const DLG_SETUP: u16 = 0x405;
+#[cfg(feature = "otp-entry")]
+const DLG_USE_PIN: u16 = 0x406;
 
 /// Pad keys in grid order: digits, then delete, 0, done.
 const PAD_DEL: u8 = 9;
@@ -66,7 +87,9 @@ enum Mode {
     /// Set-up: first entry, then the confirmation.
     NewPin,
     ConfirmPin,
-    /// Change PIN (unlocked).
+    /// Change PIN (unlocked): the present one first (the service insists),
+    /// then the new one twice.
+    CurrentPin,
     ChangePin,
     ChangeConfirm,
 }
@@ -79,6 +102,15 @@ enum View {
     Working(VaultWork, u8),
     List,
     Code,
+    /// The on-screen keyboard.
+    #[cfg(feature = "otp-entry")]
+    Entry,
+    /// The new account's fields.
+    #[cfg(feature = "otp-entry")]
+    Form,
+    /// The new account's code, before it is saved.
+    #[cfg(feature = "otp-entry")]
+    Check,
 }
 
 /// A row as drawn: the name, the code, never the secret (and only the
@@ -134,6 +166,14 @@ pub struct AuthScreen {
     cursor: u8,
     error: Option<Str>,
     drawn: Option<Shown>,
+    #[cfg(feature = "otp-entry")]
+    typing: entry::Typing,
+}
+
+/// The typed parts are offered (OTP-2b).
+#[cfg(feature = "otp-entry")]
+fn offered<S: Services + ?Sized>(svc: &S) -> bool {
+    svc.auth_typing()
 }
 
 /// `code` grouped for reading: 3 + 3, 4 + 4, 3 + 4.
@@ -161,6 +201,10 @@ fn seconds_left(t: u64, period: u32) -> u32 {
 
 impl AuthScreen {
     fn view<S: Services + ?Sized>(&self, svc: &S) -> View {
+        #[cfg(feature = "otp-entry")]
+        if let Some(v) = Self::typed_view(svc) {
+            return v;
+        }
         match svc.vault() {
             VaultState::Unknown => View::Message(Str::AppAuthenticator, Str::AuthFailed),
             VaultState::Absent => match self.mode {
@@ -173,7 +217,7 @@ impl AuthScreen {
             VaultState::Working { work, percent } => View::Working(work, percent),
             VaultState::Unlocked { .. } => match self.mode {
                 Mode::Code if self.count > 0 => View::Code,
-                Mode::ChangePin | Mode::ChangeConfirm => View::Pad(self.mode),
+                Mode::CurrentPin | Mode::ChangePin | Mode::ChangeConfirm => View::Pad(self.mode),
                 _ => View::List,
             },
         }
@@ -227,6 +271,10 @@ impl AuthScreen {
                 self.rows[k].code = svc.auth_code(i);
             }
         }
+        #[cfg(feature = "otp-entry")]
+        if self.view(svc) == View::Check {
+            self.draft_row(svc);
+        }
         self.serial = self.serial.wrapping_add(1);
     }
 
@@ -254,7 +302,7 @@ impl AuthScreen {
     /// A TOTP code on screen rolled over (or the clock came or went).
     fn stale<S: Services + ?Sized>(&self, svc: &S) -> bool {
         let t = svc.unix_time();
-        self.rows.iter().take(usize::from(self.count)).any(|r| {
+        self.rows.iter().take(usize::from(self.count.max(1))).any(|r| {
             if r.is_hotp() || r.digits == 0 {
                 return false;
             }
@@ -303,9 +351,13 @@ impl AuthScreen {
             (Key::Back, KeyPhase::Up { held: false }) => {
                 if !self.pin.is_empty() {
                     self.pin.pop();
-                } else if matches!(pad, Mode::ChangePin | Mode::ChangeConfirm) {
+                } else if matches!(pad, Mode::CurrentPin | Mode::ChangePin | Mode::ChangeConfirm) {
                     self.reset_pad();
                     self.mode = Mode::List;
+                    #[cfg(feature = "otp-entry")]
+                    {
+                        self.typing.then = entry::Then::No;
+                    }
                 } else if pad == Mode::ConfirmPin {
                     self.reset_pad();
                     self.mode = Mode::NewPin;
@@ -329,6 +381,15 @@ impl AuthScreen {
                 }
                 let pin = core::mem::take(&mut self.pin);
                 cx.svc.auth_request(AuthRequest::Unlock(pin));
+            }
+            Mode::CurrentPin => {
+                let pin = core::mem::take(&mut self.pin);
+                cx.svc.auth_request(AuthRequest::Unlock(pin));
+                // What follows if it is right; if it is wrong the vault
+                // locks, and the mode is the list's again.
+                self.mode = Mode::ChangePin;
+                #[cfg(feature = "otp-entry")]
+                self.proof_sent();
             }
             Mode::NewPin | Mode::ChangePin => {
                 self.first = core::mem::take(&mut self.pin);
@@ -433,12 +494,33 @@ impl AuthScreen {
             AuthOutcome::TypeFailed => Some(Str::AuthTypeFailed),
             AuthOutcome::NoComputer => Some(Str::AuthNoComputer),
             AuthOutcome::NoCode => Some(Str::AuthNoCode),
+            #[cfg(feature = "otp-entry")]
+            AuthOutcome::Added if self.typing.adding => {
+                // The new account is the last one (this may come before the
+                // news of the entries).
+                self.reload(cx.svc);
+                self.focus = self.count.saturating_sub(1);
+                self.reload(cx.svc);
+                Some(Str::Done)
+            }
             AuthOutcome::Added => Some(Str::Done),
             AuthOutcome::AlreadyThere => Some(Str::AuthAlreadyThere),
+            #[cfg(feature = "otp-entry")]
+            AuthOutcome::PinChanged if cx.svc.auth_kind() == SecretKind::Passphrase => {
+                Some(Str::AuthPhraseSet)
+            }
             AuthOutcome::PinChanged => Some(Str::AuthPinChanged),
+            #[cfg(feature = "otp-entry")]
+            AuthOutcome::Renamed => Some(Str::AuthRenamed),
+            #[cfg(feature = "otp-entry")]
+            AuthOutcome::NoRoom => Some(Str::AuthNoRoom),
             AuthOutcome::Failed => Some(Str::AuthFailed),
             AuthOutcome::None => None,
         };
+        #[cfg(feature = "otp-entry")]
+        {
+            self.typing.adding = false;
+        }
         if let Some(s) = toast {
             cx.ui.toast(l.get(s));
         }
@@ -514,10 +596,31 @@ impl AuthScreen {
                 });
                 cx.ui.dialog(DialogSpec::info(DLG_INFO, title, t.as_str(), l.get(Str::Ok)));
             }
+            #[cfg(feature = "otp-entry")]
+            M_ADD => self.begin(cx.svc, Purpose::Add),
+            #[cfg(feature = "otp-entry")]
+            M_RENAME if self.count > 0 => self.begin(cx.svc, Purpose::Rename(self.focus)),
+            #[cfg(feature = "otp-entry")]
+            M_PHRASE => {
+                self.reset_pad();
+                if cx.svc.vault() == VaultState::Absent {
+                    self.begin(cx.svc, Purpose::Create);
+                } else {
+                    self.ask_current(cx.svc, entry::Then::Phrase);
+                }
+            }
+            #[cfg(feature = "otp-entry")]
+            M_PIN => cx.ui.dialog(DialogSpec::destructive(
+                DLG_USE_PIN,
+                l.get(Str::AuthUsePinQ),
+                l.get(Str::AuthPinWarning),
+                l.get(Str::Cancel),
+                l.get(Str::AuthPin),
+            )),
             M_CHANGE => {
                 self.reset_pad();
                 self.error = None;
-                self.mode = Mode::ChangePin;
+                self.mode = Mode::CurrentPin;
             }
             M_LOCK => {
                 cx.svc.auth_request(AuthRequest::Lock);
@@ -555,6 +658,8 @@ impl AuthScreen {
         let label = match work {
             VaultWork::Unlock => Str::AuthUnlocking,
             VaultWork::Create => Str::AuthSettingUp,
+            #[cfg(feature = "otp-entry")]
+            VaultWork::ChangePin if self.typing.phrase_job => Str::AuthChanging,
             VaultWork::ChangePin => Str::AuthChangingPin,
         };
         let t = g.c(Role::Text);
@@ -595,6 +700,7 @@ impl AuthScreen {
             line.push_str(l.get(match pad {
                 Mode::NewPin => Str::AuthNewPin,
                 Mode::ConfirmPin | Mode::ChangeConfirm => Str::AuthConfirmPin,
+                Mode::CurrentPin => Str::AuthCurrentPin,
                 Mode::ChangePin => Str::AuthNewPinChange,
                 _ => Str::AuthEnterPin,
             }));
@@ -741,9 +847,16 @@ impl AuthScreen {
     }
 
     fn draw_code<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>) {
+        if let Some(r) = self.focused() {
+            self.draw_code_of(svc, g, r, None);
+        }
+    }
+
+    /// `check`: a code not saved yet, with this line under it (and nothing
+    /// is typed on the computer).
+    fn draw_code_of<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>, r: &RowCache, check: Option<Str>) {
         let (w, _) = g.size();
         let l = self.lang;
-        let Some(r) = self.focused() else { return };
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
         g.text_in(4, 16, w - 8, r.name.as_str(), FontId::UiBold, text, Align::Center);
@@ -755,6 +868,11 @@ impl AuthScreen {
         if !hotp && t.is_none() {
             let c = g.c(Role::Warning);
             g.text_in(4, 58, w - 8, l.get(Str::AuthClockNotSet), FontId::UiBold, c, Align::Center);
+            // An account can be saved without the clock.
+            if let Some(h) = check {
+                g.text_in(4, STRIP_Y + 15, w - 8, l.get(h), FontId::Ui, dim, Align::Center);
+                return;
+            }
             let mut y = 78;
             g.wrap(l.get(Str::AuthClockNotSetAction), FontId::Ui, w - 12, |g, line| {
                 g.text_in(6, y, w - 12, line, FontId::Ui, dim, Align::Center);
@@ -782,7 +900,15 @@ impl AuthScreen {
             s.push_str(l.get(Str::Seconds));
             g.text_in(4, 93, w - 8, s.as_str(), FontId::Ui, dim, Align::Center);
         }
-        let hint = if hotp && !live { Str::HintAuthHotp } else { Str::HintAuthCode };
+        #[cfg(feature = "otp-entry")]
+        if check.is_some() && hotp {
+            g.text_in(4, 93, w - 8, l.get(Str::AuthFirstCode), FontId::Ui, dim, Align::Center);
+        }
+        let hint = match check {
+            Some(h) => h,
+            None if hotp && !live => Str::HintAuthHotp,
+            None => Str::HintAuthCode,
+        };
         g.text_in(4, STRIP_Y + 15, w - 8, l.get(hint), FontId::Ui, dim, Align::Center);
     }
 }
@@ -795,6 +921,17 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
         self.error = None;
         self.reload(cx.svc);
         self.drawn = None;
+        #[cfg(feature = "otp-entry")]
+        {
+            self.typing.then = entry::Then::No;
+            self.typing_ready(cx.svc);
+            if cx.svc.vault() == VaultState::Absent && offered(cx.svc) {
+                if cx.svc.draft().purpose() != Purpose::Create {
+                    self.ask_setup(cx);
+                }
+                return;
+            }
+        }
         if cx.svc.vault() == VaultState::Absent {
             // The honest limit, in one sentence, before a PIN is chosen
             // (06 §5.2).
@@ -809,6 +946,8 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
     }
 
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
+        #[cfg(feature = "otp-entry")]
+        self.typing_ready(cx.svc);
         match *ev {
             Event::Key(k, phase) => {
                 cx.svc.auth_request(AuthRequest::Touch);
@@ -817,6 +956,8 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                     View::List => self.list_key(cx, k, phase),
                     View::Code => self.code_key(cx, k, phase),
                     View::Working(..) => Nav::Stay,
+                    #[cfg(feature = "otp-entry")]
+                    v @ (View::Entry | View::Form | View::Check) => self.typed_key(cx, v, ev),
                     View::Message(..) => match (k, phase) {
                         (Key::Back, KeyPhase::Up { held: false }) => Nav::Pop,
                         _ => Nav::Stay,
@@ -824,6 +965,8 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                 }
             }
             Event::Tick(_) => {
+                #[cfg(feature = "otp-entry")]
+                self.typing_tick(cx.now);
                 if self.stale(cx.svc) {
                     self.reload(cx.svc);
                 }
@@ -845,6 +988,17 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                         self.mode = Mode::List;
                         self.reset_pad();
                     }
+                    #[cfg(feature = "otp-entry")]
+                    (DLG_DISCARD, 1) => return self.leave(cx),
+                    #[cfg(feature = "otp-entry")]
+                    (DLG_SETUP, 1) => self.begin(cx.svc, Purpose::Create),
+                    #[cfg(feature = "otp-entry")]
+                    (DLG_USE_PIN, 1) => {
+                        self.reset_pad();
+                        self.error = None;
+                        self.typing.phrase_job = false;
+                        self.ask_current(cx.svc, entry::Then::Pin);
+                    }
                     (DLG_PROVISION, b) => cx.svc.auth_request(AuthRequest::Provision(b == 1)),
                     _ => {}
                 }
@@ -862,7 +1016,14 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                         if matches!(cx.svc.vault(), VaultState::Unlocked { .. }) {
                             self.reset_pad();
                         }
+                        #[cfg(feature = "otp-entry")]
+                        self.typing_ready(cx.svc);
                         self.reload(cx.svc);
+                    }
+                    #[cfg(feature = "otp-entry")]
+                    auth_event::WRONG_PIN if cx.svc.auth_kind() == SecretKind::Passphrase => {
+                        self.error = Some(Str::AuthWrongPhrase);
+                        self.serial = self.serial.wrapping_add(1);
                     }
                     auth_event::WRONG_PIN => {
                         self.error = Some(Str::AuthWrongPin);
@@ -895,6 +1056,10 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
             View::Working(w, p) => self.draw_working(g, w, p),
             View::List => self.draw_list(cx.svc, g),
             View::Code => self.draw_code(cx.svc, g),
+            #[cfg(feature = "otp-entry")]
+            View::Check => self.draw_code_of(cx.svc, g, &self.rows[0], Some(Str::AuthHintSave)),
+            #[cfg(feature = "otp-entry")]
+            v @ (View::Entry | View::Form) => self.draw_typed(cx, v, g),
         }
         self.drawn = Some(s);
     }
@@ -916,6 +1081,10 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                 }
                 if !code {
                     out.action(M_IMPORT, l.get(Str::AuthImport));
+                    #[cfg(feature = "otp-entry")]
+                    if offered(cx.svc) {
+                        out.action(M_ADD, l.get(Str::AuthAddByHand));
+                    }
                     if self.focus > 0 {
                         out.action(M_UP, l.get(Str::MoveUp));
                     }
@@ -923,17 +1092,37 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                         out.action(M_DOWN, l.get(Str::MoveDown));
                     }
                 }
+                #[cfg(feature = "otp-entry")]
+                if self.count > 0 && !code && offered(cx.svc) {
+                    out.action(M_RENAME, l.get(Str::AuthRename));
+                }
                 if self.count > 0 {
                     out.action(M_DELETE, l.get(Str::DeleteMenu));
                 }
                 out.action(M_TIME, l.get(Str::AuthTimeCheck));
-                if !code {
+                #[cfg(feature = "otp-entry")]
+                let phrase = cx.svc.auth_kind() == SecretKind::Passphrase;
+                #[cfg(not(feature = "otp-entry"))]
+                let phrase = false;
+                if !code && !phrase {
                     out.action(M_CHANGE, l.get(Str::AuthChangePin));
+                }
+                #[cfg(feature = "otp-entry")]
+                if !code && offered(cx.svc) && (phrase || cx.svc.auth_can_switch()) {
+                    let s = if phrase { Str::AuthChangePhrase } else { Str::AuthUsePhrase };
+                    out.action(M_PHRASE, l.get(s));
+                    if phrase && cx.svc.auth_can_switch() {
+                        out.action(M_PIN, l.get(Str::AuthUsePin));
+                    }
                 }
                 out.action(M_LOCK, l.get(Str::AuthLock));
                 if !code {
                     out.action(M_WIPE, l.get(Str::AuthWipe));
                 }
+            }
+            #[cfg(feature = "otp-entry")]
+            View::Pad(Mode::NewPin | Mode::ConfirmPin) if offered(cx.svc) => {
+                out.action(M_PHRASE, l.get(Str::AuthUsePhrase));
             }
             View::Pad(Mode::List) | View::Message(..) => {
                 out.action(M_TIME, l.get(Str::AuthTimeCheck));
@@ -948,10 +1137,17 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
     fn wants(&self) -> Wants {
         // Codes roll over and bars shrink every second; the pad counts the
         // back-off down; the progress bar moves.
-        let ticks = !matches!(self.drawn.map(|d| d.view), Some(View::Message(..)));
+        let view = self.drawn.map(|d| d.view);
+        let ticks = !matches!(view, Some(View::Message(..)));
+        // The keyboard's layers are on Menu.
+        #[cfg(feature = "otp-entry")]
+        let menu_key = view == Some(View::Entry);
+        #[cfg(not(feature = "otp-entry"))]
+        let menu_key = false;
         Wants {
             ticks,
             strip: StripUse::Content,
+            menu_key,
             title: Some(self.lang.get(Str::AppAuthenticator)),
             ..Wants::default()
         }
@@ -989,6 +1185,8 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                 d.say(l.get(match work {
                     VaultWork::Unlock => Str::AuthUnlocking,
                     VaultWork::Create => Str::AuthSettingUp,
+                    #[cfg(feature = "otp-entry")]
+                    VaultWork::ChangePin if self.typing.phrase_job => Str::AuthChanging,
                     VaultWork::ChangePin => Str::AuthChangingPin,
                 }));
                 d.say_u32("percent", u32::from(percent));
@@ -1004,6 +1202,7 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
                     d.say(l.get(match pad {
                         Mode::NewPin => Str::AuthNewPin,
                         Mode::ConfirmPin | Mode::ChangeConfirm => Str::AuthConfirmPin,
+                        Mode::CurrentPin => Str::AuthCurrentPin,
                         Mode::ChangePin => Str::AuthNewPinChange,
                         _ => Str::AuthEnterPin,
                     }));
@@ -1029,6 +1228,25 @@ impl<S: Services + ?Sized> Screen<S> for AuthScreen {
             View::List if self.count == 0 => {
                 d.say(l.get(Str::AuthNoAccounts));
                 d.say(l.get(Str::AuthNoAccountsAction));
+            }
+            #[cfg(feature = "otp-entry")]
+            v @ (View::Entry | View::Form) => self.describe_typed(svc, v, d),
+            #[cfg(feature = "otp-entry")]
+            View::Check => {
+                let r = &self.rows[0];
+                d.say(l.get(Str::AuthNotSaved));
+                let mut code = StrBuf::<16>::new();
+                let live = Self::code_text(svc, r, &mut code);
+                if !live {
+                    d.say(l.get(Str::AuthClockNotSet));
+                }
+                let f = d.focus(Role::Item, r.name.as_str());
+                if live {
+                    f.value(code.as_str());
+                }
+                if r.has_issuer {
+                    d.say(self.acct.as_str());
+                }
             }
             View::List | View::Code => {
                 let Some(r) = self.focused() else { return };

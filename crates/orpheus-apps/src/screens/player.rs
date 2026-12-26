@@ -973,8 +973,14 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                     let mut v = StrBuf::<40>::new();
                     if let Some(d) = settings::def(id::SPEED) {
                         // What is heard: 1× for a track that cannot be
-                        // stretched.
-                        let s = if svc.player().fixed_speed { d.default } else { svc.setting(id::SPEED) };
+                        // stretched, less than asked for where the player
+                        // does not keep up.
+                        let p = svc.player();
+                        let s = if p.fixed_speed {
+                            d.default
+                        } else {
+                            settings::speed_heard(svc.setting(id::SPEED), p.max_speed)
+                        };
                         settings::format_value(d, s, l, &mut v);
                     }
                     out.value(M_SPEED, l.get(Str::Speed), v.as_str());

@@ -216,6 +216,9 @@ functions = [
     "firmware::audio::tempo::run::*",
     "firmware::audio::tempo::ready",
     "<firmware::audio::Apart<firmware::audio::tempo::block::*",
+    "<orpheus_dsp::chain::Chain<*>>::to16",
+    # Above 48 kHz too, in the first second.
+    "firmware::audio::measure",
 ]
 
 [[player]]
@@ -253,6 +256,10 @@ function = "*firmware::media::Req, 4>>::try_peek"
 reason = "after a refill of the ring, a few times a second (`serve_due`)"
 
 [[rare]]
+function = "firmware::media::ready"
+reason = "another track, a pause, a seek: `player_changed`; in after_block only where a gapless join ends"
+
+[[rare]]
 function = "firmware::audio::lost_sound"
 reason = "only after sound was lost"
 
@@ -285,6 +292,10 @@ reason = "36 to 40 B in opus-frame, which calls it most; once per block of APE"
 [[share]]
 function = "firmware::audio::tempo::ready"
 reason = "once per block, over the end of tempo-stretch: tempo-run has no room"
+
+[[share]]
+function = "<firmware::audio::Apart<firmware::audio::tempo::block::*"
+reason = "once per block, over the middle of tempo-stretch: tempo-run has no room"
 
 [[share]]
 function = "<firmware::media::Server>::position"

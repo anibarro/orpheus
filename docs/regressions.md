@@ -213,6 +213,10 @@ then passed with it).
 | `dev slots` left a running player in USB recovery, which looked like a crash | 12-26 | T-2 | `regress_dev_slots_left_the_player_in_recovery` (xtask) | new |
 | `dev results` showed a fault record of the day before as if it were new | 12-26 | T-5 | `regress_an_old_fault_record_looked_new` (xtask) | new |
 | Back in Files while music played, the focus was on the first row: the folder is read again in pieces, and the old row was looked for only in the first | 12-26 | UI-4b | `sim/tests/media.rs` `regress_files_lost_its_row_while_the_folder_was_read_again` | new |
+| 96 kHz WavPack -hh and APE High played broken sound for some seconds before they were given up, and nothing said why | 12-26 | DSP-96 | `orpheus-power` `trial::tests::regress_too_heavy_is_refused_before_the_sound_breaks` | new |
+| At 1.5× and 2× with the equaliser 22 to 80 halves were lost, then the track fell to 1×: the equaliser ran before the time stretch, and only lost sound was counted | 12-26 | DSP-96 | `orpheus-power` `trial::tests::regress_the_nearest_speed_that_works`; `orpheus-dsp` `tests/stretch.rs::tempo_feeds_blocks_through_the_chain` | new |
+| FLAC with frames above the 16 KiB ring (96 kHz/24-bit from 3 Mbit/s on, 24-bit ones of unknown frame size) ended at once: "stream needs a larger ring" | 12-26 | DSP-96 | `orpheus-codec-flac` `tests::regress_frames_larger_than_the_ring` | new |
+| A repeated folder of tracks that open and are then given up went round for ever | 12-26 | DSP-96 | `orpheus-player` `tests::regress_refused_tracks_repeated_for_ever` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

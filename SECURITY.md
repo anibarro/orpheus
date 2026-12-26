@@ -33,17 +33,29 @@ limits:
 
 * Secrets are encrypted in the flash vault (XChaCha20-Poly1305) with a key
   derived from your PIN (PBKDF2-HMAC-SHA-256, about one second of work
-  per guess on the player, mixed with a fixed device label: reading the
-  chip's id is not built).
+  per guess on the player, mixed with a fixed device label). The label is
+  the same on every player and **not a secret**, and it stays: with the
+  chip's id in its place, existing vaults could no longer be opened, and
+  whoever copies the flash can read that id too.
 * **A 4–8 digit PIN only stops casual access through the menus.** Someone
   who has the player and a cable can copy the flash and try every PIN
   offline. Only a **long passphrase** would protect the secrets against
-  that, and passphrases are **not built yet**. The app says that a PIN
+  that. Passphrases are built and tested in the simulator but **not in the
+  player's firmware yet** (feature `otp-entry`). The app says that a PIN
   stops casual use, not someone with a cable.
+* A passphrase protects a copied flash as well as it resists guessing: each
+  guess costs an attacker 6,000 rounds of HMAC-SHA-256, which a graphics
+  card does very roughly a million times a second. Use several random words,
+  not a sentence from a book.
 * There is no secure element. The feature must never be described as
   hardware-backed.
 * Wrong-PIN delays (1 s doubling to 5 min) only slow down guessing on the
   player itself.
+* A player left unlocked shows its codes to whoever picks it up, and that
+  person can delete accounts or wipe the vault, but not set another PIN:
+  that asks for the present one, and a wrong one locks the vault.
+* A power cut while the vault is being changed leaves the old vault or the
+  new one (a second flash sector, since 2026-12-25).
 * Decrypted secrets are in RAM only while the app is unlocked and are
   erased on lock, screen-off and before a reboot into recovery mode.
 

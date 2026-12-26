@@ -535,6 +535,34 @@ def sha1_state(blocks):
     return h
 
 
+def sha256_state(blocks):
+    """SHA-256's eight words after whole blocks (FIPS 180-4). Its constants
+    are the first 32 bits of the fractions of the primes' roots."""
+    m = 0xFFFFFFFF
+    ror = lambda x, n: (x >> n | x << 32 - n) & m
+    primes = [p for p in range(2, 312) if all(p % q for q in range(2, p))]
+
+    def frac(p, e):
+        lo, hi = 0, p << 32
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if mid ** e <= p << 32 * e else (lo, mid)
+        return lo & m
+    h, k = [frac(p, 2) for p in primes[:8]], [frac(p, 3) for p in primes[:64]]
+    for o in range(0, len(blocks), 64):
+        w = list(struct.unpack_from(">16I", blocks, o))
+        for t in range(16, 64):
+            a, b = w[t - 15], w[t - 2]
+            w.append((w[t - 16] + (ror(a, 7) ^ ror(a, 18) ^ a >> 3) + w[t - 7] + (ror(b, 17) ^ ror(b, 19) ^ b >> 10)) & m)
+        a, b, c, d, e, f, g, i = h
+        for t in range(64):
+            x = i + (ror(e, 6) ^ ror(e, 11) ^ ror(e, 25)) + (e & f ^ ~e & m & g) + k[t] + w[t]
+            y = (ror(a, 2) ^ ror(a, 13) ^ ror(a, 22)) + (a & b ^ a & c ^ b & c)
+            a, b, c, d, e, f, g, i = (x + y) & m, a, b, c, (d + x) & m, e, f, g
+        h = [(x + y) & m for x, y in zip(h, (a, b, c, d, e, f, g, i))]
+    return h
+
+
 def functions(run):
     """{name: function that runs it and checks the answer} for the plan's
     real functions. The data lies in the stack's free part, 8 KB below."""
@@ -560,7 +588,7 @@ def functions(run):
         uc.mem_write(buf, b"OEBPS\\Text/Chapter-01.XHTML")
         return (s["books_name_hash"], (buf, 27), lambda r: r[1] << 32 | r[0], fnv64(b"OEBPS\\Text/Chapter-01.XHTML"))
 
-    def system():
+    def auth():
         # `Sha1`: 64 B of buffer (its last byte the fill), blocks, 5 words.
         h = sha1_state(b"")
         uc.mem_write(buf, bytes(64) + bytes(8) + struct.pack("<5I", *h))
@@ -570,9 +598,22 @@ def functions(run):
         def read(_):
             m = bytes(uc.mem_read(buf, 92))
             return (struct.unpack_from("<5I", m, 72), struct.unpack_from("<Q", m, 64)[0], m[:len(data) - 128], m[63])
-        return (s["system_sha1_update"], (buf, buf + 0x100, len(data)), read, want)
+        return (s["auth_sha1_update"], (buf, buf + 0x100, len(data)), read, want)
 
-    fs = {"games": games, "pictures": pictures, "books": books, "system": system}
+    def system():
+        # `Sha256`, which checks an update: 64 B of buffer, 8 words, blocks.
+        uc.mem_write(buf, bytes(64) + struct.pack("<8I", *sha256_state(b"")) + bytes(8))
+        uc.mem_write(buf + 0x100, data)
+        want = (tuple(sha256_state(data[:128])), 2, data[128:], len(data) - 128)
+
+        def read(_):
+            m = bytes(uc.mem_read(buf, 104))
+            return (struct.unpack_from("<8I", m, 64), struct.unpack_from("<Q", m, 96)[0], m[:len(data) - 128], m[63])
+        return (s["system_sha256_update"], (buf, buf + 0x100, len(data)), read, want)
+
+    fs = {"games": games, "pictures": pictures, "books": books, "auth": auth, "system": system}
+    assert sha256_state(b"abc" + b"\x80" + bytes(59) + b"\x18") == list(
+        struct.unpack(">8I", hashlib.sha256(b"abc").digest()))
     assert sha1_state(b"abc" + b"\x80" + bytes(59) + b"\x18") == list(
         struct.unpack(">5I", hashlib.sha1(b"abc").digest()))
     return fs

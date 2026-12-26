@@ -22,6 +22,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use atj2157_hal::nor;
 use critical_section::Mutex;
 use embassy_futures::block_on;
+#[cfg(feature = "otp-entry")]
+use orpheus_apps::auth_draft::{self, Ran};
 use orpheus_apps::services::{AuthEntry, AuthOutcome, Pin, VaultWork, auth_event, other};
 use orpheus_otp::service::{self, Authenticator, Event as AuthEvent};
 use orpheus_otp::{Entry, Storage};
@@ -49,21 +51,29 @@ pub const DEVICE_ID: &[u8] = b"orpheus-ym03";
 /// the resident NOR driver.
 pub struct NorVault;
 
+/// Where `[off, off + len)` of the vault lies: the sector itself, then (in
+/// the full layout) its journal, which makes every change survive a power
+/// cut (`orpheus_otp::vault`, "Power cuts").
+fn place(off: u32, len: usize) -> Result<u32, nor::Error> {
+    let end = off as usize + len;
+    if end <= dual::VAULT_SIZE as usize {
+        return Ok(dual::VAULT + off);
+    }
+    if nor::full_layout() && off >= dual::VAULT_SIZE && end <= 2 * dual::VAULT_SIZE as usize {
+        return Ok(orpheus_proto::layout::full::VAULT_JOURNAL + off - dual::VAULT_SIZE);
+    }
+    Err(nor::Error::Refused)
+}
+
 impl Storage for NorVault {
     type Error = nor::Error;
 
-    async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), nor::Error> {
-        if off as usize + buf.len() > dual::VAULT_SIZE as usize {
-            return Err(nor::Error::Refused);
-        }
-        nor::read(dual::VAULT + off, buf)
+    fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), nor::Error> {
+        nor::read(place(off, buf.len())?, buf)
     }
 
-    async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), nor::Error> {
-        if off as usize + data.len() > dual::VAULT_SIZE as usize {
-            return Err(nor::Error::Refused);
-        }
-        let mut a = dual::VAULT + off;
+    fn program(&mut self, off: u32, data: &[u8]) -> Result<(), nor::Error> {
+        let mut a = place(off, data.len())?;
         let mut rest = data;
         while !rest.is_empty() {
             // Never cross a 256-byte NOR page.
@@ -75,8 +85,20 @@ impl Storage for NorVault {
         Ok(())
     }
 
-    async fn erase(&mut self) -> Result<(), nor::Error> {
+    fn erase(&mut self) -> Result<(), nor::Error> {
         nor::erase_sector(dual::VAULT)
+    }
+
+    fn has_journal(&self) -> bool {
+        nor::full_layout()
+    }
+
+    fn erase_journal(&mut self) -> Result<(), nor::Error> {
+        nor::erase_sector(place(dual::VAULT_SIZE, 1)?)
+    }
+
+    fn journal_refused(&mut self) {
+        atj2157_hal::log::line(b"vault: 0x7D9000 is not ours: left alone, writes without the journal");
     }
 }
 
@@ -93,6 +115,18 @@ pub fn init() -> &'static mut Authenticator<NorVault> {
             orpheus_otp::kdf::DEFAULT_ITERATIONS,
         ))
     }
+}
+
+#[cfg(feature = "otp-entry")]
+static mut DRAFT: MaybeUninit<auth_draft::AuthDraft> = MaybeUninit::uninit();
+
+/// What is being typed (OTP-2b): a static, so that [`wipe_secrets`] reaches
+/// it. Once, from `Fw::new` (UI task).
+#[cfg(feature = "otp-entry")]
+pub fn draft() -> &'static mut auth_draft::AuthDraft {
+    // SAFETY: called once; the UI task is the only user afterwards. (Not a
+    // constant initialiser: it is not all zero, and `.data` is resident.)
+    unsafe { (*(&raw mut DRAFT)).write(auth_draft::AuthDraft::new()) }
 }
 
 /// Mirror for the USB task: PROVISION is accepted only while unlocked.
@@ -127,8 +161,8 @@ pub fn provision_pending() -> Option<AuthEntry> {
     critical_section::with(|cs| PROVISION.borrow(cs).borrow().as_ref().map(AuthEntry::of))
 }
 
-/// Before a reboot into ADFU (RAM survives it): zero the key and any
-/// provisioning request. The caller reboots at once; nothing uses the
+/// Before a reboot into ADFU (RAM survives it): zero the key, what is being
+/// typed and any provisioning request. The caller reboots at once; nothing uses the
 /// authenticator afterwards.
 pub fn wipe_secrets() {
     drop_provision();
@@ -138,6 +172,10 @@ pub fn wipe_secrets() {
         let p = (&raw mut AUTH).cast::<u8>();
         for i in 0..core::mem::size_of::<Authenticator<NorVault>>() {
             core::ptr::write_volatile(p.add(i), 0);
+        }
+        #[cfg(feature = "otp-entry")]
+        for i in 0..core::mem::size_of::<auth_draft::AuthDraft>() {
+            core::ptr::write_volatile((&raw mut DRAFT).cast::<u8>().add(i), 0);
         }
     }
     core::sync::atomic::compiler_fence(Ordering::SeqCst);
@@ -152,6 +190,9 @@ pub enum AuthOp {
     SwapNext(u8),
     AddProvision,
     Wipe,
+    /// The typed account or new names (OTP-2b).
+    #[cfg(feature = "otp-entry")]
+    Draft,
 }
 
 /// The import file's journey.
@@ -267,6 +308,8 @@ impl Fw {
         crate::kbd::SET_LAYOUT.store(layout, Ordering::Relaxed);
         crate::kbd::SET_KEYPAD
             .store(self.settings.get(orpheus_apps::settings::id::KEYPAD_DIGITS) != 0, Ordering::Relaxed);
+        #[cfg(feature = "otp-entry")]
+        self.draft_step(now_ms, screen_on);
         // Screen off: lock (05 §7.9).
         if !screen_on && self.auth.is_unlocked() {
             self.auth.lock();
@@ -331,6 +374,14 @@ impl Fw {
         }
         // One operation that needs the scratch (each wipes what it used;
         // an import's file bytes are with the card task until it answers).
+        #[cfg(feature = "otp-entry")]
+        if lend && self.auth_op == Some(AuthOp::Draft) {
+            self.auth_op = None;
+            self.draft_save(&mut bytes(fb)[..SCRATCH], now_ms);
+            wipe(&mut bytes(fb)[..SCRATCH]);
+            self.auth_event(auth_event::ENTRIES);
+            return true;
+        }
         if lend && let Some(op) = self.auth_op.take() {
             used |= self.auth_run(op, fb, now_ms);
         }
@@ -414,6 +465,9 @@ impl Fw {
                 self.auth_event(auth_event::STATE);
                 r
             }
+            // Taken in `auth_step`, not to stand on this frame.
+            #[cfg(feature = "otp-entry")]
+            AuthOp::Draft => return false,
         };
         wipe(&mut bytes(fb)[..SCRATCH]);
         match r {
@@ -432,7 +486,15 @@ impl Fw {
         // Started and finished in frames of their own: inlined here, the
         // start's futures and temporaries stayed in this frame (4.2 KB) under
         // the finish's sealing and hashing (VER-10).
-        let ev = match self.derive_start(work, pin, now_ms) {
+        #[cfg(feature = "otp-entry")]
+        let job = if self.draft.phrase().is_some() {
+            self.draft_job(now_ms)
+        } else {
+            self.derive_start(work, pin, now_ms)
+        };
+        #[cfg(not(feature = "otp-entry"))]
+        let job = self.derive_start(work, pin, now_ms);
+        let ev = match job {
             Some(job) => self.derive_finish(job, now_ms, scratch),
             // Refused (back-off): as a wrong PIN, the pad shows the wait.
             None if work == VaultWork::Unlock => AuthEvent::WrongPin,
@@ -455,6 +517,44 @@ impl Fw {
             VaultWork::ChangePin => self.auth.change_pin(pin.as_bytes(), now_ms),
         }
         .ok()
+    }
+
+    /// The typed passphrase's derivation, started; the draft is wiped.
+    #[cfg(feature = "otp-entry")]
+    #[inline(never)]
+    fn draft_job(&mut self, now_ms: u64) -> Option<service::Job> {
+        match block_on(auth_draft::start(self.auth, self.draft, now_ms)) {
+            Ran::Job(j) => Some(j),
+            _ => None,
+        }
+    }
+
+    /// Save the typed account or names.
+    #[cfg(feature = "otp-entry")]
+    #[inline(never)]
+    fn draft_save(&mut self, scratch: &mut [u8], now_ms: u64) {
+        if let Ran::Saved(o) | Ran::Kept(o) =
+            block_on(auth_draft::save(self.auth, self.draft, scratch, now_ms))
+        {
+            self.auth_out(o);
+        }
+    }
+
+    /// What is typed does not outlast the open vault: gone with the screen
+    /// and after a minute without a key.
+    #[cfg(feature = "otp-entry")]
+    fn draft_step(&mut self, now_ms: u64, screen_on: bool) {
+        if self.draft.purpose() != auth_draft::Purpose::None && (!screen_on || self.auth.idle(now_ms)) {
+            self.draft.clear();
+            self.auth_event(auth_event::STATE);
+        }
+    }
+
+    /// The code of the account being typed.
+    #[cfg(feature = "otp-entry")]
+    #[inline(never)]
+    pub(crate) fn draft_code_now(&self) -> Option<orpheus_otp::Code> {
+        self.draft.code(unix_now())
     }
 
     /// Each kind of job is finished in a frame of its own: one future for

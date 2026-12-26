@@ -188,6 +188,8 @@ fn change_pin_and_wipe() {
     // Menu on the first row: Import, Move down, Delete…, Time check,
     // Change PIN, Lock, Wipe vault….
     let mut s = sim(&format!("set:vault=unlocked {APP} menu down*4 ok"));
+    run(&mut s, &pin_keys("1234"));
+    assert_eq!(s.sys.vault(), VaultState::Unlocked { count: 7 });
     run(&mut s, &pin_keys("9876"));
     run(&mut s, &pin_keys("9876"));
     assert_eq!(s.sys.auth_outcome(), AuthOutcome::PinChanged);
@@ -199,6 +201,23 @@ fn change_pin_and_wipe() {
     // Wipe (destructive: Cancel focused, Next to Wipe).
     run(&mut s, "menu down*6 ok next ok wait:100");
     assert_eq!(s.sys.vault(), VaultState::Absent);
+}
+
+/// Change PIN on a player left unlocked (lead's decision, 2026-12-25): the present PIN
+/// first; a wrong one locks the vault, with the delays of a wrong unlock.
+#[test]
+fn change_pin_asks_for_the_present_one() {
+    let mut s = sim(&format!("set:vault=unlocked {APP} menu down*4 ok"));
+    run(&mut s, &pin_keys("9876"));
+    assert!(matches!(s.sys.vault(), VaultState::Locked { failures: 1, wait_ms: 1..=1000 }));
+    assert_eq!(s.sys.auth_outcome(), AuthOutcome::None);
+    run(&mut s, "wait:1100");
+    run(&mut s, &pin_keys("1234"));
+    assert_eq!(s.sys.vault(), VaultState::Unlocked { count: 7 });
+    // Back out of the question: the accounts, nothing asked or changed.
+    run(&mut s, "menu down*4 ok back wait:50 menu");
+    assert_eq!(s.sys.auth_outcome(), AuthOutcome::None);
+    assert_eq!(s.sys.vault(), VaultState::Unlocked { count: 7 });
 }
 
 /// Regression (DOC-2 finding, 2026-11-27): Menu › Time check showed the

@@ -877,7 +877,6 @@ pub(super) async fn play_midi(
         driven,
         pos,
         stretch: super::tempo::Held::default(),
-        floor: super::NO_FLOOR,
         frames: 0,
         flow,
         sound_gen,

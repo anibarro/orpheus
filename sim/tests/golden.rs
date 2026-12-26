@@ -478,6 +478,7 @@ fn seq2_cases(add: &mut dyn FnMut(String, String)) {
         ("settings_choice", format!("{settings} ok wait:50")),
         ("exported", format!("{song} menu down*11 ok down*3 ok wait:100")),
         ("exporting", format!("{song} set:seqlate=on menu down*11 ok down*2 ok wait:400")),
+        ("thinned", format!("{song} menu ok wait:50 set:seqthin=2 wait:300")),
     ];
     for t in ["dark", "light"] {
         for (name, script) in journeys {

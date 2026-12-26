@@ -1184,6 +1184,11 @@ strings! {
     SeqMore = "More",
     #[cfg(feature = "seq")]
     SeqExporting = "Exporting…",
+    // Too much to play: what the player leaves out.
+    #[cfg(feature = "seq")]
+    SeqThinReverb = "Reverb off: too much to play",
+    #[cfg(feature = "seq")]
+    SeqThinNotes = "Notes left out: too much to play",
     // A11Y-1: the screen reader's settings, behind `screen-reader` (in the
     // firmware by default since PG-2, with the speech voice), after the
     // Sequencer's block for the same reason as it.

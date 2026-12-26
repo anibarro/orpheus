@@ -80,6 +80,51 @@ pub enum SeqResult {
     Failed,
 }
 
+/// What the player leaves out of a project that is too much to play at its
+/// highest clock (the load governor's order, `orpheus_synth::load`; its
+/// first step, the chorus and the delay, are not in the player's build).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Thinned {
+    /// The reverb.
+    Reverb,
+    /// Some of the notes too.
+    Notes,
+}
+
+/// What is left out since playing began, and whether a screen has said so:
+/// once for each step in a play (`load::Level`).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ThinNews {
+    now: u8,
+    told: u8,
+}
+
+impl ThinNews {
+    pub const NEW: ThinNews = ThinNews { now: 0, told: 0 };
+
+    /// The furthest `load::Level` since playing began (0: nothing is left
+    /// out, or a new play). True: news for the screens.
+    pub fn set(&mut self, level: u8) -> bool {
+        let more = level > self.now;
+        self.now = level;
+        self.told = self.told.min(level);
+        more
+    }
+
+    /// The news, once.
+    pub fn take(&mut self) -> Option<Thinned> {
+        if self.now <= self.told {
+            return None;
+        }
+        self.told = self.now;
+        match self.now {
+            0 | 1 => None,
+            2 => Some(Thinned::Reverb),
+            _ => Some(Thinned::Notes),
+        }
+    }
+}
+
 /// The Sequencer's service (part of `Services` with the feature).
 pub trait SeqService {
     /// The open project and its player, if there is one.
@@ -93,6 +138,10 @@ pub trait SeqService {
     /// How far an export is, per cent, while one runs. Play and every edit
     /// end it (the song would not be the one it began with).
     fn seq_progress(&self) -> Option<u8> {
+        None
+    }
+    /// The player began to leave something out: said once ([`ThinNews`]).
+    fn seq_thinned(&mut self) -> Option<Thinned> {
         None
     }
     /// The open project, for the screens that are only there with one

@@ -1924,6 +1924,9 @@ impl orpheus_apps::seq::SeqService for Fw {
     fn seq_progress(&self) -> Option<u8> {
         self.seq.progress()
     }
+    fn seq_thinned(&mut self) -> Option<orpheus_apps::seq::Thinned> {
+        self.seq.thin.take()
+    }
 }
 
 #[cfg(feature = "seq")]

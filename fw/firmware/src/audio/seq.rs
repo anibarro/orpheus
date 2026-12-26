@@ -53,6 +53,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::Timer;
+use orpheus_apps::seq::ThinNews;
 use orpheus_apps::seq::card::{self, Export, OpenProject, Piece};
 use orpheus_apps::seq::desk::{Answer, Desk, Op};
 use orpheus_audio::pcm::{Fed, Feeder};
@@ -124,6 +125,9 @@ static ANSWERS: Channel<CriticalSectionRawMutex, (Answer, bool), 3> = Channel::n
 /// The export's per cent; [`NONE`]: none runs.
 static PROGRESS: AtomicU8 = AtomicU8::new(NONE);
 const NONE: u8 = 0xFF;
+/// The furthest the load governor went since the project began to sound
+/// (`load::Level`), for the screens.
+static THINNED: AtomicU8 = AtomicU8::new(0);
 
 /// For `seq status`: the longest render of a piece (µs), the longest wait
 /// for the screens (µs), the governor's highest predicted load (per cent),
@@ -194,10 +198,12 @@ pub struct Client {
     /// The operation under way is still to be sent, or was sent then (ms).
     sent: Option<u64>,
     progress: u8,
+    /// What is left out of what plays.
+    pub thin: ThinNews,
 }
 
 impl Client {
-    pub const NEW: Client = Client { desk: Desk::NEW, sent: None, progress: NONE };
+    pub const NEW: Client = Client { desk: Desk::NEW, sent: None, progress: NONE, thin: ThinNews::NEW };
 
     /// How far an export is, per cent.
     #[must_use]
@@ -240,6 +246,7 @@ impl Client {
             }
         }
         let p = PROGRESS.load(Ordering::Relaxed);
+        news |= self.thin.set(THINNED.load(Ordering::Relaxed));
         news | (core::mem::replace(&mut self.progress, p) != p)
     }
 
@@ -1007,6 +1014,7 @@ fn output_on(l: &Local, chain: &mut orpheus_dsp::Chain) -> bool {
     CODEC_FLOOR.store(2, Ordering::Relaxed);
     dsp_clock_floor(sound_active());
     l.own(|s| s.gov = Governor::new(MAX_VOICES as u8, atj2157_hal::clock::current().hz(), RATE_HZ));
+    THINNED.store(0, Ordering::Relaxed);
     super::PAUSED.store(false, Ordering::Relaxed);
     PLAYING.store(true, Ordering::Relaxed);
     l.sounding.set(true);
@@ -1077,6 +1085,11 @@ fn after_piece(s: &mut Shared, plan: &Plan, e: &Estimate, n: usize, dt: u32, pg:
     let after = s.eng.estimate(&load::PLAYER).total();
     s.gov.measured(e, after, n as u32, dt.saturating_mul(mhz), pg.min(dt).saturating_mul(mhz));
     let load = s.gov.load() * 100 / s.gov.rt().max(1);
-    LOAD.fetch_max(load << 16 | u32::from(plan.clock) << 8 | s.gov.level() as u32, Ordering::Relaxed);
+    let level = s.gov.level() as u8;
+    LOAD.fetch_max(load << 16 | u32::from(plan.clock) << 8 | u32::from(level), Ordering::Relaxed);
+    if level > THINNED.load(Ordering::Relaxed) {
+        THINNED.store(level, Ordering::Relaxed);
+        media::ready(TAG);
+    }
     s.gov.give_up()
 }

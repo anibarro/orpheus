@@ -70,6 +70,8 @@ pub struct SimSeq {
     pub late: bool,
     due: u64,
     export: Option<Exporting>,
+    /// What the player would leave out (`set:seqthin=2`: the reverb, `3`: notes too).
+    pub thin: orpheus_apps::seq::ThinNews,
     engine: Box<Engine>,
     /// Frames rendered (tests).
     pub frames: u64,
@@ -100,6 +102,7 @@ impl Default for SimSeq {
             late: false,
             due: 0,
             export: None,
+            thin: orpheus_apps::seq::ThinNews::NEW,
             engine: Box::new(Engine::new(RATE, 1)),
             frames: 0,
             capture: None,

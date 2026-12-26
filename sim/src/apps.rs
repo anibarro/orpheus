@@ -493,6 +493,10 @@ impl orpheus_apps::seq::SeqService for HostServices {
     fn seq_progress(&self) -> Option<u8> {
         self.seq.progress()
     }
+
+    fn seq_thinned(&mut self) -> Option<orpheus_apps::seq::Thinned> {
+        self.seq.thin.take()
+    }
 }
 
 impl HostServices {
@@ -1703,6 +1707,13 @@ impl Host for HostServices {
             "seqdry" => self.seq.dry = on,
             // Requests take their time, as on the player.
             "seqlate" => self.seq.late = on,
+            // What the player's load governor left out (`load::Level`; the
+            // simulator leaves nothing out).
+            "seqthin" => {
+                if self.seq.thin.set(v.parse()?) {
+                    self.seq_event();
+                }
+            }
             // Fill the current pattern's lock store (steps 40–63 of the
             // kick, past a 16-step pattern): the next lock is refused.
             "seqlocksfull" => {

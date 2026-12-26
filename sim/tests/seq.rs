@@ -569,6 +569,27 @@ fn export_under_way() {
     }
 }
 
+/// What the player leaves out of a project that is too much to play is
+/// said on whatever screen of the project is there, once for each step in
+/// a play, and again in the next one.
+#[test]
+fn says_what_is_left_out() {
+    let mut s = sim(&format!("{SONG} menu ok wait:50"));
+    assert_eq!(toast(&mut s), "", "the demo song plays whole");
+    run(&mut s, "set:seqthin=2 wait:20");
+    assert_eq!(toast(&mut s), "Reverb off: too much to play");
+    run(&mut s, "wait:6000");
+    assert_eq!(toast(&mut s), "");
+    run(&mut s, "set:seqthin=2 down up wait:20");
+    assert_eq!(toast(&mut s), "", "said already");
+    // Another screen of the project; straight to the last step.
+    run(&mut s, "set:seqthin=0 menu down*2 ok wait:50 expect-screen:SeqMixer set:seqthin=3 wait:20");
+    assert_eq!(toast(&mut s), "Notes left out: too much to play");
+    // The next play says it again.
+    run(&mut s, "wait:6000 set:seqthin=0 set:seqthin=2 wait:20");
+    assert_eq!(toast(&mut s), "Reverb off: too much to play");
+}
+
 /// Leaving with work that cannot be saved: Back says so and stays; a second
 /// Back leaves without it.
 #[test]

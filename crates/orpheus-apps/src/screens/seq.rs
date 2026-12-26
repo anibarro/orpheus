@@ -43,7 +43,7 @@ use super::{
     SEQ_TRACK, SEQ_TRANSPORT,
 };
 use crate::seq::{
-    SeqRequest, SeqResult, new_name, push_note, push_tempo, push_track, tempo_step, toggle_play,
+    SeqRequest, SeqResult, Thinned, new_name, push_note, push_tempo, push_track, tempo_step, toggle_play,
 };
 use crate::services::{Services, other};
 use crate::settings::{Kind as SettingKind, SettingId, format_value};
@@ -77,6 +77,18 @@ fn autosave<S: Services + ?Sized>(svc: &mut S) {
     }
 }
 
+/// Something is left out of what plays: say so, not silently.
+#[inline(never)]
+fn say_thinned<S: Services + ?Sized>(cx: &mut Cx<'_, S>) {
+    if let Some(t) = cx.svc.seq_thinned() {
+        let s = match t {
+            Thinned::Reverb => Str::SeqThinReverb,
+            Thinned::Notes => Str::SeqThinNotes,
+        };
+        cx.ui.toast(cx.svc.lang().get(s));
+    }
+}
+
 /// A screen of the open project. Without one (the player took its memory
 /// back for music, saved first) it shows nothing and goes to the list.
 #[derive(Default)]
@@ -93,6 +105,7 @@ impl<S: Services + ?Sized, T: Screen<S>> Screen<S> for WithProject<T> {
         if cx.svc.studio().is_none() {
             return Nav::PopTo(SEQ);
         }
+        say_thinned(cx);
         self.0.event(cx, ev)
     }
 

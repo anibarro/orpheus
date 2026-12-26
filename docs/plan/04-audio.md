@@ -756,6 +756,15 @@ and index rows store locators; exported playlists store paths.
   (an older library is rebuilt). Only `find_song` reads the journal; the
   other queries see a tape after the update the tape asks for when it
   ends.
+* **Damage** (VER-2, 2026-12-26; host): a card with faults still gets a
+  library. A music file that cannot be read is listed by its file name and
+  read again by the next update; of a folder with a broken cluster chain,
+  what comes before the break is listed. If the old library turns out to be
+  damaged or unreadable during an update, everything is read anew. A storage
+  error while a *folder* is read ends the build, and the old library stays.
+  The queue of folders ends at 2 MiB, so folders that contain each other
+  cannot fill the card. An update asked for while one runs is done after it
+  (`Wanted`).
 
 ### 6.5 Queue and shuffle
 

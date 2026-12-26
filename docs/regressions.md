@@ -264,6 +264,11 @@ then passed with it).
 | Track and disc totals, gains and gapless values of an APE tag went over those of the ID3v2 tag | 12-26 | VER-2 | `orpheus-meta` `tests::regress_the_lower_tag_went_over_the_higher` | new |
 | The year of the first release (`TDOR`) went over that of the album if it stood behind it | 12-26 | VER-2 | `orpheus-meta` `tests::regress_the_year_depended_on_the_order_of_the_frames` | new |
 | An MP4 cover whose length reached up to 8 bytes past its item was taken | 12-26 | VER-2 | `orpheus-meta` `tests/mp4.rs::regress_a_picture_longer_than_its_item` | new |
+| One damaged or unreadable sector in the old library and no scan ended well any more, "Rebuild library" too: only deleting the files on a computer helped | 12-26 | VER-2 | `orpheus-library` `tests/faults.rs::regress_a_damaged_library_was_never_renewed` | new |
+| One music file with an unreadable sector and the player had no library | 12-26 | VER-2 | `orpheus-library` `tests/faults.rs::regress_one_unreadable_file_and_no_library` | new |
+| One folder with a broken cluster chain and the player had no library | 12-26 | VER-2 | `orpheus-library` `tests/card.rs::regress_one_broken_folder_and_no_library` | new |
+| A recording saved during a scan was not listed until the next start: the end of the scan took the request for its own | 12-26 | VER-2 | `orpheus-library` `wanted::tests::regress_a_scan_asked_for_during_a_scan_was_forgotten` | new |
+| A song recorded and deleted four times since the last scan was not found and would be taped twice | 12-26 | VER-2 | `orpheus-library` `tests/questions.rs::regress_a_song_taped_a_fifth_time_was_not_found` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

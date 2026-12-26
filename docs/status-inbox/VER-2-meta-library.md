@@ -29,3 +29,46 @@ comment readers, `Text::clear`.
 
 The tests also ran as a 32-bit program (Miri, i686), except the random damage
 and corpus tests, which are too slow there.
+
+## orpheus-library (build, queries, journal)
+
+| | lines | regions | branches |
+|---|---|---|---|
+| before | 93.1 % | 91.3 % | 78.2 % |
+| after | 95.6 % | 95.6 % | 87.1 % |
+
+(The table from the screens' lists to the library's counts as not run, 16
+lines, though `the_screens_lists` runs it: the coverage tool's fault.)
+
+Faults found, each with its `regress_` test:
+
+* **The library could never be renewed.** One damaged or unreadable place in
+  the old library ended every later scan with an error, "Rebuild library"
+  too. It is read anew now.
+* **No library at all** because of one unreadable music file, or of one folder
+  with a broken cluster chain. Now the rest is listed.
+* **A recording stayed unlisted.** Asked for during a scan, the next scan was
+  forgotten when the running one ended (firmware, `library.rs`; the logic is
+  `orpheus_library::Wanted` now). No data lost: any later scan lists it.
+* **A repeat was taped again** after the song had been recorded and deleted
+  four times since the last scan.
+* Folders that contain each other (damaged card) let the scan write its queue
+  without end: limited to 2 MiB.
+
+None of them resets the player or touches music. The builder is tested with a
+storage error at every single access of a first build and an update, every
+query with one at each of its accesses, and a real FAT32 and exFAT image with
+files and a folder deleted at 24 moments of a paused scan.
+
+I/O of an unchanged update as before (1,000 files: 969,287 B read, 507,432 B
+written; 5,000 files: 5,835,239 and 3,531,289).
+
+Limits: a storage error while a *folder* is read still ends the scan, and the
+old library stays in use. "Rebuilt anew" costs the time of a first scan.
+
+Arms that only the compiler asks for (no exclusions entered; pending owner):
+`build.rs` `return Err(Corrupt)` where `Work` has the wrong phase (3), and
+`unreachable_init`; `query.rs` `queue` with a list that is not of tracks.
+
+Not tested: `card.rs` opening a file that was not the last one read, which the
+builder never does.

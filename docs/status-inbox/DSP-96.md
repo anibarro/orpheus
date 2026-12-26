@@ -108,8 +108,13 @@ its image at −32.6 dB). A filter that is clean to 20 kHz costs 60 % more.
 * Time stretch, feeder: 4,888 B (run 4,060, ready 432, block 396) of 5,120.
   `Chain::to16` (464 B, once per piece while stretching) is new and has no
   place yet. The inner loops in `orpheus_dsp::stretch` are unchanged.
-* `firmware::audio::measure` (772 B) runs per block above 1× and in the first
-  second of a file above 48 kHz; `try_out`, `slow_down`, `refused` are rare.
+* The playback loop (2026-12-26, for `play-block`): `play_block` 3,164 B
+  (3,292), `play_file` 5,076 (5,504), `after_block` 1,096 (1,120), 580 B less
+  together. An ordinary track (up to 48 kHz, at 1×) looks at one byte a block
+  (`TRYING`) and stores one time. Per block while that is set, which is above
+  1× and in the first second of a file above 48 kHz: `measure`, 1,000 B. Once a
+  track: `track_starts` 1,044 B, `try_out` 140. Rare: `slow_down` 268,
+  `refused` 100, `slower` 96, `damaged` 56.
 
 ## Checks wanted on the player
 

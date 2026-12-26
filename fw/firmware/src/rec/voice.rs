@@ -506,6 +506,7 @@ impl Mode {
         vol.set_write_prefix(Some("/.orpheus"));
         crate::CLOCK_FLOOR.store(0, Relaxed);
         let why = if failed || !closed { StopReason::CardError } else { why };
+        shared().dropouts.store(st.gaps, Relaxed);
         set_ended(end_of(why));
         saved_reply(path.as_str(), size, &st, why);
         pending

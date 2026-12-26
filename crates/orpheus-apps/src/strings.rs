@@ -1825,6 +1825,9 @@ strings! {
     TapeStopLoses = "Finished songs are kept, this one is not.",
     // UI-7: a library list without a library.
     NoLibrary = "No library: Settings, Storage, Rebuild library",
+    // REC-FIX.
+    // (The gaps of a finished recording, their number after it.)
+    RecGaps = "Gaps:",
 }
 
 /// Number of strings.

@@ -64,6 +64,8 @@ pub struct SimRecorder {
     fm_khz: u32,
     /// Size and length of the last file closed.
     pub last_file: Option<(String, u64)>,
+    /// Gaps in the last recording.
+    gaps: u32,
     /// The clock at the start (an automatic split names the next file
     /// from it, with a suffix).
     when: Option<Stamp>,
@@ -98,6 +100,7 @@ impl Default for SimRecorder {
             card_free: 0,
             fm_khz: 0,
             last_file: None,
+            gaps: 0,
             when: None,
         }
     }
@@ -140,14 +143,17 @@ impl SimRecorder {
             Some(ss) => {
                 let st = ss.status();
                 i.elapsed_ms = u32::try_from(ss.elapsed_ms()).unwrap_or(u32::MAX);
-                i.drops = st.dropouts;
+                i.drops = st.gaps;
                 i.marks = u16::try_from(st.marks).unwrap_or(u16::MAX);
                 if s.chain.agc {
                     i.gain_db = i8::try_from(st.agc_db10 / 10).unwrap_or(0);
                 }
                 i.left_s = Some(u32::try_from(self.card_free.saturating_sub(st.produced) / bps).unwrap_or(0));
             }
-            None => i.left_s = (self.card_free > 0).then(|| u32::try_from(self.card_free / bps).unwrap_or(0)),
+            None => {
+                i.drops = self.gaps;
+                i.left_s = (self.card_free > 0).then(|| u32::try_from(self.card_free / bps).unwrap_or(0));
+            }
         }
         i
     }
@@ -415,6 +421,7 @@ impl SimRecorder {
         let Some(mut ss) = self.session.take() else { return };
         let mut h = [0u8; MAX_HEADER];
         let failed = ss.state() == State::Done;
+        self.gaps = ss.status().gaps;
         let n = if failed { 0 } else { ss.final_header(&mut h) };
         // (None: a split found no next file.)
         if let Some(f) = self.file.take() {

@@ -392,6 +392,26 @@ fn split_ends_the_file_at_the_split_time() {
     assert_eq!(run(None), [40_000]);
 }
 
+/// The owner's rule of 2026-12-26: a recording that lost sound says so. Each
+/// file has the count of its own gaps, the recording that of all of them.
+#[test]
+fn gaps_are_counted_for_each_file_and_in_all() {
+    let mut r = Rig::new(params(8_000, 1, Format::Wav, 0), ChainConfig::default(), 32 * 1024);
+    r = r.with(|c| c.split_ms = Some(2_000));
+    let mut adc = FakeAdc::new(8_000, 1, Signal::Noise(1000), 1);
+    r.record(&mut adc, 500, 160);
+    r.s.lost(320);
+    r.record(&mut adc, 500, 160);
+    r.s.lost(160);
+    assert_eq!((r.s.status().dropouts, r.s.status().gaps), (2, 2));
+    r.record(&mut adc, 2_000, 160);
+    assert_eq!(r.files.len(), 1);
+    assert_eq!((r.s.status().dropouts, r.s.status().gaps), (0, 2));
+    r.s.lost(160);
+    r.close(StopReason::User);
+    assert_eq!((r.s.status().dropouts, r.s.status().lost_frames, r.s.status().gaps), (1, 160, 3));
+}
+
 /// Found on 2026-12-26: a recording that reached FAT's 4 GiB stopped with a
 /// card error and without its last header; on exFAT it went on past what a WAV
 /// header can say. Now no file passes 2 GiB: the next one goes on without a

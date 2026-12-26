@@ -1037,7 +1037,7 @@ fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(ss: &Se
     s.elapsed_ms.store(ss.elapsed_ms().min(u64::from(u32::MAX)) as u32, Relaxed);
     s.written.store(st.written.min(u64::from(u32::MAX)) as u32, Relaxed);
     s.produced.store(st.produced.min(u64::from(u32::MAX)) as u32, Relaxed);
-    if s.dropouts.swap(st.dropouts, Relaxed) != st.dropouts {
+    if s.dropouts.swap(st.gaps, Relaxed) != st.gaps {
         s.seq.fetch_add(1, Relaxed);
     }
     s.dropped_frames.store(st.dropped_frames.min(u64::from(u32::MAX)) as u32, Relaxed);
@@ -1099,6 +1099,19 @@ fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: St
                 StopReason::CardError => t!(b"card-error"),
             });
     });
+    // In the log too: the reply holds only the last file of a split, and a
+    // recording made with the keys has nobody who reads it.
+    let mut l = atj2157_hal::log::LineBuf::new();
+    for (name, v) in [
+        (t!(b"rec saved: frames="), st.frames),
+        (t!(b" gaps="), u64::from(st.dropouts)),
+        (t!(b" dropped="), st.dropped_frames),
+        (t!(b" lost="), st.lost_frames),
+        (t!(b" ring_peak="), u64::from(st.ring_peak)),
+    ] {
+        l.push_str(core::str::from_utf8(name).unwrap_or("")).push_u32(v.min(u64::from(u32::MAX)) as u32);
+    }
+    l.emit();
 }
 
 /// One recording, from the first file's creation to the last one's close.
@@ -1309,6 +1322,7 @@ async fn record(
     crate::CLOCK_FLOOR.store(0, Relaxed);
     let st = ss.status();
     let why = if failed || !closed { StopReason::CardError } else { why };
+    shared().dropouts.store(st.gaps, Relaxed);
     set_ended(end_of(why));
     saved_reply(path.as_str(), size, &st, why);
     pending

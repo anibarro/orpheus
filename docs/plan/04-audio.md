@@ -689,7 +689,9 @@ half of its ring. `orpheus_power::pace::Capture` keeps its account as `Share`
 does for playback: half a second without a wait raises the clock to the top
 at once (the governor could not run to do it), and a second without time for
 thread mode gives it a turn of 20 ms, again every 0.1 s. What the ring loses
-meanwhile is counted and marked as lost sound; a reset is not possible that way.
+meanwhile is counted and marked as lost sound. A recording's gaps are also
+counted over all its files (`Status::gaps`) for the note at its end; the
+`rec saved` line, in the log and in the command's reply, has those of each file.
 
 ### 5.3 FM radio audio
 

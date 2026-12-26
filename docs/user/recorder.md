@@ -26,7 +26,9 @@ not keep up, "N dropped" appears instead; WAV files mark the gaps.
 | **Back** (not recording) | Leave the app |
 
 Recordings are always saved, also when the card fills up ("Card full ·
-recording saved"); a note names the file. Starting a recording stops the
+recording saved"); a note names the file. If the card or the player was too
+slow for a moment, sound is missing there: the note then also says how many
+gaps the recording has ("Saved · Gaps: 2"). Starting a recording stops the
 music; music or a USB function started while it records asks "Stop
 recording?" first. See also [keys](keys.md).
 

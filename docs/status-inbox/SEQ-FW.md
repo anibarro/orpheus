@@ -127,6 +127,18 @@ short: `queue.bin` (the queue), the step history, the Jack presets, a game's
 save and a book's position when their length changes. Library, caches and
 layouts of Books are written so too, but are made again.
 
+**With FS-CUT (`wp/uifix`, 28b5b864)**: that package left `rename` as it was
+("What is left: `rename`") and this one changes little else, so they add to
+each other. The one overlap is the fault below, which both fix; there FS-CUT's
+fix should stay. Both together, conflicts resolved in a scratch copy: all tests
+of `orpheus-fs` pass, `powercut_every` and `powercut` included. At the merge:
+
+* `dir.rs`, no conflict shown but it does not compile: `mark_twin` and
+  `retarget` use `exfat_set` in place of `exfat_fix_checksum`, and the
+  `flush_kinds` call in the folder's growth goes.
+* `file.rs`, one conflict: the mark's bit is cleared inside `exfat_set`.
+* `tests/powercut.rs`: `check_after` has a fourth argument, `&[]`.
+
 A second fault found by the same tests: a folder that grew into another
 sector of the FAT could be cut off with its chain leading into a cluster still
 marked free. Fixed, with a test. It was in every version before.
@@ -156,6 +168,22 @@ not touched.
 | Bank `seq` | – | 68,042 of 131,072 B |
 
 `game-sound` alone and both features together were not built again.
+
+**After the merge of integration-2026-12 at 561f5d89 `seq` does not link**:
+113 pages of common code, 112 there are, 44,032 B of them empty before
+clusters. The layout of `wp/room` (4370858f, `at_lines`) wins that back; tried
+in a scratch copy of both branches merged:
+
+| | Merged, this `hot.toml` | With `wp/room`'s, `PcmOut::account` taken out of `play-pcm` for the trial |
+|---|---|---|
+| Default | all checks pass; 5 pages free, room 47,734 B, resident 59,440 B, margin 13,108 B | not built |
+| `seq` | **does not link** | 5 pages free, room 45,740 B, resident 59,736 B; `size` passes, `stack` fails for the function taken out |
+| `game-sound` | 5 free, 46,172 B; `stack` fails without the line in GAME-SND.md | not built |
+| Both | **does not link** | 5 pages free, room 43,116 B, resident 59,896 B; `size` passes, `stack` fails for that and the line in GAME-SND.md |
+
+Without the trial's change the build stops: `play-pcm` is 28 B over its five
+lines with `seq`, 68 B with both. So both features fit once whoever owns
+`hot.toml` finds 68 B there and adds the line in GAME-SND.md.
 
 * The default image against a5eacb9e: +40 B resident, −8 B of stack margin,
   +718 B of room for code (MIDI without the delay line's code).
@@ -200,7 +228,8 @@ Both packages, on the merged branch.
 | Fuzz `seq_load`, 150 s | no finding, 160,279 runs (nightly-2026-11-05) |
 | On the player; the complete gate; ASan, Miri, coverage | **not run** |
 
-Again on 2026-12-26 with the save, the renames, the demo song and the message:
+Again on 2026-12-26 with the save, the renames, the demo song and the message,
+before the merge of 561f5d89:
 
 | Check | Result |
 |---|---|
@@ -211,6 +240,11 @@ Again on 2026-12-26 with the save, the renames, the demo song and the message:
 | `size --check`, `stack --check`, `check-resident`: default, `seq` | pass |
 | `bank-run` with `seq` | pass |
 | On the player; the complete gate; ASan, Miri, coverage, fuzzing | **not run** |
+
+After the merge: `cargo test --workspace` 3,261 passed, 0 failed, 14 ignored
+(goldens included); fmt, clippy (workspace, `fw`, firmware with both
+features), `settings-matrix`, `site`, xtask's tests pass. Firmware: the table
+under "Numbers"; `bank-run` was not possible, as `seq` does not link.
 
 ## For the lead: on the player (volume low; no recording of the room)
 

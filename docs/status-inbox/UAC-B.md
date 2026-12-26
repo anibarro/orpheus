@@ -35,15 +35,15 @@ player.** `usb-audio` stays off.
 
 | | Base (`usb-audio` off) | Before, on | **Now, on** | Now, on, loader called, less the overlay (calculated) |
 |---|---|---|---|---|
-| Resident image (budget 61,440 B) | 59,344 B | 63,720 B | **63,936 B** | 59,968 B (+624) |
+| Resident image (budget 61,440 B) | 59,400 B | 63,720 B | **63,992 B** | 59,968 B (+568) |
 | Room for code | 57,362 B | 6,314 B | **44,370 B** | 44,160 B |
 | Common code pages free (4 to stay) | 7 | 0 | **5** | 5 |
 | `.bss` (budget 147,456 B) | 139,712 B | 139,804 B | **139,820 B** | 139,820 B |
-| Stack margin (floor 4,096 B) | 13,388 B | 8,444 B | **8,468 B** | 12,268 B |
+| Stack margin (floor 4,096 B) | 13,388 B | 8,444 B | **8,212 B** | 12,268 B |
 
 The last column: a trial build that calls `overlay::load`, `start` and the drop
 (64,280 B resident, `check-resident` and `stack --check` pass) less the
-handler's 4,312 B. The feature's cost off: 48 B resident.
+handler's 4,312 B. Cost with the feature off: 104 B resident (59,296 B at a5eacb9e).
 
 ## Device steps
 

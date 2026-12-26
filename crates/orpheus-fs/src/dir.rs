@@ -186,6 +186,18 @@ pub(crate) fn components(path: &str) -> impl Iterator<Item = &str> {
     path.split('/').filter(|c| !c.is_empty() && *c != ".")
 }
 
+/// The mark of an entry whose clusters another entry may name too, while
+/// [`Volume::rename`] moves a file from one to the other: in the byte of a
+/// FAT entry that holds the short name's case bits (`DIR_NTRes`, 0x08 and
+/// 0x10; Windows uses 0x01 and 0x02), …
+///
+/// Only a power cut leaves it behind. The clusters of a marked entry are
+/// never freed: at worst they are lost to the free space (`fsck` finds
+/// them), but the file's other name stays whole.
+pub(crate) const TWIN_FAT: u8 = 0x40;
+/// … and in the first reserved byte of an exFAT file entry.
+pub(crate) const TWIN_EXFAT: u8 = 0x01;
+
 /// Location of one 32-byte directory entry.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct EntryLoc {
@@ -306,6 +318,8 @@ pub(crate) struct EntryInfo {
     pub modified: DateTime,
     pub sfn: [u8; 11],
     pub has_lfn: bool,
+    /// Another entry may name the same clusters ([`TWIN_FAT`]).
+    pub twin: bool,
 }
 
 impl EntryInfo {
@@ -323,6 +337,7 @@ impl EntryInfo {
         modified: DateTime::DEFAULT,
         sfn: [0; 11],
         has_lfn: false,
+        twin: false,
     };
     pub fn is_dir(&self) -> bool {
         self.attr & ATTR_DIR != 0
@@ -762,6 +777,7 @@ pub(crate) struct NewEntry {
     pub contig: bool,
     pub created: DateTime,
     pub modified: DateTime,
+    pub twin: bool,
 }
 
 /// Where and how `create_entry` writes a new entry set.
@@ -1058,6 +1074,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                 modified: DateTime::from_fat(rd16(&e, 24), rd16(&e, 22), 0),
                 sfn,
                 has_lfn,
+                twin: e[12] & TWIN_FAT != 0,
             };
             return Ok(Some(info));
         }
@@ -1175,6 +1192,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                 },
                 sfn: [0; 11],
                 has_lfn: true,
+                twin: e[6] & TWIN_EXFAT != 0,
             };
             return Ok(Some(info));
         }
@@ -1620,6 +1638,9 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         }
         let new = self.alloc_cluster(last + 1, !spec.contig).await?;
         self.zero_cluster(new, false).await?;
+        // Marked used on the card before the folder's chain leads there: the
+        // two links may lie in different sectors of the FAT.
+        self.cache.flush_kinds(&mut self.dev, false).await?;
         if self.g.is_exfat() {
             if spec.contig && new != last + 1 {
                 // convert the directory to a FAT chain
@@ -1679,12 +1700,14 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         Ok(h)
     }
 
-    /// Create an entry set for `name` in `parent`. Fails if the name exists.
+    /// Create an entry set for `name` in `parent`. Fails if the name exists
+    /// (in another set than the one that starts at `but`).
     pub(crate) async fn create_entry(
         &mut self,
         parent: &mut DirSpec,
         name: &str,
         ne: NewEntry,
+        but: EntryLoc,
     ) -> Result<EntryInfo, D::Error> {
         let len16 = validate_name(name)?;
         let exfat = self.g.is_exfat();
@@ -1699,7 +1722,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         // Each phase is a future of its own (RAM-1): their states share the
         // same bytes of this one, which is part of every future and every
         // stack frame that creates a file.
-        let (track, sfn) = self.find_room(parent, name, need, short).await?;
+        let (track, sfn) = self.find_room(parent, name, need, short, but).await?;
         let start = if track.found { track.run_start } else { self.make_room(parent, &track, need).await? };
         let nt = short.map_or(0, |(_, nt)| nt);
         let set = NewSet { need, len16, sfn, nt, start };
@@ -1718,6 +1741,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             modified: ne.modified,
             sfn,
             has_lfn: exfat || short.is_none(),
+            twin: ne.twin,
         })
     }
 
@@ -1730,6 +1754,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         name: &str,
         need: u32,
         short: Option<([u8; 11], u8)>,
+        but: EntryLoc,
     ) -> Result<(FreeTrack, [u8; 11]), D::Error> {
         let exfat = self.g.is_exfat();
         let mut cands = [[0u8; 11]; 8];
@@ -1743,11 +1768,13 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         let mut pos = self.start_pos(parent);
         let mut m = Matcher::new(name);
         while let Some(info) = self.next_set(parent, &mut pos, &mut m, Some(&mut track)).await? {
-            if m.ok || (info.has_lfn && !exfat && self.sfn_matches(&info, name)) {
+            let other = info.start != but;
+            if other && (m.ok || (info.has_lfn && !exfat && self.sfn_matches(&info, name))) {
                 return Err(Error::AlreadyExists);
             }
             if !exfat {
                 if let Some((s, _)) = short
+                    && other
                     && s == info.sfn
                 {
                     return Err(Error::AlreadyExists);
@@ -1825,6 +1852,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                         e[0] = 0x85;
                         e[1] = (need - 1) as u8;
                         e[4] = ne.attr;
+                        e[6] = if ne.twin { TWIN_EXFAT } else { 0 };
                         e[8..12].copy_from_slice(&exfat_ts(&ne.created).to_le_bytes());
                         e[12..16].copy_from_slice(&exfat_ts(&ne.modified).to_le_bytes());
                         e[16..20].copy_from_slice(&exfat_ts(&ne.modified).to_le_bytes());
@@ -1882,7 +1910,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                     let mut e = [0u8; 32];
                     e[..11].copy_from_slice(&sfn);
                     e[11] = ne.attr;
-                    e[12] = nt;
+                    e[12] = nt | if ne.twin { TWIN_FAT } else { 0 };
                     e[13] = ne.created.tenms();
                     e[14..16].copy_from_slice(&ct.to_le_bytes());
                     e[16..18].copy_from_slice(&cd.to_le_bytes());
@@ -1931,31 +1959,67 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         Ok(())
     }
 
-    /// Undo `delete_entry` (used when a rename cannot complete).
-    async fn undelete_entry(&mut self, info: &EntryInfo) -> Result<(), D::Error> {
-        if info.is_dir() {
-            self.forget_walks();
+    /// Mark `info`'s clusters as named by another entry too, or not any
+    /// more ([`TWIN_FAT`]): one entry, so one sector.
+    async fn mark_twin(&mut self, info: &EntryInfo, twin: bool) -> Result<(), D::Error> {
+        if self.g.is_exfat() {
+            self.modify_entry(info.start, |e| {
+                e[6] = (e[6] & !TWIN_EXFAT) | if twin { TWIN_EXFAT } else { 0 }
+            })
+            .await?;
+            self.exfat_fix_checksum(info.start).await
+        } else {
+            self.modify_entry(info.main, |e| e[12] = (e[12] & !TWIN_FAT) | if twin { TWIN_FAT } else { 0 })
+                .await
         }
-        let exfat = self.g.is_exfat();
-        let mut l = info.start;
-        let lfn = info.count.saturating_sub(1);
-        let sfn0 = info.sfn[0];
-        for k in 0..info.count {
-            if k > 0 {
-                l = self.loc_next(l).await?;
+    }
+
+    /// The entry of file `to` names `from`'s clusters from now on, marked,
+    /// with its size, times and attributes: one sector is written.
+    /// False, and nothing done, where it would be two (an exFAT set that
+    /// crosses a sector after its first entry).
+    async fn retarget(&mut self, to: &EntryInfo, from: &EntryInfo) -> Result<bool, D::Error> {
+        let first = from.first_cluster;
+        let (md, mt) = from.modified.to_fat();
+        let (cd, ct) = from.created.to_fat();
+        if self.g.is_exfat() {
+            if to.start.off % 512 == 480 {
+                return Ok(false);
             }
-            self.modify_entry(l, |e| {
-                if exfat {
-                    e[0] |= 0x80;
-                } else if k < lfn {
-                    e[0] = (lfn - k) | if k == 0 { 0x40 } else { 0 };
-                } else {
-                    e[0] = sfn0;
-                }
+            let stream = self.loc_next(to.start).await?;
+            self.modify_entry(stream, |s| {
+                s[1] = u8::from(first != 0) | if from.contig { 2 } else { 0 };
+                s[8..16].copy_from_slice(&from.valid.to_le_bytes());
+                s[20..24].copy_from_slice(&first.to_le_bytes());
+                s[24..32].copy_from_slice(&from.size.to_le_bytes());
+            })
+            .await?;
+            self.modify_entry(to.start, |e| {
+                e[4] = from.attr;
+                e[8..12].copy_from_slice(&exfat_ts(&from.created).to_le_bytes());
+                e[12..16].copy_from_slice(&exfat_ts(&from.modified).to_le_bytes());
+                e[16..20].copy_from_slice(&exfat_ts(&from.modified).to_le_bytes());
+                e[20] = from.created.tenms();
+                e[21] = from.modified.tenms();
+            })
+            .await?;
+        } else {
+            self.modify_entry(to.main, |e| {
+                e[11] = from.attr;
+                e[13] = from.created.tenms();
+                e[14..16].copy_from_slice(&ct.to_le_bytes());
+                e[16..18].copy_from_slice(&cd.to_le_bytes());
+                e[18..20].copy_from_slice(&md.to_le_bytes());
+                e[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
+                e[22..24].copy_from_slice(&mt.to_le_bytes());
+                e[24..26].copy_from_slice(&md.to_le_bytes());
+                e[26..28].copy_from_slice(&(first as u16).to_le_bytes());
+                e[28..32].copy_from_slice(&(from.size.min(u64::from(u32::MAX)) as u32).to_le_bytes());
             })
             .await?;
         }
-        Ok(())
+        self.mark_twin(to, true).await?;
+        Ok(true)
     }
 
     async fn dir_is_empty(&mut self, info: &EntryInfo) -> Result<bool, D::Error> {
@@ -1985,8 +2049,9 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             contig: self.g.is_exfat(),
             created: now,
             modified: now,
+            twin: false,
         };
-        match self.create_entry(&mut parent, w.name, ne).await {
+        match self.create_entry(&mut parent, w.name, ne, EntryLoc::NONE).await {
             Ok(_) => Ok(()),
             Err(e) => {
                 let _ = self.release_cluster(c).await;
@@ -2067,7 +2132,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     }
 
     pub(crate) async fn free_entry_clusters(&mut self, info: &EntryInfo) -> Result<(), D::Error> {
-        if info.first_cluster == 0 {
+        if info.first_cluster == 0 || info.twin {
             return Ok(());
         }
         let contig = if self.g.is_exfat() && info.contig {
@@ -2079,11 +2144,20 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     }
 
     /// Rename or move a file or directory. An existing *file* at `to` is
-    /// replaced. The old entry is removed (and that reaches the medium)
-    /// before the new one is written: a power cut in between loses the name
-    /// and leaks the clusters (fsck recovers them as a lost chain), but never
-    /// leaves two entries sharing clusters. If writing the new entry fails,
-    /// the old one is restored.
+    /// replaced (and keeps the letter case of its name).
+    ///
+    /// **A power cut never loses the file.** The name `to` is written before
+    /// the name `from` goes, so afterwards the file is whole under one of
+    /// them or both; a file that is replaced stays whole until its entry
+    /// becomes the new one's, in one sector write, so `to` always names the
+    /// old or the new. (One case is left where a cut leaves no `to`: an
+    /// exFAT entry set that crosses a sector in the wrong place, 1 of 16. The
+    /// new file is then whole as `from`.)
+    ///
+    /// While both names exist each is marked as sharing its clusters
+    /// ([`TWIN_FAT`]), so removing or truncating one left over never harms
+    /// the other. (Until 2026-12-26 the old name went first and a cut lost
+    /// the file.)
     pub async fn rename(&mut self, from: &str, to: &str) -> Result<(), D::Error> {
         self.check_prefix(from)?;
         self.check_prefix(to)?;
@@ -2122,6 +2196,15 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             if di.is_dir() || si.is_dir() {
                 return Err(Error::AlreadyExists);
             }
+            self.mark_twin(&si, true).await?;
+            self.cache.flush(&mut self.dev).await?;
+            if self.retarget(&di, &si).await? {
+                self.cache.flush(&mut self.dev).await?;
+                self.delete_entry(&si).await?;
+                self.cache.flush(&mut self.dev).await?;
+                self.free_entry_clusters(&di).await?;
+                return self.mark_twin(&di, si.twin).await;
+            }
             self.delete_entry(&di).await?;
             self.cache.flush(&mut self.dev).await?;
             self.free_entry_clusters(&di).await?;
@@ -2134,13 +2217,21 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             contig: si.contig,
             created: si.created,
             modified: si.modified,
+            twin: true,
         };
+        self.mark_twin(&si, true).await?;
+        self.cache.flush(&mut self.dev).await?;
+        let new = match self.create_entry(&mut parent, dst.name, ne, si.start).await {
+            Ok(new) => new,
+            Err(e) => {
+                self.mark_twin(&si, si.twin).await?;
+                return Err(e);
+            }
+        };
+        self.cache.flush(&mut self.dev).await?;
         self.delete_entry(&si).await?;
         self.cache.flush(&mut self.dev).await?;
-        if let Err(e) = self.create_entry(&mut parent, dst.name, ne).await {
-            self.undelete_entry(&si).await?;
-            return Err(e);
-        }
+        self.mark_twin(&new, si.twin).await?;
         if si.is_dir()
             && !self.g.is_exfat()
             && parent.first != src.parent.first

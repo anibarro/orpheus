@@ -104,16 +104,25 @@ read-only. Raw-LBA writes through `device()` are outside this check.
   the cache) before the entry; a cut leaves the old file, the new one, or
   new data under the old entry (its length), never a volume needing repair
   (`tests/rewrite.rs`, a cut after every write on FAT16, FAT32 and exFAT).
-* `rename` removes the old entry (flushed) before writing the new one: a cut
-  in between loses the name, the clusters leak (fsck recovers them); it never
-  leaves two entries sharing clusters. A failed rename restores the old entry.
+* `rename` writes the new name before the old one goes: a cut leaves the file
+  whole under one of them or both. A file that is replaced stays until its
+  entry becomes the new one's, in one sector write (an exFAT entry set across a
+  sector in one place of 16 cannot: then a cut may leave the new file under its
+  old name only). While both names exist they share clusters and are marked so
+  (FAT: bit 0x40 of `DIR_NTRes`; exFAT: bit 0 of the file entry's first
+  reserved byte): the clusters of a marked entry are never freed, so removing
+  or truncating a name that a cut left over cannot harm the other; at worst
+  they stay lost until `fsck`. A failed rename leaves the old name. (Until
+  2026-12-26 the old name went first, and a cut lost the file.)
+* A directory's new cluster is marked used before its chain leads there.
 * New FAT directories: `.`/`..` reach the medium before the parent entry.
 * Dirty flag: FAT16/32 `FAT[1]` clean bit, exFAT `VolumeFlags.VolumeDirty`,
   set (written through) at the first change, cleared by `flush`.
 
 What a cut can leave (verified by `tests/powercut.rs`, about 260 cut
 points over FAT12/16/32/exFAT, torn multi-sector writes included): the volume
-always mounts and walks, no two files share a cluster, and `fsck -n` reports
+always mounts and walks, no two files share a cluster but the two names of a
+rename that was cut off (which `fsck -n` reports), and `fsck -n` otherwise reports
 only leak-class findings: lost clusters, a chain longer than the file size
 ("truncating"), wrong free count, FAT copies differing, orphaned long-name
 entries, and on exFAT "more clusters are allocated" for a FAT-chained

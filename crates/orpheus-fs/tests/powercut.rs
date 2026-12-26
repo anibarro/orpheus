@@ -2,12 +2,20 @@
 //! writes after N sectors (multi-sector writes are torn). Afterwards the
 //! volume must mount, every file must be readable, no two files may share a
 //! cluster, and `fsck -n` may report at most leaked clusters / stale counts.
+//! The one exception is the two names of a file whose rename was cut off:
+//! they may share all of it (`regress_rename_cut_off_loses_the_file` shows
+//! that either can go without harm to the other).
 
 mod common;
 
 use common::*;
-use orpheus_fs::host::{FaultyDisk, HostError, RamDisk, block_on};
+use orpheus_fs::host::{CowDisk, FaultyDisk, HostError, RamDisk, block_on};
 use orpheus_fs::{CacheSlot, MountOptions, OpenMode, Volume};
+
+/// The workload's rename.
+const TAKE_1: [&str; 2] = ["take 1 – Ünïcødé.wav", "renamed.wav"];
+
+static FULL: [u8; 1 << 20] = [0xAA; 1 << 20];
 
 type FVol<'c> = Volume<'c, FaultyDisk<RamDisk>>;
 
@@ -45,8 +53,9 @@ async fn workload(vol: &mut FVol<'_>, seed: u64) -> Result<(), orpheus_fs::Error
     vol.flush().await
 }
 
-/// Check the image after a cut; returns fsck output for reporting.
-fn check_after(disk: RamDisk, exfat: bool, path: &std::path::Path) -> String {
+/// Check the image after a cut; returns fsck output for reporting. `pair`:
+/// the names of a rename that may have been cut off.
+fn check_after(disk: RamDisk, exfat: bool, path: &std::path::Path, pair: &[&str]) -> String {
     let mut c = vec![CacheSlot::EMPTY; 8];
     let mut vol = block_on(Volume::mount(disk, &mut c, MountOptions::default())).expect("remount after cut");
     orpheus_fs::host::exercise(&mut vol, 100_000).expect("walk after cut");
@@ -70,7 +79,13 @@ fn check_after(disk: RamDisk, exfat: bool, path: &std::path::Path) -> String {
         }
     });
     runs.sort();
+    let mut twins = false;
     for w in runs.windows(2) {
+        let of_pair = |n: &str| pair.iter().any(|p| p.eq_ignore_ascii_case(n));
+        if (w[0].0, w[0].1) == (w[1].0, w[1].1) && of_pair(&w[0].2) && of_pair(&w[1].2) {
+            twins = true;
+            continue;
+        }
         assert!(w[0].1 <= w[1].0, "cross-linked: {:?} and {:?}", w[0], w[1]);
     }
     let disk = vol.into_device();
@@ -96,9 +111,15 @@ fn check_after(disk: RamDisk, exfat: bool, path: &std::path::Path) -> String {
             "exfatprogs version",
             "cut.img",
         ];
+        const TWINS: &[&str] =
+            &["share clusters", "Truncating second to", "cluster is already allocated for the other file"];
         for l in out.lines() {
             let t = l.trim();
             if t.is_empty() || t.starts_with('/') || ALLOWED.iter().any(|a| t.contains(a)) {
+                continue;
+            }
+            // The two names of one file.
+            if twins && TWINS.iter().any(|a| t.contains(a)) {
                 continue;
             }
             panic!("fsck after power cut: unexpected finding '{t}':\n{out}");
@@ -120,7 +141,7 @@ fn scenario(fmt: Fmt, seed: u64, cuts: usize) {
         block_on(workload(&mut vol, seed)).unwrap();
         let d = vol.into_device();
         let total = d.writes_done;
-        let out = check_after(d.inner, fmt.is_exfat(), &dir.join("full.img"));
+        let out = check_after(d.inner, fmt.is_exfat(), &dir.join("full.img"), &[]);
         assert!(fsck(&dir.join("full.img"), fmt.is_exfat()).0, "uninterrupted run not clean:\n{out}");
         total
     };
@@ -135,7 +156,7 @@ fn scenario(fmt: Fmt, seed: u64, cuts: usize) {
         let r = block_on(workload(&mut vol, seed));
         assert!(r.is_err(), "cut at {n} of {total} not hit");
         let d = vol.into_device();
-        let out = check_after(d.inner, fmt.is_exfat(), &dir.join("cut.img"));
+        let out = check_after(d.inner, fmt.is_exfat(), &dir.join("cut.img"), &TAKE_1);
         for l in out.lines() {
             if !l.contains("cut.img") && !l.contains("version") && !l.starts_with("fsck.fat") {
                 seen.insert(l.to_string());
@@ -222,7 +243,7 @@ fn powercut_delete_a_picture() {
         for n in 0..total {
             let (ok, _, disk) = run(Some(n));
             assert!(!ok);
-            check_after(disk.clone(), fmt.is_exfat(), &dir.join("cut.img"));
+            check_after(disk.clone(), fmt.is_exfat(), &dir.join("cut.img"), &[]);
             let mut c = vec![CacheSlot::EMPTY; 4];
             let mut vol = block_on(Volume::mount(disk, &mut c, MountOptions::default())).unwrap();
             for i in 0..5 {
@@ -240,5 +261,233 @@ fn powercut_delete_a_picture() {
             }
         }
         assert!(gone > 0 && gone < total, "{gone} of {total}");
+    }
+}
+
+/// Bug (2026-12-26, found with the Sequencer's saves): `rename` deleted the
+/// old name before it wrote the new one, and a power cut in between left the
+/// file under neither: 2 of the 27 places a save can be cut on FAT32, 1 of 19
+/// on exFAT. A song re-extracted from a tape over the one before and the IR
+/// remote's favourites went the same way.
+///
+/// At every write of a rename: the file is whole under one of its names; one
+/// that is replaced is whole as it was or as the new one (but for an exFAT
+/// entry set across a sector: then the new one is whole under its old name).
+/// Then the left-over name is removed, or truncated, and the card written
+/// full: the other name's file is still whole.
+#[test]
+fn regress_rename_cut_off_loses_the_file() {
+    use orpheus_fs::{DirEntry, Error};
+    // (from, to, `to` exists)
+    let cases: &[(&str, &str, bool)] = &[
+        ("/a/SEQ01.NEW", "/a/SEQ01.OSQ", false),
+        ("/a/SEQ01.NEW", "/a/SEQ01.OSQ", true),
+        ("/a/Take 7 – a song.wav.part", "/a/Take 7 – a song.wav", false),
+        ("/a/Take 7 – a song.wav.part", "/a/Take 7 – a song.wav", true),
+        ("/a/moved.bin", "/b/a longer name than before.bin", false),
+        ("/a/moved.bin", "/b/a longer name than before.bin", true),
+        ("/a/case.txt", "/a/Case.TXT", false),
+    ];
+    let (new, old) = (Rng(5).bytes(9_001), Rng(6).bytes(5_003));
+    let read = |vol: &mut Volume<'_, CowDisk>, p: &str| {
+        block_on(async {
+            let mut f = vol.open(p, OpenMode::Read).await?;
+            let mut b = vec![0; f.size() as usize];
+            vol.read_exact_or_eof(&mut f, &mut b).await?;
+            Ok::<_, Error<HostError>>(b)
+        })
+    };
+    let (mut both, mut without_to, mut cuts) = (0, 0, 0);
+    for fmt in [Fmt::Fat(16, 2, 32), Fmt::Fat(32, 1, 64), Fmt::ExFat(512, 16)] {
+        let dir = scratch(&format!("powercut-rename-{}", fmt.label()));
+        make_image(&dir.join("fs.img"), fmt);
+        let empty = CowDisk::new(RamDisk::load(&dir.join("fs.img")).unwrap());
+        for &(from, to, replaces) in cases {
+            // Other files before them: the entries at every place in a sector.
+            for before in 0..if fmt.is_exfat() { 6 } else { 2 } {
+                let mut c = vec![CacheSlot::EMPTY; 4];
+                let mut vol =
+                    block_on(Volume::mount(empty.clone(), &mut c, MountOptions::default())).unwrap();
+                block_on(async {
+                    vol.create_dir("/a").await?;
+                    vol.create_dir("/b").await?;
+                    let mut put = vec![];
+                    for i in 0..before {
+                        put.push((format!("/a/F{i}"), &old[..100]));
+                        put.push((format!("/b/F{i}"), &old[..100]));
+                    }
+                    if replaces {
+                        put.push((to.into(), &old[..]));
+                    }
+                    put.push((from.into(), &new[..]));
+                    for (p, d) in put {
+                        let mut f = vol.open(&p, OpenMode::CreateNew).await?;
+                        vol.write(&mut f, d).await?;
+                        vol.close(f).await?;
+                    }
+                    vol.flush().await
+                })
+                .unwrap();
+                let base = vol.into_device();
+                let run = |cut: Option<u64>| {
+                    let mut c = vec![CacheSlot::EMPTY; 4];
+                    let dev = FaultyDisk::new(base.clone(), cut);
+                    let mut vol = block_on(Volume::mount(dev, &mut c, MountOptions::default())).unwrap();
+                    let r = block_on(async {
+                        vol.rename(from, to).await?;
+                        vol.flush().await
+                    });
+                    let d = vol.into_device();
+                    (r.is_ok(), d.writes_done, d.inner)
+                };
+                let (ok, total, disk) = run(None);
+                assert!(ok);
+                let names = [from, to].map(|p| p.rsplit('/').next().unwrap());
+                check_after(disk.image(), fmt.is_exfat(), &dir.join("full.img"), &[]);
+                assert!(fsck(&dir.join("full.img"), fmt.is_exfat()).0, "{fmt:?} {to}: not clean");
+                let same = from.eq_ignore_ascii_case(to);
+                let mut c = vec![CacheSlot::EMPTY; 4];
+                let mut vol = block_on(Volume::mount(disk, &mut c, MountOptions::default())).unwrap();
+                assert!(read(&mut vol, to).unwrap() == new);
+                assert!(same || matches!(read(&mut vol, from), Err(Error::NotFound)));
+                for n in 0..total {
+                    let what =
+                        format!("{} {from} -> {to} ({replaces}), {before} before, cut at {n}", fmt.label());
+                    let (ok, _, disk) = run(Some(n));
+                    assert!(!ok);
+                    cuts += 1;
+                    if before == 0 {
+                        check_after(disk.image(), fmt.is_exfat(), &dir.join("cut.img"), &names);
+                    }
+                    for truncate in [false, true] {
+                        let mut c = vec![CacheSlot::EMPTY; 4];
+                        let mut vol =
+                            block_on(Volume::mount(disk.clone(), &mut c, MountOptions::default())).unwrap();
+                        let (a, b) = (read(&mut vol, from), read(&mut vol, to));
+                        let whole = |r: &Result<Vec<u8>, _>| r.as_ref().is_ok_and(|d| *d == new);
+                        assert!(whole(&a) || whole(&b), "{what}: lost");
+                        if replaces {
+                            match &b {
+                                Ok(d) => assert!(*d == new || *d == old, "{what}: replaced by neither"),
+                                Err(_) => {
+                                    assert!(fmt.is_exfat() && whole(&a), "{what}: nothing at its name");
+                                    without_to += 1;
+                                }
+                            }
+                        }
+                        if same || !(a.is_ok() && b.is_ok()) {
+                            continue;
+                        }
+                        both += u32::from(whole(&b));
+                        let (gone, stays) = if n % 2 == 0 { (from, to) } else { (to, from) };
+                        let want = read(&mut vol, stays).unwrap();
+                        let twins = whole(&a) && whole(&b);
+                        let free = block_on(vol.free_clusters()).unwrap();
+                        block_on(async {
+                            if truncate {
+                                let f = vol.open(gone, OpenMode::Truncate).await?;
+                                vol.close(f).await?;
+                            } else {
+                                vol.remove(gone).await?;
+                            }
+                            vol.flush().await
+                        })
+                        .unwrap();
+                        assert!(
+                            !twins || block_on(vol.free_clusters()).unwrap() == free,
+                            "{what}: {stays} lies in free clusters"
+                        );
+                        if before == 0 && !matches!(fmt, Fmt::Fat(32, ..)) {
+                            // Every free cluster written.
+                            block_on(async {
+                                let mut f = vol.open("/full.bin", OpenMode::CreateNew).await?;
+                                while vol.write(&mut f, &FULL).await.is_ok_and(|n| n > 0) {}
+                                Ok::<_, Error<HostError>>(())
+                            })
+                            .unwrap();
+                        }
+                        assert!(read(&mut vol, stays).unwrap() == want, "{what}: {stays} harmed");
+                    }
+                }
+            }
+        }
+        // A folder: its files are there under one name or the other.
+        let mut c = vec![CacheSlot::EMPTY; 4];
+        let mut vol = block_on(Volume::mount(empty.clone(), &mut c, MountOptions::default())).unwrap();
+        block_on(async {
+            vol.create_dir("/one").await?;
+            let mut f = vol.open("/one/x.bin", OpenMode::CreateNew).await?;
+            vol.write(&mut f, &new).await?;
+            vol.close(f).await
+        })
+        .unwrap();
+        let base = vol.into_device();
+        for n in 0.. {
+            let mut c = vec![CacheSlot::EMPTY; 4];
+            let dev = FaultyDisk::new(base.clone(), Some(n));
+            let mut vol = block_on(Volume::mount(dev, &mut c, MountOptions::default())).unwrap();
+            let ok = block_on(async {
+                vol.rename("/one", "/another folder").await?;
+                vol.flush().await
+            })
+            .is_ok();
+            let disk = vol.into_device().inner;
+            let mut c = vec![CacheSlot::EMPTY; 4];
+            let mut vol = block_on(Volume::mount(disk, &mut c, MountOptions::default())).unwrap();
+            let is = |r: Result<Vec<u8>, _>| r.is_ok_and(|d| d == new);
+            assert!(
+                is(read(&mut vol, "/one/x.bin")) || is(read(&mut vol, "/another folder/x.bin")),
+                "{}: the folder is lost, cut at {n}",
+                fmt.label()
+            );
+            if ok {
+                let mut e = DirEntry::new();
+                assert!(block_on(vol.stat("/one", &mut e)).is_err());
+                break;
+            }
+        }
+    }
+    println!("{cuts} cuts; both names after {both}, the replaced name missing after {without_to}");
+    assert!(both > 0);
+}
+
+/// Bug (2026-12-26, in every release before): a folder that grew by a cluster
+/// whose link lies in another sector of the FAT than the last one's could be
+/// cut off with the first of the two sectors written: its chain then led into
+/// a cluster still marked free, which the next new file would take.
+#[test]
+fn regress_a_folder_grown_into_a_free_cluster() {
+    let fmt = Fmt::Fat(32, 1, 64);
+    let dir = scratch("powercut-grow");
+    make_image(&dir.join("fs.img"), fmt);
+    let files = |vol: &mut FVol<'_>, r: std::ops::Range<u32>| {
+        block_on(async {
+            for i in r {
+                let f = vol.open(&format!("/d/{i}"), OpenMode::CreateNew).await?;
+                vol.close(f).await?;
+            }
+            vol.flush().await
+        })
+    };
+    // 16 names a cluster from cluster 3 on, 128 links a sector of the FAT:
+    // the 1,999th name needs cluster 128.
+    let base = RamDisk::load(&dir.join("fs.img")).unwrap();
+    let mut c = vec![CacheSlot::EMPTY; 8];
+    let dev = FaultyDisk::new(base, None);
+    let mut vol = block_on(Volume::mount(dev, &mut c, MountOptions::default())).unwrap();
+    block_on(vol.create_dir("/d")).unwrap();
+    files(&mut vol, 0..1990).unwrap();
+    let base = vol.into_device().inner;
+    for n in 0.. {
+        let mut c = vec![CacheSlot::EMPTY; 8];
+        let dev = FaultyDisk::new(base.clone(), Some(n));
+        let mut vol = block_on(Volume::mount(dev, &mut c, MountOptions::default())).unwrap();
+        let ok = files(&mut vol, 1990..2006).is_ok();
+        // (`fsck`: "Contains a free cluster".)
+        check_after(vol.into_device().inner, false, &dir.join("cut.img"), &[]);
+        if ok {
+            assert!(n > 16);
+            break;
+        }
     }
 }

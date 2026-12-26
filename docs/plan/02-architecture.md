@@ -1219,7 +1219,9 @@ Requirements:
   step, one cluster allocation, one data transfer of at most 64 sectors. The
   audio reader therefore waits at most one such operation for the UI.
 * Write safety: FAT updates in an order that can only leak clusters, never
-  cross-link (allocate → write data → update directory entry); exFAT
+  cross-link (allocate → write data → update directory entry); a rename has
+  two names on one file for a moment, marked so that freeing one cannot harm
+  the other, and never none (since 2026-12-26; `orpheus-fs` README); exFAT
   allocation bitmap likewise; the dirty flag / volume flags handled per spec;
   everything flushed before USB storage mode hands the card to the host and
   before power-off.

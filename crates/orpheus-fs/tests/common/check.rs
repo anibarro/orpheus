@@ -19,7 +19,8 @@ pub struct Found {
     /// By path; a FAT file whose long name is broken has its short one.
     pub nodes: BTreeMap<String, Node>,
     /// A cluster that is free and in a chain, or in two; a link that leads
-    /// nowhere; a chain shorter than its file; two entries of one name.
+    /// nowhere; a chain shorter than its file; two entries of one name;
+    /// entries behind a folder's end.
     pub problems: Vec<String>,
     /// Clusters marked used that no entry leads to.
     pub lost: u32,
@@ -158,7 +159,19 @@ impl Img<'_> {
         }
     }
 
+    /// Nothing may stand behind a folder's end mark: it comes to light when
+    /// the next file is written over the mark.
+    fn behind_the_end(&mut self, path: &str, raw: &[u8]) {
+        let end = raw.chunks(32).position(|e| e[0] == 0);
+        if let Some(n) = end
+            && raw[n * 32..].chunks(32).any(|e| e[0] != 0)
+        {
+            self.out.problems.push(format!("{path}/: entries behind the end, slot {n}"));
+        }
+    }
+
     fn fat_dir(&mut self, path: &str, raw: &[u8], depth: u32) {
+        self.behind_the_end(path, raw);
         let mut long: Vec<(u8, u8, Vec<u16>)> = Vec::new();
         for e in raw.chunks(32) {
             if e[0] == 0 {
@@ -219,6 +232,7 @@ impl Img<'_> {
     }
 
     fn ex_dir(&mut self, path: &str, raw: &[u8], depth: u32) {
+        self.behind_the_end(path, raw);
         let es: Vec<&[u8]> = raw.chunks(32).collect();
         let mut i = 0;
         while i < es.len() && es[i][0] != 0 {

@@ -150,19 +150,33 @@ impl<'c> Cache<'c> {
 
     /// Write back slot `i` if it is dirty, and before it what must be on the
     /// card first: for a FAT sector the bitmap and the higher FAT sectors, for
-    /// a folder's everything else, for file data nothing.
+    /// a folder's sector everything else and the lower ones of folders, for
+    /// file data and the bitmap nothing.
     async fn write_in_order<D: BlockDevice>(&mut self, dev: &mut D, i: usize) -> Result<(), Error<D::Error>> {
         let Some(s) = self.slots.get(i).filter(|s| s.dirty()) else { return Ok(()) };
-        let (kind, lba) = (s.kind(), s.lba);
-        if kind == Kind::Alloc as u8 {
-            self.flush_kinds(dev, &ORDER[..1]).await?;
-            while let Some(b) = self.next_dirty(kind).filter(|&b| self.slots[b].lba > lba) {
+        let kind = s.kind();
+        if kind == Kind::Alloc as u8 || kind == Kind::Meta as u8 {
+            let before = ORDER.iter().position(|&k| k == kind).unwrap_or(0);
+            self.flush_kinds(dev, &ORDER[..before]).await?;
+            while let Some(b) = self.next_dirty(kind).filter(|&b| b != i) {
                 self.write_slot(dev, b).await?;
             }
-        } else if kind == Kind::Meta as u8 {
-            self.flush_kinds(dev, &ORDER[..3]).await?;
         }
         self.write_slot(dev, i).await
+    }
+
+    /// A folder goes on at `lba`: if a folder's sector above it is dirty, write
+    /// everything now. Folders are written lowest sector first, and the end
+    /// of this one may still be marked up there.
+    pub async fn folder_goes_on<D: BlockDevice>(
+        &mut self,
+        dev: &mut D,
+        lba: u32,
+    ) -> Result<(), Error<D::Error>> {
+        if self.slots.iter().any(|s| s.dirty() && s.kind() == Kind::Meta as u8 && s.lba > lba) {
+            self.flush(dev).await?;
+        }
+        Ok(())
     }
 
     /// Write back the dirty slots of `kinds`, in that order.

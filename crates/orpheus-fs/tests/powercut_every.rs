@@ -706,6 +706,34 @@ fn to_the_edge(s: &mut Script<'_, '_>) {
     }
 }
 
+/// Found on 2026-12-26 (random script 21): a folder went on in a cluster
+/// lower on the card, and the sector there was written before the one the
+/// folder went on from. After a power cut in between, entries stood behind
+/// the folder's end; the next new file brought them back to light.
+#[test]
+fn regress_folder_sectors_reached_the_card_in_the_wrong_order() {
+    for fmt in [FMTS[1], FMTS[3]] {
+        sound(fmt, "order", 8, |s| {
+            let cl = s.vol.cluster_size() as usize;
+            s.step("furnish: a gap to be", async |v| add(v, "/low", 1, 8 * cl).await);
+            s.step("furnish: a folder", async |v| v.create_dir("/d").await);
+            let free = block_on(s.vol.free_clusters()).unwrap() as usize;
+            s.step("furnish: a full card", async |v| add(v, "/rest", 2, (free - 2) * cl).await);
+            s.step("furnish: the gap", async |v| v.remove("/low").await);
+            for i in 0..6 {
+                s.step("new files", async |v| {
+                    for k in 0..7 {
+                        let p = format!("/d/{i} {k} of a longer name");
+                        let f = v.open(&p, OpenMode::CreateNew).await?;
+                        v.close(f).await?;
+                    }
+                    Ok(())
+                });
+            }
+        });
+    }
+}
+
 /// Found on 2026-12-26: an exFAT entry set whose first two entries lie in two
 /// sectors (1 of 16), changed by a recording's checkpoint and cut in between,
 /// has a wrong checksum: the whole file was gone, on the player and on a

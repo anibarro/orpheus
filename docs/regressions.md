@@ -189,6 +189,12 @@ then passed with it).
 | `xtask dev slots --help` ran `slots`, which restarted the player into USB recovery: no `dev` subcommand looked at what it did not know | 12-25 | PG-4 | `xtask` `dev::usage::tests::regress_dev_help_ran_the_subcommand` (all subcommands) | new |
 | Tracks of a hidden folder to a playlist: no path found, the whole card gone through for each of 2,000 tracks, every other playlist action refused until a restart | 12-26 | UI-4b | `orpheus-playlist` `regress_tracks_of_a_hidden_folder_had_no_path`, `a_folder_without_a_way_is_looked_for_once` | new |
 | The first playlist of a card beside music took minutes: every piece of the search for the first track said it made the lists' folder | 12-26 | UI-4b | `orpheus-playlist` `regress_the_search_for_the_first_track_said_it_made_the_folder` | new |
+| exFAT: the FAT link to a new cluster could reach the card before the bitmap; after a power cut the cluster was free and in a file, and the next file was given it | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_exfat_link_reached_the_card_before_the_bitmap` | new, R |
+| A growing folder was linked to a cluster still free: a power cut, and folder and next file shared it | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_folder_growth_cut_left_a_link_to_a_free_cluster` | new, R |
+| exFAT entry set over two sectors (1 of 16): a power cut between them, and the file was gone | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_exfat_entry_set_parted_by_a_power_cut`, `regress_exfat_set_of_another_computer_parted_by_a_power_cut` | new, R |
+| FAT12 entry over two sectors half written: a link into another file | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_fat12_entry_parted_by_a_power_cut` | new, R |
+| A folder's later sector could reach the card before the one with its end mark: after a power cut the next new file brought unfinished entries back | 12-26 | FS-CUT | `crates/orpheus-fs/tests/powercut_every.rs::regress_folder_sectors_reached_the_card_in_the_wrong_order` | new, R |
+| Writing a file into gaps read one FAT sector for each block (the chain walked from its start): about a million reads for 512 MB | 12-26 | FS-CUT | `crates/orpheus-fs/tests/write_cost.rs` (limit of the reads) | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

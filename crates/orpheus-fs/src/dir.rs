@@ -1861,6 +1861,16 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         Ok(start)
     }
 
+    /// Write one new entry at `p`. No cut may leave it behind the folder's old
+    /// end mark, which the next new file would remove.
+    async fn new_entry(&mut self, spec: &DirSpec, p: &DirPos, e: &[u8; 32]) -> Result<(), D::Error> {
+        if p.off == 0 {
+            let lba = self.pos_lba(p.cluster, 0);
+            self.cache.folder_goes_on(&mut self.dev, lba).await?;
+        }
+        self.modify_entry(Self::loc_of(p, spec), |d| d.copy_from_slice(e)).await
+    }
+
     /// Write the entries of `set`; where its main entry is.
     async fn write_set(
         &mut self,
@@ -1923,8 +1933,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                     e[2..4].copy_from_slice(&sum.to_le_bytes());
                     main = Self::loc_of(&p, spec);
                 }
-                let loc = Self::loc_of(&p, spec);
-                self.modify_entry(loc, |d| d.copy_from_slice(&e)).await?;
+                self.new_entry(spec, &p, &e).await?;
                 self.advance(spec, &mut p).await?;
             }
         } else {
@@ -1954,8 +1963,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                     main = Self::loc_of(&p, spec);
                     e
                 };
-                let loc = Self::loc_of(&p, spec);
-                self.modify_entry(loc, |d| d.copy_from_slice(&e)).await?;
+                self.new_entry(spec, &p, &e).await?;
                 self.advance(spec, &mut p).await?;
             }
         }

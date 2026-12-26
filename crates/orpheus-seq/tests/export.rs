@@ -7,6 +7,7 @@
 mod common;
 
 use common::{fnv, project};
+use orpheus_midi::write::Writer;
 use orpheus_midi::{Division, MidiEvent, MidiSource, Msg, Pull, SliceSource, Smf};
 use orpheus_seq::export::{self, TICKS_PER_STEP, WavExport};
 use orpheus_seq::model::TRACKS;
@@ -272,4 +273,145 @@ fn midi_export_bounds() {
     let (h, ev) = events(&empty);
     assert_eq!(h.declared_tracks, 4);
     assert!(channel(&ev).iter().all(|e| e.2 & 0xF0 != 0x90), "no notes");
+}
+
+fn flush(w: &mut Writer<'_>, offs: &mut [(u64, u8); 64], n: &mut usize, upto: u64, note: Option<u8>) {
+    loop {
+        let pick = (0..*n)
+            .filter(|&i| offs[i].0 <= upto || Some(offs[i].1) == note)
+            .min_by_key(|&i| (offs[i].0.min(upto), i));
+        let Some(i) = pick else { break };
+        let (t, nt) = offs[i];
+        w.channel(t.min(upto), 0x80 | export::DRUM_CHANNEL, nt, 0);
+        offs.copy_within(i + 1..*n, i);
+        *n -= 1;
+    }
+}
+
+/// SEQ-2's writer, which had the whole file in one buffer: what the file
+/// must still be, byte for byte.
+fn whole(p: &Project, step_len: StepLen, buf: &mut [u8]) -> Option<usize> {
+    let ppq = TICKS_PER_STEP * u64::from(step_len.beat_steps());
+    let end = export::song_units(p) / export::UNITS_PER_TICK;
+    let mut w = Writer::new(buf, 1, Division::Metrical(ppq as u16));
+    // The conductor: name, tempo (µs a quarter), 4/4.
+    w.track();
+    w.meta(0, 0x03, p.name().as_bytes());
+    let us = (6_000_000_000u64 + u64::from(p.tempo()) / 2) / u64::from(p.tempo());
+    w.tempo(0, us as u32);
+    w.meta(0, 0x58, &[4, 2, 24, 8]);
+    w.end_track(end);
+    // The drums: every hit a fifth of a step (earlier when the note comes
+    // again).
+    w.track();
+    w.meta(0, 0x03, b"Drums");
+    w.channel(0, 0xB0 | export::DRUM_CHANNEL, 7, 100);
+    let mut offs: [(u64, u8); 64] = [(0, 0); 64];
+    let mut n_off = 0usize;
+    export::notes(
+        p,
+        step_len,
+        |t| usize::from(t) < TRACKS,
+        |tick, h| {
+            flush(&mut w, &mut offs, &mut n_off, tick, Some(h.note));
+            w.channel(tick, 0x90 | export::DRUM_CHANNEL, h.note, h.velocity);
+            if n_off == offs.len() {
+                let first = offs[0];
+                w.channel(tick, 0x80 | export::DRUM_CHANNEL, first.1, 0);
+                offs.copy_within(1.., 0);
+                n_off -= 1;
+            }
+            offs[n_off] = (tick + export::DRUM_TICKS, h.note);
+            n_off += 1;
+        },
+    );
+    flush(&mut w, &mut offs, &mut n_off, u64::MAX, None);
+    w.end_track(end);
+    // The synth tracks.
+    for st in 0..orpheus_seq::model::SYNTH_TRACKS {
+        let s = p.synth(st);
+        let ch = st as u8;
+        w.track();
+        w.meta(0, 0x03, if st == 0 { b"Bass" } else { b"Lead" });
+        w.channel(0, 0xC0 | ch, export::gm_program(s.name.as_str(), st), 0);
+        w.channel(0, 0xB0 | ch, 7, ((u32::from(s.level) * 127 + 50) / 100) as u8);
+        let track = (TRACKS + st) as u8;
+        export::notes(
+            p,
+            step_len,
+            |t| t == track,
+            |tick, h| {
+                if h.velocity == 0 {
+                    w.channel(tick, 0x80 | ch, h.note, 0);
+                } else {
+                    w.channel(tick, 0x90 | ch, h.note, h.velocity);
+                }
+            },
+        );
+        w.end_track(end);
+    }
+    w.finish()
+}
+
+/// The file made in pieces is the one SEQ-2 wrote in one go: the demos and
+/// random projects at every step length; a piece fits its buffer.
+#[test]
+fn midi_in_pieces_is_the_same_file() {
+    let mut song = Box::new(Project::NEW);
+    demo::song(&mut song);
+    let mut ps = vec![Box::new(Project::NEW), song];
+    ps.extend((0..12).map(common::random));
+    ps.extend((0..4).map(common::random_drums));
+    let (mut a, mut b) = (vec![0u8; 8 << 20], vec![0u8; 8 << 20]);
+    for (i, p) in ps.iter().enumerate() {
+        for sl in [StepLen::Sixteenth, StepLen::Eighth, StepLen::ThirtySecond] {
+            let n = whole(p, sl, &mut a).expect("the reference fits");
+            let m = export::midi(p, sl, &mut b).expect("the pieces fit");
+            assert_eq!(n, m, "project {i}, {sl:?}");
+            assert!(a[..n] == b[..m], "project {i}, {sl:?}");
+        }
+    }
+    assert_eq!(export::midi(&ps[1], StepLen::Sixteenth, &mut [0; 100]), Err(export::ExportError::Full));
+}
+
+/// The densest pattern there is (every step of every drum track on, four
+/// ratchets, chords on the synth tracks) stays within a piece.
+#[test]
+fn the_densest_pattern_fits_the_pieces() {
+    let mut p = Box::new(Project::NEW);
+    p.set_len(0, 64);
+    for s in 0..64 {
+        for t in 0..TRACKS {
+            p.set_step(0, t, s, Step::hit(127).with_ratchet(4));
+        }
+        for t in 0..2 {
+            p.set_synth_step(0, t, s, SynthStep::note(60, 100).with_chord(orpheus_seq::Chord::Seventh));
+        }
+    }
+    let (mut a, mut b) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+    let n = whole(&p, StepLen::Sixteenth, &mut a).unwrap();
+    let m = export::midi(&p, StepLen::Sixteenth, &mut b).unwrap();
+    assert!(a[..n] == b[..m]);
+}
+
+/// The WAV export on a player and an engine that played something else
+/// before (the YM03 has one of each) is the one with its own.
+#[test]
+fn wav_run_on_a_used_player_is_the_same() {
+    let mut p = Box::new(Project::NEW);
+    demo::song(&mut p);
+    let (_, want) = wav(&p, 22_050, &[4096]);
+    let (mut seq, mut e) = (Sequencer::new(48_000), Box::new(Engine::new(48_000, 7)));
+    seq.set_options(orpheus_seq::Options { metronome: true, count_in: 2, step_len: StepLen::Eighth });
+    seq.play();
+    seq.render_i16(&p, &mut e, &mut [0; 2 * 5000]);
+    e.init(22_050, 1);
+    let mut x = export::WavRun::start(&mut seq, &p, 22_050, StepLen::Sixteenth);
+    let mut got = vec![0i16; want.len()];
+    let mut at = 0;
+    while !x.finished() {
+        let to = (at + 2 * 300).min(got.len());
+        at += 2 * x.render(&mut seq, &p, &mut e, &mut got[at..to]);
+    }
+    assert!(got == want);
 }

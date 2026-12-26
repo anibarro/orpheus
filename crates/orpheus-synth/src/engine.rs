@@ -596,6 +596,14 @@ impl Engine {
         self.fx_on & !self.fading()
     }
 
+    /// The chorus's line (4 KiB) as scratch memory, for a player that sends
+    /// nothing to the chorus (the Sequencer on the YM03, whose project
+    /// leaves no other memory). The chorus is silent from now on, until
+    /// [`Engine::init`]; nothing else changes.
+    pub fn chorus_memory(&mut self) -> &mut [u8] {
+        self.chorus.lend()
+    }
+
     /// The effects fading out.
     fn fading(&self) -> u8 {
         (0..3).filter(|&i| self.fx_fade[i] != 0).fold(0, |m, i| m | 1 << i)

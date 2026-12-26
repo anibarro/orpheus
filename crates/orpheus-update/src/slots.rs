@@ -65,15 +65,10 @@ fn is_slot_base_or_inside(base: u32) -> bool {
     base == full::SLOT_A || base == full::SLOT_B
 }
 
-/// Stage 2's check of one slot (`fw/boot/stage2`: magic, version, bounds,
-/// resident sum), over a NOR read function. The firmware additionally
-/// needs the header CRC; [`boots`] checks both.
-pub fn stage2_accepts(base: u32, read: &mut dyn FnMut(u32, &mut [u8]) -> bool) -> bool {
-    stage2_accepts_magic(base, slot::MAGIC, read)
-}
-
-/// [`stage2_accepts`] for a header with magic word `magic` ([`slot::MAGIC`]
-/// or [`SUPERSEDED`]): stage 2's `startable` check.
+/// Stage 2's check of one slot (`fw/boot/stage2`, `startable`: version,
+/// bounds, resident sum) for a header with magic word `magic`
+/// ([`slot::MAGIC`] or [`SUPERSEDED`]), over a NOR read function. The
+/// firmware additionally needs the header CRC; [`boots`] checks both.
 pub fn stage2_accepts_magic(base: u32, magic: u32, read: &mut dyn FnMut(u32, &mut [u8]) -> bool) -> bool {
     let mut h = [0u8; HEADER_SIZE];
     if !read(base, &mut h) {
@@ -104,7 +99,7 @@ pub fn stage2_accepts_magic(base: u32, magic: u32, read: &mut dyn FnMut(u32, &mu
 /// The slot stage 2 starts (index in [`SLOTS`]) with a clear boot
 /// counter, `None` = USB recovery.
 pub fn stage2_pick(read: &mut dyn FnMut(u32, &mut [u8]) -> bool) -> Option<usize> {
-    SLOTS.iter().position(|&b| stage2_accepts(b, read))
+    stage2_decide(0, read).slot.map(usize::from)
 }
 
 /// Stage 2's whole decision for counter word `count` over a NOR read
@@ -121,7 +116,7 @@ pub fn stage2_decide(
 pub fn boots(index: usize, read: &mut dyn FnMut(u32, &mut [u8]) -> bool) -> bool {
     let Some(&base) = SLOTS.get(index) else { return false };
     let mut h = [0u8; HEADER_SIZE];
-    stage2_pick(read) == Some(index) && read(base, &mut h) && SlotHeader::from_bytes(&h).is_ok()
+    stage2_pick(read) == Some(index) && read(base, &mut h) && SlotHeader::from_bytes_or_superseded(&h).is_ok()
 }
 
 /// What a slot's header says.
@@ -148,11 +143,15 @@ pub fn state_of(hdr: &[u8]) -> SlotState {
 }
 
 /// A superseded header with its magic word put back, if that makes a
-/// header with a valid CRC (so it really is the old header).
+/// header with a valid CRC (so it really is the old header). The word may
+/// be half cleared (the power went while it was written): stage 2 then
+/// starts the other image and does not know this one, but the recovery
+/// switch still finds it. A word that was never programmed (an update cut
+/// before its last step) is not one of these.
 #[must_use]
 pub fn restored(hdr: &[u8]) -> Option<[u8; HEADER_SIZE]> {
     let mut b: [u8; HEADER_SIZE] = hdr.get(..HEADER_SIZE)?.try_into().ok()?;
-    if rd32(&b, 0)? != SUPERSEDED {
+    if rd32(&b, 0)? & !slot::MAGIC != 0 {
         return None;
     }
     b[..4].copy_from_slice(&slot::MAGIC.to_le_bytes());
@@ -214,6 +213,8 @@ pub fn switch(a: &[u8], b: &[u8]) -> Option<[Option<SwitchStep>; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::install::Flash;
+    use crate::sim::{SimError, SimNor, image};
 
     #[test]
     fn choose_writes_the_other_slot() {
@@ -255,5 +256,168 @@ mod tests {
         assert!(!bad.allows(0, 4) && !bad.allows(0x1000, 4));
         let bad = Target { index: 0, base: 0x7E0000, size: 0x10000, supersede: None };
         assert!(!bad.allows(0x7E0000, 4));
+    }
+
+    fn nor_with(a: &[u8], b: &[u8]) -> SimNor {
+        let mut nor = SimNor::new();
+        nor.load(full::SLOT_A, a);
+        nor.load(full::SLOT_B, b);
+        nor
+    }
+
+    fn pick(nor: &SimNor) -> Option<usize> {
+        stage2_pick(&mut nor.reader())
+    }
+
+    #[test]
+    fn stage2_refuses_a_header_out_of_bounds() {
+        // Each word stage 2 looks at, wrong by itself, with the CRC right
+        // (stage 2 does not know the CRC, so its own checks must do).
+        type Edit = fn(&mut SlotHeader);
+        let good = image(1, 0x2000, 1);
+        let a = full::SLOT_A;
+        assert!(stage2_accepts_magic(a, slot::MAGIC, &mut nor_with(&good, &[]).reader()));
+        let cases: [(&str, Edit); 7] = [
+            ("load address", |s| s.load_addr += 4),
+            ("no resident image", |s| s.resident_len = 0),
+            ("resident image too large", |s| s.resident_len = RESIDENT_MAX + 1),
+            ("resident image too far", |s| s.resident_off = RESIDENT_OFF_MAX),
+            ("ARM entry", |s| s.entry &= !1),
+            ("sum", |s| s.resident_sum ^= 1),
+            ("length past the summed bytes", |s| s.resident_len += 0x100),
+        ];
+        for (what, edit) in cases {
+            let mut s = SlotHeader::from_bytes(&good).unwrap();
+            edit(&mut s);
+            let mut img = good.clone();
+            img[..HEADER_SIZE].copy_from_slice(&s.to_bytes());
+            let nor = nor_with(&img, &[]);
+            assert!(!stage2_accepts_magic(a, slot::MAGIC, &mut nor.reader()), "{what}");
+            assert_eq!(pick(&nor), None, "{what}");
+        }
+        // Another header version.
+        let mut img = good.clone();
+        img[4] = 2;
+        assert_eq!(pick(&nor_with(&img, &[])), None);
+    }
+
+    #[test]
+    fn stage2_skips_a_slot_it_cannot_read() {
+        let (a, b) = (image(1, 0x2000, 1), image(2, 0x2000, 1));
+        let nor = nor_with(&a, &b);
+        // The header, the first and the last bytes of the resident image.
+        for bad in [full::SLOT_A, full::SLOT_A + 0x1000, full::SLOT_A + 0x2F00] {
+            let mut r = nor.reader();
+            let mut read = |at: u32, buf: &mut [u8]| at != bad && r(at, buf);
+            assert!(!stage2_accepts_magic(full::SLOT_A, slot::MAGIC, &mut read), "{bad:#x}");
+            assert_eq!(stage2_pick(&mut read), Some(1), "{bad:#x}");
+        }
+        assert!(!boots(SLOTS.len(), &mut nor.reader()));
+    }
+
+    #[test]
+    fn restored_only_from_an_intact_header() {
+        let img = image(1, 0x2000, 1);
+        let mut h = [0u8; HEADER_SIZE];
+        h.copy_from_slice(&img[..HEADER_SIZE]);
+        let good = h;
+        h[..4].fill(0);
+        assert_eq!(restored(&h), Some(good));
+        assert_eq!(restored(&h[..HEADER_SIZE - 1]), None);
+        // An update cut before its magic word: never a slot.
+        h[..4].fill(0xFF);
+        assert_eq!((restored(&h), state_of(&h)), (None, SlotState::Empty));
+    }
+
+    /// VER-2, 2026-12-26: the power went while the old slot's magic word was
+    /// cleared (the last write of an update A -> B). Half a magic word was
+    /// neither valid nor superseded: `switch-slot` and the Install page's
+    /// Recovery said there was no other firmware, with the old one intact.
+    #[test]
+    fn regress_half_superseded_slot_can_be_switched_back_to() {
+        let (a, b) = (image(1, 0x2000, 1), image(2, 0x2100, 1));
+        for keep in [0x0000_0001u32, 0x3100_0000, 0x3146_5718, 0x0046_0000] {
+            let mut nor = nor_with(&a, &b);
+            let word = slot::MAGIC & keep;
+            nor.load(full::SLOT_A, &word.to_le_bytes());
+            assert_eq!(pick(&nor), Some(1));
+            assert!(matches!(state_of(&nor.data[0x1000..0x1080]), SlotState::Superseded(_)), "{word:#x}");
+            let (ha, hb) = (nor.data[0x1000..0x1080].to_vec(), nor.data[0x20_0000..0x20_0080].to_vec());
+            for s in switch(&ha, &hb).unwrap().iter().flatten() {
+                apply(&mut nor, s).unwrap();
+            }
+            assert_eq!(pick(&nor), Some(0));
+            assert_eq!(nor.data[0x1000..0x1000 + a.len()], a[..]);
+        }
+    }
+
+    fn apply(nor: &mut SimNor, s: &SwitchStep) -> Result<(), SimError> {
+        match *s {
+            SwitchStep::Restore { slot, header } => {
+                nor.erase_sector(slot)?;
+                nor.program(slot, &header)
+            }
+            SwitchStep::Supersede { slot } => nor.program(slot, &SUPERSEDED.to_le_bytes()),
+        }
+    }
+
+    #[test]
+    fn switch_from_every_state_with_the_power_cut_at_every_write() {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum S {
+            Valid,
+            Superseded,
+            Empty,
+        }
+        use S::{Empty, Superseded, Valid};
+        let (a, b) = (image(1, 0x2000, 1), image(2, 0x2100, 1));
+        let put = |img: &[u8], s: S| {
+            let mut v = img.to_vec();
+            match s {
+                Valid => {}
+                Superseded => v[..4].fill(0),
+                Empty => v.fill(0xFF),
+            }
+            v
+        };
+        // What starts first after a complete switch; `None`: refused.
+        for (sa, sb, want) in [
+            (Valid, Valid, Some(1)),
+            (Valid, Superseded, Some(1)),
+            (Superseded, Valid, Some(0)),
+            (Superseded, Superseded, Some(0)),
+            (Superseded, Empty, Some(0)),
+            (Empty, Superseded, Some(1)),
+            (Valid, Empty, None),
+            (Empty, Valid, None),
+            (Empty, Empty, None),
+        ] {
+            let start = nor_with(&put(&a, sa), &put(&b, sb));
+            let steps = switch(&start.data[0x1000..0x1080], &start.data[0x20_0000..0x20_0080]);
+            assert_eq!(steps.is_some(), want.is_some(), "{sa:?} {sb:?}");
+            let Some(steps) = steps else { continue };
+            for s in steps.iter().flatten() {
+                assert!(s.slot() == full::SLOT_A || s.slot() == full::SLOT_B);
+            }
+            for cut in 0..8 {
+                for seed in [1u32, 0x9E37_79B9, 0x1234_5678] {
+                    let mut nor = start.clone();
+                    nor.cut_after = Some(cut);
+                    nor.seed = seed;
+                    let r = steps.iter().flatten().try_for_each(|s| apply(&mut nor, s));
+                    nor.power_on();
+                    let p = pick(&nor);
+                    if r.is_ok() {
+                        assert_eq!(p, want, "{sa:?} {sb:?}");
+                    } else if sa != Empty && sb != Empty {
+                        // Two images: one of them starts, complete.
+                        let (at, img) = if p == Some(0) { (0x1000, &a) } else { (0x20_0000, &b) };
+                        assert!(p.is_some(), "{sa:?} {sb:?} cut {cut} seed {seed:#x}");
+                        assert_eq!(nor.data[at + 0x1000..at + img.len()], img[0x1000..]);
+                    }
+                    assert_eq!((nor.forbidden, nor.unerased), (0, 0));
+                }
+            }
+        }
     }
 }

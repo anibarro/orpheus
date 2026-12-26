@@ -235,6 +235,8 @@ then passed with it).
 | A seek behind the end of a cut Monkey's Audio or WavPack file failed (the track was given up) | 12-26 | VER-2 | `orpheus-codec-conformance` `tests/recovery.rs::regress_a_seek_behind_the_cut_failed`, `orpheus-codec-wavpack` `tests::made::regress_seeks_in_a_cut_file_failed` | new |
 | A seek behind the end of a WAV, AIFF or AU file written to a pipe (its length unknown) failed | 12-26 | VER-2 | `orpheus-codec-wav` `tests::made::regress_seeks_behind_the_end_of_an_unknown_length` | new |
 | An MP3 in mono or plain stereo with the intensity bit set in its headers: silence, or one channel written over the other (the bit counts only in joint stereo) | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_the_bits_of_joint_stereo_in_other_modes` | new |
+| An update installed from the fallback (the superseded old image, after the new one kept crashing) and cut short left no slot stage 2 would start: USB recovery with a complete image in the flash | 12-26 | VER-2 | `orpheus-proto` `boot::tests::regress_superseded_slot_starts_when_no_slot_is_valid`, `orpheus-update` `install::tests::regress_cut_update_from_the_fallback_still_starts` | new |
+| Power cut while the old slot's magic word is cleared: `switch-slot` and the Install page's Recovery did not find the old firmware any more | 12-26 | VER-2 | `orpheus-update` `slots::tests::regress_half_superseded_slot_can_be_switched_back_to` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

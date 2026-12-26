@@ -60,6 +60,7 @@ use super::games::{push_points, push_time};
 use super::salvo::SalvoView;
 use super::solitaire::SolitaireView;
 use super::{GAME_BLOCKS, GAME_PAUSE, GAME_SOLITAIRE, GAME_TILES};
+use crate::games::sound::{self, KEEP_KEY_MS, KEEP_TICK_MS, Sounds};
 use crate::games::{self, Game, GamesRequest};
 use crate::services::Services;
 use crate::services::other;
@@ -168,6 +169,7 @@ impl GameScreen {
             self.view = View::Paused;
         }
         self.clock.reset();
+        sound::playing(svc, 0);
         match &mut svc.games_mut().session {
             Session::Blocks(b) => b.release_all(),
             Session::Solitaire(s) => {
@@ -186,7 +188,10 @@ impl GameScreen {
         }
     }
 
-    fn end<S: Services + ?Sized>(&mut self, svc: &mut S) {
+    fn end<S: Services + ?Sized>(&mut self, svc: &mut S, mut sounds: Sounds) {
+        sounds.end(&svc.games().session);
+        sounds.play(svc);
+        sound::playing(svc, 0);
         self.new_best = games::finish(svc);
         self.view = View::Ended;
         self.clock.reset();
@@ -273,10 +278,19 @@ impl GameScreen {
                     return;
                 }
                 let animate = games::tiles_animations(cx.svc);
+                sound::playing(cx.svc, if self.stepped() { KEEP_TICK_MS } else { KEEP_KEY_MS });
+                let mut sounds = Sounds::default();
                 let ended = match &mut cx.svc.games_mut().session {
-                    Session::Blocks(b) => b.input(i).ended,
+                    Session::Blocks(b) => {
+                        let level = b.level();
+                        let out = b.input(i);
+                        sounds.blocks(&out, level, b);
+                        out.ended
+                    }
                     Session::Tiles(t) => {
-                        match t.input(i) {
+                        let out = t.input(i);
+                        sounds.tiles(&out, t);
+                        match out {
                             TilesOut::Moved(m) if animate => self.anim = Some((m, 0)),
                             TilesOut::Moved(_) | TilesOut::Undone => self.anim = None,
                             _ => {}
@@ -284,23 +298,27 @@ impl GameScreen {
                         t.over()
                     }
                     Session::Solitaire(s) => {
-                        self.refused = if s.input(i) == SolOut::Refused { 6 } else { 0 };
+                        let out = s.input(i);
+                        sounds.solitaire(out);
+                        self.refused = if out == SolOut::Refused { 6 } else { 0 };
                         s.ended()
                     }
                     #[cfg(feature = "salvo")]
                     Session::Salvo(s) => {
-                        s.input(i);
+                        sounds.salvo(&s.input(i));
                         s.ended()
                     }
                     #[cfg(feature = "bricks")]
                     Session::Bricks(b) => {
-                        b.input(i);
+                        sounds.bricks(&b.input(i));
                         b.ended()
                     }
                     Session::None => false,
                 };
                 if ended {
-                    self.end(cx.svc);
+                    self.end(cx.svc, sounds);
+                } else {
+                    sounds.play(cx.svc);
                 }
             }
         }
@@ -336,11 +354,16 @@ impl GameScreen {
             }
             Advance::Steps(n) => n.min(MAX_STEPS_PER_TICK),
         };
+        sound::playing(cx.svc, KEEP_TICK_MS);
         let mut ended = false;
+        let mut sounds = Sounds::default();
         match &mut cx.svc.games_mut().session {
             Session::Blocks(b) => {
                 for _ in 0..n {
-                    if b.step().ended {
+                    let level = b.level();
+                    let out = b.step();
+                    sounds.blocks(&out, level, b);
+                    if out.ended {
                         ended = true;
                         break;
                     }
@@ -348,7 +371,7 @@ impl GameScreen {
             }
             Session::Solitaire(s) => {
                 for _ in 0..n {
-                    s.step();
+                    sounds.solitaire(s.step());
                 }
                 ended = s.ended();
             }
@@ -358,7 +381,9 @@ impl GameScreen {
                     // A computer's search simulates a whole shot per step:
                     // one a frame, so a frame never waits for more.
                     let thinking = s.phase() == orpheus_games::salvo::Phase::Think;
-                    if s.step().ended {
+                    let out = s.step();
+                    sounds.salvo(&out);
+                    if out.ended {
                         ended = true;
                         break;
                     }
@@ -370,7 +395,9 @@ impl GameScreen {
             #[cfg(feature = "bricks")]
             Session::Bricks(b) => {
                 for _ in 0..n {
-                    if b.step().ended {
+                    let out = b.step();
+                    sounds.bricks(&out);
+                    if out.ended {
                         ended = true;
                         break;
                     }
@@ -379,7 +406,9 @@ impl GameScreen {
             _ => {}
         }
         if ended {
-            self.end(cx.svc);
+            self.end(cx.svc, sounds);
+        } else {
+            sounds.play(cx.svc);
         }
     }
 }

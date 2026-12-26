@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# BOOK-GAP: `card::LateWrites`.
+late-write = ["atj2157-hal/late-write"]
+
 [dependencies]
 atj2157-hal = { path = "../atj2157-hal" }
 orpheus-proto.workspace = true

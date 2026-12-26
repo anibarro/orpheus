@@ -352,6 +352,8 @@ pub struct StepOut {
     pub broke: u8,
     pub hits: u8,
     pub caught: Option<Power>,
+    /// A ball came down on the paddle.
+    pub paddle: bool,
     /// The last ball was lost (a life gone).
     pub lost: bool,
     pub cleared: bool,
@@ -1134,6 +1136,7 @@ impl Bricks {
             }
             self.stall = 0;
             self.aim(i);
+            out.paddle = true;
             if self.catch > 0 {
                 let w = i32::from(self.paddle_w);
                 let ball = &mut self.balls[i];

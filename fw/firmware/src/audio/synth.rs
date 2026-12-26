@@ -226,7 +226,7 @@ fn clk_mhz(step: u32) -> u32 {
 /// bring it down when the system is idle (`orpheus_power::governor`: never
 /// below the floor). Battery saver asks for no more than High (the clock
 /// then does not follow and the governor sheds at the clock it has).
-fn synth_floor(step: u8) {
+pub(super) fn synth_floor(step: u8) {
     let saver = crate::ui::POWER_MODE.load(Ordering::Relaxed) == 1;
     let floor = if saver { 2 } else { 2 + step.min(load::TOP) };
     CODEC_FLOOR.store(floor, Ordering::Relaxed);
@@ -408,7 +408,7 @@ fn plan_piece(st: &mut MidiState, gov_on: bool, max: u8, head: u32) -> (Plan, Es
 /// `orpheus_power::pace::rest_over`): a rest that idled the CPU left the
 /// render a third of real time less than it could have, and the ring ran
 /// dry at a load of 25–40 % (20 underruns in 107 s, the same day).
-async fn pace_rest(rested: &mut u64, deferred: &mut u32, us: u32, frames: u32, head: u32) {
+pub(super) async fn pace_rest(rested: &mut u64, deferred: &mut u32, us: u32, frames: u32, head: u32) {
     let busy = (time::now_us() - *rested).min(u64::from(u32::MAX)) as u32;
     if busy.saturating_add(us) < pace::RUN_US {
         return;
@@ -424,7 +424,7 @@ async fn pace_rest(rested: &mut u64, deferred: &mut u32, us: u32, frames: u32, h
 /// The audio queued ahead of the DAC, µs, as a piece is planned (frames →
 /// µs in 32 bits: the ring holds 3,072 frames; `u32::MAX`: the DAC is not
 /// running).
-fn head_us(out: &mut PcmOut) -> u32 {
+pub(super) fn head_us(out: &mut PcmOut) -> u32 {
     match out.headroom() {
         i32::MAX => u32::MAX,
         h => h.clamp(0, 4096) as u32 * 1_000_000 / RATE_HZ,

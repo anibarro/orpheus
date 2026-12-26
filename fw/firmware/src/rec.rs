@@ -552,6 +552,9 @@ pub enum Cmd {
     /// The radio's tape (UI-5e, `crate::tape`): start with these settings
     /// on this station (kHz; Pause, Resume and Stop are the recorder's).
     Tape(orpheus_tape::Config, u32),
+    /// The Sequencer asks for its memory (`crate::audio::seq`).
+    #[cfg(feature = "seq")]
+    Seq,
     /// The Jack tools have mail (`crate::jack`).
     #[cfg(feature = "jack")]
     Jack,
@@ -1209,6 +1212,8 @@ async fn record(
                         Cmd::Arm(n) => ss.set_chain(n.chain),
                         Cmd::Start { .. } | Cmd::Tape(..) => {}
                         // Its UI side asks again while it has mail.
+                        #[cfg(feature = "seq")]
+                        Cmd::Seq => {}
                         #[cfg(feature = "jack")]
                         Cmd::Jack => {}
                         #[cfg(feature = "usb-audio")]

@@ -1,6 +1,8 @@
 //! Host-side block devices and a tiny executor (feature `std`).
 //!
 //! * [`RamDisk`]: an image in memory.
+//! * [`CowDisk`]: a shared image and the sectors written since: a copy costs
+//!   those only (tests that try every point of a power cut).
 //! * [`FileDisk`]: an image file; optionally skips writing all-zero sectors
 //!   onto ranges that already read as zero, which keeps sparse test images
 //!   sparse.
@@ -10,9 +12,11 @@
 //! * [`block_on`]: polls a future to completion with a no-op waker (the host
 //!   devices never return `Pending`).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::vec::Vec;
 
 use crate::block::{BlockDevice, SECTOR_SIZE, Sector};
@@ -99,6 +103,52 @@ impl BlockDevice for RamDisk {
     }
     fn sector_count(&self) -> u32 {
         (self.data.len() / SECTOR_SIZE) as u32
+    }
+}
+
+/// A shared image and what was written since.
+#[derive(Clone)]
+pub struct CowDisk {
+    base: Arc<Vec<u8>>,
+    over: BTreeMap<u32, Sector>,
+}
+
+impl CowDisk {
+    /// Nothing written yet.
+    #[must_use]
+    pub fn new(base: RamDisk) -> Self {
+        CowDisk { base: Arc::new(base.data), over: BTreeMap::new() }
+    }
+    /// The whole image as it is now.
+    #[must_use]
+    pub fn image(&self) -> RamDisk {
+        let mut d = RamDisk::from_bytes(self.base.to_vec());
+        for (lba, s) in &self.over {
+            d.data[*lba as usize * SECTOR_SIZE..][..SECTOR_SIZE].copy_from_slice(s);
+        }
+        d
+    }
+}
+
+impl BlockDevice for CowDisk {
+    type Error = HostError;
+    async fn read(&mut self, lba: u32, buf: &mut [Sector]) -> Result<(), HostError> {
+        for (lba, b) in (lba..).zip(buf) {
+            let at = lba as usize * SECTOR_SIZE;
+            let base = self.base.get(at..at + SECTOR_SIZE).ok_or(HostError::OutOfRange)?;
+            b.copy_from_slice(self.over.get(&lba).map_or(base, |s| s));
+        }
+        Ok(())
+    }
+    async fn write(&mut self, lba: u32, buf: &[Sector]) -> Result<(), HostError> {
+        if lba as usize + buf.len() > self.base.len() / SECTOR_SIZE {
+            return Err(HostError::OutOfRange);
+        }
+        self.over.extend((lba..).zip(buf.iter().copied()));
+        Ok(())
+    }
+    fn sector_count(&self) -> u32 {
+        (self.base.len() / SECTOR_SIZE) as u32
     }
 }
 
@@ -405,12 +455,30 @@ pub fn fuzz_one(bases: &[&[u8]], data: &[u8]) {
             let _ = vol.close(f).await;
         }
         let _ = vol.rename("/fz/Ünïcødé fuzz name.bin", "/moved.bin").await;
+        // A small file saved beside another and put over it, a folder that
+        // grows, and the folder under another name.
+        if let Ok(mut f) = vol.open("/fz/new.tmp", crate::OpenMode::Truncate).await {
+            let _ = vol.write(&mut f, &[0x5A; 1300]).await;
+            let _ = vol.close(f).await;
+        }
+        let _ = vol.rename("/fz/new.tmp", "/moved.bin").await;
+        for i in 0..24 {
+            let p = std::format!("/fz/{i} of a name that takes several entries.bin");
+            if let Ok(f) = vol.open(&p, crate::OpenMode::Create).await {
+                let _ = vol.close(f).await;
+            }
+        }
+        let _ = vol.rename("/fz", "/fz, and longer").await;
         let mut cur = vol.root();
         let mut e = crate::DirEntry::new();
         if vol.read_dir(&mut cur, &mut e).await.unwrap_or(false) {
             let mut p = std::string::String::from("/");
             p.push_str(e.name());
+            // A name of the image's own, over the new file and away.
+            let _ = vol.rename(&p, "/moved.bin").await;
+            let _ = vol.rename("/moved.bin", "/Moved.bin").await;
             let _ = vol.remove(&p).await;
+            let _ = vol.remove("/Moved.bin").await;
         }
         vol.flush().await
     });

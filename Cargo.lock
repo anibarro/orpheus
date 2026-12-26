@@ -924,6 +924,7 @@ version = "0.1.0"
 dependencies = [
  "embassy-futures",
  "orpheus-books",
+ "orpheus-dsp",
  "orpheus-fm",
  "orpheus-fs",
  "orpheus-games",
@@ -1326,6 +1327,7 @@ dependencies = [
 name = "orpheus-sdcard"
 version = "0.1.0"
 dependencies = [
+ "orpheus-fs",
  "proptest",
 ]
 
@@ -1333,6 +1335,7 @@ dependencies = [
 name = "orpheus-seq"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "orpheus-midi",
  "orpheus-synth",
  "proptest",
@@ -1369,6 +1372,7 @@ dependencies = [
  "orpheus-host",
  "orpheus-img",
  "orpheus-index",
+ "orpheus-input",
  "orpheus-ir",
  "orpheus-jack",
  "orpheus-library",

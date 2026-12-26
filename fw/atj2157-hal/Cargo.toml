@@ -7,6 +7,9 @@ license.workspace = true
 publish = false
 
 [features]
+# BOOK-GAP: card writes that leave the card busy (`sd::Sd::set_late`). Off:
+# the driver is the one it was.
+late-write = []
 # WP-T-8: the PC sampler's vector and the pager fault log. Only the
 # firmware enables it: small images (the ymon payloads) have no room for
 # the profiler's code and state.

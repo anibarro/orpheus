@@ -454,7 +454,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
         let mut path = self.path;
         if let Some(target) = self.target {
             vol.set_write_prefix(Some(SONG_PREFIX));
-            let _ = vol.remove(target.as_str()).await;
+            // Replaces the song of before: a power cut leaves one of them.
             let r = vol.rename(path.as_str(), target.as_str()).await;
             vol.set_write_prefix(Some(HOME_PREFIX));
             if r.is_err() {

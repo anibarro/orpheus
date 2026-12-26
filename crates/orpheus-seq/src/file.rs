@@ -172,56 +172,161 @@ impl Out<'_> {
 ///
 /// [`FileError::Full`] if `buf` is too small.
 pub fn save(p: &Project, buf: &mut [u8]) -> Result<usize, FileError> {
-    let mut o = Out { buf, n: 0 };
-    o.bytes(&MAGIC)?;
-    o.bytes(&VERSION.to_le_bytes())?;
-    o.bytes(&0u16.to_le_bytes())?;
-    o.record(TAG_PROJECT, |o| {
-        o.bytes(&p.name_raw().0)?;
-        o.bytes(&p.tempo().to_le_bytes())?;
-        o.u8(p.swing())?;
-        o.u8(p.current() as u8)?;
-        o.u8(match p.mode() {
-            PlayMode::Pattern => 0,
-            PlayMode::Song => 1,
-        })?;
-        o.bytes(&p.seed.to_le_bytes())?;
-        let (scale, root) = p.scale();
-        let ds = p.drum_sends();
-        o.bytes(&[scale.code(), root, p.fill_raw(), ds[0], ds[1]])
-    })?;
-    o.record(TAG_TRACKS, |o| {
-        o.u8(TRACKS as u8)?;
-        for t in p.tracks() {
-            o.bytes(&[t.note, t.level, u8::from(t.mute) | (u8::from(t.solo) << 1) | ((t.kit & 1) << 2)])?;
-        }
-        Ok(())
-    })?;
-    for st in 0..SYNTH_TRACKS {
-        let s = p.synth(st);
-        o.record(TAG_SYNTH, |o| {
-            o.bytes(&[st as u8, s.level, u8::from(s.mute) | (u8::from(s.solo) << 1), s.delay, s.reverb])?;
-            bank_into(o, |w| w.patch(s.name.as_str(), &s.patch))
-        })?;
+    let mut s = Saver::new();
+    let mut n = 0;
+    while let Some(k) = s.next(p, buf.get_mut(n..).ok_or(FileError::Full)?)? {
+        n += k;
     }
-    for i in 0..PATTERNS {
-        let pat = p.pattern(i);
-        if pat.is_blank() {
-            continue;
+    Ok(n)
+}
+
+/// The longest piece [`Saver::next`] writes (a pattern's drum record).
+pub const MAX_PIECE: usize = 3 + 4 + 3 * TRACKS * MAX_STEPS;
+const _: () = assert!(
+    3 + 5 + 8 + 3 + NAME_LEN + bank::PATCH_MAX <= MAX_PIECE
+        && 3 + 8 + 3 + NAME_LEN + 1 + 9 * orpheus_synth::kit::KIT_ENTRIES <= MAX_PIECE
+);
+
+/// A project file written in pieces of at most [`MAX_PIECE`] bytes (the
+/// player has no 36 KB to spare while a project plays). [`save`] is this
+/// into one buffer: the same bytes.
+///
+/// The project may be edited between two pieces: every piece is a whole
+/// record of the project as it is then, so the file is always a valid one;
+/// the caller takes [`Project::rev`] before the first piece and knows that
+/// a later edit is not (or not wholly) in the file.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Saver {
+    part: usize,
+    crc: u32,
+}
+
+/// Parts of a file: the header, the project, the tracks, the synth tracks,
+/// three records a pattern, the song, the two kits.
+const PARTS: usize = 3 + SYNTH_TRACKS + 3 * PATTERNS + 1 + KITS;
+
+impl Saver {
+    /// A file from its start.
+    #[must_use]
+    pub const fn new() -> Self {
+        Saver { part: 0, crc: 0 }
+    }
+
+    /// The next piece into `buf`: its length, `None` when the file is
+    /// complete.
+    ///
+    /// # Errors
+    ///
+    /// [`FileError::Full`] if `buf` is too small for the piece ([`MAX_PIECE`]
+    /// bytes always are enough).
+    pub fn next(&mut self, p: &Project, buf: &mut [u8]) -> Result<Option<usize>, FileError> {
+        let mut o = Out { buf, n: 0 };
+        while self.part < PARTS {
+            part(p, self.part, &mut o)?;
+            self.part += 1;
+            if o.n > 0 {
+                self.crc = crc32(self.crc, &o.buf[..o.n]);
+                return Ok(Some(o.n));
+            }
         }
-        let (tracks, n) = if pat.drums_blank() { (0, pat.len()) } else { (TRACKS, pat.stored()) };
-        o.record(TAG_PATTERN, |o| {
-            o.bytes(&[i as u8, pat.len() as u8, tracks as u8, n as u8])?;
-            for t in 0..tracks {
-                for s in &pat.track(t)[..n] {
-                    o.bytes(&s.to_bytes())?;
-                }
+        if self.part > PARTS {
+            return Ok(None);
+        }
+        o.bytes(&self.crc.to_le_bytes())?;
+        self.part += 1;
+        Ok(Some(o.n))
+    }
+}
+
+/// Write part `k` (`< PARTS`) of the file; nothing for a record the
+/// project does not need.
+fn part(p: &Project, k: usize, o: &mut Out<'_>) -> Result<(), FileError> {
+    const SYNTH: usize = 3;
+    const PATS: usize = SYNTH + SYNTH_TRACKS;
+    const SONG: usize = PATS + 3 * PATTERNS;
+    match k {
+        0 => {
+            o.bytes(&MAGIC)?;
+            o.bytes(&VERSION.to_le_bytes())?;
+            o.bytes(&0u16.to_le_bytes())
+        }
+        1 => o.record(TAG_PROJECT, |o| {
+            o.bytes(&p.name_raw().0)?;
+            o.bytes(&p.tempo().to_le_bytes())?;
+            o.u8(p.swing())?;
+            o.u8(p.current() as u8)?;
+            o.u8(match p.mode() {
+                PlayMode::Pattern => 0,
+                PlayMode::Song => 1,
+            })?;
+            o.bytes(&p.seed.to_le_bytes())?;
+            let (scale, root) = p.scale();
+            let ds = p.drum_sends();
+            o.bytes(&[scale.code(), root, p.fill_raw(), ds[0], ds[1]])
+        }),
+        2 => o.record(TAG_TRACKS, |o| {
+            o.u8(TRACKS as u8)?;
+            for t in p.tracks() {
+                o.bytes(&[t.note, t.level, u8::from(t.mute) | (u8::from(t.solo) << 1) | ((t.kit & 1) << 2)])?;
             }
             Ok(())
-        })?;
-        let synth_steps = (0..SYNTH_TRACKS)
-            .any(|st| pat.synth_track(st).iter().any(|s| *s != SynthStep::off(SYNTH_NOTES[st])));
-        if synth_steps || pat.transpose() != 0 {
+        }),
+        SYNTH..PATS => {
+            let st = k - SYNTH;
+            let s = p.synth(st);
+            o.record(TAG_SYNTH, |o| {
+                o.bytes(&[st as u8, s.level, u8::from(s.mute) | (u8::from(s.solo) << 1), s.delay, s.reverb])?;
+                bank_into(o, |w| w.patch(s.name.as_str(), &s.patch))
+            })
+        }
+        PATS..SONG => pattern_part(p, (k - PATS) / 3, (k - PATS) % 3, o),
+        SONG => {
+            if p.song.is_empty() {
+                return Ok(());
+            }
+            o.record(TAG_SONG, |o| {
+                o.u8(p.song.len() as u8)?;
+                for e in p.song.entries() {
+                    o.bytes(&[e.pattern, e.repeats])?;
+                }
+                Ok(())
+            })
+        }
+        _ => {
+            let i = k - SONG - 1;
+            o.record(if i == 0 { TAG_KIT } else { TAG_KIT_B }, |o| {
+                bank_into(o, |w| w.kit(p.kit_name_of(i), p.kit_of(i)))
+            })
+        }
+    }
+}
+
+/// Record `which` of pattern `i`: its drum steps (written for every
+/// pattern that is not blank), its synth steps, its locks.
+fn pattern_part(p: &Project, i: usize, which: usize, o: &mut Out<'_>) -> Result<(), FileError> {
+    let pat = p.pattern(i);
+    if pat.is_blank() {
+        return Ok(());
+    }
+    match which {
+        0 => {
+            let (tracks, n) = if pat.drums_blank() { (0, pat.len()) } else { (TRACKS, pat.stored()) };
+            o.record(TAG_PATTERN, |o| {
+                o.bytes(&[i as u8, pat.len() as u8, tracks as u8, n as u8])?;
+                for t in 0..tracks {
+                    for s in &pat.track(t)[..n] {
+                        o.bytes(&s.to_bytes())?;
+                    }
+                }
+                Ok(())
+            })
+        }
+        1 => {
+            let synth_steps = (0..SYNTH_TRACKS)
+                .any(|st| pat.synth_track(st).iter().any(|s| *s != SynthStep::off(SYNTH_NOTES[st])));
+            if !synth_steps && pat.transpose() == 0 {
+                return Ok(());
+            }
             let n = pat.synth_stored();
             o.record(TAG_PATTERN_KIND, |o| {
                 o.bytes(&[i as u8, KIND_SYNTH, SYNTH_TRACKS as u8, n as u8, pat.transpose() as u8])?;
@@ -231,32 +336,21 @@ pub fn save(p: &Project, buf: &mut [u8]) -> Result<usize, FileError> {
                     }
                 }
                 Ok(())
-            })?;
+            })
         }
-        if !pat.locks.is_empty() {
+        _ => {
+            if pat.locks.is_empty() {
+                return Ok(());
+            }
             o.record(TAG_LOCKS, |o| {
                 o.bytes(&[i as u8, pat.locks.len() as u8])?;
                 for l in pat.locks.items() {
                     o.bytes(&[l.step, l.track, l.param.code(), l.value])?;
                 }
                 Ok(())
-            })?;
+            })
         }
     }
-    if !p.song.is_empty() {
-        o.record(TAG_SONG, |o| {
-            o.u8(p.song.len() as u8)?;
-            for e in p.song.entries() {
-                o.bytes(&[e.pattern, e.repeats])?;
-            }
-            Ok(())
-        })?;
-    }
-    o.record(TAG_KIT, |o| bank_into(o, |w| w.kit(p.kit_name_of(0), p.kit_of(0))))?;
-    o.record(TAG_KIT_B, |o| bank_into(o, |w| w.kit(p.kit_name_of(1), p.kit_of(1))))?;
-    let crc = crc32(0, &o.buf[..o.n]);
-    o.bytes(&crc.to_le_bytes())?;
-    Ok(o.n)
 }
 
 /// An embedded sound bank written by `f` at the end of `o`.
@@ -311,6 +405,26 @@ pub fn peek_name(d: &[u8]) -> Result<Name, FileError> {
     }
     Ok(Project::DEFAULT_NAME)
 }
+
+/// The project's name from the first bytes of a file ([`HEAD`] of them are
+/// enough): what [`peek_name`] says, but the CRC, which needs the whole
+/// file, is not checked (a damaged file is found out when it is opened).
+#[must_use]
+pub fn head_name(d: &[u8]) -> Option<Name> {
+    let version = u16::from_le_bytes([*d.get(4)?, *d.get(5)?]);
+    if d.get(..4)? != MAGIC || version == 0 || version > VERSION {
+        return None;
+    }
+    // The project's record is the first one.
+    let r = d.get(HEADER..)?;
+    if *r.first()? != TAG_PROJECT {
+        return None;
+    }
+    Some(clean(r.get(3..3 + NAME_LEN)?))
+}
+
+/// Bytes [`head_name`] looks at.
+pub const HEAD: usize = HEADER + 3 + NAME_LEN;
 
 /// Load a file into `p` (reset first). On an error after the checks `p`
 /// holds what was read so far (callers keep the file and start a new

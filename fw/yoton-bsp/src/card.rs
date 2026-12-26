@@ -120,6 +120,9 @@ impl Card {
     /// leave the card or the controller in a state the next command does
     /// not expect).
     pub async fn reinit(&mut self) -> Result<(), Error> {
+        // (Its failure stays known: a `sync` returns it.)
+        #[cfg(feature = "late-write")]
+        self.sd.settle().await;
         // SAFETY: channel 4 is the SD channel (01-hardware §6); the `Sd`
         // that held it is replaced below.
         let ch = unsafe { dma::Channel::steal(4) };
@@ -236,6 +239,44 @@ impl Drop for Urgent {
     }
 }
 
+pub use orpheus_sdcard::late::BUSY_MS;
+
+/// Late writes wanted now ([`LateWrites`]).
+static LATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// For its lifetime a card write returns when the card has the data, and
+/// leaves it busy (BOOK-GAP): the rules are `orpheus_sdcard::late`'s. `Ok`
+/// from `BlockDevice::write` then means no more than that; `sync`, which
+/// every flush ends with, returns a failure. Never for the USB card reader
+/// and synchronous sessions ([`no_sleep`]): their path is as it was.
+///
+/// Built in with the feature `late-write` only; else it does nothing.
+/// Nothing in the firmware takes one yet but the developer test `card bench
+/// late`.
+pub struct LateWrites(());
+
+impl LateWrites {
+    /// Start; the mode ends when the value is dropped (a write left busy
+    /// then is settled by the next command).
+    #[must_use]
+    pub fn enter() -> Self {
+        LATE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Self(())
+    }
+}
+
+impl Drop for LateWrites {
+    fn drop(&mut self) {
+        LATE.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Is the card busy with a late write (a hint: `atj2157_hal::sd::card_busy`)?
+#[must_use]
+pub fn busy() -> bool {
+    sd::card_busy()
+}
+
 /// The card's waits spin instead of sleeping (PERF-SD round 2): set by
 /// the USB card reader for its session. Its transport starts the USB DMA
 /// of one piece and then reads or writes the card: a card wait that slept
@@ -301,7 +342,9 @@ impl BlockDevice for Card {
 
     async fn write(&mut self, lba: u32, buf: &[[u8; 512]]) -> Result<(), Error> {
         pace().await;
-        self.sd.set_no_sleep(no_sleep());
+        let spin = no_sleep();
+        self.sd.set_no_sleep(spin);
+        self.sd.set_late(sd::LATE_WRITES && !spin && LATE.load(core::sync::atomic::Ordering::Relaxed) != 0);
         count_io();
         let flat = buf.as_flattened();
         if dma_ok(flat.as_ptr(), flat.len()) {
@@ -313,6 +356,12 @@ impl BlockDevice for Card {
             counted(self.sd.write(lba + i as u32, &self.bounce.mem.0).await)?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "late-write")]
+    async fn sync(&mut self) -> Result<(), Error> {
+        self.sd.set_no_sleep(no_sleep());
+        counted(self.sd.sync().await)
     }
 
     fn sector_count(&self) -> u32 {

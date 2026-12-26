@@ -70,8 +70,8 @@ No. The Bluetooth module in the YM03 can only send audio.
 
 Settings › Display › Home screen chooses which apps Home shows. A player
 set up before Books existed keeps its old choice, so Books stays hidden
-until you switch it on there. The [Sequencer](sequencer.md) is not on the player
-yet.
+until you switch it on there. The [Sequencer](sequencer.md) is not in the
+released firmware yet.
 
 ## Can the player read the screen aloud?
 

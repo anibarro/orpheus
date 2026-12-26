@@ -24,10 +24,19 @@ compares). Nothing was run on a player.
   in that moment lost all accounts. Now the new contents go to NOR
   `0x7D9000` first; a cut leaves the old vault or the new one. No migration:
   the sector is used when a change happens, and a start writes only if a cut
-  left something to finish. It is written only when blank or beginning with
-  our magic; otherwise changes work as before and the log says `vault:
-  0x7D9000 is not ours`. It is blank in both factory dumps, and
+  left something to finish. It is written only when blank, beginning with
+  our magic, or proven ours; otherwise changes work as before and the log
+  says `vault: 0x7D9000 is not ours`. It is blank in both factory dumps, and
   `install-full` erases it.
+* **The proof** (lead's decision, 2026-12-25) is for a cut in the journal's
+  own erase or first word, which can leave any bytes: a mark in reserved
+  bytes of the vault sector (`0x060`, `7D9000=J`), programmed by a change
+  while `0x7D9000` is blank or has our magic, before that sector is written
+  or erased. With it, unreadable bytes there are erased at the next start.
+  An older image reads a marked vault as any other (its own `vault.rs` of
+  2f375752 runs in the tests), and its writes drop the mark.
+* The **wipe question** says "Every account is gone for good." It does not
+  ask for the PIN (lead: a forgotten PIN needs it).
 * **An older image in the other slot after a cut** finds the old vault or
   the new one, except when the cut fell between the vault sector's erase and
   its commit word: it says "Vault damaged" then, and a start of this
@@ -47,38 +56,55 @@ into ADFU. No `defmt` or `Debug` output of any. A screenshot of a masked
 field shows at most the one revealed character. Goldens and tests use RFC
 4226/6238 secrets and made-up phrases.
 
-**Firmware, measured** (`xtask build`; base: wp/au12b-device):
+**Firmware, measured** (`xtask build`, default features):
 
-| | base 2f375752 | this, `otp-entry` off | budget |
+| | base 97f0756c | this, `otp-entry` off | budget |
 |---|---|---|---|
-| resident | 59,916 B | 59,916 B | 61,440 B |
-| `.bss` | 139,448 B | 139,448 B | 147,456 B |
-| stack margin | 13,316 B | 13,252 B | ≥ 4,096 B |
-| paged code / rodata in sections | 1,035,702 / 331,462 B | 1,042,866 / 332,062 B | |
-| room for code | 10,647 B | 2,669 B | ≥ 16,384 B |
+| resident | 58,836 B | 58,844 B | 61,440 B |
+| `.bss` | 139,464 B | 139,464 B | 147,456 B |
+| stack margin | 14,356 B | 14,580 B | ≥ 4,096 B |
+| room for code | 7,818 B | 3,348 B | ≥ 16,384 B |
 
-7,978 B less room, nearly all of it the journal (7,648 B when measured alone
-on acb1278d): 7.2 KB of code, more than the 5 KB estimated before, and
-0.6 KB of read-only data. `size --check` fails on the base too, until PG-4.
+4,470 B less room for the journal, the mark and the present PIN. Merged with
+97f0756c the image could not be packed at first (33 groups of 16 KiB, the
+window holds 32), so the vault's storage calls are plain functions now, not
+futures: 4.2 KB less code. `size --check` fails on the base too, until PG-4.
 With `otp-entry` on, the firmware compiles and passes clippy but **cannot be
-packed** (33 groups of 16 KiB, the window holds 32), so it has no figures.
+packed** (one group of 16 KiB too many, 11.1 KB of it used), so it has no
+figures.
 
-**Tests** (tree merged with wp/au12b-device 2f375752).
+**For the code banks (PG-4).** All of the journal's code is in
+`orpheus_otp::vault` (functions of `Vault<NorVault>` and the `Storage` impl
+of `firmware::vault::NorVault`), paged, and matches `*orpheus_otp::*`, the
+pattern of the bank "system" on wp/room. None of it runs with interrupts
+masked. What does is the NOR driver, resident as before (`resident.toml`:
+`atj2157_hal::nor::*`): `nor::erase_sector` and `nor::program_page` for the
+whole operation, with `command`, `send`, `cs_low_continue`, `wait`,
+`wait_ready` and `status`; `nor::read` per read of the bus. `program_page`
+copies its data to the stack first, so it may lie in a bank or in paged
+read-only data.
 
-* Vault: `orpheus-otp/tests/powercut.rs`, 10 tests as the firmware has it
-  and 13 with `otp-entry`: import, Next code, PIN change, add, delete, move,
+**Tests** (tree merged with 97f0756c).
+
+* Vault: `orpheus-otp/tests/powercut.rs`, 15 tests as the firmware has it
+  and 18 with `otp-entry`: import, Next code, PIN change, add, delete, move,
   compaction, set-up and wipe, passphrase changes and rename, each cut at
-  every NOR write in five ways, the recovery cut again; after each cut also
-  an older image that reads, changes or replaces the vault; a foreign sector
-  that must stay byte for byte; a start that must write nothing. Two
-  mutations (always replay the journal; take a foreign sector for ours) are
-  caught. The older-image test found that a half-erased vault sector could
-  pass there for a vault with a wrong PIN: the magic is cleared first now.
+  every NOR write in five ways, the recovery cut again, from a vault with
+  the mark and from one without (so the first claim is cut too). After every
+  cut and a start the journal sector is blank. After each cut also the older
+  image's own code, which reads, changes or replaces the vault. The model
+  of the NOR refuses a first write or an erase of the journal sector before
+  the mark is there. Six deliberate faults are caught: a foreign sector
+  without a mark erased; one claimed; a newer firmware's vault taken for
+  proof; the mark ignored; no claim before the first write; none before the
+  erase. (Earlier: always replay the journal.) The older-image test found
+  that a half-erased vault sector could pass there for a vault with a wrong
+  PIN: the magic is cleared first now.
 * The present secret: a service test (once per proof, not after a lock, the
   counter kept over a restart) and journeys for PIN and passphrase.
-* Fuzz, 240 s each on a busy machine, no crash: `otp_journal` 9,581 runs
-  (now also: a sector without our magic is never written), `otp_vault`
-  37,002, `otp_uri` 5,950,022.
+* Fuzz, 240 s each on a busy machine, no crash: `otp_journal` 22,325 runs
+  (with and without the mark; three new seeds), `otp_vault` 76,186,
+  `otp_uri` 9,303,227.
 * `TextEntry`: unit tests and the property `any_keys`; simulator journeys
   (`auth_entry.rs` 13, `auth.rs` 11), one with the display turned by 180°;
   the screen reader's lint over 12 more screens; 122 new goldens; six
@@ -89,24 +115,18 @@ packed** (33 groups of 16 KiB, the window holds 32), so it has no figures.
   `stack --check`: pass. `size --check`: fails, as the base.
 * Not run: anything on a player; the gate as a whole; coverage, ASan, Miri;
   `ui_keys` (it cannot reach the typed screens).
-* `cargo test -p orpheus-apps` alone fails in `id_tests` (it needs the
-  feature `screen-reader`, which the workspace run has). Not from here.
+* `cargo test -p orpheus-apps` alone passes since the merge of 97f0756c.
 
 **Questions for the owner or the lead.** (The conservative answer is what is
 built.)
 
-1. A power cut in the journal's own erase (about 50 ms of each change) can
-   leave bytes that do not begin with our magic. By the rule above they are
-   not erased, so that player then works without the journal, with one log
-   line and nothing on screen. The vault itself is whole. A mark in the
-   vault sector ("the journal is being erased") would prove such a sector to
-   be ours. May it be erased then?
-2. Wipe vault… does not ask for the PIN: it is offered on the locked pad
-   too, for a forgotten PIN. Keep?
-3. 6,000 PBKDF2 iterations stay until measured on the player.
+1. 6,000 PBKDF2 iterations stay until measured on the player.
 
 **Limits.** No journal in the dual-boot layout, so no PIN ↔ passphrase
-there. Firmware from before this package does not finish a journal. No
+there. Firmware from before this package does not finish a journal. If a
+cut leaves unreadable bytes at `0x7D9000` and an older image then changes
+the vault before this firmware has started once, the mark is lost with that
+write: the sector stays as it is and changes are without the journal. No
 accented letters.
 
 **User checks wanted** (a **test vault**: `Wipe vault…` first, never the
@@ -121,7 +141,8 @@ owner's accounts):
 **Lead's device checks** (test vault only; after `backup-verify`):
 
 * `0x7D9000` is blank before the first change and after it, and the log has
-  no `vault: 0x7D9000 is not ours`.
+  no `vault: 0x7D9000 is not ours`; the vault sector has `7D9000=J` at
+  `0x7DE060` after the first change.
 * Import, Next code, Change PIN, reboot: the vault opens. A reset during
   repeated Next code leaves a vault that opens.
 * **Music playing during Next code**: a change now erases two sectors

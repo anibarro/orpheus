@@ -48,6 +48,11 @@ fn journal_seeds() -> Vec<(String, Vec<u8>)> {
         ("journal-torn".to_string(), with(0, &[2, 5, 1, 9, 9, 9, 9, 9, 9, 9, 9, 9], &torn)),
         ("journal-newer".to_string(), with(0, &[], &newer)),
         ("both".to_string(), with(1, &[], &both)),
+        // Unreadable bytes, without the vault's mark and with it; a change
+        // cut in the first claim.
+        ("foreign".to_string(), with(2, &[6, 3, 0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9], &[0x5A; 64])),
+        ("cut-journal".to_string(), with(0, &[6, 3, 0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9], &[0x5A; 64])),
+        ("first-claim".to_string(), with(2, &[6, 2, 0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9], &[])),
     ];
     for cut in 0..14u8 {
         let ops = [

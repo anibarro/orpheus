@@ -354,7 +354,6 @@ fn older(
                 block_on(v.save(&mut u, &mut OldRng(1))).unwrap_or_else(|e| panic!("{at}: {e:?}"));
                 let theirs = older_entries(&u);
                 assert_eq!(theirs.len(), if is_new { after.len() } else { before.len() } + 1);
-                drop(v);
                 assert!(!n.marked(), "{at}: it does not keep the mark");
                 let mut a = unlock(&mut n, secret).unwrap_or_else(|| panic!("{at}: opens afterwards"));
                 assert_eq!(entries(&mut a), theirs, "{at}: its change was undone");
@@ -379,7 +378,6 @@ fn older(
             let kind = old_vault::SecretKind::Pin;
             let u = block_on(v.create(b"8642", kind, DEV, IT, &mut OldRng(2)));
             assert!(u.is_ok(), "{at}");
-            drop(v);
             assert_eq!(unlock(&mut n, b"8642").expect("its vault stays").count(), 0, "{at}");
         }
     }
@@ -610,7 +608,6 @@ fn the_old_parser_does_not_see_the_mark() {
         assert_eq!(older_reads(&mut n, PIN).as_ref(), Some(&want));
         let (mut v, mut u) = older_unlocks(&mut n, PIN).unwrap();
         block_on(v.save(&mut u, &mut OldRng(3))).unwrap();
-        drop(v);
         assert!(!n.marked());
         let mut a = unlock(&mut n, PIN).unwrap();
         assert!(block_on(a.next_code(1, &mut vec![0u8; SCRATCH], 0)).is_ok());

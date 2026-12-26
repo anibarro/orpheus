@@ -4,7 +4,7 @@
 
 use std::f64::consts::PI;
 
-use orpheus_dsp::decimate::{Decimator, HB27, HB27_DESIGN, HB81, HB81_DESIGN};
+use orpheus_dsp::decimate::{Decimator, HB27, HB27_DESIGN, HB81, HB81_DESIGN, Source};
 use orpheus_dsp::fixed::ONE;
 
 /// Modified Bessel function of the first kind, order 0 (power series).
@@ -103,7 +103,7 @@ fn run(factor: u8, rate: f64, f: f64, amp: f64, frames: usize) -> Vec<f64> {
             src[2 * i] = v << 4;
             src[2 * i + 1] = -v << 4;
         }
-        let m = d.process(&src, &mut buf, 2);
+        let m = d.process(Source::I32(&src), &mut buf, 2);
         for i in 0..m {
             out.push(f64::from(buf[2 * i]) / f64::from(ONE));
             // The right channel (inverted input) is filtered independently.
@@ -203,7 +203,7 @@ fn pieces(factor: u8, ch: usize, src: &[i32], mut next: impl FnMut() -> usize) -
     while at < src.len() {
         let n = (next() * ch).min(src.len() - at);
         let mut dst = vec![0; n / usize::from(factor) + 2 * ch];
-        let made = d.process(&src[at..at + n], &mut dst, ch);
+        let made = d.process(Source::I32(&src[at..at + n]), &mut dst, ch);
         out.extend_from_slice(&dst[..made * ch]);
         at += n;
     }
@@ -227,7 +227,9 @@ fn output_is_the_definition_to_24_bits() {
             let (mut worst, mut sum, mut peak) = (0f64, 0f64, 0f64);
             for c in 0..ch {
                 let x: Vec<f64> = src.iter().skip(c).step_by(ch).map(|&x| f64::from(x >> 4)).collect();
-                let want = if factor == 4 { direct(&HB81, &direct(&HB27, &x)) } else { direct(&HB81, &x) };
+                // (The player's HB27 has an eighth pair of zeros.)
+                let hb27: [i32; 8] = core::array::from_fn(|k| HB27.get(k).copied().unwrap_or(0));
+                let want = if factor == 4 { direct(&HB81, &direct(&hb27, &x)) } else { direct(&HB81, &x) };
                 for (&g, w) in got.iter().skip(c).step_by(ch).zip(want) {
                     let e = f64::from(g) - w;
                     worst = worst.max(e.abs());

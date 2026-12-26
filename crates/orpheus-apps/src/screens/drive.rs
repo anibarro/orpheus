@@ -368,16 +368,19 @@ impl UsbDriveScreen {
         let (w, h) = g.size();
         g.clear(Role::Bg);
         let failed = info.phase == DrivePhase::Failed;
-        let ic = g.c(if failed { Role::Warning } else { Role::Accent });
-        g.icon2((w - 24) / 2, 0, &icons::USB_DRIVE, ic);
+        // Failed: no picture, the reason needs the lines.
+        let y = if failed { 16 } else { 34 };
+        if !failed {
+            g.icon2((w - 24) / 2, 0, &icons::USB_DRIVE, g.c(Role::Accent));
+        }
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
-        g.text_in(4, 30, w - 8, cx.svc.drive_name(), FontId::UiBold, text, Align::Center);
+        g.text_in(4, y, w - 8, cx.svc.drive_name(), FontId::UiBold, text, Align::Center);
         let mut b = StrBuf::<64>::new();
         if failed {
             let warn = g.c(Role::Warning);
-            g.text_in(4, 46, w - 8, l.get(Str::DriveFailed), FontId::UiBold, warn, Align::Center);
-            let mut y = 62;
+            g.text_in(4, 34, w - 8, l.get(Str::DriveFailed), FontId::UiBold, warn, Align::Center);
+            let mut y = 51;
             let why = l.get(info.refusal.map_or(Str::DriveCardError, refusal_text));
             let pitch = g.line_pitch(why, FontId::Ui);
             g.wrap(why, FontId::Ui, w - 8, |g, line| {
@@ -391,18 +394,18 @@ impl UsbDriveScreen {
         b.push_str(l.get(medium_label(info.medium)));
         b.push_str(" · ");
         b.push_str(l.get(if info.read_only { Str::DriveReadOnly } else { Str::DriveReadWrite }));
-        g.text_in(4, 45, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
+        g.text_in(4, 48, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
         let state = match info.phase {
             DrivePhase::Attached if info.host => Str::DriveInUse,
             DrivePhase::Attached => Str::DriveWaiting,
             _ => Str::DrivePreparing,
         };
-        g.text_in(4, 62, w - 8, l.get(state), FontId::Ui, text, Align::Center);
+        g.text_in(4, 64, w - 8, l.get(state), FontId::Ui, text, Align::Center);
         b.clear();
         b.push_str(l.get(Str::DriveRead));
         b.push(' ');
         push_size(&mut b, info.bytes_read);
-        g.text_in(4, 78, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
+        g.text_in(4, 79, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
         // The last line: what was written (a writable image), else the
         // rate while the computer reads.
         b.clear();
@@ -414,7 +417,7 @@ impl UsbDriveScreen {
             push_size(&mut b, self.rate);
             b.push_str("/s");
         }
-        g.text_in(4, 93, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
+        g.text_in(4, 94, w - 8, b.as_str(), FontId::Ui, dim, Align::Center);
     }
 }
 

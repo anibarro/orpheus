@@ -167,7 +167,11 @@ pub fn draw_hint(g: &mut Gfx<'_>, hint: &str) {
     let rule = g.pal.mix(Role::Bg, Role::TextDim, 60);
     g.hline(0, 0, w, rule);
     let c = g.c(Role::TextDim);
-    let (f, base) = strip_font(g);
+    let (mut f, base) = strip_font(g);
+    if g.measure(hint, f) > w - 8 {
+        // Large text: whole before large.
+        f = FontId::Ui;
+    }
     g.text_in(4, base, w - 8, hint, f, c, Align::Center);
 }
 

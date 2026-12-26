@@ -53,7 +53,7 @@ card is changed.
   the first FLAC join after a queue starts can tick (known issue).
 * **Resume**: the player remembers the queue and the position when it is
   switched off or restarted, and opens that track paused at the same
-  place (Settings › Playback › Resume at start-up).
+  place (Settings › Playback › Auto resume).
 * **Shuffle and repeat**: Settings › Playback, or Menu on Now Playing.
 * **A–B repeat** and the **sleep timer**: Menu on Now Playing.
 * Browsing while music plays does not interrupt it (measured: no dropouts

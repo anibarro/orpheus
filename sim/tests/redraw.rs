@@ -101,3 +101,21 @@ fn regress_status_bar_over_a_tall_dialog() {
     same_at_the_end("lang:cyrillic goto:Authenticator wait:100 power");
     same_at_the_end("lang:cyrillic goto:Authenticator wait:100 set:battery=12 wait:100");
 }
+
+/// Found by `ui_keys` on 2026-12-25: closing a dialog tall enough to cover the
+/// status bar (the Authenticator's note on the PIN) left its top edge in the
+/// bar until the bar next changed.
+#[test]
+fn regress_tall_dialog_left_in_the_status_bar() {
+    let script = "up up press:down ok up ok ok prev ok up up hold:back:700 ok ok";
+    same_at_the_end(script);
+    same_at_the_end("lang:cyrillic goto:Authenticator wait:100 ok");
+}
+
+/// Found by `ui_keys` on 2026-12-25: a slideshow started from the menu, with
+/// the menu left open, went on to its next picture, which was not drawn until
+/// the menu closed (F-UI-5's fix left the redraws a tick asks for).
+#[test]
+fn regress_slideshow_under_its_open_menu() {
+    same_at_the_end("next down ok ok menu ok wait:9436");
+}

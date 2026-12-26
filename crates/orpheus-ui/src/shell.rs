@@ -502,7 +502,10 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
 
     fn close_modal(&mut self) {
         self.sheet = None;
-        self.dialog = None;
+        if self.dialog.take().is_some() {
+            // A tall one covered the status bar.
+            self.status_drawn = None;
+        }
         self.modal_fresh = false;
         self.content_all = true;
         self.strip_drawn = StripKey::None;
@@ -610,12 +613,16 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         }
         if let Some(d) = self.ui.dialog.take() {
             self.sheet = None;
-            self.dialog = Some(Dialog::new(d));
+            if self.dialog.replace(Dialog::new(d)).is_some() {
+                self.status_drawn = None;
+            }
             self.modal_fresh = true;
             self.underlay_at = now;
         }
         if core::mem::take(&mut self.ui.redraw) {
             self.content_all = true;
+            // Asked for at a tick too (a slideshow's next picture).
+            self.modal_fresh |= self.sheet.is_some() || self.dialog.is_some();
         }
     }
 

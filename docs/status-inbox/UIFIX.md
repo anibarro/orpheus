@@ -13,11 +13,13 @@ without the fix, and its input in `tests/regress/ui_keys/` (nothing is left in
 | F-UI-4: Now Playing's bar moved up to a second late | the bar and the time rounded in two ways |
 | F-UI-5: a toggle picked in an open menu left the list under it stale | the screen under the menu was not drawn again after the pick |
 | the status bar was drawn over a dialog that covers it (found here) | the bar did not ask for the dialog to be drawn after it |
+| a closed tall dialog left its top edge in the status bar (found here) | closing it did not have the bar drawn again |
+| a slideshow under its open menu stood on the old picture until the menu closed (found here) | a redraw that a screen asked for at a tick waited for the menu to close |
 | the Lock screen kept the old station, title or battery until the minute changed (found here) | it compared the minute only |
 
-There is no single cause. The first two share one, and so do F-UI-5 and the
-status bar: something under an overlay was drawn and the overlay, or the
-screen, was not told.
+There is no single cause. The first two share one, and so do F-UI-5, the two
+status bar faults and the slideshow: something over or under an overlay
+changed and the other was not drawn again.
 
 **`ui_keys`, the check** (not the UI; 05's key grammar was the measure): a
 long Back leads Home, unless Power is held with it (then the power menu may

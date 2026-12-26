@@ -141,8 +141,7 @@ fn mp3_parts_with_tags_behind_them_join_exactly() {
     let mut arena = vec![0u8; ARENA];
     for behind in [vec![], id3v1.clone(), tag(3000), tag(20_000), [tag(100_000), id3v1].concat()] {
         let part = [MP3, &behind].concat();
-        let (out, corrupt) =
-            decode_gapless(&[&part, &part, &part], &[Some("mp3"); 3], &mut arena).unwrap();
+        let (out, corrupt) = decode_gapless(&[&part, &part, &part], &[Some("mp3"); 3], &mut arena).unwrap();
         assert_eq!((corrupt, out.len()), (0, 3 * one.len()), "{} bytes behind", behind.len());
         assert!(out.chunks(one.len()).all(|p| p == one), "{} bytes behind", behind.len());
     }

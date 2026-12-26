@@ -1506,14 +1506,14 @@ async fn run_remote() -> Personality {
 #[cfg(feature = "usb-audio")]
 async fn run_uac() -> Personality {
     let Some(mut lease) = crate::uac::borrow().await else {
-        crate::uac::ended();
+        crate::uac::failed();
         return Personality::Dev;
     };
     // SAFETY: the lease is dropped at the end, after `give_back`; the device
     // and its borrows are gone before that.
     let Some(mut offer) = (unsafe { crate::uac::open(&mut lease).await }) else {
         crate::uac::give_back().await;
-        crate::uac::ended();
+        crate::uac::failed();
         return Personality::Dev;
     };
     // (Before the driver, which gives the interrupt its level.)

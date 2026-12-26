@@ -69,6 +69,7 @@ fn phase_label(p: Phase) -> Str {
         Phase::Ready => Str::CardReady,
         Phase::Active => Str::CardActive,
         Phase::Asleep => Str::CardAsleep,
+        Phase::Failed => Str::CardFailed,
     }
 }
 
@@ -179,7 +180,11 @@ impl SoundCardScreen {
             g.fill_role(Rect::new(0, y, w, h), Role::Bg);
         }
         let on = li.phase == Phase::Active;
-        let c = if on { acc } else { text };
+        let c = match li.phase {
+            Phase::Active => acc,
+            Phase::Failed => warn,
+            _ => text,
+        };
         g.text_in(4, 12, w - 32, l.get(phase_label(li.phase)), FontId::UiBold, c, Align::Left);
         let v = if li.options.version == orpheus_usb::uac::Version::Uac2 { "2.0" } else { "1.0" };
         g.text_in(w - 26, 12, 22, v, FontId::Ui, dim, Align::Right);

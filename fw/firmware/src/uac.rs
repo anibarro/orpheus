@@ -161,6 +161,8 @@ static REPLY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static TURN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// The card is offered (from Start to the personality's end).
 static ON: AtomicBool = AtomicBool::new(false);
+/// The last start failed ([`failed`]).
+static FAILED: AtomicBool = AtomicBool::new(false);
 /// Chosen by the UI: the options, packed ([`pack`]).
 static OPTIONS: AtomicU8 = AtomicU8::new(0);
 /// The controls outlive a reconnection.
@@ -597,6 +599,12 @@ pub fn ended() {
     ON.store(false, Relaxed);
 }
 
+/// The personality could not start: the screen says so until the next try.
+pub fn failed() {
+    FAILED.store(true, Relaxed);
+    ended();
+}
+
 /// The packet handler, for the USB interrupt.
 pub const HANDLER: fn(usize) = on_packet;
 
@@ -1002,7 +1010,8 @@ fn meter(p: &Peaks) -> Meter {
 #[inline(never)]
 pub fn info(cable: bool) -> Info {
     if !is_on() {
-        return Info { controls: controls(|c| *c), ..Info::default() };
+        let phase = if FAILED.load(Relaxed) { Phase::Failed } else { Phase::Off };
+        return Info { phase, controls: controls(|c| *c), ..Info::default() };
     }
     let i = with(|e| {
         let format = |rate, w: Option<Width>| w.map(|w| Format { rate, bits: w.bits() });
@@ -1032,9 +1041,13 @@ pub fn request(r: Request, o: Options) {
     match r {
         Request::Start => {
             OPTIONS.store(pack(o), Relaxed);
+            FAILED.store(false, Relaxed);
             ON.store(true, Relaxed);
         }
-        Request::Stop => ON.store(false, Relaxed),
+        Request::Stop => {
+            FAILED.store(false, Relaxed);
+            ON.store(false, Relaxed);
+        }
         // (Full: the computer is not taking them.)
         Request::Key(k) => {
             let _ = KEYS.try_send(k);

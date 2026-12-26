@@ -13,7 +13,9 @@
 //! 0x024  nonce [24]            XChaCha20-Poly1305
 //! 0x03C  tag [16]
 //! 0x04C  commit u32            programmed to 0 last; anything else = torn write
-//! 0x050  reserved (erased)
+//! 0x050  reserved (erased; in the journal the tag it replaces)
+//! 0x060  "7D9000=J" or erased  the journal sector is ours ("Power cuts")
+//! 0x068  reserved (erased)
 //! 0x080  attempt bitmap [64]   bit k cleared before unlock attempt k
 //! 0x0C0  success bitmap [64]   bit k cleared when attempt k succeeded
 //! 0x100  ciphertext [payload length] (at most 3840 bytes)
@@ -90,17 +92,27 @@
 //! to a passphrase, a copy the PIN opens would undo the protection.
 //! A load without a cut before it writes nothing.
 //!
-//! The journal sector is only ever written when it is **blank or begins with
-//! our magic**. Anything else there is somebody else's: it is not touched,
-//! writes go straight to the vault sector as before OTP-2b, and
-//! [`Storage::journal_refused`] says so. (A cut in the ~50 ms of the
-//! journal's own erase can leave such a sector too. The vault is whole then,
-//! but later writes are without the journal.)
+//! The journal sector is only ever written when it is **blank, begins with
+//! our magic, or is proven ours**. Anything else there is somebody else's: it
+//! is not touched, writes go straight to the vault sector as before OTP-2b,
+//! and [`Storage::journal_refused`] says so.
 //!
-//! The vault sector's format is unchanged: old vaults open as they are, and
-//! older firmware opens what this writes. After a cut it finds the old vault
-//! or the new one, except between the erase of the vault sector and its
-//! commit word: there it says "damaged" until this firmware has started once.
+//! The proof is for a cut in the journal's own erase or in its first word,
+//! which can leave any bytes: a **mark** in reserved bytes of the vault
+//! sector ([`Vault::claim`]). It is programmed, as a part of a change, while
+//! the journal sector is blank or begins with our magic, and always before
+//! that sector is written or erased; without an erase, so the vault there
+//! stays as it is. Unreadable bytes in the journal sector of a marked vault
+//! are a cut journal and are erased (nothing is lost: at both moments the
+//! vault sector is whole). A wipe removes the mark after the journal, and
+//! older firmware drops it with every write; the next change sets it again if
+//! the journal sector is blank or ours then.
+//!
+//! The vault sector stays readable for older firmware, which looks at the
+//! bytes up to `0x050` and from `0x080` on, and old vaults open as they are.
+//! After a cut older firmware finds the old vault or the new one, except
+//! between the erase of the vault sector and its commit word: there it says
+//! "damaged" until this firmware has started once.
 
 use chacha20::XChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
@@ -136,6 +148,11 @@ const O_COMMIT: usize = 76;
 const HDR: usize = 80;
 /// In the journal: the tag of the vault it replaces.
 const O_PREV: usize = HDR;
+/// In the vault sector: the journal sector is ours.
+const O_MARK: usize = 0x60;
+const MARK: [u8; 8] = *b"7D9000=J";
+/// Header, reserved bytes and mark.
+const HEAD: usize = O_MARK + MARK.len();
 const AAD_END: usize = O_TAG;
 const O_ATTEMPTS: usize = 128;
 const O_SUCCESS: usize = 192;
@@ -172,8 +189,8 @@ pub trait Storage {
     async fn erase_journal(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
-    /// The journal sector holds something that is not ours; it is left
-    /// alone (for a log line).
+    /// The journal sector holds something that is not known for ours; it is
+    /// left alone (for a log line).
     fn journal_refused(&mut self) {}
 }
 
@@ -260,8 +277,18 @@ enum Found {
     Blank,
     /// It begins with our magic.
     Ours,
-    /// Somebody else's: never written.
+    /// Not known for ours: never written.
     Other,
+}
+
+/// The sector that starts with `h` holds a committed vault.
+fn whole(h: &[u8]) -> bool {
+    h[..4] == MAGIC && le32(h, O_COMMIT) == 0
+}
+
+/// ... or one of a newer firmware, whose reserved bytes are not ours.
+fn newer(h: &[u8]) -> bool {
+    h[..4] == MAGIC && h[O_VERSION] != VERSION
 }
 
 /// A started unlock: the attempt is recorded, the key derivation runs in
@@ -620,7 +647,8 @@ impl<S: Storage> Vault<S> {
         self.valid = false;
         self.hdr = [0xFF; HDR];
         // The journal first: a cut between the two leaves the vault, which
-        // can be wiped again; the other way round it would come back.
+        // can be wiped again; the other way round it would come back. (What a
+        // cut left of a journal is erased in `find_journal`, by the mark.)
         if self.storage.has_journal() && self.find_journal().await? == Found::Ours {
             self.retire().await?;
         }
@@ -648,10 +676,16 @@ impl<S: Storage> Vault<S> {
         if self.storage.has_journal() {
             let f = self.find_journal().await?;
             self.journal = f != Found::Other;
-            if f == Found::Ours {
-                self.retire().await?;
-            }
             if self.journal {
+                if !self.claim().await? && !whole(&self.head().await?) {
+                    // Remains of a vault, about to be replaced, are in the
+                    // mark's place.
+                    self.storage.erase().await.map_err(VaultError::Storage)?;
+                    self.claim().await?;
+                }
+                if f == Found::Ours {
+                    self.retire().await?;
+                }
                 return self.write_journalled(h, payload).await;
             }
         }
@@ -660,7 +694,7 @@ impl<S: Storage> Vault<S> {
         self.commit(0).await
     }
 
-    /// Through the journal, which is blank.
+    /// Through the journal, which is blank and claimed.
     async fn write_journalled(&mut self, h: &[u8; HDR], payload: &[u8]) -> Result<(), VaultError<S::Error>> {
         let mut prev = [0u8; 16];
         self.storage.read(O_TAG as u32, &mut prev).await.map_err(VaultError::Storage)?;
@@ -747,8 +781,47 @@ impl<S: Storage> Vault<S> {
         Ok(true)
     }
 
-    /// Blank, ours, or somebody else's.
+    /// The vault sector up to the mark.
+    async fn head(&mut self) -> Result<[u8; HEAD], VaultError<S::Error>> {
+        let mut h = [0u8; HEAD];
+        self.storage.read(0, &mut h).await.map_err(VaultError::Storage)?;
+        Ok(h)
+    }
+
+    /// Mark the journal sector as ours in the vault sector (module docs,
+    /// "Power cuts"). Only while it is blank or begins with our magic, and
+    /// before it is written or erased. `false`: the mark's place is taken; the
+    /// journal then works, but not after a cut in its own erase.
+    async fn claim(&mut self) -> Result<bool, VaultError<S::Error>> {
+        let h = self.head().await?;
+        if h[O_MARK..] == MARK {
+            return Ok(true);
+        }
+        // A claim that a cut stopped can be finished: bits only go to 0.
+        if newer(&h) || h[O_MARK..].iter().zip(MARK).any(|(&b, m)| b & m != m) {
+            return Ok(false);
+        }
+        self.storage.program(O_MARK as u32, &MARK).await.map_err(VaultError::Storage)?;
+        Ok(self.head().await?[O_MARK..] == MARK)
+    }
+
+    /// Blank, ours, or not known for ours. What a cut left of a journal
+    /// that is proven ours is erased first.
     async fn find_journal(&mut self) -> Result<Found, VaultError<S::Error>> {
+        let mut f = self.scan_journal().await?;
+        if f == Found::Other {
+            let h = self.head().await?;
+            if h[O_MARK..] == MARK && !newer(&h) && self.storage.erase_journal().await.is_ok() {
+                f = self.scan_journal().await?;
+            }
+        }
+        if f == Found::Other {
+            self.storage.journal_refused();
+        }
+        Ok(f)
+    }
+
+    async fn scan_journal(&mut self) -> Result<Found, VaultError<S::Error>> {
         let mut b = [0u8; STEP];
         let mut off = JOURNAL;
         while off < 2 * JOURNAL {
@@ -757,7 +830,6 @@ impl<S: Storage> Vault<S> {
                 return Ok(Found::Ours);
             }
             if b.iter().any(|&x| x != 0xFF) {
-                self.storage.journal_refused();
                 return Ok(Found::Other);
             }
             off += STEP as u32;
@@ -765,10 +837,12 @@ impl<S: Storage> Vault<S> {
         Ok(Found::Blank)
     }
 
-    /// Make the journal sector, which is ours, blank. First it stops being a
+    /// Make the journal sector, which is ours, blank: from the claim on a cut
+    /// in the erase leaves something that is known for it. First it stops being a
     /// journal (the version, one bit, so this is never half done), then it
     /// cannot be opened any more (no salt, nonce or tag), then it is erased.
     async fn retire(&mut self) -> Result<(), VaultError<S::Error>> {
+        self.claim().await?;
         let st = &mut self.storage;
         st.program(JOURNAL + O_VERSION as u32, &[0, 0xFF, 0xFF, 0xFF]).await.map_err(VaultError::Storage)?;
         st.program(JOURNAL + O_ITER as u32, &[0; O_PREV + 16 - O_ITER]).await.map_err(VaultError::Storage)?;
@@ -804,11 +878,10 @@ impl<S: Storage> Vault<S> {
     /// The vault sector is torn, or still the vault the journal was to
     /// replace. Otherwise older firmware has written it since.
     async fn replaces(&mut self) -> Result<bool, VaultError<S::Error>> {
-        let (mut v, mut prev) = ([0u8; HDR], [0u8; 16]);
-        self.storage.read(0, &mut v).await.map_err(VaultError::Storage)?;
+        let mut prev = [0u8; 16];
+        let v = self.head().await?;
         self.storage.read(JOURNAL + O_PREV as u32, &mut prev).await.map_err(VaultError::Storage)?;
-        let whole = v[..4] == MAGIC && le32(&v, O_COMMIT) == 0;
-        Ok(!whole || v[O_TAG..O_TAG + 16] == prev)
+        Ok(!whole(&v) || v[O_TAG..O_TAG + 16] == prev)
     }
 
     /// The vault sector is committed and equals the journal: header,

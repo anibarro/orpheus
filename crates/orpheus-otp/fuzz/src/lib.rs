@@ -453,12 +453,19 @@ fn open2(nor: &mut Nor2, secret: &[u8]) -> Option<Vec<Entry>> {
     block_on(v.unlock(secret, DEVICE, now)).ok().map(|u| entries(&u))
 }
 
+/// Unreadable bytes in the journal sector are proven to be a cut journal:
+/// the vault sector has the mark (and is not a newer firmware's).
+fn proven(vault: &[u8]) -> bool {
+    vault[0x60..0x68] == *b"7D9000=J" && !(vault[..4] == *b"YVLT" && vault[4] != 1)
+}
+
 /// The journal sector (OTP-2b, vault.rs "Power cuts"). Input: `[flags][n][n
 /// operation bytes][image…]`. The image is the journal sector as found, or
 /// with flag 1 both sectors; otherwise the vault sector holds a vault made
-/// here. Oracles: no panic; `load` a second time says the same; a journal
+/// here, with flag 2 without the mark. Oracles: no panic; `load` a second time says the same; a journal
 /// that is none leaves the vault as it was and is retired; a sector that
-/// does not begin with our magic is never written; changes cut
+/// does not begin with our magic is erased with the mark and never written
+/// without it; changes cut
 /// anywhere, and their recovery cut anywhere, leave the vault before or the
 /// vault after, never both secrets and never none.
 pub fn otp_journal(data: &[u8]) {
@@ -480,6 +487,10 @@ pub fn otp_journal(data: &[u8]) {
         }
         block_on(v.save(&mut u, &mut rng)).expect("save");
         model = entries(&u);
+        assert!(proven(&nor.mem), "a write sets the mark");
+        if flags & 2 != 0 {
+            nor.mem[0x60..0x68].fill(0xFF);
+        }
     }
     let at = if made { SECTOR } else { 0 };
     let k = img.len().min(2 * SECTOR - at);
@@ -487,7 +498,7 @@ pub fn otp_journal(data: &[u8]) {
     let j = &nor.mem[SECTOR..];
     let journal = &j[..4] == b"YVLT" && j[76..80] == [0; 4];
     let found = nor.mem[SECTOR..].to_vec();
-    let ours = &found[..4] == b"YVLT";
+    let ours = &found[..4] == b"YVLT" || proven(&nor.mem);
     let (first, again) = {
         let mut v = Vault::new(&mut nor);
         (block_on(v.load(0)), block_on(v.load(0)))
@@ -512,10 +523,11 @@ pub fn otp_journal(data: &[u8]) {
         let cut = (u32::from(ops.byte().unwrap_or(0) % 16), ops.byte().unwrap_or(0));
         let cut2 = (u32::from(cut.1 >> 4), cut.1 >> 2);
         let (mut after, mut new) = (model.clone(), secret.clone());
-        // A cut in the journal's own erase leaves such a sector too: the
-        // writes that follow are without it, and are not cut here.
+        // Somebody else's: the writes are without the journal, and are not
+        // cut here.
         let theirs = nor.mem[SECTOR..].to_vec();
-        let foreign = &theirs[..4] != b"YVLT" && theirs.iter().any(|&b| b != 0xFF);
+        let foreign = theirs.iter().any(|&b| b != 0xFF);
+        assert!(!foreign || (theirs == found && !proven(&nor.mem)), "a cut journal stays");
         let cut = if foreign { (u32::MAX, 0) } else { cut };
         let mut v = Vault::new(&mut nor);
         block_on(v.load(0)).expect("loads");

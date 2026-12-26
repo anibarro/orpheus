@@ -840,12 +840,17 @@ firmware; passphrases need the feature `otp-entry`, off in the firmware:*
   leaves the old vault or the new one, never neither, and no copy that the
   old PIN or passphrase opens. The vault sector's format has not changed.
   No journal in the dual-boot layout (that sector is slot A's there).
-* **Whose sector.** The journal is written only over a blank sector or one
-  that begins with our magic. Anything else is left alone: the change is
-  written straight to the vault sector, as before, and the log says
-  `vault: 0x7D9000 is not ours`. A cut during the journal's own erase
-  (about 50 ms of each change) can leave such a sector; from then on that
-  player works without the journal.
+* **Whose sector.** The journal is written only over a blank sector, one
+  that begins with our magic, or one proven ours. Anything else is left
+  alone: the change is written straight to the vault sector, as before, and
+  the log says `vault: 0x7D9000 is not ours`. The proof is a mark in
+  reserved bytes of the vault sector (`0x060`, `7D9000=J`). A change
+  programs it, without an erase, while the journal sector is blank or
+  begins with our magic, and before that sector is written or erased. A cut
+  in the journal's own erase or first word can leave any bytes; with the
+  mark they are a cut journal, and the next start erases them. Older images
+  do not read the mark, and lose it with every write of theirs; the next
+  change here sets it again.
 * **Older images** (the other slot) do not know the journal. After a cut
   they find the old vault or the new one, or, if the cut fell between the
   vault sector's erase and its commit word, say "Vault damaged"; a start of

@@ -9,9 +9,17 @@
 //! * no copy under the other secret is left in either sector;
 //! * the wrong-PIN count is not lost by a recovery that changes nothing;
 //! * firmware that does not know the journal (the older image in the other
-//!   slot) finds the old vault or the new one, or says "damaged" while a
-//!   committed journal is there; what it then writes is not undone;
-//! * a journal sector that is neither blank nor ours is never written.
+//!   slot; its own `vault.rs`, `old/vault.rs`) finds the old vault or the new
+//!   one, or says "damaged" while a committed journal is there; what it then
+//!   writes is not undone;
+//! * the journal sector is blank after the next start: what a cut left there
+//!   is known for ours by the mark in the vault sector, which is set before
+//!   the sector is written or erased (checked in [`Nor`] at every operation);
+//! * without the mark a journal sector that is neither blank nor begins with
+//!   our magic is never written.
+//!
+//! Every sweep starts from a vault with the mark and from one without (what
+//! today's players have), so the first claim is cut too.
 //!
 //! The journal is in every build; what needs a passphrase or a rename is
 //! run with the feature `otp-entry`.
@@ -20,12 +28,23 @@ use embassy_futures::block_on;
 use orpheus_otp::service::{Authenticator, Event, Job, SCRATCH, State};
 use orpheus_otp::vault::SECTOR;
 use orpheus_otp::{Entry, SecretKind, Status, Storage, Vault, VaultError, uri};
+// For the old `vault.rs`, which says `crate::`.
+use orpheus_otp::{backoff, entry, kdf, otp};
+
+/// `orpheus-otp/src/vault.rs` of 2f375752, the last without the journal, as
+/// it was but for its unit tests: the reader and writer of the older image.
+#[allow(dead_code, clippy::all, clippy::pedantic)]
+#[rustfmt::skip]
+#[path = "old/vault.rs"]
+mod old_vault;
 
 const DEV: &[u8] = b"cut-device";
 const IT: u32 = 1000;
 const PIN: &[u8] = b"2580";
 const PHRASE: &[u8] = b"correct horse battery";
 const JOURNAL: std::ops::Range<usize> = SECTOR..2 * SECTOR;
+/// "The journal sector is ours", in the vault sector.
+const MARK: std::ops::Range<usize> = 0x60..0x68;
 
 /// How the operation that the cut hits ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,16 +72,30 @@ struct Nor {
     journal: bool,
     /// `journal_refused` calls.
     refused: u32,
+    /// The mark's place in the vault sector holds something else (a test's).
+    taken: bool,
 }
 
 impl Nor {
     fn new() -> Self {
-        Nor { mem: vec![0xFF; 2 * SECTOR], ops: 0, cut: None, dead: false, journal: true, refused: 0 }
+        Nor {
+            mem: vec![0xFF; 2 * SECTOR],
+            ops: 0,
+            cut: None,
+            dead: false,
+            journal: true,
+            refused: 0,
+            taken: false,
+        }
     }
 
     fn change(&mut self, at: usize, new: &dyn Fn(usize, u8) -> u8, n: usize) -> Result<(), ()> {
         if self.dead {
             return Err(());
+        }
+        // From here on a cut can leave a journal that nobody recognises.
+        if at >= SECTOR && (n == SECTOR || self.mem[SECTOR..SECTOR + 4] != *b"YVLT") {
+            assert!(self.marked() || self.taken, "the journal sector is written before it is claimed");
         }
         let torn = match self.cut {
             Some((k, t)) if k == self.ops => {
@@ -101,10 +134,22 @@ impl Nor {
         if self.dead { Err(()) } else { Ok(()) }
     }
 
+    fn marked(&self) -> bool {
+        self.mem[MARK] == *b"7D9000=J"
+    }
+
+    /// As a vault from before the mark.
+    fn unmarked(&self) -> Nor {
+        let mut n = self.clone();
+        n.mem[MARK].fill(0xFF);
+        n
+    }
+
     /// The player starts again.
     fn restart(&mut self, cut: Option<(u32, Torn)>) {
         self.dead = false;
         self.ops = 0;
+        self.refused = 0;
         self.cut = cut;
     }
 }
@@ -134,6 +179,31 @@ impl Storage for &mut Nor {
     }
     fn journal_refused(&mut self) {
         self.refused += 1;
+    }
+}
+
+impl old_vault::Storage for &mut Nor {
+    type Error = ();
+    async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
+        assert!(off as usize + buf.len() <= SECTOR);
+        Storage::read(self, off, buf).await
+    }
+    async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
+        assert!(off as usize + data.len() <= SECTOR);
+        Storage::program(self, off, data).await
+    }
+    async fn erase(&mut self) -> Result<(), ()> {
+        Storage::erase(self).await
+    }
+}
+
+struct OldRng(u8);
+impl old_vault::Entropy for OldRng {
+    fn fill(&mut self, buf: &mut [u8]) {
+        for b in buf {
+            self.0 = self.0.wrapping_mul(29).wrapping_add(7);
+            *b = self.0;
+        }
     }
 }
 
@@ -193,6 +263,12 @@ fn opens(nor: &Nor, s: usize, secret: &[u8]) -> bool {
 
 /// Run `op` on a copy of `start`, cut everywhere, the recovery cut too.
 fn sweep(name: &str, start: &Nor, old: &[u8], new: &[u8], op: &dyn Fn(&mut Auth<'_>) -> bool) {
+    assert!(start.marked(), "{name}: made by this code");
+    sweep_from(name, start, old, new, op);
+    sweep_from(&format!("{name}, first claim"), &start.unmarked(), old, new, op);
+}
+
+fn sweep_from(name: &str, start: &Nor, old: &[u8], new: &[u8], op: &dyn Fn(&mut Auth<'_>) -> bool) {
     // Without a cut: what the change leads to.
     let mut done = start.clone();
     let total = count_ops(&mut done, old, op);
@@ -231,12 +307,23 @@ fn sweep(name: &str, start: &Nor, old: &[u8], new: &[u8], op: &dyn Fn(&mut Auth<
     older(name, start, old, new, op, total, (&before, &after));
 }
 
-/// Load, unlock and read as firmware from before the journal does.
+type Old<'a> = old_vault::Vault<&'a mut Nor>;
+
+fn older_unlocks<'a>(n: &'a mut Nor, secret: &[u8]) -> Option<(Old<'a>, old_vault::Unlocked)> {
+    let mut v = old_vault::Vault::new(n);
+    let Ok(old_vault::Status::Locked { .. }) = block_on(v.load(0)) else { return None };
+    let now = v.wait_ms(0);
+    let u = block_on(v.unlock(secret, DEV, now)).ok()?;
+    Some((v, u))
+}
+
+fn older_entries(u: &old_vault::Unlocked) -> Vec<Entry> {
+    (0..u.len()).map(|i| u.entry(i).expect("every entry reads")).collect()
+}
+
+/// Load, unlock and read with the older image's code.
 fn older_reads(n: &mut Nor, secret: &[u8]) -> Option<Vec<Entry>> {
-    n.journal = false;
-    let got = unlock(n, secret).map(|mut a| entries(&mut a));
-    n.journal = true;
-    got
+    older_unlocks(n, secret).map(|(_, u)| older_entries(&u))
 }
 
 /// The same cuts, and then the older image starts instead of this one.
@@ -262,12 +349,13 @@ fn older(
             if is_new || is_old {
                 // It changes the vault: that is newer than any journal.
                 let secret = if is_new { new } else { old };
-                n.journal = false;
-                let mut a = unlock(&mut n, secret).unwrap();
-                assert_eq!(block_on(a.add(&extra, &mut vec![0u8; SCRATCH], 0)), Ok(true), "{at}");
-                let theirs = entries(&mut a);
-                drop(a);
-                n.journal = true;
+                let (mut v, mut u) = older_unlocks(&mut n, secret).unwrap();
+                u.push::<()>(&extra).unwrap();
+                block_on(v.save(&mut u, &mut OldRng(1))).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                let theirs = older_entries(&u);
+                assert_eq!(theirs.len(), if is_new { after.len() } else { before.len() } + 1);
+                drop(v);
+                assert!(!n.marked(), "{at}: it does not keep the mark");
                 let mut a = unlock(&mut n, secret).unwrap_or_else(|| panic!("{at}: opens afterwards"));
                 assert_eq!(entries(&mut a), theirs, "{at}: its change was undone");
                 continue;
@@ -275,25 +363,23 @@ fn older(
             // Between the vault's erase and its commit word: it says so, and
             // the journal is whole.
             damaged += 1;
-            n.journal = false;
-            let mut a = Authenticator::new(&mut n, DEV, IT);
-            let st = block_on(a.load(0)).map(|()| a.state(0));
-            drop(a);
-            n.journal = true;
-            assert!(matches!(st, Ok(State::Damaged | State::Absent)), "{at}: says {st:?}");
+            let st = block_on(old_vault::Vault::new(&mut n).load(0));
+            assert!(
+                matches!(st, Ok(old_vault::Status::Damaged | old_vault::Status::Absent)),
+                "{at}: says {st:?}"
+            );
             let mut back = n.clone();
             let mut a = unlock(&mut back, new).unwrap_or_else(|| panic!("{at}: this image finishes"));
             assert_eq!(entries(&mut a), after, "{at}");
             drop(a);
             // The user makes a new vault there: it stays.
-            n.journal = false;
-            let mut a = Authenticator::new(&mut n, DEV, IT);
-            block_on(a.load(0)).unwrap();
-            block_on(a.wipe()).unwrap();
-            let job = a.create(b"8642", 0).unwrap();
-            assert_eq!(finish(&mut a, job), Event::Created, "{at}");
-            drop(a);
-            n.journal = true;
+            let mut v = old_vault::Vault::new(&mut n);
+            block_on(v.load(0)).unwrap();
+            block_on(v.wipe()).unwrap();
+            let kind = old_vault::SecretKind::Pin;
+            let u = block_on(v.create(b"8642", kind, DEV, IT, &mut OldRng(2)));
+            assert!(u.is_ok(), "{at}");
+            drop(v);
             assert_eq!(unlock(&mut n, b"8642").expect("its vault stays").count(), 0, "{at}");
         }
     }
@@ -351,13 +437,8 @@ fn check(m: &Nor, old: &[u8], new: &[u8], before: &[Entry], after: &[Entry], at:
     let mut a = Authenticator::new(&mut n, DEV, IT);
     block_on(a.load(0)).unwrap_or_else(|_| panic!("{at}: loads"));
     drop(a);
-    // The journal is blank, or (its own erase, or the first word of it, was
-    // cut) nothing that is known for ours, and then left as it is.
-    if !n.mem[JOURNAL].iter().all(|&b| b == 0xFF) {
-        assert_ne!(&n.mem[JOURNAL][..4], b"YVLT", "{at}: the journal is retired");
-        assert_eq!(n.mem[JOURNAL], m.mem[JOURNAL], "{at}: somebody else's sector was written");
-        assert!(n.refused > 0, "{at}: said so");
-    }
+    assert!(n.mem[JOURNAL].iter().all(|&b| b == 0xFF), "{at}: the journal sector is blank");
+    assert_eq!(n.refused, 0, "{at}: it is ours");
     if old != new {
         let other = if is_new { old } else { new };
         assert!(!opens(&n, 0, other) && !opens(&n, 1, other), "{at}: a copy under the other secret");
@@ -434,19 +515,169 @@ fn a_journal_that_stayed_is_replaced() {
     let left = j.to_vec();
     let op = with(|a, s| block_on(a.next_code(1, s, 0)).is_ok());
     sweep("with a journal", &start, PIN, PIN, &op);
+    j_is_ours(&start);
     let mut n = start.clone();
     n.mem[JOURNAL].copy_from_slice(&left);
     drop(unlock(&mut n, PIN).unwrap());
     assert!(n.mem[JOURNAL].iter().all(|&b| b == 0xFF));
 }
 
-/// Somebody else's bytes in the journal sector, first or last byte: every
-/// change works as before the journal, nothing there is written, erased or
+/// A journal of ours is claimed at the start that retires it, too.
+fn j_is_ours(start: &Nor) {
+    let mut n = start.unmarked();
+    drop(unlock(&mut n, PIN).unwrap());
+    assert!(n.marked());
+}
+
+/// Fill the journal sector with bytes that are neither blank nor a journal.
+fn garbage(n: &mut Nor, how: u32) {
+    for (i, b) in n.mem[JOURNAL].iter_mut().enumerate() {
+        *b = match how {
+            // An erase that was weak; the first word half programmed; an
+            // erase that began at the end.
+            0 => (i as u8).wrapping_mul(0x9D) | 0x81,
+            1 if i < 4 => b"YV\xFF\xFF"[i],
+            1 => 0xFF,
+            _ if i < 64 => 0,
+            _ => 0xFF,
+        };
+    }
+}
+
+/// The mark: unreadable bytes in the journal sector of a marked vault are
+/// what a cut left of a journal. They are erased (cut as well), the vault is
+/// as it was, and the journal goes on being used.
+#[test]
+fn a_cut_journal_is_erased_by_the_mark() {
+    let start = vault(SecretKind::Pin, PIN);
+    let list = entries(&mut unlock(&mut start.clone(), PIN).unwrap());
+    for how in 0..3 {
+        for t in TORN {
+            let mut n = start.clone();
+            garbage(&mut n, how);
+            n.restart(Some((0, t)));
+            let _ = block_on(Authenticator::new(&mut n, DEV, IT).load(0));
+            assert!(n.dead);
+            assert_eq!(n.mem[..SECTOR], start.mem[..SECTOR], "only the journal sector is written");
+            n.restart(None);
+            let mut a = unlock(&mut n, PIN).unwrap();
+            assert_eq!(entries(&mut a), list);
+            assert!(a.can_switch());
+            drop(a);
+            assert!(n.mem[JOURNAL].iter().all(|&b| b == 0xFF) && n.refused == 0, "{how} {t:?}");
+        }
+        // A wipe that finds it, cut anywhere and then done again: both
+        // sectors are blank.
+        for k in 0..3 {
+            for t in TORN {
+                let mut n = start.clone();
+                garbage(&mut n, how);
+                n.restart(Some((k, t)));
+                let _ = block_on(Vault::new(&mut n).wipe());
+                n.restart(None);
+                block_on(Vault::new(&mut n).wipe()).unwrap();
+                assert!(n.mem.iter().all(|&b| b == 0xFF), "wipe {how}: cut {k} {t:?}");
+                assert_eq!(n.refused, 0);
+            }
+        }
+    }
+}
+
+/// The older image's own code reads a vault with the mark, whole or cut
+/// while it was set, exactly as one without; its writes drop the mark, and
+/// the next change here sets it again.
+#[test]
+fn the_old_parser_does_not_see_the_mark() {
+    let marked = vault(SecretKind::Pin, PIN);
+    let plain = marked.unmarked();
+    assert_eq!((0..2 * SECTOR).filter(|&i| marked.mem[i] != plain.mem[i]).count(), MARK.len());
+    let want = older_reads(&mut plain.clone(), PIN).expect("the older image opens it");
+    assert_eq!(want.len(), 3);
+    let mut all = vec![marked.clone()];
+    for t in TORN {
+        let mut n = plain.clone();
+        n.restart(Some((0, t)));
+        let _ = block_on(Storage::program(&mut &mut n, 0x60, b"7D9000=J"));
+        n.restart(None);
+        all.push(n);
+    }
+    for mut n in all {
+        let load = |n: &mut Nor| block_on(old_vault::Vault::new(n).load(0));
+        let pin = old_vault::SecretKind::Pin;
+        assert_eq!(load(&mut n), Ok(old_vault::Status::Locked { kind: pin, failures: 0 }));
+        assert!(older_unlocks(&mut n, b"0000").is_none());
+        assert_eq!(load(&mut n), Ok(old_vault::Status::Locked { kind: pin, failures: 1 }));
+        assert_eq!(older_reads(&mut n, PIN).as_ref(), Some(&want));
+        let (mut v, mut u) = older_unlocks(&mut n, PIN).unwrap();
+        block_on(v.save(&mut u, &mut OldRng(3))).unwrap();
+        drop(v);
+        assert!(!n.marked());
+        let mut a = unlock(&mut n, PIN).unwrap();
+        assert!(block_on(a.next_code(1, &mut vec![0u8; SCRATCH], 0)).is_ok());
+        drop(a);
+        assert!(n.marked());
+        // An empty vault sector with only the mark (a set-up cut early).
+        let mut empty = Nor::new();
+        empty.mem[MARK].copy_from_slice(b"7D9000=J");
+        assert_eq!(load(&mut empty), Ok(old_vault::Status::Absent));
+    }
+}
+
+/// The mark's place holds something else: in a whole vault it stays, and
+/// changes go through the journal without a mark; in the remains of a vault
+/// a set-up clears it.
+#[test]
+fn the_marks_place_is_taken() {
+    let mut n = vault(SecretKind::Pin, PIN);
+    n.mem[MARK].fill(0);
+    n.taken = true;
+    let mut a = unlock(&mut n, PIN).unwrap();
+    assert!(block_on(a.next_code(1, &mut vec![0u8; SCRATCH], 0)).is_ok());
+    drop(a);
+    n.taken = false;
+    assert!(n.marked(), "the rewrite made room for it");
+    n.mem[..SECTOR].fill(0x11);
+    let mut a = Authenticator::new(&mut n, DEV, IT);
+    block_on(a.load(0)).unwrap();
+    assert_eq!(a.state(0), State::Damaged);
+    let job = a.create(PIN, 0).unwrap();
+    assert_eq!(finish(&mut a, job), Event::Created);
+    drop(a);
+    assert!(n.marked());
+}
+
+/// Foreign bytes and no mark, cut everywhere: a change never writes there,
+/// and never claims the sector.
+#[test]
+fn a_foreign_sector_is_never_claimed() {
+    for how in 0..3 {
+        let mut start = vault(SecretKind::Pin, PIN).unmarked();
+        garbage(&mut start, how);
+        let was = start.mem[JOURNAL].to_vec();
+        let op = with(|a, s| block_on(a.next_code(1, s, 0)).is_ok());
+        let total = count_ops(&mut start.clone(), PIN, &op);
+        for k in 0..=total {
+            for t in TORN {
+                let mut n = start.clone();
+                cut_in(&mut n, PIN, &op, (k, t));
+                n.restart(None);
+                for _ in 0..2 {
+                    let _ = block_on(Authenticator::new(&mut n, DEV, IT).load(0));
+                    assert_eq!(n.mem[JOURNAL], was, "{how}: cut {k} {t:?}");
+                    assert!(!n.marked() && n.refused > 0, "{how}: cut {k} {t:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Somebody else's bytes in the journal sector, first or last byte, and no
+/// mark: every change works as before the journal, nothing there is written, erased or
 /// wiped, and it is reported. PIN to passphrase is not offered then.
 #[test]
 fn a_foreign_journal_sector_is_never_written() {
     for at in [SECTOR, SECTOR + 3, SECTOR + 77, 2 * SECTOR - 1] {
-        let mut nor = vault(SecretKind::Pin, PIN);
+        let mut nor = vault(SecretKind::Pin, PIN).unmarked();
         nor.mem[at] = 0x5A;
         let was = nor.mem[JOURNAL].to_vec();
         let mut a = unlock(&mut nor, PIN).unwrap();
@@ -664,4 +895,21 @@ fn a_newer_journal_is_left_alone() {
     assert_eq!(a.state(0), State::Unsupported);
     drop(a);
     assert_eq!(nor.mem, was);
+}
+
+/// The reserved bytes of a newer firmware's vault mean what that firmware
+/// says: they prove nothing here, and are not written.
+#[test]
+fn a_newer_vault_proves_nothing() {
+    for how in 0..3 {
+        let mut nor = vault(SecretKind::Pin, PIN);
+        nor.mem[4] = 2;
+        garbage(&mut nor, how);
+        let was = nor.mem.clone();
+        let mut a = Authenticator::new(&mut nor, DEV, IT);
+        block_on(a.load(0)).unwrap();
+        assert_eq!(a.state(0), State::Unsupported);
+        drop(a);
+        assert_eq!(nor.mem, was);
+    }
 }

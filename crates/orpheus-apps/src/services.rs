@@ -1069,6 +1069,12 @@ pub struct RecInfo {
     pub marks: u16,
     /// The station when recording the radio.
     pub fm_khz: u32,
+    /// The microphone in the headphones.
+    #[cfg(feature = "voice-rec")]
+    pub monitor: orpheus_rec::monitor::State,
+    /// The two seconds before the start are being kept.
+    #[cfg(feature = "voice-rec")]
+    pub pre: bool,
     /// How the last recording ended (until the next starts).
     pub ended: Option<RecEnd>,
 }
@@ -1099,6 +1105,9 @@ pub mod rec_event {
     pub const STATE: u32 = 1;
     /// A recording ended ([`super::RecInfo::ended`] says how).
     pub const ENDED: u32 = 2;
+    /// The monitor howled and switched itself off.
+    #[cfg(feature = "voice-rec")]
+    pub const MONITOR_CUT: u32 = 3;
 }
 
 /// The recorder (05 §7.5, firmware card task in recording mode).
@@ -1229,6 +1238,8 @@ pub struct RecSettings {
     pub gain_db: i8,
     pub split_min: u32,
     pub monitor: bool,
+    /// Keep the last two seconds while armed or waiting for a voice.
+    pub pre: bool,
 }
 
 /// Read the recorder's settings.
@@ -1237,11 +1248,15 @@ pub fn rec_settings<S: SettingsService + ?Sized>(s: &S) -> RecSettings {
     // is recorded by the Radio app's tape, 05 §7.3.1).
     let source = RecSource::Mic;
     let format = RecFormat::from_index(s.setting(id::REC_FORMAT));
-    let rate = RecQuality::from_index(s.setting(id::REC_QUALITY)).rate();
+    let quality = s.setting(id::REC_QUALITY);
+    // Speex: always 16 kHz, Quality picks the bit rate.
+    let voice = format.ext() == "spx";
+    let rate = if voice { orpheus_rec::encoder::RATE_VOICE } else { RecQuality::from_index(quality).rate() };
+    let level = if voice { u8::try_from(quality.clamp(0, 2)).unwrap_or(1) } else { 1 };
     let vox = orpheus_rec::vox::THRESHOLDS_DB.get(usize::try_from(s.setting(id::REC_VOX)).unwrap_or(0));
     RecSettings {
         source,
-        params: orpheus_rec::Params { rate, channels: source.channels(), format, level: 1 },
+        params: orpheus_rec::Params { rate, channels: source.channels(), format, level },
         chain: orpheus_rec::chain::ChainConfig {
             lowcut: s.setting(id::REC_LOWCUT) != 0,
             agc: s.setting(id::REC_GAIN_MODE) != 0,
@@ -1253,6 +1268,7 @@ pub fn rec_settings<S: SettingsService + ?Sized>(s: &S) -> RecSettings {
             .copied()
             .unwrap_or(0),
         monitor: s.setting(id::REC_MONITOR) != 0,
+        pre: s.setting(id::REC_PRE) != 0,
     }
 }
 

@@ -1344,6 +1344,7 @@ dependencies = [
  "orpheus-audio",
  "orpheus-books",
  "orpheus-codec-flac",
+ "orpheus-codec-speex",
  "orpheus-codec-wav",
  "orpheus-dsp",
  "orpheus-fm",

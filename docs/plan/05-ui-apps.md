@@ -1072,6 +1072,15 @@ developer command keeps `rec start fm`); the FM capture is the Radio's
 tape (§7.3.1). The menu reads Format, Quality, Automatic gain, Voice
 activation, Auto split, Monitor, Low-cut, Recordings…; Recordings… lists
 the tapes' folder `Radio` too and deletes their songs.
+**Changed (AU-13c, 2026-12-25; 04 §5.2; simulator, firmware feature `voice-rec`
+off until PG-4):** Format has Speex (16 kHz, Quality is its bit rate); the menu
+has Pre-record 2 s before Monitor. Ready with pre-record says "−2 s" beside
+the state, and the time starts at what was kept. Switching Monitor on asks
+"Monitor?" with the reason it is quiet;
+headphones beside MIC while it plays, "Monitor is on" when the app opens with
+it, "Monitor howled" when it switched itself off. Without the feature the
+Monitor row is gone: it did nothing. Not built: split on mark, rename, the
+2 GiB split.
 
 **Acceptance**: state machine incl. pause, mark, split, card-full (stops and
 saves cleanly at 1 MiB free) and card-removed; file validity checked with

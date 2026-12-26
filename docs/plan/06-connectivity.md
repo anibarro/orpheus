@@ -483,7 +483,7 @@ high speed, DAC and ADC together at any two rates.
   |---|---|---|
   | Music, the Sequencer | the card ends | stops, its place kept |
   | Radio | the card ends; both go on if the radio is the card's source | stops, unless it is the source |
-  | Recording, the radio's tape | the card ends (the Recorder's meters alone do not end it) | ends, the file saved |
+  | Recording, the radio's tape | the card ends (the Recorder's meters alone do not end it; they and its monitor, the microphone in the headphones, stay off meanwhile) | ends, the file saved |
   | Jack tools | the card ends | end |
   | IR remote (it drives the jack) | the card ends when the app is opened | loses the output; its screen says so, OK takes it back |
   | A book read aloud | the card ends | waits until the card ends |

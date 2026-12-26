@@ -11,13 +11,18 @@ use orpheus_fs::{File, OpenMode};
 use orpheus_rec::chain::Chain;
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_HEADER};
 use orpheus_rec::fake::{FakeAdc, Signal};
+use orpheus_rec::monitor::{self, Monitor};
 use orpheus_rec::name::{self, Stamp};
+use orpheus_rec::preroll::{PreRoll, bytes_for, keep_samples};
+use orpheus_rec::reserve::Reserve;
 use orpheus_rec::session::{Config, Session, State, StopReason};
 
 use crate::media::Media;
 
 /// The write-behind ring (the firmware's is about this size).
 pub const RING: usize = 40 * 1024;
+/// With pre-record: what its two seconds leave of the firmware's memory.
+pub const RING_PRE: usize = 16 * 1024;
 /// The recordings folder.
 pub const FOLDER: &str = name::FOLDER;
 
@@ -32,6 +37,12 @@ pub struct SimRecorder {
     settings: Option<RecSettings>,
     adc: Option<FakeAdc>,
     chain: Option<Chain>,
+    /// Armed with pre-record on: the last two seconds.
+    pre: Option<PreRoll<Vec<u8>>>,
+    /// The microphone in the headphones, and the loudest sample it played.
+    monitor: Option<Monitor>,
+    pub monitor_peak: u16,
+    reserve: Reserve,
     session: Option<Box<Session<Vec<i16>, Vec<u8>>>>,
     ring: Vec<u8>,
     file: Option<File>,
@@ -64,6 +75,10 @@ impl Default for SimRecorder {
             settings: None,
             adc: None,
             chain: None,
+            pre: None,
+            monitor: None,
+            monitor_peak: 0,
+            reserve: Reserve::new(0, 0),
             session: None,
             ring: vec![0; RING],
             file: None,
@@ -96,6 +111,8 @@ impl SimRecorder {
             gain_db: s.gain_db,
             fm_khz: if s.source == RecSource::Fm { self.fm_khz } else { 0 },
             ended: self.ended,
+            monitor: self.monitor.as_ref().map_or(monitor::State::Off, Monitor::state),
+            pre: s.pre && s.params.channels == 1 && self.phase != RecPhase::Off,
             bar: [-60; 2],
             hold: [-60; 2],
             ..RecInfo::default()
@@ -129,6 +146,14 @@ impl SimRecorder {
         i
     }
 
+    /// The fake input from now on, also while it captures.
+    pub fn set_signal(&mut self, signal: Signal) {
+        self.signal = signal;
+        if let Some(a) = self.adc.as_mut() {
+            a.signal = signal;
+        }
+    }
+
     fn signal_for(&self, s: &RecSettings) -> Signal {
         match s.source {
             // The radio: music-like, a chord with noise.
@@ -137,8 +162,19 @@ impl SimRecorder {
         }
     }
 
+    /// The monitor follows its setting; one that cut itself off stays off
+    /// until it is switched off and on.
+    fn set_monitor(&mut self, s: &RecSettings) {
+        if !s.monitor {
+            self.monitor = None;
+        } else if self.monitor.is_none() {
+            self.monitor = Some(Monitor::new(s.params.rate));
+        }
+    }
+
     /// Capture for the meters.
     pub fn arm(&mut self, s: RecSettings, media: &mut Media) {
+        self.set_monitor(&s);
         if self.phase.is_recording() {
             // Live changes while recording: the chain only.
             if let Some(ss) = self.session.as_mut() {
@@ -149,6 +185,7 @@ impl SimRecorder {
         self.card_free = block_on(media.volume().free_bytes()).unwrap_or(0);
         self.adc = Some(FakeAdc::new(s.params.rate, s.params.channels, self.signal_for(&s), 11));
         self.chain = Some(Chain::new(s.chain, s.params.rate, s.params.channels));
+        self.pre = (s.pre && s.params.channels == 1).then(|| PreRoll::new(vec![0; bytes_for(s.params.rate)]));
         self.settings = Some(s);
         self.phase = RecPhase::Armed;
         self.log.push(format!("arm {}", s.source.name()));
@@ -160,6 +197,8 @@ impl SimRecorder {
             self.phase = RecPhase::Off;
             self.adc = None;
             self.chain = None;
+            self.pre = None;
+            self.monitor = None;
             self.log.push("disarm".into());
             self.events.push(rec_event::STATE);
         }
@@ -217,8 +256,8 @@ impl SimRecorder {
             chain: s.chain,
             limit_ms: None,
             split_ms: (s.split_min > 0).then(|| u64::from(s.split_min) * 60_000),
-            ring_bytes: RING,
-            chunk: 16 * 1024,
+            ring_bytes: if self.pre.is_some() { RING_PRE } else { RING },
+            chunk: if self.pre.is_some() { 4 * 1024 } else { 16 * 1024 },
             max_wait_ms: 1_000,
         };
         let mut ss = Box::new(Session::new(
@@ -228,6 +267,14 @@ impl SimRecorder {
             vec![0; BUF_SAMPLES],
             vec![0; MAX_BLOCK_BYTES],
         ));
+        self.reserve = Reserve::new(s.params.bytes_per_second(), self.card_free);
+        let kept = match (self.pre.take(), self.chain.take()) {
+            (Some(p), Some(c)) => {
+                ss = Box::new(ss.with_pre(p, c));
+                true
+            }
+            _ => false,
+        };
         let ring = &mut self.ring;
         ss.begin(self.now, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
         self.session = Some(ss);
@@ -236,8 +283,12 @@ impl SimRecorder {
         self.path = path;
         // The capture restarts with the recording's settings (and the
         // script's current fake input).
-        self.adc = Some(FakeAdc::new(s.params.rate, s.params.channels, self.signal_for(&s), 11));
-        self.chain = None;
+        // With pre-record it simply goes on.
+        let signal = self.signal_for(&s);
+        if !kept || self.adc.as_ref().is_none_or(|a| a.signal != signal) {
+            self.adc = Some(FakeAdc::new(s.params.rate, s.params.channels, signal, 11));
+        }
+        self.set_monitor(&s);
         self.settings = Some(s);
         self.phase = RecPhase::Recording;
         self.log.push(format!("start {}", self.path));
@@ -278,6 +329,10 @@ impl SimRecorder {
                 break;
             }
         }
+        while let Some(len) = self.reserve.due(ss.status().written) {
+            let ok = block_on(vol.reserve(f, len)).is_ok();
+            self.reserve.done(len, ok);
+        }
         if ss.header_due(self.now) {
             let mut h = [0u8; MAX_HEADER];
             let n = ss.header(&mut h, self.now);
@@ -296,7 +351,16 @@ impl SimRecorder {
         ss.finish(why, self.now, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
         self.session = Some(ss);
         self.stall_until = 0;
-        self.pump(media);
+        // With pre-record the rest of the queue comes in portions.
+        loop {
+            self.pump(media);
+            let Some(ss) = self.session.as_mut() else { break };
+            if ss.drained() || ss.state() == State::Done {
+                break;
+            }
+            let ring = &mut self.ring;
+            ss.work(4_096, self.now, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
+        }
         let (Some(mut ss), Some(mut f)) = (self.session.take(), self.file.take()) else { return };
         let vol = media.volume();
         if ss.state() != State::Done {
@@ -306,6 +370,7 @@ impl SimRecorder {
             let _ = block_on(vol.write(&mut f, &h[..n]));
         }
         let size = f.size();
+        let _ = block_on(vol.set_len(&mut f, size));
         let _ = block_on(vol.close(f));
         let _ = block_on(vol.flush());
         media.refresh();
@@ -314,7 +379,9 @@ impl SimRecorder {
         self.log.push(format!("saved {} {size}", self.path));
         self.phase = if self.adc.is_some() { RecPhase::Armed } else { RecPhase::Off };
         // Back to meters only.
-        if let Some(s) = self.settings {
+        if let Some((p, c)) = ss.take_pre() {
+            (self.pre, self.chain) = (Some(p), Some(c));
+        } else if let Some(s) = self.settings {
             self.chain = Some(Chain::new(s.chain, s.params.rate, s.params.channels));
         }
         self.end(match why {
@@ -345,6 +412,15 @@ impl SimRecorder {
             if let Some(a) = self.adc.as_mut() {
                 a.fill(&mut buf);
             }
+            if let Some(m) = self.monitor.as_mut() {
+                let was = m.state();
+                let loud = buf.iter().step_by(ch).map(|&x| m.sample(x).unsigned_abs()).max();
+                self.monitor_peak = loud.unwrap_or(0);
+                if m.state() != was {
+                    self.log.push("monitor cut".into());
+                    self.events.push(rec_event::MONITOR_CUT);
+                }
+            }
             match (self.session.as_mut(), self.chain.as_mut()) {
                 (Some(ss), _) => {
                     let ring = &mut self.ring;
@@ -352,6 +428,9 @@ impl SimRecorder {
                 }
                 (None, Some(c)) => {
                     c.process(&mut buf);
+                    if let Some(p) = self.pre.as_mut() {
+                        p.hold(&buf, keep_samples(s.params.rate));
+                    }
                 }
                 _ => {}
             }

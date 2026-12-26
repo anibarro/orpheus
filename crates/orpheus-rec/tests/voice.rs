@@ -86,9 +86,13 @@ impl Rig {
     }
 
     fn feed(&mut self, pcm: &[i16]) {
-        for b in pcm.chunks(320 * usize::from(self.s.params().channels)) {
+        self.feed_by(pcm, 320);
+    }
+
+    fn feed_by(&mut self, pcm: &[i16], block: usize) {
+        for b in pcm.chunks(block * usize::from(self.s.params().channels)) {
             let mut b = b.to_vec();
-            self.now += 20;
+            self.now += block as u64 / 16;
             let ring = &mut self.ring;
             self.s.feed(&mut b, self.now, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
             self.write();
@@ -287,6 +291,31 @@ fn the_two_seconds_before_the_start_are_in_the_file() {
         assert!(off.count() < 200, "{rate}");
         // Once the queue is empty the samples are exact again.
         assert_eq!(want[want.len() - 1000..], y[y.len() - 1000..], "{rate}");
+    }
+}
+
+/// The capture hands over blocks of any size (the firmware's: 2,048 and
+/// 4,096 samples) while the queue is still full of what was held: nothing
+/// is dropped in any format.
+#[test]
+fn the_start_makes_room_before_it_queues() {
+    for (p, block) in [
+        (mono(48_000), 882),
+        (mono(48_000), 2_048),
+        (mono(16_000), 4_096),
+        (voice(0), 4_096),
+        (voice(2), 4_096),
+        (Params { format: Format::Flac, ..mono(44_100) }, 2_048),
+        (Params { format: Format::Adpcm, ..mono(44_100) }, 2_048),
+    ] {
+        let (mut pre, mut chain) = armed(p, ChainConfig::default());
+        hear(&mut pre, &mut chain, &ramp(0, 200_000), p.rate);
+        let held = pre.len() as u64;
+        let mut r =
+            Rig::new(session(config(p, ChainConfig::default(), 16 * 1024), 0).with_pre(pre, chain), 0);
+        r.feed_by(&ramp(200_000, 40 * block), block);
+        let st = r.s.status();
+        assert_eq!((st.dropouts, st.frames), (0, held + 40 * block as u64), "{p:?}");
     }
 }
 

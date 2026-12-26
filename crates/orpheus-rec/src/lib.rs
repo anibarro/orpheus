@@ -21,11 +21,14 @@
 //!   and blocks that do not fit counted as drops, never lost silently.
 //! * `preroll` (feature `preroll`): the last two seconds before the start,
 //!   as ADPCM in front of the encoder (AU-13c).
+//! * [`reserve`]: clusters ahead of the file's writes (AU-13c).
 //! * [`session`]: the recorder's state machine (start, pause, marks,
 //!   automatic split, the time limit, card full at 1 MiB free, header
 //!   rewrites) for the firmware and the simulator alike.
 //! * [`name`]: `/Recordings/REC-YYYYMMDD-HHMMSS.ext`, or a counter when the
 //!   clock is not set.
+//! * `monitor` (feature `monitor`): the microphone in the headphones, quiet
+//!   and with a guard against howling (AU-13c).
 //! * [`pcm`]: the capture word layouts (24-bit samples in 32-bit FIFO
 //!   words to 16-bit, in place).
 //! * [`fmgain`]: the ADC front end for the FM tuner by its volume (AU-13b).
@@ -49,10 +52,13 @@ pub mod fake;
 pub mod flac;
 pub mod fmgain;
 pub mod meter;
+#[cfg(feature = "monitor")]
+pub mod monitor;
 pub mod name;
 pub mod pcm;
 #[cfg(feature = "preroll")]
 pub mod preroll;
+pub mod reserve;
 pub mod ring;
 pub mod session;
 #[cfg(feature = "voice")]

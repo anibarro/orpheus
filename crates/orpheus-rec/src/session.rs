@@ -242,6 +242,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
                 budget = budget.saturating_sub(n);
             }
         }
+        // Room first: at the start the queue is full of what was held.
+        if !rest.is_empty() {
+            budget = self.work(budget, now_ms, sink);
+        }
         let recording = self.state == State::Recording;
         let hold = keep_samples(self.cfg.params.rate);
         let Some(q) = &mut self.queue else { return };
@@ -275,15 +279,16 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
 
     /// Encode up to `budget` owed samples as far as the ring has room, then
     /// (closing) the end of the file. With pre-record the caller repeats it
-    /// between the card writes until [`Session::drained`].
+    /// between the card writes until [`Session::drained`]. Returns what is
+    /// left of the budget.
     #[cfg(feature = "preroll")]
-    pub fn work(&mut self, mut budget: usize, now_ms: u64, sink: Sink<'_>) {
+    pub fn work(&mut self, mut budget: usize, now_ms: u64, sink: Sink<'_>) -> usize {
         loop {
             if self.enc.ready() && !self.flush_if_room(now_ms, sink) {
-                return;
+                return budget;
             }
             let room = self.enc.room();
-            let Some(q) = &mut self.queue else { return };
+            let Some(q) = &mut self.queue else { return budget };
             let mut pcm = [0i16; 64];
             let n = pcm.len().min(q.owed).min(budget).min(room);
             if n == 0 {
@@ -303,6 +308,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
                 q.tail_due = false;
             }
         }
+        budget
     }
 
     /// Room the last block and the closing chunks need.
@@ -498,7 +504,8 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
         #[cfg(feature = "preroll")]
         if let Some(q) = &mut self.queue {
             q.tail_due = true;
-            return self.work(0, now_ms, sink);
+            self.work(0, now_ms, sink);
+            return;
         }
         self.tail(now_ms, sink);
     }

@@ -592,6 +592,75 @@ impl Sd {
         Ok(())
     }
 
+    /// Developer (`open-write`): one multi-block write of `blocks` blocks at
+    /// `lba` whose data come in pieces: this first one, then
+    /// [`Sd::next_piece`] until all are sent, then [`Sd::end_write`]. In
+    /// between the controller waits for its FIFO (no data timeout is set).
+    /// Nothing else may use the card meanwhile.
+    #[cfg(feature = "open-write")]
+    pub async fn open_write(&mut self, lba: u32, blocks: u32, first: &[u8]) -> Result<(), Error> {
+        if self.command(cmd::APP_CMD, self.rca, Resp::R1).await.is_ok() {
+            let _ = self.command(cmd::ACMD_SET_WR_BLK_ERASE_COUNT, blocks, Resp::R1).await;
+        }
+        sd::ARG.write(self.addr(lba));
+        sd::CMD.write(u32::from(cmd::WRITE_MULTIPLE));
+        sd::EN.set_bits(sd::en::AHB_DMA_SEL);
+        self.dma.start(
+            pdma::VENDOR_MODE_SD_WRITE,
+            first.as_ptr() as u32,
+            sd::DAT.addr() as u32,
+            first.len() as u32,
+        );
+        sd::BLK_SIZE.write(512);
+        sd::BLK_NUM.write(blocks);
+        sd::CTL.write(timing() | sd::ctl::TM_WRITE);
+        sd::CTL.set_bits(sd::ctl::TS);
+        self.sent().await
+    }
+
+    /// The next piece of an open write.
+    #[cfg(feature = "open-write")]
+    pub async fn next_piece(&mut self, buf: &[u8]) -> Result<(), Error> {
+        self.dma.start(
+            pdma::VENDOR_MODE_SD_WRITE,
+            buf.as_ptr() as u32,
+            sd::DAT.addr() as u32,
+            buf.len() as u32,
+        );
+        self.sent().await
+    }
+
+    /// The controller has taken the piece (at most 4 s; the write is over
+    /// after a failure and the host must be initialised again).
+    #[cfg(feature = "open-write")]
+    async fn sent(&mut self) -> Result<(), Error> {
+        let end = Instant::now() + Duration::from_secs(4);
+        while self.dma.busy() {
+            if Instant::now() > end || sd::STATE.read() & (sd::state::WC16ER | sd::state::TOUTE) != 0 {
+                self.stats.last_err_state = sd::STATE.read();
+                self.stats.last_err_cmd = sd::CMD.read();
+                self.dma.abort();
+                return Err(Error::Dma);
+            }
+            // WAITS: hardware (the card)
+            Timer::after_micros(100).await;
+        }
+        Ok(())
+    }
+
+    /// The end of an open write, all its blocks sent: stop, and wait until
+    /// the card is ready.
+    #[cfg(feature = "open-write")]
+    pub async fn end_write(&mut self) -> Result<(), Error> {
+        let done = self.wait_ts(Duration::from_secs(4)).await;
+        let r = if done { self.check_state(Resp::R1) } else { Err(Error::Timeout) };
+        let stop = self.command(cmd::STOP_TRANSMISSION, 0, Resp::R1b).await;
+        self.wait_dat0().await;
+        self.wait_ready().await?;
+        r?;
+        stop.map(|_| ())
+    }
+
     /// Switch the card to high-speed timing (CMD6 function group 1 = 1,
     /// up to 50 MHz; SD Physical Layer §4.3.10) and then the clock to
     /// `clk` (a `CMU_SD0CLK` word). `Ok(false)`: the card has no switch

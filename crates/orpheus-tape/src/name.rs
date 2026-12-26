@@ -16,7 +16,10 @@ use orpheus_rec::name::Stamp;
 use crate::text::Text;
 
 /// Where the tapes go.
+#[cfg(not(feature = "test-folder"))]
 pub const RADIO_DIR: &str = "/Recordings/Radio";
+#[cfg(feature = "test-folder")]
+pub const RADIO_DIR: &str = "/.orpheus/test/radio";
 /// The PCM ring on the card.
 pub const RING_DIR: &str = "/.orpheus/radio";
 pub const RING_PATH: &str = "/.orpheus/radio/tape.ring";

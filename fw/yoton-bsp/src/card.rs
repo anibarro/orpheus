@@ -50,8 +50,8 @@ fn counted<T>(r: Result<T, Error>) -> Result<T, Error> {
 /// there were. Only stored here (the card's path calls nothing more for it);
 /// the recorder writes them to the log at its end.
 #[cfg(feature = "card-trace")]
-pub static SLOW: [[core::sync::atomic::AtomicU32; 3]; 64] =
-    [const { [const { core::sync::atomic::AtomicU32::new(0) }; 3] }; 64];
+pub static SLOW: [[core::sync::atomic::AtomicU32; 3]; 96] =
+    [const { [const { core::sync::atomic::AtomicU32::new(0) }; 3] }; 96];
 /// See [`SLOW`].
 #[cfg(feature = "card-trace")]
 pub static SLOW_N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -161,6 +161,12 @@ impl Card {
         self.sd.init_card().await?;
         self.blocks = self.sd.blocks().min(u64::from(u32::MAX)) as u32;
         Ok(())
+    }
+
+    /// The driver itself, for trials (`card bench paced`).
+    #[cfg(feature = "card-trace")]
+    pub fn driver(&mut self) -> &mut Sd {
+        &mut self.sd
     }
 
     #[must_use]

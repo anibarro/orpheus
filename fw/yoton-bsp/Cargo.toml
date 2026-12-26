@@ -10,7 +10,7 @@ publish = false
 # BOOK-GAP: `card::LateWrites`.
 late-write = ["atj2157-hal/late-write"]
 # Developer: card operations of 50 ms and more in the log (`card::slow`).
-card-trace = []
+card-trace = ["atj2157-hal/open-write"]
 
 [dependencies]
 atj2157-hal = { path = "../atj2157-hal" }

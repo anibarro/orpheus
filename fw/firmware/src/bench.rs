@@ -15,8 +15,8 @@
 //! `card bench late [n]` (feature `card-late`): writes that leave the card
 //! busy.
 //!
-//! `card bench paced [secs] [grow]` (feature `card-trace`): the writes of a
-//! WAV recording, and which card operations took 50 ms and more.
+//! `card bench paced [secs] [piece KiB] [open KiB] [KB/s] [off]` (feature
+//! `card-trace`): the writes of a recording, and how long they took.
 //!
 //! Reply: `bench w=<KB/s> r=<KB/s> mib=<n> bad=<words> clk=<level> sd=<kHz>`
 //! or `bench failed <step> state=<SD_STATE> cmd=<index>`.
@@ -65,57 +65,124 @@ pub(crate) fn slow_log() {
     }
 }
 
-/// `card bench paced [secs] [grow]` (`card-trace`): the test file written at
-/// the pace of a WAV recording (44.1 kHz stereo: 8 KiB every 46.4 ms), its
-/// clusters reserved first (`grow`: found as it grows, as `rec.rs` does).
-/// Reply: `paced writes=N slow=N longest=US reserve=US late=MS`, the most the
-/// writer was behind; the slow operations are in the log.
+/// `card bench paced [secs] [piece KiB] [open KiB] [KB/s] [off]`
+/// (`card-trace`): the test file's reserved clusters written at the pace of a
+/// recording. A piece of 4-32 KiB each time so much sound would be there,
+/// from an address that is a multiple of the larger of piece and `open` (with
+/// `off` 7 blocks beside one). `open` 0: every piece a write of its own, as
+/// the file system does it; else one multi-block write for so many KiB, the
+/// pieces of one `open` of 64 KiB together, those of a larger one each in
+/// its time. Reply: pieces, how many took over 100, 250 and 1,000 ms, the
+/// longest and the mean of the others (us), the most it was behind (ms), the
+/// longest and mean end of an open write (us), the reservation (us).
 #[cfg(feature = "card-trace")]
 #[inline(never)]
 async fn paced(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
-    const CHUNK: usize = 8 * 1024;
     let mut it = args.split_whitespace();
-    let secs: u64 = it.next().and_then(|a| a.parse().ok()).unwrap_or(60).clamp(1, 180);
-    let grow = it.next() == Some("grow");
-    let Some(buf) = arena.get_mut(..CHUNK) else { return };
+    let mut num = |d: u32| it.next().and_then(|a| a.parse::<u32>().ok()).unwrap_or(d);
+    let secs = u64::from(num(60).clamp(1, 180));
+    let piece = num(8).clamp(4, 32) as usize * 1024;
+    let open = num(0).min(4096) as usize * 1024;
+    let rate = u64::from(num(176).clamp(8, 1_000)) * 1_000;
+    let off = args.trim_end().ends_with("off");
+    let Some(buf) = arena.get_mut(..piece) else { return };
     fill(buf, 0);
-    let n = secs * 176_400 / CHUNK as u64;
-    let (mut longest, mut late, mut slow, mut reserve, mut ok) = (0u64, 0u64, 0u32, 0u64, false);
+    // What is sent at once, and an address's multiple.
+    let open = open / piece * piece;
+    let unit = if open == 64 * 1024 { open } else { piece };
+    let align = (piece.max(open.min(64 * 1024)) / 512) as u32;
+    let whole = piece.max(open) as u64;
+    let bytes = (secs * rate).div_ceil(whole) * whole;
+    let n = bytes / unit as u64;
+    let (mut over, mut longest, mut late, mut rest, mut few) = ([0u32; 3], 0u64, 0u64, 0u64, 0u64);
+    let (mut end_max, mut end_sum, mut ends, mut at, mut ok) = (0u64, 0u64, 0u64, 0u32, false);
     yoton_bsp::card::SLOW_N.store(0, core::sync::atomic::Ordering::Relaxed);
-    if let Ok(mut f) = vol.open(PATH, OpenMode::Truncate).await {
-        ok = true;
-        if !grow {
-            let t0 = time::now_us();
-            ok = vol.reserve(&mut f, n * CHUNK as u64).await.is_ok() && vol.flush().await.is_ok();
-            reserve = time::now_us() - t0;
-        }
-        let start = time::now_us();
-        for k in 0..n {
-            let due = start + k * CHUNK as u64 * 1_000_000 / 176_400;
-            let now = time::now_us();
-            if now < due {
+    let t0 = time::now_us();
+    let file = vol.open(PATH, OpenMode::Truncate).await;
+    let mut reserve = 0;
+    if let Ok(mut f) = file {
+        let room = bytes + 2 * 64 * 1024;
+        let run = if vol.reserve(&mut f, room).await.is_ok() && vol.flush().await.is_ok() {
+            vol.first_run(&f).await.ok().flatten()
+        } else {
+            None
+        };
+        reserve = time::now_us() - t0;
+        // Only inside the file's own clusters, in one piece.
+        if let Some((lba, sectors)) = run
+            && u64::from(sectors) * 512 >= room
+        {
+            ok = true;
+            at = lba.next_multiple_of(align) + if off { 7 } else { 0 };
+            let start = time::now_us();
+            for k in 0..n {
+                let due = start + (k + 1) * unit as u64 * 1_000_000 / rate;
+                let now = time::now_us();
+                late = late.max(now.saturating_sub(due));
                 // WAITS: rest
-                embassy_time::Timer::after_micros(due - now).await;
-            } else {
-                late = late.max(now - due);
-                // WAITS: rest
-                embassy_time::Timer::after_millis(1).await;
+                embassy_time::Timer::after_micros(due.saturating_sub(now).max(1_000)).await;
+                let to = at + (k * unit as u64 / 512) as u32;
+                let sd = vol.device().driver();
+                let t0 = time::now_us();
+                if open == 0 {
+                    ok &= sd.write(to, buf).await.is_ok();
+                } else {
+                    for i in 0..(unit / piece) as u64 {
+                        let sent = (k * unit as u64 + i * piece as u64) % open as u64;
+                        ok &= if sent == 0 {
+                            sd.open_write(to, (open / 512) as u32, buf).await.is_ok()
+                        } else {
+                            sd.next_piece(buf).await.is_ok()
+                        };
+                        if ok && sent + piece as u64 == open as u64 {
+                            let t1 = time::now_us();
+                            ok &= sd.end_write().await.is_ok();
+                            let e = time::now_us() - t1;
+                            end_max = end_max.max(e);
+                            end_sum += e;
+                            ends += 1;
+                        }
+                    }
+                }
+                let took = time::now_us() - t0;
+                longest = longest.max(took);
+                for (o, ms) in over.iter_mut().zip([100, 250, 1_000]) {
+                    *o += u32::from(took > ms * 1_000);
+                }
+                if took <= 100_000 {
+                    rest += took;
+                    few += 1;
+                }
+                if !ok {
+                    break;
+                }
             }
-            let t0 = time::now_us();
-            ok &= vol.write(&mut f, buf).await.is_ok();
-            let took = time::now_us() - t0;
-            longest = longest.max(took);
-            slow += u32::from(took >= 50_000);
+        }
+        let st = vol.device().stats();
+        if !ok {
+            let _ = vol.device().reinit().await;
+            let mut l = atj2157_hal::log::LineBuf::new();
+            l.push_str("paced: failed state=").push_u32(st.last_err_state);
+            l.push_str(" cmd=").push_u32(st.last_err_cmd);
+            l.emit();
         }
         let _ = vol.close(f).await;
     }
     let _ = vol.remove(PATH).await;
     let _ = vol.flush().await;
     slow_log();
+    let lay = vol.layout();
     reply(|w| {
-        w.s(if ok { b"paced writes=" } else { b"paced FAILED writes=" }).u(n);
-        w.s(b" slow=").u(u64::from(slow)).s(b" longest=").u(longest);
-        w.s(b" reserve=").u(reserve).s(b" late=").u(late / 1000);
+        w.s(if ok { b"paced n=" } else { b"paced FAILED n=" }).u(n).s(b" lba=").u(u64::from(at));
+        for (name, v) in [b" o100=" as &[u8], b" o250=", b" o1000="].into_iter().zip(over) {
+            w.s(name).u(u64::from(v));
+        }
+        w.s(b" longest=").u(longest).s(b" mean=").u(rest / few.max(1)).s(b" late=").u(late / 1000);
+        w.s(b" end=").u(end_max).s(b"/").u(end_sum / ends.max(1)).s(b" reserve=").u(reserve);
+        w.s(b" vol");
+        for v in lay {
+            w.s(b" ").u(u64::from(v));
+        }
     });
 }
 

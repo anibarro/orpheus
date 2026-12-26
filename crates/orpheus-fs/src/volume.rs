@@ -564,6 +564,16 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
 
     // ---------------------------------------------------------------- info
 
+    /// Where the volume keeps what, in sectors: the table and its length
+    /// (a second copy follows it if there is one), the FAT32 information
+    /// sector, the exFAT bitmap, the first cluster, sectors a cluster (0:
+    /// has none).
+    #[must_use]
+    pub fn layout(&self) -> [u32; 6] {
+        let g = &self.g;
+        [g.fat_start, g.fat_len, g.fsinfo, g.bitmap_start, g.data_start, g.spc()]
+    }
+
     /// File-system type.
     pub fn kind(&self) -> FsKind {
         self.g.kind

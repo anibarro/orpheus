@@ -129,8 +129,9 @@ photos = ["orpheus-apps/photos", "orpheus-img/region"]
 card-late = ["atj2157-hal/late-write", "yoton-bsp/late-write"]
 # Developer: every card operation and every step of the recorder of 50 ms and
 # more in the log (`card: w LBA+N MS @T`, `rec: KIND MS ms ops=N @T`).
-# `card bench paced` writes at the pace of a recording.
-card-trace = ["yoton-bsp/card-trace"]
+# `card bench paced` writes at the pace of a recording, in several ways.
+# The tape writes under `/.orpheus/test/radio` instead of `/Recordings/Radio`.
+card-trace = ["yoton-bsp/card-trace", "orpheus-tape/test-folder"]
 # Measurement runs with the cable out (M13, MEAS-2, `src/meas.rs`, 07
 # §5.11). Off: a tool, and no room for code until PG-4
 # (docs/status-inbox/MEAS.md has the bytes).

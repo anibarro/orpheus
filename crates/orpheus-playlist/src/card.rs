@@ -113,6 +113,11 @@ impl<'a, 'c, 'w, D: BlockDevice> Card<'a, 'c, 'w, D> {
     }
 
     #[inline(never)]
+    pub fn rename(&mut self, from: &str, to: &str) -> R<(), D> {
+        run(self.waker, self.vol.rename(from, to))
+    }
+
+    #[inline(never)]
     pub fn flush(&mut self) -> R<(), D> {
         run(self.waker, self.vol.flush())
     }

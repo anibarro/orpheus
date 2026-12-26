@@ -1017,6 +1017,21 @@ pub(crate) struct Next {
     title: media::Name,
 }
 
+/// The file renamed last, for the handles of the files that play (card
+/// task only): they take it in the pass after the rename.
+#[cfg(feature = "names")]
+static MOVED: critical_section::Mutex<core::cell::Cell<Option<orpheus_fs::Moved>>> =
+    critical_section::Mutex::new(core::cell::Cell::new(None));
+#[cfg(feature = "names")]
+static MOVED_NOW: AtomicBool = AtomicBool::new(false);
+
+/// `m` was renamed.
+#[cfg(feature = "names")]
+pub(crate) fn file_moved(m: orpheus_fs::Moved) {
+    critical_section::with(|cs| MOVED.borrow(cs).set(Some(m)));
+    MOVED_NOW.store(true, Ordering::Relaxed);
+}
+
 impl ByteSource for Ring {
     fn peek(&self, n: usize) -> Option<(&[u8], &[u8])> {
         self.s.peek(n)
@@ -1051,6 +1066,9 @@ impl Ring {
     pub(crate) fn reset(&mut self, len: u64) {
         self.s.reset(Some(len));
         self.cancel_next();
+        // Its handle is newer than any rename.
+        #[cfg(feature = "names")]
+        MOVED_NOW.store(false, Ordering::Relaxed);
         self.shown = None;
     }
 
@@ -1097,11 +1115,28 @@ impl Ring {
         }
     }
 
+    /// A file was renamed since the last pass: if it is one of these, its
+    /// handle goes to the new entry ([`Volume::follow`]).
+    #[cfg(feature = "names")]
+    fn follow(&mut self, vol: &Volume<'static, Card>) {
+        if !MOVED_NOW.load(Ordering::Relaxed) {
+            return;
+        }
+        MOVED_NOW.store(false, Ordering::Relaxed);
+        if let Some(m) = critical_section::with(|cs| MOVED.borrow(cs).take()) {
+            for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
+                vol.follow(f, &m);
+            }
+        }
+    }
+
     /// Paused: the files stay readable however many others are saved
     /// meanwhile (`Volume::keep`; one that is gone is found when read).
     #[cold]
     #[inline(never)]
     fn keep(&mut self, vol: &Volume<'static, Card>) {
+        #[cfg(feature = "names")]
+        self.follow(vol);
         for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
             let _ = vol.keep(f);
         }
@@ -1122,6 +1157,8 @@ impl Ring {
         mut f: Option<&mut File>,
         next: bool,
     ) -> bool {
+        #[cfg(feature = "names")]
+        self.follow(vol);
         let mut any = false;
         loop {
             let Ring { s, file: own, next_file, .. } = self;

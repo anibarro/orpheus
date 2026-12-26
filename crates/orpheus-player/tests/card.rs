@@ -5,10 +5,10 @@
 use orpheus_fs::host::{CowDisk, FaultyDisk, RamDisk, block_on};
 use orpheus_fs::{CacheSlot, DirEntry, Error, FsKind, MountOptions, OpenMode, Volume};
 use orpheus_player::card::{PLAYER_FILE, QUEUE_FILE, Saved, name_items, open_item, save_queue, save_store};
-use orpheus_player::image::{IMAGE_LEN, StoreImage, decode_queue, queue_file_len};
-use orpheus_player::queue::{Item, put_in_order, queue_dir};
+use orpheus_player::image::{IMAGE_LEN, StoreImage, decode_queue, queue_file_len, queue_id};
+use orpheus_player::queue::{self, Item, put_in_order, queue_dir};
 use orpheus_player::store::{AutoMarks, Bookmark, Key, PlayerStore, ResumeRecord, load_resume};
-use orpheus_player::{Config, Player, TrackRef};
+use orpheus_player::{Actions, Command, Config, Event, Player, TrackRef};
 
 type Vol<'c> = Volume<'c, FaultyDisk<CowDisk>>;
 
@@ -263,4 +263,71 @@ fn queue_items_have_their_names() {
             assert_eq!(q, sorted[..room]);
         }
     });
+}
+
+/// TXT-1: the file that plays is renamed. The queue, the current track,
+/// bookmarks and the place to resume at follow, also after a restart, and
+/// also when nothing plays since the last one.
+#[test]
+fn a_renamed_song_stays_what_it_was() {
+    for (kind, playing) in [(FsKind::Fat32, true), (FsKind::ExFat, true), (FsKind::Fat32, false)] {
+        mounted(card(kind), None, |v| {
+            for d in ["/.orpheus", "/.orpheus/m"] {
+                block_on(v.create_dir(d)).unwrap();
+            }
+            for n in ["one.mp3", "two.mp3", "six.mp3"] {
+                write(v, &format!("/.orpheus/m/{n}"));
+            }
+            let serial = v.serial();
+            let mut q = queue_of(v, "/.orpheus/m");
+            let id = queue_id(serial, &q);
+            let old = TrackRef::new(serial, q[1].locator(), "two.mp3");
+            let other = TrackRef::new(serial, q[2].locator(), "six.mp3");
+            let mut store = StoreImage::new();
+            let mut p = Player::new(Config::default(), &mut store.load(&[]));
+            let mut out = Actions::default();
+            let mut ev = |p: &mut Player, s: &mut StoreImage, e| p.handle(e, s, &mut out);
+            ev(&mut p, &mut store, Event::Command(Command::PlayQueue { id, len: 3, start: 1 }));
+            ev(&mut p, &mut store, Event::Opened { track: old, rate: 48_000, frames: Some(48_000 * 3000) });
+            ev(&mut p, &mut store, Event::Position { frame: 480_000 });
+            ev(&mut p, &mut store, Event::Command(Command::AddBookmark));
+            ev(&mut p, &mut store, Event::Command(Command::Pause));
+            let restart = |v: &mut Vol<'_>, p: &Player, s: &mut StoreImage, q: &[Item]| {
+                let img = &mut [0; IMAGE_LEN];
+                assert!(block_on(save_queue(v, q, &mut [0; 256])));
+                assert!(block_on(save_store(v, s, p.bookmarks(), p.auto_marks(), img)) == Saved::Yes);
+                let mut s = StoreImage::new();
+                let p = Player::new(Config::default(), &mut s.load(&whole(v, PLAYER_FILE)));
+                (p, s)
+            };
+            if !playing {
+                (p, store) = restart(v, &p, &mut store, &q);
+            }
+
+            block_on(v.rename("/.orpheus/m/two.mp3", "/.orpheus/m/A longer name.mp3")).unwrap();
+            let mut e = DirEntry::new();
+            block_on(v.stat("/.orpheus/m/A longer name.mp3", &mut e)).unwrap();
+            let new = TrackRef::new(serial, e.locator(), e.name());
+            assert_ne!(new.locator(), old.locator());
+            assert!(queue::renamed(&mut q, old.into(), new.into()));
+            assert!(!queue::renamed(&mut q, old.into(), new.into()));
+            let now = queue_id(serial, &q);
+            p.renamed(old, new, (id, now), &mut store);
+            p.renamed(other, other, (0, 0), &mut store);
+            // Another file takes the old place.
+            write(v, "/.orpheus/m/tape.mp3");
+
+            let (mut p, _) = restart(v, &p, &mut store, &q);
+            let mut back = [Item::EMPTY; 3];
+            let h = decode_queue(&whole(v, QUEUE_FILE), &mut back).unwrap();
+            let names: Vec<_> = back.iter().map(|&i| plays(v, i).unwrap()).collect();
+            assert_eq!(names, ["one.mp3", "A longer name.mp3", "six.mp3"]);
+            assert_eq!(p.bookmarks().iter().map(|b| b.track).collect::<Vec<_>>(), [new]);
+            let r = p.saved().unwrap();
+            assert_eq!((r.track, r.frame, r.queue_id, r.pos), (Some(new), 480_000, h.id, 1));
+            let mut out = Actions::default();
+            assert!(p.resume(h.id, h.len, false, &mut out), "in its queue");
+            assert_eq!(p.len(), 3);
+        });
+    }
 }

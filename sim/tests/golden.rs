@@ -113,10 +113,10 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         ("files_big_sorted", "next ok down*2 ok ok wait:600 down*3 wait:100"),
         ("files_letter", "next ok down*2 ok ok wait:600 press:next wait:700"),
         ("files_menu", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu"),
-        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*7 ok"),
+        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*9 ok"),
         ("files_props", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*5 ok"),
-        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*6 ok"),
-        ("files_hidden", "next ok menu down*7 ok menu wait:100"),
+        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*7 ok"),
+        ("files_hidden", "next ok menu down*9 ok menu wait:100"),
         // A firmware file: not built yet (a disk image opens USB Drive since USB-6).
         ("files_notice", "goto:UsbDrive down*2 ok wait:100 down*6 ok expect-screen:Notice"),
         ("files_disk_image", "next ok down ok wait:100 ok expect-screen:DriveOptions"),

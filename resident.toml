@@ -556,6 +556,7 @@ symbols = [
     "firmware::services::Fw>::finish_change",
     "firmware::services::Fw>::import_read",
     "*orpheus_apps::screens::auth::*",
+    "*orpheus_apps::screens::names::*",
     "*orpheus_hid::*",
     "*firmware::usbdev::run_kbd*",
     "*firmware::audio::otp_file*",

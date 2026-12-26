@@ -1,8 +1,8 @@
 # Sequencer
 
 **Not in the released firmware yet.** The Sequencer runs in the desktop
-simulator and on the website's Try it page. It is built for the player but
-switched off until it has been checked there. (MIDI files do play on the player: [Music](music.md#midi-files).)
+simulator and on the website's Try it page. On the player it is
+switched off until it has been checked there. (MIDI files do play: [Music](music.md#midi-files).)
 
 A drum machine with two synth tracks: patterns of steps, chained into a
 song, exported as WAV and MIDI files. It is hidden from Home: start the

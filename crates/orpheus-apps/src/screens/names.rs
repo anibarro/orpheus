@@ -1,0 +1,149 @@
+//! A name typed on the player (TXT-1, 05 §7.2): a file's or folder's new
+//! name, a new folder. Opened when the card has said that the name may
+//! change ([`answer`]); how it went is a toast of the shell's.
+
+use orpheus_ui::event::{Event, UiEvent};
+use orpheus_ui::gfx::Gfx;
+use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Screen, StripUse, Wants};
+use orpheus_ui::theme::Role;
+use orpheus_ui::widgets::dialog::DialogSpec;
+use orpheus_ui::widgets::text_entry::{Charset, EntryResult, EntrySpec, Refusal, TextEntry};
+
+use crate::browse::FileRef;
+use crate::names::{NameState, NameWhat, Naming};
+use crate::services::{Services, playlist_event as ev};
+use crate::strings::{Lang, Str};
+
+const SPEC: EntrySpec = EntrySpec { charset: Charset::FileName, masked: false, min: 1 };
+const DLG_DISCARD: u16 = 1;
+
+/// A menu's Rename… or New folder…: ask the card first. [`answer`] goes on.
+pub(super) fn begin<S: Services + ?Sized>(cx: &mut Cx<'_, S>, what: NameWhat, at: FileRef) {
+    let l = cx.svc.lang();
+    if super::captures(cx.svc).is_some() {
+        // The recorder has the card, and its file the name it began with.
+        cx.ui.toast(l.get(Str::RecStopFirst));
+    } else if !cx.svc.name_begin(what, at) {
+        cx.ui.toast(l.get(Str::CouldNotChange));
+    }
+}
+
+/// `other::PLAYLIST` with `value`, for the screen whose menu it was: the
+/// keyboard, or why the name stays.
+pub(super) fn answer<S: Services + ?Sized>(cx: &mut Cx<'_, S>, value: u32) -> Nav {
+    let l = cx.svc.lang();
+    let text = match value {
+        ev::NAME_READY => return Nav::Push(super::NAME_ENTRY, Arg(0)),
+        ev::NAME_BOOK => Str::NameBook,
+        ev::NAME_FOLDER => Str::NameFolder,
+        ev::NAME_LONG => Str::NameLong,
+        _ => return Nav::Stay,
+    };
+    cx.ui.dialog(DialogSpec::info(0, l.get(Str::NameStays), l.get(text), l.get(Str::Ok)));
+    Nav::Stay
+}
+
+#[derive(Default)]
+pub struct NameScreen {
+    te: TextEntry,
+    lang: Lang,
+    error: Option<Str>,
+}
+
+fn title(n: &Naming) -> Str {
+    match n.what {
+        NameWhat::NewFolder => Str::NameNewFolder,
+        _ => Str::NameNew,
+    }
+}
+
+impl<S: Services + ?Sized> Screen<S> for NameScreen {
+    fn enter(&mut self, cx: &mut Cx<'_, S>, _arg: Arg) {
+        self.lang = cx.svc.lang();
+        self.te = TextEntry::new(cx.svc.naming().text());
+    }
+
+    fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
+        let l = self.lang;
+        match cx.svc.naming().state {
+            NameState::Typing => {}
+            NameState::Busy | NameState::Reading => return Nav::Stay,
+            // (Also when it was covered as the card answered.)
+            NameState::Done | NameState::Idle => return Nav::Pop,
+        }
+        if let Event::Ui(UiEvent::Dialog { id: DLG_DISCARD, button }) = *ev {
+            return if button == 1 { Nav::Pop } else { Nav::Stay };
+        }
+        let now = cx.now;
+        let Some(n) = cx.svc.naming_mut() else { return Nav::Stay };
+        let r = self.te.handle(&SPEC, &mut n.edit(), ev, now);
+        n.dirty |= r == EntryResult::Edited;
+        match r {
+            EntryResult::None => return Nav::Stay,
+            EntryResult::Moved => {}
+            EntryResult::Edited => self.error = None,
+            EntryResult::Refused(r) => {
+                self.error = Some(match r {
+                    Refusal::Full => Str::TypeFull,
+                    Refusal::Character => Str::TypeBadChar,
+                    Refusal::Short => Str::TypeShort,
+                    Refusal::Name => Str::TypeBadName,
+                });
+            }
+            EntryResult::Cancel if n.dirty => {
+                cx.ui.dialog(DialogSpec::destructive(
+                    DLG_DISCARD,
+                    l.get(Str::DiscardQ),
+                    l.get(Str::DiscardText),
+                    l.get(Str::Cancel),
+                    l.get(Str::DiscardBtn),
+                ));
+            }
+            EntryResult::Done if n.dirty => {
+                if n.listed {
+                    let d = DialogSpec::confirm(
+                        0,
+                        l.get(Str::NameListsQ),
+                        l.get(Str::NameLists),
+                        l.get(Str::Cancel),
+                        l.get(Str::NameBtn),
+                    );
+                    if !cx.ui.ask(d) {
+                        return Nav::Stay;
+                    }
+                }
+                if !cx.svc.name_go() {
+                    cx.ui.toast(l.get(Str::CouldNotChange));
+                }
+            }
+            EntryResult::Cancel | EntryResult::Done => return Nav::Pop,
+        }
+        cx.ui.redraw();
+        Nav::Stay
+    }
+
+    fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
+        if dirty != Dirty::All {
+            return;
+        }
+        g.clear(Role::Bg);
+        let l = self.lang;
+        let n = cx.svc.naming();
+        let hint = l.get(self.error.unwrap_or(Str::HintTyping));
+        self.te.draw(g, &SPEC, n.text(), l.get(title(n)), hint, self.error.is_some());
+    }
+
+    #[cfg(feature = "screen-reader")]
+    fn describe(&self, cx: &Cx<'_, S>, out: &mut orpheus_ui::a11y::Desc) {
+        let l = self.lang;
+        if let Some(e) = self.error {
+            out.say(l.get(e));
+        }
+        let n = cx.svc.naming();
+        self.te.describe(&SPEC, n.text(), l.get(title(n)), out);
+    }
+
+    fn wants(&self) -> Wants {
+        Wants { strip: StripUse::Content, menu_key: true, ..Wants::default() }
+    }
+}

@@ -425,17 +425,21 @@ pub static READY: Channel<CriticalSectionRawMutex, u16, 4> = Channel::new();
 /// Send a request; when the queue is full the oldest kind of request is
 /// simply retried by the screen (it asks again on its next draw).
 pub fn request(r: Req) {
-    // A measurement run's key script may get anywhere in the menus: nothing
-    // on the card changes by it.
-    #[cfg(feature = "meas")]
-    if crate::meas::holds() && matches!(r, Req::Delete(_) | Req::Update(_) | Req::Rebuild | Req::Care(_)) {
-        return;
-    }
-    let _ = REQS.try_send(r);
+    let _ = try_request(r);
 }
 
 /// Send a request; false if the queue is full.
 pub fn try_request(r: Req) -> bool {
+    // A measurement run's key script may get anywhere in the menus: nothing
+    // on the card changes by it.
+    #[cfg(feature = "meas")]
+    if crate::meas::holds() && matches!(r, Req::Delete(_) | Req::Update(_) | Req::Rebuild | Req::Care(_)) {
+        return false;
+    }
+    #[cfg(all(feature = "meas", feature = "names"))]
+    if crate::meas::holds() && matches!(r, Req::Lists(crate::playlists::Ask::Look)) {
+        return false;
+    }
     REQS.try_send(r).is_ok()
 }
 
@@ -2195,6 +2199,28 @@ impl Server {
         for q in self.queue.iter_mut().filter(|q| q.locator() == l && q.name == Item::UNNAMED) {
             q.name = Item::name(name_hash);
         }
+        self.titles_stale();
+    }
+
+    /// The file `old` is `new` now: the queue, the player and what the UI is
+    /// told of the track that plays follow.
+    #[cfg(feature = "names")]
+    #[inline(never)]
+    pub(crate) fn file_renamed(&mut self, old: TrackRef, new: TrackRef) {
+        let was = self.queue_id;
+        let q = &mut self.queue[..self.qlen as usize];
+        if orpheus_player::queue::renamed(q, old.into(), new.into()) {
+            self.queue_id = orpheus_player::image::queue_id(new.serial, q);
+            self.queue_dirty = true;
+        }
+        if let Some(pl) = self.player.as_mut() {
+            pl.renamed(old, new, (was, self.queue_id), &mut self.store);
+        }
+        player_changed(|p| {
+            if p.file == (FileRef { dir: old.dir, index: old.index }) {
+                p.file = FileRef { dir: new.dir, index: new.index };
+            }
+        });
         self.titles_stale();
     }
 

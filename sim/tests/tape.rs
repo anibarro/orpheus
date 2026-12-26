@@ -144,6 +144,42 @@ fn regress_a_tape_ended_without_a_question() {
     }
 }
 
+/// The same for the Sequencer (found by reading, 2026-12-26): a project
+/// needs the output and the decoder's memory, and making or opening one
+/// ended a tape or a recording without a word.
+#[test]
+fn regress_the_sequencer_ended_a_recording_without_a_question() {
+    use orpheus_apps::seq::SeqService;
+    use orpheus_apps::services::RecorderService;
+    const NEW: &str = "set:seq=on goto:Sequencer wait:50 ok wait:50";
+    const SAVED: &str = "set:seq=on set:seqdemo=1 goto:Sequencer wait:50 down ok wait:50";
+    let records =
+        |s: &AppSim| s.sys.tape().phase == TapePhase::Recording || s.sys.recorder().phase.is_recording();
+    let tape = format!("{ON_AIR} {RECORD} wait:500");
+    for start in [tape.as_str(), "goto:Recorder ok wait:2000 hold:back"] {
+        for keys in [NEW, SAVED] {
+            let mut s = AppSim::new();
+            run(&mut s, &format!("{start} {keys}"));
+            let asked = |s: &AppSim| {
+                assert!(s.shell.dialog_open(), "{start}, {keys}: no question");
+                assert!(records(s) && s.sys.studio().is_none(), "{start}, {keys}");
+            };
+            asked(&s);
+            run(&mut s, "back wait:500");
+            assert!(!s.shell.dialog_open() && records(&s) && s.sys.studio().is_none(), "{keys}: cancelled");
+            run(&mut s, "ok wait:50");
+            asked(&s);
+            run(&mut s, "ok wait:1500 expect-screen:SeqGrid");
+            assert!(!records(&s) && s.sys.studio().is_some(), "{start}, {keys}: agreed");
+        }
+        // The other way round the project gives way, saved: none is open
+        // beside a recording, and Play and the exports need no question.
+        let mut s = AppSim::new();
+        run(&mut s, &format!("{SAVED} ok {start}"));
+        assert!(records(&s) && s.sys.studio().is_none() && !s.sys.seq.studio.dirty(), "{start}");
+    }
+}
+
 /// The same for the Recorder's recording left running behind the menus.
 #[test]
 fn regress_music_ended_a_recording_without_a_question() {

@@ -16,7 +16,8 @@ The first screen lists **New project** ("Beat 1", "Beat 2" …) and the
 saved ones (Menu: Delete project, Settings). A project has 16
 patterns of 1 to 64 steps, eight drum tracks from two kits, a bass and a
 lead synth track, 40–240 BPM and swing of 50–75 %. Projects are kept in
-`/.orpheus/seq/`. Back from the list stops playback.
+`/.orpheus/seq/`. Back from the list stops playback. A recording and a
+project exclude each other: opening one asks "Stop recording?".
 
 ![Projects](../shots/seq_list_dark.png)
 

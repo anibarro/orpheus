@@ -253,6 +253,9 @@ impl SeqListScreen {
         Nav::Stay
     }
 
+    /// Make or open a project, after "Stop recording?": a project needs the
+    /// output and the decoder's memory. Playing and exporting need no
+    /// question of their own: a recording closes the project.
     fn activate<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, i: u32) -> Nav {
         self.give_up = false;
         let w = if i == 0 {
@@ -260,6 +263,9 @@ impl SeqListScreen {
                 cx.ui.toast(self.lang.get(Str::SeqSaveFailed));
                 return Nav::Stay;
             };
+            if !super::end_capture(cx) {
+                return Nav::Stay;
+            }
             autosave(cx.svc);
             cx.svc.seq_request(SeqRequest::New);
             Waiting::New(no)
@@ -267,6 +273,9 @@ impl SeqListScreen {
             let Some(no) = saved_no(cx.svc, i) else { return Nav::Stay };
             if cx.svc.studio().is_some_and(|s| s.open == Some(no)) {
                 return Nav::Push(SEQ_GRID, Arg(0));
+            }
+            if !super::end_capture(cx) {
+                return Nav::Stay;
             }
             autosave(cx.svc);
             cx.svc.seq_request(SeqRequest::Open(no));

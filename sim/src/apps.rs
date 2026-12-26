@@ -533,6 +533,7 @@ impl HostServices {
         if self.seq.here {
             let wanted = self.media.state().source == Source::Playing
                 || self.rec.phase.is_recording()
+                || self.tape.phase.is_on()
                 || self.sound_card.is_on()
                 || self.jack.on()
                 || self.card == CardState::UsbOwned;

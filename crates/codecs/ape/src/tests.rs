@@ -165,6 +165,12 @@ fn refusals() {
     };
     let no = OpenError::Unsupported;
     assert_eq!(with(0, 0), no(Unsupported::NotThisFormat));
+    let mut old = NORMAL.to_vec();
+    old[4..8].copy_from_slice(&[0x6E, 0x0F, 0xA0, 0x0F]);
+    assert_eq!(ins(&old), Err(no(Unsupported::Compression(4000))));
+    let mut arena = std::vec![0u8; arena_for(1)];
+    let e = ApeDecoder::open(&mut SliceSource::new(&old), &mut arena, &HINT).err();
+    assert_eq!(e, Some(no(Unsupported::Compression(4000))));
     assert_eq!(with(4, 3980), no(Unsupported::Encoding));
     assert_eq!(with(4, 3950), no(Unsupported::Encoding));
     assert_eq!(with(52, 4000), no(Unsupported::Compression(4000)));
@@ -232,7 +238,17 @@ mod encoder {
             let v = if r > 0 { 2 * r as u32 - 1 } else { 2 * r.unsigned_abs() };
             let level = self.level[ch];
             let pivot = (level / 32).max(1);
-            let (q, rest) = (v / pivot, v % pivot);
+            let (mut q, mut rest) = (v / pivot, v % pivot);
+            // A sudden loud sample: announced by an escaped 1.
+            let pivot = if q > 1000 {
+                self.symbol(u32::from(range::STARTS[63]), (1 << 16) - u32::from(range::STARTS[63]), 1 << 16);
+                self.symbol(0, 1, 1 << 16);
+                self.symbol(1, 1, 1 << 16);
+                (q, rest) = (v >> 15, v & 0x7FFF);
+                1 << 15
+            } else {
+                pivot
+            };
             let s = q.min(63) as usize;
             let start = u32::from(range::STARTS[s]);
             let end = range::STARTS.get(s + 1).map_or(1 << 16, |&e| u32::from(e));
@@ -457,4 +473,82 @@ fn seeks_in_a_file_with_more_frames_than_entries() {
     f[b] ^= 0x10;
     let out = at(&f, 101 * LEN as u64);
     assert_eq!(out[..], want[2 * 102 * LEN..][..out.len()]);
+}
+
+/// From silence to full scale: numbers that need both ways of writing large
+/// ones.
+#[test]
+fn sudden_loud_samples() {
+    let mut pcm = std::vec![0; 6000];
+    for (i, s) in pcm.iter_mut().enumerate().skip(2000) {
+        *s = match i % 700 {
+            0..100 => 8_388_607 - i as i32,
+            100..200 => -8_388_608 + i as i32,
+            200 => 70_000,
+            _ => 0,
+        };
+    }
+    let want: Vec<i32> = pcm.iter().map(|&s| s << 8).collect();
+    let f = encoder::encode(&pcm, 1000, 6000, false);
+    assert!(decode(&f, 0, 0) == decode(&f, 16 * 1024, 4096));
+    let (_, out, bad) = decode(&f, 0, 0);
+    assert!(bad == 0 && out == want);
+    // Damaged there: at most one report (none if the file ended before it
+    // showed), and never sound of another length.
+    for at in (100..f.len() - 8).step_by(7) {
+        let mut f = f.clone();
+        f[at] ^= 0x55;
+        let (_, out, bad) = decode(&f, 0, 0);
+        assert!(bad <= 1 && out.len() < want.len(), "{at}: {bad}, {}", out.len());
+    }
+}
+
+/// A table that has frame 2 start inside frame 1: after damage there, the
+/// next frame behind the read position is played, which is frame 3.
+#[test]
+fn a_table_that_goes_back() {
+    const LEN: usize = 1200;
+    let pcm = treble(5 * LEN, 2);
+    let want: Vec<i32> = pcm.iter().map(|&s| s << 8).collect();
+    let mut f = encoder::encode(&pcm, 1000, LEN, false);
+    let one = u32::from_le_bytes(f[80..84].try_into().unwrap());
+    f[84..88].copy_from_slice(&(one + 40).to_le_bytes());
+    let (_, out, bad) = decode(&f, 16 * 1024, 4096);
+    assert_eq!(bad, 1);
+    assert!(out[..2 * LEN] == want[..2 * LEN]);
+    assert!(out.ends_with(&want[6 * LEN..]) && out.len() < 9 * LEN);
+}
+
+/// Silent frames hold no codes. The last one's checksum is wrong, which
+/// shows without another byte read: reported, once, whatever follows.
+#[test]
+fn a_silent_last_frame_with_a_bad_checksum() {
+    let pcm = std::vec![0; 6000];
+    let mut f = encoder::encode(&pcm, 1000, 3000, false);
+    f.truncate(76);
+    f[16..20].copy_from_slice(&0u32.to_le_bytes());
+    f[24..28].copy_from_slice(&16u32.to_le_bytes());
+    f[64..68].copy_from_slice(&1u32.to_le_bytes());
+    let mut crc = u32::MAX;
+    (0..9000 * 2).for_each(|_| crc = crc_byte(crc, 0));
+    let last = 5999 / (2 * FRAMES) * 2 * FRAMES;
+    for (sum, tail, bad, n) in [(0, 40, 0, 6000), (1, 40, 1, last), (1, 0, 1, last)] {
+        let mut f = f.clone();
+        for w in [(!crc >> 1 | 1 << 31) ^ sum, 3, 0, 0] {
+            f.extend(w.to_le_bytes());
+        }
+        f.extend(std::vec![b'T'; tail]);
+        let (_, out, errors) = decode(&f, 0, 0);
+        assert_eq!((errors, out.len()), (bad, n), "{sum} {tail}");
+        assert!(out.iter().all(|&s| s == 0));
+    }
+}
+
+/// Nothing in it: a file, of no length.
+#[test]
+fn a_file_without_frames() {
+    let mut f = encoder::encode(&treble(20, 0), 1000, 20, false);
+    f[60..68].fill(0);
+    let (info, out, bad) = decode(&f, 0, 0);
+    assert_eq!((info.frames, out.len(), bad), (Some(0), 0, 0));
 }

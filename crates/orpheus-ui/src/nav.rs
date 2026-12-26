@@ -109,6 +109,9 @@ pub struct UiRequests {
     pub(crate) dialog: Option<DialogSpec>,
     pub(crate) redraw: bool,
     pub(crate) invalidate: bool,
+    /// The dialog is a question before the event ([`UiRequests::ask`]).
+    pub(crate) ask: bool,
+    pub(crate) agreed: bool,
 }
 
 impl UiRequests {
@@ -133,6 +136,24 @@ impl UiRequests {
     /// Open a dialog; the answer arrives as `Event::Ui(UiEvent::Dialog)`.
     pub fn dialog(&mut self, d: DialogSpec) {
         self.dialog = Some(d);
+    }
+
+    /// Ask before doing what this event stands for: true once the user has
+    /// agreed. Until then the dialog opens, and with its second button the
+    /// screen gets the same event again (OK, if it asked on being entered);
+    /// no `UiEvent::Dialog` follows.
+    pub fn ask(&mut self, d: DialogSpec) -> bool {
+        if !self.agreed {
+            self.dialog = Some(d);
+            self.ask = true;
+        }
+        self.agreed
+    }
+
+    /// The event is the one asked about, and the user agreed.
+    #[must_use]
+    pub fn agreed(&self) -> bool {
+        self.agreed
     }
 
     /// Redraw the whole content area on the next frame (`Dirty::All`).

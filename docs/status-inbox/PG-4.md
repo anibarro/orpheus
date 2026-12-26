@@ -232,19 +232,19 @@ common `Run::sort` would have changed the bank several times per row.
 from the order of its functions on the host and the addresses of the image.
 The model's figures; the worst step of each kind, from an empty cache.
 
-| | Its code, lines | 59a2f22f | Now | Budget |
-|---|---|---|---|---|
-| `bconv` EPUB | 64 | 155 | 95 | 60 (110) |
-| `bconv` FB2 | 72 | not traced then | 80 | 60 (110) |
-| `bconv` Markdown, text | 67 | 78 (text) | 75 | 60 (110) |
-| `bscan` | 62 | 142 | 76 | 60 (88) |
-| `bindex` | 55 | 63 | 65 | 60 (70) |
-| `blay`, `bread`, `bwrite` | 16 to 38 | 18 to 44 | 16 to 40 | 60 |
-| Join into Vorbis | 35 | 447 | 47 | 150 |
-| Join into Opus | 52 | 104 | 55 | 150 |
-| Join into M4A | 46 | 47 | 49 | 150 |
-| Join into AAC (ADTS) | 39 | 38 | 44 | 150 |
-| Other joins | 14 to 23 | 16 to 42 | 16 to 42 | 150 |
+| | Its code, lines | 59a2f22f | 4bdb1306 | Merged with 106a796c | Budget |
+|---|---|---|---|---|---|
+| `bconv` EPUB | 64 | 155 | 95 | 109 | 60 (110) |
+| `bconv` FB2 | 72 | not traced then | 80 | 91 | 60 (110) |
+| `bconv` Markdown, text | 67 | 78 (text) | 75 | 86 | 60 (110) |
+| `bscan` | 62 | 142 | 76 | 86 | 60 (88) |
+| `bindex` | 55 | 63 | 65 | 68 | 60 (70) |
+| `blay`, `bread`, `bwrite` | 16 to 38 | 18 to 44 | 16 to 40 | 16 to 39 | 60 |
+| Join into Vorbis | 35 | 447 | 47 | 40 | 150 |
+| Join into Opus | 52 | 104 | 55 | 54 | 150 |
+| Join into M4A | 46 | 47 | 49 | 50 | 150 |
+| Join into AAC (ADTS) | 39 | 38 | 44 | 37 | 150 |
+| Other joins | 14 to 23 | 16 to 42 | 16 to 42 | 16 to 41 | 150 |
 
 * **In brackets**: the exceptions in `tests/per-step/rules.toml`. No place
   gets these steps below 60: their code alone is 55 to 72 lines. The first step
@@ -252,13 +252,22 @@ The model's figures; the worst step of each kind, from an empty cache.
   author's.
 * **What was wrong** was chance, another pair in each image: `ced6deae` 592
   loads for a join into M4A, `5cec0ca5` up to 3,188 for an EPUB step.
+* **The merge** moved the file system's functions, which have no fixed
+  place: 3 to 14 loads more for the steps that write. The conversion of an EPUB
+  is one load below its exception. The traces were recorded anew after the merge,
+  the codecs had changed.
 * **How the order was found**: a search over the order of 13 groups of
   functions at the start of the bank `books` and the lines of two clusters.
-* **Against the player** (fault captures of the device worker, 5cec0ca5): the
-  code of the step itself loads 57 to 61 lines there, 60 to 74 in the model.
-  A step of 236 to 242 loads (ced6deae) is not explained by its own code; one
-  capture shows the UI's task in the middle of a step. No capture holds a
-  whole step.
+* **Against the player** (fault captures of the device worker, 5cec0ca5).
+  For an EPUB with much markup the model gives up to 3,188 loads for a step,
+  `OutBuf` against `On::text`. The player shows the same pair on the same lines,
+  and in 60 s of conversion its longest gaps between two answers were 802, 741
+  and 706 ms with 4,434, 3,981 and 3,792 loads (whatever else ran is in them;
+  288 MHz, nothing playing: an EPUB's conversion waits while a track is loaded).
+  For a plain text beside an MP3 the step's own code loads 57 to 61 lines
+  there, 60 to 74 in the model. No capture holds a whole step.
+* **Not explained**: steps of 236 to 242 loads beside music (ced6deae). One
+  capture shows the UI's task in the middle of a step.
 * The bank's order and the clusters are in `resident.toml` and `hot.toml`; room,
   resident memory and the slot are as before.
 

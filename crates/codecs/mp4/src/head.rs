@@ -95,13 +95,6 @@ pub struct Head {
 
 impl Default for Head {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Head {
-    #[must_use]
-    pub fn new() -> Self {
         Self {
             pos: 0,
             stack: [(Level::File, u64::MAX); DEPTH],
@@ -122,6 +115,13 @@ impl Head {
             smpb: None,
         }
     }
+}
+
+impl Head {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     fn level(&self) -> (Level, u64) {
         self.stack.get(self.depth).copied().unwrap_or((Level::File, u64::MAX))
@@ -130,13 +130,24 @@ impl Head {
     /// Go on from what `src` holds. Never consumes: the caller moves the
     /// read position ([`HeadStep::Goto`]).
     pub fn step(&mut self, src: &dyn ByteSource) -> Result<HeadStep, OpenError> {
+        self.step_some(src, u32::MAX)
+    }
+
+    /// [`Head::step`] over at most `max` boxes (one or more), then
+    /// [`HeadStep::Goto`] the next one, wherever that is: a walk in pieces,
+    /// for a caller with little time at once.
+    pub fn step_some(&mut self, src: &dyn ByteSource, max: u32) -> Result<HeadStep, OpenError> {
         let bad = || OpenError::Unsupported(Unsupported::BadHeader);
+        let stop = self.boxes.saturating_add(max.max(1));
         loop {
             // Leave the boxes that end here.
             while self.depth > 0 && self.pos >= self.level().1 {
                 if self.leave() {
                     return self.finish();
                 }
+            }
+            if self.boxes >= stop {
+                return Ok(HeadStep::Goto(self.pos));
             }
             let len = src.len().unwrap_or(u64::MAX);
             let v = match self.look(src, 8) {
@@ -468,8 +479,10 @@ impl Head {
     }
 }
 
-/// The whole walk over a file held completely in `src` (tests, host tools,
-/// the browser build).
+/// The whole walk over a file held completely in `src` (the browser build).
+///
+/// # Errors
+/// As [`Head::step`]; `BadHeader` if `src` has not all of the file.
 pub fn read_all(src: &mut dyn SeekSource) -> Result<Mp4Track, OpenError> {
     let mut h = Head::new();
     loop {

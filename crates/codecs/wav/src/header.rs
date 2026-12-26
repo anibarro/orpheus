@@ -46,6 +46,7 @@ fn need(n: usize) -> OpenError {
 }
 
 /// Parse the header at the start of `v`. `end`: no more data will come.
+/// (Fields are read with `unwrap_or(0)` where the length was checked.)
 pub(crate) fn parse(v: &View<'_>, end: bool) -> Result<Layout, OpenError> {
     if v.len() < 12 {
         return Err(if end { bad() } else { need(12) });
@@ -117,8 +118,8 @@ fn wav(v: &View<'_>, end: bool) -> Result<Layout, OpenError> {
             }
             return Err(if end { bad() } else { need(off + 8) });
         }
-        let id: [u8; 4] = v.array(off).ok_or_else(bad)?;
-        let size = v.u32_le(off + 4).ok_or_else(bad)?;
+        let id: [u8; 4] = v.array(off).unwrap_or_default();
+        let size = v.u32_le(off + 4).unwrap_or(0);
         let body = off + 8;
         match &id {
             b"fmt " => {
@@ -150,11 +151,11 @@ fn wav(v: &View<'_>, end: bool) -> Result<Layout, OpenError> {
 }
 
 fn wav_fmt(f: &View<'_>) -> Result<Layout, OpenError> {
-    let mut tag = f.u16_le(0).ok_or_else(bad)?;
-    let channels = f.u16_le(2).ok_or_else(bad)?;
-    let rate = f.u32_le(4).ok_or_else(bad)?;
-    let block = u32::from(f.u16_le(12).ok_or_else(bad)?);
-    let mut bits = f.u16_le(14).ok_or_else(bad)?;
+    let mut tag = f.u16_le(0).unwrap_or(0);
+    let channels = f.u16_le(2).unwrap_or(0);
+    let rate = f.u32_le(4).unwrap_or(0);
+    let block = u32::from(f.u16_le(12).unwrap_or(0));
+    let mut bits = f.u16_le(14).unwrap_or(0);
     if tag == 0xFFFE {
         // WAVE_FORMAT_EXTENSIBLE: valid bits, channel mask, sub-format GUID.
         let valid = f.u16_le(18).ok_or_else(bad)?;
@@ -226,8 +227,8 @@ fn aiff(v: &View<'_>, end: bool, aifc: bool) -> Result<Layout, OpenError> {
             }
             return Err(if end { bad() } else { need(off + 8) });
         }
-        let id: [u8; 4] = v.array(off).ok_or_else(bad)?;
-        let size = v.u32_be(off + 4).ok_or_else(bad)?;
+        let id: [u8; 4] = v.array(off).unwrap_or_default();
+        let size = v.u32_be(off + 4).unwrap_or(0);
         let body = off + 8;
         match &id {
             b"COMM" => {
@@ -259,10 +260,10 @@ fn aiff(v: &View<'_>, end: bool, aifc: bool) -> Result<Layout, OpenError> {
 }
 
 fn aiff_comm(c: &View<'_>, aifc: bool) -> Result<Layout, OpenError> {
-    let channels = c.u16_be(0).ok_or_else(bad)?;
-    let frames = c.u32_be(2).ok_or_else(bad)?;
-    let bits = c.u16_be(6).ok_or_else(bad)?;
-    let rate = ext80(c.array(8).ok_or_else(bad)?);
+    let channels = c.u16_be(0).unwrap_or(0);
+    let frames = c.u32_be(2).unwrap_or(0);
+    let bits = c.u16_be(6).unwrap_or(0);
+    let rate = ext80(c.array(8).unwrap_or_default());
     let comp: [u8; 4] = if aifc { c.array(18).ok_or_else(bad)? } else { *b"NONE" };
     let channels = u8::try_from(channels).map_err(|_| OpenError::Unsupported(Unsupported::Channels(255)))?;
     let int = |be: bool| -> Result<Enc, OpenError> {
@@ -307,11 +308,11 @@ fn au(v: &View<'_>, end: bool) -> Result<Layout, OpenError> {
     if v.len() < 24 {
         return Err(if end { bad() } else { need(24) });
     }
-    let off = v.u32_be(4).ok_or_else(bad)?;
-    let size = v.u32_be(8).ok_or_else(bad)?;
-    let encoding = v.u32_be(12).ok_or_else(bad)?;
-    let rate = v.u32_be(16).ok_or_else(bad)?;
-    let channels = v.u32_be(20).ok_or_else(bad)?;
+    let off = v.u32_be(4).unwrap_or(0);
+    let size = v.u32_be(8).unwrap_or(0);
+    let encoding = v.u32_be(12).unwrap_or(0);
+    let rate = v.u32_be(16).unwrap_or(0);
+    let channels = v.u32_be(20).unwrap_or(0);
     if off < 24 {
         return Err(bad());
     }

@@ -759,7 +759,7 @@ pub(super) async fn play_midi(
     mark(30);
     ring.cancel_next();
     ring.shown = None;
-    ring.prepared = None;
+    ring.ahead.clear();
     let Ring { s, file, .. } = ring;
     let file = file.as_mut().ok_or(t!(b"no file"))?;
     let size = file.size();

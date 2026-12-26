@@ -77,7 +77,6 @@ pub struct PacketReader {
     discard: bool,
     gap: bool,
     next_seq: Option<u32>,
-    pending_corrupt: bool,
     skip_completed_next: bool,
 }
 
@@ -101,7 +100,6 @@ impl PacketReader {
             discard: false,
             gap: false,
             next_seq: None,
-            pending_corrupt: false,
             skip_completed_next: false,
         }
     }
@@ -120,12 +118,6 @@ impl PacketReader {
         self.selected
     }
 
-    /// Whether the selected stream's EOS page has been read.
-    #[must_use]
-    pub fn eos_seen(&self) -> bool {
-        self.eos_seen
-    }
-
     /// Forget the page and packet in progress (after the source was moved).
     /// With `skip_completed`, the packets that end on the first page read
     /// next are dropped, so the first packet delivered starts at that page's
@@ -138,7 +130,6 @@ impl PacketReader {
         self.gap = false;
         self.next_seq = None;
         self.eos_seen = false;
-        self.pending_corrupt = false;
         self.skip_completed_next = skip_completed;
     }
 
@@ -223,9 +214,6 @@ impl PacketReader {
                 }
             }
             let Some(cur) = self.cur.as_mut() else {
-                if core::mem::take(&mut self.pending_corrupt) {
-                    return Next::Corrupt;
-                }
                 match sync_page(src) {
                     Sync::Need(n) => return Next::NeedData(n),
                     Sync::End => return Next::End,
@@ -273,23 +261,15 @@ impl PacketReader {
                 return Next::NeedData(want.min(CHECKED_PAGE));
             }
             let dropping = self.discard || cur.skip_completed && cur.seg <= cur.last_end;
-            if let Some(v) = View::peek(src, k) {
-                if !cur.checked {
-                    cur.crc = crc_update(crc_update(cur.crc, v.a), v.b);
-                }
-                if !dropping {
-                    let room = buf.len().saturating_sub(self.len);
-                    let c = k.min(room);
-                    if c > 0
-                        && let Some(dst) = buf.get_mut(self.len..self.len + c)
-                    {
-                        v.copy_to(0, dst);
-                    }
-                    self.len += c;
-                    if c < k {
-                        self.truncated = true;
-                    }
-                }
+            let v = View::of(src).take(k);
+            if !cur.checked {
+                cur.crc = crc_update(crc_update(cur.crc, v.a), v.b);
+            }
+            if !dropping {
+                let c = k.min(buf.len().saturating_sub(self.len));
+                v.copy_to(0, buf.get_mut(self.len..self.len + c).unwrap_or_default());
+                self.len += c;
+                self.truncated |= c < k;
             }
             src.consume(k);
             if !dropping {

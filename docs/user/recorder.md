@@ -8,8 +8,7 @@ on the card. It needs a card. To record the radio, use the
 
 ## The screen
 
-While the app is open the level meter runs, so you can check the level
-before you start. The top line shows the state (Ready, Recording, Paused,
+The level meter runs before you start. The top line shows the state (Ready, Recording, Paused,
 Waiting for sound) and the source (MIC); below
 are the time, the meter with its peak in dB (red when it clips), the
 format and how much recording time the card has left. If the card could
@@ -29,7 +28,8 @@ not keep up, "N dropped" appears instead; WAV files mark the gaps.
 
 Recordings are always saved, also when the card fills up ("Card full ·
 recording saved"); a note names the file. Starting a recording stops the
-music. See also [keys](keys.md).
+music; music or a USB function started while it records asks "Stop
+recording?" first. See also [keys](keys.md).
 
 ## Menu
 

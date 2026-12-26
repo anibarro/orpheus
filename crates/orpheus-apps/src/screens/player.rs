@@ -745,6 +745,9 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             Event::Tick(_) => return Nav::Stay,
             Event::Key(Key::Back, KeyPhase::Up { held: false }) => return Nav::Pop,
             Event::Key(Key::Ok, KeyPhase::Up { held: false }) => {
+                if !super::end_capture(cx) {
+                    return Nav::Stay;
+                }
                 if self.view == V_UP_NEXT {
                     cx.svc.command(PlayerCmd::Jump(p.queue_pos + self.list.focus));
                     self.list = ListView::new();

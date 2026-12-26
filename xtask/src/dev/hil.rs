@@ -70,6 +70,27 @@ fn ring_text(d: &mut Adfu) -> String {
     text
 }
 
+/// `dev results`: [`print_results`], but firmware that runs without a test
+/// is no failure (it leaves the block at "running" as well).
+pub fn show_results(d: &mut Adfu) -> Result<String> {
+    let (r, f, mb) = read_persistent(d)?;
+    let new_fault =
+        f.is_some() && !fault_age(LastReset::from_word(mb.args[2]), &ring_text(d)).starts_with("OLD");
+    let r = r.and_then(|r| r.verdict);
+    match (print_results(d, None), no_test(r, new_fault)) {
+        (Err(_), true) => {
+            Ok("no test has run to its end (none was started, or its image was cut off)".into())
+        }
+        (r, _) => r,
+    }
+}
+
+/// Nothing to report and nothing went wrong: the block says "running", and
+/// no fault belongs to the last starts.
+fn no_test(verdict: Option<Verdict>, new_fault: bool) -> bool {
+    verdict == Some(Verdict::Running) && !new_fault
+}
+
 /// Print the persistent area and return a verdict line (error if no PASS).
 pub fn print_results(d: &mut Adfu, elf: Option<&Path>) -> Result<String> {
     let (r, f, mb) = read_persistent(d)?;
@@ -221,6 +242,17 @@ pub fn run_case(c: &Case) -> Result<String> {
 mod tests {
     use super::*;
     use orpheus_proto::mailbox::Missing;
+
+    /// 2026-12-26: `dev results` of a player that ran its firmware ended
+    /// with "FAILED: Some(Running): running".
+    #[test]
+    fn regress_results_without_a_test_failed() {
+        assert!(no_test(Some(Verdict::Running), false));
+        // A test (or the firmware) that ended in a fault still fails.
+        assert!(!no_test(Some(Verdict::Running), true));
+        assert!(!no_test(Some(Verdict::Fail), false));
+        assert!(!no_test(None, false));
+    }
 
     /// 2026-12-26: `dev results` showed the fault of a test of the day
     /// before without saying that it was old.

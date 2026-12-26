@@ -395,7 +395,7 @@ impl RadioScreen {
         let mut d = DialogSpec::confirm(
             DLG_TAPE_STOP,
             l.get(Str::StopRecQ),
-            l.get(Str::TapeStopText),
+            l.get(super::tape_stop_text(cx.svc)),
             l.get(Str::Cancel),
             l.get(Str::StopBtn),
         );

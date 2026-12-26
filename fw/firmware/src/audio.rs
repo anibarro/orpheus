@@ -2157,7 +2157,7 @@ fn resumed(b: &mut Blk<'_>, chain: &mut orpheus_dsp::Chain) {
         set_paused(false);
         b.last_tick = time::now_us();
         chain.end_pause(media::opts() & media::opt::FADE != 0);
-        media::player_update(|p| p.source = Source::Playing);
+        media::player_changed(|p| p.source = Source::Playing);
     } else {
         b.fading = false;
         chain.fade_in(orpheus_dsp::PAUSE_FADE_MS);
@@ -2254,7 +2254,7 @@ fn after_block(b: &mut Blk<'_>, ring: &mut Ring, srv: &mut Server, samples: usiz
         b.prev_dir = critical_section::with(|cs| media::PLAYER.borrow(cs).borrow().file.dir);
         ring.show_handed();
         let show = b.show;
-        media::player_update(|p| show.apply(p, b.driven));
+        media::player_changed(|p| show.apply(p, b.driven));
     }
     if b.driven {
         b.flow.merge(srv.position(pos));
@@ -2459,7 +2459,7 @@ async fn head(
                     b.pos = at;
                     b.reader_end = false;
                     let (rate, pos) = (b.rate, b.pos);
-                    media::player_update(|p| p.position_ms = ms_at(rate, pos));
+                    media::player_changed(|p| p.position_ms = ms_at(rate, pos));
                 }
                 // The decoder's state is unknown after a failed seek.
                 None => return Some(failed(srv, b.driven, b"seek failed")),
@@ -2516,7 +2516,7 @@ async fn pause(
             out.stop();
         }
         stats_set(0xFFF, if faded { orpheus_dsp::PAUSE_FADE_MS } else { 0 });
-        media::player_update(|p| p.source = Source::Paused);
+        media::player_changed(|p| p.source = Source::Paused);
         save_store(vol, srv, spare).await;
     }
     // TTS-3: the screen reader alone while paused (Music while speaking
@@ -3069,7 +3069,7 @@ async fn play_file(
     // decoder runs (`after_block`).
     let driven = st.track.is_some();
     if !st.gapless {
-        media::player_update(|p| show.apply(p, driven));
+        media::player_changed(|p| show.apply(p, driven));
     }
     // The player's answer to `Opened`: a long file's automatic bookmark
     // (a seek, carried out at the first block).
@@ -3159,7 +3159,7 @@ async fn play_file(
     if join != 0 {
         // A gapless track shorter than two halves: show it anyway.
         ring.show_handed();
-        media::player_update(|p| show.apply(p, driven));
+        media::player_changed(|p| show.apply(p, driven));
     }
     // At the natural end ask the player what comes next: the file read
     // ahead is handed over with the DAC running (gapless), anything else
@@ -3362,7 +3362,7 @@ async fn to_usb(
 ) {
     let Some(vol) = slot.take() else { return };
     crate::state::CARD_READY.store(false, Ordering::Relaxed);
-    media::player_update(|p| p.source = Source::Idle);
+    media::player_changed(|p| p.source = Source::Idle);
     let (card, _) = vol.unmount().await;
     // The pool goes first: the USB task takes it once it has the card.
     // From here to `reclaim` this task has no pool: the ring and the arena
@@ -3464,7 +3464,7 @@ async fn run_player(
     track_clock(0);
     dsp_clock_floor(false);
     STOP.store(false, Ordering::Relaxed);
-    media::player_update(|p| p.source = Source::Idle);
+    media::player_changed(|p| p.source = Source::Idle);
     Apart(save_store(vol, srv, arena)).await;
 }
 

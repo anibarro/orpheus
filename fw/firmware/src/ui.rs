@@ -1432,6 +1432,8 @@ pub async fn ui() {
         match select4(KEYS.receive(), BATTERY.receive(), Timer::after(wait), crate::media::READY.receive())
             .await
         {
+            // Shown by what follows, as after any wake-up.
+            Either4::Fourth(crate::media::tag::PLAYER) => {}
             Either4::Fourth(tag) => {
                 ui.fw.sync(tag);
                 let (first, count) = (ui.fw.browse.first, ui.fw.browse.n);

@@ -156,3 +156,39 @@ fn regress_music_ended_a_recording_without_a_question() {
     assert!(!s.sys.recorder().phase.is_recording());
     assert_eq!(s.sys.player().source, Source::Playing);
 }
+
+/// "Stop recording?" is an informed choice (coordinator's wish, 2026-12-26):
+/// with Partial songs off it says that the song being taped is not kept, in
+/// the Radio's own question and before music, whole in every language and
+/// text size; not with Partial songs on, and not for a plain recording.
+#[test]
+fn the_question_says_what_is_lost() {
+    use orpheus_apps::strings::Str;
+    let said = |script: &str| {
+        let mut s = AppSim::new();
+        run(&mut s, script);
+        assert!(s.shell.dialog_open(), "{script}");
+        s.shell.invalidate();
+        orpheus_ui::trace::start();
+        s.draw();
+        let drawn = orpheus_ui::trace::take();
+        let of = |id| {
+            let words: String =
+                orpheus_apps::services::SystemService::lang(&s.sys).get(id).split(' ').collect();
+            let all: String = drawn.iter().flat_map(|d| d.text.split(' ')).collect();
+            all.contains(&words) && !drawn.iter().any(|d| d.cut && words.ends_with(&d.text.replace(' ', "")))
+        };
+        (of(Str::TapeStopLoses), of(Str::TapeStopText), of(Str::StopRecText))
+    };
+    for partial in [0, 1] {
+        for look in ["lang:latin", "lang:cyrillic", "lang:cjk", "set:0x1001=1"] {
+            for keys in ["hold:ok", "goto:Files down*2 ok ok wait:300 ok"] {
+                let what =
+                    said(&format!("{look} {ON_AIR} {RECORD} set:0x0708={partial} wait:500 {keys} wait:50"));
+                assert_eq!((what.0, what.1), (partial == 0, partial == 1), "{look} {keys} {partial}");
+            }
+        }
+    }
+    let plain = said("goto:Recorder ok wait:2000 hold:back goto:Files down*2 ok ok wait:300 ok wait:50");
+    assert_eq!(plain, (false, false, true));
+}

@@ -81,6 +81,11 @@ fn tone(x: &[f64], fs: f64, near: f64) -> Tone {
     Tone { hz, amp: norm(c).sqrt(), phase: c.0.atan2(c.1), rest: without(x, fs, &[hz], &a) }
 }
 
+/// `x` without its tone near `hz`.
+pub fn rest(x: &[f64], fs: f64, hz: f64) -> Vec<f64> {
+    tone(x, fs, hz).rest
+}
+
 /// Distortion and noise of a tone in the audible band, dB below it; and the
 /// distortion alone (harmonics 2 to 10).
 fn thd_n(t: &Tone, fs: f64) -> (f64, f64) {

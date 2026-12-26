@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::analyse::{Audio, Curve, at, sync};
+use super::analyse::{Audio, at, sync};
 use super::signal::{self, Part};
 use super::wav::Wav;
 
@@ -181,22 +181,6 @@ impl Correction {
         }
         s
     }
-}
-
-/// The response as a curve for the report.
-#[must_use]
-pub fn curves(c: &Correction) -> Vec<Curve> {
-    c.response
-        .iter()
-        .zip(["L", "R"])
-        .map(|(r, ch)| Curve {
-            name: format!("chain {ch}"),
-            x: "Hz".into(),
-            y: "dB".into(),
-            log_x: true,
-            points: r.clone(),
-        })
-        .collect()
 }
 
 #[cfg(test)]

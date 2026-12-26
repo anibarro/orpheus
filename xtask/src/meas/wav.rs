@@ -2,7 +2,9 @@
 //! gigabytes).
 
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+#[cfg(test)]
+use std::io::Cursor;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -39,6 +41,7 @@ impl Wav {
         Self::of(Box::new(f)).with_context(|| p.display().to_string())
     }
 
+    #[cfg(test)]
     pub fn bytes(b: Vec<u8>) -> Result<Wav> {
         Self::of(Box::new(Cursor::new(b)))
     }
@@ -111,6 +114,7 @@ impl Wav {
         Ok(out)
     }
 
+    #[cfg(test)]
     pub fn all(&mut self) -> Result<Vec<Vec<f64>>> {
         self.read(0, self.frames as usize)
     }
@@ -132,6 +136,7 @@ impl Rng {
         (self.0 >> 11) as f64 / (1u64 << 53) as f64 - 0.5
     }
     /// About normal, σ = 1.
+    #[cfg(test)]
     pub fn normal(&mut self) -> f64 {
         (0..12).map(|_| self.uniform()).sum()
     }

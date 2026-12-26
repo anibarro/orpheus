@@ -102,6 +102,7 @@ pub fn band_rms(x: &[f64], fs: f64, lo: f64, hi: f64, weight: impl Fn(f64) -> f6
 }
 
 /// Solve `a · x = b` (small, symmetric, well-conditioned).
+#[allow(clippy::needless_range_loop)] // Matrices: indices as in the formulas.
 fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
     let n = b.len();
     for i in 0..n {
@@ -126,6 +127,7 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
 
 /// Least-squares cosine and sine amplitudes of `freqs` in `x`, with its DC
 /// value taken into account.
+#[allow(clippy::needless_range_loop)] // Matrices: indices as in the formulas.
 pub fn fit(x: &[f64], fs: f64, freqs: &[f64]) -> Vec<C> {
     let m = 2 * freqs.len() + 1;
     let mut a = vec![vec![0.0; m]; m];

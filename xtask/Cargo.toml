@@ -12,6 +12,8 @@ orpheus-host = { path = "../crates/orpheus-host" }
 orpheus-update = { path = "../crates/orpheus-update", features = ["std"] }
 orpheus-pager = { path = "../crates/orpheus-pager", features = ["sim"] }
 orpheus-power = { path = "../crates/orpheus-power" }
+# MEAS-4: the plan file, the log's columns.
+orpheus-meas = { path = "../crates/orpheus-meas" }
 anyhow = "1"
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
 toml = "0.8"
@@ -50,3 +52,6 @@ workspace = true
 [dev-dependencies]
 # U-AUD-15: `jack-measure` on what the engine makes.
 orpheus-jack = { path = "../crates/orpheus-jack" }
+# MEAS-4: `meas run` against the simulated player.
+orpheus-meas = { path = "../crates/orpheus-meas", features = ["sim"] }
+orpheus-fs = { path = "../crates/orpheus-fs", features = ["std"] }

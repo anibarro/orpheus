@@ -2323,7 +2323,9 @@ checked in a linked image (see STATUS), not run on the player.
   which turns it into `other::BOOKS`.
 * **Card work while a track plays**: chores after the listing pieces, one
   kind per `orpheus_books::shelf::Kind` (`job:bwrite`, `bscan`, `bread`,
-  `bconv`, `blay`: each its own measured need), steps while the chore's
+  `bconv`, `blay`, `bindex`: each its own measured need; `bindex`, a sector
+  of the layout's index written, is set aside for ten minutes when one took
+  longer than the PCM ring can hide), steps while the chore's
   budget lasts; no folder made (`Desk::mkdir` off: a folder that exists is
   looked up, a missing one waits for the idle card task — making one zeroes
   a cluster, 256 sectors on the owner's card); no scratch. **Paused**: steps

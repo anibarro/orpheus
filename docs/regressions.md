@@ -160,6 +160,13 @@ then passed with it).
 | AU-6 with M16: the DAC's half interrupt would have wiped the USB sound card's ring, played or not (found by reading, before it ran) | 12-25 | AU-6 | `xtask` `resident::tests::regress_dac_interrupt_wiped_the_sound_cards_ring` (the source); `UAC-2-device.md` step 4 | new |
 | AU-6: 5,916 B of the DSP chain's per-sample code were paged after a function was split; no check saw it | 12-24 | AU-6 | `xtask` `resident::tests::regress_stages_split_off_the_resident_chain_were_paged`, `check-resident` | new |
 | AU-6: 44 patterns of `resident.toml` matched nothing and nothing said so | 12-25 | AU-6 | `xtask` `resident::tests::regress_patterns_that_match_nothing_were_not_reported`, `check-resident` | new |
+| A track that starts with a book open reset the player: chores had no limit before the DAC ran and left thread mode no time | 12-25 | BOOK-1 | `orpheus-audio` `chore::tests::regress_a_chore_before_the_dac_starts_ends`, `regress_chores_leave_thread_mode_its_time` | new |
+| Opus with hybrid frames: 30-40 underruns or a reset; the governor could not raise a clock that left it no time | 12-25 | AU-8 | `orpheus-power` `governor::tests::regress_a_stream_too_heavy_for_its_level_kept_the_governor_from_raising_it` | new |
+| A stream too heavy for its clock level kept thread mode from running: watchdog reset | 12-25 | AU-8 | `orpheus-power` `pace::tests::regress_no_stream_holds_thread_mode_at_any_level` | new |
+| A watchdog reset left nothing in the next start's log | 12-25 | VER-13 | `orpheus-proto` `mailbox::tests::regress_a_watchdog_reset_leaves_a_note` | new |
+| Music lost 30-38 halves while a book was laid out: a "read" step also wrote an index sector, 200 ms and more on this card | 12-25 | BOOK-1 | `orpheus-books` `regress_layout_reads_wrote_the_index_behind_their_back`; `orpheus-audio` `chore::tests::regress_slow_index_writes_are_set_aside_while_music_plays` | new |
+| The developer command `sound` set the playback speed to 0.5x (tests only; the UI publishes the right one) | 12-25 | AU-6 | `orpheus-apps` `settings::tests::regress_sound_test_command_set_half_speed` | new |
+| The WAV decoder was in no code cluster: the clock its files needed changed with every link | 12-25 | PG-4 | `xtask` `pagelink::tests::regress_wav_decoder_in_no_cluster`; `xtask stack --check` (the built layout) | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

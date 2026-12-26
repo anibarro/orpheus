@@ -744,6 +744,12 @@ interleaved in `AnyDecoder::decode`). Clusters `mp3-frame` (11 lines) +
 `play-fill`. Before: `play-block` was 77 lines and its MP3 frame lines
 shared physical lines with the PCM push loop's.
 
+2026-12-25: `play-bits` (2 lines, in the hole before `alac-frame`) holds the
+small functions of every block that had no cluster or lay on the decoders'
+lines, `wav-frame` (7) the WAV decoder. Every decoder's per-block code has a
+cluster clear of `play-pcm` and `play-block`, or a reason in
+`pagelink::DECODERS_ALONE`; `stack --check` looks at the built layout.
+
 ### 3.6 Cold code in the rodata window (PG-2, 2026-11-27)
 
 The code window was full: 124 of its 128 pages, and the speech voice with

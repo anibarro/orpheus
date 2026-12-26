@@ -49,12 +49,17 @@ Each run over the golden scenes, without a player:
 * The quick panel opened and closed over each scene: a time being set was
   lost, Up next forgot its row and the equaliser its band (fixed). Left: a
   picture at full size comes back fitted; the Authenticator's form (off in
-  the firmware) comes back at its first row; the PIN has to be entered again
+  the firmware) comes back at its first row, to be done before it is switched
+  on; the PIN has to be entered again
   on purpose.
 * Large and Extra large text: Infrared and one menu title (fixed).
-* Five themes, three accents: nothing drawn over another; contrast is its
-  own commit. Rotation, lock and screen saver are as 05 says; the saver's
-  clock is too dark in the light themes (with contrast).
+* Five themes, three accents: nothing drawn over another.
+  Rotation, lock and screen saver are as 05 says.
+* Contrast: every text of the golden scenes has 4.5:1 in the five themes, as
+  drawn, and every pairing of the theme with every accent. Before, in Dark:
+  a focused row's value 3.6, "FM"/"MIC" 4.0, red buttons 3.7 and 3.0 with the
+  focus, "Preparing the book" 3.9; the screen saver in the light themes 1.8.
+  Not yet: the Sequencer's grid and keys (with its author).
 * Texts of toasts fit their 48 bytes.
 
 ## Missing translations

@@ -815,7 +815,7 @@ impl<S: Services + ?Sized> Screen<S> for IrSearchScreen {
         let (w, _) = g.size();
         g.fill_role(Rect::new(0, 0, w, CONTENT.h), Role::Bg);
         g.fill_role(Rect::new(0, 0, w, 17), Role::Surface);
-        let (text, dim, accent) = (g.c(Role::Text), g.c(Role::TextDim), g.c(Role::Accent));
+        let (text, dim, accent) = (g.c(Role::Text), g.c(Role::TextDim), g.pal.accent_text());
         g.text_in(4, 13, 12, "◀", FontId::Ui, dim, Align::Left);
         g.text_in(w - 16, 13, 12, "▶", FontId::Ui, dim, Align::Right);
         g.text_in(18, 13, w - 36, set_name(s.set, l), FontId::UiBold, text, Align::Center);

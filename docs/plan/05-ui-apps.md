@@ -2112,10 +2112,13 @@ click.
   text, on-accent, warning, good, a focused row's value, section
   headers, dialog button labels; blends as drawn in RGB565) is at least
   7:1 (WCAG AAA), lowest 7.3:1 and 7.8:1 (`theme::tests::
-  high_contrast_themes_reach_7_to_1`; `contrast_table` prints every
-  theme). Found on the way: in Dark and Light a focused row's value
-  (3.6 / 4.3:1) and a destructive dialog button's unfocused label
-  (3.7:1) are below 4.5:1 (not changed here).
+  high_contrast_themes_reach_7_to_1`; `regress_contrast_table` prints every
+  theme). *The other themes (UI-7):* 4.5:1 for every pairing and accent.
+  Text in the accent colour is `Palette::accent_text` (lifted on dark
+  backgrounds), a focused row's value is as bright as its name, a button
+  that deletes has `danger_text`, with the focus `Bg` on `Warning`. The
+  golden scenes are measured as drawn (`regress_texts_too_faint`); only the
+  Sequencer's grid and keys are fainter still.
 * **Reduced motion** = Animations (`0x0308`) off, as before for the
   marquees, now also: the spinner is a still ring
   (`widgets::misc::draw_spinner`), the paused recorder's dot and the alarm

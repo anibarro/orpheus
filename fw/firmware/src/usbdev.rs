@@ -368,6 +368,13 @@ impl Target for Fw {
         if let Some(rest) = data.strip_prefix(b"drain ") {
             return crate::drain::test_command(rest);
         }
+        // MEAS-2: measurement runs (`arm` and `read`: the card task's).
+        #[cfg(feature = "meas")]
+        if let Some(rest) = data.strip_prefix(b"meas ")
+            && crate::meas::test_command(rest)
+        {
+            return true;
+        }
         // WP-T-8: the PC sampler and the fault log.
         if let Some(rest) = data.strip_prefix(b"prof ") {
             prof_command(rest);

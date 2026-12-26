@@ -543,6 +543,18 @@ pub static REQ: Channel<CriticalSectionRawMutex, Cmd, 2> = Channel::new();
 /// Wakes the writer: bytes arrived or the capture ended.
 static WRITER: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
+/// Nothing but the source and the format: no processing, no split.
+pub fn plain(source: Source, params: Params) -> RecSettings {
+    RecSettings {
+        source,
+        params,
+        chain: orpheus_rec::chain::ChainConfig::default(),
+        gain_db: 0,
+        split_min: 0,
+        monitor: false,
+    }
+}
+
 /// Send a request (the UI: never blocks; a full queue drops it).
 pub fn request(c: Cmd) -> bool {
     REQ.try_send(c).is_ok()
@@ -922,6 +934,10 @@ async fn record(
     if let Some((_, Some(sub))) = dev {
         dir.push("/");
         dir.push(core::str::from_utf8(&sub.b[..usize::from(sub.len)]).unwrap_or(""));
+    }
+    #[cfg(feature = "meas")]
+    if let Some(d) = crate::meas::rec_dir() {
+        dir = Path::of(d.as_str());
     }
     if dev.is_none() {
         vol.set_write_prefix(Some(name::FOLDER));
@@ -1311,14 +1327,7 @@ pub fn test_command(rest: &[u8]) -> bool {
                 }
             }
             let ch = src.channels();
-            let s = RecSettings {
-                source: src,
-                params: Params { rate: 44_100, channels: ch, format: fmt, level: 1 },
-                chain: orpheus_rec::chain::ChainConfig::default(),
-                gain_db: 0,
-                split_min: 0,
-                monitor: false,
-            };
+            let s = plain(src, Params { rate: 44_100, channels: ch, format: fmt, level: 1 });
             let fm_khz = crate::fm::with(|r| {
                 let i = r.info();
                 if matches!(i.phase, orpheus_fm::Phase::Playing) { i.khz } else { 0 }

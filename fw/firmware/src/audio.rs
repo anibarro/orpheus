@@ -1051,6 +1051,12 @@ pub fn dma_frames() -> u32 {
     r.played.wrapping_mul(HALF as u32).wrapping_add(r.at)
 }
 
+/// Time spent decoding and blocks decoded, since the last `play`.
+#[cfg(feature = "meas")]
+pub fn decoded() -> (u32, u32) {
+    (DEC_US.load(Ordering::Relaxed), DEC_N.load(Ordering::Relaxed))
+}
+
 /// Take the headroom low-water mark (reset to "none").
 pub fn take_head_min() -> u32 {
     HEAD_MIN.swap(i32::MAX, Ordering::Relaxed) as u32
@@ -3347,6 +3353,8 @@ pub fn init_chain() {
     // SRAM3, one after the other, before any task runs (here, not in the
     // resident `main`).
     crate::drain::init();
+    #[cfg(feature = "meas")]
+    crate::meas::init();
     crate::sensor::init();
     crate::fm::init();
     crate::rec::init();
@@ -3638,6 +3646,8 @@ pub(crate) async fn drain_flush(vol: &mut Volume<'static, Card>, buf: &mut [u8])
 /// Append what the battery log has due to its file, formatted in `buf`
 /// (2 KiB or more). Nothing before [`drain_prepare`] chose the file.
 pub(crate) async fn drain_flush_rows(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
+    #[cfg(feature = "meas")]
+    crate::meas::flush(vol, buf).await;
     let mut path = [0u8; 64];
     let Some((n, rows, pl)) = crate::drain::begin_write(buf, &mut path) else { return };
     let ok = match path.get(..pl).map(core::str::from_utf8) {
@@ -4718,6 +4728,14 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 continue;
             }
         };
+        #[cfg(feature = "meas")]
+        let mut cmd = cmd;
+        #[cfg(feature = "meas")]
+        let run = cmd.text.starts_with(b"meas ");
+        #[cfg(feature = "meas")]
+        if run && Apart(crate::meas::serve(vol, arena, &mut cmd)).await {
+            continue;
+        }
         let text = core::str::from_utf8(&cmd.text[..cmd.len]).unwrap_or("");
         if text == "release" {
             Apart(hand_over(vol, srv, arena)).await;
@@ -4725,7 +4743,12 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         } else if let Some(arg) = text.strip_prefix("playdir ") {
             // The player's queue on a folder, as Files → OK (in folder
             // order: shuffle off, for repeatable tests).
-            match Apart(resolve_dir(vol, arg.trim())).await {
+            let found = Apart(resolve_dir(vol, arg.trim())).await;
+            #[cfg(feature = "meas")]
+            if run {
+                crate::meas::played(found.is_some(), true);
+            }
+            match found {
                 Some((entry, start)) => {
                     reply(|w| {
                         w.s(t!(b"playdir ok"));
@@ -4756,6 +4779,10 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             }
             let r = select(Apart(play_path(vol, ring, arena, p.trim(), srv)), core::future::pending::<()>())
                 .await;
+            #[cfg(feature = "meas")]
+            if run {
+                crate::meas::played(matches!(r, Either::First(Ok(_))), false);
+            }
             match r {
                 Either::First(Ok(_)) => reply(|w| {
                     w.s(b"played frames=")

@@ -1160,6 +1160,8 @@ impl PlaybackService for Fw {
 /// UI volume 0..=30 to the DAC's digital volume: 1.5 dB per step below
 /// −3 dB at 30, muted at 0.
 pub fn apply_volume(v: u8) {
+    #[cfg(feature = "meas")]
+    let v = crate::meas::volume(v);
     let code = if v == 0 {
         0
     } else {

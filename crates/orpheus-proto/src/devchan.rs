@@ -41,7 +41,7 @@ pub const REQ_UPDATE: u8 = 0x0D;
 #[inline(always)]
 #[must_use]
 pub fn stops_track_first(cmd: &[u8]) -> bool {
-    cmd.starts_with(b"playdir ")
+    cmd.starts_with(b"playdir ") || cmd == b"meas arm" || cmd.starts_with(b"meas read ")
 }
 
 /// Where the demo card tree (`cargo xtask demo-card`) lives on the card:

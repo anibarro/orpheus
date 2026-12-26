@@ -101,3 +101,10 @@ tells how many of 200 looks each saw the card busy after 0/1/10/50/300 ms.
 `stuck` above 0 with `bad=0`: the card needs a command's clocks to let go of
 DAT0, and the busy query has to send CMD13. Then `card bench 16` and
 `msc-bench` with and without the feature.
+
+**Checks** (both parts, at the last code commit): host, golden,
+settings-matrix, site, fmt, clippy (firmware, firmware with all features,
+host with all targets), build, size, check-resident, stack: passed. With
+`card-late`: build and size passed, stack failed as above. Fuzz, 60 s each:
+`books_layout`, `books_convert`, `books_epub`, `books_say`: no finding. The gate
+(`cargo xtask gate`), coverage and everything on the player: not run.

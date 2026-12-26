@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::process::Command;
 
 #[path = "common/epubkit.rs"]
-#[allow(dead_code)]
 mod kit;
 
 use orpheus_books::layout::{self, Metrics, Params};

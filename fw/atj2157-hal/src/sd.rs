@@ -618,6 +618,27 @@ impl Sd {
         self.sent().await
     }
 
+    /// Developer (`open-write`): erase `blocks` blocks at `lba` (CMD32, 33
+    /// and 38; SD Physical Layer 4.3.5: the card erases just these blocks),
+    /// and wait until the card is ready, at most about 20 s.
+    #[cfg(feature = "open-write")]
+    pub async fn erase(&mut self, lba: u32, blocks: u32) -> Result<(), Error> {
+        const ERASE_WR_BLK_START: u8 = 32;
+        const ERASE_WR_BLK_END: u8 = 33;
+        const ERASE: u8 = 38;
+        let last = lba + blocks.max(1) - 1;
+        self.command(ERASE_WR_BLK_START, self.addr(lba), Resp::R1).await?;
+        self.command(ERASE_WR_BLK_END, self.addr(last), Resp::R1).await?;
+        self.command(ERASE, 0, Resp::R1b).await?;
+        for _ in 0..20 {
+            match self.wait_ready().await {
+                Err(Error::Timeout) => {}
+                r => return r,
+            }
+        }
+        Err(Error::Timeout)
+    }
+
     /// The next piece of an open write.
     #[cfg(feature = "open-write")]
     pub async fn next_piece(&mut self, buf: &[u8]) -> Result<(), Error> {

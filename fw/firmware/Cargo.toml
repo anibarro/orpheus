@@ -75,7 +75,7 @@ books = ["orpheus-apps/books"]
 speed = ["orpheus-apps/speed"]
 # Playlists (UI-4b, 05 §7.1): their card work in the card task
 # (`src/playlists.rs`). 25.6 KB of code. Without it the rows are not in the menus
-# (docs/status-inbox/AU-12b.md).
+# (docs/STATUS.md, 2026-12-25, AU-12b).
 playlists = ["orpheus-apps/playlists", "dep:orpheus-playlist"]
 # MP4/M4A and raw AAC files (AU-10). On since PG-4.
 mp4 = ["orpheus-codecs/mp4", "orpheus-library/mp4", "orpheus-meta/mp4"]
@@ -83,14 +83,14 @@ aac = ["mp4", "orpheus-codecs/aac"]
 alac = ["mp4", "orpheus-codecs/alac"]
 # The games' sound effects (GAME-SND, 05 §7.13; `src/audio/effects.rs`):
 # over the music and alone. Off: no room for the code before PG-4
-# (docs/status-inbox/GAME-SND.md: what it needs of each budget), and it has
+# (docs/STATUS.md, 2026-12-25, GAME-SND: what it needs of each budget), and it has
 # not run on a player.
 game-sound = ["orpheus-apps/game-sound"]
 # The Sequencer (SEQ-FW, 05 §7.16; `src/audio/seq.rs`). Off: it has not run
 # on a player (docs/status-inbox/SEQ-FW.md has its bytes and the checks).
 seq = ["orpheus-apps/seq", "dep:orpheus-seq"]
 # The Jack tools (M18: signal generator, peripheral control; `src/jack.rs`).
-# Off: they do not fit beside the rest (docs/status-inbox/JACK-0-1-3.md:
+# Off: they do not fit beside the rest (docs/STATUS.md, 2026-12-25, JACK:
 # what they need of each budget), and they have not run on a player.
 jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
 # The IR remote in the Jack tools (JACK-2; `src/ir.rs`). Off: it needs
@@ -98,7 +98,7 @@ jack = ["orpheus-apps/jack", "dep:orpheus-jack"]
 ir = ["jack", "orpheus-apps/ir"]
 # Accounts typed on the player, rename and passphrases in the Authenticator
 # (OTP-2b, 05 §7.9; the vault's journal sector is always there). Off
-# until the room plan is done; it fits (docs/status-inbox/OTP-2b.md).
+# until the room plan is done; it fits (docs/STATUS.md, 2026-12-25, OTP-2b).
 otp-entry = ["orpheus-apps/otp-entry"]
 # TXT-1 (05 §7.2): names typed on the player: Rename… and New folder….
 names = ["playlists", "orpheus-apps/names"]
@@ -106,7 +106,7 @@ names = ["playlists", "orpheus-apps/names"]
 # speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
 read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]
 # The USB sound card (M16, `src/uac.rs`, 06 §2.7). Off: the resident image
-# has no room for its packet handlers (docs/status-inbox/UAC-1.md has the
+# has no room for its packet handlers (docs/STATUS.md, 2026-12-25, UAC, has the
 # bytes each budget is short of). Build it with
 # `cargo xtask build --features usb-audio`.
 usb-audio = ["orpheus-apps/sound-card", "atj2157-hal/usb-iso", "atj2157-hal/overlay"]
@@ -131,7 +131,7 @@ photos = ["orpheus-apps/photos", "orpheus-img/region"]
 card-late = ["atj2157-hal/late-write", "yoton-bsp/late-write"]
 # Measurement runs with the cable out (M13, MEAS-2, `src/meas.rs`, 07
 # §5.11). Off: a tool, and no room for code until PG-4
-# (docs/status-inbox/MEAS.md has the bytes).
+# (docs/STATUS.md, 2026-12-26, MEAS, has the bytes).
 meas = ["dep:orpheus-meas"]
 
 [lints]

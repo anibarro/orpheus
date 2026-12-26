@@ -1,7 +1,7 @@
 # UI-6b / BT-4 — for the worker with the player: the remote over USB
 
 Built and simulated, **never run on a player**. Needs a firmware with the
-feature `remote` (off today, no room for its code: `UI-6b.md`). Rules as for
+feature `remote` (off today, no room for its code: `docs/STATUS.md`, 2026-12-25, UI-6b). Rules as for
 any firmware install (CLAUDE.md 1, 2, 4, 7).
 
 ## Before: the desktop must ignore the keys
@@ -56,5 +56,5 @@ computer sleeps; after it wakes the first reports are releases.
 **6. The other personalities.** Authenticator typing as in USB-5, card reader
 speed as in 06 §2.4 with this image: same as without the feature.
 
-**7. By hand, on a computer without the rule (owner):** the user checks in
-`UI-6b.md`.
+**7. By hand, on a computer without the rule (owner):** user check 52
+in `docs/USER-CHECKS.md`.

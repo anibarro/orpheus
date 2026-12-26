@@ -514,9 +514,8 @@ Should eight halves be lost all the same it goes one step lower, and only at
   15 % aimed at; Opus runs at 144 MHz or more). Keeping whole samples left
   9.9 ms (voices below 100 Hz up to 8 dB rougher), half the side again gained
   1 dB at 75 Hz for half the stereo bandwidth.
-* **Feature `speed`** of the firmware is **off by default** until PG-4 is
-  in (2026-12-25): with read aloud and RAM-1 the room for code falls below
-  its floor (sizes in docs/status-inbox/AU-6.md). Without it the menus do
+* **Feature `speed`** of the firmware is on by default since PG-4 (2026-12-25).
+  Without it the menus do
   not offer Speed; the simulator and the web player have it. The fades and
   the silence after an underrun do not depend on it. `cargo clippy -p
   firmware --features speed` keeps it building.

@@ -1,7 +1,7 @@
 # UAC-2/3/4 — for the worker with the player: the sound card in the firmware
 
 Built and simulated, **never run on a player**. It needs a firmware with the
-feature `usb-audio`, which is over budget today (`UAC-1.md` has the bytes);
+feature `usb-audio`, which is over budget today (`docs/STATUS.md`, 2026-12-25, UAC, has the bytes);
 run this once RAM-1 has made room. Rules as for any firmware install
 (CLAUDE.md 1, 2, 4, 7).
 

@@ -547,8 +547,8 @@ pause/skip, seek step, speed, EQ, balance, bass, crossfeed, channel mode
   track's own time; a gapless join stays gapless. A MIDI file, and one
   whose decoder leaves the stretch no memory (04 §5.1 lists them), play at 1×
   and the row then shows 1.0× (`PlayerState::fixed_speed`). In the firmware
-  Speed is its feature `speed`, off by default until PG-4 (04 §5.1): the
-  player does not offer it yet. A track whose decoder does not keep up goes on
+  Speed is its feature `speed`, on since PG-4 (04 §5.1).
+  A track whose decoder does not keep up goes on
   at the nearest lower speed that works, with a notice ("Too fast, now 1.5×"),
   and the row shows that speed (`PlayerState::max_speed`; DSP-96). One whose
   sample rate asks too much is skipped with "Sample rate too high".
@@ -599,7 +599,7 @@ point of the change. Swapping two UI elements."
   state, queue place, album, times).
 
 **As built (UI-4b, 2026-12-25; host, simulator; in the firmware the feature
-`playlists`, on since PG-4, not run on the player; formats, storage and card work: 04 §6.6).**
+`playlists`, on since PG-4, run on the player 2026-12-25; formats, storage and card work: 04 §6.6).**
 
 * **Root list** in the order above (Folders now before Recently added).
   Playlists and Folders need no library.

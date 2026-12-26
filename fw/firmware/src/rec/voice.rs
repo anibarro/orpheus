@@ -379,6 +379,8 @@ impl Mode {
                             }
                             Cmd::Start { .. } | Cmd::Tape(..) => {}
                             // Its UI side asks again while it has mail.
+                            #[cfg(feature = "seq")]
+                            Cmd::Seq => {}
                             #[cfg(feature = "jack")]
                             Cmd::Jack => {}
                             #[cfg(feature = "usb-audio")]

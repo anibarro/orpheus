@@ -47,11 +47,11 @@ Each run over the golden scenes, without a player:
 
 * Every key on up to six scenes a screen: no dead key costs a function.
 * The quick panel opened and closed over each scene: a time being set was
-  lost, Up next forgot its row and the equaliser its band (fixed). Left: a
-  picture at full size comes back fitted; the Authenticator's form (off in
-  the firmware) comes back at its first row, to be done before it is switched
-  on; the PIN has to be entered again
-  on purpose.
+  lost, Up next forgot its row and the equaliser its band, a
+  picture at full size came back fitted (all fixed). Left: the
+  Authenticator's form (off in the firmware) comes back at its first row, to
+  be done before it is switched on; the PIN has to be entered again on
+  purpose.
 * Large and Extra large text: Infrared and one menu title (fixed).
 * Five themes, three accents: nothing drawn over another.
   Rotation, lock and screen saver are as 05 says.

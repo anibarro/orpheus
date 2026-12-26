@@ -244,6 +244,10 @@ function = "<orpheus_codec_ape::ApeDecoder>::load"
 reason = "at the start of a file, while the seek table is read (`Phase::Table`)"
 
 [[rare]]
+function = "orpheus_codec_mp3::parse_heads_behind"
+reason = "once per file, where the Info tag's count ends and the file goes on (files joined with `cat`)"
+
+[[rare]]
 function = "orpheus_ogg::sync_page"
 reason = "once per Ogg page (some 50 packets of Speex)"
 

@@ -374,6 +374,110 @@ fn regress_tags_in_the_stream_cost_no_sound() {
     }
 }
 
+/// VER-2, 2026-12-26: of files joined with `cat` only the first one was
+/// played, up to the count in its Info tag. All of them are now, with their
+/// tags stepped over; the first one's sound is exactly what it is alone.
+#[test]
+fn regress_joined_files_ended_with_the_first() {
+    let (one, all, _) = decode_all(SINE, 0);
+    let (_, audio) = sine_parts();
+    // The parts behind the first: their Info frames are silence.
+    let part = SINE[audio..].repeat(20);
+    let mut id3v1 = b"TAG".to_vec();
+    id3v1.resize(128, 0);
+    let mut id3v2 = b"ID3\x03\x00\x00\x00\x00\x03\x10".to_vec();
+    id3v2.extend(&SINE[audio..audio + 400]);
+    let mut covers = ape(60_000, 0xA000_0000);
+    covers.extend(std::vec![0xFFu8; 60_000 - 32]);
+    covers.extend(ape(60_000, 0x8000_0000));
+    let (_, behind, _) = decode_all(&part, 0);
+    for between in [&[][..], &id3v1, &id3v2, &covers, &[id3v1.clone(), id3v2.clone()].concat()] {
+        let mut f = SINE.to_vec();
+        f.extend(between);
+        f.extend(&part);
+        f.extend(&id3v1);
+        for ring in [0, 1000, 3000, 8192] {
+            let (_, pcm, corrupt) = decode_all(&f, ring);
+            assert_eq!(corrupt, 0, "ring {ring}");
+            assert!(pcm[..all.len()] == all, "ring {ring}: the first part");
+            assert_eq!(pcm.len(), all.len() + behind.len(), "ring {ring}");
+            // (The first frames blend with what was before them.)
+            assert!(pcm[all.len() + 3 * 1152..] == behind[3 * 1152..], "ring {ring}: the others");
+        }
+    }
+    // Whole files: about as long as shown, and a place in the third is found.
+    let f = SINE.repeat(20);
+    let mut src = SliceSource::ring(&f, 4096);
+    let mut arena = std::vec![0u8; ARENA];
+    let (mut d, info) = Mp3Decoder::open(&mut src, &mut arena, &ContainerInfo::default()).unwrap();
+    let (_, pcm, corrupt) = decode_all(&f, 4096);
+    assert_eq!(corrupt, 0);
+    let shown = info.frames.unwrap() as usize;
+    assert!(
+        shown > 19 * one.frames.unwrap() as usize && shown.abs_diff(pcm.len()) < pcm.len() / 4,
+        "{shown}"
+    );
+    // Info frames are silence, not noise.
+    assert!(pcm.iter().all(|s| i32::from(*s).abs() < 6000));
+    let target = 40_000u64;
+    while let SeekStep::NeedData(_) = d.seek(&mut src, target).unwrap() {
+        src.refill();
+    }
+    let mut got = Vec::new();
+    loop {
+        match d.decode(&mut src).unwrap() {
+            Step::Pcm(PcmBlock::I16(s)) => got.extend_from_slice(s),
+            Step::NeedData(_) => src.refill(),
+            _ => break,
+        }
+    }
+    // The same sound to the end; places count the first part's padding.
+    assert!(got.len() > 200_000 && pcm.ends_with(&got[..]), "{}", got.len());
+    let early = pcm.len() - got.len();
+    assert!(target as usize - early < 1152, "{early}");
+}
+
+/// What lies behind a file and is not sound stays silent, however long it
+/// is, and the end stays exact.
+#[test]
+fn nothing_behind_the_count_is_played() {
+    let (one, all, _) = decode_all(SINE, 0);
+    let (_, audio) = sine_parts();
+    let mut noise = Vec::new();
+    let mut x = 1u32;
+    while noise.len() < 400_000 {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        noise.push((x >> 24) as u8);
+    }
+    let len = MpegHeader::parse(SINE[audio..audio + 4].try_into().unwrap()).unwrap().frame_len(0) as usize;
+    // Single headers, each with something else where the next should be.
+    let mut lone = Vec::new();
+    for k in 0..300 {
+        lone.extend(&SINE[audio..audio + 4]);
+        lone.extend(std::vec![k as u8 & 0x7F; len + 1]);
+    }
+    // Three frames in a row are not enough, and those of another rate none.
+    let three = [&SINE[audio..audio + 3 * len], &std::vec![0; 20_000][..]].concat();
+    let mut cover = ape(100_000, 0xA000_0000);
+    cover.extend(SINE[audio..].repeat(60).iter().take(100_000 - 32));
+    cover.extend(ape(100_000, 0x8000_0000));
+    let other = silent().repeat(60);
+    let small = SINE[audio..audio + 500].to_vec();
+    let mut other_rate = other.clone();
+    other_rate.chunks_mut(417).for_each(|f| f[2] = 0x94);
+    for behind in
+        [noise, lone, three, cover, other_rate, small, std::vec![0; 50_000], std::vec![0xFF; 50_000]]
+    {
+        let mut f = SINE.to_vec();
+        f.extend(&behind);
+        for ring in [0, 1000, 8192] {
+            let (info, pcm, _) = decode_all(&f, ring);
+            assert!(pcm == all, "{:?} ring {ring}: {} samples", &behind[..8], pcm.len());
+            assert_eq!(info.delay, one.delay);
+        }
+    }
+}
+
 /// A tag that says it is longer than the file, or than any tag.
 #[test]
 fn tags_with_a_wrong_length() {

@@ -242,6 +242,8 @@ then passed with it).
 | Authenticator: a failed rewrite of the attempt bitmap showed "unlocked" with no code readable, and no PIN was taken until the next start | 12-26 | VER-2 | `orpheus-otp` `tests/faults.rs::regress_failed_compaction_reads_the_vault_again` | new |
 | Authenticator: the service would have set up a new vault over one of newer firmware or one that could not be read (no screen offered it) | 12-26 | VER-2 | `orpheus-otp` `service::tests::regress_set_up_over_a_vault_that_did_not_load` | new |
 | Ogg Vorbis with a page missing: between two pages that both began in the middle of a packet, halves of two packets were decoded as one (noise), and a rest without its beginning was taken for a packet | 12-26 | VER-2 | `orpheus-ogg` `tests::ranges::regress_a_missing_page_costs_its_packets_only`, `orpheus-codec-vorbis` `tests::regress_a_missing_page_is_a_gap_not_noise` | new |
+| MP3 files joined with `cat` ended where the first one's Info tag counts to | 12-26 | VER-2 | `orpheus-codec-mp3` `tests::regress_joined_files_ended_with_the_first` | new |
+| Library: 0:00 for an MP3 whose Info tag counts 0 frames; a file with frame checksums taken for one of constant rate; joined files with the length of the first | 12-26 | VER-2 | `orpheus-meta` `length::tests::regress_mpeg_lengths_the_decoder_knew_better` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

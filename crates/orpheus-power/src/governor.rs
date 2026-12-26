@@ -256,6 +256,13 @@ pub fn raise_for_floor(mode: PowerMode, current: Level, floor: Level) -> Option<
     (mode == PowerMode::Auto && current < floor).then_some(floor)
 }
 
+/// The highest level the clock can be raised to in `mode` under `cap`:
+/// what a recording may count on (`orpheus_rec::load::fitted`).
+#[must_use]
+pub fn highest(mode: PowerMode, cap: Level) -> Level {
+    capped(if mode == PowerMode::Saver { peripheral_min(periph::ALWAYS) } else { Level::Max }, cap)
+}
+
 /// A playback loop that has run this long (µs) without waiting for the DAC
 /// cannot keep up at the current level ([`stuck`]). Longer than the
 /// longest block's decode (FLAC: 57 ms of a 93-ms block at Base).
@@ -691,6 +698,9 @@ mod tests {
         assert_eq!(raise_for_floor(PowerMode::Auto, Max, High), None, "never down");
         assert_eq!(raise_for_floor(PowerMode::Saver, Low, Max), None, "Battery saver");
         assert_eq!(raise_for_floor(PowerMode::High, Max, Max), None);
+        assert_eq!(highest(PowerMode::Auto, Max), Max);
+        assert_eq!(highest(PowerMode::High, Turbo), Turbo);
+        assert_eq!(highest(PowerMode::Saver, Max), Low);
     }
 
     /// PWR-5: with the screen off the UI does not draw; whatever moderate

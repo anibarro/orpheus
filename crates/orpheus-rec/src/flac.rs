@@ -8,18 +8,24 @@
 //! |---|---|---|
 //! | 0 | none (left, right) | ≤ 3 |
 //! | 1 | best of L/R, L/S, S/R, M/S by estimate | ≤ 4 |
-//! | 2 | as 1 | ≤ 6 |
+//! | 2 | as 1 | ≤ 5 |
 //!
 //! Each subframe is the cheapest of CONSTANT, FIXED order 0–4 (order by
-//! the sum of absolute residuals, Rice parameters per partition by
-//! estimate, the total counted exactly) and VERBATIM, so a frame is never
-//! larger than [`max_frame_bytes`].
+//! the sum of absolute residuals, Rice parameters per partition by an
+//! estimate that is never below the size) and VERBATIM, so a frame is
+//! never larger than [`max_frame_bytes`].
+//!
+//! The encoder runs in the player's card task while it records, so its
+//! time counts (REC-FIX, 2026-12-26: stereo needed more than the clock
+//! gives). Three passes over a block: the stereo mode from the residuals
+//! of order 2, then for each of the two channels one that sums all five
+//! orders' residuals per partition, and one that writes.
 //!
 //! The stream header ([`HEADER_LEN`] bytes: `fLaC` and STREAMINFO) is
 //! written first with the counts so far and rewritten in place as the file
 //! grows; the MD5 field stays zero ("not computed", allowed by the RFC).
 
-use crate::bits::{BitWriter, crc8, crc16, zigzag};
+use crate::bits::{BitWriter, crc8, crc16};
 
 /// Frames per FLAC block.
 pub const BLOCK: usize = 1152;
@@ -28,7 +34,11 @@ pub const HEADER_LEN: usize = 42;
 /// Highest level.
 pub const MAX_LEVEL: u8 = 2;
 
-const MAX_PORDER: [u32; 3] = [3, 4, 6];
+const MAX_PORDER: [u32; 3] = [3, 4, 5];
+/// Partitions at the highest order.
+const PARTS: usize = 1 << MAX_PORDER[2];
+/// Samples taken out of the block at a time.
+const RUN: usize = 72;
 const MAX_K: u32 = 14;
 const BPS: u32 = 16;
 
@@ -40,58 +50,38 @@ pub const fn max_frame_bytes(channels: u8) -> usize {
     16 + ch * (1 + (BLOCK * 17).div_ceil(8)) + 2
 }
 
-/// Where a subframe's samples come from.
+/// Where a subframe's samples come from: `(left · a + right · b) >> shift`
+/// (one path for all of them).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Chan {
-    Ch(usize),
-    Mid,
-    Side,
+struct Chan {
+    a: i32,
+    b: i32,
+    shift: u32,
+    bps: u32,
 }
 
-impl Chan {
-    const fn bps(self) -> u32 {
-        match self {
-            Chan::Side => BPS + 1,
-            _ => BPS,
+const LEFT: Chan = Chan { a: 1, b: 0, shift: 0, bps: BPS };
+const RIGHT: Chan = Chan { a: 0, b: 1, shift: 0, bps: BPS };
+const MID: Chan = Chan { a: 1, b: 1, shift: 1, bps: BPS };
+const SIDE: Chan = Chan { a: 1, b: -1, shift: 0, bps: BPS + 1 };
+
+/// Channel `c` of `pcm` (whole frames of `ch` samples) into `out`; the
+/// samples taken.
+#[inline(never)]
+fn take<'a>(pcm: &[i16], ch: usize, c: Chan, out: &'a mut [i32; RUN]) -> &'a mut [i32] {
+    let n = if ch == 1 {
+        for (d, &s) in out.iter_mut().zip(pcm) {
+            *d = i32::from(s);
         }
-    }
-}
-
-#[inline]
-fn sample(pcm: &[i16], ch: usize, c: Chan, i: usize) -> i32 {
-    let at = |k: usize| i32::from(pcm.get(i * ch + k).copied().unwrap_or(0));
-    match c {
-        Chan::Ch(k) => at(k),
-        Chan::Mid => (at(0) + at(1)) >> 1,
-        Chan::Side => at(0) - at(1),
-    }
-}
-
-/// Fixed-predictor residual of order `o` from the sample `x` and the four
-/// before it (`h[0]` = x[i−1] …).
-#[inline]
-fn fixed(o: u32, x: i32, h: &[i32; 4]) -> i32 {
-    match o {
-        0 => x,
-        1 => x - h[0],
-        2 => x - 2 * h[0] + h[1],
-        3 => x - 3 * h[0] + 3 * h[1] - h[2],
-        _ => x - 4 * h[0] + 6 * h[1] - 4 * h[2] + h[3],
-    }
-}
-
-/// Call `f(i, residual)` for `i` in `order..n`, in order: one pass, no
-/// buffer.
-#[inline]
-fn residuals(pcm: &[i16], ch: usize, c: Chan, order: u32, n: usize, mut f: impl FnMut(usize, i32)) {
-    let mut h = [0i32; 4];
-    for i in 0..n {
-        let x = sample(pcm, ch, c, i);
-        if i >= order as usize {
-            f(i, fixed(order, x, &h));
+        pcm.len()
+    } else {
+        let (frames, _) = pcm.as_chunks::<2>();
+        for (d, &[l, r]) in out.iter_mut().zip(frames) {
+            *d = (i32::from(l) * c.a + i32::from(r) * c.b) >> c.shift;
         }
-        h = [x, h[0], h[1], h[2]];
-    }
+        frames.len()
+    };
+    &mut out[..n.min(RUN)]
 }
 
 /// How one subframe will be coded.
@@ -99,138 +89,215 @@ fn residuals(pcm: &[i16], ch: usize, c: Chan, order: u32, n: usize, mut f: impl 
 enum Plan {
     Constant(i32),
     Verbatim,
-    Fixed { order: u32, porder: u32, ks: [u8; 64] },
+    Fixed { order: u32, porder: u32, ks: [u8; PARTS] },
 }
 
-/// A chosen plan and its exact size in bits.
-#[derive(Clone, Copy, Debug)]
-struct Choice {
-    plan: Plan,
-    bits: u64,
-}
-
-/// Best Rice parameter for `count` values summing to `sum` (estimate).
-fn best_k(sum: u64, count: u64) -> (u32, u64) {
-    let mut best = (0, u64::MAX);
-    for k in 0..=MAX_K {
-        let bits = count * (u64::from(k) + 1) + (sum >> k);
-        if bits < best.1 {
-            best = (k, bits);
-        }
+/// Best Rice parameter for `count` values summing to `sum`, and the bits
+/// they take at most (`Σ (u >> k) ≤ (Σ u) >> k`).
+fn best_k(sum: u32, count: u32) -> (u32, u32) {
+    let mut k = 0;
+    // One more costs `count` bits and halves the rest.
+    while k < MAX_K && (sum >> k) - (sum >> (k + 1)) > count {
+        k += 1;
     }
-    best
+    (k, count * (k + 1) + (sum >> k))
 }
 
-/// Partition of frame `i` at partition order `p` (partitions of `n >> p`).
-#[inline]
-const fn part_of(i: usize, n: usize, p: u32) -> usize {
-    i / (n >> p)
+/// The absolute residuals of the five orders, summed per partition; at
+/// most 16 · 65,535 each, so a block's sum fits (and its double).
+struct Sums {
+    parts: [[u32; 5]; PARTS],
+    /// Of the first four samples, which not every order predicts.
+    warm: [u32; 5],
+    /// Every sample is the first.
+    constant: bool,
 }
 
-/// Plan one subframe of `n` frames from channel `c`.
-fn plan(pcm: &[i16], ch: usize, n: usize, c: Chan, max_porder: u32) -> Choice {
-    let bps = c.bps();
-    let verbatim = Choice { plan: Plan::Verbatim, bits: 8 + n as u64 * u64::from(bps) };
-    let first = sample(pcm, ch, c, 0);
-    // Order by the sum of absolute residuals over the frames every order
-    // predicts (from 4 on); constant if every sample is the first.
-    let mut sums = [0u64; 5];
-    let mut constant = true;
-    let mut h = [0i32; 4];
-    for i in 0..n {
-        let x = sample(pcm, ch, c, i);
-        constant &= x == first;
-        if i >= 4 {
-            for (o, s) in sums.iter_mut().enumerate() {
-                *s += u64::from(fixed(o as u32, x, &h).unsigned_abs());
+/// One pass over channel `c`: `1 << pmax` partitions, each longer than 4.
+fn sums(pcm: &[i16], ch: usize, c: Chan, len: usize) -> Sums {
+    let mut s = Sums { parts: [[0; 5]; PARTS], warm: [0; 5], constant: true };
+    let mut buf = [0i32; RUN];
+    // The last sample and its differences.
+    let mut d = [0i32; 4];
+    let mut first = 0;
+    for (q, (part, sum)) in pcm.chunks(len * ch).zip(&mut s.parts).enumerate() {
+        for (j, run) in part.chunks(RUN * ch).enumerate() {
+            let mut xs = &*take(run, ch, c, &mut buf);
+            if q == 0 && j == 0 {
+                let (head, rest) = xs.split_at(xs.len().min(4));
+                xs = rest;
+                first = head.first().copied().unwrap_or(0);
+                for (i, &x) in head.iter().enumerate() {
+                    s.constant &= x == first;
+                    let e1 = x - d[0];
+                    let e2 = e1 - d[1];
+                    let e3 = e2 - d[2];
+                    d = [x, e1, e2, e3];
+                    for (w, v) in s.warm.iter_mut().zip(d).take(i + 1) {
+                        *w += v.unsigned_abs();
+                    }
+                }
             }
+            add(xs, &mut d, sum);
         }
-        h = [x, h[0], h[1], h[2]];
     }
-    if constant {
-        return Choice { plan: Plan::Constant(first), bits: 8 + u64::from(bps) };
+    s.constant &= d[0] == first && s.parts.iter().all(|p| p[1] == 0);
+    s
+}
+
+/// The five orders' absolute residuals of `xs` added to `sum`.
+#[inline(never)]
+fn add(xs: &[i32], d: &mut [i32; 4], sum: &mut [u32; 5]) {
+    let [mut p0, mut p1, mut p2, mut p3] = *d;
+    let [mut s0, mut s1, mut s2, mut s3, mut s4] = *sum;
+    for &x in xs {
+        let e1 = x - p0;
+        let e2 = e1 - p1;
+        let e3 = e2 - p2;
+        let e4 = e3 - p3;
+        (p0, p1, p2, p3) = (x, e1, e2, e3);
+        s0 += x.unsigned_abs();
+        s1 += e1.unsigned_abs();
+        s2 += e2.unsigned_abs();
+        s3 += e3.unsigned_abs();
+        s4 += e4.unsigned_abs();
     }
-    let order = (0..5u32).filter(|&o| (o as usize) < n).min_by_key(|&o| sums[o as usize]).unwrap_or(0);
-    // Partition order: n divisible by 2^p and partitions longer than the
+    *d = [p0, p1, p2, p3];
+    *sum = [s0, s1, s2, s3, s4];
+}
+
+/// Plan one subframe: channel `c` of `pcm`, `n` frames.
+#[inline(never)]
+fn plan(pcm: &[i16], ch: usize, n: usize, c: Chan, max_porder: u32) -> Plan {
+    // Partition order: n divisible by 2^p and partitions longer than any
     // order.
     let mut pmax = max_porder;
-    while pmax > 0 && (n % (1 << pmax) != 0 || (n >> pmax) <= order as usize) {
+    while pmax > 0 && (n % (1 << pmax) != 0 || (n >> pmax) <= 4) {
         pmax -= 1;
     }
-    if n <= order as usize {
-        return verbatim;
+    let mut s = sums(pcm, ch, c, n >> pmax);
+    if s.constant {
+        return Plan::Constant(((i32::from(pcm[0]) * c.a) + i32::from(pcm[ch - 1]) * c.b) >> c.shift);
     }
-    // Zigzag sums per partition at `pmax`.
-    let mut level = [0u64; 64];
-    residuals(pcm, ch, c, order, n, |i, r| {
-        if let Some(s) = level.get_mut(part_of(i, n, pmax)) {
-            *s += u64::from(zigzag(r));
-        }
-    });
-    // The best partition order by estimate, merging pairs going down.
-    let mut best: Option<(u32, u64, [u8; 64])> = None;
+    if n <= 4 {
+        return Plan::Verbatim;
+    }
+    // Order by the sum over the frames every order predicts (from 4 on).
+    let total = |o: usize| s.parts.iter().map(|p| p[o]).sum::<u32>();
+    let order = (0..5).min_by_key(|&o| total(o)).unwrap_or(0);
+    s.parts[0][order] += s.warm[order];
+    // The best partition order by estimate, merging pairs going down. (A
+    // zigzagged residual is at most twice the absolute one.)
+    let mut best = (0, u32::MAX, [0u8; PARTS]);
     for p in (0..=pmax).rev() {
         let parts = 1usize << p;
-        let len = n >> p;
-        let mut ks = [0u8; 64];
-        let mut bits = 0u64;
-        for (q, k_out) in ks.iter_mut().enumerate().take(parts) {
-            let count = if q == 0 { len - order as usize } else { len } as u64;
-            let (k, b) = best_k(level[q], count);
+        let mut ks = [0u8; PARTS];
+        let mut bits = 0;
+        for (q, (k_out, part)) in ks.iter_mut().zip(&s.parts).enumerate().take(parts) {
+            let count = (n >> p) - if q == 0 { order } else { 0 };
+            let (k, b) = best_k(2 * part[order], count as u32);
             *k_out = k as u8;
             bits += 4 + b;
         }
-        if best.is_none_or(|(_, b, _)| bits < b) {
-            best = Some((p, bits, ks));
+        if bits < best.1 {
+            best = (p, bits, ks);
         }
-        if p > 0 {
-            for q in 0..parts / 2 {
-                level[q] = level[2 * q] + level[2 * q + 1];
-            }
+        for q in 0..parts / 2 {
+            s.parts[q][order] = s.parts[2 * q][order] + s.parts[2 * q + 1][order];
         }
     }
-    let Some((porder, _, ks)) = best else { return verbatim };
-    // Exact size of the residual with those parameters.
-    let mut bits = 8 + u64::from(order) * u64::from(bps) + 2 + 4 + 4 * (1u64 << porder);
-    residuals(pcm, ch, c, order, n, |i, r| {
-        let k = ks.get(part_of(i, n, porder)).copied().unwrap_or(0);
-        bits += u64::from(zigzag(r) >> k) + 1 + u64::from(k);
-    });
-    if bits < verbatim.bits { Choice { plan: Plan::Fixed { order, porder, ks }, bits } } else { verbatim }
+    let (porder, bits, ks) = best;
+    // (Both have the byte of the type before them.)
+    if order as u32 * c.bps + 2 + 4 + bits < n as u32 * c.bps {
+        Plan::Fixed { order: order as u32, porder, ks }
+    } else {
+        Plan::Verbatim
+    }
+}
+
+/// The channel assignment for a stereo block by the residuals of order 2
+/// (a side channel's are the difference of the two others').
+#[inline(never)]
+fn stereo(pcm: &[i16]) -> (u32, [Chan; 2]) {
+    let (frames, _) = pcm.as_chunks::<2>();
+    let [mut l1, mut l2, mut r1, mut r2] = [0i32; 4];
+    let [mut sl, mut sr, mut sm, mut ss] = [0u32; 4];
+    for &[l, r] in frames {
+        let (l, r) = (i32::from(l), i32::from(r));
+        let (dl, dr) = (l - l1, r - r1);
+        let (el, er) = (dl - l2, dr - r2);
+        (l1, l2, r1, r2) = (l, dl, r, dr);
+        sl += el.unsigned_abs();
+        sr += er.unsigned_abs();
+        sm += (el + er).unsigned_abs();
+        ss += (el - er).unsigned_abs();
+    }
+    let n = frames.len() as u32;
+    let [l, r, m, s] = [2 * sl, 2 * sr, sm, 2 * ss].map(|x| best_k(x, n).1);
+    let options = [
+        (l + r, 1, [LEFT, RIGHT]),
+        (l + s, 8, [LEFT, SIDE]),
+        (s + r, 9, [SIDE, RIGHT]),
+        (m + s, 10, [MID, SIDE]),
+    ];
+    let (_, code, chans) = options.into_iter().min_by_key(|o| o.0).unwrap_or(options[0]);
+    (code, chans)
 }
 
 fn write_subframe(w: &mut BitWriter<'_>, pcm: &[i16], ch: usize, n: usize, c: Chan, plan: &Plan) {
-    let bps = c.bps();
-    match *plan {
+    let mut buf = [0i32; RUN];
+    let (order, porder, ks) = match *plan {
         Plan::Constant(v) => {
             w.put(0, 8);
-            w.put_signed(v, bps);
+            w.put_signed(v, c.bps);
+            return;
         }
         Plan::Verbatim => {
             w.put(0b0000_0010, 8);
-            for i in 0..n {
-                w.put_signed(sample(pcm, ch, c, i), bps);
-            }
-        }
-        Plan::Fixed { order, porder, ks } => {
-            w.put((0b001000 | order) << 1, 8);
-            for i in 0..order as usize {
-                w.put_signed(sample(pcm, ch, c, i), bps);
-            }
-            w.put(0, 2);
-            w.put(porder, 4);
-            let len = n >> porder;
-            let mut k = 0u32;
-            residuals(pcm, ch, c, order, n, |i, r| {
-                // A partition starts: its parameter first.
-                if i == order as usize || i % len == 0 {
-                    k = u32::from(ks.get(i / len).copied().unwrap_or(0));
-                    w.put(k, 4);
+            for run in pcm.chunks(RUN * ch) {
+                for &mut x in take(run, ch, c, &mut buf) {
+                    w.put_signed(x, c.bps);
                 }
-                w.rice(r, k);
-            });
+            }
+            return;
+        }
+        Plan::Fixed { order, porder, ref ks } => (order as usize, porder, ks),
+    };
+    w.put((0b001000 | order as u32) << 1, 8);
+    let mut d = [0i32; 4];
+    for (q, (part, &k)) in pcm.chunks((n >> porder) * ch).zip(ks).enumerate() {
+        for (j, run) in part.chunks(RUN * ch).enumerate() {
+            let xs = take(run, ch, c, &mut buf);
+            let head = if q == 0 && j == 0 { order.min(xs.len()) } else { 0 };
+            for &x in xs.iter().take(head) {
+                w.put_signed(x, c.bps);
+            }
+            if j == 0 {
+                if q == 0 {
+                    w.put(porder, 2 + 4);
+                }
+                w.put(u32::from(k), 4);
+            }
+            for p in d.iter_mut().take(order) {
+                difference(xs, p);
+            }
+            for &x in xs.iter().skip(head) {
+                w.rice(x, u32::from(k));
+            }
         }
     }
+}
+
+/// Each value less the one before it (`last` before the first).
+#[inline(never)]
+fn difference(xs: &mut [i32], last: &mut i32) {
+    let mut p = *last;
+    for v in xs {
+        let x = *v;
+        *v = x - p;
+        p = x;
+    }
+    *last = p;
 }
 
 /// UTF-8-style coding of a frame number (up to 36 bits).
@@ -338,22 +405,11 @@ impl FlacEncoder {
             return 0;
         }
         let pmax = MAX_PORDER[usize::from(self.level)];
-        // Channel assignment and the subframes' plans.
-        let (assign, subs): (u32, [(Chan, Choice); 2]) = if ch == 1 {
-            let p = plan(pcm, ch, n, Chan::Ch(0), pmax);
-            (0, [(Chan::Ch(0), p), (Chan::Ch(0), p)])
-        } else if self.level == 0 {
-            let l = plan(pcm, ch, n, Chan::Ch(0), pmax);
-            let r = plan(pcm, ch, n, Chan::Ch(1), pmax);
-            (1, [(Chan::Ch(0), l), (Chan::Ch(1), r)])
-        } else {
-            let l = (Chan::Ch(0), plan(pcm, ch, n, Chan::Ch(0), pmax));
-            let r = (Chan::Ch(1), plan(pcm, ch, n, Chan::Ch(1), pmax));
-            let m = (Chan::Mid, plan(pcm, ch, n, Chan::Mid, pmax));
-            let s = (Chan::Side, plan(pcm, ch, n, Chan::Side, pmax));
-            let options = [(1, [l, r]), (8, [l, s]), (9, [s, r]), (10, [m, s])];
-            let cost = |o: &(u32, [(Chan, Choice); 2])| o.1[0].1.bits + o.1[1].1.bits;
-            options.iter().min_by_key(|o| cost(o)).copied().unwrap_or(options[0])
+        let pcm = &pcm[..n * ch];
+        let (assign, chans) = match (ch, self.level) {
+            (1, _) => (0, [LEFT; 2]),
+            (_, 0) => (1, [LEFT, RIGHT]),
+            _ => stereo(pcm),
         };
         let bs_code = match n {
             192 => 1,
@@ -384,8 +440,9 @@ impl FlacEncoder {
         let crc = crc8(out.get(..hl).unwrap_or(&[]));
         let mut w = BitWriter::new(out.get_mut(hl..).unwrap_or(&mut []));
         w.put(u32::from(crc), 8);
-        for (c, p) in subs.iter().take(ch) {
-            write_subframe(&mut w, pcm, ch, n, *c, &p.plan);
+        for &c in chans.iter().take(ch) {
+            let p = plan(pcm, ch, n, c, pmax);
+            write_subframe(&mut w, pcm, ch, n, c, &p);
         }
         w.align();
         let body = w.bytes();

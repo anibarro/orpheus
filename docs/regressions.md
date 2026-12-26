@@ -210,6 +210,8 @@ then passed with it).
 | Toasts were cut off ("Could not be cha..."): one line for texts that need two | 12-26 | UI-4b | `orpheus-apps` `tests::regress_toasts_were_cut_off` (every text Orpheus shows as a toast) | new |
 | A toast of two lines was drawn over the lower edge of the volume overlay | 12-26 | UI-4b | `sim/tests/redraw.rs::regress_two_line_toast_over_the_volume` | new |
 | "Усиление входа +3 дБ" lost its unit: 32 bytes for the text, hidden by the "…" of the one-line toast | 12-26 | UI-4b | golden `recorder_gain_*_cyrillic` | new |
+| `dev slots` left a running player in USB recovery, which looked like a crash | 12-26 | T-2 | `regress_dev_slots_left_the_player_in_recovery` (xtask) | new |
+| `dev results` showed a fault record of the day before as if it were new | 12-26 | T-5 | `regress_an_old_fault_record_looked_new` (xtask) | new |
 | Back in Files while music played, the focus was on the first row: the folder is read again in pieces, and the old row was looked for only in the first | 12-26 | UI-4b | `sim/tests/media.rs` `regress_files_lost_its_row_while_the_folder_was_read_again` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)

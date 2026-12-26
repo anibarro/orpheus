@@ -8,7 +8,7 @@ use orpheus_ir::layouts::LAYOUTS;
 use orpheus_ir::remote::LoadError;
 use orpheus_ir::search::Set;
 use orpheus_ui::event::{Event, Key, KeyPhase, ServiceEvent, UiEvent};
-use orpheus_ui::font::FontId;
+use orpheus_ui::font::{FontId, TextSize};
 use orpheus_ui::geom::Rect;
 use orpheus_ui::gfx::{Align, CONTENT, Gfx};
 use orpheus_ui::menu::MenuBuilder;
@@ -83,16 +83,31 @@ fn waiting_text<S: Services + ?Sized>(svc: &S) -> Str {
     if svc.ir_lease() == Lease::Lost { Str::IrLost } else { Str::IrLoading }
 }
 
+/// `s` wrapped in the middle of the upper `h` lines, in the largest size
+/// that is whole there.
+fn draw_message(g: &mut Gfx<'_>, h: i16, s: &str, role: Role) {
+    let ((w, _), c) = (g.size(), g.c(role));
+    let (mut font, mut pitch, mut n) = (FontId::Ui, 15, 1);
+    for f in [g.ui(false), FontId::Large, FontId::Ui] {
+        font = f;
+        pitch = g.line_pitch(s, f).max(15);
+        n = g.wrap(s, f, w - 12, |_, _| {}) as i16;
+        if n * pitch <= h {
+            break;
+        }
+    }
+    let mut y = (h - pitch * n) / 2 + pitch - 4;
+    g.wrap(s, font, w - 12, |g, line| {
+        g.text_in(6, y, w - 12, line, font, c, Align::Center);
+        y += pitch;
+    });
+}
+
 /// [`waiting_text`] in the middle of an empty screen.
 fn draw_waiting(g: &mut Gfx<'_>, s: &str) {
     g.clear(Role::Bg);
-    let ((w, h), font, c) = (g.size(), g.ui(false), g.c(Role::Text));
-    let n = g.wrap(s, font, w - 12, |_, _| {}) as i16;
-    let mut y = (h - 15 * n) / 2 + 11;
-    g.wrap(s, font, w - 12, |g, line| {
-        g.text_in(6, y, w - 12, line, font, c, Align::Center);
-        y += 15;
-    });
+    let h = g.size().1;
+    draw_message(g, h, s, Role::Text);
 }
 
 /// Something else took the output, and OK asks for it back.
@@ -507,8 +522,18 @@ impl IrRemoteScreen {
                 // Bold only where it fits: a cut name says less.
                 let bold = g.ui(true);
                 let bold = focus && g.measure(text, bold) <= room;
-                let (font, c) = (g.ui(bold), g.c(front));
-                g.text_in(rect.x + 2, r as i16 * row_h + base, room, text, font, c, Align::Center);
+                let (mut font, c) = (g.ui(bold), g.c(front));
+                let mut y = r as i16 * row_h + base;
+                // Nor does the size cut it.
+                for (f, size) in [(FontId::Large, TextSize::Large), (FontId::Ui, TextSize::Normal)] {
+                    if g.text == TextSize::Normal || g.measure(text, font) <= room {
+                        break;
+                    }
+                    let (h, b) = row_metrics(size);
+                    font = f;
+                    y = r as i16 * row_h + (row_h - h) / 2 + b;
+                }
+                g.text_in(rect.x + 2, y, room, text, font, c, Align::Center);
             }
         }
         if bar > 0 {
@@ -605,8 +630,7 @@ impl<S: Services + ?Sized> Screen<S> for IrRemoteScreen {
             if self.strip.is_none() {
                 g.fill_role(Rect::new(0, 0, w, CONTENT.h), Role::Bg);
                 let s = self.empty_text();
-                let (font, c) = (g.ui(false), g.c(Role::TextDim));
-                g.text_in(4, 50, w - 8, self.lang.get(s), font, c, Align::Center);
+                draw_message(g, CONTENT.h, self.lang.get(s), Role::TextDim);
             }
         } else if self.columns > 1 {
             self.draw_grid(st, g);
@@ -791,7 +815,7 @@ impl<S: Services + ?Sized> Screen<S> for IrSearchScreen {
         let (w, _) = g.size();
         g.fill_role(Rect::new(0, 0, w, CONTENT.h), Role::Bg);
         g.fill_role(Rect::new(0, 0, w, 17), Role::Surface);
-        let (text, dim, accent) = (g.c(Role::Text), g.c(Role::TextDim), g.c(Role::Accent));
+        let (text, dim, accent) = (g.c(Role::Text), g.c(Role::TextDim), g.pal.accent_text());
         g.text_in(4, 13, 12, "◀", FontId::Ui, dim, Align::Left);
         g.text_in(w - 16, 13, 12, "▶", FontId::Ui, dim, Align::Right);
         g.text_in(18, 13, w - 36, set_name(s.set, l), FontId::UiBold, text, Align::Center);

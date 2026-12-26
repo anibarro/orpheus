@@ -2112,10 +2112,13 @@ click.
   text, on-accent, warning, good, a focused row's value, section
   headers, dialog button labels; blends as drawn in RGB565) is at least
   7:1 (WCAG AAA), lowest 7.3:1 and 7.8:1 (`theme::tests::
-  high_contrast_themes_reach_7_to_1`; `contrast_table` prints every
-  theme). Found on the way: in Dark and Light a focused row's value
-  (3.6 / 4.3:1) and a destructive dialog button's unfocused label
-  (3.7:1) are below 4.5:1 (not changed here).
+  high_contrast_themes_reach_7_to_1`; `regress_contrast_table` prints every
+  theme). *The other themes (UI-7):* 4.5:1 for every pairing and accent.
+  Text in the accent colour is `Palette::accent_text` (lifted on dark
+  backgrounds), a focused row's value is as bright as its name, a button
+  that deletes has `danger_text`, with the focus `Bg` on `Warning`. The
+  golden scenes are measured as drawn (`regress_texts_too_faint`); only the
+  Sequencer's grid and keys are fainter still.
 * **Reduced motion** = Animations (`0x0308`) off, as before for the
   marquees, now also: the spinner is a still ring
   (`widgets::misc::draw_spinner`), the paused recorder's dot and the alarm
@@ -2545,7 +2548,9 @@ checked in a linked image (see STATUS), not run on the player.
   and a lent step after one is a step without the scratch first (an entry
   half decoded starts again, never from a window someone overwrote).
 * **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`;
-  pausing keeps the decoder in the arena, so it says Stop).
+  pausing keeps the decoder in the arena, so it says Stop). `waiting` is set
+  by the second step in a row without the scratch (the idle loop takes one
+  after it gave the arena away) and that step reports a change.
 * **USB hand-over** (`Desk::suspend`, `Shelf::card_back`): the reading state
   and the files jobs left are written and the cache flushed before the
   card goes; afterwards the desk starts afresh and the open book opens
@@ -2591,7 +2596,7 @@ checked in a linked image (see STATUS), not run on the player.
     not in the next, about 0.36 ms a character.
   * `books::chore` asks for the kind of the step as it is now
     (`Desk::kind_now`), not as the last step left it, and logs a step of
-    30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040` (blocks read
+    30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040 th=90 irq=4` (blocks read
     and written, busy polls, code lines loaded).
 
 **As built (BOOK-3, 2026-12-25; simulator, and in the firmware behind its

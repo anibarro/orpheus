@@ -12,7 +12,7 @@
   --o-link: #005cc8;
   --o-accent: #8a5a00;
   --o-warning: #c42020;
-  --o-good: #108040;
+  --o-good: #0c7438;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {

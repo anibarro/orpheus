@@ -296,7 +296,9 @@ impl MenuSheet {
                     // The title band holds the 16 px face at most.
                     let (f, b) = match size {
                         TextSize::Normal => (FontId::UiBold, 14),
-                        _ => (FontId::LargeBold, 17),
+                        _ if g.measure(t, FontId::LargeBold) <= SCREEN_W - 16 => (FontId::LargeBold, 17),
+                        // Whole before large.
+                        _ => (FontId::UiBold, 16),
                     };
                     g.text_in(8, y + b, SCREEN_W - 16, t, f, c, Align::Center);
                 }

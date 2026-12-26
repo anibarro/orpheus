@@ -33,7 +33,7 @@ plan.
 
 ## Bugs fixed
 
-Fourteen, in 13 rows of `docs/regressions.md`; each has its `regress_` test.
+Thirteen, a row each in `docs/regressions.md`, each with its `regress_` test.
 None could hang or reset the player, and none read outside a buffer (safe Rust
 throughout). What they cost was sound:
 

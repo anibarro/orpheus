@@ -226,7 +226,8 @@ impl HostServices {
             tape: SimTape::default(),
             langs: vec![Lang::ENGLISH, packs::russian(), packs::japanese()],
             lang: Lang::ENGLISH,
-            dual_boot: true,
+            // The player's: the full layout has no original firmware to start.
+            dual_boot: false,
             boot_slot: None,
             locked: false,
             lock_request: false,

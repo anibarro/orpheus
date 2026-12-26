@@ -52,8 +52,8 @@ once; the rest from the next game.
 | Group | Settings (default) |
 |---|---|
 | Players | Players 2–4 (2); Player 1–4: Human, Novice, Easy, Hard or Expert (Player 1 Human, the others Easy); Rounds 1, 3, 5, 10 (3); Turn timer Off, 15, 30, 60 s (at 0 the tank fires as aimed) |
-| World | Terrain: Hills, Mountains, Canyon, Islands, Plateaus, Mixed (Hills); Roughness and Height range: Low, Medium, High (Medium); Terrain seed (0: a new landscape every game); World width 128–384 px (256); Gravity: Moon, Mars, Earth, Jupiter (Earth); Wind: None, Light, Strong, Custom (Light); Custom wind 1–30 m/s; Gusts (off); Air drag: Off, Realistic, Heavy (Realistic) |
-| Rules | Tank health 50–200 (100); Fall damage (on); Weapons: Shells only or All seven (All seven); Shop (on); Aim guide: None, Last shot, Preview (Last shot) |
+| World | Terrain: Hills, Mountains, Canyon, Islands, Plateaus, Mixed (Hills); Rough and Heights: Low, Medium, High (Medium); Terrain seed (0: a new landscape every game); World width 128–384 px (256); Gravity: Moon, Mars, Earth, Jupiter (Earth); Wind: None, Light, Strong, Custom (Light); Custom wind 1–30 m/s; Gusts (off); Air drag: Off, Realistic, Heavy (Realistic) |
+| Rules | Tank health 50–200 (100); Fall damage (on); Arms: Shells only or All seven (All seven); Shop (on); Aim guide: None, Last shot, Preview (Last shot) |
 
 Worlds wider than the screen scroll: the view follows the shell or the
 tank whose turn it is, and tanks out of view show as their number at the

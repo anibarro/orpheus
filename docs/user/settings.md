@@ -11,26 +11,26 @@ or changes, Back goes up a level.
 | Group | What is in it | State |
 |---|---|---|
 | **Sound** | Equaliser, balance, bass, crossfeed, channel mode (stereo, mono, swapped), ReplayGain, volume limit, key click, fade on pause | Works |
-| **Playback** | Shuffle, repeat, gapless, resume at start-up, seek step, [speed](now-playing.md), bookmark long files, tag code page | Works; speed not yet checked |
-| **Display** | Brightness, backlight, auto-lock, theme, accent colour, screen saver (a dim clock), animations, rotate 180°, clock in status bar, list roll-around, Home screen apps | Works; [wallpaper](pictures.md) not yet checked |
-| **Power** | [Power mode](power.md), sleep timer, auto-off, keys when locked (none, volume, volume and playback), battery | Auto-off and low-battery switch-off are **being checked** unplugged |
-| **Date and time** | Time, date, 24-hour clock, date format, time zone, clock correction (seconds a day), set from radio (RDS) | Works; the clock has stopped after some restarts (known issue: set it again) |
+| **Playback** | Shuffle, repeat, gapless, auto resume, seek step, [speed](now-playing.md), bookmark long files, tag code page | Works; speed not yet checked |
+| **Display** | Brightness, backlight, auto-lock, theme, accent colour, screen saver (a dim clock), animations, rotate 180°, show clock (status bar), list roll-around, Home screen apps | Works; [wallpaper](pictures.md) not yet checked |
+| **Power** | [Power mode](power.md), sleep timer, auto off, keys if locked (none, volume, volume and playback), battery | Auto-off and low-battery switch-off are **being checked** unplugged |
+| **Date and time** | Time, date, 24-hour clock, the date's format, time zone, clock correction (seconds a day), set from radio (RDS) | Works; the clock has stopped after some restarts (known issue: set it again) |
 | **Bluetooth** | On/off, device name, reconnect | See [Bluetooth](bluetooth.md). No Output choice: the headphone jack stays on while Bluetooth plays |
 | **Radio** | Region, mono, seek, tapes | [Radio](radio.md), [tapes](tapes.md) |
-| **Recording** | Format, quality, gain, voice activation, auto split, monitor, low cut (the microphone) | See [Recorder](recorder.md); monitor is **in progress** |
-| **USB** | When connected (ask, charge only, file transfer, keyboard, last disk image), read-only card reader, developer channel, keyboard layout, digits from keypad, Enter after code | Works |
+| **Recording** | Format, quality, gain, voice start, auto split, monitor, low cut (the microphone) | See [Recorder](recorder.md); monitor is **in progress** |
+| **USB** | On connect (ask, charge only, file transfer, keyboard, last disk image), read-only card, dev channel (the developer connection), keyboard (its layout), keypad digits, Then Enter | Works |
 | **Language** | English; Russian and Japanese | English on the player; the others run in the simulator and are **in progress** on the player |
 | **Storage** | Card info, rebuild library, clear caches, check card, format card | The last three are new, **being checked** ([below](#storage)) |
 | **System** | About, update firmware, diagnostics, factory reset, recovery mode | Works; diagnostics **being checked** |
-| **Accessibility** | Text size, hold delay, key repeat, [screen reader and speech](screen-reader.md) | See [Accessibility](accessibility.md) |
+| **Accessibility** | Text size, hold delay, key rate (repeat), [screen reader and speech](screen-reader.md) | See [Accessibility](accessibility.md) |
 
 ![Display](../shots/app_display_dark_latin.png)
 
 **Brightness** has the original firmware's levels, 1 to 11 (6 at first),
 and changes at once.
 
-**Theme**: Dark, Light, Amber, and two high-contrast themes, White on
-black and Black on white.
+**Theme**: Dark, Light, Amber, and two high-contrast themes, White/black
+and Black/white.
 
 **List roll-around** (on at first): Down on a list's last row goes to
 the first, Up on the first to the last; a held key stops at the end.

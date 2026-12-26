@@ -448,6 +448,15 @@ impl<H: Host> Sim<H> {
         }
     }
 
+    /// The width of `s` in `font` with the simulator's glyphs, all scripts
+    /// (px).
+    pub fn text_width(&mut self, s: &str, font: orpheus_ui::font::FontId) -> i16 {
+        let pal = self.sys.palette(self.theme, self.accent);
+        let mut dirty = DirtySet::new();
+        let fb = Fallback { cache: &mut self.cache, src: self.font.as_mut() };
+        Gfx::new(&mut self.fb, &mut dirty, pal, Some(fb)).measure(s, font)
+    }
+
     fn draw_pass(&mut self) {
         let pal = self.sys.palette(self.theme, self.accent);
         let mut dirty = DirtySet::new();

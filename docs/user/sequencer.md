@@ -1,14 +1,14 @@
 # Sequencer
 
 **Not in the released firmware yet.** The Sequencer runs in the desktop
-simulator and on the website's Try it page. It is built for the player but
-switched off until it has been checked there. (MIDI files do play on the player: [Music](music.md#midi-files).)
+simulator and on the website's Try it page. On the player it is
+switched off until it has been checked there. (MIDI files do play: [Music](music.md#midi-files).)
 
-A drum machine with two synth tracks: patterns of steps, chained into a
-song, exported as WAV and MIDI files. It is hidden from Home: start the
+A drum machine with two synth tracks: patterns chained into a song,
+exported as WAV and MIDI files. It is hidden from Home: start the
 simulator with `--script "set:seq=on"`, or type
 `orpheus.web.run_script('set:seq=on')` in the browser console on the Try
-it page. Neither plays its sound yet.
+it page. Neither plays sound yet.
 
 ## Projects
 
@@ -47,7 +47,7 @@ Prev and Next change a value; OK switches it on or off.
 | **Step** | Velocity, chance, ratchet (1–4), delay, accent; synth tracks: note, length, chord; up to 24 locks per pattern |
 | **Transport** | Play, tempo, swing, tap tempo, play mode (Pattern, Song), pattern, length, kits, scale, root, transpose, fill pattern |
 | **Track** | Sound, kit, level, mute, solo |
-| **Mixer** | OK mutes, hold OK solos, Prev/Next set the level |
+| **Mixer** | OK mutes (name struck through), hold OK solos, Prev/Next set the level |
 | **Sound** | Drums: tune, decay, tone, snap, level, pan, sends. Synth: preset, wave, filter, envelope, vibrato, glide, voices, sends |
 
 ## Keys, Live and Song
@@ -74,7 +74,7 @@ current pattern) next to the project: a 16-bit stereo WAV, or a MIDI file
 metronome, count-in, step length (1/16, 1/8, 1/32), key clicks in play.
 
 The top line shows the progress. On the player the project is silent
-meanwhile; Play, an edit or music ends the export without a file.
+meanwhile; Play, an edit or music cancels it.
 
 ## On the player
 

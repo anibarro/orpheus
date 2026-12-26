@@ -2117,8 +2117,8 @@ click.
   Text in the accent colour is `Palette::accent_text` (lifted on dark
   backgrounds), a focused row's value is as bright as its name, a button
   that deletes has `danger_text`, with the focus `Bg` on `Warning`. The
-  golden scenes are measured as drawn (`regress_texts_too_faint`); only the
-  Sequencer's grid and keys are fainter still.
+  golden scenes are measured as drawn (`regress_texts_too_faint`), the
+  Sequencer's too.
 * **Reduced motion** = Animations (`0x0308`) off, as before for the
   marquees, now also: the spinner is a still ring
   (`widgets::misc::draw_spinner`), the paused recorder's dot and the alarm
@@ -2836,7 +2836,8 @@ host and simulator.** In the firmware as SEQ-1. Module docs of
   and `SEQnn.MID` next to the project (CLAUDE.md rule 5).
 * **Screens** (`screens::seq`): the grid shows 8 of the 10 tracks (the
   synth tracks scroll in below; their cells as drums', chords dotted,
-  locked steps with a green corner; the footer adds a synth step's note);
+  locked steps with a green corner; the footer adds a synth step's note;
+  the name of a track that is not heard is grey and struck through);
   its menu adds Sound, Keys and More › Live, Song, Export WAV, Export
   MIDI (a menu holds 12 items). *Step* adds note, length and chord for
   synth tracks and the three lock rows (◀▶ lock from the track's own

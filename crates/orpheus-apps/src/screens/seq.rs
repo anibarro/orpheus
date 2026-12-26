@@ -518,7 +518,7 @@ impl GridScreen {
         let mut b = StrBuf::<24>::new();
         b.push('P');
         b.push_u32(p.current() as u32 + 1);
-        let x = g.text(2, 11, b.as_str(), FontId::UiBold, accent);
+        let x = g.text(2, 11, b.as_str(), FontId::UiBold, g.pal.accent_text());
         let name = sound_name(p, usize::from(self.track));
         g.text_in(x + 5, 11, 92 - x, name, FontId::Ui, text, Align::Left);
         b.clear();
@@ -547,14 +547,16 @@ impl GridScreen {
             let y = HEAD + ROW * row as i16;
             g.fill_role(Rect::new(0, y, 128, ROW), Role::Bg);
             let (_, solo, _) = p.mix(t);
+            // A track that is not heard has its name struck through.
+            let heard = p.audible(t);
             let c = if t == usize::from(self.track) {
-                accent
+                g.pal.accent_text()
             } else if solo {
                 good
-            } else if !p.audible(t) {
-                g.pal.mix(Role::Bg, Role::TextDim, 110)
-            } else {
+            } else if !heard {
                 dim
+            } else {
+                text
             };
             // Lower case: two capitals of the UI font are wider than the
             // 16 px column.
@@ -563,6 +565,9 @@ impl GridScreen {
                 lab.push(ch.to_ascii_lowercase());
             }
             g.text_in(1, y + 10, 15, lab.as_str(), FontId::Ui, c, Align::Left);
+            if !heard {
+                g.hline(0, y + 7, 16, c);
+            }
             for i in 0..COLS {
                 let s = page * PAGE + i;
                 let x = GRID_X + CELL * i as i16;
@@ -2032,7 +2037,7 @@ impl KeysScreen {
         // Line 3: the note, the step, recording.
         b.clear();
         push_note(&mut b, self.note);
-        g.text(4, 86, b.as_str(), FontId::UiBold, accent);
+        g.text(4, 86, b.as_str(), FontId::UiBold, g.pal.accent_text());
         b.clear();
         let pat = p.pattern(p.current());
         b.push_str(self.lang.get(Str::SeqStep));
@@ -2233,7 +2238,7 @@ impl LiveScreen {
             w / 2 - 4,
             b.as_str(),
             FontId::UiBold,
-            if usize::from(playing) == p.current() { dim } else { accent },
+            if usize::from(playing) == p.current() { dim } else { g.pal.accent_text() },
             Align::Center,
         );
         b.clear();
@@ -2259,7 +2264,7 @@ impl LiveScreen {
         let counting = st.seq.counting_in();
         if counting > 0 {
             b.push_u32(counting);
-            g.text_in(0, 84, w, b.as_str(), FontId::UiBold, accent, Align::Center);
+            g.text_in(0, 84, w, b.as_str(), FontId::UiBold, g.pal.accent_text(), Align::Center);
         } else {
             b.push_str(self.lang.get(Str::SeqFill));
             b.push(' ');

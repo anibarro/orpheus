@@ -24,7 +24,7 @@
 //!   encoders and fixtures.
 //! * `codec-size`: build each codec crate for `thumbv7em-none-eabihf`
 //!   (release) and report its code and data size.
-//! * `asan [--fuzz-only] [--lean]`, `miri [--crate NAME]`: sanitizers (07 §3.5,
+//! * `asan [--fuzz-only] [--lean]`, `miri [--crate NAME] [--target T] [--limit S]`: sanitizers (07 §3.5,
 //!   VER-5; `sanitize.rs`). Not part of `all`.
 
 use std::fmt::Write as _;
@@ -45,6 +45,8 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let fuzz_only = args.flag("fuzz-only");
     let lean = args.flag("lean");
     let krate = args.value("crate");
+    let target = args.value("target");
+    let limit: u64 = args.value("limit").and_then(|s| s.parse().ok()).unwrap_or(60);
     let which = args.next_positional().unwrap_or_else(|| "all".into());
     match which.as_str() {
         "host" => host(),
@@ -55,7 +57,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         "fuzz-seeds" => fuzz_seeds(),
         "codec-size" => codec_size(),
         "asan" => crate::sanitize::asan(fuzz_only, lean),
-        "miri" => crate::sanitize::miri(krate.as_deref()),
+        "miri" => crate::sanitize::miri(krate.as_deref(), target.as_deref(), limit),
         "all" => {
             host()?;
             golden(false)?;
@@ -109,19 +111,26 @@ fn corpus_dir() -> PathBuf {
     std::env::var_os("ORPHEUS_CORPUS").map_or_else(|| root().join("tests").join("corpus"), PathBuf::from)
 }
 
-/// The conformance binary, built with overflow checks and debug assertions
-/// (tests run with checks on, 02 §9.1) in its own target directory.
-fn conformance() -> Command {
+/// `cargo <what> --release` with the codecs' release code checked:
+/// arithmetic that wraps in the firmware's build panics here, and debug
+/// assertions run. In its own target directory (another profile).
+fn checked_release(what: &str) -> Command {
     let mut c = cargo();
     c.current_dir(root())
-        .args(["run", "--quiet", "--release", "-p", "orpheus-codec-conformance", "--target-dir"])
+        .args([what, "--quiet", "--release", "--target-dir"])
         .arg(root().join("target").join("conformance"))
         .env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "true")
         .env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true")
         .env("CARGO_PROFILE_RELEASE_LTO", "false")
         .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
-        .env("CARGO_PROFILE_RELEASE_DEBUG", "1")
-        .arg("--");
+        .env("CARGO_PROFILE_RELEASE_DEBUG", "1");
+    c
+}
+
+/// The conformance binary, checked (02 §9.1).
+fn conformance() -> Command {
+    let mut c = checked_release("run");
+    c.args(["-p", "orpheus-codec-conformance", "--"]);
     c
 }
 
@@ -143,7 +152,8 @@ fn codecs(regen: bool, filter: Option<&str>, quick: bool) -> Result<String> {
     let vectors = fetch_opus_vectors();
     // The RFC 8251 Opus vectors (range-exact, ≤ −80 dBFS) run as the opus
     // crate's tests; they skip themselves when the vectors are missing.
-    run(cargo().current_dir(root()).args(["test", "--quiet", "--release", "-p", "orpheus-codec-opus"]))?;
+    // Until VER-5 (2026-12-26) they ran unchecked, in the plain release build.
+    run(checked_release("test").args(["-p", "orpheus-codec-opus"]))?;
     Ok(format!("codec conformance passed; {vectors}"))
 }
 

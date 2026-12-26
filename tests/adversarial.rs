@@ -55,6 +55,29 @@ pub fn damaged(data: &[u8], mut f: impl FnMut(usize, &[u8])) {
     }
 }
 
+/// Values for a length field of `w` bytes: the ends, and for 32 bits the
+/// ones that become small when a header's size or an alignment is added in
+/// 32-bit arithmetic (a chunk of 0xFFFF_FFF8 bytes was 0 bytes to the next
+/// one on the player, an endless loop, 2026-12-26), and the sign's edge.
+fn edges(w: usize) -> &'static [u64] {
+    if w == 2 {
+        &[0, 1, 0xFFFE, 0xFFFF]
+    } else {
+        &[
+            0,
+            1,
+            0x7FFF_FFFF,
+            0x8000_0000,
+            0xFFFF_FFF0,
+            0xFFFF_FFF4,
+            0xFFFF_FFF8,
+            0xFFFF_FFFC,
+            0xFFFF_FFFE,
+            0xFFFF_FFFF,
+        ]
+    }
+}
+
 /// The table every file format gets when its fields are not spelled out:
 /// `data` (after its first `skip` bytes, a fuzz body's option bytes, which
 /// are kept) cut at every byte of its first `head` bytes and at 64 spread
@@ -79,8 +102,7 @@ pub fn sweep(data: &[u8], skip: usize, head: usize, mut f: impl FnMut(&[u8])) {
     });
     for w in [2usize, 4] {
         for off in 0..n.min(head / 2).saturating_sub(w - 1) {
-            let max = if w == 2 { 0xFFFF } else { 0xFFFF_FFFF };
-            for v in [0u64, 1, max - 1, max] {
+            for &v in edges(w) {
                 for be in [false, true] {
                     let mut b = body.to_vec();
                     if be {

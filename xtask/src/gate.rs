@@ -83,7 +83,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     }
     if m11 {
         step("test asan", crate::sanitize::asan(false, false));
-        step("test miri", crate::sanitize::miri(None));
+        step("test miri", crate::sanitize::miri(None, None, 60));
     }
     if !emulated {
         results.push(("bank-run", "not run: no Unicorn (docs/dev/how-to/bank-run.md)".into()));

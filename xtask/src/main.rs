@@ -90,7 +90,10 @@ usage: cargo xtask <command> [options]
                                    target (tests/fuzz-corpus/<target>/seed-*)
   test asan [--fuzz-only] [--lean] host tests and every fuzz target's corpus under
                                    AddressSanitizer + LeakSanitizer (nightly)
-  test miri [--crate NAME]         Miri on the crates listed in xtask/src/sanitize.rs
+  test miri [--crate NAME] [--target TRIPLE] [--limit S]
+                                   every library's unit tests under Miri, each alone
+                                   for at most S (60) seconds; i686-unknown-linux-gnu
+                                   has the player's 32-bit usize
   cover [--crate NAME] [--fuzz|--fuzz-only] [--html] [--clean] [--report-only] [--add]
                                    LLVM source-based coverage (line, region, branch)
                                    of crates/, sim/, xtask/: target/orpheus/coverage/

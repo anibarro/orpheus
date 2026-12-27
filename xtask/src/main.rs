@@ -49,8 +49,10 @@ usage: cargo xtask <command> [options]
                                    the two-pass paged link alone
   check-resident [--bin NAME]      prove nothing reachable from the roots is paged
   bringup NAME [--debug]           build a RAM-only bring-up image (fw/bringup/NAME)
-  size [--check] [--bin NAME] [--elf PATH]
-                                   size report; --check enforces budgets.toml
+  size [--check] [--per-app] [--json] [--bin NAME] [--elf PATH]
+                                   size report; --per-app adds a per-app pager
+                                   breakdown, --json emits JSON, --check enforces
+                                   budgets.toml
   stack [--check] [--top N] [--root PATTERN] [--elf PATH]
                                    static worst-case MSP depth per task, handler and
                                    in total with interrupt nesting (stack.toml);
@@ -157,7 +159,9 @@ fn main() -> ExitCode {
     };
     match r {
         Ok(verdict) => {
-            println!("xtask {cmd}: {verdict}");
+            if !verdict.is_empty() {
+                println!("xtask {cmd}: {verdict}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

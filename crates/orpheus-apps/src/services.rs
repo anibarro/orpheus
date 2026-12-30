@@ -170,7 +170,13 @@ pub enum StorageRequest {
     /// `orpheus_fs::format`: FAT32 to 32 GiB, exFAT above, in the card's
     /// own partition).
     Format,
+    /// Write, read back and remove [`SPEED_MIB`] MiB inside `/.orpheus`
+    /// (Diagnostics › Card speed).
+    Speed,
 }
+
+/// The test file of [`StorageRequest::Speed`], in MiB.
+pub const SPEED_MIB: u32 = 8;
 
 /// What Settings › Storage › Clear caches removes: what the player makes
 /// again from the card's files when it needs it (thumbnails and album art,
@@ -194,12 +200,16 @@ pub struct StorageOutcome {
     /// Ended without a card error.
     pub ok: bool,
     /// Check card: folders and files read, problems found, and whether it
-    /// was stopped before its end (a request for the card came).
+    /// was stopped before its end (a request for the card came). Speed:
+    /// KB/s written and read, and the words that came back different.
     pub dirs: u32,
     pub files: u32,
     pub problems: u32,
     pub stopped: bool,
 }
+
+/// How long [`SystemService::test_tone`] sounds without another call.
+pub const TONE_MS: u64 = 700;
 
 pub trait StorageService {
     fn card(&self) -> CardState;
@@ -735,6 +745,15 @@ pub trait SystemService {
     }
     /// System › Diagnostics.
     fn diagnostics(&self) -> Diagnostics;
+    /// Diagnostics › Keys: the two key ladders as measured (10 bit).
+    fn key_ladders(&self) -> [u16; 2];
+    /// Diagnostics › Motion: the last sample, 1,024 a g; `None` without a
+    /// sensor.
+    fn motion(&self) -> Option<[i16; 3]>;
+    /// Diagnostics › Sound: a tone on the left (bit 0) and right (bit 1) at
+    /// the player's volume, 0 = off. It ends by itself [`TONE_MS`] after the
+    /// last call, so that nothing has to be told when the screen goes.
+    fn test_tone(&mut self, sides: u8);
 }
 
 /// Which firmware slot runs, and which ones stage 2 gave up on first

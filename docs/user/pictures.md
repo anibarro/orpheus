@@ -77,9 +77,11 @@ cannot be brought back.
 ## While music plays
 
 Pictures and music share one block of memory. While a track is loaded
-(playing or paused) the viewer says "Stop playback to view pictures" and
-shows the picture by itself once playback stops. Album covers on
-[Now Playing](now-playing.md) are not affected.
+(playing or paused) the viewer and the slideshow show the pictures you have
+**looked at before** without music, up to 512; the slideshow passes over the
+others. To prepare a folder, let its slideshow run through once. For a
+picture that is not ready, for **Fill** and for full size the viewer says
+"Stop playback to view pictures" and shows it once playback stops.
 
 ## State
 

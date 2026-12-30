@@ -3,7 +3,9 @@
 //! indicators, the timer's alert and presets, alarms on their days, once,
 //! snooze, the alert lighting a dark screen.
 
-use orpheus_apps::services::{ClockService, PlayerService, RadioService, ToolsService};
+use orpheus_apps::services::{
+    ClockService, PlayerCmd, PlayerService, RadioRequest, RadioService, ToolsService,
+};
 use orpheus_apps::settings::{SettingId, id};
 use orpheus_apps::tools::{self, Alert, RING_MS, SNOOZE_MS, Sound};
 use orpheus_sim::AppSim;
@@ -275,7 +277,50 @@ fn an_alarm_starts_the_radio() {
     run(&mut s, &format!("wait:{RING_MS}"));
     assert_eq!(s.sys.tools().ringing(), None);
     assert!(s.sys.radio().phase.is_on(), "nobody stopped it");
-    assert_eq!(s.sys.volume, 15, "and it is heard");
+    assert_eq!((s.sys.alert, s.sys.volume), (Sound::Play(15), 0), "heard, and the user's volume kept");
+    s.sys.radio_request(RadioRequest::Stop);
+    run(&mut s, "wait:1000");
+    assert_eq!((s.sys.alert, s.sys.volume), (Sound::None, 0));
+}
+
+/// Nobody reacted and the music plays on: the alarm's volume ends with that
+/// playing, or when the user starts something else; the user's value is never
+/// changed, so none but theirs can be stored. A volume key goes on from what
+/// is heard, and that is the user's.
+#[test]
+fn an_alarms_volume_never_becomes_the_users() {
+    let left = || {
+        let s = sim(&format!(
+            "set:0x0204=0 set:resume=1 set:0x0d49=1 set:volume=3 set:0x0d45=3 {ALARM2} wait:3000 \
+             expect-screen:Alert wait:{RING_MS}"
+        ));
+        assert_eq!((s.sys.tools().ringing(), s.sys.player().source), (None, Source::Playing));
+        assert_eq!((s.sys.alert, s.sys.volume), (Sound::Play(20), 3));
+        s
+    };
+    // The end: a pause (playing on is the user's), a stop.
+    for c in [PlayerCmd::PlayPause, PlayerCmd::Stop] {
+        let mut s = left();
+        s.sys.command(c);
+        run(&mut s, "wait:200");
+        assert_eq!((s.sys.alert, s.sys.volume), (Sound::None, 3), "{c:?}");
+        s.sys.command(PlayerCmd::PlayPause);
+        run(&mut s, "wait:200");
+        assert_eq!((s.sys.alert, s.sys.volume), (Sound::None, 3), "{c:?}, on again");
+    }
+    // Something else, without a pause between.
+    let mut s = left();
+    s.sys.command(PlayerCmd::ShuffleAll);
+    run(&mut s, "wait:200");
+    assert_eq!(s.sys.player().source, Source::Playing);
+    assert_eq!((s.sys.alert, s.sys.volume), (Sound::None, 3));
+    let mut s = left();
+    s.sys.radio_request(RadioRequest::Start);
+    run(&mut s, "wait:1000");
+    assert_eq!((s.sys.alert, s.sys.volume), (Sound::None, 3));
+    let mut s = left();
+    run(&mut s, "vol+ wait:200");
+    assert_eq!((s.sys.alert, s.sys.volume), (Sound::None, 21));
 }
 
 /// An alarm that plays music goes on where it stopped; with nothing to go on
@@ -291,4 +336,27 @@ fn an_alarm_resumes_the_music() {
     assert_eq!(s.sys.player().source, Source::Paused);
     let s = sim(&format!("set:0x0d49=1 {ALARM2} wait:3000 expect-screen:Alert"));
     assert!(matches!(s.sys.alert, Sound::Beep(_)), "{:?}", s.sys.alert);
+}
+
+/// Diagnostics › Sound: the tone goes with the screen (nothing tells the
+/// player that it went), and music that would hide it pauses.
+#[test]
+fn the_test_tone_ends_with_its_screen() {
+    let mut s = sim("goto:Settings wait:50 down*11 ok down*2 ok down*7 ok expect-screen:Checks ok wait:2000");
+    assert_eq!(s.sys.test_tone_now(), 1, "left, still asked for");
+    run(&mut s, "down wait:50");
+    assert_eq!(s.sys.test_tone_now(), 3, "both");
+    run(&mut s, "back wait:1000 expect-screen:Info");
+    assert_eq!(s.sys.test_tone_now(), 0, "over");
+}
+
+/// Diagnostics › Keys: every key is only shown, Menu and the volume too; a
+/// held Back leaves.
+#[test]
+fn the_key_check_takes_every_key_and_can_be_left() {
+    let mut s = sim("goto:Settings wait:50 down*11 ok down*2 ok down*5 ok expect-screen:Checks");
+    let v = s.sys.volume;
+    run(&mut s, "menu vol+ vol- back ok up down prev next wait:50 expect-screen:Checks");
+    assert_eq!(s.sys.volume, v);
+    run(&mut s, "hold:back wait:100 expect-screen:Home");
 }

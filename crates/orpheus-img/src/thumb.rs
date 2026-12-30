@@ -56,6 +56,11 @@ pub const ART: CacheKind =
 /// at most 256 KiB per bucket file.
 pub const ART_BIG: CacheKind =
     CacheKind { dir: "/.orpheus/cache/art", prefix: b'B', w: 128, h: 128, buckets: 32, slots: 8 };
+/// What the viewer showed of a whole picture (05 §7.6), for a slideshow
+/// while music has the decoder's memory. At most 64 files of 262,560 bytes;
+/// the oldest of a full file is forgotten.
+pub const VIEWS: CacheKind =
+    CacheKind { dir: "/.orpheus/cache/thumbs", prefix: b'V', w: 128, h: 128, buckets: 64, slots: 8 };
 /// The rotation chosen for a picture in the viewer (05 §7.6): one "pixel",
 /// the quarter turns, under the picture's key with `rotation` 1. At most
 /// 16 files of 3,232 bytes; the oldest of a full file is forgotten.
@@ -514,7 +519,7 @@ mod tests {
         }
         let some = ThumbMeta { orig_w: 640, orig_h: 480, approximate: false };
         let none = ThumbMeta::default();
-        for kind in [THUMBS, ART, ART_BIG] {
+        for kind in [THUMBS, ART, ART_BIG, VIEWS] {
             let px = std::vec![7u16; usize::from(kind.w) * usize::from(kind.h)];
             let mut out = px.clone();
             let mut f = MemFile::default();

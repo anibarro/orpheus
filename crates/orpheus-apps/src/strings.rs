@@ -461,7 +461,7 @@ strings! {
     // Pictures (05 §7.6).
     PicLoading = "Loading…",
     PicBusy = "Stop playback to view pictures",
-    PicBusyAction = "The picture decoder shares its memory with the music.",
+    PicBusyAction = "While music plays, only pictures seen before show.",
     PicFailed = "Cannot show this picture",
     PicUnsupported = "This kind of picture is not supported.",
     PicCorrupt = "The file is damaged or incomplete.",
@@ -1863,6 +1863,18 @@ strings! {
     AlarmAsPlayer = "As player",
     // (The jack is the only way out: no speaker, and not over Bluetooth.)
     AlarmJack = "Headphones only",
+    TabMonth = "Month",
+    CheckKeys = "Keys",
+    CheckMotion = "Motion",
+    CheckLeft = "Left",
+    CheckBoth = "Left and right",
+    CheckRight = "Right",
+    CheckHoldBack = "Hold Back to leave",
+    CheckOkTone = "OK tone on/off",
+    CardSpeed = "Card speed",
+    CardWrites = "Write",
+    CardReads = "Read",
+    CardDiffers = "The data came back wrong",
 }
 
 /// Number of strings.

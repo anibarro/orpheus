@@ -129,6 +129,8 @@ pub struct Fw {
     pub alert_paused: bool,
     /// The level an alert has now (0: none) and whether it beeps.
     alert_level: (u8, bool),
+    /// Diagnostics › Sound: when the tone ends (`test_tone`).
+    tone_until: u64,
     /// The RTC alarm as armed (hour, minute); the alarms changed since.
     pub rtc_alarm: Option<(u8, u8)>,
     pub alarms_changed: bool,
@@ -333,6 +335,7 @@ impl Fw {
             tools: Tools::default(),
             alert_paused: false,
             alert_level: (0, false),
+            tone_until: 0,
             rtc_alarm: None,
             alarms_changed: true,
             last_alarm_minute: 0xFF,
@@ -1215,7 +1218,10 @@ impl PlaybackService for Fw {
             return crate::uac::volume_key(delta);
         }
         let max = u8::try_from(self.settings.get(id::VOLUME_LIMIT)).unwrap_or(30);
-        let v = i16::from(self.volume) + i16::from(delta);
+        // What an alarm started still plays at its volume: on from there, and
+        // this is the user's.
+        let heard = if self.tools.leave() { core::mem::take(&mut self.alert_level).0 } else { 0 };
+        let v = i16::from(if heard > 0 { heard } else { self.volume }) + i16::from(delta);
         self.set_volume(u8::try_from(v.clamp(0, i16::from(max))).unwrap_or(0));
         // The radio's volume: tuner volume and amplifier gain pairs. (Under
         // an alert it stands, as the DAC's.)
@@ -1506,6 +1512,9 @@ impl PlayerService for Fw {
         use orpheus_fs::Locator;
         use orpheus_player::Command;
         use orpheus_player::queue::{Edit, Item};
+        if orpheus_apps::tools::starts_other(&c) {
+            self.tools.leave();
+        }
         let item = |f: FileRef| Item::unnamed(Locator { dir: f.dir, index: f.index });
         let r = match c {
             PlayerCmd::PlayPause => PlayReq::Cmd(Command::Toggle),
@@ -1642,7 +1651,8 @@ impl PictureService for Fw {
             _ if s.w <= 0 || s.h <= 0 => PicState::Nothing,
             PicSource::File(_) if !card => PicState::Failed(services::PicError::Io),
             // The decoder memory is the audio decoder's while a track is
-            // loaded.
+            // loaded. (With `photos` the card task looks for a view of it.)
+            #[cfg(not(feature = "photos"))]
             PicSource::File(_) if self.player.source != Source::Idle => PicState::Busy,
             PicSource::Art(_) if self.player.art == 0 || !card => PicState::Nothing,
             #[cfg(feature = "photos")]
@@ -1892,6 +1902,9 @@ impl RadioService for Fw {
     fn radio_request(&mut self, r: RadioRequest) {
         use orpheus_fm::Req;
         let starts = matches!(r, RadioRequest::Start | RadioRequest::Tune(_));
+        if starts || matches!(r, RadioRequest::Step { .. } | RadioRequest::Seek { .. }) {
+            self.tools.leave();
+        }
         // Starting the radio stops the music (the fm task waits for the
         // DAC to stop before it switches the bypass on).
         if starts && matches!(self.player.source, Source::Playing | Source::Paused) {
@@ -2260,6 +2273,9 @@ impl Fw {
         // the beep, for which music that played pauses and resumes after.
         let sound = orpheus_apps::tools::ring(self, now_ms, self.volume);
         self.alert_volume(sound);
+        if now_ms > self.tone_until {
+            crate::audio::TONE.store(0, Ordering::Relaxed);
+        }
         let ringing = matches!(sound, Sound::Beep(_));
         let sounding = crate::audio::ALERT.load(Ordering::Relaxed);
         if ringing && !sounding {
@@ -2286,10 +2302,6 @@ impl Fw {
     fn alert_volume(&mut self, sound: Sound) {
         let level = match sound {
             Sound::Beep(v) | Sound::Play(v) => v,
-            Sound::GoOn(v) => {
-                self.volume = v;
-                0
-            }
             Sound::None => 0,
         };
         let beeps = matches!(sound, Sound::Beep(_));
@@ -2745,6 +2757,22 @@ impl SystemService for Fw {
     /// System › Diagnostics (read-only; VER-13): the same counters as the
     /// developer channel's `status` and `prof`.
     #[inline(never)]
+    fn key_ladders(&self) -> [u16; 2] {
+        let s = yoton_bsp::keys::sample();
+        [s.ladder1, s.ladder2]
+    }
+
+    fn motion(&self) -> Option<[i16; 3]> {
+        crate::sensor::motion()
+    }
+
+    fn test_tone(&mut self, sides: u8) {
+        self.tone_until = embassy_time::Instant::now().as_millis() + services::TONE_MS;
+        if crate::audio::TONE.swap(sides, Ordering::Relaxed) == 0 && sides != 0 {
+            let _ = media::try_request(media::Req::Alert);
+        }
+    }
+
     fn diagnostics(&self) -> orpheus_apps::services::Diagnostics {
         orpheus_apps::services::Diagnostics {
             uptime_s: u32::try_from(embassy_time::Instant::now().as_secs()).unwrap_or(u32::MAX),

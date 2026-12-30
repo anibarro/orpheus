@@ -182,7 +182,7 @@ fn regress_diagnostics_was_not_available() {
     let d = describe(&mut s);
     assert_eq!(d.title.as_str(), "Diagnostics");
     let f = d.focus.expect("rows");
-    assert_eq!((f.label.as_str(), f.count), ("Uptime", 5));
+    assert_eq!((f.label.as_str(), f.count), ("Uptime", 10));
     // Read-only: OK changes nothing, Back leaves.
     let before = s.sys.log.len();
     run(&mut s, "ok down ok back wait:50");

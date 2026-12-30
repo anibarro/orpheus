@@ -646,7 +646,7 @@ point of the change. Swapping two UI elements."
   when it comes back. Left out: `.kar` on the player (a second pass over the
   MIDI file), Ogg files' tags, ID3 tags with unsynchronisation, SYLT in MPEG
   frames.
-* Not built: fade around a skip. Rename… and New folder…: Files (§7.2). Speed and Levels: AU-6.
+* Rename… and New folder…: Files (§7.2). Speed and Levels: AU-6.
 
 **Acceptance**: every list reachable; 3000-entry lists scroll without stalls;
 track change by end-of-track and by Next keeps the display consistent; resume
@@ -1289,8 +1289,13 @@ and, since PG-4, in the firmware; never run on a player).**
   that the entry still has that place and is a picture. The viewer goes to
   the next picture, or back to the folder after the last. A failure is
   told ("Could not be changed").
-* **Not built**: animated GIF; a slideshow while music plays (the arena is
-  the audio decoder's); art in the mini-player.
+* **Over music** (GAPS-1, 2026-12-30): the arena is the audio decoder's, so
+  nothing is decoded; the viewer keeps what it showed of a whole picture
+  (`thumb::VIEWS`, 32 KiB each, 512 at most, beside the thumbnails) and shows
+  that while a track is loaded. The slideshow passes over the others; if
+  there is none, the viewer says so until the music stops. Filling, full size
+  and another rotation need the decoder.
+* **Not built**: animated GIF; art in the mini-player.
 
 ### 7.7 Steps (pedometer)
 
@@ -1330,8 +1335,13 @@ Settings keys `0x0D20–0x0D25`. History: today and six days in
 `/.orpheus/steps.bin` (versioned, CRC-checked), written 10 min after the
 first unsaved step, at a day change, at power-off and before a card
 hand-over; not kept while the clock is not valid (the strip says so).
-Not built: the Month tab (needs 30 days of history), "Always" (needs
+Not built: "Always" (needs
 PWR-3c), the Details row with the coefficient, active minutes.
+
+*GAPS-1 (2026-12-30):* the Month tab: thirty bars, Up/Down choose a day, its
+date, count and distance show below. The history keeps thirty days; the file
+(164 bytes) is the old one with the 23 older days and a second CRC behind it,
+so either firmware reads the other's.
 
 ### 7.8 Stopwatch
 
@@ -1400,8 +1410,10 @@ its too). The settings `0x0D45–0x0D4B` are packed into `0x0D3C`.
   1). After it everything is the user's again.
 * Music or the radio that does not sound within 6 s, or that plays or is being
   recorded already: it beeps. OK, Back and Next stop what the alarm started.
-  Nobody there: after the minute it plays on, at the alarm's volume, which is
-  then the player's.
+  Nobody there: after the minute it plays on, at the alarm's volume, until
+  that playing ends or something else is started; the player's own volume is
+  not changed. A volume key goes on from what is heard, and that is the
+  user's.
 
 ### 7.9 Authenticator
 
@@ -1544,18 +1556,26 @@ picks the card up again; one at a time ("The card is busy"); a toast
   card that is safe to format; relayed by the lead); no automatic test
   formats the player's card.
 
-**System › Diagnostics** is a read-only page (the spec's full list below
-is not built): Uptime, Processor (the core clock now, MHz), Code loads
-(pager line loads since start-up), Audio underruns, Free stack (bytes
-never used). Read when the page opens and on each service event.
+**System › Diagnostics**: Uptime, Processor (the core clock now, MHz), Code
+loads (pager line loads since start-up), Audio underruns, Free stack (bytes
+never used), read when the page opens and on each service event; below them
+the checks (`screens/checks.rs`, GAPS-1):
 
-Diagnostics (also the bring-up aid for workers): key test (shows raw ladder
-values and decoded keys), display test (colour bars, gradients, pixel grid),
-audio test (1 kHz tone left/right, sweep), sensor live view, card speed test
-(sequential read/write MB/s, random read latency), memory and pager statistics
-(free pool, stack high-water mark, faults/s, resident size), clock and power
-state, event list (the last 32 coded events: boot reasons, card errors,
-underruns, faults survived; 02-architecture §8).
+* **Keys**: each key lit while it is down and marked once it was; the two
+  ladders' raw values. Menu and the volume keys are only shown; a held Back
+  leaves.
+* **Display**, full screen, OK or Next: colour bars, four ramps, a pixel
+  grid with a frame at the edge, then white, black, red, green and blue.
+* **Sound**: a tone (1.4 kHz, −12 dBFS) left, on both sides or right, at the
+  player's volume; music and the radio stop for it. The screen renews it
+  every tick, so it ends 0.7 s after the screen is gone.
+* **Motion**: the sensor's axes live, two g to each side; as in the Steps
+  app, steps count while it is open.
+* **Card speed**: 8 MiB written to `/.orpheus/test/bench.bin`, read back,
+  compared and removed (`crate::bench::pass`, as `card bench`).
+
+Not built: a sweep, random read latency, and the event list of
+02-architecture §8 (a log ring already outlives a restart, `xtask dev log`).
 
 **Acceptance**: every setting round-trips through the store; factory reset
 restores defaults and leaves the card untouched; golden images for each group.

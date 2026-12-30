@@ -271,6 +271,7 @@ symbols = [
     "firmware::library::*",
     # Settings-like screens entered rarely.
     "orpheus_apps::screens::bluetooth::*",
+    "orpheus_apps::screens::checks::*",
     "orpheus_apps::screens::clocks::*",
     "orpheus_apps::screens::drive::*",
     "orpheus_apps::screens::steps::*",
@@ -282,6 +283,7 @@ symbols = [
     # `orpheus_apps::screens::` and the screens' own patterns missed them.
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::auth::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::bluetooth::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::checks::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::clocks::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::drive::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::steps::*",
@@ -613,6 +615,7 @@ symbols = [
     "*firmware::update::*",
     "*orpheus_apps::screens::update::*",
     "*orpheus_apps::screens::bluetooth::*",
+    "*orpheus_apps::screens::checks::*",
     "*orpheus_apps::screens::clocks::*",
     "*orpheus_apps::screens::drive::*",
     "*orpheus_apps::screens::steps::*",

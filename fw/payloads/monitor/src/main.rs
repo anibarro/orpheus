@@ -12,6 +12,7 @@
 #![no_main]
 
 use atj2157_pac::Reg;
+use atj2157_pac::rtc::{self, wd};
 use atj2157_pac::usb::{
     self as u, CXFIFO, DMA_EN, DMA_STAT, DMA0_ADDR, DMA0_CTL, GIMR, GIMR0, GIMR1, GIMR2, GISR0, GISR1, GISR2,
     dma_addr, dma_ctl, dma_stat, epmps, fibc, udma,
@@ -387,14 +388,15 @@ fn serve() -> Result<(), GaveUp> {
     }
     send_bytes(&m::csw(r.tag, status))?;
     if r.cmd == Cmd::Reset {
-        // Let the status leave, then a system reset.
+        // Let the status leave, then restart.
         for _ in 0..20_000 {
             feed();
         }
-        // SAFETY: AIRCR with its key: SYSRESETREQ.
-        unsafe { (0xE000_ED0C as *mut u32).write_volatile(0x05FA_0004) };
+        // The chip ignores SYSRESETREQ [HW]: the watchdog, 176 ms, as
+        // `atj2157_hal::wdt::reboot`.
+        rtc::WD_CTL.write(wd::CLKSEL.val(wd::PERIOD_176MS) | wd::EN | wd::CLR);
         loop {
-            core::hint::spin_loop();
+            let _ = rtc::WD_CTL.read();
         }
     }
     Ok(())

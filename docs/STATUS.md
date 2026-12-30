@@ -97,6 +97,34 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-30 — WEB-3: the monitor holds the connection on a real player; a changing vendor area; restart (worker; the player's owner ran the test)
+
+* **`orpheus-ramtest` passed on a stock player** (Raspberry Pi 500), nothing
+  written: 256 KiB through RAM, the whole flash read by 128 runs of the
+  reader in one connection in **24 s** (the ROM alone needs ≈ 117 s), 20 s of
+  rest, the connection closed and opened again. Chip `5E 40 17`, status
+  registers `0x0002`: no block protected.
+* **The original firmware writes above `0x7E0000` at a start**: 14 of the
+  32 sectors there differed from a backup made some hours earlier; nothing
+  below differed. The installer refused such a backup. An install and a
+  restore never touch that area, so before the first write only what lies
+  below must match now. An interrupted install is continued when the
+  sectors are the backup's, blank or the release's
+  (`regress_a_backup_is_good_after_the_original_firmware_ran`). What the area
+  holds was not looked at.
+* **Restart**: the monitor asked for a system reset, which this chip ignores
+  (`hal::wdt` says so). The program still saw recovery mode after 10 s; the
+  owner says that the player did restart, probably when a watchdog the ROM
+  had left on ran out. Now the watchdog with 176 ms, as the firmware
+  (`boot-emu` `monitor_restart`); not yet run on a player.
+* **`orpheus-recovery`** (built with `xtask backup-tool`): switches the
+  original firmware to recovery mode and opens that USB node to the browser
+  until the player is unplugged; the step a page cannot do.
+* **Next**: the page's own backup in Chromium, served from the Raspberry Pi
+  with a release that holds only the monitor and the reader, so that it
+  cannot write. Tried with the simulated player behind `navigator.usb`:
+  backup equal, an install attempt stops at the missing writer.
+
 ### 2026-12-30 — WEB-3: a RAM monitor of our own, so that the web page keeps the player (worker, no hardware)
 
 * **`orpheus-ramtest --boot` ran on a stock player** (Raspberry Pi, the

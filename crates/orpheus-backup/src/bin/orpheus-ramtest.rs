@@ -133,7 +133,7 @@ fn connection(backup: Option<&str>) -> Result<()> {
     println!("Step 4: restart the player.");
     block_on(link.reset());
     drop(link);
-    if wait_gone(ADFU_VID, ADFU_PID, Duration::from_secs(10)) {
+    if wait_gone(ADFU_VID, ADFU_PID, Duration::from_secs(20)) {
         println!("It left recovery mode. If its screen stays dark, unplug it and switch it on.");
     } else {
         println!("It is still in recovery mode. {STUCK}");

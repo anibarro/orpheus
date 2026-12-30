@@ -150,17 +150,61 @@ fn regress_first_install_refuses_another_players_backup() {
     let (fw, s2, s1) = release_files();
     let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
     let mine = MockPlayer::stock(5).chip();
-    let mut used = mine.clone();
-    used[0x7F_0000] ^= 0xFF;
     let mut body = mine.clone();
     body[0x30_0000] ^= 1;
-    for other in [MockPlayer::stock(6).chip(), used, body] {
+    for other in [MockPlayer::stock(6).chip(), body] {
         let permit = Sector0Permit::new(&other, true).unwrap();
         let mut d = Link::new(MockPlayer::stock(5));
         let e = block_on(first_install(&mut d, &p, &other, &rel, &permit, &mut noop)).unwrap_err();
         assert!(e.to_string().contains("does not match"), "{e}");
         assert_eq!(d.t.chip(), mine, "nothing was written");
     }
+}
+
+/// Regression: the original firmware writes into the vendor data at every
+/// start (a stock player, 2026-12-30: 14 sectors from `0x7E0000` differed
+/// from a backup made hours before), and the installer then refused the
+/// backup, although neither an install nor a restore touches that area.
+#[test]
+fn regress_a_backup_is_good_after_the_original_firmware_ran() {
+    let b = rom_blobs();
+    let p = monitored(&b);
+    let (fw, s2, s1) = release_files();
+    let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
+    let bk = MockPlayer::stock(5).chip();
+    let permit = Sector0Permit::new(&bk, true).unwrap();
+    let top = full::FREE_END as usize;
+    let ran = || {
+        let mut m = MockPlayer::stock(5);
+        for i in [0, 1, 2, 6, 8, 9, 0x10, 0x16] {
+            m.nor.data[top + i * 0x1000 + 5] ^= 0xFF;
+        }
+        m
+    };
+    for cut in [70, 1, 2, 3, 4, 5, 8] {
+        let mut d = Link::new(ran());
+        let vendor = d.t.chip()[top..].to_vec();
+        // The check of the backup alone is 128 runs of the reader.
+        d.t.nor.cut_after = Some(cut);
+        assert!(block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).is_err(), "{cut}");
+        d.t.nor.power_on();
+        d.t.monitor = false;
+        block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).unwrap();
+        assert_eq!(power_on(&d.t.chip(), &ran().chip()), Start::Orpheus);
+        block_on(restore(&mut d, &p, &bk, &permit, &mut noop)).unwrap();
+        assert!(d.t.chip()[..top] == bk[..top] && d.t.chip()[top..] == vendor, "{cut}");
+        assert_eq!(d.t.violations, 0);
+    }
+    // Begun with this backup, continued with another player's: refused.
+    let mut d = Link::new(ran());
+    d.t.nor.cut_after = Some(70);
+    assert!(block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).is_err());
+    d.t.nor.power_on();
+    d.t.monitor = false;
+    let other = MockPlayer::stock(6).chip();
+    let permit = Sector0Permit::new(&other, true).unwrap();
+    let e = block_on(first_install(&mut d, &p, &other, &rel, &permit, &mut noop)).unwrap_err();
+    assert!(e.to_string().contains("not with this backup"), "{e}");
 }
 
 #[test]

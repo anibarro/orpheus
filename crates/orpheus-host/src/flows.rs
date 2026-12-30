@@ -195,10 +195,18 @@ pub async fn write_slot<T: Transport>(
     nor::write_full(d, p, base, &image[..head], &mut |_, _, _| {}).await
 }
 
-/// Whether `backup` is this very player as it is now. Before the first
-/// write the whole chip must equal it; when an interrupted install
-/// continues (the boot record is ours already) only the parts an install
-/// never changes can: the bytes after the boot record and the vendor data.
+/// Whether `backup` is the way back for the connected player.
+///
+/// Before the first write everything an install may change (below
+/// `0x7E0000`) must equal it. The vendor data above is no part of that: an
+/// install and a restore never write it, and the original firmware does at
+/// every start (a stock player, 2026-12-30: 14 of its 32 sectors).
+///
+/// When an interrupted install continues (the boot record is ours already),
+/// the bytes after the boot record must be the backup's, and every sector
+/// the backup's, blank or this release's, but for two a cut may have torn.
+/// Untouched vendor data proves the player as well (a newer release may
+/// finish what an older one began).
 async fn backup_is_of_this_player<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
@@ -215,15 +223,35 @@ async fn backup_is_of_this_player<T: Transport>(
     // Only the two boot sectors are touched before the rest is complete, so
     // as long as either may be torn, everything else proves the player.
     let rest = same(sector..s2);
-    let ok = same(top..NOR_SIZE as usize)
-        && if same(0..sector) {
-            rest
-        } else {
-            ours(s2 + 0x400, rel.stage2) && (rest || ours(0, rel.stage1) && same(STAGE1_LEN..sector))
+    let known = || {
+        let strange = |a: &usize| {
+            let r = *a..*a + sector;
+            let new = rel.firmware.chunks(sector).nth((a - full::SLOT_A as usize) / sector).unwrap_or(&[]);
+            let now = &cur[r.clone()];
+            !same(r) && !(now.starts_with(new) && now[new.len()..].iter().all(|b| *b == 0xFF))
         };
+        same(top..NOR_SIZE as usize)
+            || (sector..s2)
+                .step_by(sector)
+                .filter(|a| !cur[*a..*a + sector].iter().all(|b| *b == 0xFF))
+                .filter(strange)
+                .count()
+                <= 2
+    };
+    let started = !same(0..sector);
+    let ok = if started {
+        ours(s2 + 0x400, rel.stage2) && (rest || ours(0, rel.stage1) && same(STAGE1_LEN..sector) && known())
+    } else {
+        rest
+    };
+    if !ok && started && bootrec::valid(&cur) {
+        bail!(
+            "an install was begun on this player, but not with this backup: choose the backup that was made before it, or restore the original firmware from that one"
+        );
+    }
     if !ok {
         bail!(
-            "this backup does not match the connected player: it is from another player, or the player was used since. Make a new backup"
+            "this backup does not match the connected player: it is from another player, or the firmware was changed since. Make a new backup"
         );
     }
     Ok(())

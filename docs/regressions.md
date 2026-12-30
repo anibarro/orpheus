@@ -17,6 +17,8 @@ then passed with it).
 | Bug | Date | Fix | Test or check | Status |
 |---|---|---|---|---|
 | A real stock chip was not recognised as stock (scrambled boot record) | 12-30 | WEB-3 | `orpheus_host::flows::regress_a_real_stock_chip_is_recognised` | new |
+| A backup was refused once the original firmware had started again (it writes above 0x7E0000) | 12-30 | WEB-3 | `orpheus_host::flows::regress_a_backup_is_good_after_the_original_firmware_ran` | new |
+| The RAM monitor's restart did nothing (SYSRESETREQ is ignored) | 12-30 | WEB-3 | `xtask boot-emu` `monitor_restart` | new |
 | The web page lost the player after the first payload of our own (it left the bus) | 12-30 | WEB-3 | `orpheus_host::flows::regress_the_web_page_keeps_its_connection`; `xtask boot-emu` `monitor_*`; `orpheus-ramtest` on a player | new |
 | An install cut inside a boot sector's last page could not be resumed | 12-30 | WEB-3 | `orpheus_host::flows::regress_an_install_cut_inside_the_boot_sector_resumes` | new |
 | First install accepted another player's backup | 12-30 | WEB-3 | `orpheus_host::flows::regress_first_install_refuses_another_players_backup` | new |

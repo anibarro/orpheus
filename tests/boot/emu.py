@@ -788,6 +788,19 @@ def t_monitor_control_and_bus():
     assert k.go(seconds=600) == "recovery"
 
 
+def t_monitor_restart():
+    """The chip ignores a system reset request (a player, 2026-12-30): the
+    restart must be the watchdog's, armed once and not fed again."""
+    k = Link(stock())
+    k.send(0, 0, 0, cdb0=0xB0)
+    k.p.regs.pop(0x3001C, None)
+    try:
+        k.go(seconds=3)
+    except AssertionError:
+        pass
+    assert k.answer() == (0, b"") and k.p.regs[0x3001C] == 0x11, k.p.regs.get(0x3001C)
+
+
 def t_monitor_payloads():
     """Read, write, erase and the boot record in one connection."""
     f = stock()

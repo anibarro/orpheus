@@ -279,6 +279,8 @@ then passed with it).
 | An alarm or the timer rang with the screen and the backlight only while the Recorder was open or a tape ran: only the card task's idle loop made the beeps. Speech that still sounded at the start kept the DAC's DMA on its ring (both read from the code, not seen) | 12-26 | REC-FIX | `orpheus-dsp` `alert::tests::regress_alarm_silent_while_recording`; `xtask` `resident::tests::regress_alarm_beside_every_mode`; the sound itself: `rec status` `alarm=` on the player | new |
 | A WAV or AIFF file with a chunk that says it has nearly 4 GiB (0xFFFFFFF8) hung the library's scan and the decoder: the sum wrapped to 0 in 32 bits, the walk stayed on the chunk. Hosts with 64 bits never showed it; seen with Miri as i686 | 12-26 | VER-2 | `orpheus-meta` `length::tests::regress_a_chunk_of_4_gib_was_walked_in_circles`, `orpheus-codec-wav` `tests::` same name | new |
 | A WAV's or AIFF's own texts (`INFO`, `NAME`), written in UTF-8 as most programs do, shown in the code page: "GymnopÃ©die" in the song list | 12-26 | META | `orpheus-meta` `tests::regress_utf8_in_a_wavs_info_was_read_as_latin1` | new |
+| Every thumbnail in Pictures was the broken-picture sign: after the search for the camera's own thumbnail the picture was read on from there, not from its start. The second try at a folder's cover (without the big copy) had the same fault | 12-26 | AU-14b | `orpheus-audio` `ring::tests::regress_reset_read_on_from_where_the_file_was` | new |
+| "No picture" stayed in the caches of thumbnails and covers for good pictures that the fault above had given up | 12-26 | AU-14b | `orpheus-img` `thumb::tests::regress_old_no_picture_entries_were_kept_for_good` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

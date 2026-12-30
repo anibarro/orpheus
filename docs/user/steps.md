@@ -1,19 +1,20 @@
 # Steps
 
 Steps counts your steps with the player's motion sensor. It shows today's
-count against a daily goal, and the last seven days as bars.
+count against a daily goal, and the last seven or thirty days as bars.
 
 ![Today's steps](../shots/steps_today_dark_latin.png)
 
-## Today and Week
+## Today, Week and Month
 
-**Prev** and **Next** switch between the two tabs; **Back** leaves.
+**Prev** and **Next** switch between the tabs; **Back** leaves.
 
 * **Today**: the count, "Goal 10 000" (or "Goal reached"), a bar towards
   the goal, and the distance and energy (kcal) the count stands for.
 * **Week**: one bar per day, today on the right, with the goal as a
   dotted line. **Up** and **Down** choose a day; its count and distance
   show under the bars.
+* **Month**: the same for the last thirty days, with the date of the day.
 
 ![A day in the week](../shots/steps_week_day_dark_latin.png)
 
@@ -37,7 +38,7 @@ Distance and energy are estimates from these numbers, not medical data.
 
 ## History needs the clock
 
-The player keeps today and the six days before in `/.orpheus/steps.bin`
+The player keeps today and the 29 days before in `/.orpheus/steps.bin`
 on the card. It saves 10 minutes after the first new step, when the day
 changes, at power-off and before the card goes to a computer.
 
@@ -56,5 +57,5 @@ been checked by a person yet** (user check 21 in
 
 ## Not yet
 
-**In progress**: a Month tab (the history keeps seven days), counting
+**In progress**: counting
 while the player is off, active minutes.

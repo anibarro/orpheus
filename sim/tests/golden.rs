@@ -1129,6 +1129,8 @@ fn update_cases(add: &mut dyn FnMut(String, String)) {
     add("update_writing_amber".into(), format!("@apps theme:amber {install} wait:2700"));
 }
 
+const MONTH: &str = "set:week=6482/9120/3400/12010/7700/0/5230/8800/4100/10400/2600/7300/9900/6100/0/3300/11800/5600/8200/7000/1500/9400/10100/4800/6600/13200/300/5900/8700/7600";
+
 /// UI-5c: Steps over the fake accelerometer (`sim/src/steps.rs`). Home
 /// grid: Steps is the seventh app (`next*6 ok`). The week: today (a
 /// Tuesday) first.
@@ -1148,6 +1150,8 @@ fn steps_cases(add: &mut dyn FnMut(String, String)) {
         ("no_clock", format!("set:clockvalid=0 set:steps=120 {app}")),
         ("background_off", format!("set:0x0d24=0 {week} {app}")),
         ("miles", format!("set:0x0d23=1 {week} {app}")),
+        ("month", format!("{MONTH} {app} prev")),
+        ("month_day", format!("{MONTH} {app} prev down*16")),
     ];
     for t in ["dark", "light"] {
         for l in ["latin", "cyrillic", "cjk"] {
@@ -1182,6 +1186,8 @@ fn tools_cases(add: &mut dyn FnMut(String, String)) {
         ("timer_alert", format!("{timer} ok wait:60100 expect-screen:Alert")),
         ("alarm", format!("set:0x0d35=1 {alarm}")),
         ("alarm_menu", format!("{alarm} menu")),
+        ("alarm_sounds", format!("set:0x0d35=1 set:0x0d48=1 set:0x0d4a=2 {alarm} down*5")),
+        ("alarm_volume", format!("{timer} menu down ok wait:100")),
         ("alarm_picker", format!("{alarm} down menu ok wait:100 expect-screen:Picker up*2")),
         ("alarm_days", format!("{alarm} down*2 menu down ok wait:100 expect-screen:AlarmDays down*5")),
         ("alarm_alert", ring.into()),
@@ -1484,6 +1490,15 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ("check_card_problems", "set:cardbad=1 prev ok down*10 ok down*3 ok wait:50"),
         ("formatted", "prev ok down*10 ok down*4 ok next ok wait:50"),
         ("diagnostics", "prev ok down*11 ok down*2 ok expect-screen:Info"),
+        // GAPS-1: its checks.
+        ("diagnostics_checks", "prev ok down*11 ok down*2 ok down*9"),
+        ("check_keys", "prev ok down*11 ok down*2 ok down*5 ok down up ok menu press:next wait:50"),
+        ("check_display", "prev ok down*11 ok down*2 ok down*6 ok expect-screen:Checks"),
+        ("check_display_ramps", "prev ok down*11 ok down*2 ok down*6 ok next"),
+        ("check_display_grid", "prev ok down*11 ok down*2 ok down*6 ok next*2"),
+        ("check_sound", "prev ok down*11 ok down*2 ok down*7 ok down ok wait:50"),
+        ("check_motion", "prev ok down*11 ok down*2 ok down*8 ok wait:50"),
+        ("card_speed", "prev ok down*11 ok down*2 ok down*9 ok wait:50"),
         ("home_apps", "prev ok down*2 ok down*11 ok expect-screen:HomeApps down*2"),
         ("home_apps_moved", "prev ok down*2 ok down*11 ok down*2 menu ok wait:50"),
         ("power_menu", "hold:power expect-screen:PowerMenu"),

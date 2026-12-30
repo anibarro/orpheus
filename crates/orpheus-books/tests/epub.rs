@@ -368,3 +368,49 @@ fn deep_and_messy_markup() {
     assert!(p.iter().any(|x| x.1 == "also &bogus; A"));
     assert!(p.iter().any(|x| x.1 == "end"));
 }
+
+/// Contents lists as they are found: an entry without a title or a target,
+/// a list in a list without an entry of its own, a second `<nav>` inside,
+/// a content document that calls itself `text/html`; the first one of two
+/// navigation documents counts.
+#[test]
+fn odd_navigation() {
+    let mut parts = kit::epub3_parts();
+    let opf = kit::OPF3
+        .replace(
+            "<item id=\"ch1\" href=\"Text/ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+            "<item id=\"ch1\" href=\"Text/ch1.xhtml\" media-type=\" text/html \"/>\
+             <item id=\"nav2\" href=\"gone.xhtml\" media-type=\"application/xhtml+xml\" properties=\"scripted nav\"/>\
+             <item id=\"none\" media-type=\"text/html\"/>",
+        )
+        .replace("<dc:language>en</dc:language>", "<dc:language/><dc:language>en</dc:language><dc:title>Two</dc:title>");
+    parts[2] = Part::new("OEBPS/content.opf", opf.as_bytes(), true);
+    let nav = "<html><body><a href=\"Text/ch1.xhtml\">Not in the contents</a><nav epub:type=\"toc\"><ol>\
+               <li><a href=\"Text/ch1.xhtml\"></a></li><li><a>No target</a></li><li><span>A part</span><ol>\
+               <li><a href=\"Text/ch1.xhtml#storm\"><b>The</b> Storm</a></li></ol></li>\
+               <nav><ol><li><a href=\"Text/ch3.xhtml\">Inner</a></li></ol></nav>\
+               <li><a href=\"Text/chapter%20two.xhtml\">Two</a></li></ol></nav>\
+               <a href=\"Text/ch1.xhtml\">Nor this</a></body></html>";
+    parts[3] = Part::new("OEBPS/nav.xhtml", nav.as_bytes(), true);
+    let c = conv(&zip(&parts, b""));
+    assert_eq!(paragraphs(&c.text), kit::epub3_paras());
+    assert_eq!((c.meta.title.as_str(), c.meta.language.as_str()), ("The Lighthouse Keeper", "en"));
+    let t: Vec<_> = contents(&c).into_iter().map(|(_, t, at)| (t, at)).collect();
+    let want = [("The Storm", "The Storm"), ("Inner", "Глава 3"), ("Two", "Chapter 2")];
+    assert_eq!(t, want.map(|(a, b)| (a.to_string(), b.to_string())));
+}
+
+/// Chapters that break off in their heading, in a book without a contents
+/// list: the heading is an entry all the same.
+#[test]
+fn chapters_that_end_in_their_heading() {
+    let mut parts = kit::epub3_parts();
+    parts[2] = Part::new("OEBPS/content.opf", kit::OPF3.replace(" properties=\"nav\"", "").as_bytes(), true);
+    parts[5] = Part::new("OEBPS/Text/ch1.xhtml", b"<html><body><h1>Only a title", true);
+    parts[8] = Part::new("OEBPS/Text/notes.xhtml", b"<html><body><h2>The last", true);
+    let t = contents(&conv(&zip(&parts, b"")));
+    let t: Vec<_> = t.iter().map(|(l, t, at)| (*l, t.as_str(), at.as_str())).collect();
+    assert_eq!(t[0], (1, "Only a title", "Only a title"));
+    assert_eq!(t[1], (1, "Chapter 2", "Chapter 2"));
+    assert_eq!(*t.last().unwrap(), (2, "The last", "The last"));
+}

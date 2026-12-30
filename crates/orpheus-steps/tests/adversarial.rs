@@ -10,14 +10,16 @@ mod adversarial;
 
 use adversarial::{config, damaged, prefixes};
 use orpheus_proto::hash::crc32;
-use orpheus_steps::history::FILE_LEN;
+use orpheus_steps::history::{FILE_LEN, WEEK_LEN};
 use orpheus_steps::trace::{header_value, parse_line};
 use orpheus_steps::{Detector, History, Sensitivity};
 use proptest::prelude::*;
 
 fn reseal(b: &mut [u8; FILE_LEN]) {
-    let c = crc32(&b[..FILE_LEN - 4]);
-    b[FILE_LEN - 4..].copy_from_slice(&c.to_le_bytes());
+    for end in [WEEK_LEN, FILE_LEN] {
+        let c = crc32(&b[..end - 4]);
+        b[end - 4..end].copy_from_slice(&c.to_le_bytes());
+    }
 }
 
 /// A loaded history in use: every operation the card task and the Steps
@@ -30,7 +32,7 @@ fn use_history(mut h: History, today: u32, extra: u32) {
     for d in [today, today.wrapping_add(1), today.wrapping_sub(1), 0, u32::MAX - 1, u32::MAX] {
         h.roll(d);
         h.add(extra);
-        for ago in 0..9 {
+        for ago in 0..32 {
             let _ = h.steps_ago(ago);
         }
         let _ = h.today();
@@ -50,10 +52,10 @@ fn history_cut_and_damaged() {
     h.roll(20_003);
     h.add(99);
     let good = h.encode();
-    prefixes(&good, |p| assert!(History::decode(p).is_none()));
+    prefixes(&good, |p| assert_eq!(History::decode(p).is_some(), p.len() >= WEEK_LEN));
     damaged(&good, |i, d| {
         let mut b: [u8; FILE_LEN] = d.try_into().unwrap();
-        assert!(History::decode(&b).is_none(), "byte {i} damaged, CRC wrong: loaded");
+        assert_eq!(History::decode(&b).is_some(), i >= WEEK_LEN, "byte {i} damaged, CRC wrong");
         reseal(&mut b);
         if let Some(h) = History::decode(&b) {
             use_history(h, 20_004, 5);
@@ -123,11 +125,14 @@ proptest! {
     /// Any days and counts with a right CRC, used.
     #[test]
     fn any_days_and_counts(days in prop::array::uniform7((any::<u32>(), any::<u32>())),
-                           today in any::<u32>(), extra in any::<u32>()) {
+                           older in prop::array::uniform23(any::<u32>()), today in any::<u32>(), extra in any::<u32>()) {
         let mut b = History::new().encode();
         for (i, (d, s)) in days.iter().enumerate() {
             b[8 + i * 8..12 + i * 8].copy_from_slice(&d.to_le_bytes());
             b[12 + i * 8..16 + i * 8].copy_from_slice(&s.to_le_bytes());
+        }
+        for (e, s) in b[WEEK_LEN..].chunks_exact_mut(4).zip(older) {
+            e.copy_from_slice(&s.to_le_bytes());
         }
         reseal(&mut b);
         let h = History::decode(&b).expect("a well-formed file loads");

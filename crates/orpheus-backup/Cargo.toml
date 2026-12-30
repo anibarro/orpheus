@@ -1,0 +1,15 @@
+[package]
+name = "orpheus-backup"
+description = "Programs for a player with its original firmware: the whole flash chip into a file, and tests; only orpheus-writetest and orpheus-boottest hold a flash writer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+orpheus-host = { path = "../orpheus-host" }
+orpheus-proto.workspace = true
+anyhow = "1"
+
+[lints]
+workspace = true

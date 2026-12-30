@@ -37,7 +37,7 @@ use orpheus_audio::{SeekSource, chore};
 use orpheus_fs::{DirEntry, Locator, OpenMode};
 use orpheus_img::marks::RowMarks;
 use orpheus_img::scale::Layout;
-use orpheus_img::thumb::{THUMBS, TURNS, ThumbKey, ThumbMeta, from_view};
+use orpheus_img::thumb::{THUMBS, TURNS, ThumbKey, ThumbMeta, VIEWS, from_view};
 use orpheus_img::{Fit, Info, Orient, Placement, Scaler, Target, exif, wall};
 
 use crate::audio::{Ring, boost, now32};
@@ -303,7 +303,7 @@ async fn turns(vol: &mut Vol, key: &ThumbKey) -> u8 {
     if hit.is_some() { (px[0] & 3) as u8 } else { 0 }
 }
 
-/// Remember it; the thumbnail is made anew.
+/// Remember it; the thumbnail and the view are made anew.
 async fn set_turns(vol: &mut Vol, key: &ThumbKey, turns: u8) {
     let k = sized(*key, &TURNS);
     let mut t0 = now32();
@@ -311,15 +311,17 @@ async fn set_turns(vol: &mut Vol, key: &ThumbKey, turns: u8) {
         return;
     }
     rest(&mut t0).await;
-    let k = sized(*key, &THUMBS);
-    if cached_meta(vol, &THUMBS, &k).await.is_some()
-        && let Some(mut f) = open_bucket(vol, &THUMBS, &k, true).await
-    {
-        let _ = poll_fn(|cx| {
-            Poll::Ready(THUMBS.forget(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, &k).is_ok())
-        })
-        .await;
-        let _ = vol.close(f).await;
+    for kind in [&THUMBS, &VIEWS] {
+        let k = sized(*key, kind);
+        if cached_meta(vol, kind, &k).await.is_some()
+            && let Some(mut f) = open_bucket(vol, kind, &k, true).await
+        {
+            let _ = poll_fn(|cx| {
+                Poll::Ready(kind.forget(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, &k).is_ok())
+            })
+            .await;
+            let _ = vol.close(f).await;
+        }
     }
     let _ = vol.flush().await;
 }
@@ -406,6 +408,9 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
     if quarter != kept {
         set_turns(vol, &key, quarter).await;
     }
+    if whole(j) {
+        keep_view(vol, &key, i, fb).await;
+    }
     if took >= SLOW_US && p.fit == Fit::Contain {
         t0 = now32();
         thumb_of_view(vol, arena, &key, i, &*fb, (x, y), lay).await;
@@ -413,6 +418,51 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
     }
     let stored = j.req.keep && keep(vol, fb).await;
     PicState::Shown(PicInfo { sideways: i.orient.swap, turns: quarter, stored, ..pic_info(i) })
+}
+
+/// The whole picture on the whole panel: what the cache of views holds.
+fn whole(j: &PicJob) -> bool {
+    j.req.at.is_none() && !j.req.fill && usize::from(j.w) == STRIDE && usize::from(j.h) == STRIDE
+}
+
+/// Keep what the panel shows for the time when music plays, once.
+async fn keep_view(vol: &mut Vol, key: &ThumbKey, i: orpheus_img::Info, fb: &[u16]) {
+    let k = sized(*key, &VIEWS);
+    if cached_meta(vol, &VIEWS, &k).await.is_some() {
+        return;
+    }
+    // (The size as it is seen, without the user's rotation.)
+    let (w, h) = if i.orient.swap { (i.height, i.width) } else { (i.width, i.height) };
+    let sat = |v: u32| u16::try_from(v).unwrap_or(u16::MAX).max(1);
+    let meta = ThumbMeta { orig_w: sat(w), orig_h: sat(h), approximate: i.interlaced };
+    let mut t0 = now32();
+    if store(vol, &VIEWS, &k, &meta, fb).await {
+        let _ = vol.flush().await;
+    }
+    rest(&mut t0).await;
+}
+
+/// While a track is loaded: the picture as the viewer showed it before, or
+/// `Busy`.
+pub async fn view(vol: &mut Vol, j: &PicJob, f: FileRef) -> PicState {
+    if !whole(j) || j.req.keep {
+        return PicState::Busy;
+    }
+    let Some(key) = key_of(vol, f).await else { return PicState::Failed(PicError::Io) };
+    let turns = turns(vol, &key).await;
+    if j.req.turns < KEPT_TURNS && j.req.turns != turns {
+        return PicState::Busy;
+    }
+    match show_cached(vol, &VIEWS, &sized(key, &VIEWS), frame_buffer(j), 0).await {
+        Some(m) if m.orig_w > 0 => PicState::Shown(PicInfo {
+            width: u32::from(m.orig_w),
+            height: u32::from(m.orig_h),
+            reduced: m.approximate,
+            turns,
+            ..PicInfo::default()
+        }),
+        _ => PicState::Busy,
+    }
 }
 
 // ------------------------------------------------------------ wallpaper

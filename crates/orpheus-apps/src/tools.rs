@@ -11,7 +11,12 @@
 //! ([`id::TIMER_PRESET0`]…); [`Tools::poll`] (at least once a second)
 //! turns a finished timer or an alarm minute into an [`Alert`].
 
-use crate::services::{ClockService, DateTime, KeptService, SettingsService, ToolsService};
+use orpheus_ui::event::Source;
+
+use crate::services::{
+    ClockService, DateTime, KeptService, PlayerCmd, PlayerService, RadioPhase, RadioRequest, RadioService,
+    RecPhase, RecorderService, SettingsService, ToolsService,
+};
 use crate::settings::{SettingId, id};
 
 /// Laps kept (the newest; older ones are counted but not listed).
@@ -325,6 +330,69 @@ pub enum Alert {
     Alarm(u8),
 }
 
+/// Steps of the player's volume (0–30) for [`id::ALARM_VOLUME`]; the first,
+/// "As player", is the player's.
+pub const LOUDNESS: [u8; 6] = [0, 10, 15, 20, 25, 30];
+/// "As player" is at least this: at 0 nothing would be heard, at 1 nobody
+/// woken.
+const HEARD: u8 = 15;
+/// A rising volume begins here and is there after this long.
+const RISE_FROM: u8 = 5;
+const RISE_MS: u64 = 30_000;
+/// Music or the radio that is not heard by then: it beeps.
+const CARRY_MS: u64 = 6_000;
+
+/// The volume (0–30) an alert has `ms` after it began: the setting's, never
+/// above the volume limit.
+#[must_use]
+pub fn loudness(setting: i16, player: u8, limit: u8, rising: bool, ms: u64) -> u8 {
+    let full = match usize::try_from(setting).ok().and_then(|i| LOUDNESS.get(i)) {
+        Some(&l) if l > 0 => l,
+        _ => player.max(HEARD),
+    };
+    let full = full.min(limit).max(1);
+    if !rising {
+        return full;
+    }
+    let from = full.min(RISE_FROM);
+    let up = u64::from(full - from) * ms.min(RISE_MS) / RISE_MS;
+    from + u8::try_from(up).unwrap_or(0)
+}
+
+/// What the alert's sound comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum By {
+    #[default]
+    Beep,
+    Music,
+    Radio,
+}
+
+/// Whether the user starts something else with it ([`Tools::leave`]).
+#[must_use]
+pub const fn starts_other(c: &PlayerCmd) -> bool {
+    matches!(
+        c,
+        PlayerCmd::Jump(_)
+            | PlayerCmd::PlayDir { .. }
+            | PlayerCmd::ShuffleAll
+            | PlayerCmd::PlayLib { .. }
+            | PlayerCmd::PlayBookmark(_)
+            | PlayerCmd::Resume
+    )
+}
+
+/// What the services do for the alert ([`ring`]); the numbers are volumes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    /// Nothing rings: the player's own volume.
+    None,
+    Beep(u8),
+    /// The music or the radio plays for it, or still plays because nobody
+    /// stopped it.
+    Play(u8),
+}
+
 /// The three tools and the alert state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tools {
@@ -336,6 +404,11 @@ pub struct Tools {
     snooze: Option<(u8, u64)>,
     /// Minute (minutes since 2000) an alarm last rang, so it rings once.
     rang_minute: u32,
+    /// What sounds for the alert, also after the minute until that playing
+    /// ends; `None` until [`ring`] has chosen.
+    by: Option<By>,
+    /// A key ended the alert.
+    stopped: bool,
 }
 
 /// Minutes since 2000-01-01 of a local time.
@@ -433,17 +506,28 @@ impl Tools {
         if let Some(a) = new {
             self.ringing = Some(a);
             self.ring_since = now;
+            self.stopped = false;
+            self.by = None;
         }
         new
     }
 
     /// OK on the alert: stop it.
+    /// The user starts something else or sets the volume while what an alarm
+    /// started still plays, the alert long over: the alarm's volume ends.
+    /// True if there was one.
+    pub fn leave(&mut self) -> bool {
+        self.ringing.is_none() && self.by.take().is_some()
+    }
+
     pub fn dismiss(&mut self) {
         self.ringing = None;
+        self.stopped = true;
     }
 
     /// Next on an alarm's alert: ring again in [`SNOOZE_MS`].
     pub fn snooze(&mut self, now: u64) {
+        self.stopped = true;
         if let Some(Alert::Alarm(i)) = self.ringing.take() {
             self.snooze = Some((i, now + SNOOZE_MS));
         }
@@ -463,6 +547,92 @@ pub fn alarm_rang<S: SettingsService + ?Sized>(s: &mut S, i: usize) {
     if a.days == 0 && a.on {
         s.set_setting(alarm_keys(i).2, 0);
     }
+}
+
+/// The alert's sound now; after [`poll_service`] in every UI loop. Starts and
+/// stops the music or the radio an alarm plays. `player`: the user's volume.
+pub fn ring<S>(s: &mut S, now: u64, player: u8) -> Sound
+where
+    S: SettingsService + PlayerService + RadioService + RecorderService + ToolsService + ?Sized,
+{
+    if s.tools().ringing.is_none() && s.tools().by.is_none() { Sound::None } else { ringing(s, now, player) }
+}
+
+#[inline(never)]
+fn ringing<S>(s: &mut S, now: u64, player: u8) -> Sound
+where
+    S: SettingsService + PlayerService + RadioService + RecorderService + ToolsService + ?Sized,
+{
+    let ms = now.saturating_sub(s.tools().ring_since);
+    let limit = u8::try_from(s.setting(id::VOLUME_LIMIT)).unwrap_or(30);
+    let rising = s.setting(id::ALARM_RISING) != 0;
+    let level = |ms| loudness(s.setting(id::ALARM_VOLUME), player, limit, rising, ms);
+    let level = level(ms);
+    let source = s.player().source;
+    let radio = s.radio().phase;
+    let Some(alert) = s.tools().ringing else {
+        let plays = match s.tools().by {
+            Some(By::Music) => source == Source::Playing,
+            Some(By::Radio) => radio.is_on(),
+            _ => false,
+        };
+        if plays && !s.tools().stopped {
+            // Nobody there: it plays on at the alarm's volume, until it ends.
+            return Sound::Play(level);
+        }
+        match s.tools_mut().by.take() {
+            Some(By::Music) if plays => s.command(PlayerCmd::PlayPause),
+            Some(By::Radio) if plays => s.radio_request(RadioRequest::Stop),
+            _ => {}
+        }
+        return Sound::None;
+    };
+    let by = match s.tools().by {
+        Some(by) => {
+            let heard = match by {
+                By::Beep => true,
+                By::Music => source == Source::Playing,
+                By::Radio => radio == RadioPhase::Playing,
+            };
+            if heard || ms < CARRY_MS {
+                by
+            } else {
+                if by == By::Radio {
+                    s.radio_request(RadioRequest::Stop);
+                }
+                By::Beep
+            }
+        }
+        None => {
+            let sound = match alert {
+                Alert::Alarm(i) => s.setting(SettingId(id::ALARM_SOUND0.0 + u16::from(i))),
+                Alert::Timer => 0,
+            };
+            // What plays or records already is no alarm: it beeps.
+            let free = source != Source::Playing
+                && !radio.is_on()
+                && s.recorder().phase == RecPhase::Off
+                && !s.tape().phase.is_on();
+            match sound {
+                1 if free && source == Source::Paused => {
+                    s.command(PlayerCmd::PlayPause);
+                    By::Music
+                }
+                1 if free && s.resume_title().is_some() => {
+                    s.command(PlayerCmd::Resume);
+                    By::Music
+                }
+                2 if free => {
+                    s.radio_request(RadioRequest::Start);
+                    s.radio_request(RadioRequest::Mute(false));
+                    By::Radio
+                }
+                _ => By::Beep,
+            }
+        }
+    };
+    s.tools_mut().by = Some(by);
+    if by == By::Beep { Sound::Beep(level) } else { Sound::Play(level) }
 }
 
 /// The services' side of [`Tools::poll`] (firmware UI loop, simulator):
@@ -656,5 +826,29 @@ mod tests {
             ..DateTime::default()
         });
         assert_eq!(d, c + 1440);
+    }
+
+    /// Never silent, never above the limit, never falling while it rises.
+    #[test]
+    fn loudness_is_heard_and_within_the_limit() {
+        for setting in -1..=6 {
+            for player in 0..=30 {
+                for limit in [1, 4, 10, 20, 30] {
+                    let full = loudness(setting, player, limit, false, 0);
+                    assert!((1..=limit).contains(&full));
+                    let mut last = 0;
+                    for ms in (0..=60_000).step_by(500) {
+                        let v = loudness(setting, player, limit, true, ms);
+                        assert!((1..=full).contains(&v) && v >= last);
+                        last = v;
+                    }
+                    assert_eq!(last, full);
+                }
+            }
+        }
+        assert_eq!(loudness(0, 0, 30, false, 0), HEARD);
+        assert_eq!(loudness(0, 27, 30, false, 0), 27);
+        assert_eq!(loudness(1, 27, 30, false, 0), 10);
+        assert_eq!(loudness(3, 0, 30, true, 0), RISE_FROM);
     }
 }

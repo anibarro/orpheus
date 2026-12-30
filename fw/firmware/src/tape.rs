@@ -488,7 +488,8 @@ async fn run(
         while card.leaves_song() {
             let t0 = embassy_time::Instant::now();
             in_slot(slots.leaf, || card.abort_step(vol)).await;
-            // As long a rest: the card spins above thread mode.
+            // As long: the card spins above thread mode.
+            // WAITS: rest
             Timer::after(t0.elapsed()).await;
         }
         let _ = in_slot(slots.leaf, || card.shut(vol)).await;
@@ -818,7 +819,8 @@ async fn card_loop(
             Work::Finish => in_slot(leaf, || card.finish_step(vol, out, read)).await,
             Work::Abort => {
                 in_slot(leaf, || card.abort_step(vol)).await;
-                // A rest for thread mode; the ring's next piece can wait it.
+                // For thread mode; the ring's next piece can wait it.
+                // WAITS: rest
                 Timer::after(t0.elapsed().min(embassy_time::Duration::from_millis(50))).await;
             }
             Work::Look => in_slot(leaf, || card.look_step(vol, live, cat)).await,

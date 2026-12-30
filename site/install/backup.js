@@ -1,0 +1,20 @@
+// The backup file's name carries the start of its SHA-256 (WEB-3): a copy
+// that was damaged on the disk or on the way is noticed when it is chosen
+// again. The original firmware is scrambled in the chip, so nothing in the
+// data itself would show it.
+
+/// The name a backup is downloaded under.
+export function backupName(date, sha) {
+  return `ym03-backup-${new Date(date).toISOString().slice(0, 10)}-${sha.slice(0, 8)}.bin`;
+}
+
+/// The checksum in such a name, or null (another name); browsers add " (1)" and the like.
+export function sumInName(name) {
+  return name.match(/^ym03-backup-\d{4}-\d\d-\d\d-([0-9a-f]{8})(?:[^0-9a-f].*)?\.bin$/i)?.[1].toLowerCase() ?? null;
+}
+
+/// Whether a file of this name may be used with this SHA-256.
+export function undamaged(name, sha) {
+  const sum = sumInName(name);
+  return sum === null || sha.startsWith(sum);
+}

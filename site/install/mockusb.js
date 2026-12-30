@@ -1,7 +1,7 @@
 // A simulated player in WebUSB's shape (WEB-3): `MockUsb` stands in for
 // `navigator.usb`, `MockUSBDevice` for a `USBDevice`. Behind them is the
 // WebAssembly module's `MockDevice` (`orpheus_host::mock`): the boot ROM's
-// ADFU mode, ymon, the NOR payloads and Orpheus's developer channel over a
+// ADFU mode, the RAM monitor, the NOR payloads and Orpheus's developer channel over a
 // simulated flash chip. The Install page's demo mode (`install.html?demo`)
 // and the Node test suite (tests/web/install.mjs) use it; the transport
 // (usb.js) and the flows are the real ones.

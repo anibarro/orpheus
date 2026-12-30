@@ -131,3 +131,41 @@ fn what_the_stage_bridges() {
     println!("{ms:?} ms with 16, 32 and 48 KiB");
     assert!(ms[2] >= 240 && ms[2] > ms[1] && ms[1] > ms[0], "{ms:?}");
 }
+
+/// REC-FIX (`7f4c0c3f`, found by the host's model of an old card,
+/// 2026-12-30): one pause of the card longer than the stage bridges, and the
+/// rest of the tape was silence. After an overflow the stage takes nothing
+/// until it is empty, but only whole chunks of 8 KiB were written. The
+/// capture's halves had just become 6 KiB (8 KiB before): the last 2, 4 or
+/// 6 KiB stayed in the stage.
+#[test]
+fn regress_tape_goes_on_after_a_pause_of_the_card() {
+    const HALF: usize = 1_536;
+    let cfg = Config { rate: 44_100, ..Config::default() };
+    for warm in 0..16 {
+        let mut live = Live::new(cfg, 48 * 1024, CHUNK_FRAMES * 1024, 101_900);
+        let write_all = |live: &mut Live| {
+            while live.next_write().is_some() {
+                live.written(true);
+            }
+        };
+        let feed = |live: &mut Live| live.capture(&mut [0i16; HALF * 2], &mut |_, _| {});
+        for _ in 0..warm {
+            feed(&mut live);
+            write_all(&mut live);
+        }
+        // The card stands still for a second, then keeps up.
+        for _ in 0..29 {
+            feed(&mut live);
+        }
+        write_all(&mut live);
+        let lost = live.lost_frames();
+        assert!(lost > 0);
+        for _ in 0..29 {
+            feed(&mut live);
+            write_all(&mut live);
+        }
+        assert_eq!(live.lost_frames(), lost, "after {warm} halves");
+        assert!(live.captured() - live.view().on_card < CHUNK_FRAMES);
+    }
+}

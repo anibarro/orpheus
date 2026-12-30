@@ -649,6 +649,9 @@ impl Player for SimPlayer {
             // AQ-0b (journey `dac_pace`): the DAC DMA's pace, exact in the
             // simulator.
             "dac rate" => "rate us=8000000 frames=352800 hz=44100".into(),
+            // AU-14b (journey `pictures`): what the player says when its page
+            // of thumbnails is whole (the simulator's grid has another way).
+            "pics status" => "pics: shown=1 none=0 waiting=0".into(),
             // AU-13b (journey `fm_level`): the radio and the recorder's
             // meters as the player answers with a station at −6 dBFS peak.
             "fm off" => "fm off: phase=off khz=104700 rssi=0".into(),

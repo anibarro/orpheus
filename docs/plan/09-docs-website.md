@@ -121,7 +121,7 @@ it would mostly test a peripheral model the project would also have to write.
 Where supported (WebUSB: Chromium-based desktop browsers — Chrome, Edge,
 Opera, Brave — and Chrome on Android; not Firefox or Safari), the Install
 page installs, updates and restores firmware with the same code as `xtask`:
-the `orpheus-host` crate (ADFU, ymon, NOR payload protocol, developer
+the `orpheus-host` crate (ADFU, RAM monitor, NOR payload protocol, developer
 channel) compiled to WASM over a WebUSB transport trait. Elsewhere it shows
 the command-line path and offers the release files for download.
 
@@ -149,6 +149,26 @@ the command-line path and offers the release files for download.
   a mock device in the browser test runner; a HIL test drives a real
   install/update/restore through Chromium (Playwright with a WebUSB
   permission pre-grant) on the reference player.
+
+*As built (WEB-3 / T-6, contributor anibarro's fork, reviewed in FORK-2):*
+
+* **Payloads of our own** (`fw/payloads/{monitor,norread,norwrite,norwrite0}`):
+  the ROM starts the monitor, which keeps the USB connection and runs the
+  others. Contracts: `orpheus_proto::{monitor,norread,norwrite,bootrec}`.
+* **Order of a first install**: compare the chip with the backup; stage 2;
+  sector 0; firmware into slot A, its header last; erase the rest. Sector 0 is
+  *not* last, on purpose: under the original boot record a half-overwritten
+  original firmware could hang, and no key forces USB recovery. With our
+  stages in first, every later cut ends in USB recovery. A restore goes the
+  other way: the body, sector 0, stage 2's sector.
+* **Refused before the first write**: a backup not of the original firmware,
+  of another player, or not chosen again from the disk; a damaged file
+  (checksum in its name); another flash chip; a write-protected one; the
+  recovery actions on a player without Orpheus' boot stages.
+* **What no check removes**: a boot record the ROM accepts and that then
+  hangs needs the case opened.
+* **Not built**: the switch from the original firmware to recovery mode in the
+  page (`orpheus-recovery` does it), and the run on the reference player.
 
 ## 6. Branding (Orpheus and the lyre)
 

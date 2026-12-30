@@ -355,6 +355,14 @@ pub static PLAYING: AtomicBool = AtomicBool::new(false);
 /// The timer or an alarm rings (UI-5d, set by the UI): the card task
 /// sounds the alert while it is set (`alert_tone`).
 pub static ALERT: AtomicBool = AtomicBool::new(false);
+/// Diagnostics › Sound: the sides [`alert_tone`] gives a steady tone (bit 0
+/// left, bit 1 right) while no alert beeps.
+pub static TONE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Something for [`alert_tone`].
+fn tones() -> bool {
+    ALERT.load(Ordering::Relaxed) || TONE.load(Ordering::Relaxed) != 0
+}
 /// Settings › Sound › Key click (VER-13): the frame of the click the next
 /// output frame gets (`orpheus_dsp::click`), `u32::MAX` while none sounds.
 /// The UI sets it to 0 ([`click`]); the playback loop mixes it into the
@@ -2881,7 +2889,7 @@ async fn pause(
     if crate::sensor::card_due() {
         sensor_flush_rows(vol, spare).await;
     }
-    if ALERT.load(Ordering::Relaxed) {
+    if tones() {
         speech::end_alone();
         alert_tone(out).await;
     }
@@ -3685,7 +3693,7 @@ async fn release(
     // a frame of its own: the worst stack chain is the larger, not both.
     match care {
         Some(StorageRequest::Format) => Apart(crate::care::format(slot, arena)).await,
-        Some(op) => Apart(crate::care::run(slot, op)).await,
+        Some(op) => Apart(crate::care::run(slot, op, arena)).await,
         None => Apart(to_usb(slot, lend, ring, arena)).await,
     }
 }
@@ -4178,16 +4186,24 @@ fn alert_dac(runs: bool) -> u32 {
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
 /// for the card task (it comes back to sound on). At most a minute (the
-/// UI ends the ringing then).
+/// UI ends the ringing then). Without an alert, [`TONE`]'s steady tone.
 #[inline(never)]
 async fn alert_tone(out: &mut PcmOut) {
     let rate = alert_dac(out.running);
     let mut beeps = Beeps::new(rate);
     let t0 = time::now_us();
-    while ALERT.load(Ordering::Relaxed) && !work_waiting() && time::now_us() - t0 < 61_000_000 {
+    let mut n = 0;
+    while tones() && !work_waiting() && time::now_us() - t0 < 61_000_000 {
+        let steady = if ALERT.load(Ordering::Relaxed) { 0 } else { TONE.load(Ordering::Relaxed) };
         for _ in 0..256 {
-            let s = u32::from(beeps.next() as u16);
-            out.push(s | s << 16).await;
+            let s = if steady == 0 {
+                u32::from(beeps.next() as u16) * 0x1_0001
+            } else {
+                n = (n + 1) % SINE.len();
+                let s = u32::from(SINE.get(n).copied().unwrap_or(0) as u16);
+                (s * u32::from(steady & 1)) | ((s * u32::from(steady >> 1 & 1)) << 16)
+            };
+            out.push(s).await;
         }
     }
     out.finish().await;
@@ -4887,23 +4903,41 @@ pub async fn audio() {
                 let r = player_request(v, &mut ring, arena, srv, p);
                 DropApart::new(r).await;
             }
-            Idle::Tape(cfg, khz) => {
-                Apart(tape_mode(v, &mut ring, arena, srv, cfg, khz)).await;
-            }
-            #[cfg(feature = "seq")]
-            Idle::Seq => Apart(seq::run(v, srv, &mut ring, arena)).await,
-            #[cfg(feature = "jack")]
-            Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
-            #[cfg(feature = "usb-audio")]
-            Idle::SoundCard => Apart(sound_card(v, srv, &mut ring, &mut arena)).await,
-            Idle::Release { find_dirs, care, lend } => {
-                // The volume leaves its slot for `release` and comes back
-                // to it (`None` there: the remount failed).
-                Apart(release(&mut vol, care, lend, &mut ring, &mut arena)).await;
-                Apart(crate::care::rescue(&mut vol, arena)).await;
-                let Some(v) = vol.as_mut() else { return };
-                Apart(card_back(v, srv, find_dirs)).await;
-            }
+            // One arm for them all: each of its own is code in this poll
+            // function, which every block of a track runs.
+            other => Apart(run_mode(other, &mut vol, srv, &mut ring, &mut arena)).await,
+        }
+    }
+}
+
+/// What the idle loop hands over besides a track: the tape, the tools, the
+/// card's turns with the USB task.
+async fn run_mode(
+    what: Idle,
+    vol: &mut Option<Volume<'static, Card>>,
+    srv: &mut Server,
+    ring: &mut Ring,
+    arena: &mut &'static mut [u8],
+) {
+    let Some(v) = vol.as_mut() else { return };
+    match what {
+        Idle::Play(_) => {}
+        Idle::Tape(cfg, khz) => {
+            Apart(tape_mode(v, ring, arena, srv, cfg, khz)).await;
+        }
+        #[cfg(feature = "seq")]
+        Idle::Seq => Apart(seq::run(v, srv, ring, arena)).await,
+        #[cfg(feature = "jack")]
+        Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
+        #[cfg(feature = "usb-audio")]
+        Idle::SoundCard => Apart(sound_card(v, srv, ring, arena)).await,
+        Idle::Release { find_dirs, care, lend } => {
+            // The volume leaves its slot for `release` and comes back
+            // to it (`None` there: the remount failed).
+            Apart(release(vol, care, lend, ring, arena)).await;
+            Apart(crate::care::rescue(vol, arena)).await;
+            let Some(v) = vol.as_mut() else { return };
+            Apart(card_back(v, srv, find_dirs)).await;
         }
     }
 }
@@ -5063,7 +5097,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             if crate::sensor::card_due() && !work_waiting() {
                 Apart(sensor_flush(vol, arena, false)).await;
             }
-            if ALERT.load(Ordering::Relaxed) && !work_waiting() {
+            if tones() && !work_waiting() {
                 speech::end_alone();
                 let mut out = PcmOut::new();
                 Apart(alert_tone(&mut out)).await;

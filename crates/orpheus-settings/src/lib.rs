@@ -364,7 +364,11 @@ impl<F: Nor, const N: usize, const K: usize> Store<F, N, K> {
             return Err(Error::TooLarge);
         }
         if self.index[..self.n_keys].iter().all(|s| s.key != key) && self.n_keys >= K {
-            return Err(Error::TooManyKeys);
+            if !self.index[..self.n_keys].iter().any(|s| s.deleted()) {
+                return Err(Error::TooManyKeys);
+            }
+            // Removed keys hold places until a compaction: now.
+            self.compact(REC_HDR + pad4(value.len() as u32)).await?;
         }
         self.append(key, value.len() as u16, value).await
     }

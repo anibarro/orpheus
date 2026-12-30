@@ -489,13 +489,14 @@ fn copy_dir(out: &Path, from: &str, to: &str) -> Result<usize> {
     Ok(n)
 }
 
+/// What survives a rebuild of the site: the browser builds (`xtask wasm`:
+/// WEB-2's try/pkg, WEB-3's install/pkg) and a release's files
+/// (`xtask install-release`).
+pub const KEEP: [&str; 3] = ["try/pkg", "install/pkg", "release"];
+
 fn build(out: &Path) -> Result<Built> {
     let r = root();
-    // The browser builds (`xtask wasm`: WEB-2's try/pkg, WEB-3's
-    // install/pkg) and a release's files (install/release) survive a site
-    // rebuild.
-    let keep = ["try/pkg", "install/pkg", "install/release"];
-    let kept: Vec<(PathBuf, PathBuf)> = keep
+    let kept: Vec<(PathBuf, PathBuf)> = KEEP
         .iter()
         .map(|k| (out.join(k), out.with_file_name(format!("site-keep-{}", k.replace('/', "-")))))
         .collect();

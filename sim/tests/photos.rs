@@ -464,6 +464,56 @@ fn slideshow_shuffle_and_repeat() {
     assert!(round == all || v[1..8].iter().collect::<std::collections::BTreeSet<_>>().len() == 7, "{v:?}");
 }
 
+/// GAPS-1: with music, the pictures looked at before, as they were turned,
+/// and the slideshow over them alone; the others say why not. Without any,
+/// it stops asking until the music ends.
+#[test]
+fn slideshow_over_music() {
+    for io in ["", "set:picio=on "] {
+        let mut s = sim(8);
+        // Three of them are looked at, the last one turned.
+        run(&mut s, &format!("{io}{GRID} next*2 ok wait:100 next wait:100 next wait:100 up wait:200"));
+        run(&mut s, "set:queue=podcast wait:100 back wait:100 back wait:100");
+        run(&mut s, "ok wait:100 next*2 ok wait:100");
+        let frame = |s: &mut AppSim| {
+            s.draw();
+            // (A text is of no picture's colour.)
+            number(s.fb[64 * 128 + 64]).filter(|&n| n < 8)
+        };
+        assert_eq!(frame(&mut s), Some(2), "{io}");
+        run(&mut s, "next wait:100");
+        assert_eq!(frame(&mut s), Some(3));
+        run(&mut s, "next wait:100 next wait:100");
+        assert_eq!(frame(&mut s), None, "never looked at");
+        run(&mut s, "menu ok back wait:200");
+        let mut v = Vec::new();
+        for _ in 0..60 {
+            run(&mut s, "wait:500");
+            let n = frame(&mut s);
+            if n.is_some() && v.last() != Some(&n) {
+                v.push(n);
+            }
+        }
+        assert!(v.len() >= 5 && v.windows(4).all(|w| w[0] == w[3]), "{v:?}");
+        let set: std::collections::BTreeSet<_> = v.into_iter().flatten().collect();
+        assert_eq!(set.into_iter().collect::<Vec<_>>(), [2, 3, 4]);
+        // Found again at the next start.
+        let mut p = Photos::default();
+        p.load(s.sys.media.volume());
+        s.sys.media.photos.replace(p);
+        run(&mut s, "wait:10000");
+        assert!(frame(&mut s).is_some());
+        // None left: the reason, and it stays.
+        assert!(s.sys.media.clear_caches());
+        run(&mut s, "wait:12000");
+        assert_eq!(frame(&mut s), None);
+        let still = s.panel();
+        run(&mut s, "wait:12000");
+        assert_eq!(frame(&mut s), None);
+        assert!(s.panel() == still);
+    }
+}
+
 /// Set as wallpaper: what is shown, also a part at full size; stored on the
 /// card, found at the next start; not offered for what could not be shown.
 #[test]

@@ -1,0 +1,21 @@
+[package]
+name = "payload-norwrite0"
+description = "Boot-ROM RAM payload: writes NOR sector 0, the boot record, and nothing else"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "payload-norwrite0"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+atj2157-hal = { path = "../../atj2157-hal", features = ["sector0"] }
+orpheus-proto.workspace = true
+payload-rom = { path = "../rom" }
+
+[lints]
+workspace = true

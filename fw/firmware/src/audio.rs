@@ -674,6 +674,10 @@ const SEED_US: [u32; KINDS] = [
     // into the sector cache; one sector written back with its FAT copy;
     // the sync and the clean flag)
     15_000,
+    // album art (`crate::pictures::art_piece`): a stretch of the path walk
+    // or the open with the cache's index; 1 KiB of pixels
+    12_000,
+    5_000,
     // Books (`crate::books::chore`, one step of `orpheus_books::shelf::Desk`
     // at a time, ≤ 16 sectors read and ≤ 12 written; never a folder made
     // while playing): writes (a sector written back, a job's entry, the
@@ -4969,6 +4973,7 @@ async fn start(slot: &mut Option<Volume<'static, Card>>) -> Option<(&'static mut
     });
     crate::library::init(lib_state);
     let srv = SERVER.take();
+    srv.pic = crate::pictures::slot();
     atj2157_hal::log::line(b"audio: mounted, loading state");
     Apart(load_state(vol, mem, srv)).await;
     // The listings' index folder into the walk cache while nothing plays:

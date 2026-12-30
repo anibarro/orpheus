@@ -309,6 +309,7 @@ then passed with it).
 | The same in the library's sort files: the scan held the card for good | 12-26 | VER-2 | `orpheus-index` `tests/extsort.rs::regress_a_damaged_sort_file_never_ended` | new |
 | Wrong data in the library's sort files restarted the player | 12-26 | VER-2 | `orpheus-library` `tests/faults.rs::regress_a_damaged_sort_file_reset_the_player` | new |
 | One failed read while a MIDI song played and that track's instruments stayed silent, also after going back | 12-26 | VER-2 | `orpheus-midi` `tests/card.rs::regress_a_track_stayed_silent_after_one_failed_read` | new |
+| UI-ART (bertrandom/orpheus 7fa3b2cb): Big art's cover came late while playing (26 s) and emptied the DAC ring: 81 ms in one piece, and the UI took the request back after 3 s, before the starvation rule served it | 12-24 | FORK-1 | `orpheus_audio::chore::regress_a_waiting_cover_was_taken_back_before_its_turn`; `orpheus_img::thumb::regress_a_cover_is_read_in_short_parts`; the player's log | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

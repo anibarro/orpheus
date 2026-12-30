@@ -129,7 +129,7 @@ pub fn cmd_install_full(args: &mut Args) -> Result<String> {
     let payload = norprog_payload()?;
     let mut d = to_ymon()?;
     let (cur, _) = nor::read(&mut d, dual::STAGE2, s2.len())?;
-    if cur != s2 {
+    if !same_stage2(&cur, &s2) {
         bail!(
             "stage 2 in NOR is not the current build (it may not know the full layout); run `xtask dev install-stage2` first"
         );
@@ -339,20 +339,39 @@ pub fn cmd_switch_slot() -> Result<String> {
     Ok(format!("switched; slot A: {:?}; slot B: {:?} (`xtask dev reset` starts it)", s.a, s.b))
 }
 
-pub fn cmd_install_stage2(_args: &mut Args) -> Result<String> {
-    let img = crate::build::stage2()?;
-    backup_verify()?;
-    let mut d = to_ymon()?;
-    let (cur, _) = nor::read(&mut d, dual::BOOT_SECTOR, 0x1000)?;
-    if cur[2] != 0xA5 {
+/// Whether the player's stage 2 `cur` is the build `new`. Its sum (header
+/// word 1) is newer than the stages installed before 2026-12-30, which hold
+/// zero there; the code is what counts.
+fn same_stage2(cur: &[u8], new: &[u8]) -> bool {
+    cur.len() == new.len()
+        && cur.len() > 8
+        && cur[..4] == new[..4]
+        && cur[8..] == new[8..]
+        && (cur[4..8] == new[4..8] || cur[4..8] == [0; 4])
+}
+
+/// Stage 2's sector with `stage2` in it and the rest as it is. Its first
+/// 1 KiB is the vendor boot record's copy, or blank on a player that the
+/// Install page set up; anything else is not a sector we know.
+fn stage2_sector(cur: &[u8], stage2: &[u8]) -> Result<Vec<u8>> {
+    if cur[2] != bootrec::TYPE_512 && cur[..0x400].iter().any(|b| *b != 0xFF) {
         bail!(
             "vendor boot record copy at 0x7DF000 looks wrong (byte 2 = {:#x}); not touching the sector",
             cur[2]
         );
     }
-    let mut sector = cur.clone();
+    let mut sector = cur.to_vec();
     sector[0x400..0x800].fill(0xFF);
-    sector[0x400..0x400 + img.len()].copy_from_slice(&img);
+    sector[0x400..0x400 + stage2.len()].copy_from_slice(stage2);
+    Ok(sector)
+}
+
+pub fn cmd_install_stage2(_args: &mut Args) -> Result<String> {
+    let img = crate::build::stage2()?;
+    backup_verify()?;
+    let mut d = to_ymon()?;
+    let (cur, _) = nor::read(&mut d, dual::BOOT_SECTOR, 0x1000)?;
+    let sector = stage2_sector(&cur, &img)?;
     let old_s2 = &cur[0x400..0x800];
     std::fs::write(crate::util::root().join("local/stage2-previous.bin"), old_s2)
         .context("save old stage 2")?;
@@ -414,6 +433,16 @@ fn plan_boot(
 /// the stock firmware. Stage 2 first, sector 0 last: until then the stock
 /// firmware starts, from then on USB recovery until `install-full` wrote
 /// the firmware. `restore vendor` undoes it.
+///
+/// Beside `orpheus_host::flows::first_install` (the Install page, FORK-2) on
+/// purpose: this is the developers' way over ymon, whose hash file and whole
+/// `restore vendor` every other `dev` command relies on, and it leaves the
+/// descrambled vendor record beside stage 2, which the dual-boot layout and
+/// the Rockbox port use. It also keeps the companion repository's stage 1:
+/// that one has started players from power-off; ours (`fw/boot/stage1`) so
+/// far one player, after a watchdog restart. Once ours has too, use
+/// `build::stage1()` here. What the two share is the record's format and
+/// checks (`bootrec`), stage 2 (`build::stage2`) and the write guards (`nor`).
 pub fn cmd_install_boot(args: &mut Args) -> Result<String> {
     if !args.flag("i-have-a-backup") {
         bail!("install-boot rewrites the boot record (sector 0); pass --i-have-a-backup");
@@ -512,6 +541,41 @@ mod boot_tests {
         assert_eq!(p.boot[0x400..0x400 + s2.len()], s2);
         assert!(p.boot[0x400 + 900..].iter().all(|&b| b == 0xFF));
         assert_eq!((p.boot.len(), p.sector0.len()), (4096, 4096));
+    }
+
+    /// FORK-2, 2026-12-30: with stage 2's new sum `install-full` would have
+    /// called a player's stage 2 of the same code outdated.
+    #[test]
+    fn regress_a_stage2_without_a_sum_is_the_same_build() {
+        let (_, new) = stages();
+        let mut old = new.clone();
+        old[4..8].fill(0);
+        assert!(new[4..8] != [0; 4] && same_stage2(&old, &new) && same_stage2(&new, &new));
+        for i in [0, 4, 8, 899, 1023] {
+            let mut other = new.clone();
+            other[i] ^= 1;
+            assert!(!same_stage2(&other, &new), "byte {i}");
+        }
+        assert!(!same_stage2(&new[..1000], &new));
+    }
+
+    /// FORK-2, 2026-12-30: `install-stage2` refused a player that the Install
+    /// page had set up, because the page leaves the vendor record copy blank.
+    #[test]
+    fn regress_stage2_can_be_replaced_after_an_install_from_the_page() {
+        let (_, s2) = stages();
+        let mut sector = vec![0xFF; SECTOR as usize];
+        sector[0x400..0x800].fill(0x11);
+        sector[0x900] = 7;
+        let new = stage2_sector(&sector, &s2).unwrap();
+        assert!(new[..0x400].iter().all(|b| *b == 0xFF));
+        assert_eq!((&new[0x400..0x800], new[0x900]), (&s2[..], 7));
+        // The reference player's: the copy stays as it is.
+        sector[..0x400].fill(0x22);
+        sector[2] = 0xA5;
+        assert_eq!(stage2_sector(&sector, &s2).unwrap()[..0x400], sector[..0x400]);
+        sector[2] = 0x6F;
+        assert!(stage2_sector(&sector, &s2).is_err());
     }
 
     #[test]

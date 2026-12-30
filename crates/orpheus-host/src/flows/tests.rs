@@ -654,3 +654,99 @@ fn the_rom_writer_itself_refuses_what_it_must_not_write() {
     assert!(e.to_string().contains("nothing was written"), "{e}");
     assert_eq!((d.t.chip() == before, d.t.nor.ops, d.t.violations), (true, 0, 0));
 }
+
+/// Regression (review of the fork, FORK-2, 2026-12-30): "Reinstall Orpheus" on a player
+/// with its original firmware wrote slot A over that firmware, without any
+/// backup and under the original boot record, which then starts something
+/// broken: no way into USB recovery is left. The same on the dual-boot
+/// layout, whose boot stages are in place.
+#[test]
+fn regress_reinstall_without_orpheus_is_refused() {
+    let (b, yb) = (rom_blobs(), blobs());
+    let fw = image(3, 0x1800, 1);
+    let stages = |m: &mut MockPlayer| {
+        m.nor.load(STAGE2_SECTOR + 0x400, &mock::stage2());
+        m.nor.data[..STAGE1_LEN].copy_from_slice(&mock::stage1());
+    };
+    let mut dual_boot = MockPlayer::stock(5);
+    stages(&mut dual_boot);
+    let mut no_stage2 = MockPlayer::stock(5);
+    no_stage2.nor.data[..STAGE1_LEN].copy_from_slice(&mock::stage1());
+    for m in [MockPlayer::stock(5), dual_boot, no_stage2] {
+        for p in [rom(&b), monitored(&b), payloads(&yb)] {
+            let mut d = Link::new(MockPlayer::new());
+            d.t.nor.data.copy_from_slice(&m.nor.data);
+            let e = block_on(reinstall(&mut d, &p, &fw, &mut noop)).unwrap_err();
+            assert!(e.to_string().contains("nothing was written"), "{e}");
+            assert!(block_on(switch_slot(&mut d, &p)).is_err());
+            assert!(d.t.chip() == m.chip() && d.t.nor.ops == 0);
+        }
+    }
+    // Cut in any step it can be called again.
+    let p = rom(&b);
+    let start = || {
+        let mut m = MockPlayer::new();
+        stages(&mut m);
+        m.nor.load(full::SLOT_A, &image(1, 0x2000, 2));
+        m
+    };
+    let mut d = Link::new(start());
+    block_on(reinstall(&mut d, &p, &fw, &mut noop)).unwrap();
+    let (want, ops) = (d.t.chip(), d.t.nor.ops);
+    for cut in 0..ops {
+        let mut flow = |d: &mut Link<MockPlayer>| block_on(reinstall(d, &p, &fw, &mut noop)).is_ok();
+        let mut d = Link::new(start());
+        assert!(!cut_at(&mut d, cut, &mut flow));
+        assert!(flow(&mut d), "cut {cut} of {ops}: the reinstall does not resume");
+        assert!(d.t.chip() == want, "cut {cut}");
+    }
+}
+
+/// Regression (review of the fork, FORK-2, 2026-12-30): the restore took any stock
+/// backup, also another player's or one damaged in sector 0. The original
+/// firmware is scrambled differently in each player, so it would not start.
+#[test]
+fn regress_restore_refuses_another_players_backup() {
+    let (b, yb) = (rom_blobs(), blobs());
+    let (m, bk, _) = installed();
+    let other = MockPlayer::stock(6).chip();
+    let mut damaged = bk.clone();
+    damaged[(0x900..0x1000).find(|&i| bk[i] & 0x40 == 0).unwrap()] |= 0x40;
+    for p in [rom(&b), payloads(&yb)] {
+        // On Orpheus, and on the player as it came.
+        for chip in [m.chip(), bk.clone()] {
+            for wrong in [&other, &damaged] {
+                let mut d = Link::new(MockPlayer::new());
+                d.t.nor.data.copy_from_slice(&chip);
+                let permit = Sector0Permit::new(wrong, true).unwrap();
+                let e = block_on(restore(&mut d, &p, wrong, &permit, &mut noop)).unwrap_err();
+                assert!(e.to_string().contains("another player"), "{e}");
+                assert!(d.t.chip() == chip && d.t.nor.ops == 0);
+            }
+        }
+    }
+}
+
+/// Regression (review of the fork, FORK-2, 2026-12-30): the reader reported a chip's
+/// block protection, but no flow looked at it: an install would have stopped
+/// at the first protected block.
+#[test]
+fn regress_a_write_protected_chip_is_refused_first() {
+    let b = rom_blobs();
+    let p = monitored(&b);
+    let (fw, s2, s1) = release_files();
+    let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
+    let (orpheus, bk, _) = installed();
+    let permit = Sector0Permit::new(&bk, true).unwrap();
+    for status in [0x0004, 0x0040, 0x4000] {
+        let mut d = Link::new(MockPlayer::stock(5));
+        d.t.status = status;
+        let e = block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).unwrap_err();
+        assert!(e.to_string().contains("write-protected"), "{e}");
+        assert!(d.t.chip() == bk && d.t.nor.ops == 0);
+        d.t.nor.data.copy_from_slice(&orpheus.nor.data);
+        assert!(block_on(restore(&mut d, &p, &bk, &permit, &mut noop)).is_err());
+        assert!(block_on(reinstall(&mut d, &p, &fw, &mut noop)).is_err());
+        assert!(d.t.chip() == orpheus.chip() && d.t.nor.ops == 0);
+    }
+}

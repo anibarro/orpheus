@@ -42,10 +42,11 @@ does not start, the player can go back to the previous one (Recovery).</p>
 </section>
 <section id="inst-adfu" hidden aria-label="Recovery mode">
 <h2>1. Backup</h2>
-<p><button type="button" id="inst-backup">Back up the whole flash</button> or <label>use a backup file you kept: <input type="file" id="inst-backup-file" accept=".bin"></label></p>
+<p><button type="button" id="inst-backup">Back up the whole flash</button></p>
+<p><label>Then choose the saved file (or an older one of this player): <input type="file" id="inst-backup-file" accept=".bin"></label></p>
 <p id="inst-backup-info"></p>
 <p id="inst-download"></p>
-<p><label><input type="checkbox" id="inst-saved"> I have saved the backup file somewhere safe.</label></p>
+<p id="inst-saved"></p>
 <h2>2. Install or restore</h2>
 <p><label><input type="checkbox" id="inst-confirm0"> I agree that the next step rewrites the player's boot record. If the new one did not work, the case might have to be opened to repair the player (<a href="#is-it-safe">why</a>).</label></p>
 <p><button type="button" id="inst-first" disabled>First install of Orpheus</button> <button type="button" id="inst-restore" disabled>Restore the original firmware</button></p>

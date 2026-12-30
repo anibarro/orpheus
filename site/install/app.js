@@ -12,6 +12,7 @@
 import init, * as w from './pkg/orpheus_install_web.js';
 import { FILTERS, WebUsbTransport, kindOf, waitFor } from './usb.js';
 import { MockUsb } from './mockusb.js';
+import { backupName, sumInName, undamaged } from './backup.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -84,14 +85,27 @@ function show(id, on = true) {
   $(id).hidden = !on;
 }
 
+/// One tab at a time works with the player. (The browser also gives its USB
+/// interface to one tab only; this says so before anything starts.)
+async function alone(f) {
+  if (DEMO || !navigator.locks) return f();
+  return navigator.locks.request('orpheus-install', { ifAvailable: true }, (lock) => {
+    if (!lock) throw new Error('another tab of this page is working with a player: finish there, or close it');
+    return f();
+  });
+}
+
+/// Errors the page has shown already.
+const shown = new WeakSet();
+
 async function busy(label, f) {
   for (const b of document.querySelectorAll('#install button')) b.disabled = true;
   say(`${label}…`);
   try {
-    const r = await f();
-    return r;
+    return await alone(f);
   } catch (e) {
     say(`${label} failed: ${e.message || e}`, 'error');
+    if (e instanceof Object) shown.add(e);
     throw e;
   } finally {
     done();
@@ -195,8 +209,12 @@ function refreshButtons() {
   $('inst-backup-info').textContent = b
     ? `Backup of ${new Date(b.date).toLocaleString()}: ${b.kind === 'stock' ? 'original firmware' : b.kind}, SHA-256 ${b.sha.slice(0, 16)}…`
     : 'No backup yet.';
-  $('inst-first').disabled = !(b && b.kind === 'stock' && $('inst-saved').checked);
-  $('inst-restore').disabled = !(b && b.kind === 'stock' && $('inst-saved').checked);
+  $('inst-saved').textContent = !b
+    ? ''
+    : b.saved
+      ? 'The saved file was read again and is complete.'
+      : 'Now choose the file you saved: the page reads it again before anything can be written.';
+  $('inst-first').disabled = $('inst-restore').disabled = !(b && b.kind === 'stock' && b.saved);
 }
 
 function download(bytes, name) {
@@ -239,15 +257,48 @@ async function doBackup() {
     const rec = { bytes, sha: w.sha256Hex(bytes), kind: w.classifyChip(bytes), date: Date.now() };
     // The first backup of the original firmware is never replaced by a
     // later one of a half-installed chip.
+    download(bytes, backupName(rec.date, rec.sha));
     const old = await store.get('backup');
     if (!(old && old.kind === 'stock' && rec.kind !== 'stock')) {
-      await store.put('backup', rec);
+      // The same flash as before: its file has been checked already.
+      rec.saved = old?.sha === rec.sha && old.saved === true;
       backupCache = rec;
+      await store.put('backup', rec);
     }
-    download(bytes, `ym03-backup-${new Date(rec.date).toISOString().slice(0, 10)}-${rec.sha.slice(0, 8)}.bin`);
-    say(`Backup read twice and identical (${rec.kind}). It is saved in this browser and downloaded: keep the file.`, 'ok');
+    say(`Backup read twice and identical (${rec.kind}). It is downloaded and kept in this browser too. Keep the file, and choose it below to have it checked.`, 'ok');
     return rec;
   });
+}
+
+/// A backup file from the disk: the one just saved, or an older one.
+async function chooseBackup(f) {
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  const sha = w.sha256Hex(bytes);
+  if (!undamaged(f.name, sha)) {
+    say(`${f.name} is damaged: its content does not fit the checksum in its name. It is not used.`, 'error');
+    return;
+  }
+  const same = backupCache?.sha === sha;
+  backupCache = { bytes, sha, kind: w.classifyChip(bytes), date: same ? backupCache.date : f.lastModified, saved: true };
+  if (same) await store.put('backup', backupCache);
+  refreshButtons();
+  say(
+    same
+      ? 'The saved backup is complete: it is what was read from the player.'
+      : sumInName(f.name)
+        ? 'Backup file read; it fits the checksum in its name.'
+        : 'Backup file read. Its name has no checksum, so damage to it cannot be noticed here.',
+    'ok',
+  );
+}
+
+/// The backup an install or a restore works from: of the original firmware,
+/// and in a file that was read again.
+function savedBackup() {
+  const b = backupCache;
+  if (!b || b.kind !== 'stock') throw new Error('make or choose a backup of the original firmware first');
+  if (!b.saved) throw new Error('choose the backup file you saved first, so that it can be checked');
+  return b;
 }
 
 async function confirmSector0(what) {
@@ -259,14 +310,14 @@ async function confirmSector0(what) {
 }
 
 async function doFirstInstall() {
-  const b = backupCache;
-  if (!b || b.kind !== 'stock') throw new Error('make a backup of the original firmware first');
+  const b = savedBackup();
   if (!(await confirmSector0('First install'))) return say('Not started: the boot-record step was not confirmed.');
   return busy('Installing Orpheus', async () => {
     const p = await payloads(true, true);
     const ofw = await releaseFile('firmware.ofw');
     const s2 = await releaseFile('stage2.bin');
     const s1 = await releaseFile('stage1.bin');
+    await store.put('backup', b); // what "Continue" goes on with
     await store.put('job', { flow: 'first', date: Date.now() });
     const t = await open();
     await w.firstInstall(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, ofw, s2, s1, true, progress('Install'));
@@ -279,11 +330,11 @@ async function doFirstInstall() {
 }
 
 async function doRestore() {
-  const b = backupCache;
-  if (!b || b.kind !== 'stock') throw new Error('choose the backup of the original firmware first');
+  const b = savedBackup();
   if (!(await confirmSector0('Restore the original firmware'))) return say('Not started: not confirmed.');
   return busy('Restoring the original firmware', async () => {
     const p = await payloads(true, true);
+    await store.put('backup', b);
     await store.put('job', { flow: 'restore', date: Date.now() });
     const t = await open();
     const n = await w.restore(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, true, progress('Restore'));
@@ -380,7 +431,13 @@ async function main() {
     show('inst-resume');
     $('inst-resume-text').textContent = `A ${job.flow === 'first' ? 'first install' : 'restore'} was interrupted on ${new Date(job.date).toLocaleString()}. Put the player in recovery mode, choose it and continue: it carries on where it stopped.`;
   }
-  const on = (id, f) => $(id).addEventListener('click', () => f().catch(() => {}));
+  const on = (id, f) =>
+    $(id).addEventListener('click', () =>
+      f().catch((e) => {
+        // Closing the browser's device dialogue is no error.
+        if (e?.name !== 'NotFoundError' && !(e instanceof Object && shown.has(e))) say(`${e.message || e}`, 'error');
+      }),
+    );
   on('inst-connect', connect);
   on('inst-update', async () => doUpdate($('inst-file').files[0] ? new Uint8Array(await $('inst-file').files[0].arrayBuffer()) : await releaseFile('firmware.ofw')));
   on('inst-recovery', toRecovery);
@@ -396,13 +453,9 @@ async function main() {
     if (DEMO) mock.restart();
   });
   on('inst-resume-go', async () => ((await store.get('job'))?.flow === 'first' ? doFirstInstall() : doRestore()));
-  $('inst-saved').addEventListener('change', refreshButtons);
   $('inst-backup-file').addEventListener('change', async () => {
     const f = $('inst-backup-file').files[0];
-    if (!f) return;
-    const bytes = new Uint8Array(await f.arrayBuffer());
-    backupCache = { bytes, sha: w.sha256Hex(bytes), kind: w.classifyChip(bytes), date: f.lastModified };
-    refreshButtons();
+    if (f) await chooseBackup(f).catch((e) => say(`The file could not be read: ${e.message || e}`, 'error'));
   });
   if (DEMO) await connect();
   refreshButtons();

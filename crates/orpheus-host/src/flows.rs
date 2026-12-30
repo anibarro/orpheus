@@ -12,6 +12,11 @@
 //! * **Never `0x7E0000` and above**: every other write is
 //!   `nor::write_full`/`erase_full`/[`program_bits`], all limited to
 //!   `0x1000..0x7E0000`.
+//! * **Only its own player**: the first install compares the whole chip with
+//!   the backup, the restore the part of sector 0 that an install keeps; both
+//!   refuse another player's backup. The recovery actions ([`switch_slot`],
+//!   [`reinstall`]) need no backup and refuse a player that does not start
+//!   through Orpheus' boot stages.
 //! * **Resumable**: every write first compares and skips sectors that
 //!   already hold the wanted bytes, so running a flow again after an
 //!   interruption continues where it stopped.
@@ -28,8 +33,8 @@ use orpheus_update::{Digest, Sha256};
 
 use crate::adfu::Link;
 use crate::nor::{self, BUF, Payloads, Sector0Permit};
-use crate::romflash;
 use crate::transport::{Progress, Transport};
+use crate::{rombackup, romflash};
 
 /// JEDEC id of the YM03's NOR (`5E 40 17`) as the payloads report it.
 pub const JEDEC: u32 = orpheus_proto::norwrite::JEDEC;
@@ -257,6 +262,18 @@ async fn backup_is_of_this_player<T: Transport>(
     Ok(())
 }
 
+/// Refuse a chip with write-protected blocks before anything is written.
+/// Only this repository's reader reports the chip's status registers;
+/// under ymon the read-back after each write is the check, as before.
+async fn unprotected<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<()> {
+    if let Payloads::Rom { norread, .. } = p
+        && rombackup::protected(d, norread).await?
+    {
+        bail!("the player's flash chip is write-protected: nothing was written");
+    }
+    Ok(())
+}
+
 /// First install (from the original firmware, in ADFU): stage 2, then
 /// sector 0 (stage 1 + the vendor bytes after it), then Orpheus into slot
 /// A (header last), then the rest of the original firmware erased. From
@@ -277,6 +294,7 @@ pub async fn first_install<T: Transport>(
     }
     check_release(rel)?;
     nor::ready(d, p).await?;
+    unprotected(d, p).await?;
     backup_is_of_this_player(d, p, backup, rel, progress).await?;
     // 1. Stage 2 beside the vendor record copy's sector.
     let s = STAGE2_SECTOR as usize;
@@ -303,11 +321,21 @@ pub async fn first_install<T: Transport>(
     Ok(())
 }
 
+/// Whether `backup` can be of the player whose sector 0 is `now`. An
+/// install replaces the first [`STAGE1_LEN`] bytes and keeps the rest, which
+/// is scrambled differently in each player (01 §9). A cut in the middle of
+/// an erase or a write leaves bits set there that are clear in the original,
+/// never the other way round.
+fn sector0_is_of(now: &[u8], backup: &[u8]) -> bool {
+    let kept = STAGE1_LEN..SECTOR as usize;
+    now[kept.clone()].iter().zip(&backup[kept]).all(|(n, b)| n & b == *b)
+}
+
 /// Restore the original firmware from `backup`: every sector that differs
 /// below `0x7E0000`, sector 0 then stage 2's sector last (so until the
 /// boot record is back the player keeps starting stage 2, and from then on
 /// the original firmware). The vendor data at `0x7E0000` and above is never
-/// written. Returns the sectors written.
+/// written. Refuses another player's backup. Returns the sectors written.
 pub async fn restore<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
@@ -319,9 +347,13 @@ pub async fn restore<T: Transport>(
         bail!("this backup is not of the original firmware");
     }
     nor::ready(d, p).await?;
+    unprotected(d, p).await?;
     let end = full::FREE_END;
     let (cur, _) =
         nor::read(d, p, 0, end as usize, &mut |_, done, total| progress("compare", done, total)).await?;
+    if !sector0_is_of(&cur, backup) {
+        bail!("this backup is from another player, or damaged: nothing was written");
+    }
     let differs = |a: u32| {
         let r = a as usize..(a + SECTOR) as usize;
         cur[r.clone()] != backup[r]
@@ -388,6 +420,8 @@ pub async fn slots<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<Sl
 /// to the slots' header sectors; after each one a complete image starts.
 pub async fn switch_slot<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<()> {
     nor::ready(d, p).await?;
+    starts_through_our_stages(d, p).await?;
+    unprotected(d, p).await?;
     let (a, b) = headers(d, p).await?;
     let Some(steps) = slots::switch(&a, &b) else { bail!("no other firmware to switch to") };
     for s in steps.iter().flatten() {
@@ -403,7 +437,22 @@ pub async fn switch_slot<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Res
     Ok(())
 }
 
+/// The recovery actions write without a backup, so they are only for a
+/// player whose boot record is a stage 1 with a stage 2 it starts: there USB
+/// recovery stays reachable whatever the slots hold.
+async fn starts_through_our_stages<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<()> {
+    let (rec, _) = nor::read(d, p, 0, STAGE1_LEN, &mut |_, _, _| {}).await?;
+    let (s2, _) = nor::read(d, p, dual::STAGE2, bootrec::STAGE2_LEN, &mut |_, _, _| {}).await?;
+    if !bootrec::valid(&rec) || !bootrec::stage2_ok(&s2) {
+        bail!("Orpheus is not installed on this player: use First install (nothing was written)");
+    }
+    Ok(())
+}
+
 /// Recovery: put a firmware image into slot A again (it starts first).
+/// Refused where slot A's place may hold another firmware (the original
+/// one, or the dual-boot layout's): there must be an Orpheus slot, or the
+/// remains of an earlier call, which writes the header sector last.
 pub async fn reinstall<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
@@ -415,6 +464,19 @@ pub async fn reinstall<T: Transport>(
         bail!("firmware image is not a full-layout slot image");
     }
     nor::ready(d, p).await?;
+    starts_through_our_stages(d, p).await?;
+    unprotected(d, p).await?;
+    let (a, b) = headers(d, p).await?;
+    if slots::state_of(&a) == SlotState::Empty && slots::state_of(&b) == SlotState::Empty {
+        let n = SECTOR as usize;
+        let (now, _) = nor::read(d, p, full::SLOT_A, 2 * n, &mut |_, _, _| {}).await?;
+        let body = &firmware[n.min(firmware.len())..firmware.len().min(2 * n)];
+        if now[..n].iter().any(|x| *x != 0xFF) && (body.is_empty() || !now[n..].starts_with(body)) {
+            bail!(
+                "there is no Orpheus in the player to replace: use First install or Restore (nothing was written)"
+            );
+        }
+    }
     write_slot(d, p, full::SLOT_A, firmware, progress).await
 }
 

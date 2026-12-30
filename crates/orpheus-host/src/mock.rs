@@ -101,6 +101,8 @@ pub struct MockPlayer {
     pub flaky_read: bool,
     /// The ROM goes on when a payload returns to it.
     pub returns: bool,
+    /// The flash chip's status registers, as the reader reports them.
+    pub status: u32,
     /// Damage the next piece of data a boot-ROM writer gets.
     pub flaky_write: bool,
     /// Times the player left the bus and came back.
@@ -142,6 +144,7 @@ impl MockPlayer {
             fail_call: None,
             flaky_read: false,
             returns: true,
+            status: 0x0002, // as a stock player's (2026-12-30)
             flaky_write: false,
             reattached: 0,
             flip_after: None,
@@ -318,7 +321,7 @@ impl MockPlayer {
             jedec: crate::flows::JEDEC,
             crc: 0,
             ipsr: 0,
-            status: 0,
+            status: self.status,
         };
         if a.valid() {
             let mut d = self.nor.data[a.addr as usize..(a.addr + a.len) as usize].to_vec();
@@ -781,11 +784,12 @@ impl MockPlayer {
         self.nor.data[..NOR_SIZE as usize].to_vec()
     }
 
-    /// Install a slot image directly (test set-up), stage 2 present.
+    /// Install a slot image directly (test set-up), with both boot stages.
     pub fn with_orpheus(mut self, image: &[u8]) -> Self {
         self.nor.load(full::SLOT_A, image);
         let s2 = orpheus_proto::layout::dual::STAGE2 as usize;
-        self.nor.data[s2..s2 + 4].copy_from_slice(&orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes());
+        self.nor.data[s2..s2 + bootrec::STAGE2_LEN].copy_from_slice(&stage2());
+        self.nor.data[..bootrec::LEN].copy_from_slice(&stage1());
         self.boot();
         self
     }

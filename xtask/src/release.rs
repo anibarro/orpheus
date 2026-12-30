@@ -88,4 +88,26 @@ mod tests {
         assert!(app.contains("fetch('release/manifest.json'"));
         assert!(crate::site::KEEP.contains(&"release"));
     }
+
+    /// CLAUDE.md rule 1: one program can write NOR sector 0, and the HAL's
+    /// feature for it is named in no other manifest.
+    #[test]
+    fn only_norwrite0_can_write_sector_0() {
+        fn walk(dir: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() && e.file_name() != "target" {
+                    walk(&p, out);
+                } else if e.file_name() == "Cargo.toml"
+                    && std::fs::read_to_string(&p).unwrap().contains("sector0")
+                {
+                    out.push(p.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(&crate::util::root().join("fw"), &mut found);
+        found.sort();
+        assert_eq!(found, ["atj2157-hal", "norwrite0"]);
+    }
 }

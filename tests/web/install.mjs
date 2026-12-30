@@ -172,6 +172,37 @@ async function suite() {
     assert.equal(mock.mode(), 'adfu', 'the original firmware is not Orpheus (no slot): the mock stays in recovery');
   });
 
+  // Regression (review of the fork, FORK-2, 2026-12-30): "Reinstall" had no backup
+  // and no look at the player before it wrote.
+  await test('reinstall and switch refuse a player with its original firmware', async () => {
+    const mock = w.MockDevice.stock(9);
+    const t = await open(mock);
+    const before = mock.chip();
+    await assert.rejects(w.reinstall(t, P.monitor, P.norread, P.norwrite, release().ofw, quiet), /not installed/);
+    await assert.rejects(w.switchSlot(t, P.monitor, P.norread, P.norwrite), /not installed/);
+    assert.deepEqual(mock.chip(), before, 'nothing written');
+  });
+
+  await test('restore refuses the backup of another player', async () => {
+    const mock = w.MockDevice.stock(10);
+    const t = await open(mock);
+    const before = mock.chip();
+    const other = w.MockDevice.stock(11).chip();
+    await assert.rejects(w.restore(t, P.monitor, P.norread, P.norwrite, P.norwrite0, other, true, quiet), /another player/);
+    assert.deepEqual(mock.chip(), before, 'nothing written');
+  });
+
+  await test('a damaged backup file is known by the checksum in its name', async () => {
+    const { backupName, sumInName, undamaged } = await import(pathToFileURL(join(ROOT, 'site/install/backup.js')));
+    const b = w.MockDevice.stock(12).chip();
+    const name = backupName(0, w.sha256Hex(b));
+    assert.match(name, /^ym03-backup-1970-01-01-[0-9a-f]{8}\.bin$/);
+    assert.ok(undamaged(name, w.sha256Hex(b)) && undamaged(name.replace('.bin', ' (1).bin'), w.sha256Hex(b)));
+    b[0x123456] ^= 1;
+    assert.ok(!undamaged(name, w.sha256Hex(b)) && !undamaged(name.replace('.bin', ' (1).bin'), w.sha256Hex(b)));
+    for (const other of ['ym03-backup.bin', 'nor-20261230.bin']) assert.equal(sumInName(other), null);
+  });
+
   await test('the transport reports a stalled transfer', async () => {
     const mock = w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0')));
     const t = await open(mock);
@@ -273,7 +304,58 @@ async function page() {
     console.log(`installer page (demo, Chromium): update ok: ${status}; screenshot ${png}`);
   } finally {
     b.close();
-    server.close();
+  }
+  await stockPage(server).finally(() => server.close());
+}
+
+// The page's own steps on a simulated player with its original firmware:
+// nothing can be written before the saved backup file was read again and the
+// boot-record step confirmed.
+async function stockPage(server) {
+  const b = await browser(`http://127.0.0.1:${server.address().port}/install.html?demo=stock&hil`, false, mkdtempSync(join(tmpdir(), 'orpheus-install-')));
+  const status = () => b.evaluate("document.getElementById('inst-status').textContent");
+  const disabled = (id) => b.evaluate(`document.getElementById('${id}').disabled`);
+  // Press a button and wait for the text the step ends with.
+  const press = async (id, want) => {
+    await b.evaluate(`document.getElementById('${id}').click()`);
+    const t0 = Date.now();
+    while (!want.test(await status())) {
+      if (Date.now() - t0 > 60000) throw new Error(`${id}: ${await status()}`);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  };
+  // Choose the downloaded file, `damage`d or not.
+  const choose = (damage) => b.evaluate(`(async () => {
+    const a = document.querySelector('#inst-download a');
+    const d = new Uint8Array(await (await fetch(a.href)).arrayBuffer());
+    if (${damage}) d[0x300000] ^= 1;
+    const t = new DataTransfer();
+    t.items.add(new File([d], a.download));
+    const i = document.getElementById('inst-backup-file');
+    i.files = t.files;
+    i.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 1500));
+  })()`);
+  try {
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'adfu');
+    assert.ok(await disabled('inst-first'), 'no install without a backup');
+    await press('inst-reinstall', /not installed/);
+    await press('inst-backup', /identical \(stock\)/);
+    assert.ok((await disabled('inst-first')) && (await disabled('inst-restore')), 'not before the file was read again');
+    await choose(true);
+    assert.match(await status(), /damaged/);
+    assert.ok(await disabled('inst-first'), 'a damaged file does not count');
+    await choose(false);
+    assert.match(await status(), /is complete/);
+    assert.ok(!(await disabled('inst-first')) && !(await disabled('inst-restore')));
+    await press('inst-first', /not confirmed/);
+    await b.evaluate("document.getElementById('inst-confirm0').checked = true");
+    await press('inst-first', /^Installed/);
+    const png = join(ROOT, 'target/orpheus/install-demo-stock.png');
+    await b.shot(png);
+    console.log(`installer page (demo from the original firmware, Chromium): first install ok; screenshot ${png}`);
+  } finally {
+    b.close();
   }
 }
 

@@ -134,6 +134,13 @@ pub async fn read<T: Transport>(
     Ok(out)
 }
 
+/// Whether the chip protects blocks against writing: asked before the first
+/// write, so that a flow never stops half-way at a block that stays as it is.
+pub async fn protected<T: Transport>(d: &mut Link<T>, reader: &[u8]) -> Result<bool> {
+    rom_answers(d).await?;
+    Ok(piece(d, reader, 0, 0x100).await?.1.protected())
+}
+
 /// The whole chip, read twice from the NOR; refused unless both agree.
 pub async fn backup<T: Transport>(d: &mut Link<T>, reader: &[u8], progress: Progress<'_>) -> Result<Vec<u8>> {
     let all = u64::from(NOR_SIZE);

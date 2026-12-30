@@ -459,6 +459,8 @@ async fn run(
     let fail = card_slot.as_ref().and_then(|c| c.fail).map_or(ts!(b"-"), fail_name);
     log_end(end, frames, (b.stage_len, b.spare), &live.borrow(), saved, fail);
     log_times();
+    #[cfg(feature = "card-trace")]
+    crate::bench::slow_log();
     TIMES.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Release);
     if let Some(card) = card_slot.as_mut() {
         let _ = in_slot(slots.leaf, || card.shut(vol)).await;

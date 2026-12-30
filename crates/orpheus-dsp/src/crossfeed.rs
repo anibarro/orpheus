@@ -173,11 +173,4 @@ impl Crossfeed {
     }
 }
 
-/// The cross level `c` (for tests and the UI), as a linear factor.
-#[must_use]
-pub fn cross_level(p: CrossfeedParams) -> f32 {
-    let k = math::db_to_lin(-f32::from(p.feed_mb) / 100.0);
-    k / (1.0 + k)
-}
-
 const _: () = assert!(UNITY == 1 << 28);

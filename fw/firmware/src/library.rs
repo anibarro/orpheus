@@ -47,7 +47,7 @@ use orpheus_index::{FileName, LetterTable};
 use orpheus_library::card::{CardTags, TagState};
 use orpheus_library::{
     Config, FindStep, Item, ItemKind, LIBRARY_DIR, Library, List, Progress, SampleStep, StrRef, Suspended,
-    TrackRef,
+    TrackRef, Wanted,
 };
 use orpheus_player::queue::Item as Queued;
 
@@ -129,7 +129,7 @@ pub struct LibState {
     /// The library list the UI shows (its rows are in the browse window).
     pub list: Option<LibList>,
     /// A build is wanted from this time (ms since boot) on.
-    pub due: Option<u64>,
+    pub due: Wanted,
     /// Audio files seen by the build in progress.
     files: u32,
     /// Changes when another library is opened.
@@ -142,13 +142,13 @@ pub struct LibState {
 
 impl LibState {
     pub const fn new() -> LibState {
-        LibState { lib: None, list: None, due: None, files: 0, generation: 0, miss_dir: None }
+        LibState { lib: None, list: None, due: Wanted::new(), files: 0, generation: 0, miss_dir: None }
     }
 
     /// A build is started or suspended.
     fn building(&self) -> bool {
         // SAFETY: the card task's state (see `slot`).
-        self.due.is_some() || slot_ref().is_some_and(|s| s.is_some())
+        self.due.is_wanted() || slot_ref().is_some_and(|s| s.is_some())
     }
 
     /// The state for the UI.
@@ -324,7 +324,7 @@ pub async fn mounted(vol: &mut Vol, srv: &mut Server) {
     #[cfg(feature = "playlists")]
     crate::playlists::mounted(vol);
     if !with_lib_io(vol, Mode::Read, |io| open_into(io, st)).await {
-        srv.lib.due = Some(now_ms() + START_DELAY_MS);
+        srv.lib.due.ask(now_ms() + START_DELAY_MS);
     }
     srv.lib.publish();
 }
@@ -338,7 +338,7 @@ pub fn card_leaving(srv: &mut Server) {
         *at = None;
     }
     srv.lib.list = None;
-    srv.lib.due = None;
+    srv.lib.due.cancel();
 }
 
 /// The card is back from the USB host: open the library again and update
@@ -348,13 +348,13 @@ pub async fn card_back(vol: &mut Vol, srv: &mut Server) {
     crate::playlists::mounted(vol);
     let st = &mut srv.lib;
     with_lib_io(vol, Mode::Read, |io| open_into(io, st)).await;
-    srv.lib.due = Some(now_ms() + UPDATE_DELAY_MS);
+    srv.lib.due.ask(now_ms() + UPDATE_DELAY_MS);
     srv.lib.publish();
 }
 
 /// Settings › Storage › Rebuild library: an update at the next idle moment.
 pub fn rebuild(srv: &mut Server) {
-    srv.lib.due = Some(now_ms());
+    srv.lib.due.ask(now_ms());
     srv.lib.publish();
 }
 
@@ -362,8 +362,7 @@ pub fn rebuild(srv: &mut Server) {
 /// none is wanted.
 #[must_use]
 pub fn wait_ms(srv: &Server) -> Option<u64> {
-    let d = srv.lib.due.or_else(|| slot_ref().and_then(|s| s.is_some().then_some(0)))?;
-    Some(d.saturating_sub(now_ms()))
+    srv.lib.due.wait(now_ms(), slot_ref().is_some_and(|s| s.is_some()))
 }
 
 // ------------------------------------------------------------ building
@@ -393,10 +392,11 @@ fn config(vol: &Vol) -> Config {
 
 /// Start a build unless one is in progress; false if none can run.
 #[inline(never)]
-fn begin(cfg: Config) -> bool {
+fn begin(cfg: Config, due: &mut Wanted) -> bool {
     let Some(s) = slot_ref() else { return false };
     if s.is_none() {
         *s = Suspended::new(SCRATCH, cfg);
+        due.begin();
     }
     s.is_some()
 }
@@ -425,7 +425,6 @@ fn step(
         Ok(Progress::Done(l)) => {
             *s = None;
             st.opened(Some(l));
-            st.due = None;
             Step::Done
         }
         Ok(Progress::Scanning { files, .. }) => {
@@ -435,7 +434,6 @@ fn step(
         Ok(Progress::Indexing { .. }) => Step::Going,
         Err(_) => {
             *s = None;
-            st.due = None;
             Step::Failed
         }
     }
@@ -456,11 +454,11 @@ fn pause(io: &Io<'_, '_>, scratch: &mut [u8]) {
 /// Build in the idle card task until a request arrives or the build ends.
 pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
     let n = arena.len();
-    if n < SCRATCH || !begin(config(vol)) {
+    if n < SCRATCH || !begin(config(vol), &mut srv.lib.due) {
         if let Some(s) = slot_ref() {
             *s = None;
         }
-        srv.lib.due = None;
+        srv.lib.due.cancel();
         srv.lib.publish();
         return;
     }

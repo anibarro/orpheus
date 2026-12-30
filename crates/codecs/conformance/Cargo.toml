@@ -16,6 +16,7 @@ orpheus-mp4 = { path = "../mp4" }
 md-5 = "0.10"
 
 [dev-dependencies]
+orpheus-fs = { path = "../../orpheus-fs", features = ["std"] }
 orpheus-dsp = { path = "../../orpheus-dsp" }
 orpheus-midi = { path = "../../orpheus-midi" }
 bytemuck = "1.25"

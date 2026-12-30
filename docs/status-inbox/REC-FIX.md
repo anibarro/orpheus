@@ -36,6 +36,20 @@ for the player; **nothing here has run on a player**.
   files of a split. The log has `rec saved: frames= gaps= dropped= lost=
   ring_peak=` for each file.
 
+## The alarm beside the Recorder and the tape
+
+An alarm or the timer rang silently (screen and backlight only) while the
+Recorder was open (its meters are enough) or a tape ran: only the card task's
+idle loop sounds it. Found reading the code, older than this work.
+`audio::alarm::beside` runs both modes now, with the beeps from a short loop
+(88 or 96 frames) that the DAC's DMA repeats; the task exchanges tone and
+silence every 100 ms. Volume, tone and rhythm are the idle loop's; the radio
+stays connected and is mixed with it in the amplifier; the tuner's volume, the
+capture and the clock are not touched. Snooze and stop are the alert screen's
+and leave the recording running (`sim/tests/recorder.rs`). With the Monitor
+(`voice-rec`) the beeps go into what it plays. The same place ends speech that
+still sounds alone when a recording starts: nobody would have stopped its ring.
+
 ## Measured
 
 Cycles a frame of `Session::feed`, release code on an emulated Cortex-M4 whose
@@ -71,9 +85,6 @@ run: the full gate, fuzzing, coverage, anything on a player.
   Nothing in this hand-over changes that: a WAV recording still has gaps, and
   now says so. The whole ring, the dirty flag held and header and entry apart
   follow.
-* **An alarm or the timer is silent while a recording, its meters or a tape
-  run** (read from the code: only the idle loop sounds it). Older than this
-  work; fixed next.
 * The factor 2.4 is from the decoders. If the player needs more for the
   encoders, `load.rs`'s table is the one place to correct.
 * The tape's extraction was 0.61 times real time (2026-11-28), most of it the
@@ -88,3 +99,10 @@ run: the full gate, fuzzing, coverage, anything on a player.
 3. `rec start fm wav 60`: gaps as before, the log line counts them. From the
    Recorder app the note at the end shows them.
 4. A tape of 20 minutes with FLAC: `tape steps`, "extract" was 37.9 ms a step.
+5. The timer at its shortest beside `rec start fm wav`, then beside a tape and
+   beside the Recorder's meters: `rec status` shows `alarm=2` and `alarm=1` in
+   turn and a changing `dac_left=`; the volume register in `dac=` as before;
+   after OK `alarm=0`, `dac_left=` stands still and music plays normally; the
+   recording has no gap at that moment and its level is unchanged. Not known
+   before that: whether the DAC's start disturbs the running ADC, and how loud
+   the beeps are beside the radio at a low volume.

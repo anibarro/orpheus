@@ -39,7 +39,7 @@ pub mod text;
 mod vorbis;
 pub mod window;
 
-use orpheus_audio::{ByteSource, Format, Gapless, SeekSource, SourceError};
+use orpheus_audio::{ByteSource, Format, Gapless, SeekSource};
 pub use text::{CodePage, Encoding, Text};
 
 /// MP4 files are read (feature `mp4`); without it their name is all there is.
@@ -74,7 +74,7 @@ pub enum Mime {
 impl Mime {
     fn from_bytes(m: &[u8]) -> Self {
         let is = |x: &[u8]| m.eq_ignore_ascii_case(x);
-        if is(b"image/jpeg") || is(b"image/jpg") || is(b"jpg") || is(b"jpeg") || is(b"JPG") {
+        if is(b"image/jpeg") || is(b"image/jpg") || is(b"jpg") || is(b"jpeg") {
             Self::Jpeg
         } else if is(b"image/png") || is(b"png") {
             Self::Png
@@ -165,6 +165,12 @@ pub(crate) fn apply_key(tags: &mut Tags, key: &[u8], value: &str, fill: bool) {
             *t = Text::from_chars(value.chars());
         }
     };
+    // A count of its own ("3/12" has it as well).
+    let total = |t: &mut u16, n: u16| {
+        if n != 0 && (!fill || *t == 0) {
+            *t = n;
+        }
+    };
     match k {
         b"TITLE" => set(&mut tags.title),
         b"ARTIST" => set(&mut tags.artist),
@@ -186,32 +192,33 @@ pub(crate) fn apply_key(tags: &mut Tags, key: &[u8], value: &str, fill: bool) {
             if !fill || tags.track == 0 {
                 let (a, b) = text::number_pair(value);
                 tags.track = a;
-                if b != 0 {
-                    tags.tracks = b;
-                }
+                total(&mut tags.tracks, b);
             }
         }
-        b"TRACKTOTAL" | b"TOTALTRACKS" => tags.tracks = text::number_pair(value).0,
+        b"TRACKTOTAL" | b"TOTALTRACKS" => total(&mut tags.tracks, text::number_pair(value).0),
         b"DISCNUMBER" | b"DISC" => {
             if !fill || tags.disc == 0 {
                 let (a, b) = text::number_pair(value);
                 tags.disc = a;
-                if b != 0 {
-                    tags.discs = b;
-                }
+                total(&mut tags.discs, b);
             }
         }
-        b"DISCTOTAL" | b"TOTALDISCS" => tags.discs = text::number_pair(value).0,
-        b"REPLAYGAIN_TRACK_GAIN" => tags.gains.track_gain = gain(value).or(tags.gains.track_gain),
-        b"REPLAYGAIN_ALBUM_GAIN" => tags.gains.album_gain = gain(value).or(tags.gains.album_gain),
-        b"REPLAYGAIN_TRACK_PEAK" => tags.gains.track_peak = peak(value).or(tags.gains.track_peak),
-        b"REPLAYGAIN_ALBUM_PEAK" => tags.gains.album_peak = peak(value).or(tags.gains.album_peak),
-        b"R128_TRACK_GAIN" => tags.gains.r128_track = r128(value).or(tags.gains.r128_track),
-        b"R128_ALBUM_GAIN" => tags.gains.r128_album = r128(value).or(tags.gains.r128_album),
-        b"ITUNSMPB" => tags.gapless = itunsmpb(value).or(tags.gapless),
+        b"DISCTOTAL" | b"TOTALDISCS" => total(&mut tags.discs, text::number_pair(value).0),
+        b"REPLAYGAIN_TRACK_GAIN" => pick(&mut tags.gains.track_gain, gain(value), fill),
+        b"REPLAYGAIN_ALBUM_GAIN" => pick(&mut tags.gains.album_gain, gain(value), fill),
+        b"REPLAYGAIN_TRACK_PEAK" => pick(&mut tags.gains.track_peak, peak(value), fill),
+        b"REPLAYGAIN_ALBUM_PEAK" => pick(&mut tags.gains.album_peak, peak(value), fill),
+        b"R128_TRACK_GAIN" => pick(&mut tags.gains.r128_track, r128(value), fill),
+        b"R128_ALBUM_GAIN" => pick(&mut tags.gains.r128_album, r128(value), fill),
+        b"ITUNSMPB" => pick(&mut tags.gapless, itunsmpb(value), fill),
         b"ORPHEUS_PARTIAL" => tags.partial |= value.trim() == "1",
         _ => {}
     }
+}
+
+/// `new` if it says something, but not over a value there is with `fill`.
+fn pick<T: Copy>(old: &mut Option<T>, new: Option<T>, fill: bool) {
+    *old = if fill { old.or(new) } else { new.or(*old) };
 }
 
 fn gain(v: &str) -> Option<i32> {
@@ -255,17 +262,6 @@ pub enum MetaStep {
     Done,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MetaError {
-    Source(SourceError),
-}
-
-impl From<SourceError> for MetaError {
-    fn from(e: SourceError) -> Self {
-        Self::Source(e)
-    }
-}
-
 /// What a sub-parser reports.
 pub(crate) enum Progress {
     Need(usize),
@@ -285,7 +281,7 @@ macro_rules! tryp {
     ($e:expr) => {
         match $e {
             Ok(v) => v,
-            Err(p) => return Ok(crate::Progress::from(p)),
+            Err(p) => return crate::Progress::from(p),
         }
     };
 }
@@ -328,7 +324,7 @@ impl TagReader {
         self.ms
     }
 
-    pub fn step(&mut self, src: &mut dyn SeekSource, tags: &mut Tags) -> Result<MetaStep, MetaError> {
+    pub fn step(&mut self, src: &mut dyn SeekSource, tags: &mut Tags) -> MetaStep {
         // Bound the work of one call; each pass consumes, seeks forward or
         // changes phase.
         for _ in 0..256 {
@@ -343,13 +339,13 @@ impl TagReader {
                                 self.phase = self.after_leading();
                                 continue;
                             }
-                            Err(io::Pending::Need(n)) => return Ok(MetaStep::NeedData(n)),
+                            Err(io::Pending::Need(n)) => return MetaStep::NeedData(n),
                         }
                     }
                     let Some(st) = state.as_mut() else { continue };
                     let before = src.position();
-                    match st.step(src, tags, &self.opts, &mut self.scratch, false)? {
-                        Progress::Need(n) => return Ok(MetaStep::NeedData(n)),
+                    match st.step(src, tags, &self.opts, &mut self.scratch) {
+                        Progress::Need(n) => return MetaStep::NeedData(n),
                         // A tag cut off by the end of the file.
                         Progress::Done if src.position() == before => self.phase = self.after_leading(),
                         // Another tag may follow.
@@ -357,31 +353,31 @@ impl TagReader {
                     }
                     continue;
                 }
-                Phase::Flac(f) => f.step(src, tags, &self.opts, &mut self.scratch)?,
-                Phase::Riff(r) => r.step(src, tags, &self.opts, &mut self.scratch)?,
+                Phase::Flac(f) => f.step(src, tags, &mut self.scratch),
+                Phase::Riff(r) => r.step(src, tags, &self.opts, &mut self.scratch),
                 #[cfg(feature = "mp4")]
                 Phase::Mp4(m) => {
-                    let p = m.step(src, tags, &mut self.scratch)?;
+                    let p = m.step(src, tags, &mut self.scratch);
                     self.ms = m.ms;
                     p
                 }
-                Phase::Trailing(t) => t.step(src, tags, &self.opts, &mut self.scratch)?,
-                Phase::Done => return Ok(MetaStep::Done),
+                Phase::Trailing(t) => t.step(src, tags, &self.opts, &mut self.scratch),
+                Phase::Done => return MetaStep::Done,
             };
             match p {
-                Progress::Need(n) => return Ok(MetaStep::NeedData(n)),
+                Progress::Need(n) => return MetaStep::NeedData(n),
                 Progress::Done => {
                     self.phase = match self.phase {
-                        Phase::Flac(_) | Phase::Riff(_) => Phase::Trailing(ape::Tail::new(self.format)),
+                        Phase::Flac(_) | Phase::Riff(_) => Phase::Trailing(ape::Tail::new()),
                         // Raw AAC under the same extension: ID3v1, APE.
                         #[cfg(feature = "mp4")]
-                        Phase::Mp4(m) if m.other() => Phase::Trailing(ape::Tail::new(self.format)),
+                        Phase::Mp4(m) if m.other() => Phase::Trailing(ape::Tail::new()),
                         _ => Phase::Done,
                     };
                 }
             }
         }
-        Ok(MetaStep::Continue)
+        MetaStep::Continue
     }
 
     fn after_leading(&self) -> Phase {
@@ -390,26 +386,26 @@ impl TagReader {
             Format::Wav | Format::Aiff => Phase::Riff(riff::Riff::new(self.format == Format::Aiff)),
             #[cfg(feature = "mp4")]
             Format::Mp4 => Phase::Mp4(mp4::Mp4::new()),
-            _ => Phase::Trailing(ape::Tail::new(self.format)),
+            _ => Phase::Trailing(ape::Tail::new()),
         }
     }
 }
 
 /// Read all tags of a file held completely in `src` (tests, host tools).
-pub fn read_all(src: &mut dyn SeekSource, format: Format, opts: Opts) -> Result<Tags, MetaError> {
+pub fn read_all(src: &mut dyn SeekSource, format: Format, opts: Opts) -> Tags {
     let mut r = TagReader::new(format, opts);
     let mut tags = Tags::default();
     // Each `Continue` stands for at least one unit of a finite file.
     let limit = src.len().unwrap_or(1 << 32);
     for _ in 0..=limit {
-        match r.step(src, &mut tags)? {
-            MetaStep::Done => return Ok(tags),
+        match r.step(src, &mut tags) {
+            MetaStep::Done => return tags,
             // Everything was available: nothing more can come.
-            MetaStep::NeedData(_) => return Ok(tags),
+            MetaStep::NeedData(_) => return tags,
             MetaStep::Continue => {}
         }
     }
-    Ok(tags)
+    tags
 }
 
 /// Whether the source is exhausted (helper for parsers).

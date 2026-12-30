@@ -1,3 +1,5 @@
+mod damaged;
+
 use std::vec::Vec;
 
 use super::*;
@@ -54,7 +56,7 @@ fn v23_frames() -> Vec<Vec<u8>> {
 }
 
 fn read(file: &[u8], format: Format) -> Tags {
-    read_all(&mut SliceSource::new(file), format, Opts::default()).unwrap()
+    read_all(&mut SliceSource::new(file), format, Opts::default())
 }
 
 /// The same through a small simulated ring with refills on `NeedData`.
@@ -63,7 +65,7 @@ fn read_ring(file: &[u8], format: Format, cap: usize, chunk: usize) -> Tags {
     let mut r = TagReader::new(format, Opts::default());
     let mut tags = Tags::default();
     for _ in 0..1_000_000 {
-        match r.step(&mut src, &mut tags).unwrap() {
+        match r.step(&mut src, &mut tags) {
             MetaStep::Done => return tags,
             MetaStep::Continue => {}
             MetaStep::NeedData(n) => {
@@ -285,10 +287,9 @@ fn flac_comments_and_picture() {
     assert_eq!(read_ring(&f, Format::Flac, 200, 3), t);
 }
 
-#[test]
-fn wav_info() {
+fn wav_with_info(tags: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let mut info = b"INFO".to_vec();
-    for (id, v) in [(b"INAM", &b"Wav name\0"[..]), (b"IART", b"Wav artist\0"), (b"ITRK", b"4\0")] {
+    for &(id, v) in tags {
         info.extend_from_slice(id);
         info.extend_from_slice(&(v.len() as u32).to_le_bytes());
         info.extend_from_slice(v);
@@ -305,8 +306,31 @@ fn wav_info() {
     f.extend_from_slice(b"LIST");
     f.extend_from_slice(&(info.len() as u32).to_le_bytes());
     f.extend_from_slice(&info);
+    f
+}
+
+#[test]
+fn wav_info() {
+    let f = wav_with_info(&[(b"INAM", b"Wav name\0"), (b"IART", b"Wav artist\0"), (b"ITRK", b"4\0")]);
     let t = read(&f, Format::Wav);
     assert_eq!((t.title.as_str(), t.artist.as_str(), t.track), ("Wav name", "Wav artist", 4));
+}
+
+/// Bug (2026-12-26): a WAV's `INFO` texts, which most programs write in
+/// UTF-8, were read in the code page: "GymnopÃ©die" in the song list.
+#[test]
+fn regress_utf8_in_a_wavs_info_was_read_as_latin1() {
+    let title = |v: &[u8]| read(&wav_with_info(&[(b"INAM", v)]), Format::Wav).title;
+    assert_eq!(title("Gymnopédie No. 1\0".as_bytes()).as_str(), "Gymnopédie No. 1");
+    assert_eq!(title("Gymnopédie\0\u{1}\0".as_bytes()).as_str(), "Gymnopédie");
+    // The code page as before.
+    assert_eq!(title(b"Gymnop\xE9die\0").as_str(), "Gymnopédie");
+    assert_eq!(title(b"Caf\xE9\0").as_str(), "Café");
+    assert_eq!(title(b"\xE9\0").as_str(), "é");
+    // Longer than the reader's buffer, cut inside a character.
+    let mut long = b"a".to_vec();
+    long.extend_from_slice("é".repeat(crate::SCRATCH).as_bytes());
+    assert!(title(&long).as_str().starts_with("aéé"));
 }
 
 #[test]
@@ -336,7 +360,7 @@ fn corpus_files() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
     let Ok(apic) = std::fs::read(dir.join("mp3/apic_128k.mp3")) else { return };
     let mut src = SliceSource::new(&apic);
-    let t = read_all(&mut src, Format::Mpeg, Opts::default()).unwrap();
+    let t = read_all(&mut src, Format::Mpeg, Opts::default());
     assert_eq!(t.title.as_str(), "With picture");
     assert_eq!(&at(&apic, &t.picture.unwrap().at)[..4], b"\x89PNG");
     if let Ok(f) = std::fs::read(dir.join("flac/tagged_44100_2.flac")) {
@@ -358,4 +382,42 @@ fn sizes() {
     let (t, r) = (core::mem::size_of::<Tags>(), core::mem::size_of::<TagReader>());
     std::eprintln!("Tags {t} B, TagReader {r} B");
     assert!(t <= 1024 && r <= 1024);
+}
+
+/// VER-2, 2026-12-26: a tag of lower rank only fills what is empty, but its
+/// counts, gains and gapless values went over those of the ID3v2 tag.
+#[test]
+fn regress_the_lower_tag_went_over_the_higher() {
+    let frames = [
+        frame(3, b"TRCK", 0, b"\x003/12"),
+        frame(3, b"TPOS", 0, b"\x001/2"),
+        frame(3, b"TXXX", 0, b"\0replaygain_track_gain\0-6.48 dB"),
+        frame(3, b"TXXX", 0, b"\0replaygain_track_peak\x000.5"),
+    ];
+    let mut file = tag(3, 0, &frames, 0);
+    file.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+    file.extend_from_slice(&ape_items(&[
+        ("Track", b"9/99", 0),
+        ("TrackTotal", b"99", 0),
+        ("DiscTotal", b"99", 0),
+        ("REPLAYGAIN_TRACK_GAIN", b"+1.00 dB", 0),
+        ("REPLAYGAIN_TRACK_PEAK", b"0.9", 0),
+        ("REPLAYGAIN_ALBUM_GAIN", b"-3 dB", 0),
+    ]));
+    let t = read(&file, Format::Mpeg);
+    assert_eq!((t.track, t.tracks, t.disc, t.discs), (3, 12, 1, 2));
+    assert_eq!((t.gains.track_gain, t.gains.track_peak), (Some(-648), Some(500_000)));
+    assert_eq!(t.gains.album_gain, Some(-300), "empty: filled");
+}
+
+/// VER-2, 2026-12-26: the year of the first release (`TDOR`) went over that
+/// of this one (`TDRC`) if it stood behind it.
+#[test]
+fn regress_the_year_depended_on_the_order_of_the_frames() {
+    let now = || frame(4, b"TDRC", 0, b"\x032011-05-03");
+    let first = || frame(4, b"TDOR", 0, b"\x031973");
+    let year = |f: &[Vec<u8>]| read(&tag(4, 0, f, 0), Format::Mpeg).year;
+    assert_eq!(year(&[now(), first()]), 2011);
+    assert_eq!(year(&[first(), now()]), 2011);
+    assert_eq!(year(&[first()]), 1973);
 }

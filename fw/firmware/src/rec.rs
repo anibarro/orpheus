@@ -1014,6 +1014,31 @@ impl Turn {
     }
 }
 
+/// Developer (`card-trace`): a step of the writer of 50 ms and more in the
+/// log: `rec: KIND MS ms ops=N at=OFFSET @END`.
+#[cfg(feature = "card-trace")]
+struct Step(u64, u32);
+
+#[cfg(feature = "card-trace")]
+impl Step {
+    fn now() -> Step {
+        Step(now_ms(), yoton_bsp::card::io_count())
+    }
+
+    #[inline(never)]
+    fn end(&self, kind: &str, at: u32) {
+        let now = now_ms();
+        if now - self.0 < 50 {
+            return;
+        }
+        let mut l = atj2157_hal::log::LineBuf::new();
+        l.push_str("rec: ").push_str(kind).push_str(" ").push_u32((now - self.0) as u32);
+        l.push_str(" ms ops=").push_u32(yoton_bsp::card::io_count().wrapping_sub(self.1));
+        l.push_str(" at=").push_u32(at).push_str(" @").push_u32(now as u32);
+        l.emit();
+    }
+}
+
 /// The clock into the file system's time stamps.
 pub(crate) fn fs_time(vol: &mut Vol) {
     if let Some(t) = stamp() {
@@ -1262,6 +1287,8 @@ async fn record(
         let mut h = [0u8; MAX_HEADER];
         loop {
             let t = now_ms();
+            #[cfg(feature = "card-trace")]
+            let m = Step::now();
             let w = cell.borrow_mut().next_write(t);
             if let Some(w) = w {
                 // SAFETY: the ring piece handed out for this write; the
@@ -1270,6 +1297,8 @@ async fn record(
                 file.set_position(w.file_at);
                 let ok = vol.write(&mut file, bytes).await.is_ok();
                 cell.borrow_mut().written(ok, now_ms());
+                #[cfg(feature = "card-trace")]
+                m.end("data", w.file_at as u32);
                 continue;
             }
             let ended = cell.borrow().ended().map(|e| {
@@ -1280,6 +1309,8 @@ async fn record(
             if let Some((n, st)) = ended {
                 let free = turn.over(vol, &mut file, &mut path, &h[..n], &st).await;
                 cell.borrow_mut().next_file(free);
+                #[cfg(feature = "card-trace")]
+                m.end("over", 0);
                 continue;
             }
             let (state, drained, due, soon) = {
@@ -1295,11 +1326,17 @@ async fn record(
                 file.set_position(0);
                 let _ = vol.write(&mut file, &h[..n]).await;
                 file.set_position(end);
+                #[cfg(feature = "card-trace")]
+                m.end("header", 0);
                 let _ = vol.flush_file(&mut file).await;
+                #[cfg(feature = "card-trace")]
+                m.end("header+flush", 0);
                 continue;
             }
             if soon && !turn.tried {
                 turn.ahead(vol, &path).await;
+                #[cfg(feature = "card-trace")]
+                m.end("ahead", 0);
                 continue;
             }
             let _ = select(WRITER.wait(), Timer::after_millis(100)).await;
@@ -1324,6 +1361,8 @@ async fn record(
     let why = if failed || !closed { StopReason::CardError } else { why };
     shared().dropouts.store(st.gaps, Relaxed);
     set_ended(end_of(why));
+    #[cfg(feature = "card-trace")]
+    crate::bench::slow_log();
     saved_reply(path.as_str(), size, &st, why);
     pending
 }
@@ -1867,6 +1906,16 @@ pub fn status_reply() {
             w.h(*r);
         }
         w.s(t!(b" dma_events=")).u(u64::from(dma::events(DMA_CH)));
+        // The alert beside it (`audio::alarm`): what it does, where the
+        // DAC's DMA is, the DAC's registers.
+        let (now, left) = crate::audio::alarm::state();
+        w.s(t!(b" alarm=")).u(u64::from(now)).s(t!(b" dac_left=")).u(u64::from(left)).s(t!(b" dac="));
+        for (i, r) in atj2157_hal::dac::regs().iter().enumerate() {
+            if i > 0 {
+                w.s(b",");
+            }
+            w.h(*r);
+        }
         opts_text(w);
     });
 }

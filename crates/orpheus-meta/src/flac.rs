@@ -4,7 +4,7 @@ use orpheus_audio::SeekSource;
 
 use crate::io::{goto, peek};
 use crate::vorbis::Comment;
-use crate::{BUF, Located, MetaError, Mime, Opts, Picture, Progress, SCRATCH, Tags, tryp};
+use crate::{BUF, Located, Mime, Picture, Progress, SCRATCH, Tags, tryp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum F {
@@ -31,15 +31,14 @@ impl Flac {
         &mut self,
         src: &mut dyn SeekSource,
         tags: &mut Tags,
-        opts: &Opts,
         scratch: &mut [u8; BUF],
-    ) -> Result<Progress, MetaError> {
+    ) -> Progress {
         loop {
             match self.phase {
                 F::Magic => {
                     let v = tryp!(peek(src, 4));
                     if !v.starts_with_at(0, b"fLaC") {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                     src.consume(4);
                     self.phase = F::Block;
@@ -54,15 +53,15 @@ impl Flac {
                         4 => F::Comments(Comment::new(self.end)),
                         6 => F::Picture,
                         // An invalid type ends the metadata.
-                        127 => return Ok(Progress::Done),
+                        127 => return Progress::Done,
                         _ => F::SkipTo(self.end),
                     };
                 }
                 F::Comments(mut c) => {
-                    let p = c.step(src, tags, opts, scratch, false)?;
+                    let p = c.step(src, tags, scratch);
                     self.phase = F::Comments(c);
                     match p {
-                        Progress::Need(n) => return Ok(Progress::Need(n)),
+                        Progress::Need(n) => return Progress::Need(n),
                         Progress::Done => self.phase = F::SkipTo(self.end),
                     }
                 }
@@ -76,7 +75,7 @@ impl Flac {
                 }
                 F::SkipTo(pos) => {
                     if goto(src, pos).is_err() || self.last {
-                        return Ok(Progress::Done);
+                        return Progress::Done;
                     }
                     self.phase = F::Block;
                 }

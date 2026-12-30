@@ -7,7 +7,7 @@ mod common;
 use common::{events, file};
 use orpheus_midi::smf::{MAX_TRACKS, TEXT_MAX, TextKind};
 use orpheus_midi::timing::{Clock, MAX_SECONDS};
-use orpheus_midi::{Division, MidiError, Msg, SliceSource, summary};
+use orpheus_midi::{Division, MidiError, Msg, Pull, SliceSource, Smf, summary};
 
 const D96: Division = Division::Metrical(96);
 
@@ -175,7 +175,7 @@ fn format2_patterns_play_one_after_the_other() {
     assert_eq!(pat.len(), 1);
     assert_eq!(pat[0].0, 96, "pattern 1 starts where pattern 0 ended");
     assert!(m.contains(&(96 + 48, 1, ch(0x90, 62, 100))));
-    let (info, _) = summary(&mut SliceSource::new(&f), 48_000, false, |_| {}).unwrap();
+    let info = summary(&mut SliceSource::new(&f), 48_000, false, |_| {}).unwrap();
     // 1 s of pattern 0 at 60 BPM, then 96 ticks at the default 120 BPM.
     assert_eq!(info.end_frame, 48_000 + 24_000);
 }
@@ -191,7 +191,7 @@ fn smpte_divisions_ignore_tempo() {
             w.channel(tick, 0x90, 60, 100);
             w.end_track(tick);
         });
-        let (info, _) = summary(&mut SliceSource::new(&f), 48_000, false, |_| {}).unwrap();
+        let info = summary(&mut SliceSource::new(&f), 48_000, false, |_| {}).unwrap();
         assert_eq!(info.division, Division::Smpte { fps, tpf });
         assert_eq!(info.end_frame, frames, "{fps} fps × {tpf}");
     }
@@ -340,7 +340,7 @@ fn huge_deltas_cap_the_song() {
     });
     let m = msgs(&f);
     assert_eq!(m.last().unwrap().0, 40 * 0x0FFF_FFFF, "ticks add up in 64 bits");
-    let (info, _) = summary(&mut SliceSource::new(&f), 48_000, false, |_| {}).unwrap();
+    let info = summary(&mut SliceSource::new(&f), 48_000, false, |_| {}).unwrap();
     assert_eq!(info.end_frame, 0, "the first event past the cap ends the song");
     // Ten minutes per delta (115 200 ticks at 120 BPM), 200 of them: the
     // song is cut at the last event within 24 h.
@@ -351,7 +351,7 @@ fn huge_deltas_cap_the_song() {
         }
         w.end_track(200 * 115_200);
     });
-    let (info, _) = summary(&mut SliceSource::new(&f), 48_000, false, |_| {}).unwrap();
+    let info = summary(&mut SliceSource::new(&f), 48_000, false, |_| {}).unwrap();
     assert_eq!(info.end_frame, 144 * 600 * 48_000, "the event at 24:00:00 is the last");
     assert!(info.end_frame <= MAX_SECONDS * 48_000);
 }
@@ -391,4 +391,88 @@ fn every_demo_parses_in_bounded_steps() {
         // event.
         assert!(calls <= ev.len() + d.len() / 16 + 64, "{calls} calls for {} events", ev.len());
     }
+}
+
+/// Files told apart by their first bytes and by their names.
+#[test]
+fn what_is_a_midi_file() {
+    use orpheus_midi::{extension, probe};
+    assert!(probe(b"MThd") && probe(b"RIFF\x10\0\0\0RMIDdata"));
+    for b in [&b""[..], b"MTh", b"RIFF\x10\0\0\0RMI", b"RIFF\x10\0\0\0WAVEfmt ", b"RIFX\x10\0\0\0RMID"] {
+        assert!(!probe(b), "{b:?}");
+    }
+    for (n, e) in [
+        ("a.mid", Some(false)),
+        ("a.b.MIDI", Some(false)),
+        ("a.rmi", Some(false)),
+        ("a.Kar", Some(true)),
+        ("a.mp3", None),
+        ("mid", None),
+        ("a.", None),
+    ] {
+        assert_eq!(extension(n), e, "{n}");
+    }
+}
+
+/// Calls out of order are refused or answer nothing; the file opens after.
+#[test]
+fn calls_out_of_order() {
+    let mut s = Smf::new();
+    assert_eq!(s.open().unwrap_err(), MidiError::State);
+    assert!(s.header().is_none() && matches!(s.next_event(), Pull::End));
+    s.supply(b"nobody asked");
+    let f = file(0, Division::Metrical(96), |w| {
+        w.track();
+        w.channel(0, 0x90, 60, 100);
+        w.end_track(10);
+    });
+    s.begin(f.len() as u32);
+    // Asked again without an answer: no track is found.
+    assert!(matches!(s.open(), Ok(Pull::Need(_))));
+    assert_eq!(s.open().unwrap_err(), MidiError::Truncated);
+    let mut p = orpheus_midi::MidiPlayer::new(orpheus_midi::Options::new(44_100));
+    assert_eq!(p.step(8).unwrap_err(), MidiError::State);
+    assert_eq!(p.seek(5).unwrap_err(), MidiError::State);
+    assert!(matches!(p.render(&mut [0; 8]), Pull::End) && !p.ready());
+    p.open_from(&mut SliceSource::new(&f), false).unwrap();
+    assert!(p.ready());
+}
+
+/// Every error has words of its own.
+#[test]
+fn errors_have_messages() {
+    use MidiError::*;
+    let all = [NotMidi, Truncated, Format(3), Division, NoTracks, TooManyTracks, Io, State];
+    let texts: std::collections::HashSet<_> = all.iter().map(|e| e.message()).collect();
+    assert_eq!(texts.len(), all.len());
+}
+
+/// The writer in a buffer of every size up to the file's: the whole file or
+/// nothing, and never a byte too many.
+#[test]
+fn a_writer_that_runs_out_of_room() {
+    use orpheus_midi::write::{TrackBuf, Writer};
+    let write = |buf: &mut [u8]| {
+        let mut w = Writer::new(buf, 1, Division::Metrical(96));
+        let mut t = TrackBuf::<4>::default();
+        for i in 0..3 {
+            t.note(i * 10, 5, 0, 60 + i as u8, 100);
+        }
+        assert_eq!((t.dropped, t.end()), (2, 15));
+        w.track();
+        t.write(&mut w);
+        w.end_track(40);
+        // Nothing is open: no second end.
+        w.end_track(50);
+        w.finish()
+    };
+    let mut whole = [0; 200];
+    let n = write(&mut whole).unwrap();
+    assert_eq!(events(&whole[..n]).unwrap().0.len(), 5);
+    for len in 0..n {
+        assert_eq!(write(&mut vec![0; len]), None, "{len}");
+    }
+    let mut exact = vec![0; n];
+    assert_eq!(write(&mut exact), Some(n));
+    assert_eq!(exact, whole[..n]);
 }

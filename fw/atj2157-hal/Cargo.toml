@@ -10,6 +10,8 @@ publish = false
 # BOOK-GAP: card writes that leave the card busy (`sd::Sd::set_late`). Off:
 # the driver is the one it was.
 late-write = []
+# Developer: `Sd::open_write`, one multi-block write fed in pieces (trials).
+open-write = []
 # WP-T-8: the PC sampler's vector and the pager fault log. Only the
 # firmware enables it: small images (the ymon payloads) have no room for
 # the profiler's code and state.

@@ -1005,6 +1005,7 @@ dependencies = [
  "orpheus-audio",
  "orpheus-codecs",
  "orpheus-dsp",
+ "orpheus-fs",
  "orpheus-meta",
  "orpheus-midi",
  "orpheus-mp4",

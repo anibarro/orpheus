@@ -788,7 +788,7 @@ pub const JA: &[(Str, &str)] = &[
     (AppRecorder, "録音"),
     (AppPictures, "写真"),
     (AppSteps, "歩数計"),
-    (AppStopwatch, "ストップ時計"),
+    (AppStopwatch, "計時"),
     (AppAuthenticator, "認証コード"),
     (AppUsbDrive, "USBドライブ"),
     (AppSettings, "設定"),

@@ -52,15 +52,12 @@ pub struct Item<'a> {
     pub accessory: Accessory,
     /// Drawn in the dim text colour (unavailable entries).
     pub dim: bool,
-    /// The value matters more than the label (information pages): the
-    /// label keeps a third of the row, the value the rest.
-    pub wide_value: bool,
 }
 
 impl<'a> Item<'a> {
     #[must_use]
     pub const fn new(text: &'a str) -> Item<'a> {
-        Item { text, value: None, icon: None, accessory: Accessory::None, dim: false, wide_value: false }
+        Item { text, value: None, icon: None, accessory: Accessory::None, dim: false }
     }
 
     #[must_use]
@@ -78,12 +75,6 @@ impl<'a> Item<'a> {
     #[must_use]
     pub const fn accessory(mut self, a: Accessory) -> Self {
         self.accessory = a;
-        self
-    }
-
-    #[must_use]
-    pub const fn wide_value(mut self) -> Self {
-        self.wide_value = true;
         self
     }
 
@@ -593,12 +584,14 @@ impl ListView {
                 let mut right = w - 7;
                 // Accessories keep their size, centred in a taller row.
                 right = draw_accessory(g, it.accessory, right, y + (row_h - ROW_H) / 2, focused);
+                let mut vover = 0;
                 if let Some(v) = it.value {
                     // The value takes what the label leaves, and at least
-                    // half the row when both are long. With large text
-                    // (A11Y-2) the label comes first: the value gets at
-                    // least a third, and at the extra large size it is
-                    // drawn in the 16 px face.
+                    // half the row when both are long: a label up to half
+                    // the row is never cut, the value is (in the focused row
+                    // it moves). With large text (A11Y-2) the label comes
+                    // first: the value gets at least a third, and at the
+                    // extra large size it is drawn in the 16 px face.
                     let vf = if g.text == TextSize::ExtraLarge { FontId::Large } else { font };
                     let avail = right - x - 6;
                     let (mut tw, vfull) = (g.measure(it.text, font), g.measure(v, vf));
@@ -610,21 +603,43 @@ impl ListView {
                     }
                     let vw = if tw + vfull <= avail {
                         vfull
-                    } else if it.wide_value || focused {
-                        // (Focused, the label scrolls: the value is whole.)
-                        vfull.min(avail - tw.min(avail / if focused { 4 } else { 3 }))
                     } else if g.text != TextSize::Normal {
                         vfull.min((avail - tw).max(avail / 3))
                     } else {
                         vfull.min((avail - tw).max((right - x) / 2))
                     };
-                    g.text_in(right - vw, y + base, vw, v, vf, dim, Align::Right);
+                    // (One clock for both texts of the focused row: each
+                    // goes as far as it is too long.)
+                    vover = vfull - vw;
+                    let lover = tw - (avail - vw);
+                    let off = if focused && vover > 0 {
+                        // (A counter in it does not begin the rounds anew.)
+                        let id = text_id(it.text) ^ (v.len() as u32) << 1;
+                        self.scroll.show(g, id, vover.max(lover), now)
+                    } else {
+                        0
+                    };
+                    if off > 0 {
+                        let clip = Rect::new(right - vw, y, vw, row_h);
+                        g.with_clip(clip, |g| g.text(clip.x - off.min(vover), y + base, v, vf, dim));
+                    } else {
+                        g.text_in(right - vw, y + base, vw, v, vf, dim, Align::Right);
+                    }
                     right -= vw + 6;
                 }
                 let avail = right - x;
                 if focused {
                     let tw = g.measure(it.text, font);
-                    let off = self.scroll.show(g, text_id(it.text), (tw - avail).max(0), now);
+                    let over = (tw - avail).max(0);
+                    let off = if vover > 0 {
+                        #[cfg(feature = "text-trace")]
+                        if over > 0 {
+                            crate::trace::moves();
+                        }
+                        self.scroll.step(g, now).min(over)
+                    } else {
+                        self.scroll.show(g, text_id(it.text), over, now)
+                    };
                     if off > 0 {
                         let clip = Rect::new(x, y, avail, row_h);
                         g.with_clip(clip, |g| g.text(x - off, y + base, it.text, font, fg));

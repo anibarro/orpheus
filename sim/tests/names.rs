@@ -151,3 +151,35 @@ fn not_while_it_records() {
     run(&mut s, "expect-screen:Files");
     assert_eq!(s.sys.media.log.len(), was, "the card was not asked");
 }
+
+/// GAPS-1: a song renamed while its words are open: they are looked for by
+/// the new name (its entry may still be the same one), and the renamed
+/// `.lrc` is found again.
+#[test]
+fn lyrics_go_by_the_new_name() {
+    use orpheus_apps::lyrics::Kind;
+    let mut s = sim("set:0x0d03=2 set:queue=lyrics set:track=1 goto:NowPlaying wait:200");
+    let kind = |s: &AppSim| {
+        s.sys.lyrics().map(|v| (v.head.kind, s.sys.track().is_some_and(|t| t.file == v.head.file)))
+    };
+    assert_eq!(kind(&s), Some((Kind::Timed, true)));
+    let mut rename = |file: &str| {
+        run(&mut s, "goto:Files wait:100");
+        for n in ["Music", "Lyrics"] {
+            go(&mut s, n);
+            run(&mut s, "ok wait:100");
+        }
+        go(&mut s, file);
+        assert!(menu(&mut s, "Rename…"), "{file}");
+        retype(&mut s, "two");
+        run(&mut s, "hold:ok wait:100");
+        if s.shell.dialog_open() {
+            run(&mut s, "down ok wait:100");
+        }
+        run(&mut s, "expect-screen:Files goto:NowPlaying wait:300");
+        assert_eq!(s.sys.player().source, Source::Playing);
+        kind(&s)
+    };
+    assert_eq!(rename("02 Long story.mp3"), Some((Kind::None, true)));
+    assert_eq!(rename("02 Long story.lrc"), Some((Kind::Timed, true)));
+}

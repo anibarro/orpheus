@@ -30,7 +30,6 @@ use orpheus_apps::services::{LibList, Listing, Pick, playlist, playlist_event};
 use orpheus_fs::{DirEntry, Locator};
 use orpheus_index::card::spin;
 use orpheus_library::List;
-use orpheus_meta::text::CodePage;
 use orpheus_player::queue::{Edit, Item};
 use orpheus_playlist::desk::{self, Config, Desk, Did, From, Outcome, Shelf, Show, To, Work};
 
@@ -81,10 +80,7 @@ fn config() -> Config {
         new_name: "Playlist",
         guard: Some("/.orpheus"),
         free: !test,
-        code_page: match library::CODE_PAGE.load(Ordering::Relaxed) {
-            2 => CodePage::Windows1251,
-            _ => CodePage::Windows1252,
-        },
+        code_page: library::code_page(),
         audio: is_audio_name,
         order: natural_cmp,
         left,
@@ -816,6 +812,8 @@ pub mod names {
             Outcome::Look(Some(Why::Book)) => ev::NAME_BOOK,
             Outcome::Look(Some(Why::ByName)) => ev::NAME_FOLDER,
             Outcome::Renamed { from, to, folder } => {
+                // (A song's words go by its name.)
+                srv.lyrics.forget();
                 if !folder {
                     let old = TrackRef::new(serial, from, w.b.name());
                     srv.file_renamed(old, TrackRef::new(serial, to, w.a.name()));

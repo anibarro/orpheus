@@ -646,6 +646,8 @@ symbols = [
     "*orpheus_playlist::*",
     "*firmware::playlists::*",
     "*orpheus_library::build::*",
+    "*orpheus_library::lyrics::*",
+    "*firmware::lyrics::step*",
 ]
 
 # The screens of the radio, its presets and the recorder. What tunes, plays

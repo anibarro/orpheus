@@ -50,6 +50,30 @@ and leave the recording running (`sim/tests/recorder.rs`). With the Monitor
 (`voice-rec`) the beeps go into what it plays. The same place ends speech that
 still sounds alone when a recording starts: nobody would have stopped its ring.
 
+## Slow cards (B)
+
+The device worker found the old 1.9 GB card standing still for 1.1 s inside a
+write about every 768 KB, whatever the size of the writes, and 205 ms for a
+single sector.
+
+* The write-behind ring is 50 KiB (was 37): the stream ring's unused rest and
+  the arena are one piece while recording.
+* `orpheus_rec::keep` decides what is written beside the sound: header and
+  directory entry in turn every 5 s, then the dirty sectors one at a time. The
+  volume's "in use" mark is set once (SAFE-SAVE agreed), not at each checkpoint.
+* Space is reserved for every recording, 64 KiB first, then doubling.
+* Bridged pause every 768 KB, by `orpheus-rec/tests/slow_card.rs` (ms, 44.1 / 48 kHz):
+
+| | WAV | WAV ADPCM | FLAC |
+|---|---|---|---|
+| Mono | 460 / 420 | 1,940 / 1,790 | 740 / 680 |
+| Stereo | 220 / 210 | 970 / 890 | 320 / 290 |
+
+* Every power cut of a recording on FAT12, FAT16, FAT32 and exFAT:
+  `regress_every_cut_of_a_recording`. The file is there up to its last entry.
+* On FAT32 a cut leaves the count of free space too high until something counts
+  again (the mark is not read at mount). Not changed here.
+
 ## Measured
 
 Cycles a frame of `Session::feed`, release code on an emulated Cortex-M4 whose
@@ -80,11 +104,12 @@ run: the full gate, fuzzing, coverage, anything on a player.
 
 ## Open
 
-* **B, the gaps of 1.1 s**: the card pauses inside a write about every 768 KiB
-  (device worker, 2026-12-26; the old 1.9 GB card, whatever the piece size).
-  Nothing in this hand-over changes that: a WAV recording still has gaps, and
-  now says so. The whole ring, the dirty flag held and header and entry apart
-  follow.
+* **The old card's 1.1 s** stay a gap in every WAV (it needs 98 KB in mono,
+  twice that in stereo) and in FLAC; WAV ADPCM bridges them in mono and, just
+  not, in stereo. Newer cards should not have them: none was measured.
+* With 250 ms for **every** single sector written (worse than the old card) WAV
+  and FLAC in stereo have gaps: `orpheus-fs` writes both copies of the FAT in
+  one step. Splitting that step would help; not done.
 * The factor 2.4 is from the decoders. If the player needs more for the
   encoders, `load.rs`'s table is the one place to correct.
 * The tape's extraction was 0.61 times real time (2026-11-28), most of it the
@@ -96,8 +121,9 @@ run: the full gate, fuzzing, coverage, anything on a player.
    clock level (`gov`), then the `rec saved:` line in the log.
 2. The same with `rec start mic flac`, and once in Battery saver: the reply
    names the format recorded instead, the file is a WAV.
-3. `rec start fm wav 60`: gaps as before, the log line counts them. From the
-   Recorder app the note at the end shows them.
+3. `rec start fm wav 60`, `rec start mic wav 180` and the same with `adpcm`: gaps,
+   lost frames and `ring_peak=` of the log line, against the pauses of the card.
+   From the Recorder app the note at the end shows them.
 4. A tape of 20 minutes with FLAC: `tape steps`, "extract" was 37.9 ms a step.
 5. The timer at its shortest beside `rec start fm wav`, then beside a tape and
    beside the Recorder's meters: `rec status` shows `alarm=2` and `alarm=1` in

@@ -67,11 +67,13 @@ use orpheus_fs::Locator;
 use orpheus_fs::{DirEntry, File, OpenMode, Volume};
 #[cfg(not(feature = "voice-rec"))]
 use orpheus_rec::chain::Chain;
+use orpheus_rec::encoder::MAX_HEADER;
 #[cfg(not(feature = "voice-rec"))]
-use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_HEADER};
+use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES};
+use orpheus_rec::keep::{Job, Keep};
 use orpheus_rec::name::{self, Path, Stamp};
 #[cfg(not(feature = "voice-rec"))]
-use orpheus_rec::session::{Config, FILE_MAX};
+use orpheus_rec::session::{CHUNK, Config, FILE_MAX, RING_BYTES};
 use orpheus_rec::session::{Session, State, StopReason};
 use orpheus_rec::{Format, Params, Source};
 use yoton_bsp::card::Card;
@@ -94,9 +96,7 @@ type Vol = Volume<'static, Card>;
 const DMA_CH: usize = dma::RING_CH;
 /// Capture ring: two halves.
 pub(crate) const CAP_BYTES: usize = 16 * 1024;
-/// Preferred card write and the latency bound.
-#[cfg(not(feature = "voice-rec"))]
-const CHUNK: usize = 8 * 1024;
+/// The latency bound of a card write.
 const MAX_WAIT_MS: u32 = 1000;
 /// The meters stop when the app has not looked for this long.
 const KEEPALIVE_MS: u32 = 3000;
@@ -873,7 +873,21 @@ struct Bufs {
     session: *mut Session<&'static mut [i16], &'static mut [u8]>,
 }
 
-/// Cut `arena` (the card task's, idle while recording). `None` if too small.
+/// What `carve` needs before the ring (with its alignments) leaves it room.
+#[cfg(not(feature = "voice-rec"))]
+const _: () = assert!(
+    crate::pool::BYTES
+        >= CAP_BYTES
+            + BUF_SAMPLES * 2
+            + MAX_BLOCK_BYTES
+            + core::mem::size_of::<Session<&'static mut [i16], &'static mut [u8]>>()
+            + 16
+            + RING_BYTES,
+    "the recorder's ring is shorter than orpheus_rec::session::RING_BYTES"
+);
+
+/// Cut `arena` (the card task's pool, idle while recording). `None` if too
+/// small.
 #[cfg(not(feature = "voice-rec"))]
 fn carve(arena: &mut [u8]) -> Option<Bufs> {
     type S = Session<&'static mut [i16], &'static mut [u8]>;
@@ -886,7 +900,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     let sess = align(scratch + MAX_BLOCK_BYTES, core::mem::align_of::<S>().max(8));
     let wb = align(sess + core::mem::size_of::<S>(), 4);
     let wb_len = len.checked_sub(wb)? / 512 * 512;
-    if wb_len < 4 * CHUNK {
+    if wb_len < RING_BYTES {
         return None;
     }
     // SAFETY: disjoint, aligned pieces of `arena`, which the card task
@@ -1016,10 +1030,10 @@ impl Turn {
 
 /// Developer (`card-trace`): a step of the writer of 50 ms and more in the
 /// log: `rec: KIND MS ms ops=N at=OFFSET @END`.
-#[cfg(feature = "card-trace")]
+#[cfg(all(feature = "card-trace", not(feature = "voice-rec")))]
 struct Step(u64, u32);
 
-#[cfg(feature = "card-trace")]
+#[cfg(all(feature = "card-trace", not(feature = "voice-rec")))]
 impl Step {
     fn now() -> Step {
         Step(now_ms(), yoton_bsp::card::io_count())
@@ -1052,6 +1066,41 @@ pub(crate) fn fs_time(vol: &mut Vol) {
             centis: 0,
         });
     }
+}
+
+/// What [`Keep`] wants now, and the header's length if that is it (`h`).
+fn due<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(
+    ss: &Session<B, S>,
+    keep: &mut Keep,
+    now_ms: u64,
+    h: &mut [u8; MAX_HEADER],
+) -> Option<(Job, usize)> {
+    // (Closing: the rest of the ring, then the close does it all.)
+    if matches!(ss.state(), State::Closing | State::Done) {
+        return None;
+    }
+    let job = keep.next(now_ms, ss.status().written, ss.header_ready())?;
+    let n = if job == Job::Header { ss.header(h) } else { 0 };
+    Some((job, n))
+}
+
+/// A small piece of card work between the ring's writes (`h`: the header as
+/// [`Job::Header`] wants it).
+async fn small_job(vol: &mut Vol, file: &mut File, keep: &mut Keep, job: Job, h: &[u8]) {
+    let more = match job {
+        Job::Header => {
+            let end = file.position();
+            file.set_position(0);
+            let ok = vol.write(file, h).await.is_ok();
+            file.set_position(end);
+            ok
+        }
+        Job::Entry => vol.write_entry(file).await.is_ok(),
+        // An error shows at the next write of the ring too, which counts it.
+        Job::Back => vol.write_back_one().await.unwrap_or(false),
+        Job::Room(len) => vol.reserve(file, len).await.is_ok(),
+    };
+    keep.done(job, more);
 }
 
 /// Publish the session's state.
@@ -1199,7 +1248,7 @@ async fn record(
     let ss: &mut Session<&'static mut [i16], &'static mut [u8]> = unsafe {
         let enc: &'static mut [i16] = &mut *core::ptr::from_mut(b.enc);
         let scratch: &'static mut [u8] = &mut *core::ptr::from_mut(b.scratch);
-        b.session.write(Session::new(cfg, card_free, now_ms(), enc, scratch));
+        b.session.write(Session::new(cfg, card_free, enc, scratch));
         &mut *b.session
     };
     let wb = b.wb;
@@ -1285,6 +1334,7 @@ async fn record(
     let mut turn = Turn::new(s, fm_khz);
     let writer = async {
         let mut h = [0u8; MAX_HEADER];
+        let mut keep = Keep::new(bps, card_free, now_ms());
         loop {
             let t = now_ms();
             #[cfg(feature = "card-trace")]
@@ -1311,32 +1361,35 @@ async fn record(
                 cell.borrow_mut().next_file(free);
                 #[cfg(feature = "card-trace")]
                 m.end("over", 0);
+                keep = Keep::new(bps, free.unwrap_or(0), now_ms());
                 continue;
             }
-            let (state, drained, due, soon) = {
+            let (state, drained, soon) = {
                 let ss = cell.borrow();
-                (ss.state(), ss.drained(), ss.header_due(t), ss.split_soon())
+                (ss.state(), ss.drained(), ss.split_soon())
             };
             if state == State::Done || (state == State::Closing && drained) {
                 break;
-            }
-            if due {
-                let n = cell.borrow_mut().header(&mut h, t);
-                let end = file.position();
-                file.set_position(0);
-                let _ = vol.write(&mut file, &h[..n]).await;
-                file.set_position(end);
-                #[cfg(feature = "card-trace")]
-                m.end("header", 0);
-                let _ = vol.flush_file(&mut file).await;
-                #[cfg(feature = "card-trace")]
-                m.end("header+flush", 0);
-                continue;
             }
             if soon && !turn.tried {
                 turn.ahead(vol, &path).await;
                 #[cfg(feature = "card-trace")]
                 m.end("ahead", 0);
+                continue;
+            }
+            let job = due(&cell.borrow(), &mut keep, t, &mut h);
+            if let Some((job, n)) = job {
+                small_job(vol, &mut file, &mut keep, job, h.get(..n).unwrap_or(&[])).await;
+                #[cfg(feature = "card-trace")]
+                m.end(
+                    match job {
+                        Job::Header => "header",
+                        Job::Entry => "entry",
+                        Job::Back => "back",
+                        Job::Room(_) => "room",
+                    },
+                    0,
+                );
                 continue;
             }
             let _ = select(WRITER.wait(), Timer::after_millis(100)).await;
@@ -1353,6 +1406,8 @@ async fn record(
         let _ = vol.write(&mut file, &h[..n]).await;
     }
     let size = file.size();
+    // The room left over goes back.
+    let _ = vol.set_len(&mut file, size).await;
     let closed = vol.close(file).await.is_ok() && vol.flush().await.is_ok();
     turn.done(vol).await;
     vol.set_write_prefix(Some("/.orpheus"));

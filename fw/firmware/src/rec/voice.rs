@@ -18,9 +18,9 @@
 //! Not tried on a player.
 
 use super::{
-    CAP_BYTES, Capture, Cmd, MAX_WAIT_MS, REQ, Sub, TEST_DIR, Turn, Vol, WRITER, create, end_of, fs_time,
-    input_of, looked_at_lately, monitor, now_ms, publish, publish_kind, publish_levels, saved_reply,
-    set_ended, set_name, set_phase, shared, width,
+    CAP_BYTES, Capture, Cmd, MAX_WAIT_MS, REQ, Sub, TEST_DIR, Turn, Vol, WRITER, create, due, end_of,
+    fs_time, input_of, looked_at_lately, monitor, now_ms, publish, publish_kind, publish_levels, saved_reply,
+    set_ended, set_name, set_phase, shared, small_job, width,
 };
 use core::cell::RefCell;
 use core::sync::atomic::Ordering::Relaxed;
@@ -35,9 +35,9 @@ use orpheus_apps::services::{RecEnd, RecPhase, RecSettings};
 use orpheus_fs::{DirEntry, File};
 use orpheus_rec::chain::Chain;
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_FRAMES, MAX_HEADER};
+use orpheus_rec::keep::Keep;
 use orpheus_rec::name::{self, Path};
 use orpheus_rec::preroll::{PreRoll, bytes_for, keep_samples};
-use orpheus_rec::reserve::Reserve;
 use orpheus_rec::session::{Config, FILE_MAX, Session, State, StopReason};
 use orpheus_rec::{Format, Source};
 
@@ -305,7 +305,7 @@ impl Mode {
             let enc = core::slice::from_raw_parts_mut(self.base.add(p.enc).cast::<i16>(), p.enc_len);
             let scratch = core::slice::from_raw_parts_mut(self.base.add(p.scratch), MAX_BLOCK_BYTES);
             let slot = self.base.add(p.session).cast::<Sess>();
-            let new = Session::new(cfg, card_free, now_ms(), enc, scratch);
+            let new = Session::new(cfg, card_free, enc, scratch);
             match self.kept.take() {
                 Some(Kept { cap, chain, pre: Some(pre) }) => {
                     running = Some(cap);
@@ -419,7 +419,7 @@ impl Mode {
         let writer = async {
             let mut put = put;
             let mut h = [0u8; MAX_HEADER];
-            let mut room = Reserve::new(bps, card_free);
+            let mut keep = Keep::new(bps, card_free, now_ms());
             loop {
                 let t = now_ms();
                 let w = cell.borrow_mut().next_write(t);
@@ -440,12 +440,12 @@ impl Mode {
                 if let Some((n, st)) = ended {
                     let free = turn.over(vol, &mut file, &mut path, &h[..n], &st).await;
                     cell.borrow_mut().next_file(free);
-                    room = Reserve::new(bps, free.unwrap_or(0));
+                    keep = Keep::new(bps, free.unwrap_or(0), now_ms());
                     continue;
                 }
-                let (state, drained, due, written, soon) = {
+                let (state, drained, soon) = {
                     let ss = cell.borrow();
-                    (ss.state(), ss.drained(), ss.header_due(t), ss.status().written, ss.split_soon())
+                    (ss.state(), ss.drained(), ss.split_soon())
                 };
                 match state {
                     State::Done => break,
@@ -458,22 +458,13 @@ impl Mode {
                     }
                     _ => {}
                 }
-                if due {
-                    let n = cell.borrow_mut().header(&mut h, t);
-                    let end = file.position();
-                    file.set_position(0);
-                    let _ = vol.write(&mut file, &h[..n]).await;
-                    file.set_position(end);
-                    let _ = vol.flush_file(&mut file).await;
-                    continue;
-                }
                 if soon && !turn.tried {
                     turn.ahead(vol, &path).await;
                     continue;
                 }
-                if let Some(len) = room.due(written) {
-                    let ok = vol.reserve(&mut file, len).await.is_ok();
-                    room.done(len, ok);
+                let job = due(&cell.borrow(), &mut keep, t, &mut h);
+                if let Some((job, n)) = job {
+                    small_job(vol, &mut file, &mut keep, job, h.get(..n).unwrap_or(&[])).await;
                     continue;
                 }
                 let _ = select(WRITER.wait(), Timer::after_millis(100)).await;

@@ -7,7 +7,8 @@
 //! whole sector, and the writes stop at the seam until the card has the new
 //! file open ([`WriteBehind::go_on`]). Writes start at the oldest
 //! unwritten byte, are whole 512-byte sectors (the ring's capacity is a
-//! multiple of 512, so a write never starts mid-sector) and are issued
+//! multiple of 512, so a write never starts mid-sector), end at multiples of
+//! a quarter of a chunk and are at most two chunks long. They are issued
 //! when [`WriteBehind::chunk`] bytes wait in one piece, or when the oldest
 //! byte has waited [`WriteBehind::max_wait_ms`] (latency bound), or when
 //! the file is closing (then the last partial sector goes too). A write in
@@ -24,6 +25,13 @@ pub struct Write {
     pub at: usize,
     pub len: usize,
     pub file_at: u64,
+}
+
+/// Writes end at multiples of this in the ring, whose length is one too:
+/// no write is cut short at its end.
+const fn line(chunk: usize) -> usize {
+    let n = chunk / 4 / SECTOR * SECTOR;
+    if n == 0 { SECTOR } else { n }
 }
 
 /// The ring's indices.
@@ -50,11 +58,13 @@ pub struct WriteBehind {
 }
 
 impl WriteBehind {
-    /// `cap` and `chunk` are rounded down to whole sectors (`chunk` ≤ `cap`).
+    /// `chunk` is rounded down to whole sectors (`chunk` ≤ `cap`), `cap` to
+    /// whole [`Self::line`]s.
     #[must_use]
     pub fn new(cap: usize, chunk: usize, max_wait_ms: u32) -> Self {
         let cap = cap / SECTOR * SECTOR;
         let chunk = (chunk / SECTOR * SECTOR).clamp(SECTOR, cap.max(SECTOR));
+        let cap = cap / line(chunk) * line(chunk);
         WriteBehind {
             cap,
             chunk,
@@ -189,15 +199,19 @@ impl WriteBehind {
         }
         let at = (self.tail % self.cap as u64) as usize;
         let run = fill.min(self.cap - at);
-        let whole = run / SECTOR * SECTOR;
+        // At most two chunks at a time: the ring gets the room of a write
+        // back when it is over.
+        let whole = run.min(2 * self.chunk) / SECTOR * SECTOR;
         let waited = self.oldest_ms.is_some_and(|t| now_ms.saturating_sub(t) >= u64::from(self.max_wait_ms));
         // A run that reaches the ring's end and more waits after the wrap:
         // the run is all that can go in one piece now.
         let to_end = at + run == self.cap && fill > run;
+        // Back to a line after a write that did not end at one.
+        let line = line(self.chunk);
         let len = if closing {
-            run
+            run.min(2 * self.chunk)
         } else if whole >= self.chunk {
-            whole / self.chunk * self.chunk
+            (at + whole) / line * line - at
         } else if (waited || to_end) && whole > 0 {
             whole
         } else {
@@ -250,19 +264,21 @@ mod tests {
         let mut r = WriteBehind::new(4096, 1024, 100);
         r.put(3584, 0);
         let w = r.next_write(0, false).unwrap();
-        assert_eq!(w.len, 3072);
+        assert_eq!(w.len, 2048, "two chunks at most");
         // In flight: only 512 bytes are free.
         assert_eq!(r.free(), 512);
         assert!(r.put_at(513).is_none());
+        r.done(true, 1);
+        assert_eq!(r.next_write(1, false).map(|w| (w.at, w.len)), Some((2048, 1536)));
         r.done(true, 1);
         let p = r.put_at(2048).unwrap();
         assert_eq!(p, [(3584, 512), (0, 1536)]);
         r.put(2048, 2);
         let w = r.next_write(2, false).unwrap();
-        assert_eq!((w.at, w.len), (3072, 1024), "up to the wrap");
+        assert_eq!((w.at, w.len), (3584, 512), "up to the wrap");
         r.done(true, 3);
         let w = r.next_write(3, false).unwrap();
-        assert_eq!((w.at, w.len, w.file_at), (0, 1024, 4096));
+        assert_eq!((w.at, w.len, w.file_at), (0, 1536, 4096));
     }
 
     #[test]
@@ -276,6 +292,28 @@ mod tests {
         r.put(2048, 1);
         let w = r.next_write(1, false).unwrap();
         assert_eq!((w.at, w.len), (4096, 1024));
+    }
+
+    #[test]
+    fn writes_go_back_to_the_lines_and_are_not_cut_at_the_end() {
+        // 13.5 KiB make a ring of 13 lines of 1 KiB; blocks of 700 bytes.
+        let mut r = WriteBehind::new(13 * 1024 + 512, 4096, 1000);
+        assert_eq!(r.capacity(), 13 * 1024);
+        // The first sector waited too long and went alone.
+        r.put(700, 0);
+        assert_eq!(r.next_write(1_000, false).map(|w| w.len), Some(512));
+        r.done(true, 1_000);
+        let mut short = 0;
+        for i in 0..2_000 {
+            r.put(700, 1_000 + i);
+            while let Some(w) = r.next_write(1_000 + i, false) {
+                assert_eq!((w.at + w.len) % 1024, 0);
+                assert!(w.len <= 8192);
+                short += u32::from(w.len < 1024);
+                r.done(true, 1_000 + i);
+            }
+        }
+        assert_eq!(short, 0, "one of 1.5 KiB leads back");
     }
 
     #[test]

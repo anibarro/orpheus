@@ -1018,17 +1018,18 @@ pub(crate) struct Next {
 }
 
 /// The file renamed last, for the handles of the files that play (card
-/// task only): they take it in the pass after the rename.
+/// task only): they take it in the pass after the rename. All zero at first
+/// (`.bss`; a `None` would be 16 resident bytes).
 #[cfg(feature = "names")]
-static MOVED: critical_section::Mutex<core::cell::Cell<Option<orpheus_fs::Moved>>> =
-    critical_section::Mutex::new(core::cell::Cell::new(None));
+static MOVED: critical_section::Mutex<core::cell::Cell<orpheus_fs::Moved>> =
+    critical_section::Mutex::new(core::cell::Cell::new(orpheus_fs::Moved::NONE));
 #[cfg(feature = "names")]
 static MOVED_NOW: AtomicBool = AtomicBool::new(false);
 
 /// `m` was renamed.
 #[cfg(feature = "names")]
 pub(crate) fn file_moved(m: orpheus_fs::Moved) {
-    critical_section::with(|cs| MOVED.borrow(cs).set(Some(m)));
+    critical_section::with(|cs| MOVED.borrow(cs).set(m));
     MOVED_NOW.store(true, Ordering::Relaxed);
 }
 
@@ -1123,10 +1124,9 @@ impl Ring {
             return;
         }
         MOVED_NOW.store(false, Ordering::Relaxed);
-        if let Some(m) = critical_section::with(|cs| MOVED.borrow(cs).take()) {
-            for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
-                vol.follow(f, &m);
-            }
+        let m = critical_section::with(|cs| MOVED.borrow(cs).get());
+        for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
+            vol.follow(f, &m);
         }
     }
 

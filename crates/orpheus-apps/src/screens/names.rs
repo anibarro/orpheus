@@ -83,12 +83,14 @@ impl<S: Services + ?Sized> Screen<S> for NameScreen {
             EntryResult::Moved => {}
             EntryResult::Edited => self.error = None,
             EntryResult::Refused(r) => {
-                self.error = Some(match r {
-                    Refusal::Full => Str::TypeFull,
-                    Refusal::Character => Str::TypeBadChar,
-                    Refusal::Short => Str::TypeShort,
-                    Refusal::Name => Str::TypeBadName,
-                });
+                // (As a `match` an 8-byte table, which stays resident:
+                // 02 §3.4.)
+                static WHY: &[(Refusal, Str)] = &[
+                    (Refusal::Full, Str::TypeFull),
+                    (Refusal::Character, Str::TypeBadChar),
+                    (Refusal::Short, Str::TypeShort),
+                ];
+                self.error = Some(WHY.iter().find(|w| w.0 == r).map_or(Str::TypeBadName, |w| w.1));
             }
             EntryResult::Cancel if n.dirty => {
                 cx.ui.dialog(DialogSpec::destructive(

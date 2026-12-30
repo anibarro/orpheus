@@ -587,23 +587,25 @@ impl<S: Services + ?Sized> Screen<S> for AppScreen {
 /// there, on the UI's deepest stack).
 #[inline(never)]
 fn playlist_toast(event: u32) -> Str {
-    match event {
-        playlist_event::ADDED => Str::AddedToPlaylist,
-        playlist_event::FAVOURITE => Str::AddedFavourites,
-        playlist_event::ALREADY => Str::AlreadyFavourite,
-        playlist_event::REMOVED => Str::RemovedFromPlaylist,
-        playlist_event::DELETED => Str::Deleted,
-        playlist_event::NOTHING => Str::NothingToPlay,
-        playlist_event::BOOKMARKS_NOT_SAVED => Str::BookmarksNotSaved,
-        playlist_event::GAME_NOT_SAVED => Str::GameNotSaved,
+    // (A `match` of 16 numbers becomes a 32-byte table, which stays
+    // resident: 02 §3.4.)
+    static SAYS: &[(u32, Str)] = &[
+        (playlist_event::ADDED, Str::AddedToPlaylist),
+        (playlist_event::FAVOURITE, Str::AddedFavourites),
+        (playlist_event::ALREADY, Str::AlreadyFavourite),
+        (playlist_event::REMOVED, Str::RemovedFromPlaylist),
+        (playlist_event::DELETED, Str::Deleted),
+        (playlist_event::NOTHING, Str::NothingToPlay),
+        (playlist_event::BOOKMARKS_NOT_SAVED, Str::BookmarksNotSaved),
+        (playlist_event::GAME_NOT_SAVED, Str::GameNotSaved),
         #[cfg(feature = "names")]
-        playlist_event::RENAMED => Str::Renamed,
+        (playlist_event::RENAMED, Str::Renamed),
         #[cfg(feature = "names")]
-        playlist_event::FOLDER_MADE => Str::FolderMade,
+        (playlist_event::FOLDER_MADE, Str::FolderMade),
         #[cfg(feature = "names")]
-        playlist_event::NAME_EXISTS => Str::NameExists,
-        _ => Str::CouldNotChange,
-    }
+        (playlist_event::NAME_EXISTS, Str::NameExists),
+    ];
+    SAYS.iter().find(|(e, _)| *e == event).map_or(Str::CouldNotChange, |s| s.1)
 }
 
 impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {

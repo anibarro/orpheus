@@ -343,6 +343,11 @@ pub struct Moved {
     loc: EntryLoc,
 }
 
+impl Moved {
+    /// No file (all zero): [`Volume::follow`] does nothing with it.
+    pub const NONE: Moved = Moved { first: 0, loc: EntryLoc { cluster: 0, off: 0, contig: false } };
+}
+
 impl<D: BlockDevice> Volume<'_, D> {
     /// The file `e` was renamed (`e`: its new entry).
     #[must_use]

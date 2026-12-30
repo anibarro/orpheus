@@ -18,16 +18,17 @@ Host tests, the simulator and the firmware's build and static checks only:
   (`regress_a_renamed_open_file_was_refused_for_another_ones_save`).
 * **What stays**: 05 §7.2. There is no setting for the library's folder (the
   whole card is searched), so none is protected as such.
-* **Sizes** against 69be9dd0's 59,984 B resident and 11,620 B margin:
-  resident 60,056 B, bss 140,864 -> 141,176 B (the name being typed), worst
-  stack 13,468 -> 13,428 B, **margin 11,148 B**, room for code 71,240 B.
+* **Sizes**, the same tree without and with the feature `names`: resident
+  60,096 B both (four small tables and texts were of exactly 8 or 32 bytes
+  and one static began as `None`: 02 §3.4), bss +324 B (the name being typed,
+  292 B), worst stack 13,428 B, **margin 11,148 B**.
 * **Random keys on the player** (`dev fuzz-ui`): OK on the name screen becomes
   Back, or the session would make folders and rename files outside
   `/.orpheus/`. A measurement run neither renames nor deletes (`Delete` went
   past its check since it is sent with `try_request`).
 * The feature `names` is in the firmware's default set.
-* The golden images of the Files menus and of the keyboard are **not made
-  yet**: they wait for wp/ui7's new colours.
+* Golden images: the keyboard, a taken name, a song's present name, the
+  question about playlists, a folder that keeps its name.
 
 ## To check on a player
 

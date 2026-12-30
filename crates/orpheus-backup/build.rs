@@ -8,6 +8,7 @@ fn main() {
     for (var, name) in [
         ("ORPHEUS_MONITOR", "monitor.bin"),
         ("ORPHEUS_NORREAD", "norread.bin"),
+        ("ORPHEUS_NORWRITE", "norwrite.bin"),
         ("ORPHEUS_RAMTEST", "ramtest.bin"),
         ("ORPHEUS_STAGE1", "stage1.bin"),
     ] {

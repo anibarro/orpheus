@@ -824,6 +824,18 @@ def t_monitor_payloads():
     assert k.p.read(0x11BFE0, 4) == bytes(4)
 
 
+def t_monitor_write_test():
+    """The first write on a player: `orpheus_host::writetest`'s block."""
+    f = stock()
+    k = Link(f)
+    d = bytes((i ^ (i >> 8) * 37) & 0xFF for i in range(SECTOR))
+    r = k.run("norwrite", writer_words(WRITE, 0x763000, d), 0x121F00, 0x121F40, 8, d)
+    assert r[1:] == (OK, 0x763000, SECTOR, 0x17405E, crc(d), 0, 16), r
+    assert f.d[0x763000:0x764000] == d and changed(f) == [0x763000]
+    r = k.run("norwrite", writer_words(ERASE, 0x763000, b"", SECTOR), 0x121F00, 0x121F40, 8)
+    assert r[1] == OK and r[6:] == (1, 0) and f.d == STOCK and len(f.ops) == 17
+
+
 def t_monitor_faults():
     """A payload that faults ends with a status; the emulator's part is the
     core's exception entry and return."""

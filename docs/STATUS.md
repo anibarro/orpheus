@@ -120,10 +120,19 @@ of every session. Newest entries first in §3.
 * **`orpheus-recovery`** (built with `xtask backup-tool`): switches the
   original firmware to recovery mode and opens that USB node to the browser
   until the player is unplugged; the step a page cannot do.
-* **Next**: the page's own backup in Chromium, served from the Raspberry Pi
-  with a release that holds only the monitor and the reader, so that it
-  cannot write. Tried with the simulated player behind `navigator.usb`:
-  backup equal, an install attempt stops at the missing writer.
+* **The page's own backup worked on the stock player** (Chromium 156 on the
+  Raspberry Pi; first run of the page on a real player): two equal reads, the
+  original firmware recognised, everything below `0x7E0000` equal to the first
+  backup, 14 sectors above it not. The page was served from the Raspberry Pi with a release that holds only the monitor and the reader, so that it
+  cannot write. The second `orpheus-ramtest` run passed too, and the player
+  restarted by itself at once.
+* **`orpheus-writetest`** (`orpheus_host::writetest`, built with `xtask
+  backup-tool`): the first write, **not run; only with the yes of the
+  player's owner**. The empty block `0x763000` is written, read back and
+  erased (17 flash operations), the chip compared with the backup before and
+  after. On the simulated player with the power cut at each operation, and
+  in `boot-emu` (`monitor_write_test`, 18 of 18 tests pass). The only program
+  of `orpheus-backup` that holds a flash writer, and not the sector-0 one.
 
 ### 2026-12-30 — WEB-3: a RAM monitor of our own, so that the web page keeps the player (worker, no hardware)
 

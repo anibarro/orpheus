@@ -28,6 +28,7 @@ pub mod ramtest;
 pub mod rombackup;
 pub mod romflash;
 pub mod transport;
+pub mod writetest;
 
 #[cfg(feature = "native")]
 pub mod device;

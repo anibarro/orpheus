@@ -12,6 +12,7 @@
 //! * [`tree`]: the card's folders walked in bounded steps, to find the
 //!   playlists and to turn a file's locator into its path.
 //! * [`edit`]: append, remove, create.
+//! * [`names`]: which names on the card stay (TXT-1).
 //! * [`desk`]: all of it in bounded pieces of work, for the screens.
 //!
 //! No allocation, no formatting machinery, no `unsafe`. The formats come
@@ -25,6 +26,7 @@
 pub mod card;
 pub mod desk;
 pub mod edit;
+pub mod names;
 pub mod path;
 pub mod scan;
 pub mod tree;

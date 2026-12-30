@@ -124,7 +124,7 @@ pub fn generate(rng: &mut Rng, corpus: &[Vec<[u8; 3]>], n: usize) -> Vec<Step> {
 }
 
 /// Screens where OK (tap, hold) becomes Back, and why.
-pub const GUARD: [(&str, &str); 10] = [
+pub const GUARD: [(&str, &str); 11] = [
     ("UsbConnect", "a personality change hands the card to the computer"),
     ("QuickPanel", "Lock (needs Power to undo), Bluetooth power"),
     ("Bluetooth", "module power and commands (CLAUDE.md rule 6)"),
@@ -134,6 +134,7 @@ pub const GUARD: [(&str, &str); 10] = [
     ("Recorder", "records to /Recordings, outside /.orpheus/ (rule 5)"),
     ("Authenticator", "vault set-up with an unknown PIN, PIN back-off"),
     ("HomeApps", "hides Home apps"),
+    ("Names", "renames files and makes folders outside /.orpheus/ (rule 5)"),
     ("Settings", "settings change (allowed with --settings)"),
 ];
 
@@ -888,6 +889,9 @@ mod tests {
         assert_eq!(guard(&top("Files", true), &Step::Wait(5), true), Step::Wait(5));
         assert_eq!(guard(&top("Files", false), &ok, false), ok);
         assert_eq!(guard(&top("Recorder", false), &Step::Hold(Key::Ok, 900), false), back);
+        // TXT-1: the name typed would be given.
+        assert_eq!(guard(&top("Names", false), &Step::Hold(Key::Ok, 900), true), back);
+        assert_eq!(guard(&top("Names", false), &ok, true), back);
         assert_eq!(guard(&top("Recorder", false), &Step::Tap(Key::Menu, 1), false), Step::Tap(Key::Menu, 1));
         assert_eq!(guard(&top("QuickPanel", false), &Step::Tap(Key::Next, 1), false), back);
         assert_eq!(guard(&top("Settings", false), &ok, false), back);

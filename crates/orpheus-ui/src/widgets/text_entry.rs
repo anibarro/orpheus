@@ -709,7 +709,8 @@ impl TextEntry {
                 }
                 None => {
                     if c.is_ascii_uppercase() && spec.charset != Charset::Base32 {
-                        name.push_str("capital ");
+                        name.push_str("capital");
+                        name.push(' ');
                     }
                     name.push(c);
                 }
@@ -753,7 +754,8 @@ fn symbol_name(c: char) -> Option<&'static str> {
         '\'' => "apostrophe",
         '(' => "left paren",
         ')' => "right paren",
-        '*' => "asterisk",
+        // (Exactly 8 bytes would stay resident: 02 §3.4.)
+        '*' => "asterisk\0".split_at(8).0,
         '+' => "plus",
         ',' => "comma",
         '-' => "hyphen",

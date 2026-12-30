@@ -21,6 +21,8 @@ mod id_tests;
 pub mod ir;
 #[cfg(feature = "jack")]
 pub mod jack;
+#[cfg(feature = "names")]
+pub mod names;
 #[cfg(feature = "photos")]
 pub mod photos;
 #[cfg(feature = "read-aloud")]
@@ -364,6 +366,12 @@ mod tests {
             Str::AlreadyFavourite,
             Str::RemovedFromPlaylist,
             Str::NothingToPlay,
+            #[cfg(feature = "names")]
+            Str::Renamed,
+            #[cfg(feature = "names")]
+            Str::FolderMade,
+            #[cfg(feature = "names")]
+            Str::NameExists,
         ] {
             let text = Lang::ENGLISH.get(s);
             let mut t = Toast::new(text.into(), Instant(0));

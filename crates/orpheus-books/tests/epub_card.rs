@@ -301,7 +301,7 @@ fn regress_a_broken_package_document_was_a_short_book() {
     assert!(paragraphs(&convert(&z, Fault::None).unwrap().text) == paras);
     // The last bytes of the package's data (it is followed by the
     // navigation document's local header).
-    let nav = z.windows(4).enumerate().filter(|(_, w)| *w == b"PK\x03\x04").next_back().unwrap().0 as u32;
+    let nav = z.windows(4).rposition(|w| w == b"PK\x03\x04").unwrap() as u32;
     let c = convert(&z, Fault::Sector(nav - 8, nav - 7)).unwrap();
     let p = paragraphs(&c.text);
     assert!(p.len() < paras.len(), "the spine's end was lost");

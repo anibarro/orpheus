@@ -79,7 +79,9 @@ impl SavedLink {
 
     /// Link again: `script` replaces `-Tpaged-flat.ld` (None keeps it),
     /// output to `out`, map to `map`, relocations kept for the analysis.
-    pub fn link(&self, script: Option<&Path>, out: &Path, map: &Path) -> Result<()> {
+    /// `overlapping`: two sections share addresses on purpose; the caller
+    /// checks the others ([`crate::overlay::check`]).
+    pub fn link(&self, script: Option<&Path>, out: &Path, map: &Path, overlapping: bool) -> Result<()> {
         let mut args: Vec<String> = Vec::new();
         let mut it = self.args.iter().peekable();
         while let Some(a) = it.next() {
@@ -107,6 +109,9 @@ impl SavedLink {
         args.push("-o".into());
         args.push(out.display().to_string());
         args.push("--emit-relocs".into());
+        if overlapping {
+            args.push("--no-check-sections".into());
+        }
         args.push(format!("-Map={}", map.display()));
         let mut c = Command::new(rust_lld()?);
         c.current_dir(&self.cwd).args(&args);

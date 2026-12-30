@@ -157,7 +157,8 @@ fn check_slot(bin: &str) -> Result<String> {
         (banks, all, new) = (banks + 1, all + n, new + m);
         store = end;
     }
-    ensure!(store as usize == slot.len(), "{} B behind the last bank", slot.len() - store as usize);
+    let end = store as usize + crate::overlay::in_slot(&a.elf, &slot, &h)?;
+    ensure!(end == slot.len(), "{} B behind the last bank and the overlay", slot.len() - end);
     if banks == 0 {
         return Ok("no banks".into());
     }

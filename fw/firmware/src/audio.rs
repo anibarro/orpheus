@@ -4903,23 +4903,41 @@ pub async fn audio() {
                 let r = player_request(v, &mut ring, arena, srv, p);
                 DropApart::new(r).await;
             }
-            Idle::Tape(cfg, khz) => {
-                Apart(tape_mode(v, &mut ring, arena, srv, cfg, khz)).await;
-            }
-            #[cfg(feature = "seq")]
-            Idle::Seq => Apart(seq::run(v, srv, &mut ring, arena)).await,
-            #[cfg(feature = "jack")]
-            Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
-            #[cfg(feature = "usb-audio")]
-            Idle::SoundCard => Apart(sound_card(v, srv, &mut ring, &mut arena)).await,
-            Idle::Release { find_dirs, care, lend } => {
-                // The volume leaves its slot for `release` and comes back
-                // to it (`None` there: the remount failed).
-                Apart(release(&mut vol, care, lend, &mut ring, &mut arena)).await;
-                Apart(crate::care::rescue(&mut vol, arena)).await;
-                let Some(v) = vol.as_mut() else { return };
-                Apart(card_back(v, srv, find_dirs)).await;
-            }
+            // One arm for them all: each of its own is code in this poll
+            // function, which every block of a track runs.
+            other => Apart(run_mode(other, &mut vol, srv, &mut ring, &mut arena)).await,
+        }
+    }
+}
+
+/// What the idle loop hands over besides a track: the tape, the tools, the
+/// card's turns with the USB task.
+async fn run_mode(
+    what: Idle,
+    vol: &mut Option<Volume<'static, Card>>,
+    srv: &mut Server,
+    ring: &mut Ring,
+    arena: &mut &'static mut [u8],
+) {
+    let Some(v) = vol.as_mut() else { return };
+    match what {
+        Idle::Play(_) => {}
+        Idle::Tape(cfg, khz) => {
+            Apart(tape_mode(v, ring, arena, srv, cfg, khz)).await;
+        }
+        #[cfg(feature = "seq")]
+        Idle::Seq => Apart(seq::run(v, srv, ring, arena)).await,
+        #[cfg(feature = "jack")]
+        Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
+        #[cfg(feature = "usb-audio")]
+        Idle::SoundCard => Apart(sound_card(v, srv, ring, arena)).await,
+        Idle::Release { find_dirs, care, lend } => {
+            // The volume leaves its slot for `release` and comes back
+            // to it (`None` there: the remount failed).
+            Apart(release(vol, care, lend, ring, arena)).await;
+            Apart(crate::care::rescue(vol, arena)).await;
+            let Some(v) = vol.as_mut() else { return };
+            Apart(card_back(v, srv, find_dirs)).await;
         }
     }
 }

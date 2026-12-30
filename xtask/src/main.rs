@@ -23,6 +23,7 @@ mod linkmap;
 mod meas;
 mod metrics;
 mod ofw;
+mod overlay;
 mod pagelink;
 mod perblock;
 mod perstep;
@@ -30,6 +31,7 @@ mod profile;
 mod release;
 mod resident;
 mod rules;
+mod samebytes;
 mod sanitize;
 mod savedlink;
 mod screens;
@@ -86,6 +88,7 @@ usage: cargo xtask <command> [options]
                                    in total with interrupt nesting (stack.toml);
                                    --check enforces budgets.toml's margin and the
                                    line budgets of hot.toml clusters with `from`
+  same-bytes [--features F]   HEAD built at another path gives the same image
   bank-run [--static] [--python PATH] [--unbanked DIR] [--rounds N] [--seed N]
                                    the code banks in the finished slot image (02 §3.7):
                                    every branch against the ELF, then the image run in
@@ -198,6 +201,15 @@ usage: cargo xtask <command> [options]
 ";
 
 fn main() -> ExitCode {
+    if let Some(r) = samebytes::wrapper() {
+        return match r {
+            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(e) => {
+                eprintln!("xtask as rustc's wrapper: {e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mut args = Args::from_env();
     let Some(cmd) = args.next_positional() else {
         eprint!("{USAGE}");
@@ -216,6 +228,7 @@ fn main() -> ExitCode {
         "size" => size::cmd(&mut args),
         "stack" => stack::cmd(&mut args),
         "bank-run" => bank_run::cmd(&mut args),
+        "same-bytes" => samebytes::cmd(&mut args),
         "hot" => hot::cmd(&mut args),
         "per-block" => perblock::cmd(&mut args),
         "per-step" => perstep::cmd(&mut args),

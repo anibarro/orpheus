@@ -178,7 +178,10 @@ pub fn check(ofw: &[u8], slot_hdr: &[u8]) -> Result<(Header, SlotHeader), Error>
         && end(s.resident_off, s.resident_len).is_some()
         && s.pages_off >= SLOT_HEADER_SECTOR
         && s.pages_off.is_multiple_of(SLOT_HEADER_SECTOR)
-        && end(s.pages_off, pages).is_some();
+        && end(s.pages_off, pages).is_some()
+        && (s.overlay_len == 0
+            || s.overlay_len <= slot::PAGE_SIZE
+                && s.overlay_off().and_then(|at| end(at, s.overlay_len)).is_some());
     if !ok {
         return Err(Error::Bounds);
     }
@@ -254,6 +257,9 @@ pub(crate) mod tests {
             SlotHeader { load_addr: 0x0010_2000, ..base },
             SlotHeader { code_pages: 9, ..base },
             SlotHeader { code_pages: u32::MAX, ..base },
+            // An overlay behind the image's end; one of more than a page.
+            SlotHeader { overlay_len: 4, ..base },
+            SlotHeader { code_pages: 0, overlay_len: slot::PAGE_SIZE + 4, ..base },
             SlotHeader { layout: slot::LAYOUT_DUAL, ..base },
         ];
         for (i, s) in bad.iter().enumerate() {
@@ -261,6 +267,9 @@ pub(crate) mod tests {
             assert!(matches!(r, Err(Error::Bounds | Error::Layout)), "case {i}: {r:?}");
         }
         assert_eq!(check(&rebuild(&o), &[0u8; 128]), Err(Error::SlotHeader));
+        // The last page as an overlay's (02 §3.8).
+        let s = SlotHeader { code_pages: base.code_pages - 1, overlay_len: 4_132, ..base };
+        assert!(check(&rebuild(&o), &s.to_bytes()).is_ok());
     }
 
     #[test]

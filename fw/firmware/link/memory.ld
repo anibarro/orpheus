@@ -18,6 +18,9 @@ MEMORY
     PAGED_RO   (rx)  : ORIGIN = 0x00300000, LENGTH = 0x100000
     /* Link addresses of the code banks (PG-4, 02 §3.7), 256 KiB each;
      * the last 256 KiB below 0x800000 are the pager's return gates. */
+    /* Code in lent RAM (02 §3.8): linked where it runs, over the mode pool
+     * in SRAM0. `pagelink` gives the section its address. */
+    OVERLAY    (rx)  : ORIGIN = 0x00100000, LENGTH = 0x38000
     PAGED_BANK (rx)  : ORIGIN = 0x00400000, LENGTH = 0x3C0000
 }
 

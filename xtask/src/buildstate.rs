@@ -95,7 +95,7 @@ pub fn build(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Res
     let elf = profile_dir(release).join(bin);
     let dir = link_dir(release, bin);
     let cargo = || -> Result<Vec<String>> {
-        let mut c = crate::build::cargo_command(pkg, bin, release, features);
+        let mut c = crate::build::cargo_command(pkg, bin, release, features)?;
         c.arg("--message-format=json-render-diagnostics").stderr(Stdio::inherit());
         let out = c.output().with_context(|| format!("spawn {c:?}"))?;
         if !out.status.success() {

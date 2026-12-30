@@ -1044,8 +1044,9 @@ call each other in turns (`xtask per-step`, 07 §5.6).
 ### 3.8 Code in lent RAM: the overlay (UAC-B, 2026-12-25)
 
 **State.** Runtime side built and tested on the host against a model of the
-machine; nothing loads an overlay yet (the link step and the slot header's
-entry come from `wp/room`). Not run on a player.
+machine. The link step and the slot header's words are there (PG-4,
+2026-12-30); the call that loads the overlay (`firmware::uac::run_uac`) is
+not. Not run on a player.
 
 **The need.** The USB sound card's packet handler runs in an interrupt with
 a packet every millisecond: it cannot be paged, and resident it costs about
@@ -1085,6 +1086,30 @@ the player (`UAC-2-device.md` step 18).
 into paged code. What both need exists twice: the bodies are
 `#[inline(always)]`, the overlay's copies lie in `.text.ovl_uac.*` (other
 sections, so LLVM does not fold them into one).
+
+**The link step** (`xtask/src/overlay.rs`, `[bin.firmware.overlay]` of
+`resident.toml`). The overlay is what `firmware::uac::on_packet` reaches and
+no other residency root reaches; what both reach, and the 64-bit divisions
+that paged code uses too, stays resident. Section `.ovl_uac` is linked at
+its run address: the first 1 KiB step of the mode pool (`.bss.pool`, now
+first in `.bss`, `__pool_start`) from which it crosses no 8 KiB boundary.
+The address follows from the pool's, so pagelink links again until both
+agree. `__ovl_uac_start`/`_end` are 0 without the feature. The two sections
+overlap on purpose: that link runs with `--no-check-sections`, and pagelink
+checks every other pair itself. The build fails if the overlay is over
+5 KiB or reaches a page or a bank, if anything but the pool lies under it,
+or if anything outside refers into it other than the one function that binds
+the handler. `check-resident` and `stack` follow the handler as before.
+
+In the slot it is one 8 KiB page after the page store, which does not count
+it (`pages_crc`, `store_pages()`); the header's words `+0x68` address,
+`+0x6C` length, `+0x70` CRC-32 were reserved: stage 2 and older images do
+not read them (test `stage_2_and_older_images_do_not_see_the_overlay`), so
+stage 2 stays as it is. The build id covers the overlay; the installer's
+check covers its bounds. Measured with
+`--features usb-audio` (2026-12-30): overlay 4,316 B at `0x110000`, pool
+from `0x10EC30`; resident image +304 B, one more code page less free (6 of
+112), room for code 54,076 B (66,838 B without), slot +41 KB.
 
 **The interrupt's level.** With a packet handler bound, the USB interrupt is
 at level Deadline instead of Normal: the card task's executor (Rt) spins on

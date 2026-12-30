@@ -25,7 +25,10 @@
 //! | `+0x50` | pages: how many of the rodata pages (the last ones) hold code (PG-2; 0 before) |
 //! | `+0x54` | code banks (PG-4; 0: none): first code page of the window, its pages (one byte each) |
 //! | `+0x58..0x67` | pages of each code bank (15 bytes); in the page store they follow the rodata pages |
-//! | `+0x56, 0x57, 0x67..0x7C` | reserved (0) |
+//! | `+0x68` | overlay (02 §3.8; 0: none): the address its code runs at |
+//! | `+0x6C` | overlay: length in bytes; stored in the page after the page store ([`SlotHeader::overlay_off`]) |
+//! | `+0x70` | overlay: crc32 over exactly that length |
+//! | `+0x56, 0x57, 0x67, 0x74..0x7C` | reserved (0) |
 //! | `+0x7C` | header crc32 over `0x00..0x7C` with `verified` (+0x3C) read as `0xFFFF_FFFF` |
 
 use crate::hash::crc32_update;
@@ -69,6 +72,12 @@ pub struct SlotHeader {
     pub bank_first: u8,
     pub bank_window: u8,
     pub bank_pages: [u8; BANKS],
+    /// Code that lies in lent RAM while a mode lasts (02 §3.8): where it
+    /// runs, its bytes and their CRC-32. All 0: none, as in headers written
+    /// before.
+    pub overlay_addr: u32,
+    pub overlay_len: u32,
+    pub overlay_crc: u32,
 }
 
 /// Code banks a header can describe.
@@ -110,6 +119,9 @@ impl SlotHeader {
             (0x38, self.res_len),
             (0x3C, self.verified),
             (0x50, self.rodata_code_pages),
+            (0x68, self.overlay_addr),
+            (0x6C, self.overlay_len),
+            (0x70, self.overlay_crc),
         ];
         for (o, v) in w {
             wr32(&mut b, o, v);
@@ -173,6 +185,9 @@ impl SlotHeader {
             bank_first: b[0x54],
             bank_window: b[0x55],
             bank_pages,
+            overlay_addr: r(0x68),
+            overlay_len: r(0x6C),
+            overlay_crc: r(0x70),
         })
     }
 
@@ -182,6 +197,17 @@ impl SlotHeader {
     pub fn store_pages(&self) -> Option<u32> {
         let banks: u32 = self.bank_pages.iter().map(|&p| u32::from(p)).sum();
         self.code_pages.checked_add(self.rodata_pages)?.checked_add(banks)
+    }
+
+    /// Where the overlay's page begins in the slot: after the page store,
+    /// which does not count it ([`Self::store_pages`], `pages_crc`). `None`:
+    /// there is no overlay, or the header's numbers are absurd.
+    #[must_use]
+    pub fn overlay_off(&self) -> Option<u32> {
+        if self.overlay_len == 0 {
+            return None;
+        }
+        self.store_pages()?.checked_mul(PAGE_SIZE)?.checked_add(self.pages_off)
     }
 }
 
@@ -196,12 +222,62 @@ mod tests {
     #[test]
     fn banks_use_reserved_bytes_only() {
         let h = SlotHeader { code_pages: 111, rodata_pages: 42, entry: 1, ..Default::default() };
-        let with = SlotHeader { bank_first: 112, bank_window: 16, bank_pages: [7; BANKS], ..h };
+        let with = SlotHeader {
+            bank_first: 112,
+            bank_window: 16,
+            bank_pages: [7; BANKS],
+            overlay_addr: 0x0011_2400,
+            overlay_len: 4_312,
+            overlay_crc: 0xDEAD_BEEF,
+            ..h
+        };
         let (a, b) = (h.to_bytes(), with.to_bytes());
         for (i, (x, y)) in a.iter().zip(&b).enumerate() {
             assert!(x == y || (0x54..0x7C).contains(&i) || i >= HEADER_CRC_SPAN, "byte {i:#x}");
         }
         assert!(a[0x54..0x7C].iter().all(|&x| x == 0));
+    }
+
+    /// What reads a header with an overlay and does not know of it finds
+    /// what it looks for: the shipped stage 2 (words `0x00..0x24`) and the
+    /// firmware's older versions (every field up to the banks, the CRC).
+    #[test]
+    fn stage_2_and_older_images_do_not_see_the_overlay() {
+        let h = SlotHeader { code_pages: 111, rodata_pages: 42, entry: 1, ..Default::default() };
+        let with =
+            SlotHeader { overlay_addr: 0x0011_2400, overlay_len: 4_312, overlay_crc: 0xDEAD_BEEF, ..h };
+        assert_eq!(h.to_bytes()[..0x68], with.to_bytes()[..0x68]);
+        let back = SlotHeader::from_bytes(&with.to_bytes()).unwrap();
+        assert_eq!(SlotHeader { overlay_addr: 0, overlay_len: 0, overlay_crc: 0, ..back }, h);
+        // Stage 2 reads the header's words by `w(offset)`.
+        let stage2 = include_str!("../../../fw/boot/stage2/src/main.rs");
+        let mut words = 0;
+        for at in stage2.split("w(0x").skip(1) {
+            if let Ok(o) = u32::from_str_radix(at.split(')').next().unwrap_or(""), 16) {
+                assert!(o < 0x24, "stage 2 reads the header at {o:#x}");
+                words += 1;
+            }
+        }
+        assert!(words >= 5, "{words}");
+    }
+
+    /// The overlay (02 §3.8) lies after the page store: neither the store's
+    /// size nor its CRC, which older firmware and the installers check, know
+    /// of it.
+    #[test]
+    fn the_overlay_lies_after_the_page_store() {
+        let h = SlotHeader {
+            pages_off: 0x10000,
+            code_pages: 3,
+            rodata_pages: 2,
+            bank_pages: [1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ..Default::default()
+        };
+        assert_eq!((h.store_pages(), h.overlay_off()), (Some(10), None));
+        let o = SlotHeader { overlay_addr: 0x0011_2400, overlay_len: 4, overlay_crc: 5, ..h };
+        assert_eq!((o.store_pages(), o.overlay_off()), (Some(10), Some(0x10000 + 10 * PAGE_SIZE)));
+        assert_eq!(SlotHeader::from_bytes(&o.to_bytes()), Ok(o));
+        assert_eq!(SlotHeader { pages_off: u32::MAX, ..o }.overlay_off(), None);
     }
 
     #[test]

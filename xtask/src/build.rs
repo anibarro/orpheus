@@ -33,12 +33,12 @@ pub fn build_fw(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> 
 /// `cargo build` of package `pkg` (binary `bin`) in the device workspace;
 /// returns the ELF cargo produced.
 pub fn cargo_build(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Result<PathBuf> {
-    run(&mut cargo_command(pkg, bin, release, features))?;
+    run(&mut cargo_command(pkg, bin, release, features)?)?;
     Ok(crate::savedlink::profile_dir(release).join(bin))
 }
 
 /// The command of [`cargo_build`].
-pub fn cargo_command(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Command {
+pub fn cargo_command(pkg: &str, bin: &str, release: bool, features: Option<&str>) -> Result<Command> {
     let fw = root().join("fw");
     let mut c = cargo();
     c.current_dir(&fw).args(["build", "--package", pkg, "--bin", bin]);
@@ -55,9 +55,10 @@ pub fn cargo_command(pkg: &str, bin: &str, release: bool, features: Option<&str>
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cargo"));
     c.arg("--config").arg(format!(
-        "target.thumbv7em-none-eabihf.rustflags=[\"--remap-path-prefix={}=o\",\"--remap-path-prefix={}=c\"]",
+        "target.thumbv7em-none-eabihf.rustflags=[\"--remap-path-prefix={}=o\",\"--remap-path-prefix={}=c\",\"--cfg\",\"{}\"]",
         root().display(),
-        cargo_home.display()
+        cargo_home.display(),
+        crate::samebytes::MARK
     ));
     // Do not leak the host build's environment into the cross build.
     for (k, _) in std::env::vars() {
@@ -65,7 +66,8 @@ pub fn cargo_command(pkg: &str, bin: &str, release: bool, features: Option<&str>
             c.env_remove(k);
         }
     }
-    c
+    crate::samebytes::wrap(&mut c)?;
+    Ok(c)
 }
 
 /// Flat binary of all loadable segments with file contents, from the lowest

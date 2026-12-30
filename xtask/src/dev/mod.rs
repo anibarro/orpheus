@@ -87,11 +87,13 @@ cargo xtask dev <subcommand>
                                 copy the demo card tree (`cargo xtask demo-card`,
                                 target/orpheus/demo-card/) onto the card, skipping files
                                 already there with the same size (owner's test card only)
-  suite [NAME…] [--list] [--update-expected] [--setup] [--sim] [--no-reboot]
+  suite [NAME…] [--list] [--update-expected] [--setup] [--sim] [--with-sound] [--no-reboot]
                                 on-device functional suite (VER-7): tests/suite/journeys.toml,
                                 shots vs the simulator under tests/suite/masks.toml;
                                 --setup uploads the fixtures to /.orpheus/test/suite/;
-                                --sim runs it against the simulator; ends in a reboot
+                                --sim runs it against the simulator; ends in a reboot; on the
+                                player at volume 0, without the journeys that are heard,
+                                unless --with-sound
   fuzz-ui --seed N --minutes M [--check-every K] [--play] [--settings] [--no-minimise]
           [--max-replays R] | --replay FILE
                                 random key sequences (ui_keys grammar, no Power) with the

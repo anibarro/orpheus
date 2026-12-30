@@ -2031,25 +2031,6 @@ impl Ctx {
     }
 
     /// Run one action (sampling while it lasts).
-    /// The player's own volume to 0 with its keys (`vol 0` sets the DAC only,
-    /// until something sets the volume again); read back, or no run. In the
-    /// test session: the restart at the end brings the stored one back.
-    fn hush(&mut self, rig: &mut dyn Rig) -> Result<()> {
-        for _ in 0..40 {
-            match self.cmd(rig, "fm status", "^fm status", 2000)? {
-                Some(r) if r.contains(" vol=0 ") => {
-                    log("   silent: volume 0, no radio, no recording");
-                    return Ok(());
-                }
-                Some(_) => {
-                    self.keys(rig, &[Step::Tap(Key::VolDown, 1)])?;
-                }
-                None => {}
-            }
-        }
-        bail!("the volume did not go to 0: no silent run (--with-sound for the other)")
-    }
-
     pub fn run(&mut self, rig: &mut dyn Rig, a: &Action) -> Result<()> {
         self.kind = a.kind();
         if self.b.silent && a.sounds() {
@@ -2498,7 +2479,8 @@ fn new_ctx(rig: &mut dyn Rig, b: &Budget, caps: Caps, homes: &[Vec<u16>], stress
     c.stress = stress;
     c.next_sample = rig.wall_ms();
     if b.silent {
-        c.hush(rig)?;
+        player::hush(rig)?;
+        log("   silent: volume 0, no radio, no recording");
     }
     Ok(c)
 }

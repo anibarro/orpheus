@@ -34,7 +34,7 @@ book at every later opening.
 
 A book converted before this keeps its old text: the cache is only made anew
 when the file changes. A book that shows one of these faults is repaired by
-copying it to the card again (or deleting `/.orpheus/cache`).
+copying it to the card again (or deleting `/.orpheus/cache/books`).
 
 Two like them in `shelf.rs` were reported to its owner (wp/ver5): a failed
 read ends a TXT, Markdown or FB2 book there, and failed writes of the text are
@@ -42,8 +42,7 @@ ignored.
 
 ## Removed, no caller
 
-`Epub::offset`, `Inflate::total`, `Xml::in_text`, `Name::folder`,
-`Aloud::take_changed` with its flag; UTF-16 as a declared encoding.
+`Epub::offset`, `Inflate::total`, `Xml::in_text`, `Name::folder`; UTF-16 as a declared encoding.
 
 ## Not covered, and why (no exclusion entered; pending owner)
 

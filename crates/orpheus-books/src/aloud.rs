@@ -116,6 +116,8 @@ pub struct Aloud {
     seeking: bool,
     /// Asked the book for the page of the sentence.
     placing: bool,
+    /// Something shown changed since [`Aloud::take_changed`].
+    changed: bool,
     text: Text,
     speech: Speech,
     book: u32,
@@ -149,6 +151,7 @@ impl Aloud {
             begin: false,
             seeking: false,
             placing: false,
+            changed: false,
             text: Text::None,
             speech: Speech::new(),
             book: 0,
@@ -183,6 +186,11 @@ impl Aloud {
         (self.is_on() && !self.begin).then_some((self.at, self.end))
     }
 
+    /// Something shown changed since the last call.
+    pub fn take_changed(&mut self) -> bool {
+        core::mem::take(&mut self.changed)
+    }
+
     /// The sleep timer (counted while reading only).
     pub fn set_sleep(&mut self, s: Sleep) {
         self.sleep = s;
@@ -202,6 +210,7 @@ impl Aloud {
         *self = Aloud {
             state: State::Reading,
             begin: true,
+            changed: true,
             book: sh.book.id,
             sleep: self.sleep,
             last: now,
@@ -224,6 +233,7 @@ impl Aloud {
             self.silence(v);
             self.heard = self.at;
             self.state = State::Paused;
+            self.changed = true;
             sh.request(Req::Save);
         }
     }
@@ -234,6 +244,7 @@ impl Aloud {
             self.state = State::Reading;
             self.text = Text::Wanted;
             self.last = now;
+            self.changed = true;
         }
     }
 
@@ -319,6 +330,7 @@ impl Aloud {
         self.at = at;
         self.end = FAR;
         self.heard = at;
+        self.changed = true;
         sh.request(Req::Said(Some(at)));
         self.find_end(sh);
     }
@@ -340,6 +352,7 @@ impl Aloud {
                 Err(_) if at_end => sh.book.text_len,
                 Err(_) => FAR,
             };
+            self.changed = true;
         }
     }
 
@@ -365,6 +378,7 @@ impl Aloud {
             }
             self.at = self.end;
             self.end = FAR;
+            self.changed = true;
             sh.request(Req::Said(Some(self.at)));
         }
         ended
@@ -387,6 +401,7 @@ impl Aloud {
             self.silence(v);
             self.state = State::Off;
             self.sleep = Sleep::Off;
+            self.changed = true;
             return Some(Note::Lost);
         }
         let since = now.wrapping_sub(self.last);
@@ -403,6 +418,7 @@ impl Aloud {
                     self.text = Text::None;
                     self.state = State::Off;
                     self.sleep = Sleep::Off;
+                    self.changed = true;
                     // The next start is the book's.
                     sh.request(Req::Said(None));
                     sh.request(Req::Save);
@@ -471,6 +487,7 @@ impl Aloud {
                     let lang = sh.book.lang;
                     if !say::readable(lang) || (lang[0] == 0 && !say::mostly_latin(text)) {
                         self.state = State::Off;
+                        self.changed = true;
                         return Some(Note::NotEnglish);
                     }
                     self.begin = false;
@@ -501,6 +518,7 @@ impl Aloud {
                     sh.request(Req::Show(n));
                     self.top = n.offset;
                     self.paged = false;
+                    self.changed = true;
                     continue;
                 }
                 _ => {}

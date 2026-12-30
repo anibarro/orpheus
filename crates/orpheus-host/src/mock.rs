@@ -347,6 +347,13 @@ impl MockPlayer {
             let s2 = orpheus_proto::layout::dual::STAGE2 as usize;
             let s2 = self.nor.data[s2..s2 + bootrec::STAGE2_LEN].to_vec();
             copy(self, orpheus_proto::layout::STAGE2_LOAD, &s2);
+            if bootrec::stage2_ok(&s2) {
+                // Stage 2 looks for a slot and finds none.
+                let h = self.nor.data[0x76_2000..0x76_2080].to_vec();
+                copy(self, bootrec::RUN, &h);
+                let d = orpheus_proto::boot::decide(0, |_, _| false);
+                copy(self, 0x13_7FF8, &[d.count, d.info].map(u32::to_le_bytes).concat());
+            }
         } else if self.returns {
             self.away = false;
             let d = self.nor.data[..ramtest::PIECE as usize].to_vec();

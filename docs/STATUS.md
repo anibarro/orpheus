@@ -135,11 +135,24 @@ of every session. Newest entries first in §3.
   after. On the simulated player with the power cut at each operation, and
   in `boot-emu` (`monitor_write_test`, 18 of 18 tests pass). The only program
   of `orpheus-backup` that holds a flash writer, and not the sector-0 one.
-* **`orpheus-writetest --rehearse-restore`: not run; only with the yes of the
-  player's owner.** 34 empty blocks (a run of 32, one alone, stage 2's place)
-  are filled and `flows::restore`, the installer's own, brings the backup
-  back; the boot record is equal and not written. Host test with the power cut
-  at 8 points.
+* **`orpheus-writetest --rehearse-restore` passed on the stock player**, with
+  the yes of its owner (106 s): 34 empty blocks (a run of 32, one alone, stage
+  2's place) were filled and `flows::restore`, the installer's own, brought
+  the backup back; back in its own firmware after about 10 s. The boot record
+  and the original firmware's own blocks were equal and so not rewritten.
+  Host test with the power cut at 8 points.
+* **`orpheus-writetest --start-1`, `--start-2`: not run; only with the yes of
+  the player's owner.** The start chain before the boot record is ever
+  written: stage 2 goes to its place (the original firmware does not look
+  there), the player restarts normally, then the packed boot record started
+  from RAM must read and start that stage 2, which must answer "no image"
+  (`0x42060000` at `0x137FFC`) and enter USB recovery; then the sector is
+  erased. Until the end the original boot record is untouched, so a hang costs
+  a reset. `boot-emu` `chain_from_ram` (19 of 19) runs the real images; the
+  steps ran against the simulated player. What stays untested after it: the
+  ROM accepting our record from the NOR, and the sector-0 writer. The ROM has
+  no recovery key, so a record that it starts and that hangs needs the case
+  opened (`CLAUDE.md` rule 8: ask the owner with that said).
 
 ### 2026-12-30 — WEB-3: a RAM monitor of our own, so that the web page keeps the player (worker, no hardware)
 

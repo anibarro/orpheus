@@ -210,6 +210,7 @@ pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
     c.args(["--config", "profile.release.strip=true"]).env("ORPHEUS_NORREAD", files.join("norread.bin"));
     c.env("ORPHEUS_MONITOR", files.join("monitor.bin")).env("ORPHEUS_NORWRITE", files.join("norwrite.bin"));
     c.env("ORPHEUS_RAMTEST", files.join("ramtest.bin")).env("ORPHEUS_STAGE1", files.join("stage1.bin"));
+    c.env("ORPHEUS_STAGE2", files.join("stage2.bin"));
     let target = args.value("target");
     let mut dir = root().join("target");
     if let Some(t) = &target {

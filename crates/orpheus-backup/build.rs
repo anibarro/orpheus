@@ -11,6 +11,7 @@ fn main() {
         ("ORPHEUS_NORWRITE", "norwrite.bin"),
         ("ORPHEUS_RAMTEST", "ramtest.bin"),
         ("ORPHEUS_STAGE1", "stage1.bin"),
+        ("ORPHEUS_STAGE2", "stage2.bin"),
     ] {
         println!("cargo:rerun-if-env-changed={var}");
         let data = std::env::var_os(var).map_or_else(Vec::new, |p| {

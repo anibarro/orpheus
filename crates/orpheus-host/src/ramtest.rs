@@ -59,6 +59,14 @@ async fn load<T: Transport>(d: &mut Link<T>, i: &Images<'_>, op: u32) -> Result<
     d.write_verify(ARGS, &words(&[ARM, op]), STEP).await
 }
 
+/// Jump into the record in RAM and wait for recovery mode to come back.
+pub(crate) async fn start_from_ram<T: Transport>(d: &mut Link<T>, i: &Images<'_>) -> Result<()> {
+    d.write_verify(RECORD, i.stage1, STEP).await?;
+    load(d, i, OP_START).await?;
+    let _ = d.jump(LOAD).await;
+    d.t.reattach().await
+}
+
 /// Start the boot record from RAM. Only on a player without a stage 2: the
 /// record must then end in USB recovery.
 pub async fn start_record<T: Transport>(d: &mut Link<T>, i: &Images<'_>) -> Result<Started> {
@@ -69,10 +77,7 @@ pub async fn start_record<T: Transport>(d: &mut Link<T>, i: &Images<'_>) -> Resu
     if before[0x1_0000..].iter().any(|b| *b != 0xFF) {
         bail!("the place of boot stage 2 is not empty: this test is for a player with its original firmware");
     }
-    d.write_verify(RECORD, i.stage1, STEP).await?;
-    load(d, i, OP_START).await?;
-    let _ = d.jump(LOAD).await;
-    d.t.reattach().await?;
+    start_from_ram(d, i).await?;
     // The record ran at RUN and read stage 2's place to STAGE2_LOAD.
     let moved = ram(d, bootrec::RUN, bootrec::LEN).await? == i.stage1;
     let looked = ram(d, STAGE2_LOAD, bootrec::STAGE2_LEN).await?.iter().all(|b| *b == 0xFF);

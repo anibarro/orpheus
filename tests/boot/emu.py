@@ -673,6 +673,22 @@ def t_stage1_from_ram():
             assert p.run(at + 0x10, 0x100F00, stop_at=0x100100) == want
 
 
+def t_chain_from_ram():
+    """`orpheus_host::writetest`'s chain: the record from RAM starts the
+    stage 2 in the flash, which finds no Orpheus on a stock player."""
+    f = stock(x7df400=FILES["stage2"])
+    p = Player(f)
+    p.write(LOAD, FILES["ramtest"])
+    p.write(BUF, FILES["stage1"])
+    p.write(0x121F00, le(struct.unpack("<I", b"RTST")[0], 1))
+    p.write(0x137FF4, bytes(12))
+    p.u.reg_write(UC_ARM_REG_LR, 0x108001)
+    assert p.run(LOAD, 0x100F00, stop_at=0x108000) == "recovery" and not f.ops
+    assert p.read(0x102080, 0x180) == FILES["stage1"][0x80:]
+    assert p.stage2_bytes == FILES["stage2"]  # before this emulator shortens its waits
+    assert p.read(0x137FF4, 12) == le(0, 0, 0x42060000), p.read(0x137FF4, 12).hex()
+
+
 def t_ramtest():
     """`fw/payloads/ramtest`: start the record from RAM, return to the ROM."""
     back = 0x108000  # stands for the ROM's code after its call

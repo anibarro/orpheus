@@ -70,7 +70,6 @@ const PAGES: &[(&str, &str)] = &[
     ("marquee", "toolkit"),
     ("menu", "toolkit"),
     ("mini", "toolkit"),
-    ("names", "files"),
     ("pending", "toolkit"),
     ("player", "toolkit"),
     ("settings", "toolkit"),

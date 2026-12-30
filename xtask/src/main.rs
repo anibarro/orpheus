@@ -51,7 +51,8 @@ usage: cargo xtask <command> [options]
   bringup NAME [--debug]           build a RAM-only bring-up image (fw/bringup/NAME)
   backup-tool [--target TRIPLE]    the stand-alone Linux program that saves a
                                    player's flash through the boot ROM
-                                   (crates/orpheus-backup; never writes the player)
+                                   (crates/orpheus-backup; never writes the player),
+                                   and orpheus-ramtest: two tests from RAM
   install-files                    what an install needs besides the firmware
                                    (reader, two writers, stage 1, stage 2)
                                    in target/orpheus/install/; writes no player

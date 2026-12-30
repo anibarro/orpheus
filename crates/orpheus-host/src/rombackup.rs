@@ -25,7 +25,7 @@ const TRIES: usize = 3;
 /// A payload's image ends below this (`fw/payloads/rom/payload.ld`).
 const PAYLOAD_END: u32 = orpheus_proto::norwrite::LOAD_END;
 
-async fn ram<T: Transport>(d: &mut Link<T>, addr: u32, len: usize) -> Result<Vec<u8>> {
+pub(crate) async fn ram<T: Transport>(d: &mut Link<T>, addr: u32, len: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(len);
     while out.len() < len {
         let n = (len - out.len()).min(READ_STEP);
@@ -34,7 +34,7 @@ async fn ram<T: Transport>(d: &mut Link<T>, addr: u32, len: usize) -> Result<Vec
     Ok(out)
 }
 
-fn words(w: &[u32]) -> Vec<u8> {
+pub(crate) fn words(w: &[u32]) -> Vec<u8> {
     w.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 

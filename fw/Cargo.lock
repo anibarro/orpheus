@@ -1161,6 +1161,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "payload-ramtest"
+version = "0.1.0"
+dependencies = [
+ "atj2157-hal",
+ "orpheus-proto",
+ "payload-rom",
+]
+
+[[package]]
 name = "payload-rom"
 version = "0.1.0"
 

@@ -97,6 +97,30 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-30 — WEB-3: two tests from the player's memory; keeping a web page connected (worker, no hardware)
+
+* **`orpheus-ramtest`** (`crates/orpheus-backup`, `orpheus_host::ramtest`,
+  `fw/payloads/ramtest`; built by `cargo xtask backup-tool`), for a player
+  with its original firmware. It writes nothing to the flash and refuses if
+  stage 2's place is not erased. **Not yet run on a player.** Test 1 starts
+  the packed boot record from RAM with the core as after a cold boot; it must
+  end in USB recovery, and its copy at `0x102000` and the erased stage 2 at
+  `0x102400` show that it ran. It cannot show that the ROM accepts the record
+  from the NOR. Test 2: a payload reads 4 KiB and returns to the ROM's jump
+  command (0x20) instead of restarting the ROM, three times.
+* **Why the page loses the player**: Chrome keeps a permission only for a
+  device with a serial number and revokes any other when it leaves the bus
+  (`usb_chooser_context.cc`: `CanStorePersistentEntry`, `OnDeviceRemoved`);
+  the ROM's recovery mode has none. Two ways to stay on the bus:
+  1. if test 2 passes: the payloads return to the ROM. A small change (an
+     argument that says "return"; `Transport::reattach` then has nothing to
+     do) and the page's flows run as they are;
+  2. if not: a monitor of our own that takes over the USB link the ROM has
+     set up, without a bus reset. The companion's `ymon` works that way on a
+     player, so it is known to be possible; it is more work.
+  Either way the first step from the original firmware stays outside the
+  page: it shows up as a disk, which a page may not open as a USB device.
+
 ### 2026-12-30 — WEB-3 / T-6: our own flash writer, boot-record writer and stage 1 (worker, no hardware)
 
 An install no longer depends on files of the companion repository. **None of

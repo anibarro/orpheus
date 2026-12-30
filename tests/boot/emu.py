@@ -17,7 +17,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_MODE_MCLASS, UC_MODE_THUMB, Uc, UcError
-from unicorn.arm_const import UC_ARM_REG_MSP, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_CPU_ARM_CORTEX_M4
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_MSP, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_R4, UC_ARM_REG_R11, UC_CPU_ARM_CORTEX_M4
 
 SIZE, SECTOR = 8 << 20, 0x1000
 SPI = 0xC00A0000
@@ -239,7 +239,7 @@ class Player:
 # ------------------------------------------------------------------ helpers
 
 D = Path(sys.argv[1] if len(sys.argv) > 1 else "target/orpheus/install")
-FILES = {n: (D / f"{n}.bin").read_bytes() for n in ("norread", "norwrite", "norwrite0", "stage1", "stage2")}
+FILES = {n: (D / f"{n}.bin").read_bytes() for n in ("norread", "norwrite", "norwrite0", "ramtest", "stage1", "stage2")}
 
 
 def noise(n, seed=1):
@@ -489,6 +489,43 @@ def t_stage1_from_ram():
             p = Player(stock(x7df400=s2, x1000=slot()))
             p.write(at, FILES["stage1"])
             assert p.run(at + 0x10, 0x100F00, stop_at=0x100100) == want
+
+
+def t_ramtest():
+    """`fw/payloads/ramtest`: start the record from RAM, return to the ROM."""
+    back = 0x108000  # stands for the ROM's code after its call
+    arm = struct.unpack("<I", b"RTST")[0]
+    saved = [regs for regs in range(UC_ARM_REG_R4, UC_ARM_REG_R11 + 1)]
+
+    def go(op, rec, armed=arm, **kw):
+        f = stock(**kw)
+        p = Player(f)
+        p.write(LOAD, FILES["ramtest"])
+        p.write(BUF, rec)
+        p.write(0x121F40, bytes(24))
+        p.write(0x121F00, le(armed, op))
+        p.u.reg_write(UC_ARM_REG_LR, back | 1)
+        for i, r in enumerate(saved):
+            p.u.reg_write(r, 0x1000 + i)
+        how = p.run(LOAD, 0x100F00, stop_at=back)
+        assert not f.ops
+        if how == "reached":
+            assert [p.u.reg_read(r) for r in saved] == [0x1000 + i for i in range(8)], "registers lost"
+            assert p.u.reg_read(UC_ARM_REG_MSP) == 0x100F00 and not p.u.reg_read(UC_ARM_REG_PRIMASK)
+        return how, p
+
+    how, p = go(1, FILES["stage1"])
+    assert how == "recovery" and p.read(0x102000, 0x200) == FILES["stage1"]
+    assert p.read(S2_RAM, 0x400) == b"\xff" * 0x400
+    bad = bytearray(FILES["stage1"])
+    bad[0x40] ^= 1
+    for op, rec, armed in ((1, bytes(bad), arm), (1, FILES["stage1"], 0), (3, b"", arm)):
+        how, p = go(op, rec, armed)
+        assert how == "reached" and p.read(0x121F40, 4) == bytes(4)
+    how, p = go(2, b"")
+    r = struct.unpack("<6I", p.read(0x121F40, 24))
+    assert how == "reached" and p.read(BUF + 0x1000, 0x1000) == STOCK[:0x1000]
+    assert r[1:] == (0, back | 1, 0x100F00, 0x17405E, crc(STOCK[:0x1000])), r
 
 
 def one(name):

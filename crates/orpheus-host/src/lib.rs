@@ -24,6 +24,7 @@ pub mod flows;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 pub mod nor;
+pub mod ramtest;
 pub mod rombackup;
 pub mod romflash;
 pub mod transport;

@@ -123,8 +123,8 @@ pub fn cmd_build(args: &mut Args) -> Result<String> {
 
 /// The RAM payloads (`fw/payloads/`): the NOR programmer under ymon, and
 /// the reader and the two writers the boot ROM starts itself.
-pub const PAYLOADS: [&str; 4] =
-    ["payload-norprog", "payload-norread", "payload-norwrite", "payload-norwrite0"];
+pub const PAYLOADS: [&str; 5] =
+    ["payload-norprog", "payload-norread", "payload-norwrite", "payload-norwrite0", "payload-ramtest"];
 
 /// A payload the boot ROM starts, checked against its place in RAM.
 fn rom_payload(name: &str) -> Result<Vec<u8>> {
@@ -168,6 +168,7 @@ pub fn cmd_install_files(_args: &mut Args) -> Result<String> {
         ("norread.bin", rom_payload("payload-norread")?),
         ("norwrite.bin", rom_payload("payload-norwrite")?),
         ("norwrite0.bin", rom_payload("payload-norwrite0")?),
+        ("ramtest.bin", rom_payload("payload-ramtest")?),
         ("stage1.bin", stage1()?),
         ("stage2.bin", stage2()?),
     ] {
@@ -186,14 +187,17 @@ pub fn cmd_boot_emu(args: &mut Args) -> Result<String> {
     Ok("ok".into())
 }
 
-/// The backup program with its reader inside, static for a musl target
+/// The backup program and the memory test (`orpheus-ramtest`), each with the
+/// code it loads inside, static for a musl target
 /// (`--target aarch64-unknown-linux-musl`: a Raspberry Pi).
 pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
     let size = rom_payload("payload-norread")?.len();
+    cmd_install_files(args)?;
+    let files = out_dir().join("install");
     let mut c = cargo();
     c.current_dir(root()).args(["build", "--release", "--package", "orpheus-backup"]);
-    c.args(["--config", "profile.release.strip=true"])
-        .env("ORPHEUS_NORREAD", out_dir().join("payload-norread.bin"));
+    c.args(["--config", "profile.release.strip=true"]).env("ORPHEUS_NORREAD", files.join("norread.bin"));
+    c.env("ORPHEUS_RAMTEST", files.join("ramtest.bin")).env("ORPHEUS_STAGE1", files.join("stage1.bin"));
     let target = args.value("target");
     let mut dir = root().join("target");
     if let Some(t) = &target {
@@ -204,8 +208,11 @@ pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
         }
     }
     run(&mut c)?;
-    let out = out_dir().join(target.map_or("orpheus-backup".into(), |t| format!("orpheus-backup-{t}")));
-    std::fs::copy(dir.join("release/orpheus-backup"), &out)?;
+    let suffix = target.map_or(String::new(), |t| format!("-{t}"));
+    let out = out_dir().join(format!("orpheus-backup{suffix}"));
+    for name in ["orpheus-backup", "orpheus-ramtest"] {
+        std::fs::copy(dir.join("release").join(name), out_dir().join(format!("{name}{suffix}")))?;
+    }
     Ok(format!("ok, {} (reader {size} bytes)", out.display()))
 }
 

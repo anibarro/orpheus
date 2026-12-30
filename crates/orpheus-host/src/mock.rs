@@ -19,7 +19,7 @@ use orpheus_proto::devchan::{Info, REBOOT_ADFU, REQ_INFO, REQ_REBOOT, REQ_TEST, 
 use orpheus_proto::layout::{NOR_SIZE, SECTOR, full, full_writable};
 use orpheus_proto::mem::{YMON_ARGS, YMON_BASE, YMON_PAYLOAD};
 use orpheus_proto::slot::{HEADER_SIZE, SlotHeader};
-use orpheus_proto::{bootrec, norread, norwrite};
+use orpheus_proto::{bootrec, norread, norwrite, ramtest};
 use orpheus_update::install::{Flash, Installer, Phase};
 use orpheus_update::sim::SimNor;
 use orpheus_update::wire::{self, State, Status};
@@ -41,6 +41,8 @@ pub const TAG_NORREAD: &[u8] = b"MOCK-NORREAD";
 /// The boot-ROM writers ([`crate::romflash`]).
 pub const TAG_NORWRITE: &[u8] = b"MOCK-NORWRITE.";
 pub const TAG_NORWRITE0: &[u8] = b"MOCK-NORWRITE0";
+/// The RAM tests ([`crate::ramtest`]).
+pub const TAG_RAMTEST: &[u8] = b"MOCK-RAMTEST..";
 pub const TAG_NORPROG0: &[u8] = b"MOCK-NORPROG0";
 
 /// Stand-ins for the payload images.
@@ -91,6 +93,8 @@ pub struct MockPlayer {
     pub fail_call: Option<usize>,
     /// Flip a bit in the next `nordump` result (an unreliable read).
     pub flaky_read: bool,
+    /// The ROM goes on when a payload returns to it.
+    pub returns: bool,
     /// Damage the next piece of data a boot-ROM writer gets.
     pub flaky_write: bool,
     /// Times the player left the bus and came back.
@@ -129,6 +133,7 @@ impl MockPlayer {
             calls: 0,
             fail_call: None,
             flaky_read: false,
+            returns: true,
             flaky_write: false,
             reattached: 0,
             flip_after: None,
@@ -237,6 +242,8 @@ impl MockPlayer {
                         self.rom_writer(false);
                     } else if tag == TAG_NORWRITE0 {
                         self.rom_writer(true);
+                    } else if tag == TAG_RAMTEST {
+                        self.ram_test();
                     }
                 }
                 (Vec::new(), 0)
@@ -288,6 +295,30 @@ impl MockPlayer {
         let w: Vec<u8> = r.words().iter().flat_map(|w| w.to_le_bytes()).collect();
         if let Ok(s) = self.ram(norread::REPORT, w.len()) {
             s.copy_from_slice(&w);
+        }
+    }
+
+    /// What `fw/payloads/ramtest` does on a player without a stage 2.
+    fn ram_test(&mut self) {
+        let copy = |m: &mut Self, at: u32, d: &[u8]| {
+            if let Ok(s) = m.ram(at, d.len()) {
+                s.copy_from_slice(d);
+            }
+        };
+        if self.word(ramtest::ARGS + 4) == ramtest::OP_START {
+            let rec = self.ram(ramtest::RECORD, bootrec::LEN).map(|s| s.to_vec()).unwrap_or_default();
+            copy(self, bootrec::RUN, &rec);
+            let s2 = orpheus_proto::layout::dual::STAGE2 as usize;
+            let s2 = self.nor.data[s2..s2 + bootrec::STAGE2_LEN].to_vec();
+            copy(self, orpheus_proto::layout::STAGE2_LOAD, &s2);
+        } else if self.returns {
+            let d = self.nor.data[..ramtest::PIECE as usize].to_vec();
+            copy(self, ramtest::DATA, &d);
+            let r = [ramtest::DONE, 0, 0, 0, norwrite::JEDEC, orpheus_proto::hash::crc32(&d)];
+            let r: Vec<u8> = r.iter().flat_map(|w| w.to_le_bytes()).collect();
+            copy(self, ramtest::REPORT, &r);
+        } else {
+            self.nor.dead = true; // the ROM hangs: nothing answers
         }
     }
 

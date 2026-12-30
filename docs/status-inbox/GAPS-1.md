@@ -163,3 +163,35 @@ started afterwards shows defaults for those sixteen settings.
 
 **For the player**: before the update note the alarms and the Recorder's
 settings, after it they are the same; `test info` shows fewer keys.
+
+## Language packs: a measured plan, no code (2026-12-30)
+
+**Size.** 1,302 texts, 19.2 KB in English. The two test packs translate 721
+(Russian, 15.7 KB) and 670 (Japanese, 10.3 KB): 1.77 and 1.23 times the
+English bytes of the same texts. Complete packs, with their table of 4 B a
+text (5.2 KB): Russian about 39 KB, Japanese about 29 KB.
+
+**Fonts.** Russian needs none (Cyrillic is in the UI font). Japanese: the
+firmware draws no fallback glyph at all today (`Gfx::new(.., None)`), so also
+Japanese file names are boxes. The 670 texts use 360 characters; a complete
+pack perhaps 600 to 900, as a subset of 34 B each 20 to 31 KB. The whole
+Unifont for names and tags is 2,162,688 B.
+
+**Where.**
+
+| | Texts | Japanese subset | Whole font |
+|---|---|---|---|
+| Paged rodata, in the firmware | 68 KB of some 142 KB free (before the merge); updated with the texts' numbers | 20 to 31 KB more | no |
+| Resources, NOR `0x400000`, 2,359,296 B, not used by the firmware | needs a reader and a RAM copy: a text is a `&'static str` everywhere | possible | fits, 196,608 B left; written by `install-full` or a new update path only |
+| Card | as before, and no language without the card | possible | possible, slow while music plays |
+
+**Cost of a lookup.** A table entry and the text, each perhaps a line load
+from flash (180 µs), nothing when the line is there; English costs the same
+two. A list page of seven rows cold: 14 loads, 2.5 ms. A fallback glyph: 33 B
+through `GlyphSource`, once each, then from the cache of 64 (2.2 KB RAM).
+
+**Proposal.** Both packs in paged rodata behind a cargo feature each, first
+Russian (39 KB, no font work), then Japanese with its subset (about 60 KB);
+the whole font for names apart, in the resources region, as it needs a way to
+install it. Before any of it: 581 and 632 texts to translate, and a reader of
+each language to check them.

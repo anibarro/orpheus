@@ -175,7 +175,8 @@ pub enum Req {
     Want { first: u32 },
     /// Text window of `file` from `offset`.
     Text { file: FileRef, offset: u32 },
-    /// Titles of queue positions `first..first + QWIN` (Up next).
+    /// Titles of queue positions `first..first + QWIN` (Up next); with
+    /// [`QFILE`], the file of the position in the other bits.
     QueueWin { first: u32 },
     /// Hand the card to the USB task (stops playback first).
     Release,
@@ -809,6 +810,10 @@ pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
     });
 }
 
+/// [`Req::QueueWin`] for [`QUEUE_FILE`].
+pub const QFILE: u32 = 1 << 31;
+/// The file of a queue position (`u32::MAX`: none), as a listing's row.
+pub static QUEUE_FILE: Mutex<RefCell<(u32, Row)>> = Mutex::new(RefCell::new((u32::MAX, Row::EMPTY)));
 pub static QWINDOW: Mutex<RefCell<QueueWin>> = Mutex::new(RefCell::new(QueueWin::EMPTY));
 pub static BMS: Mutex<RefCell<BmWin>> = Mutex::new(RefCell::new(BmWin::EMPTY));
 /// The letter runs of the current sorted listing (listing generation,
@@ -1377,6 +1382,14 @@ impl Server {
                 Own(crate::audio::seq::serve(vol, op, scratch)).await;
                 true
             }
+            Req::QueueWin { first } if first & QFILE != 0 => {
+                self.qjob = Some((self.qgen, first, 0));
+                if idle {
+                    Own(self.queue_file(vol, first & !QFILE)).await;
+                    self.qjob = None;
+                }
+                true
+            }
             Req::QueueWin { first } if idle => {
                 Own(self.queue_win(vol, first)).await;
                 true
@@ -1646,7 +1659,9 @@ impl Server {
             return;
         }
         if let Some((qgen, first, mut mask)) = self.qjob.take() {
-            if qgen == self.qgen {
+            if first & QFILE != 0 {
+                Own(self.queue_file(vol, first & !QFILE)).await;
+            } else if qgen == self.qgen {
                 let mut more = true;
                 while more && crate::audio::piece_left() {
                     (mask, more) = Own(self.queue_title(vol, first, mask)).await;
@@ -2300,6 +2315,19 @@ impl Server {
         });
         let mask = mask | 1 << i;
         (mask, todo & !(1 << i) != 0)
+    }
+
+    /// The file of queue position `pos` (Up next › Properties).
+    async fn queue_file(&mut self, vol: &mut Vol, pos: u32) {
+        let item = self.player.as_ref().filter(|p| pos < p.len()).map(|p| p.item_at(pos));
+        if let Some(&q) = item.and_then(|i| self.queue.get(i as usize)) {
+            let mut e = DirEntry::new();
+            if card::open_item(vol, q, &mut e).await.is_ok() {
+                let row = Self::row(&e);
+                critical_section::with(|cs| *QUEUE_FILE.borrow(cs).borrow_mut() = (pos, row));
+                ready(tag::QUEUE);
+            }
+        }
     }
 
     /// The Up next window at `first`, whole (idle: nothing plays).

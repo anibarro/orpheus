@@ -119,6 +119,13 @@ pub fn unix_of(t: &DateTime) -> u64 {
     u64::try_from(s).unwrap_or(0)
 }
 
+/// What apps keep over a restart (`crate::kept`); a change is written soon
+/// after, as a setting is.
+pub trait KeptService {
+    fn kept(&self) -> &crate::kept::Kept;
+    fn kept_mut(&mut self) -> &mut crate::kept::Kept;
+}
+
 pub trait ClockService {
     fn now(&self) -> DateTime;
     /// Set the RTC (local time; the UTC offset setting converts).
@@ -1481,6 +1488,7 @@ pub trait Services:
     + PictureService
     + SettingsService
     + PowerService
+    + KeptService
     + ClockService
     + StorageService
     + PlaybackService
@@ -1513,6 +1521,7 @@ impl<T> Services for T where
         + PictureService
         + SettingsService
         + PowerService
+        + KeptService
         + ClockService
         + StorageService
         + PlaybackService
@@ -2423,6 +2432,11 @@ pub trait PlayerService {
     fn queue_entry(&self, i: u32) -> Option<QueueEntry<'_>>;
     /// Answer with `Event::Data(QUEUE)`.
     fn want_queue(&mut self, first: u32, count: u32);
+    /// The file of queue position `i`, once [`PlayerService::want_queue_file`]
+    /// has brought it.
+    fn queue_file(&self, i: u32) -> Option<Entry<'_>>;
+    /// Its answer is `Event::Data(QUEUE)`.
+    fn want_queue_file(&mut self, i: u32);
     /// The current track's lyrics around the position (`.lrc` beside the
     /// file, or embedded); `None` until they have been looked for.
     fn lyrics(&self) -> Option<crate::lyrics::View<'_>>;

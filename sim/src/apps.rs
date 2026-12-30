@@ -179,6 +179,8 @@ pub struct HostServices {
     drift: services::ClockDrift,
     /// The RDS clock time the clock was last set from (Set from RDS).
     rds_set: Option<u64>,
+    /// What apps keep over a restart.
+    pub kept: orpheus_apps::kept::Kept,
     /// Music while speaking › Paused (TTS-3): the player paused while the
     /// screen reader speaks, as the firmware's UI task does.
     pub speech_pause: services::SpeechPause,
@@ -272,6 +274,7 @@ impl HostServices {
             timer_hold: Some(services::TimerHold::default()),
             drift: services::ClockDrift::new(),
             rds_set: None,
+            kept: orpheus_apps::kept::Kept::new(),
             speech_pause: services::SpeechPause::new(),
             speech_pauses: 0,
         }
@@ -713,6 +716,7 @@ impl SettingsService for HostServices {
 
     fn factory_reset(&mut self) {
         self.settings.reset();
+        self.kept.reset();
         self.lang = Lang::ENGLISH;
         self.log.push(Logged::FactoryReset);
     }
@@ -766,12 +770,23 @@ impl PowerService for HostServices {
     }
 }
 
+impl services::KeptService for HostServices {
+    fn kept(&self) -> &orpheus_apps::kept::Kept {
+        &self.kept
+    }
+
+    fn kept_mut(&mut self) -> &mut orpheus_apps::kept::Kept {
+        &mut self.kept
+    }
+}
+
 impl ClockService for HostServices {
     fn now(&self) -> DateTime {
         self.clock
     }
 
     fn set_now(&mut self, t: DateTime) {
+        self.kept.clock_set(orpheus_apps::tools::seconds(&self.clock), orpheus_apps::tools::seconds(&t));
         self.clock = t;
         self.log.push(Logged::SetTime(t));
     }
@@ -2235,6 +2250,17 @@ impl PlayerService for HostServices {
         self.media.queue_entry(i)
     }
     fn want_queue(&mut self, _first: u32, _count: u32) {}
+    fn queue_file(&self, i: u32) -> Option<Entry<'_>> {
+        self.media.queue_file(i)
+    }
+    fn want_queue_file(&mut self, i: u32) {
+        self.media.want_queue_file(i);
+        self.events.push(Event::Data(orpheus_ui::event::DataReady {
+            tag: orpheus_apps::services::data::QUEUE,
+            first: 0,
+            count: 0,
+        }));
+    }
     fn lyrics(&self) -> Option<orpheus_apps::lyrics::View<'_>> {
         self.media.lyrics()
     }

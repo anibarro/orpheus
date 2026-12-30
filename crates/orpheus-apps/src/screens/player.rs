@@ -19,8 +19,9 @@ pub(super) use orpheus_ui::widgets::marquee::text_id as hash;
 use orpheus_ui::widgets::misc::draw_progress;
 
 use super::files::push_size;
+use super::lists::QUEUED;
 use super::rows::Rows;
-use super::{CHOICE, EQUALISER, FILES, LIBRARY, LibraryScreen};
+use super::{CHOICE, EQUALISER, FILES, LIBRARY, LibraryScreen, PROPERTIES};
 use crate::icons;
 use crate::lyrics;
 use crate::services::{
@@ -156,6 +157,7 @@ const M_UP: u16 = 14;
 const M_DOWN: u16 = 15;
 const M_ALBUM: u16 = 16;
 const M_ARTIST: u16 = 17;
+const M_FILE: u16 = 19;
 const DLG_DELETE: u16 = 11;
 
 /// The position as the progress bars draw it: thousandths of the track.
@@ -229,7 +231,6 @@ impl NowPlayingScreen {
         let mut add = |label: Str, f: &dyn Fn(&mut StrBuf<24>)| {
             if let Some(r) = rows.push(lang.get(label), 0) {
                 f(&mut r.value);
-                r.wide_value = true;
             }
         };
         add(Str::Codec, &|v| {
@@ -1007,6 +1008,9 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         let svc = &*cx.svc;
         match out.parent() {
             None => {
+                if self.view == V_UP_NEXT {
+                    out.action(M_FILE, l.get(Str::Properties));
+                }
                 if self.view == V_UP_NEXT && self.list.focus > 0 {
                     out.action(M_REMOVE, l.get(Str::RemoveFromQueue));
                     out.action(M_UP, l.get(Str::MoveUp));
@@ -1159,6 +1163,7 @@ impl NowPlayingScreen {
         let sel = p.queue_pos + self.list.focus;
         match mid {
             M_REMOVE => cx.svc.command(PlayerCmd::Remove(sel)),
+            M_FILE => return Nav::Push(PROPERTIES, Arg(QUEUED | sel)),
             M_UP => {
                 cx.svc.command(PlayerCmd::MoveUp(sel));
                 self.list.focus = self.list.focus.saturating_sub(1).max(1);

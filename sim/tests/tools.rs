@@ -54,6 +54,47 @@ fn laps_and_reset() {
     assert!(!s.sys.tools().stopwatch.started());
 }
 
+/// GAPS-1: the stopwatch runs on over a restart (its laps are gone), stays
+/// at its time when stopped, and does not jump when the clock is set.
+#[test]
+fn stopwatch_over_a_restart() {
+    let restart = |s: &mut AppSim, off_s: u8| {
+        let mut t = AppSim::new();
+        t.sys.clock = s.sys.clock;
+        t.sys.clock.second += off_s;
+        for k in orpheus_apps::kept::KEYS {
+            t.sys.kept.raw(k).copy_from_slice(s.sys.kept.raw(k));
+        }
+        let now = t.now.0;
+        tools::restore_watch(&mut t.sys, now);
+        t
+    };
+    let mut s = sim(APP);
+    s.sys.clock.second = 0;
+    run(&mut s, "ok wait:9900 next wait:900");
+    let (ran, clock) = (s.sys.tools().stopwatch.elapsed(s.now.0), s.sys.clock.second);
+    let mut t = restart(&mut s, 20);
+    let sw = t.sys.tools().stopwatch;
+    assert!(sw.running() && sw.laps() == 0);
+    let want = ran + 20_000;
+    assert!(sw.elapsed(t.now.0).abs_diff(want) <= 1000, "{} for {want}, clock {clock}", sw.elapsed(t.now.0));
+    // The clock set an hour on: nothing changes.
+    let mut c = t.sys.clock;
+    c.hour += 1;
+    t.sys.set_now(c);
+    let u = restart(&mut t, 0);
+    let after = u.sys.tools().stopwatch.elapsed(u.now.0);
+    assert!(after.abs_diff(want) <= 1000, "{after} for {want}");
+    // Stopped: the time it stands at. Reset: nothing.
+    run(&mut t, &format!("{APP} ok"));
+    let stands = t.sys.tools().stopwatch.elapsed(t.now.0);
+    let u = restart(&mut t, 30);
+    assert!(!u.sys.tools().stopwatch.running());
+    assert_eq!(u.sys.tools().stopwatch.elapsed(u.now.0), stands);
+    run(&mut t, "next wait:50");
+    assert!(!restart(&mut t, 0).sys.tools().stopwatch.started());
+}
+
 #[test]
 fn runs_in_the_background_with_indicators() {
     let mut s = sim(&format!("{APP} ok back expect-screen:Home"));

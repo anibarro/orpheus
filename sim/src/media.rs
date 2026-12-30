@@ -226,6 +226,8 @@ pub struct Media {
     positions: HashMap<FileRef, u32>,
     // Player.
     queue: Vec<QItem>,
+    /// The file of a queue position, as asked for last.
+    queue_file: Option<(u32, HostEntry)>,
     lyrics_desk: orpheus_library::lyrics::Desk,
     lyrics_page: Option<(lyrics::Head, Vec<u8>)>,
     pos: usize,
@@ -370,6 +372,7 @@ impl Media {
             text_pending: None,
             positions: HashMap::new(),
             queue: Vec::new(),
+            queue_file: None,
             lyrics_desk: orpheus_library::lyrics::Desk::new(),
             lyrics_page: None,
             pos: 0,
@@ -1574,6 +1577,39 @@ impl Media {
             channels: 2,
             bitrate_kbps: 320,
             gain_cdb: (self.pos == 0).then_some(-620),
+        })
+    }
+
+    pub fn want_queue_file(&mut self, i: u32) {
+        let mut e = DirEntry::new();
+        self.queue_file = self.queue.get(i as usize).and_then(|q| {
+            block_on(self.vol.as_mut()?.stat(&q.path, &mut e)).ok()?;
+            let name = e.name().to_string();
+            let kind = kind_of(&name, false);
+            let modified = conv_time(e.modified());
+            Some((
+                i,
+                HostEntry {
+                    name,
+                    kind,
+                    size: e.size(),
+                    modified,
+                    file: q.file,
+                    child: DirId::ROOT,
+                    hidden: false,
+                },
+            ))
+        });
+    }
+
+    pub fn queue_file(&self, i: u32) -> Option<Entry<'_>> {
+        self.queue_file.as_ref().filter(|(at, _)| *at == i).map(|(_, e)| Entry {
+            name: &e.name,
+            kind: e.kind,
+            size: e.size,
+            modified: e.modified,
+            file: e.file,
+            child: e.child,
         })
     }
 

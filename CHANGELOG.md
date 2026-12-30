@@ -19,6 +19,10 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - **Lyrics** on the player (not yet checked there): Now Playing's Lyrics view
   reads an `.lrc` file beside the song or the words in its tags (ID3, FLAC,
   APE, MP4), of any length; words without times move with the song.
+- **Home's order**: Settings › Display › Home screen › Menu › Move up, Move
+  down. **USB Drive** lists the last three images. **Stopwatch** goes on over
+  a restart. **Up next** › Menu › Properties shows a track's file. (Not yet
+  checked on the player.)
 - **Remote** (UI-6b, a row in the Bluetooth app, simulator only): presentation
   remote with a timer or countdown and a slide counter, keys for PowerPoint,
   Keynote, Google Slides, Impress, browsers and media players, or your own;
@@ -217,6 +221,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **A setting's name shrank to a letter** beside a long value in the focused
+  row (Radio › Region); the value is cut now, and moves.
 - **An alarm or the timer made no sound** while the Recorder or a radio tape
   ran; only the screen showed it.
 - **The queue plays only the songs that were put into it**: when a queued song

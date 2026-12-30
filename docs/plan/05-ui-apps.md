@@ -1342,9 +1342,14 @@ DMA repeats by itself (`audio::alarm`, `orpheus_dsp::alert`, REC-FIX
 2026-12-26; silent there before); the recording goes on, and `rec status` says
 `alarm=` 0 off, 1 pause, 2 beep (4 more: through the Monitor).
 Not built: the alarm actions resume music / radio preset and the volume
-ramp (beep only), persistence of the stopwatch across a restart, the
-alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
+ramp (beep only), the alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
 on").
+
+*GAPS-1 (2026-12-30):* the stopwatch goes on over a restart: each start, stop
+and reset writes the clock and the time shown (8 bytes, `orpheus_apps::kept`),
+and a running one is set forward by the clock, right to a second (the clock
+counts whole ones). Its laps are not kept. Setting the clock does not move
+it; without a valid clock it stands at the time of the last key.
 
 ### 7.9 Authenticator
 
@@ -1397,6 +1402,10 @@ lockout timing; import parser fuzzed; codes roll over on the second.
 Present a file from the card to a computer as a disk or a CD-ROM, for booting
 installers and rescue systems (06-connectivity §"Disk and CD emulation").
 
+* As built (GAPS-1): the last three images are on the first page, with the
+  mode they were presented in (`orpheus_apps::kept`, one record of the
+  settings store). The place on the card is checked against the name: another
+  file there is refused as not found.
 * List of `.iso` and `.img` (and `.bin/.raw/.vhd` fixed) files found under
   `/Images` and the last-used locations, plus "Choose file…".
 * After choosing: Mode (CD-ROM for `.iso`, Removable disk otherwise; user can
@@ -1438,8 +1447,10 @@ As built (UI-7, 2026-12-26) many names are shorter, because the value
 beside them cut them until the row had the focus: Auto resume, Show clock,
 Auto off, If locked, Date (the format), Seek, On connect, Read-only card,
 Dev channel, Keyboard, Keypad digits, Then Enter, Key rate, Speed (of the
-speech), Auto gain, Tape settings…, Stride, Slide time. A focused row shows
-its value whole and scrolls the name.
+speech), Auto gain, Tape settings…, Stride, Slide time. *A label
+keeps at least half the row; a longer value beside it is cut, and moves in the
+focused row as titles do (2026-12-30; before, the focused row showed the value
+whole and left the label a quarter: "R…  United Sta…").*
 
 *As built (VER-13 follow-up, 2026-11-26):* Display › Brightness offers the
 stock firmware's levels 1–11, default 6, and writes the stock PWM4 duty of

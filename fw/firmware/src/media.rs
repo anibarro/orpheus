@@ -1457,7 +1457,7 @@ impl Server {
             Req::Picture(j) => {
                 #[cfg(feature = "photos")]
                 if Own(crate::photos::wallpaper_job(vol, &j)).await
-                    || Own(crate::photos::thumbs_job(vol, &j)).await
+                    || Own(crate::photos::cached_job(vol, &j)).await
                 {
                     return true;
                 }

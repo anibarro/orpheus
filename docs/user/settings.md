@@ -1,8 +1,7 @@
 # Settings
 
-Settings are grouped by topic. Changes apply at once and are kept when the
-player is switched off; there is no Save button. Up and Down move, OK opens
-or changes, Back goes up a level.
+Changes apply at once and are kept when the player is switched off. Up and
+Down move, OK opens or changes, Back goes up a level.
 
 ![Settings](../shots/app_settings_dark_latin.png)
 
@@ -20,7 +19,7 @@ or changes, Back goes up a level.
 | **Recording** | Format, quality, gain, voice start, auto split, monitor, low cut (the microphone) | See [Recorder](recorder.md); monitor is **in progress** |
 | **USB** | On connect (ask, charge only, file transfer, keyboard, last disk image), read-only card, dev channel (the developer connection), keyboard (its layout), keypad digits, Then Enter | Works |
 | **Language** | English; Russian and Japanese | English on the player; the others run in the simulator and are **in progress** on the player |
-| **Storage** | Card info, rebuild library, clear caches, check card, format card | Clear caches and Format card ran on the player; a person's check is open (user check 38) ([below](#storage)) |
+| **Storage** | Card info, rebuild library, clear caches, check card, format card | [Below](#storage) |
 | **System** | About, update firmware, diagnostics, factory reset, recovery mode | Works; diagnostics **being checked** |
 | **Accessibility** | Text size, hold delay, key rate (repeat), [screen reader and speech](screen-reader.md) | See [Accessibility](accessibility.md) |
 
@@ -57,10 +56,8 @@ Each stops the music first.
   player makes them again. Your files stay.
 * **Check card**: reads the whole card, changes nothing, and reports any
   problems (then check the card on a computer).
-  The space of a long file is given back over some seconds after it was
-  deleted. If the player is switched off, or connected as a USB drive,
-  before that is done, the rest of the space stays taken: a card check on
-  a computer gives it back. No file is harmed.
+  Deleting a long file frees its space over some seconds. Switched off
+  before that, the rest stays taken until a card check on a computer.
 * **Format card…**: **erases everything on the card** (it asks first);
   FAT32 up to 32 GB, exFAT above. Settings and Authenticator accounts
   stay.
@@ -68,7 +65,8 @@ Each stops the music first.
 ## System
 
 * **About**: version, build, firmware slot, serial number, hardware.
-* **Diagnostics**: uptime, processor clock and other figures, read only.
+* **Diagnostics**: uptime and other figures; checks of the keys, display,
+  sound, motion sensor and card speed.
 * **Update firmware…**: installs an update file from the card
   ([install](install.md#update)).
 * **Factory reset**: every setting back to its default. Music, the library
@@ -76,5 +74,5 @@ Each stops the music first.
 * **Recovery mode**: restarts into the chip's USB recovery mode, for the
   install tools ([troubleshooting](troubleshooting.md)).
 
-Pressing OK five times on About shows a **Developer** group until the next
-restart (battery logging for tests). It is not needed for normal use.
+OK five times on About shows a **Developer** group until the next restart
+(battery logging for tests).

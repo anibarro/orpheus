@@ -114,6 +114,7 @@ pub fn begin_playing(art: bool, art_gen: u32, j: &PicJob, run: Option<&mut Optio
         return;
     }
     let st = match (j.req.src, job_box(j)) {
+        // (With `photos`, a picture seen before: `photos::cached_job` had it.)
         (PicSource::File(_), _) => PicState::Busy,
         (_, None) => PicState::Failed(PicError::Io),
         (PicSource::Art(size), Some((_, _, w, h))) if art => {
@@ -126,7 +127,7 @@ pub fn begin_playing(art: bool, art_gen: u32, j: &PicJob, run: Option<&mut Optio
             }
             PicState::Nothing
         }
-        // (Thumbnails and the wallpaper: `photos::*_job` had them.)
+        // (Thumbnails, views and the wallpaper: `photos::*_job` had them.)
         _ => PicState::Nothing,
     };
     media::picture_done(j, st);

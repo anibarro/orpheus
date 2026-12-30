@@ -16,6 +16,7 @@ use serde::Deserialize;
 use crate::banks::BankRules;
 use crate::linkgraph::{Graph, Kind, demangle};
 use crate::linkmap::InputSection;
+use crate::overlay::OverlayRule;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +150,7 @@ struct BinRules {
     cold: Patterns,
     #[serde(default)]
     banks: BankRules,
+    overlay: Option<OverlayRule>,
     border: Option<Border>,
 }
 
@@ -186,6 +188,8 @@ pub struct Rules {
     pub cold: Patterns,
     /// Code banks (PG-4: 02 §3.7).
     pub banks: BankRules,
+    /// Code in lent RAM (02 §3.8).
+    pub overlay: Option<OverlayRule>,
     /// The set of resident functions whose border `check-resident` checks.
     pub border: Option<Border>,
     /// Every pattern above but the roots, as written: each must match
@@ -221,6 +225,7 @@ impl Rules {
             paged: f.paged,
             cold: f.cold,
             banks: BankRules::default(),
+            overlay: None,
             border: f.bin.get(bin).and_then(|b| b.border.clone()),
             listed,
         };
@@ -230,6 +235,7 @@ impl Rules {
             r.paged.extend(&b.paged);
             r.cold.extend(&b.cold);
             r.banks = b.banks.clone();
+            r.overlay = b.overlay.clone();
         }
         Ok(r)
     }

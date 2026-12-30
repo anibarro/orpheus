@@ -1250,6 +1250,28 @@ const _: () = assert!(
     orpheus_apps::settings::STORE_KEYS + orpheus_apps::settings::MIN_FREE_STORE_KEYS
         <= orpheus_settings::MAX_KEYS
 );
+
+/// Records an older firmware left under keys this one no longer uses
+/// (`settings::MOVED`, `RETIRED`): read once, their words written, then
+/// removed. Cut in between, the next start does it again.
+#[inline(never)]
+async fn moved_settings(s: &mut Store<NorRegion, 4>, c: &mut orpheus_apps::settings::SettingsCache) {
+    use orpheus_apps::settings::{MOVED, RETIRED};
+    let mut b = [0u8; 8];
+    for &k in MOVED {
+        if let Ok(Some(len)) = s.get(k, &mut b).await {
+            c.load_moved(k, &b[..len.min(8)]);
+        }
+    }
+    for (k, v) in c.take_dirty() {
+        if s.set(k, &v).await.is_err() {
+            return;
+        }
+    }
+    for &k in MOVED.iter().chain(RETIRED) {
+        let _ = s.remove(k).await;
+    }
+}
 static mut UI_CELL: core::mem::MaybeUninit<Ui> = core::mem::MaybeUninit::uninit();
 
 /// Once, from the UI task.
@@ -1436,7 +1458,10 @@ pub async fn ui() {
                 }
             }
         }
-        STORE_KEYS.store(n as u16, core::sync::atomic::Ordering::Relaxed);
+        // In a frame and function of its own: once a start, and the task's
+        // poll is `idle-home`'s lines (hot.toml).
+        crate::frame::Own(moved_settings(s, &mut fw.settings)).await;
+        STORE_KEYS.store(s.keys().count() as u16, core::sync::atomic::Ordering::Relaxed);
         STORE_CRC.store(crc, core::sync::atomic::Ordering::Relaxed);
     }
     // The radio presets: straight into their static (332 bytes).
@@ -1565,8 +1590,9 @@ pub async fn ui() {
         ui.fw.sync_sound_card();
         #[cfg(feature = "remote")]
         ui.fw.sync_remote();
-        // SENS-1 / UI-5c: the Steps app counts while it is open.
-        let steps_open = ui.shell.top_id() == screens::STEPS;
+        // SENS-1 / UI-5c: the Steps app counts while it is open; the motion
+        // check needs the sensor too.
+        let steps_open = matches!(ui.shell.top_id(), screens::STEPS | screens::CHECKS);
         ui.fw.sync_steps(steps_open);
         // UI-5d: an alert lights the screen (keys stay as they were).
         if ui.fw.sync_tools(now().0) == Some(orpheus_apps::services::tools_event::ALERT) {

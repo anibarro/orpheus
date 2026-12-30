@@ -85,6 +85,7 @@ fn context_scripts() -> Vec<(&'static str, String)> {
         ("Recorder.Recording", "set:recsignal=tone next*4 ok wait:200 ok wait:1500".into()),
         ("Steps", "set:steps=4321 next*6 ok expect-screen:Steps".into()),
         ("Steps.Week", "set:week=3000/9000/12000/500/7000/0/4321 next*6 ok next".into()),
+        ("Steps.Month", "set:week=3000/9000/12000/500/7000/0/4321/8000/100/20000 next*6 ok prev down*8".into()),
         ("Stopwatch", STOPWATCH.into()),
         ("Timer", format!("{STOPWATCH} next")),
         ("Alarms", format!("{STOPWATCH} prev")),

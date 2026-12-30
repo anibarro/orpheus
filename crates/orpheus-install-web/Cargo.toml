@@ -1,6 +1,6 @@
 [package]
 name = "orpheus-install-web"
-description = "The browser installer (WEB-3, 09 §5): orpheus-host's ADFU, ymon, NOR-payload and developer-channel code over WebUSB, for wasm32 through wasm-bindgen"
+description = "The browser installer (WEB-3, 09 §5): orpheus-host's ADFU, monitor, NOR-payload and developer-channel code over WebUSB, for wasm32 through wasm-bindgen"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

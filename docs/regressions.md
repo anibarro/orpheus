@@ -16,6 +16,18 @@ then passed with it).
 
 | Bug | Date | Fix | Test or check | Status |
 |---|---|---|---|---|
+| "Reinstall Orpheus" wrote over the original firmware of a player without Orpheus, with no backup and under the original boot record | 12-30 | FORK-2 | `orpheus_host::flows::regress_reinstall_without_orpheus_is_refused`; `tests/web/install.mjs` | new |
+| The restore took another player's backup | 12-30 | FORK-2 | `orpheus_host::flows::regress_restore_refuses_another_players_backup`; `tests/web/install.mjs` | new |
+| A write-protected flash chip was noticed only at the first failed block | 12-30 | FORK-2 | `orpheus_host::flows::regress_a_write_protected_chip_is_refused_first` | new |
+| `install-full` would have called a stage 2 without the new sum outdated | 12-30 | FORK-2 | `xtask::dev::stage::regress_a_stage2_without_a_sum_is_the_same_build` | new |
+| `install-stage2` refused a player the Install page had set up | 12-30 | FORK-2 | `xtask::dev::stage::regress_stage2_can_be_replaced_after_an_install_from_the_page` | new |
+| A rebuild of the site deleted a prepared release (it kept another folder) | 12-30 | WEB-3 | `xtask::release::regress_a_site_rebuild_keeps_the_release_the_page_loads` | new |
+| A real stock chip was not recognised as stock (scrambled boot record) | 12-30 | WEB-3 | `orpheus_host::flows::regress_a_real_stock_chip_is_recognised` | new |
+| A backup was refused once the original firmware had started again (it writes above 0x7E0000) | 12-30 | WEB-3 | `orpheus_host::flows::regress_a_backup_is_good_after_the_original_firmware_ran` | new |
+| The RAM monitor's restart did nothing (SYSRESETREQ is ignored) | 12-30 | WEB-3 | `xtask boot-emu` `monitor_restart` | new |
+| The web page lost the player after the first payload of our own (it left the bus) | 12-30 | WEB-3 | `orpheus_host::flows::regress_the_web_page_keeps_its_connection`; `xtask boot-emu` `monitor_*`; `orpheus-ramtest` on a player | new |
+| An install cut inside a boot sector's last page could not be resumed | 12-30 | WEB-3 | `orpheus_host::flows::regress_an_install_cut_inside_the_boot_sector_resumes` | new |
+| First install accepted another player's backup | 12-30 | WEB-3 | `orpheus_host::flows::regress_first_install_refuses_another_players_backup` | new |
 | USB-W1: SETUP read not drop-safe, EP0 deaf until a restart | 11-24 | `c7b46d7c` | `orpheus-usb/tests/ep0_model.rs::regress_usb_w1_setup_read_is_drop_safe`; `dev usb-cancel` | covered (the model's `Before` flavour is the unfixed driver) |
 | USB-W1: an overtaken transfer's status landed on the next one (PEEK stall) | 11-24 | `c7b46d7c` | `ep0_model.rs::regress_usb_w1_overtaken_transfer_is_given_up` | covered (`Before`) |
 | USB-W1: a bus reset did not re-arm EP0 | 11-24 | `c7b46d7c` | `ep0_model.rs::regress_usb_w1_bus_reset_re_arms_ep0` | covered |
@@ -164,6 +176,7 @@ then passed with it).
 | Pictures: Delete's question named one file and the answer deleted the one current by then (list, grid, viewer, slideshow) | 12-25 | AU-14b (as `e3956fc6` on wp/au12b) | `sim/tests/photos.rs::regress_delete_takes_the_file_it_asked_about`, `regress_delete_during_a_slideshow` | new, R |
 | `xtask build` after a build with other features gave the image of that build (cargo ran no link, pagelink took the saved one) | 12-25 | AU-14b | `xtask::buildstate::regress_the_saved_link_is_of_the_build_asked_for` | infra, new |
 | `size`, `stack` and `check-resident` passed after a failed build: they judged the image before it (AU-6) | 12-25 | AU-14b | `xtask::buildstate::regress_checks_refuse_an_older_image` | infra, new |
+| The same commit built in another directory gave another image (cargo hashes a path crate's absolute path into its symbol names, and the order of functions follows them) | 12-28 | PG-4 | `xtask::samebytes::regress_an_image_depended_on_the_checkouts_path`; `cargo xtask same-bytes` builds HEAD at another path and compares | infra, new |
 | With `photos` on, thumbnails were made one after the other without a rest around their card work, and one that took seconds held up an alert, speech and a book read aloud (found by reading at the merge with AU-12b; never in an image for the player) | 12-25 | AU-14b | `xtask` `waits::regress_thumbnails_rest_and_give_way` (the source) | needs a check on the player |
 | A BMP's "move" of 255 rows was one decoder step: no key was answered in it | 12-25 | AU-14b | `orpheus-img/tests/steps.rs::regress_no_step_is_long` (every format) | new, R |
 | Format card failed on a card that stays busy for more than a second (the write was given up at 1.0 s) | 12-25 | DEVICE | `orpheus_sdcard::regress_write_given_up_while_the_card_was_still_busy`; `dev ram sd --test sd --arg 0xE4A5E001 --arg LBA` (overwrites that part of the card) | new |
@@ -285,6 +298,7 @@ then passed with it).
 | A recording wrote the volume's "in use" mark off and on at every checkpoint, single sectors that take 0.2 s each on an old card; WAV lost 1 to 7 s in minutes there (most of it to pauses of 1.1 s, which only a longer ring helps against) | 12-26 | REC-FIX | `orpheus-fs/tests/powercut_every.rs::regress_every_cut_of_a_recording`; `orpheus-rec/tests/slow_card.rs` | new |
 | FAT32: after a power cut the free space shown stayed too high for good (FSINFO is written by a flush only, and no mount looked at the clean mark); found reading the code | 12-26 | REC-FIX | `orpheus-fs/tests/recount.rs::regress_free_space_too_high_after_a_cut` | new |
 | FAT: freeing a damaged chain that runs into a free cluster counted that cluster as freed once more; found reading the code | 12-26 | REC-FIX | `orpheus-fs/tests/recount.rs::regress_a_broken_chain_counted_a_free_cluster_twice` | new |
+| Radio tape: after one pause of the card longer than the stage bridges (240 ms) the rest of the tape was silence; brought in by REC-FIX (`7f4c0c3f`), found by the host model of an old card | 12-30 | TAPE-2 | `orpheus-tape/tests/ring.rs::regress_tape_goes_on_after_a_pause_of_the_card` | new, R |
 | A WAV or AIFF file with a chunk that says it has nearly 4 GiB (0xFFFFFFF8) hung the library's scan and the decoder: the sum wrapped to 0 in 32 bits, the walk stayed on the chunk. Hosts with 64 bits never showed it; seen with Miri as i686 | 12-26 | VER-2 | `orpheus-meta` `length::tests::regress_a_chunk_of_4_gib_was_walked_in_circles`, `orpheus-codec-wav` `tests::` same name | new |
 | exFAT: filling the gap behind a file's valid end never came to an end when it began inside a sector and exactly 4 GiB (or a multiple) were left: the length as `usize` was 0 in 32 bits. Needs a file that long, or a damaged entry the player appends to; found by reading | 12-26 | VER-5 | `orpheus-fs` `file::tests::regress_a_gap_of_4_gib_was_filled_for_ever` (fails without the fix only in the 32-bit run, 07 §3.5) | new |
 | exFAT: an append to one of the player's logs (library journal, battery log, step trace, tape log, measurement log) whose damaged entry says it is longer than what is valid of it first wrote zeros over the whole gap: 6,291,460 sectors for 3 bytes at 3 GiB; found by reading | 12-26 | VER-5 | `orpheus-fs` `tests/append.rs` `regress_an_append_filled_gigabytes_with_zeros` | new |
@@ -314,6 +328,15 @@ then passed with it).
 | UI-NP (bertrandom/orpheus 5acbc91e, 0547c6af): the names arriving, and in Big art each song of an album, loaded the same cover again | 12-24 | FORK-1 | `orpheus_apps::screens::player::regress_now_playing_names_keep_the_art` | new |
 | UI-ART (bertrandom/orpheus ac72d7ef, 5f247441): a skip in Big art showed the placeholder twice: before the new cover, and when the title band over it went | 12-24 | FORK-1 | `orpheus_apps::screens::player::regress_big_art_skip_shows_no_placeholder` | new |
 | USB-4 (bertrandom/orpheus 6fca71c5): connected to a computer the player never asked what to do, and When connected did nothing | 12-24 | FORK-1 | `orpheus_usb::host::regress_a_computer_was_never_noticed` | new |
+| An EPUB chapter with more than 16 contents entries: music started while more of them were read took the lent memory unnoticed, and the rest of the chapter was unpacked from what it left there: wrong text, kept as the book | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_a_long_contents_list_forgot_the_lent_memory` | new |
+| One failed card read while an EPUB was converted: a chapter missing or cut off, or "cannot be read", and kept so | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_one_failed_read_and_a_chapter_was_gone` | new |
+| EPUB chapters behind a bad sector of the zip directory were left out without a word | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_chapters_behind_a_bad_sector_left_out_in_silence` | new |
+| A full or failing card while an EPUB was converted: chapters left out without a word, for good | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_a_full_card_left_chapters_out` | new |
+| An EPUB whose package document breaks off was a shorter book without a word | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_a_broken_package_document_was_a_short_book` | new |
+| An EPUB chapter in Windows-1251 shown as Latin-1 if its first piece was a few bytes long | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_the_encoding_judged_from_a_few_bytes` | new |
+| A Markdown file that begins with a rule (`---`) was an empty book, or lost its text up to the next rule | 12-30 | VER-2 | `orpheus-books` `tests/text_formats.rs::regress_a_rule_at_the_top_made_an_empty_book` | new |
+| A page break (form feed) at the start of a line, and Unicode's paragraph separator, joined two paragraphs | 12-30 | VER-2 | `orpheus-books` `tests/text_formats.rs::regress_a_page_break_joined_two_pages` | new |
+| A UTF-8 file that says it is UTF-16 (EPUB, FB2) was shown as Chinese characters and boxes | 12-30 | VER-2 | `orpheus-books` `tests/text_formats.rs::regress_a_wrong_utf16_declaration_was_believed` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

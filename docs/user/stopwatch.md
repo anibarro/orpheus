@@ -50,7 +50,7 @@ If that does not sound within 6 seconds, the alarm beeps.
 player's volume, but at least 15) or 10 to 30, never above the volume limit.
 **Rising volume** begins low and takes 30 seconds.
 
-Alarms sound **only at the headphone jack**: the player has no speaker.
+Alarms sound **only in the headphones**: the player has no speaker.
 
 Alarms follow the player's clock and do not ring while it is not set
 ([Settings](settings.md) › Date and time).
@@ -65,7 +65,7 @@ screen lights, the backlight flashes and a beep pattern plays through the
 headphones; music pauses and resumes afterwards. A
 recording or a tape goes on under it (the microphone may hear the beeps). It
 rings for a minute unless you stop it. Music or radio that an alarm started
-plays on after the minute.
+plays on after the minute; your own volume returns when it ends.
 
 | Key | Does |
 |---|---|

@@ -10,10 +10,12 @@ the steps you confirm, nor the data the original firmware keeps at its
 end. Not sure? [Try the installer on a simulated player](install.html?demo)
 first.
 
-**State on 2026-11-27:** this page has been tested against a simulated
-player only, not yet against a real one, and no release has been
-published, so there is no release file to install yet: an update needs an
-`.ofw` file you built yourself. The command line below is the tested way.
+**State on 2026-12-30:** the backup on this page has worked on a real
+player. The first install, the restore and the update from this page have
+run against a simulated player only; the parts they consist of (writing,
+the restore, the new boot record) were tested on one real player with
+separate programs. No release has been published, so there is nothing to
+install from here yet: an update needs an `.ofw` file you built yourself.
 
 <link rel="stylesheet" href="install/install.css">
 <div class="inst-note" id="inst-unsupported" hidden>
@@ -40,12 +42,13 @@ does not start, the player can go back to the previous one (Recovery).</p>
 </section>
 <section id="inst-adfu" hidden aria-label="Recovery mode">
 <h2>1. Backup</h2>
-<p><button type="button" id="inst-backup">Back up the whole flash</button> or <label>use a backup file you kept: <input type="file" id="inst-backup-file" accept=".bin"></label></p>
+<p><button type="button" id="inst-backup">Back up the whole flash</button></p>
+<p><label>Then choose the saved file (or an older one of this player): <input type="file" id="inst-backup-file" accept=".bin"></label></p>
 <p id="inst-backup-info"></p>
 <p id="inst-download"></p>
-<p><label><input type="checkbox" id="inst-saved"> I have saved the backup file somewhere safe.</label></p>
+<p id="inst-saved"></p>
 <h2>2. Install or restore</h2>
-<p><label><input type="checkbox" id="inst-confirm0"> I agree that the next step rewrites the player's boot record.</label></p>
+<p><label><input type="checkbox" id="inst-confirm0"> I agree that the next step rewrites the player's boot record. If the new one did not work, the case might have to be opened to repair the player (<a href="#is-it-safe">why</a>).</label></p>
 <p><button type="button" id="inst-first" disabled>First install of Orpheus</button> <button type="button" id="inst-restore" disabled>Restore the original firmware</button></p>
 <h2>Recovery</h2>
 <p>After an update that does not start, the player first starts the
@@ -62,13 +65,13 @@ release into slot A again.</p>
 ## Recovery mode
 
 Updates of a running Orpheus need nothing special. Everything else happens
-in the player's **recovery mode**, built into its chip and always
-reachable:
+in the player's **recovery mode**, which is built into its chip:
 
 * From Orpheus: the button above, or *Settings › System › Recovery mode*.
 * From the original firmware there is no button: the first time, use the
-  command line once (`cargo xtask dev adfu`, Linux), then continue here.
-* If nothing starts: hold *Next* while plugging the cable in.
+  command line once (Linux: `orpheus-recovery`, built with `cargo xtask
+  backup-tool`, or `cargo xtask dev adfu`), then continue here.
+* With Orpheus installed, if nothing starts: hold *Next* while plugging the cable in.
 
 **Windows:** recovery mode has no driver. Install the WinUSB driver for the
 device `10D6:10D6` once (for example with Zadig), then reload this page.
@@ -89,9 +92,20 @@ cargo xtask dev update target/orpheus/orpheus-*.ofw
 
 ## Is it safe?
 
-The YM03's USB recovery mode is in read-only memory: whatever is in the
-flash chip, the player can always be reached over USB and the original
-firmware put back from the backup. An update is written next to the
+Mostly. The YM03's USB recovery mode is in read-only memory and cannot be
+overwritten, and the chip enters it by itself when it finds no valid boot
+record: an install that is interrupted ends there and can be continued or
+undone from the backup. But no key forces the chip into it. The key for
+recovery mode, *Next*, is read by Orpheus' own start code, which the first
+install writes. If the chip accepted that code and the code then hung, the
+player would not start until its case was opened. The code is small, bounds
+every wait, and has started on a real player, but the risk is not zero, and
+the first install is the one step that takes it.
+
+Charge the player first and leave the cable in until the page says that it is
+done.
+
+Updates never touch the boot record. An update is written next to the
 running firmware and only takes over once it is complete and checked; a
 power cut at any moment leaves a player that starts one of the two. See
 the [FAQ](manual/faq.html).

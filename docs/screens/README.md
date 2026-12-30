@@ -16,10 +16,10 @@ the tests compare with what the code draws. Made again with
 | [Books](books.md) | 64 | 130 |
 | [Files](files.md) | 16 | 93 |
 | [Games](games.md) | 102 | 207 |
-| [Home and system](home-and-system.md) | 24 | 109 |
+| [Home and system](home-and-system.md) | 25 | 115 |
 | [Jack tools](jack-tools.md) | 40 | 82 |
 | [Music](music.md) | 33 | 98 |
-| [Now playing](now-playing.md) | 14 | 84 |
+| [Now playing](now-playing.md) | 16 | 96 |
 | [Pictures](pictures.md) | 35 | 71 |
 | [Radio](radio.md) | 30 | 138 |
 | [Recorder](recorder.md) | 24 | 146 |

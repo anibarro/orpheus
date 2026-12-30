@@ -305,9 +305,10 @@ fn hostile_bytes() {
             let h = loop {
                 steps += 1;
                 assert!(steps < 200, "{i} does not end");
-                match d.step(&mut v, &mut cx, &mut e, &mut mem, CodePage::Windows1251, || true) {
-                    Did::Page(h) => break h,
-                    _ => {}
+                if let Did::Page(h) =
+                    d.step(&mut v, &mut cx, &mut e, &mut mem, CodePage::Windows1251, || true)
+                {
+                    break h;
                 }
             };
             let v = View::new(h, &mem);

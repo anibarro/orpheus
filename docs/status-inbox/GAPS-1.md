@@ -18,6 +18,10 @@ Bytes, against 9b5b313a (release build, default features):
 | Room for code | 69,238 | 65,150 (−4,088) |
 | Stack margin | 11,364 | 11,364 |
 
+Merged with next-image b0169fb2 (Sequencer and library merges, the alarm beside
+a recording): resident 60,196, `.bss` 140,912, room for code 62,964, 7 common
+pages free, `lists` 53,076, stack margin 11,356; all within budgets.
+
 The common part (about 2.8 KB) is Now Playing's drawing and the page's reader;
 the resident part the calls into the bank and the new chore's costs.
 

@@ -965,7 +965,7 @@ impl Media {
                          Where every morning finds the river\nand every evening leaves it there\n";
             let mut long = String::new();
             for i in 0..400u32 {
-                long += &format!("[{:02}:{:02}.00]Line {} of a long story\n", i * 2 / 60, i * 2 % 60, i + 1);
+                long += &format!("[{:02}:{:02}.00]Verse {} of a long story\n", i * 2 / 60, i * 2 % 60, i + 1);
             }
             for (n, title, text) in [(1, "Quiet hills", words.repeat(6)), (2, "Long story", long)] {
                 let mp3 = crate::card::mp3_with_tags(title, "Orpheus", "Lyrics", n);

@@ -147,7 +147,7 @@ fn lyrics_follow_the_song() {
     for ms in [0, 61_000, 140_000, 9_000, 100_000] {
         run(&mut s, &format!("set:pos={ms} wait:200"));
         let (at, line) = now(&s);
-        assert_eq!(line, format!("Line {} of a long story", at / 2000 + 1));
+        assert_eq!(line, format!("Verse {} of a long story", at / 2000 + 1));
     }
     run(&mut s, "set:track=0 set:pos=0 wait:200");
     assert_eq!(now(&s).1, "Of the wide world I'm not a part,");

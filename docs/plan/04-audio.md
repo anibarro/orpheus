@@ -573,16 +573,14 @@ attack straight to −12 dBFS, release 3 dB/s, +24 dB at most, holds below
 −50 dBFS; meter with 1.5 s hold and clip at −0.1 dBFS; voice activation at
 −50/−40/−30 dBFS with 2 s hang, listening before the AGC), file names, the
 write-behind ring and the recording session. Differences from the plan above:
-the arena is the decoder arena of the card task (64 KiB less the music
-library's state), cut into a 16 KiB capture ring (two halves, DMA channel 6 in
-reload mode), the encoder's block buffer, one encoded block and a
-write-behind ring of about 37 KiB (8 KiB writes, 1 s latency bound): about
-0.2 s of card stall at 48 kHz stereo WAV, 0.4 s mono, longer for ADPCM and
-FLAC. A block that does not fit is dropped **whole and newest first** (the
+the memory is the card task's pool (stream ring and decoder arena, 80 KiB less
+the music library's state), cut into the encoder's block buffer, one encoded block and a
+write-behind ring of 66 KiB (writes of 8 to 16 KiB, 1 s latency bound;
+"Slow cards" below has what it bridges). A block that does not fit is dropped **whole and newest first** (the
 oldest is the one the card is writing), counted and marked with a `dropout`
 cue point (WAV; FLAC frame numbers stay contiguous); audio the capture DMA
 overwrote is counted the same way. The header is rewritten every 10 s with
-the counts of what is on the card; recording stops with 1 MiB (+64 KiB
+the counts of what is on the card (`orpheus_rec::keep`); recording stops with 1 MiB (+64 KiB
 allowance) left. Not built then: Opus/Speex voice, MP3, pre-record,
 pre-allocation, monitoring the microphone in the headphones (the radio is heard
 through its bypass while recording it).
@@ -647,9 +645,11 @@ late: the queue grows and is worked off between the card writes; a half the DMA
 has overwritten is counted as lost and marked. Speex holds the clock floor
 at the top level; Battery saver overrides it, and may lose audio with Speex.
 
-*Reserved room* (`Volume::reserve`, `orpheus_rec::reserve`): the file's clusters
-are allocated a minute ahead (at most 8 MiB) in steps of an eighth between the
-writes, never into the last MiB, and given back at the close. A power cut leaves
+*Reserved room* (`Volume::reserve`, `orpheus_rec::reserve`; every build since
+REC-FIX): the file's clusters are allocated a minute ahead (at most 8 MiB)
+between the writes, first 64 KiB, then as much as there is each time, up to an
+eighth of the minute; never into the last MiB, and given back at the close. The
+capture starts before the first of them. A power cut leaves
 them with the file on FAT and marked as used on exFAT until the card is checked;
 the file's size is right either way.
 
@@ -691,6 +691,51 @@ thread mode gives it a turn of 20 ms, again every 0.1 s. What the ring loses
 meanwhile is counted and marked as lost sound. A recording's gaps are also
 counted over all its files (`Status::gaps`) for the note at its end; the
 `rec saved` line, in the log and in the command's reply, has those of each file.
+
+**Slow cards (REC-FIX, 2026-12-26; host-tested, not yet run on a player).** An
+old 1.9 GB card in the player stands still for 1.1 s inside a write about every
+768 KB, whatever the size of the writes (8 to 64 KiB, or one open write of
+1 MiB), and took about 205 ms for a write of a single sector. The SD
+specification lets a card take 250 ms for a write (SDXC 500 ms). So the ring is
+as long as the memory allows, and nothing is written that need not be
+(`orpheus_rec::keep`, `ring`):
+
+* The ring's writes end at multiples of 2 KiB in it, its length is one too, so
+  none is cut short at its end; none is longer than 16 KiB, so that the ring gets
+  its room back soon.
+* Header and directory entry take turns every 5 s, both after the first 5 s, and
+  each is followed by the sector cache's dirty sectors one at a time, the ring
+  in between. The volume's "in use" mark is set once and stays until the close
+  (before: off and on again at each checkpoint, four single sectors). A power cut
+  costs at most 10 s and what the ring held; the card mounts as always
+  (`orpheus-fs/tests/powercut_every.rs`, every cut of a recording). FAT32's
+  count of free space on the card is too high after one: the next mount sees the
+  mark, uses the count meanwhile, and the idle loop counts again in pieces
+  (`Volume::count_step`, `orpheus-fs/tests/recount.rs`). Only FAT[1]'s mark
+  starts that, not Linux's own in the boot sector.
+* What a pause every 768 KB may last without a gap, by
+  `orpheus-rec/tests/slow_card.rs` with the player's sizes (ms; FLAC of a signal
+  that it packs to about 62 %):
+
+  | | WAV | WAV ADPCM | FLAC |
+  |---|---|---|---|
+  | Mono 44.1 / 48 kHz | 620 / 570 | 2,710 / 2,490 | 970 / 890 |
+  | Stereo 44.1 / 48 kHz | 310 / 280 | 1,320 / 1,210 | 480 / 440 |
+
+  So 250 ms leaves no gap in any format, 500 ms only in stereo: in WAV, and in
+  FLAC where it packs no better than that. WAV ADPCM bridges the old card's
+  1.1 s.
+* The 16 KiB that the capture ring took from the pool went to the ring: the ADC's
+  DMA (channel 6, reload mode, two halves) writes to the PCM ring's 12 KiB in
+  SRAM3, which nothing plays from meanwhile. A half is 35 ms at 44.1 kHz stereo
+  (46 before). Not yet seen on the player: that this channel writes there
+  (01 §9, U-DMA-3). With `voice-rec` it stays in the pool, 16 KiB: the
+  monitor plays from the PCM ring.
+
+* Compressing into the ring what the file then holds uncompressed was not built:
+  ADPCM and FLAC are encoded before the ring already, and WAV would have to
+  become FLAC. For the old card's 1.1 s WAV needs 98 KB in mono and twice that in
+  stereo.
 
 ### 5.3 FM radio audio
 
@@ -837,7 +882,7 @@ run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
   others). CUE sheets are opened from Files only.
 * **Where the player's own lists live: `/Playlists/` in the card's root**,
   as UTF-8 `.m3u8` with paths relative to it: `Favourites.m3u8` (made with
-  its first entry) and `Playlist 1.m3u8`, … Not in `/.orpheus/`, which §6
+  its first entry) and `Playlist 1.m3u8`, … or the name typed. Not in `/.orpheus/`, which §6
   calls a cache that may be deleted at any time: these are the user's own
   data, and other programs can play them. Automated tests on the player
   switch to `/.orpheus/test/Playlists` first (`lists test on`), and then

@@ -1749,7 +1749,7 @@ strings! {
     #[cfg(feature = "names")]
     NameBook = "Your place in a book goes by its name and folder.",
     #[cfg(feature = "names")]
-    NameFolder = "The player finds this folder by its name.",
+    NameFolder = "The player finds this by its name.",
     #[cfg(feature = "names")]
     NameLong = "It is too long to be typed here.",
     #[cfg(feature = "names")]
@@ -1760,6 +1760,8 @@ strings! {
     NameBtn = "Rename",
     #[cfg(feature = "names")]
     FolderMade = "Folder made",
+    #[cfg(feature = "names")]
+    NameNumber = "Hold OK: numbered",
     #[cfg(feature = "names")]
     NameExists = "This name is taken",
     // The Authenticator's typed accounts and passphrases (OTP-2b, §7.9).

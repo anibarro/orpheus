@@ -96,7 +96,8 @@ fn a_new_list_and_an_old_one_take_tracks() {
     run(&mut s, "menu down*4 ok wait:100 expect-screen:MusicLibrary");
     // New playlist, Favourites, Mix.
     assert_eq!(rows(&s), ["Mix"]);
-    run(&mut s, "ok wait:100 expect-screen:Files");
+    // No name typed: it gets a number.
+    run(&mut s, "ok wait:100 expect-screen:Names hold:ok wait:100 expect-screen:Files");
     assert_eq!(happened(&s, playlist_event::ADDED), 1);
     // (Row 1 is the first song's lyrics.)
     run(&mut s, "down*2 menu down*4 ok wait:100");

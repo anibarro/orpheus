@@ -815,10 +815,13 @@ impl Media {
     pub fn name_begin(&mut self, what: NameWhat, at: FileRef) -> bool {
         self.naming.begin(what, at);
         let from = match what {
+            NameWhat::NewList => return true,
+            NameWhat::List => From::List(at.index),
             NameWhat::NewFolder => From::In(at.dir),
             _ => From::File(orpheus_fs::Locator { dir: at.dir, index: at.index }),
         };
-        let got = self.lists.name(self.vol.as_mut().expect("mounted"), from, To::Look, String::new());
+        let got =
+            self.lists.name(self.vol.as_mut().expect("mounted"), from, To::Look, Vec::new(), String::new());
         let event = match got.named {
             Some((Outcome::Look(None), path, _)) => {
                 if what == NameWhat::NewFolder || self.naming.old(path.rsplit('/').next().unwrap_or("")) {
@@ -842,12 +845,20 @@ impl Media {
     /// `NameService::name_go`.
     pub fn name_go(&mut self) -> bool {
         let at = self.naming.at;
-        let typed = format!("{}{}", self.naming.text(), self.naming.ext());
+        let text = self.naming.text();
+        let typed = if text.is_empty() { String::new() } else { format!("{text}{}", self.naming.ext()) };
+        let mut feed = Vec::new();
         let (from, to) = match self.naming.what {
+            NameWhat::NewList => {
+                let Some((from, tracks)) = self.held.and_then(|p| self.pick(p)) else { return false };
+                feed = tracks;
+                (from, To::List(orpheus_playlist::desk::NEW))
+            }
+            NameWhat::List => (From::List(at.index), To::Rename),
             NameWhat::NewFolder => (From::In(at.dir), To::Make),
             _ => (From::File(orpheus_fs::Locator { dir: at.dir, index: at.index }), To::Rename),
         };
-        let got = self.lists.name(self.vol.as_mut().expect("mounted"), from, to, typed);
+        let got = self.lists.name(self.vol.as_mut().expect("mounted"), from, to, feed, typed);
         let place = |l: orpheus_fs::Locator| FileRef { dir: l.dir, index: l.index };
         self.naming.state = NameState::Typing;
         let event = match got.named {
@@ -863,6 +874,14 @@ impl Media {
                 playlist_event::FOLDER_MADE
             }
             Some((Outcome::Exists, ..)) => playlist_event::NAME_EXISTS,
+            None if got.event == Some(playlist_event::ADDED) => {
+                self.naming.state = NameState::Done;
+                playlist_event::ADDED
+            }
+            None if got.event == Some(playlist_event::NOTHING) => {
+                self.naming.state = NameState::Idle;
+                playlist_event::NOTHING
+            }
             _ => playlist_event::NAME_FAILED,
         };
         if self.naming.state == NameState::Done {

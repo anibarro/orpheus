@@ -34,7 +34,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   a restart. **Up next** › Menu › Properties shows a track's file. (Not yet
   checked on the player.)
 - **Names typed on the player** (Files, not yet checked on the player):
-  Rename… for files and folders and New folder…, with the on-screen keyboard.
+  Rename… for files, folders, recordings and playlists, New folder… and a name
+  for a new playlist, with the on-screen keyboard.
   A song that plays goes on playing, and the queue and bookmarks keep it.
 - **Remote** (UI-6b, a row in the Bluetooth app, simulator only): presentation
   remote with a timer or countdown and a slide counter, keys for PowerPoint,
@@ -273,6 +274,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - **Files are not lost when the power goes during a rename**: the old name
   went before the new one was written. A song re-recorded from a tape over
   the one before and the IR remote's favourites could vanish that way.
+- Bluetooth: music no longer goes silent as soon as it starts (the command
+  sent to the module at every start silenced it), and headphones that
+  reconnect while Bluetooth starts are shown as connected.
 - The screen reader's speech was choppy on the player (its code paged in
   faster than it played); it is continuous alone, and over music the words
   are (TTS-3b). FLAC clicked many times a second: the clock governor took

@@ -14,7 +14,9 @@ use crate::names::{NameState, NameWhat, Naming};
 use crate::services::{Services, playlist_event as ev};
 use crate::strings::{Lang, Str};
 
-const SPEC: EntrySpec = EntrySpec { charset: Charset::FileName, masked: false, min: 1 };
+fn spec(n: &Naming) -> EntrySpec {
+    EntrySpec { charset: Charset::FileName, masked: false, min: u8::from(n.what != NameWhat::NewList) }
+}
 const DLG_DISCARD: u16 = 1;
 
 /// A menu's Rename… or New folder…: ask the card first. [`answer`] goes on.
@@ -26,6 +28,15 @@ pub(super) fn begin<S: Services + ?Sized>(cx: &mut Cx<'_, S>, what: NameWhat, at
     } else if !cx.svc.name_begin(what, at) {
         cx.ui.toast(l.get(Str::CouldNotChange));
     }
+}
+
+/// Add to playlist…, New playlist: its name, then it is made.
+pub(super) fn new_list<S: Services + ?Sized>(cx: &mut Cx<'_, S>) -> Nav {
+    if cx.svc.name_begin(NameWhat::NewList, FileRef { dir: 0, index: 0 }) {
+        return Nav::Replace(super::NAME_ENTRY, Arg(0));
+    }
+    cx.ui.toast(cx.svc.lang().get(Str::CouldNotChange));
+    Nav::Stay
 }
 
 /// `other::PLAYLIST` with `value`, for the screen whose menu it was: the
@@ -53,6 +64,7 @@ pub struct NameScreen {
 fn title(n: &Naming) -> Str {
     match n.what {
         NameWhat::NewFolder => Str::NameNewFolder,
+        NameWhat::NewList => Str::NewPlaylist,
         _ => Str::NameNew,
     }
 }
@@ -76,7 +88,7 @@ impl<S: Services + ?Sized> Screen<S> for NameScreen {
         }
         let now = cx.now;
         let Some(n) = cx.svc.naming_mut() else { return Nav::Stay };
-        let r = self.te.handle(&SPEC, &mut n.edit(), ev, now);
+        let r = self.te.handle(&spec(n), &mut n.edit(), ev, now);
         n.dirty |= r == EntryResult::Edited;
         match r {
             EntryResult::None => return Nav::Stay,
@@ -101,7 +113,7 @@ impl<S: Services + ?Sized> Screen<S> for NameScreen {
                     l.get(Str::DiscardBtn),
                 ));
             }
-            EntryResult::Done if n.dirty => {
+            EntryResult::Done if n.dirty || n.what == NameWhat::NewList => {
                 if n.listed {
                     let d = DialogSpec::confirm(
                         0,
@@ -131,8 +143,10 @@ impl<S: Services + ?Sized> Screen<S> for NameScreen {
         g.clear(Role::Bg);
         let l = self.lang;
         let n = cx.svc.naming();
-        let hint = l.get(self.error.unwrap_or(Str::HintTyping));
-        self.te.draw(g, &SPEC, n.text(), l.get(title(n)), hint, self.error.is_some());
+        let number = n.what == NameWhat::NewList && n.text().is_empty();
+        let hint = if number { Str::NameNumber } else { Str::HintTyping };
+        let hint = l.get(self.error.unwrap_or(hint));
+        self.te.draw(g, &spec(n), n.text(), l.get(title(n)), hint, self.error.is_some());
     }
 
     #[cfg(feature = "screen-reader")]
@@ -142,7 +156,7 @@ impl<S: Services + ?Sized> Screen<S> for NameScreen {
             out.say(l.get(e));
         }
         let n = cx.svc.naming();
-        self.te.describe(&SPEC, n.text(), l.get(title(n)), out);
+        self.te.describe(&spec(n), n.text(), l.get(title(n)), out);
     }
 
     fn wants(&self) -> Wants {

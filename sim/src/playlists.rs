@@ -56,7 +56,7 @@ impl Shelf for Rows {
         }
     }
     fn name(&mut self, path: &mut Path) -> bool {
-        path.push(&self.typed)
+        !self.typed.is_empty() && path.push(&self.typed)
     }
 }
 
@@ -127,9 +127,11 @@ impl SimPlaylists {
     }
 
     /// [`Self::act`] with a name typed.
-    pub fn name(&mut self, vol: &mut Vol, from: From, to: To, typed: String) -> Got {
+    pub fn name(&mut self, vol: &mut Vol, from: From, to: To, feed: Vec<Locator>, typed: String) -> Got {
         self.rows.typed = typed;
-        self.act(vol, from, to, Vec::new(), 0)
+        let got = self.act(vol, from, to, feed, 0);
+        self.rows.typed.clear();
+        got
     }
 
     #[must_use]

@@ -13,7 +13,7 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use orpheus_fs::{
-    BlockDevice, DirCursor, DirEntry, Error, File, Locator, OpenMode, PathWalk, SyncPoll, Volume,
+    BlockDevice, DirCursor, DirEntry, Error, File, Locator, OpenMode, PathWalk, Removal, SyncPoll, Volume,
 };
 
 /// A volume and the task that waits for it.
@@ -108,8 +108,8 @@ impl<'a, 'c, 'w, D: BlockDevice> Card<'a, 'c, 'w, D> {
     }
 
     #[inline(never)]
-    pub fn remove(&mut self, path: &str) -> R<(), D> {
-        run(self.waker, self.vol.remove(path))
+    pub fn remove_step(&mut self, r: &mut Removal, path: &str) -> R<bool, D> {
+        run(self.waker, self.vol.remove_step(r, path))
     }
 
     #[inline(never)]

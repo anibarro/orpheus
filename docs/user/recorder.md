@@ -1,8 +1,7 @@
 # Recorder
 
 Recorder records from the built-in microphone to files in `/Recordings`
-on the card. It needs a card. To record the radio, use the
-[Radio](radio.md)'s **Record** (its tapes go to `/Recordings/Radio`).
+on the card. For the radio, use [Radio](radio.md)'s **Record**.
 
 ![Recorder ready](../shots/recorder_ready_dark_latin.png)
 
@@ -56,8 +55,8 @@ folder, are in [Settings](settings.md) › Recording.
 become the beginning of the file, always in the quality of WAV ADPCM.
 
 **Monitor**: headphones close to the microphone can howl, so Recorder asks
-first and plays quietly. If it howls, Recorder switches it off ("Monitor
-howled"); the recording is not changed.
+first and plays quietly. If it howls, it goes off ("Monitor howled"); the
+recording is not changed.
 
 ![Monitor question](../shots/recorder_monitor_ask_dark_latin.png)
 
@@ -66,13 +65,16 @@ howled"); the recording is not changed.
 `/Recordings/REC-20261124-153012.wav` (date and time); `REC-0001.wav` and up
 while the clock is not set; FLAC files end in `.flac`, Speex files in `.spx`.
 Before 2 GB (6 hours of WAV at High) the recording goes on in a new file,
-without a gap. A sudden power loss costs at most the last 10 seconds.
+without a gap. A sudden power loss costs about the last 10 seconds.
+
+Old or slow cards can cause gaps; the player says so. WAV ADPCM bridges the
+longest pauses.
 
 ## Recordings
 
 Recorder › Menu › **Recordings…** lists `/Recordings`, newest first, with
 the radio's tapes in `Radio`. OK plays one in [Now Playing](now-playing.md).
-Menu offers **Play folder**, **Properties** and **Delete…**, which asks
+Menu offers **Play folder**, **Properties**, **Rename…** and **Delete…**, which asks
 "Delete this file?" first (a deleted song of a tape may be taped again).
 
 ![Recordings](../shots/recorder_list_dark_latin.png)
@@ -80,8 +82,7 @@ Menu offers **Play folder**, **Properties** and **Delete…**, which asks
 ## What has been tested
 
 On the player: recording from the microphone, listing and deleting.
-Nobody has listened to the recordings yet (user check 25 in
-[USER-CHECKS.md](../USER-CHECKS.md)).
+Nobody has listened to them ([user check 25](../USER-CHECKS.md)).
 
 ## Not yet
 

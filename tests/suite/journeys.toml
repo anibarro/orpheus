@@ -74,6 +74,9 @@ ok expect-screen:SettingsGroup shot:system back
 expect-screen:Settings
 """
 
+[journey.shot.radio]
+rects = [{ x = 0, y = 34, w = 84, h = 17, why = "Region: its label is shortened to fit the owner's region" }]
+
 [journey.shot.recording]
 rects = [{ x = 125, y = 15, w = 2, h = 94, why = "the scroll bar: the simulator has the rows of `voice-rec` (AU-13c), off in the firmware" }]
 
@@ -178,12 +181,16 @@ rects = [
 # picture in both, so the menu is a picture's (with Delete…). At the card's
 # root (Pictures not found, or listed from the wrong entry) the focus is on
 # a folder and the menu has no Delete…: the shot fails.
+# The grid is masked, so nobody saw that every thumbnail was the broken sign
+# (2026-12-26): the player says how many are pictures.
 [[journey]]
 name = "pictures"
 about = "Pictures at the card's pictures folder (listing masked) and a picture's menu"
 card = true
 script = """
 next*5 ok expect-screen:Pictures wait:300 shot:pictures
+dev: wait:15000
+cmd: pics status ~ shown=[1-9][0-9]* none=0 waiting=0\\b
 dev: down
 menu shot:pictures_menu back
 """

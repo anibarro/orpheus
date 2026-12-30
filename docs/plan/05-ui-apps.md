@@ -615,8 +615,11 @@ point of the change. Swapping two UI elements."
   folder gives its own files, in the order they are stored). The queue takes
   256 tracks; what does not fit is left out.
 * **Add to playlist…** lists New playlist, Favourites and the M3U lists. A
-  new list is called "Playlist 1", … (there is no text entry on the
-  player). The Favourites take a track once. The toast comes when the card
+  new list gets the name typed (TXT-1; `NameWhat::NewList`: nothing is asked
+  of the card first; a name that is taken changes nothing), without one
+  "Playlist 1", …. **Rename…** on a list in Playlists: it keeps its number,
+  so the focus stays on it. `Favourites.m3u8` keeps its name (`Desk::stays`),
+  and `.m3u8`, `.m3u` or `.pls` is fixed. The Favourites take a track once. The toast comes when the card
   has it ("Added to …", "Already in Favourites", "Could not be changed").
 * **All songs** is the last row of an artist's albums, when they are more
   than one.
@@ -679,7 +682,7 @@ A browser over the card. Directories first, then files, natural sort
   index is ready, keeping the focused item in place.
 
 **Names, as built** (TXT-1, 2026-12-26; not run on a player). Rename… (a
-file or folder; also in Music › Folders and Pictures) and New folder… (Files):
+file or folder; also in Music › Folders, Pictures and Recordings) and New folder… (Files):
 
 * The card is asked first (`desk::To::Look`): the full name (a row holds 80
   bytes of it) or why it stays. Then the keyboard (§5.2, `Charset::FileName`),
@@ -698,6 +701,12 @@ file or folder; also in Music › Folders and Pictures) and New folder… (Files
   handle too, `Volume::follow`), the file read ahead, bookmarks, the resume
   place and the automatic ones. The library drops the old entry at once and
   finds the new one with its next update, when the player is idle.
+* What does not follow: playlists and `.cue` sheets that name the song (or a
+  folder on the way to it) call it missing; an `.lrc` file beside it needs
+  the new name too; "Recently added" may take it for a new song. Bookmarks,
+  queue and resume place go to the card at the next pause or track change, as
+  always: after a power loss before that they still have the old name, and
+  the song is missing there. A–B is kept.
 * The rename is `Volume::rename` (04 §6.6): the power may go at any write and
   the file is there under the old name, the new one or both.
 
@@ -1059,8 +1068,10 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   the tape's own, the capture's, the card loop's and each card step's —
   is built in place in an arena slot and polled in a frame of its own
   (the first version added 8.4 KB to the card task's `.bss` storage and
-  a 14.7 KB stack frame); the arena holds the 16 KiB capture ring, the
-  stage (the rest, ≥ 16 KiB), `Live`, `Card`, the encoder's buffers. The
+  a 14.7 KB stack frame); the capture ring is in SRAM3 (04 §5.2); the arena holds the
+  stage (the rest with the stream ring's memory: 48 KiB, which
+  bridge a pause of the card of 240 ms at 44.1 kHz; less with `voice-rec`,
+  whose capture ring is in the pool; 16 KiB and 30 ms before REC-FIX), `Live`, `Card`, the encoder's buffers. The
   UI reads the tape through the recorder's SRAM3 block (flag `TAPE`;
   `name` the song or a note's song). Developer: `tape start [format]
   [rate] [buffer]`, `tape stop|pause|resume|status|steps`. Deletes in
@@ -1142,7 +1153,8 @@ per role, defined in 06.
 * Files: `/Recordings/REC-YYYYMMDD-HHMMSS.ext` (`-2`… for a second file in
   the same second; `REC-0001.ext`… while the clock is not set). Radio tapes
   go to `/Recordings/Radio/` (§7.3.1); Recordings… lists both, newest first. The header is
-  rewritten every 10 s so a power loss costs at most 10 s.
+  rewritten every 10 s, the directory entry in between, so a power loss costs at
+  most 10 s and what waited for the card.
 * The key click is forced off while the microphone is live. Playback of other
   audio is stopped when recording starts.
 
@@ -2578,6 +2590,12 @@ BOOK-1 since 2026-11-27).** EPUB 2 and 3 convert into the same normalised stream
   spine fail to open. The library search reads an EPUB's title and author
   from its package document when the scratch is lent (else the file name,
   replaced by the package's title when the book is first converted).
+  (VER-2, 2026-12-30: a read of the book that fails is made up to three
+  times more; then the part has its note, also if the zip's directory
+  cannot be read as far as the part, and at the book's end if the package
+  document broke off. A table record that the card does not take or give
+  back ends the conversion, `Fail::Card`: nothing is kept as complete, the
+  next opening converts again.)
 * **The scratch**: `Shelf::needs_scratch()` says when; `step_with(…,
   Some(scratch))` lends it, unchanged, for every step while it says so. A
   deflated entry without it waits (`Book::waiting`, the reader shows

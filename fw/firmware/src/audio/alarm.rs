@@ -1,6 +1,7 @@
 //! The timer or an alarm beside the recorder's mode or the radio's tape
 //! (05 §7.8): they keep the card task, whose idle loop otherwise sounds the
-//! alert. A few periods of the tone lie at the start of the PCM ring and the
+//! alert. A few periods of the tone lie in the first bytes of the mode's
+//! memory (the PCM ring is the capture's then) and the
 //! DAC's DMA repeats them by itself; ten times a second at most they are
 //! exchanged for silence or the tone (`orpheus_dsp::alert`). The recording
 //! goes on: neither the capture, the ring to the card nor the clock is
@@ -18,7 +19,11 @@ use embassy_futures::select::{Either, select};
 use embassy_time::Timer;
 use orpheus_dsp::alert::{BEEP_MS, LOOP_MAX, Ringer, fill, loop_frames};
 
-use super::{ALERT, CLICK_AT, DAC_CH, DmaCh, PCM_ADDR, RATE, dac_irq, speech};
+use super::{ALERT, CLICK_AT, DAC_CH, DmaCh, alert_dac, dac_irq, speech};
+
+/// What [`beside`] needs, aligned to 4.
+pub(crate) const LAP_BYTES: usize = LOOP_MAX * 4;
+const _: () = assert!(LAP_BYTES.is_multiple_of(8), "the mode's memory after it stays aligned");
 
 /// Longer than one lap of the loop (12 ms at 8 kHz): silence has reached the
 /// DAC before the DMA stops.
@@ -35,6 +40,8 @@ pub(crate) fn state() -> (u8, u32) {
 }
 
 struct Sound {
+    /// [`LOOP_MAX`] words, this task's until [`beside`] is over.
+    lap: *mut u32,
     ringer: Ringer,
     /// The loop's rate while the DMA repeats it, else 0.
     rate: u32,
@@ -44,20 +51,15 @@ struct Sound {
 impl Sound {
     /// The tone or silence into the loop.
     fn put(&mut self, on: bool) {
-        // SAFETY: the first `LOOP_MAX` words of the PCM ring in SRAM3, the
-        // card task's; nothing else writes there while its mode runs
-        // (`beside`). The DMA only reads them.
-        let ring = unsafe { core::slice::from_raw_parts_mut(PCM_ADDR as *mut u32, loop_frames(self.rate)) };
+        // SAFETY: `lap` has `LOOP_MAX` words, which `beside` borrows for as
+        // long as this lives. The DMA only reads them.
+        let ring = unsafe { core::slice::from_raw_parts_mut(self.lap, loop_frames(self.rate)) };
         fill(ring, self.rate, on);
         self.on = on;
     }
 
     fn start(&mut self) {
-        self.rate = match RATE.load(Relaxed) {
-            0 => 44_100,
-            r => r,
-        };
-        dac::set_rate(self.rate);
+        self.rate = alert_dac(false);
         self.put(false);
         // SAFETY: channel 5 is the card task's, which plays nothing now.
         let ch = unsafe { DmaCh::steal(DAC_CH) };
@@ -65,7 +67,7 @@ impl Sound {
         // second.
         ch.disable_irq();
         let bytes = (loop_frames(self.rate) * 4) as u32;
-        ch.start(dac::DMA_MODE_S16 | dma::mode::RELOAD, PCM_ADDR, dac::FIFO0_ADDR, bytes);
+        ch.start(dac::DMA_MODE_S16 | dma::mode::RELOAD, self.lap as u32, dac::FIFO0_ADDR, bytes);
     }
 
     fn stop(&mut self) {
@@ -125,11 +127,17 @@ impl Sound {
 
 /// Run `f`, the recorder's mode or the tape, with the alert audible beside
 /// it. Speech that still sounds alone ends first: nobody would fill or stop
-/// its ring until `f` is over.
-pub(super) async fn beside<F: Future + Unpin>(f: F) -> F::Output {
-    const { assert!(LOOP_MAX <= super::PCM_FRAMES) };
+/// its ring until `f` is over. `lap`: [`LAP_BYTES`], aligned to 4 (else the
+/// alert is silent), not touched while the DMA reads it: it is stopped before
+/// this returns.
+pub(super) async fn beside<F: Future + Unpin>(f: F, lap: &mut [u8]) -> F::Output {
     speech::end_alone();
-    let mut s = Sound { ringer: Ringer::new(), rate: 0, on: false };
+    // SAFETY: any bytes are a `u32`.
+    let (_, lap, _) = unsafe { lap.align_to_mut::<u32>() };
+    if lap.len() < LOOP_MAX {
+        return f.await;
+    }
+    let mut s = Sound { lap: lap.as_mut_ptr(), ringer: Ringer::new(), rate: 0, on: false };
     let out = match select(f, s.run()).await {
         Either::First(out) => out,
         Either::Second(never) => never,

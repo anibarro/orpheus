@@ -11,10 +11,10 @@ use orpheus_fs::{File, OpenMode};
 use orpheus_rec::chain::Chain;
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_HEADER};
 use orpheus_rec::fake::{FakeAdc, Signal};
+use orpheus_rec::keep::{Job, Keep};
 use orpheus_rec::monitor::{self, Monitor};
 use orpheus_rec::name::{self, Stamp};
 use orpheus_rec::preroll::{PreRoll, bytes_for, keep_samples};
-use orpheus_rec::reserve::Reserve;
 use orpheus_rec::session::{Config, FILE_MAX, Session, State, StopReason};
 
 use crate::media::Media;
@@ -42,7 +42,7 @@ pub struct SimRecorder {
     /// The microphone in the headphones, and the loudest sample it played.
     monitor: Option<Monitor>,
     pub monitor_peak: u16,
-    reserve: Reserve,
+    keep: Keep,
     session: Option<Box<Session<Vec<i16>, Vec<u8>>>>,
     ring: Vec<u8>,
     file: Option<File>,
@@ -84,7 +84,7 @@ impl Default for SimRecorder {
             pre: None,
             monitor: None,
             monitor_peak: 0,
-            reserve: Reserve::new(0, 0),
+            keep: Keep::new(0, 0, 0),
             session: None,
             ring: vec![0; RING],
             file: None,
@@ -269,7 +269,7 @@ impl SimRecorder {
             (self.file, self.path) = (Some(f), path);
         }
         self.card_free = free.unwrap_or(0);
-        self.reserve = Reserve::new(s.params.bytes_per_second(), self.card_free);
+        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, self.now);
         if let Some(ss) = self.session.as_mut() {
             ss.next_file(free);
         }
@@ -303,14 +303,9 @@ impl SimRecorder {
             chunk: if self.pre.is_some() { 4 * 1024 } else { 16 * 1024 },
             max_wait_ms: 1_000,
         };
-        let mut ss = Box::new(Session::new(
-            cfg,
-            self.card_free,
-            self.now,
-            vec![0; BUF_SAMPLES],
-            vec![0; MAX_BLOCK_BYTES],
-        ));
-        self.reserve = Reserve::new(s.params.bytes_per_second(), self.card_free);
+        let mut ss =
+            Box::new(Session::new(cfg, self.card_free, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]));
+        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, self.now);
         let kept = match (self.pre.take(), self.chain.take()) {
             (Some(p), Some(c)) => {
                 ss = Box::new(ss.with_pre(p, c));
@@ -386,17 +381,22 @@ impl SimRecorder {
                 break;
             }
         }
-        while let Some(len) = self.reserve.due(ss.status().written) {
-            let ok = block_on(vol.reserve(f, len)).is_ok();
-            self.reserve.done(len, ok);
-        }
-        if ss.header_due(self.now) {
-            let mut h = [0u8; MAX_HEADER];
-            let n = ss.header(&mut h, self.now);
-            let end = f.position();
-            f.set_position(0);
-            let _ = block_on(vol.write(f, &h[..n]));
-            f.set_position(end);
+        while let Some(job) = self.keep.next(self.now, ss.status().written, ss.header_ready()) {
+            let more = match job {
+                Job::Header => {
+                    let mut h = [0u8; MAX_HEADER];
+                    let n = ss.header(&mut h);
+                    let end = f.position();
+                    f.set_position(0);
+                    let ok = block_on(vol.write(f, &h[..n])).is_ok();
+                    f.set_position(end);
+                    ok
+                }
+                Job::Entry => block_on(vol.write_entry(f)).is_ok(),
+                Job::Back => block_on(vol.write_back_one()).unwrap_or(false),
+                Job::Room(len) => block_on(vol.reserve(f, len)).is_ok(),
+            };
+            self.keep.done(job, more);
         }
     }
 

@@ -114,7 +114,8 @@ Notes:
 * **PCM ring in SRAM3.** The general DMA reaches SRAM3 through `0x18000000`
   (used for SD and NOR transfers by the Rockbox port). Confirm with the DAC
   channel in bring-up (01, U-DMA-1); if it fails the ring moves into the mode
-  pool.
+  pool. While the Recorder or the tape runs it is the ADC's capture ring
+  (REC-FIX, 2026-12-26).
 * **USB buffers** must be in SRAM0 until U-USB-6 shows the USB DMA can reach
   other blocks.
 
@@ -212,7 +213,7 @@ For a new feature, in this order:
    `let mut lease = pool::borrow(Use::X)`, `let (data, room) =
    lease.parts()`, and the mode's future in `room` with `pool::placed`, so
    that it does not enlarge the task's storage for good. The
-   future may have 7,064 bytes at most, 4,752 with the feature `playlists`,
+   future may have 7,064 bytes at most, 4,744 with the feature `playlists`,
    whose state is in the arena's kept end (`pool::FUTURE_MAX`: the pool less
    the largest `Use` and 8 bytes of alignment); a larger one fails
    `cargo build` and `xtask build` with an assertion that names the

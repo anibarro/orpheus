@@ -25,7 +25,7 @@
 
 use core::cell::Cell;
 use core::future::poll_fn;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Poll;
 
 use critical_section::Mutex;
@@ -49,6 +49,20 @@ use crate::pictures::{
 /// Rows of the listing (generation, first row, cells) that wait for a
 /// thumbnail.
 static WANTED: Mutex<Cell<(u32, u32, u16)>> = Mutex::new(Cell::new((0, 0, 0)));
+
+/// The page's cells with a picture in them (low half) and with the broken
+/// sign (high half): `pics status`, the suite's look at the grid it masks.
+static GRID: AtomicU32 = AtomicU32::new(0);
+
+/// `pics status` (RAM only).
+pub fn status_command() -> bool {
+    let (g, (_, _, w)) = (GRID.load(Ordering::Relaxed), critical_section::with(|cs| WANTED.borrow(cs).get()));
+    crate::audio::reply(|r| {
+        r.s(b"pics: shown=").u(u64::from((g & 0xFFFF).count_ones()));
+        r.s(b" none=").u(u64::from((g >> 16).count_ones())).s(b" waiting=").u(u64::from(w.count_ones()));
+    });
+    true
+}
 
 /// The longest one thumbnail may take; then the picture counts as having
 /// none, as a damaged one does.
@@ -146,6 +160,9 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
             None => missing |= 1 << i,
         }
     }
+    let page = critical_section::with(|cs| WANTED.borrow(cs).get());
+    let was = if (page.0, page.1) == (lgen, first) { GRID.load(Ordering::Relaxed) } else { 0 };
+    GRID.store(was | u32::from(none) << 16 | u32::from(shown), Ordering::Relaxed);
     wanted_set((lgen, first, missing));
     if later {
         // The screen asks for the others with its next job.

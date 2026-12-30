@@ -119,6 +119,17 @@ pub const HOLD_US: u32 = 1_000_000;
 /// The turn thread mode gets then (µs), at most: it ends as a rest does
 /// when thread mode sleeps ([`rest_over`]).
 pub const TURN_US: u32 = 20_000;
+/// The recorder's turn, whose capture ring has halves of `half_us`: half of
+/// one, so that the next half is still whole after it, from 10 ms to
+/// [`TURN_US`].
+#[must_use]
+pub const fn capture_turn_us(half_us: u32) -> u32 {
+    match half_us / 2 {
+        0..10_000 => 10_000,
+        h @ 10_000..TURN_US => h,
+        _ => TURN_US,
+    }
+}
 /// What thread mode needs at the start of a wait to load its code pages
 /// again after the decoder's (µs; 32 lines at up to 0.1 ms): a wait this
 /// short gives it nothing.
@@ -223,7 +234,7 @@ impl Capture {
         crate::governor::stuck(now.wrapping_sub(self.waited), true)
     }
 
-    /// The loop owes thread mode a turn of [`TURN_US`] now.
+    /// The loop owes thread mode a turn of [`capture_turn_us`] now.
     #[must_use]
     pub fn due(&self, now: u32) -> bool {
         self.share.due(now)
@@ -480,8 +491,8 @@ mod tests {
             }
             if c.due(t) {
                 held = held.max(t - ran);
-                c.turned(t, t + TURN_US, false);
-                t += TURN_US;
+                c.turned(t, t + capture_turn_us(half), false);
+                t += capture_turn_us(half);
                 ran = t;
             }
         }
@@ -495,24 +506,29 @@ mod tests {
     #[test]
     fn regress_no_recording_holds_thread_mode() {
         let watchdog = 5_600_000;
-        let (held, ..) = record(46_000, 60_000, true, false);
-        assert!(held > watchdog, "{held}");
-        // The clock goes up, and from then on nothing is lost.
-        let (held, lost, _, raised) = record(46_000, 60_000, true, true);
-        assert!(raised && held < 700_000 && lost < 12, "{held} {lost}");
-        // A clock that stays (Battery saver), and work that no clock
-        // carries: sound is lost and counted, thread mode has its turns.
-        for work in [47_000, 60_000, 200_000, 1_000_000] {
-            for can_raise in [false, true] {
-                let (held, lost, done, _) = record(46_000, work, can_raise, true);
-                assert!(held <= HOLD_US + work, "{work}: {held}");
-                // (But those of the last block's time.)
-                let all = (20_000_000 - work) / 46_000;
-                assert!(done + lost >= all - 1, "{work}: {done} and {lost} of {all}");
+        assert_eq!([16_000, 34_830, 46_440].map(capture_turn_us), [10_000, 17_415, TURN_US]);
+        // Halves of 8 and 6 KiB of 16-bit stereo at 44.1 kHz.
+        for half in [46_000, 34_000] {
+            let (held, ..) = record(half, half + 14_000, true, false);
+            assert!(held > watchdog, "{held}");
+            // The clock goes up, and from then on nothing is lost.
+            let (held, lost, _, raised) = record(half, half + 14_000, true, true);
+            assert!(raised && held < 700_000 && lost < 12, "{held} {lost}");
+            // A clock that stays (Battery saver), and work that no clock
+            // carries: sound is lost and counted, thread mode has its turns.
+            for work in [half + 1_000, 60_000, 200_000, 1_000_000] {
+                for can_raise in [false, true] {
+                    let (held, lost, done, _) = record(half, work, can_raise, true);
+                    assert!(held <= HOLD_US + work, "{work}: {held}");
+                    // (But those of the last block's time.)
+                    let all = (20_000_000 - work) / half;
+                    assert!(done + lost >= all - 1, "{work}: {done} and {lost} of {all}");
+                }
             }
+            // One that keeps up gives no turn and leaves the clock alone.
+            let work = half * 2 / 3;
+            let (held, lost, _, raised) = record(half, work, true, true);
+            assert!(!raised && held <= work && lost == 0, "{held} {lost}");
         }
-        // One that keeps up gives no turn and leaves the clock alone.
-        let (held, lost, _, raised) = record(46_000, 30_000, true, true);
-        assert!(!raised && held <= 30_000 && lost == 0, "{held} {lost}");
     }
 }

@@ -65,8 +65,10 @@ Type with the on-screen keyboard; hold OK when you are done. The ending
 (`.mp3`) stays as it is. A song that plays goes on playing under its new
 name, and the queue and its bookmarks keep it.
 
-* Playlists find songs by file name: after a rename they show the song as
-  missing. The player asks first.
+* Playlists and `.cue` sheets find songs by file name: after a rename they
+  show the song as missing. The player asks first if there are playlists.
+* Music finds the song again when its library is next updated; it may then be
+  among the recently added ones.
 * Books, and folders the player looks for (`/Books`, `/Recordings`,
   `/Playlists` …), keep their names.
 * Stop a recording first.

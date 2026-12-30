@@ -454,6 +454,10 @@ impl Target for Fw {
             crate::playlists::set_test(on == b"on");
             return true;
         }
+        #[cfg(feature = "photos")]
+        if data == b"pics status" {
+            return crate::photos::status_command();
+        }
         // Books (BOOK-1/2 wiring): `books status` (RAM), `books test on|off`.
         if let Some(rest) = data.strip_prefix(b"books ") {
             return crate::books::test_command(rest);

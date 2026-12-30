@@ -14,7 +14,7 @@ the tests compare with what the code draws. Made again with
 | [Authenticator](authenticator.md) | 106 | 313 |
 | [Bluetooth](bluetooth.md) | 15 | 91 |
 | [Books](books.md) | 64 | 130 |
-| [Files](files.md) | 21 | 123 |
+| [Files](files.md) | 23 | 135 |
 | [Games](games.md) | 102 | 207 |
 | [Home and system](home-and-system.md) | 25 | 115 |
 | [Jack tools](jack-tools.md) | 40 | 82 |

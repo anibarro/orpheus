@@ -131,8 +131,16 @@ of every session. Newest entries first in §3.
 * **`orpheus-ramtest`** without arguments is now the test of this on a
   player, writing nothing: 4 × 64 KiB through RAM, the whole flash read in
   one connection (compared with a backup if given), 20 s of rest, the
-  connection closed and opened again, then a restart. **Not yet run on a
+  connection closed and opened again, then a restart. It also prints the
+  flash chip's ID and status registers (the reader's report has them now), so
+  that a write-protected chip shows before any write. **Not yet run on a
   player.**
+* **Flash chip**: the reader refuses any ID but `5E 40 17`, so the stock
+  player whose backup worked has it too. The ZB25VQ64C data sheet (V0.0)
+  agrees with the writers: that ID, 4 KiB erase 0x20 (100 ms typical), 256 B
+  page program 0x02 (0.5 ms typical), no block protected as delivered. Its
+  maximum times were not found; the HAL waits for 2,000,000 and 200,000
+  status polls.
 * **Not run**: `xtask gate` as a whole; nothing here has written a real
   player.
 * **Open, each only with the player's owner's yes**: this test; the page's

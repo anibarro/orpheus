@@ -70,6 +70,8 @@ class Flash:
                 self.busy -= 1
                 return 1
             return 2 if self.wel else 0
+        if op == 0x35:
+            return 0x42  # QE, and CMP for the test to see
         if op == 0x03 and len(c) == 4:
             assert not self.busy, "read while busy"
             return self.d[(int.from_bytes(c[1:4], "big") + n) % SIZE]
@@ -102,7 +104,7 @@ class Flash:
             if torn:
                 raise PowerCut
         else:
-            assert op in (0x03, 0x05, 0x9F, 0xAB, 0xFF, 0x0B), f"unexpected flash command {op:#x}"
+            assert op in (0x03, 0x05, 0x35, 0x9F, 0xAB, 0xFF, 0x0B), f"unexpected flash command {op:#x}"
 
 
 class Player:
@@ -505,9 +507,9 @@ def t_reader():
     for addr, n in ((0, 0x1000), (0x7FF000, 0x1000), (0x7DF3F0, 0x30)):
         f = stock()
         p = Player(f)
-        r = payload(p, "norread", (addr, n, BUF), 0x11F800, 0x11F840, 7)
+        r = payload(p, "norread", (addr, n, BUF), 0x11F800, 0x11F840, 8)
         got = p.read(BUF, n)
-        assert r[1:6] == (0, addr, n, 0x17405E, crc(got)) and got == STOCK[addr : addr + n] and not f.ops
+        assert r[7] == 0x4200 and r[1:6] == (0, addr, n, 0x17405E, crc(got)) and got == STOCK[addr : addr + n] and not f.ops
 
 
 def t_write():
@@ -790,7 +792,7 @@ def t_monitor_payloads():
     """Read, write, erase and the boot record in one connection."""
     f = stock()
     k = Link(f)
-    r = k.run("norread", (0x7F0000, 0x10000, BUF), 0x11F800, 0x11F840, 7)
+    r = k.run("norread", (0x7F0000, 0x10000, BUF), 0x11F800, 0x11F840, 8)
     assert r[1:6] == (0, 0x7F0000, 0x10000, 0x17405E, crc(STOCK[0x7F0000:])) and k.read(BUF, 0x10000) == STOCK[0x7F0000:]
     d = noise(0x2000, 8)
     r = k.run("norwrite", writer_words(WRITE, 0x300000, d), 0x121F00, 0x121F40, 8, d)
@@ -844,7 +846,7 @@ def t_monitor_faults():
     assert fr[7] == 0x01000000 and not fr[6] & 1
     assert k.go() == "waits" and k.answer() == (1, b"")
     assert k.cmd(0x7E, 16, 0, want=16) == (0, struct.pack("<4s3I", b"OMON", 1, 0x8200, pc))
-    r = k.run("norread", (0, 0x1000, BUF), 0x11F800, 0x11F840, 7)
+    r = k.run("norread", (0, 0x1000, BUF), 0x11F800, 0x11F840, 8)
     assert r[1] == 0
 
 

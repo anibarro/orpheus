@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use orpheus_host::flows::sha256_hex;
 use orpheus_host::native::{find, wait_gone};
 use orpheus_host::ramtest::{
-    Images, Returned, Started, monitor_answers, monitor_link, return_to_rom, start_record,
+    Images, Returned, Started, last_report, monitor_answers, monitor_link, return_to_rom, start_record,
 };
 use orpheus_host::transport::block_on;
 use orpheus_proto::devchan::{ADFU_PID, ADFU_VID};
@@ -74,7 +74,7 @@ fn connection(backup: Option<&str>) -> Result<()> {
     }
     to_recovery()?;
     let mut link = open()?;
-    let id = find(ADFU_VID, ADFU_PID).map(|d| d.id());
+    let bus = find(ADFU_VID, ADFU_PID).map(|d| d.id());
     println!("The player is in recovery mode. Nothing is written to its flash.");
     println!("Step 1: start the helper in the player's memory and read the whole flash through it.");
     let t0 = Instant::now();
@@ -90,6 +90,16 @@ fn connection(backup: Option<&str>) -> Result<()> {
     println!();
     let chip = chip.context(STUCK)?;
     println!("  read in {} s, SHA-256 {}", t0.elapsed().as_secs(), sha256_hex(&chip));
+    let r = block_on(last_report(&mut link)).context(STUCK)?;
+    let id = r.jedec.to_le_bytes();
+    println!(
+        "  flash chip ID {:02X} {:02X} {:02X}, status {:04X}: {}",
+        id[0],
+        id[1],
+        id[2],
+        r.status,
+        if r.protected() { "write protection is ON" } else { "no write protection" }
+    );
     if let Some(b) = backup {
         let s = SECTOR as usize;
         let differ: Vec<usize> =
@@ -116,7 +126,7 @@ fn connection(backup: Option<&str>) -> Result<()> {
     if !block_on(monitor_answers(&mut link)) {
         bail!("the helper does not answer on a new connection. {STUCK}");
     }
-    if find(ADFU_VID, ADFU_PID).map(|d| d.id()) != id {
+    if find(ADFU_VID, ADFU_PID).map(|d| d.id()) != bus {
         bail!("the helper answers, but the player had left the bus in between. {STUCK}");
     }
     println!("All three steps passed: the player stayed connected the whole time.");

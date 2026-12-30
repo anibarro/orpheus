@@ -328,6 +328,17 @@ pub fn status() -> u8 {
     s[0]
 }
 
+/// Status register 2 (command 0x35: bit 6 inverts the block protection of
+/// register 1's bits 2–6). Read only; for the payloads.
+#[must_use]
+#[inline(never)]
+pub fn status2() -> u8 {
+    let mut s = [0xFFu8];
+    let _ = send(&[0x35]) && recv(&mut s);
+    cs_high();
+    s[0]
+}
+
 // Never inlined into (paged) callers: the code that runs while the
 // chip is busy must be this resident copy.
 #[inline(never)]

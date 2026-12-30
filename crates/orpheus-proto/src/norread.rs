@@ -56,7 +56,7 @@ impl Args {
 }
 
 /// Number of report words.
-pub const REPORT_WORDS: usize = 7;
+pub const REPORT_WORDS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -68,12 +68,20 @@ pub struct Report {
     pub crc: u32,
     /// The exception number the ROM ran the reader in (0: thread mode).
     pub ipsr: u32,
+    /// The chip's status registers: 1 in bits 0–7, 2 in bits 8–15.
+    pub status: u32,
 }
 
 impl Report {
+    /// Whether the chip protects blocks against writing (BP0–BP2, TB, SEC in
+    /// register 1, CMP in register 2; ZB25VQ64 data sheet, as W25Q64).
+    #[must_use]
+    pub const fn protected(&self) -> bool {
+        self.status & 0x407C != 0
+    }
     #[must_use]
     pub const fn words(&self) -> [u32; REPORT_WORDS] {
-        [DONE, self.error, self.addr, self.len, self.jedec, self.crc, self.ipsr]
+        [DONE, self.error, self.addr, self.len, self.jedec, self.crc, self.ipsr, self.status]
     }
     /// `None` until the reader has finished.
     #[must_use]
@@ -81,7 +89,7 @@ impl Report {
         if w[0] != DONE {
             return None;
         }
-        Some(Self { error: w[1], addr: w[2], len: w[3], jedec: w[4], crc: w[5], ipsr: w[6] })
+        Some(Self { error: w[1], addr: w[2], len: w[3], jedec: w[4], crc: w[5], ipsr: w[6], status: w[7] })
     }
 }
 
@@ -109,7 +117,12 @@ mod tests {
 
     #[test]
     fn report_round_trip() {
-        let r = Report { error: 0, addr: 1, len: 2, jedec: 3, crc: 4, ipsr: 5 };
+        let r = Report { error: 0, addr: 1, len: 2, jedec: 3, crc: 4, ipsr: 5, status: 0x0200 };
+        assert!(
+            !r.protected()
+                && Report { status: 4, ..r }.protected()
+                && Report { status: 0x4000, ..r }.protected()
+        );
         assert_eq!(Report::from_words(&r.words()), Some(r));
         assert_eq!(Report::from_words(&[0; REPORT_WORDS]), None);
     }

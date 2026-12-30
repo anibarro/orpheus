@@ -26,13 +26,15 @@ pub extern "C" fn payload_entry() -> ! {
             dst: ARGS.add(2).read_volatile(),
         }
     };
-    let mut r = Report { error: norread::REFUSED, addr: a.addr, len: a.len, jedec: 0, crc: 0, ipsr };
+    let mut r =
+        Report { error: norread::REFUSED, addr: a.addr, len: a.len, jedec: 0, crc: 0, ipsr, status: 0 };
     if a.valid() {
         // SAFETY: `valid` keeps it inside the buffer area, which nothing
         // else uses while the payload runs.
         let buf = unsafe { core::slice::from_raw_parts_mut(a.dst as *mut u8, a.len as usize) };
         nor::init();
         r.jedec = nor::jedec_id();
+        r.status = u32::from(nor::status()) | u32::from(nor::status2()) << 8;
         r.error = norread::OK;
         let mut at = a.addr;
         for piece in buf.chunks_mut(0x1000) {

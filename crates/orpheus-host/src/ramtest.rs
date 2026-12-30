@@ -4,10 +4,11 @@
 //! 2026-12-30: the record works, the ROM does not go on); and the monitor
 //! that keeps the USB connection for the web page (`fw/payloads/monitor`).
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use orpheus_proto::bootrec;
 use orpheus_proto::hash::crc32;
 use orpheus_proto::layout::{NOR_SIZE, SECTOR, STAGE2_LOAD, dual};
+use orpheus_proto::norread;
 use orpheus_proto::norwrite::JEDEC;
 use orpheus_proto::ramtest::{
     ARGS, ARM, DATA, DONE, LOAD, OP_RETURN, OP_START, PIECE, RECORD, REPORT, REPORT_WORDS,
@@ -132,6 +133,16 @@ pub async fn monitor_link<T: Transport>(
     read(d, norread, 0, NOR_SIZE, progress).await
 }
 
+/// The flash chip as the last run of the reader found it.
+pub async fn last_report<T: Transport>(d: &mut Link<T>) -> Result<norread::Report> {
+    let b = d.read(norread::REPORT, 4 * norread::REPORT_WORDS).await?;
+    let mut w = [0u32; norread::REPORT_WORDS];
+    for (w, b) in w.iter_mut().zip(b.chunks_exact(4)) {
+        *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    }
+    norread::Report::from_words(&w).ok_or_else(|| anyhow!("the reader left no report"))
+}
+
 /// Whether the monitor still answers.
 pub async fn monitor_answers<T: Transport>(d: &mut Link<T>) -> bool {
     d.mode().await == Some(Mode::Monitor)
@@ -151,6 +162,7 @@ mod tests {
         assert!(block_on(monitor_link(&mut d, &m, &r, &mut quiet)).unwrap() == before);
         let mut d = Link::new(d.t);
         assert!(block_on(monitor_answers(&mut d)));
+        assert_eq!(block_on(last_report(&mut d)).unwrap().jedec, JEDEC);
         assert!(d.t.chip() == before && (d.t.nor.ops, d.t.reattached) == (0, 0));
         // Something else at the monitor's place: said, not waited for.
         let mut d = Link::new(MockPlayer::stock(4));

@@ -314,6 +314,7 @@ impl MockPlayer {
             jedec: crate::flows::JEDEC,
             crc: 0,
             ipsr: 0,
+            status: 0,
         };
         if a.valid() {
             let mut d = self.nor.data[a.addr as usize..(a.addr + a.len) as usize].to_vec();

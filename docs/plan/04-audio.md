@@ -768,7 +768,9 @@ prefix and read the full strings only on ties.
 
 ### 6.2 Directory index
 
-Directories with ≤ 128 entries are sorted in RAM (2 KiB). Larger ones get a
+Directories with ≤ 128 entries show once their index is built (while nothing
+plays; another request waits 0.2 s for it, then the unsorted listing shows).
+Larger ones get a
 cache file `cache/dir/<hash>.idx`: header (signature of the directory: entry
 count, total name bytes, newest timestamp, first cluster) and an array of
 directory-entry positions in sorted order. Built by an external merge sort in

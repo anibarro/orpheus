@@ -57,7 +57,7 @@ use core::task::Poll;
 
 use atj2157_hal::dma::{self, Channel as DmaCh};
 use atj2157_hal::interrupt::Level;
-use atj2157_hal::{dac, time};
+use atj2157_hal::{dac, executor, time};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
@@ -80,7 +80,7 @@ use orpheus_player::card;
 use orpheus_player::image::{IMAGE_LEN, decode_queue, queue_file_len};
 use orpheus_player::queue::Item;
 use orpheus_player::{Command, Event, TrackRef};
-use orpheus_power::pace;
+use orpheus_power::pace::{self, job as at};
 use orpheus_power::trial::{self, Trial};
 use orpheus_proto::devchan::upload::STAGE_HALF;
 use orpheus_proto::hash::crc32_update;
@@ -418,7 +418,6 @@ async fn click_alone(out: &mut PcmOut) {
 
 /// Where the playback loop is (status diagnostics): 1 card read, 2 media
 /// request, 3 waiting for the DAC, 4 decoding, 5 DSP, 0 elsewhere.
-pub static WHERE: AtomicU32 = AtomicU32::new(0);
 /// Clock floor for the current track (set at its start from the codec, by
 /// the synth up to Max): 0 Base, 1 Mid, 2 High, 3 Turbo, 4 Max; carried
 /// out by [`dsp_clock_floor`].
@@ -552,9 +551,38 @@ pub static DSP_ON: AtomicBool = AtomicBool::new(true);
 /// Breadcrumb that survives a watchdog reset: the last mailbox argument
 /// word (unused by the tests).
 pub(crate) fn mark(v: u32) {
-    WHERE.store(v, Ordering::Relaxed);
+    does(executor::now_doing() & 0xFF00 | v & 0xFF);
+}
+/// The card task's word: what it does (`pace::job`), and the last [`mark`].
+fn does(w: u32) {
+    executor::doing(w);
     // SAFETY: persistent-area word, written only here.
-    unsafe { core::ptr::write_volatile(0x0013_7FEC as *mut u32, 0xB00D_0000 | v) };
+    unsafe { core::ptr::write_volatile(0x0013_7FEC as *mut u32, 0xB00D_0000 | w) };
+}
+/// The card task does `j` (`pace::job`) from here on.
+#[inline(never)]
+pub(crate) fn begins(j: u32) {
+    does(j << 8);
+}
+/// [`begins`], unless a loop of sound runs (its work beside the sound is
+/// the loop's).
+pub(crate) fn job(j: u32) {
+    if executor::now_doing() & executor::PLAYING == 0 {
+        begins(j);
+    }
+}
+/// `rest` and `rest clear`: the most the card task ever owed thread mode
+/// (ms), the longest single command of the card in that (ms) and what the
+/// task did: outside loops of sound, and in them.
+pub fn rest_reply(clear: bool) {
+    let most = executor::most_owed(clear);
+    reply(|w| {
+        w.s(b"rest:");
+        for ([us, card, by], name) in most.into_iter().zip([&b" held="[..], &b" sound="[..]]) {
+            w.s(name).u(u64::from(us / 1000)).s(b"/").u(u64::from(card / 1000));
+            w.s(b"/").u(u64::from(by));
+        }
+    });
 }
 /// The start before's last breadcrumb (before this start's first).
 pub(crate) fn last_mark() -> u32 {
@@ -775,8 +803,17 @@ fn books_due() -> bool {
             || critical_section::with(|cs| ASIDE.borrow(cs).get()).may(now_ms()))
 }
 
+/// The rest between two steps of the card task's work outside playback
+/// (REST-1; `yoton_bsp::card::rest`): call it after every step of a loop.
+/// It rests only when thread mode is owed a turn, and not in a chore of the
+/// playback loop, which has a budget and must not sleep.
+pub(crate) async fn rest() {
+    if !in_piece() {
+        yoton_bsp::card::rest().await;
+    }
+}
+
 /// A chore of a playback loop is running: it must not sleep.
-#[cfg(feature = "photos")]
 pub(crate) fn in_piece() -> bool {
     critical_section::with(|cs| PIECE.borrow(cs).get().is_some())
 }
@@ -1313,7 +1350,7 @@ fn head_log(l: Look, r: Reading, b: &Book, by: By) {
     .push_str(" dec=")
     .push_u32(LAST_DEC_US.load(Ordering::Relaxed) / 1000)
     .push_str("ms mk=")
-    .push_u32(WHERE.load(Ordering::Relaxed))
+    .push_u32(executor::now_doing() & 0xFF)
     .push_str(" +")
     .push_u32(HEAD_QUIET.swap(0, Ordering::Relaxed));
     s.emit();
@@ -2814,25 +2851,22 @@ async fn head(
 }
 
 /// One piece of a job outside playback. `shared`: something of this
-/// executor runs beside it (the sound card). Then, and in a playlist's
-/// work, which may take minutes, a rest follows (`chore::rest_us`).
+/// executor runs beside it (the sound card): then as long a wait follows
+/// (`chore::rest_us`), in any case thread mode's rest.
 pub(crate) async fn job_piece(
     vol: &mut Volume<'static, Card>,
     srv: &mut Server,
     mem: &mut [u8],
     shared: bool,
 ) {
-    #[cfg(any(feature = "playlists", feature = "usb-audio"))]
-    let t0 = (shared || srv.long_job()).then(now32);
-    #[cfg(not(any(feature = "playlists", feature = "usb-audio")))]
-    let _ = shared;
+    let t0 = now32();
     srv.step(vol, mem).await;
-    #[cfg(any(feature = "playlists", feature = "usb-audio"))]
-    if let Some(t0) = t0 {
+    if shared {
         let took = now32().wrapping_sub(t0);
         // WAITS: rest
         Timer::after_micros(u64::from(chore::rest_us(took))).await;
     }
+    rest().await;
 }
 
 /// Paused: the pause carried out once (DAC stopped, state saved); then the
@@ -2846,6 +2880,7 @@ async fn pause(
     out: &mut PcmOut,
     spare: &mut [u8],
 ) {
+    begins(at::PAUSED);
     if !b.held {
         b.held = true;
         set_paused(true);
@@ -2898,6 +2933,7 @@ async fn pause(
     if crate::books::wants() {
         Apart(crate::books::run_paused(vol, spare)).await;
     }
+    begins(at::PLAY);
 }
 
 /// The paused loops' wait (codecs, synth): 200 ms, or speech to take (the
@@ -4248,6 +4284,7 @@ async fn name_queue(vol: &mut Volume<'static, Card>, srv: &mut Server, yields: b
         .await;
         // (One whose entry is free stays without.)
         srv.queue_dirty |= unnamed(some) < n;
+        rest().await;
     }
 }
 
@@ -4287,6 +4324,7 @@ async fn load_state(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut
 /// Before the card goes to the USB task: the player stops (the card is
 /// gone; Resume continues later) and its state is saved.
 async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) {
+    begins(at::LEAVING);
     srv.play_req(PlayReq::Cmd(Command::Stop));
     #[cfg(feature = "playlists")]
     Apart(crate::playlists::finish(vol, srv, scratch, true)).await;
@@ -4310,26 +4348,56 @@ pub(crate) fn work_waiting() -> bool {
     !CMDS.is_empty() || !media::REQS.is_empty() || !media::PLAY.is_empty() || !crate::rec::REQ.is_empty()
 }
 
+/// [`rest`], cut short by a request.
+pub(crate) async fn rest_or_work() {
+    let _ = select(
+        rest(),
+        select3(CMDS.ready_to_receive(), media::REQS.ready_to_receive(), media::PLAY.ready_to_receive()),
+    )
+    .await;
+}
+
 /// Background index building while the card task is idle (AU-12): steps
 /// of `media::BUILD_BUDGET` entries or rows on the end of the idle arena,
 /// until a request arrives or the build ends, then the build is suspended
 /// (its state stays in the server; playback may take the arena). Each step
-/// spins the card (the RT executor does not yield inside it), so after
-/// each one this task sleeps as long as the step took (at least 2 ms):
-/// thread mode (UI, USB) keeps at least half of the CPU.
+/// spins the card (the RT executor does not yield inside it), so a rest
+/// ([`rest`]) follows each: thread mode (UI, USB) keeps half of the CPU.
+///
+/// The index of a small folder that the screen waits for (`Server::unshown`)
+/// is built here too, right after the request: other requests stop it only
+/// after [`UNSHOWN_US`], and then the listing shows in on-disk order.
 async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &mut [u8]) {
+    job(at::INDEX);
+    build_steps(vol, srv, arena).await;
+    srv.show_unshown();
+}
+
+/// So long may the index of a small folder keep other requests waiting.
+const UNSHOWN_US: u32 = 200_000;
+
+async fn build_steps(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &mut [u8]) {
     let mode = Mode::Write { alt: false };
-    media::with_io(vol, mode, |io| srv.clean_orphan(io)).await;
+    let from = now32();
+    for f in srv.orphans().into_iter().flatten() {
+        media::with_io(vol, mode, |io| {
+            let _ = orpheus_index::Storage::remove(&mut io.store(), f);
+        })
+        .await;
+        rest().await;
+    }
+    if let Some(f) = srv.build_file() {
+        orpheus_index::card::make_dirs(vol, f, None).await;
+    }
     let mut h = Handles::new();
     // In this future, not on the stack (840 bytes).
     let mut e = DirEntry::new();
     let Some(b) = srv.resume_build(media::index_scratch(arena)) else { return };
     let mut b = Some(b);
     loop {
-        if work_waiting() {
+        if work_waiting() && !(srv.unshown() && now32().wrapping_sub(from) < UNSHOWN_US) {
             break;
         }
-        let t0 = time::now_us();
         let p = poll_fn(|cx| {
             let io = CardIo::new(vol, cx, &mut h, mode);
             Poll::Ready(b.as_mut().and_then(|b| srv.step_build(&io, b, &mut e)))
@@ -4338,13 +4406,12 @@ async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &m
         match p {
             Some(Progress::Done(ix)) => {
                 poll_fn(|cx| {
-                    let io = CardIo::new(vol, cx, &mut h, mode);
-                    let _ = io.close_all();
-                    srv.build_done(&io, ix, &mut e);
-                    let _ = io.close_all();
+                    let _ = CardIo::new(vol, cx, &mut h, mode).close_all();
                     Poll::Ready(())
                 })
                 .await;
+                rest().await;
+                srv.build_done(vol, ix, &mut e).await;
                 return;
             }
             Some(_) => {}
@@ -4358,23 +4425,27 @@ async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &m
                 return;
             }
         }
-        let dt = time::now_us() - t0;
-        let _ = select(
-            // WAITS: rest
-            Timer::after_micros(dt.clamp(2_000, 100_000)),
-            select3(CMDS.ready_to_receive(), media::REQS.ready_to_receive(), media::PLAY.ready_to_receive()),
-        )
-        .await;
+        rest_or_work().await;
     }
-    poll_fn(|cx| {
-        let io = CardIo::new(vol, cx, &mut h, mode);
-        if let Some(b) = b.take() {
-            srv.suspend_build(&io, b);
+    // Its buffers written, as many steps as the card needs.
+    loop {
+        let more = poll_fn(|cx| {
+            let io = CardIo::new(vol, cx, &mut h, mode);
+            let more = b.as_mut().is_some_and(|b| b.pause(&mut io.store()) == Ok(false));
+            if !more {
+                if let Some(b) = b.take() {
+                    srv.suspend_build(&io, b);
+                }
+                let _ = io.close_all();
+            }
+            Poll::Ready(more)
+        })
+        .await;
+        if !more {
+            break;
         }
-        let _ = io.close_all();
-        Poll::Ready(())
-    })
-    .await;
+        rest().await;
+    }
 }
 
 /// A player request from the idle loop: what it asks for, then the player
@@ -4706,7 +4777,7 @@ pub fn status_reply() {
             .s(b" corrupt=")
             .u(u64::from(CORRUPT.load(Ordering::Relaxed)))
             .s(b" where=")
-            .u(u64::from(WHERE.load(Ordering::Relaxed)))
+            .u(u64::from(executor::now_doing() & 0xFF))
             .s(b" written=")
             .u(u64::from(WRITTEN.load(Ordering::Relaxed)))
             .s(b" played=")
@@ -4884,19 +4955,31 @@ pub async fn audio() {
         let Some(v) = vol.as_mut() else { return };
         match DropApart::new(idle(v, &mut ring, arena, srv)).await {
             Idle::Play(p) => {
+                begins(at::PLAY);
                 let r = player_request(v, &mut ring, arena, srv, p);
                 DropApart::new(r).await;
             }
             Idle::Tape(cfg, khz) => {
+                begins(at::TAPE);
                 Apart(tape_mode(v, &mut ring, arena, srv, cfg, khz)).await;
             }
             #[cfg(feature = "seq")]
-            Idle::Seq => Apart(seq::run(v, srv, &mut ring, arena)).await,
+            Idle::Seq => {
+                begins(at::SEQ);
+                Apart(seq::run(v, srv, &mut ring, arena)).await;
+            }
             #[cfg(feature = "jack")]
-            Idle::Jack => Apart(crate::jack::run(v, srv, arena)).await,
+            Idle::Jack => {
+                begins(at::JACK);
+                Apart(crate::jack::run(v, srv, arena)).await;
+            }
             #[cfg(feature = "usb-audio")]
-            Idle::SoundCard => Apart(sound_card(v, srv, &mut ring, &mut arena)).await,
+            Idle::SoundCard => {
+                begins(at::USB);
+                Apart(sound_card(v, srv, &mut ring, &mut arena)).await;
+            }
             Idle::Release { find_dirs, care, lend } => {
+                begins(at::CARE);
                 // The volume leaves its slot for `release` and comes back
                 // to it (`None` there: the remount failed).
                 Apart(release(&mut vol, care, lend, &mut ring, &mut arena)).await;
@@ -5025,6 +5108,7 @@ async fn tape_mode(
 #[allow(clippy::too_many_lines)]
 async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8], srv: &mut Server) -> Idle {
     loop {
+        begins(at::IDLE);
         // Whatever the last pass did with the arena, an EPUB's scratch
         // lent from it is not what its last step left (`crate::books`).
         crate::books::arena_taken();
@@ -5042,6 +5126,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         } else {
             // A listing left in pieces by playback: finished now.
             while srv.has_job() && !work_waiting() {
+                job(at::LISTS);
                 Apart(job_piece(vol, srv, arena, false)).await;
                 speech::alone();
                 if srv.long_job() && (crate::books::wants_idle() || ALERT.load(Ordering::Relaxed)) {
@@ -5053,10 +5138,12 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             // arena in this pass: its first 35,072 bytes are an EPUB's
             // inflate window while the desk asks for it.
             if crate::books::wants_idle() && !work_waiting() {
+                job(at::BOOKS);
                 Apart(crate::books::run_idle(vol, arena)).await;
             }
             // The battery log (PWR-5) first: a minute's rows are small;
             // then the step counter's (SENS-1); an alert sounds (UI-5d).
+            job(at::LOGS);
             if crate::drain::due() && !work_waiting() {
                 Apart(drain_flush(vol, arena)).await;
             }
@@ -5096,26 +5183,31 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             // The thumbnails a page of Pictures waits for, one a pass.
             #[cfg(feature = "photos")]
             if crate::photos::due() && !work_waiting() && !speaking {
+                job(at::THUMBS);
                 Apart(crate::photos::build(vol, ring, arena)).await;
                 if !work_waiting() {
-                    // WAITS: rest (its longer ones are in `build`)
-                    Timer::after_micros(u64::from(chore::rest_us(0))).await;
+                    rest().await;
                     continue;
                 }
             }
             // Card info's free space (counted once, then the volume's own).
+            job(at::SPACE);
             if !work_waiting() && !speaking {
                 Apart(count_free(vol)).await;
             }
             // The music library builds when it is due and nothing else waits.
             if crate::library::wait_ms(srv) == Some(0) && !srv.wants_build() && !work_waiting() && !speaking {
+                job(at::LIBRARY);
                 Apart(crate::library::slot(vol, srv, arena)).await;
+                job(at::SPACE);
             }
             // Free space again after a power cut (FAT32), last of all: a
             // piece a pass, 2,048 clusters.
             if vol.count_due() && !work_waiting() && !speaking {
                 // (An error: with the next request, or the next mount.)
-                if matches!(vol.count_step(16).await, Ok(done) if !done || !vol.count_due()) {
+                let r = vol.count_step(16).await;
+                rest().await;
+                if matches!(r, Ok(done) if !done || !vol.count_due()) {
                     continue;
                 }
             }
@@ -5143,6 +5235,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
         let cmd = match r {
             Either3::First(c) => c,
             Either3::Second(Req::Picture(j)) => {
+                job(at::PICTURE);
                 #[cfg(feature = "photos")]
                 if Apart(crate::photos::wallpaper_job(vol, &j)).await {
                     continue;
@@ -5152,7 +5245,11 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 continue;
             }
             Either3::Second(r) => {
+                job(at::REQUEST);
                 if Apart(srv.serve(vol, r, arena, true)).await {
+                    if srv.unshown() {
+                        Apart(build_slot(vol, srv, arena)).await;
+                    }
                     continue;
                 }
                 match srv.pending.take() {
@@ -5209,6 +5306,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 let mem = ring.s.take_buf();
                 if let Some(all) = pool::join(mem, arena) {
                     let (lap, all) = all.split_at_mut(alarm::LAP_BYTES);
+                    begins(at::REC);
                     let rec = core::pin::pin!(Apart(crate::rec::run(vol, all, c)));
                     Apart(alarm::beside(rec, lap)).await;
                 }
@@ -5225,6 +5323,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             continue;
         }
         let text = core::str::from_utf8(&cmd.text[..cmd.len]).unwrap_or("");
+        job(at::COMMAND);
         if text == "release" {
             Apart(hand_over(vol, srv, arena)).await;
             return Idle::Release { find_dirs: false, care: None, lend: Use::CardReader };

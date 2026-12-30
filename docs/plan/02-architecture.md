@@ -636,6 +636,22 @@ exactly, with host tests replaying recorded traces, 07 §3.1).
    wait below 10 ms or of a computed length says `// WAITS:` and one of
    *hardware*, *rest*, *from thread for rt*, *same executor*. It makes the
    author say it; it does not prove that what is said is true.
+   **As built (REST-1, 2026-12-30): one rest for all.** The executor keeps
+   the account of what it owes thread mode (`pace::owed_after`): its run time
+   since thread mode last finished a round, the first 3 ms of every wait
+   included (thread mode loads its code again in them), each later µs of a
+   wait paying for six. Every loop of the card task outside playback calls
+   `audio::rest()` after each step, whatever the step did: nothing below 8 ms
+   owed, then a rest as long as that, 0.1 s at most, ended when thread mode
+   sleeps. Never a clock of the loop's own: a decode that counted from its
+   last card read never rested and reset the player. Inside a synchronous
+   card session (`SyncPoll`) nothing can rest, so a session ends after two
+   write commands (`Storage::tired`, `CacheKind::store_step`): a card may take
+   0.2 s for each. The same file checks it: a loop with such a step needs the
+   rest or `// RESTS: <who rests>`. `rest` on the developer channel shows the
+   most that was ever owed and what the card task did then
+   (`pace::job`); `dev suite` and `dev soak` fail above 500 ms, beside sound
+   above 1.1 s. The loops, one by one: `docs/status-inbox/REST-1.md`.
 
 ### 3.3 Implementation plan (`orpheus-pager`, with `xtask pagelink`)
 

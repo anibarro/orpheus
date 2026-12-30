@@ -765,7 +765,6 @@ async fn export_piece(vol: &mut Vol, l: &Local, x: &mut Exporting) -> Result<(),
                 buf[..h.len()].copy_from_slice(&h);
                 n = h.len();
             }
-            let mut since = time::now_us();
             loop {
                 quiet().await;
                 if stopped(l, |st| run.disturbed(&st.seq, &st.project)) {
@@ -776,12 +775,7 @@ async fn export_piece(vol: &mut Vol, l: &Local, x: &mut Exporting) -> Result<(),
                 if k == 0 || n == buf.len() {
                     break if n == 0 { Piece::End } else { Piece::Bytes(&buf[..n]) };
                 }
-                let now = time::now_us();
-                if now - since >= 4_000 {
-                    // WAITS: rest
-                    Timer::after_micros(u64::from(orpheus_audio::chore::rest_us((now - since) as u32))).await;
-                    since = time::now_us();
-                }
+                super::rest().await;
             }
         }
         Source::Midi(m) => {
@@ -869,6 +863,7 @@ async fn player(l: &Local) {
     let mut on = false;
     let (mut rested, mut deferred) = (time::now_us(), 0u32);
     let mut sound_gen = 0;
+    // RESTS: by its own rule (`pace::rest_first`), it feeds the PCM ring.
     loop {
         let seen = TOUCHED.load(Ordering::Relaxed);
         let park = l.park.get();

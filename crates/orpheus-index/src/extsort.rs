@@ -64,9 +64,10 @@ pub struct ExtSort {
     n: u16,
     used: u16,
     max_item: u16,
+    /// Merging in memory: the next item. With [`WRITING`]: a run is being
+    /// written, from this item on, of `n` sorted ones. (One field for both:
+    /// the library's build state is kept in RAM all the time.)
     mem_next: u16,
-    /// A run is being written: the next item, of `n` sorted ones.
-    writing: Option<u16>,
     // Runs on file.
     k: u8,
     inp: u8,
@@ -86,6 +87,10 @@ pub struct ExtSort {
     slots: [Slot; SORT_MAX_K],
 }
 
+/// Bit of [`ExtSort::mem_next`]. Fewer than 2^15 items fit [`MAX_AREA`].
+const WRITING: u16 = 1 << 15;
+const _: () = assert!(MAX_AREA / (ITEM_HDR + 2) < WRITING as usize);
+
 fn usable(scratch: &[u8]) -> usize {
     scratch.len().min(OUT + MAX_AREA)
 }
@@ -104,6 +109,11 @@ fn item_at(buf: &[u8], off: usize) -> &[u8] {
 }
 
 impl ExtSort {
+    /// The next item of the run being written, if one is.
+    fn writing(&self) -> Option<u16> {
+        (self.mem_next & WRITING != 0).then_some(self.mem_next & !WRITING)
+    }
+
     /// A sorter that keeps its runs in the two scratch files `a` and `b`.
     #[must_use]
     pub const fn new(a: FileName, b: FileName) -> ExtSort {
@@ -115,7 +125,6 @@ impl ExtSort {
             used: 0,
             max_item: 0,
             mem_next: 0,
-            writing: None,
             k: 0,
             inp: 0,
             runs: 0,
@@ -194,7 +203,7 @@ impl ExtSort {
     {
         let taken = OUT + usize::from(self.used) + 2 * usize::from(self.n);
         if self.phase != Phase::Collect
-            || (self.writing.is_none() && (self.n == 0 || taken + room <= usable(scratch)))
+            || (self.writing().is_none() && (self.n == 0 || taken + room <= usable(scratch)))
         {
             return Ok(true);
         }
@@ -223,7 +232,7 @@ impl ExtSort {
         }
         let need = ITEM_HDR + item.len();
         let free = len - OUT - usize::from(self.used) - 2 * usize::from(self.n);
-        if free < need + 2 || self.writing.is_some() {
+        if free < need + 2 || self.writing().is_some() {
             while !self.flush_run(store, scratch, cmp)? {}
         }
         let at = OUT + usize::from(self.used);
@@ -262,7 +271,7 @@ impl ExtSort {
         let items = &rest[..usize::from(self.used)];
         // (The output's place and fill are the merge's, not begun yet.)
         let mut fill = usize::from(self.ob);
-        let mut next = match self.writing {
+        let mut next = match self.writing() {
             Some(p) => usize::from(p),
             None => {
                 let mut bytes = 0u32;
@@ -286,13 +295,13 @@ impl ExtSort {
             next += 1;
             if next < n && store.tired() {
                 self.ob = fill as u16;
-                self.writing = Some(next as u16);
+                self.mem_next = WRITING | next as u16;
                 return Ok(false);
             }
         }
         flush(store, file, out, &mut fill, &mut self.out_pos)?;
         self.ob = 0;
-        self.writing = None;
+        self.mem_next = 0;
         self.in_len = self.out_pos;
         self.runs += 1;
         self.n = 0;
@@ -308,7 +317,7 @@ impl ExtSort {
         if self.n == 0 {
             return Ok(true);
         }
-        if self.writing.is_none() {
+        if self.writing().is_none() {
             self.sort_collected(scratch, cmp);
         }
         self.write_run(store, scratch, 0)
@@ -325,7 +334,7 @@ impl ExtSort {
         if self.phase != Phase::Collect {
             return Err(Error::Corrupt);
         }
-        if self.runs == 0 && self.writing.is_none() {
+        if self.runs == 0 && self.writing().is_none() {
             self.sort_collected(scratch, cmp);
             self.mem_next = 0;
             self.phase = Phase::MemDrain;
@@ -612,7 +621,7 @@ impl ExtSort {
         match self.phase {
             Phase::Collect => return self.flush_run(store, scratch, cmp),
             Phase::MemDrain => {
-                let from = usize::from(self.mem_next);
+                let from = usize::from(self.mem_next & !WRITING);
                 if from < usize::from(self.n) {
                     // Sorted already: the rest becomes the only run, read
                     // back by `next` as a one-input final pass.

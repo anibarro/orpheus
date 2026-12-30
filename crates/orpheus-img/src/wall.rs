@@ -101,26 +101,43 @@ pub fn begin<F: CacheFile>(f: &mut F, px: &[u16]) -> Result<Option<Pending>, F::
     if px.len() != SIDE * SIDE {
         return Ok(None);
     }
+    let (p, mut at) = (start(f)?, 0);
+    while !fill(f, p, px, &mut at)? {}
+    Ok(Some(p))
+}
+
+/// [`begin`] in pieces, for the card task, which cannot rest inside a call
+/// (REST-1): the slot, then [`fill`] until it says that all is written.
+pub fn start<F: CacheFile>(f: &mut F) -> Result<Pending, F::Error> {
     let cur = current(f)?;
     let (index, seq) = cur.map_or((0, 1), |c| (1 - c.index, c.seq.wrapping_add(1)));
     let base = u32::from(index) * SLOT;
     // Nothing in this slot from here on (it also makes the file long enough
     // for a write after it).
     f.write_at(base, &[0; 16])?;
-    let mut buf = [0u8; 256];
     let mut at = base + 16;
     for _ in 0..(HEAD as usize - 16) / 16 {
-        f.write_at(at, &buf[..16])?;
+        f.write_at(at, &[0; 16])?;
         at += 16;
     }
-    for c in px.chunks(buf.len() / 2) {
+    Ok(Pending(Slot { index, seq }))
+}
+
+/// The next [`thumb::STEP`](crate::thumb::STEP) bytes of `px` into `p`'s
+/// slot, from pixel `from`, which moves on; true once all are written.
+pub fn fill<F: CacheFile>(f: &mut F, p: Pending, px: &[u16], from: &mut usize) -> Result<bool, F::Error> {
+    let to = px.len().min(*from + crate::thumb::STEP / 2);
+    let mut at = u32::from(p.0.index) * SLOT + HEAD + 2 * *from as u32;
+    let mut buf = [0u8; 256];
+    for c in px.get(*from..to).unwrap_or_default().chunks(buf.len() / 2) {
         for (d, p) in buf.chunks_exact_mut(2).zip(c) {
             d.copy_from_slice(&p.to_le_bytes());
         }
         f.write_at(at, &buf[..2 * c.len()])?;
         at += 2 * c.len() as u32;
     }
-    Ok(Some(Pending(Slot { index, seq })))
+    *from = to;
+    Ok(to >= px.len())
 }
 
 /// The pixels are on the card: they are the wallpaper now.

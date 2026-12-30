@@ -191,6 +191,7 @@ callers = [
     "firmware::audio::seek_to::*",
     # The player's idle loop: the chain's tail when the music ends.
     "*firmware::audio::Apart<firmware::audio::idle::*",
+    "firmware::audio::idle::*", # the same, out of line (REST-1)
 ]
 
 [bin.firmware.cold]

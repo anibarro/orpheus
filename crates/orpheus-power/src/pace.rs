@@ -19,6 +19,62 @@ pub const RUN_US: u32 = 8_000;
 /// cover search).
 pub const REST_US: u32 = 4_000;
 
+/// What the card task is doing: the high byte of the word it keeps in the
+/// executor's account (`executor::doing`; the low byte is its last `mark`).
+/// The count of the longest stretch without thread mode names it, and so
+/// does the log after a watchdog reset (REST-1). From [`job::PLAY`] on, a
+/// loop of sound runs, with rules of its own ([`Share`]).
+pub mod job {
+    pub const IDLE: u32 = 0;
+    pub const LISTS: u32 = 1;
+    pub const BOOKS: u32 = 2;
+    pub const LOGS: u32 = 3;
+    pub const INDEX: u32 = 4;
+    pub const THUMBS: u32 = 5;
+    pub const SPACE: u32 = 6;
+    pub const LIBRARY: u32 = 7;
+    pub const REQUEST: u32 = 8;
+    pub const COMMAND: u32 = 9;
+    pub const PICTURE: u32 = 10;
+    pub const LEAVING: u32 = 11;
+    pub const CARE: u32 = 12;
+    pub const PAUSED: u32 = 13;
+    pub const PLAY: u32 = 0x80;
+    pub const REC: u32 = 0x81;
+    pub const TAPE: u32 = 0x82;
+    pub const SEQ: u32 = 0x83;
+    pub const USB: u32 = 0x84;
+    pub const JACK: u32 = 0x85;
+
+    /// The name of a word's job (for the PC).
+    #[must_use]
+    pub const fn name(word: u32) -> &'static str {
+        match word >> 8 & 0xFF {
+            IDLE => "nothing noted",
+            LISTS => "a listing, playlist, lyrics or games piece",
+            BOOKS => "books",
+            LOGS => "the battery's or the steps' log",
+            INDEX => "a folder's index",
+            THUMBS => "thumbnails",
+            SPACE => "the free space",
+            LIBRARY => "the library's update",
+            REQUEST => "a request of the screen",
+            COMMAND => "a developer command",
+            PICTURE => "a picture",
+            LEAVING => "the card's hand-over",
+            CARE => "card check, caches or format",
+            PAUSED => "work in a pause",
+            PLAY => "playing",
+            REC => "recording",
+            TAPE => "taping",
+            SEQ => "the sequencer",
+            USB => "the USB sound card",
+            JACK => "the jack",
+            _ => "?",
+        }
+    }
+}
+
 /// What the PCM ring must hold, beyond the rest and the piece after it,
 /// for a playback rest to start (µs): the outer loop's part or a card read
 /// that may come first, the rest's late end and the code-cache lines the
@@ -127,12 +183,14 @@ pub const fn may_rest(handler: bool, sync: bool, urgent: bool) -> bool {
     handler && !sync && !urgent
 }
 
-/// The rest before a card transfer when `owed` µs are owed: what pays for
-/// them, about [`REST_US`]. Bounded: this one also runs in the chores of
-/// playback.
+/// The rest before a card transfer (µs), which pays for 9 ms owed. It also
+/// runs in the chores of playback.
+pub const CARD_REST_US: u32 = 5_000;
+
+/// [`CARD_REST_US`] when `owed` µs are owed, if that is due.
 #[must_use]
 pub fn card_rest(owed: u32) -> Option<u32> {
-    (owed >= RUN_US).then(|| (RELOAD_US + owed / PAYS).clamp(REST_US, REST_US * 3 / 2))
+    (owed >= RUN_US).then_some(CARD_REST_US)
 }
 
 /// The rest between two steps of long work outside playback when `owed` µs
@@ -294,8 +352,8 @@ mod tests {
     #[test]
     fn regress_card_work_rests_every_8_ms() {
         assert_eq!(card_rest(RUN_US - 1), None);
-        assert_eq!(card_rest(RUN_US), Some(RELOAD_US + RUN_US / PAYS));
-        assert_eq!(card_rest(u32::MAX), Some(6_000), "bounded: playback's chores rest too");
+        assert_eq!(card_rest(RUN_US), Some(CARD_REST_US));
+        assert_eq!(owed_after(RUN_US, CARD_REST_US, false), 0, "it pays for what made it due");
         assert_eq!(turn_us(RUN_US - 1), None);
         assert_eq!(turn_us(RUN_US), Some(RUN_US));
         assert_eq!(turn_us(u32::MAX), Some(100_000));
@@ -316,6 +374,30 @@ mod tests {
             t += step + gap;
         }
         (most, got)
+    }
+
+    /// Bug (2026-12-30, on the player): the folder with a picture of 9 MB
+    /// ended in a watchdog reset. The decode counted its 8 ms anew after
+    /// every card read, and never got there: 3 ms of decoding, 5 ms of
+    /// reading, for eight seconds. Here the reads' waits of 50 µs count for
+    /// nothing, as in the account.
+    #[test]
+    fn regress_a_decode_that_reads_all_the_time_never_rested() {
+        for (decode, read) in [(3_000, 5_000), (100, 700), (7_900, 0), (1_000, 40_000)] {
+            let (mut now, mut owed, mut rested, mut longest) = (0u32, 0, 0, 0);
+            while now < 8_000_000 {
+                now += decode + read;
+                owed = owed_after(owed + decode + read, 50, false);
+                longest = longest.max(owed);
+                if let Some(us) = turn_us(owed) {
+                    now += us;
+                    rested += us;
+                    owed = owed_after(owed, us, false);
+                }
+            }
+            assert!(longest <= 2 * RUN_US + decode + read, "{longest} us owed");
+            assert!(rested > 8_000_000 / 7, "{rested} us of 8 s for the rest");
+        }
     }
 
     /// Bug (2026-12-30, on the player): three watchdog resets in a week

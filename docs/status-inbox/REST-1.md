@@ -1,0 +1,101 @@
+# REST-1: every loop of the card task gives thread mode its turn (2026-12-30)
+
+Not tried on the player. All times below are of the host model
+(`orpheus_fs::TimedDisk`): a write command takes 0.7 ms (*fast*) or 0.2 s
+(*slow*), a read command 0.4 ms and 0.1 ms a sector; the CPU's own time is not
+in them.
+
+## What was wrong
+
+Three watchdog resets in a week, and a fourth reported while this was written
+(a radio tape's song of 525 s being cut out), have one cause: a loop of the
+card task on the real-time executor beside which thread mode (screen, USB, the
+watchdog's task) gets no turn. There were nine different rests, each with a
+clock of its own, and three of them were too short to help: thread mode needs
+about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
+1.5 ms gives a busy thread mode nothing.
+
+## What is there now
+
+* **One account** (`atj2157_hal::executor`, rule `pace::owed_after`): the run
+  time of the real-time executor, less what thread mode really got. A finished
+  round of the main executor clears it; the first 3 ms of a wait count as run
+  time, each µs after them pays for six.
+* **One helper**, `audio::rest()`: called after every step of a loop. Nothing
+  below 8 ms owed; then as long as owed, 0.1 s at most, ended as soon as
+  thread mode sleeps. Not in a chore of playback (it has a budget).
+  `audio::rest_or_work()`: the same, cut short by a request.
+* **Steps end after two write commands** (`Storage::tired`): nothing can rest
+  inside a synchronous card session, so its length is the longest stretch.
+* **The count**: `rest` answers `rest: held=<ms>/<card ms>/<job> sound=…`: the
+  most owed outside and in loops of sound, the longest single command of the
+  card in it, and what the card task did. `rest clear` starts it again. The
+  card's one command is taken off before the limit is applied: the card in the
+  player takes 1.1 s for a single write now and then, which no rest shortens. After a watchdog reset the log's second line
+  has `mark=… job=…`. `dev suite` fails a journey, `dev soak` (every scenario,
+  `mixed` too) reports `held`, above 500 ms; beside sound above 1,100 ms, as
+  the playback loop's own rule (`HOLD_US`) gives a turn at 1 s owed.
+* **The check** `xtask/src/waits.rs::regress_a_loop_of_card_work_without_a_rest`:
+  a loop in `fw/firmware/src` with a card session, a decoder's or an
+  installer's step needs the helper, or `// RESTS: <who rests>` above it. Nine
+  places came up, five are explained that way. Plain `vol.read(…).await` loops
+  are not asked for: the card rests before each transfer.
+
+## The loops
+
+"Longest" is one stretch without a possible rest, fast / slow card.
+"—": awaited card work, each command on its own.
+
+| Work | Loop | Rest before | Now | Longest |
+|---|---|---|---|---|
+| Pictures full size, thumbnails, covers | `pictures::run` | 8 ms after the last card read (2bea18a3: a quarter of the time) | helper | one decoder step |
+| Embedded cover | `pictures::embedded` | 1.5 ms after 8 ms | helper | one tag step |
+| Folder's cover | `pictures::find_cover` | the card's | the card's, 250 ms in all | — |
+| Thumbnail or cover into the cache | `pictures::store` | none, all at once | steps of 1 KiB, helper | 3 sectors: 2 / 600 ms; a new bucket's index (≤ 3 KiB) 7 sectors: 5 ms / 1.4 s |
+| Keeping the wallpaper | `photos::keep` | none, 32 KiB at once | steps of 1 KiB, helper | 3 sectors: 2 / 600 ms |
+| Wallpaper shown, thumbnails of a page | `photos::wallpaper`, `thumbs`, `build` | as long as worked | helper | reads only |
+| Library update, "Rebuild" | `library::slot` | as long as the step | helper, steps of two writes | @LIB@ |
+| Folder index in the background | `audio::build_slot` | as long as the step | the same | @IDX@ |
+| Folder index of up to 128 entries | `Server::browse` | none: 56 ms / 11.2 s | the same steps, before the listing shows | @IDX@ |
+| Pausing either build | `suspend`, `pause_in` | none | in steps, helper | as above |
+| Abandoned build's files | `clean_orphan` | none, three removals at once | one each, helper | 3 writes: 2 / 600 ms |
+| Listing: focused row of a long folder | `publish_index` | none, all rows | 128 rows a time, helper | reads only |
+| Listing pieces, lyrics, games, playlists | `audio::job_piece` | only playlists' | helper after each | one piece |
+| Up next from an index | `queue_from_index` | none | none, one session | reads only: 75 ms for 3,000 rows |
+| Shuffle all | `build_all_queue`, `library::sample` | as long as 8 entries | helper | one entry; 1 session |
+| Names of queued songs | `audio::name_queue` | none | helper after 8 | reads only |
+| Playlists: play, finish, save | `playlists::queue`, `finish` | a quarter, 200 µs at least | helper; 10 ms while a notice waits | the library's journal, 4 writes: 3 / 800 ms |
+| Books: opening, conversion | `books::run_idle`, `run_paused` | as long as the step | helper | 2 writes: 2 / 400 ms |
+| Deleting a file | `desk` (`To::Bin`), `remove_step` | a quarter; the first piece wrote all that waited in the cache (0.96 s measured on 4aa149d8) | what waits goes first, a sector a piece; helper | 6 writes: 4 ms / 1.2 s |
+| Clear caches | `care::clear` | as long as a file (f0659125) | helper | — |
+| Card check, Format | `care::check`, `format_card` | the card's | the card's | — |
+| Update from the card | `update::install_file` | 1 ms after 4 KiB | helper | one 4 KiB step of the flash |
+| Free space after a power cut | `idle` (`count_step`) | the card's | and the helper | — |
+| Sequencer export, synth's long opening | `seq::export_piece`, `synth::run_steps` | after 4 ms: as long, 1.5 ms | helper | one step |
+| Recordings (header repair, spare room, finishing) | `rec`, `rec/voice` | `pace::Capture`, 1 s | unchanged | — |
+| Tape: cutting out songs, recovery | `tape::card_loop` | `yield_now` only | **open: TAPE-2** (wp/rec) puts the helper in | — |
+| Long tags of a file that plays | `Ring::ahead` chores | playback's budget | unchanged | — |
+
+## What is left
+
+* On the slow card a library or index step is still up to @SLOW@: one scratch
+  file closed and another created (up to 17 single sectors, each a write
+  command). The watchdog waits 5.6 s. Less would need the file system to
+  leave a session in the middle of an operation.
+* The suite's 500 ms are for the card in the player; the slow one of
+  2026-12-30 would fail them in those steps.
+* `LATER` in `xtask/src/waits.rs` leaves out `tape.rs` until TAPE-2 is merged.
+* The measured worst case of the recorder and of playback is allowed 1.1 s,
+  not 500 ms: their rule gives the first turn at 1 s.
+
+## To check on the player
+
+1. `rest clear`, then: the folder with the 9 MB picture; "Clear caches";
+   "Rebuild"; a list made of a big folder; an update from the card; Shuffle
+   all. After each `rest`: `held` below 500.
+2. A folder of 10–128 files never opened before: it shows sorted at once,
+   without the on-disk order flashing up.
+3. The library's update in the background: its time against b0169fb2 (more,
+   shorter steps; the rests are shorter too).
+4. Throughput of `fput` and the card reader against b0169fb2 (the card's own
+   rest now comes only when thread mode is owed one).

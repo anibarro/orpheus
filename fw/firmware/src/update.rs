@@ -426,14 +426,6 @@ async fn details(vol: &mut Vol, i: u8, buf: &mut [u8]) {
     SEQ.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Hand the CPU to thread mode for a moment: the card task runs on the
-/// interrupt executor, and the long hash and NOR loops must not starve the
-/// UI and the watchdog's task.
-async fn breathe() {
-    // WAITS: rest
-    embassy_time::Timer::after_millis(1).await;
-}
-
 /// Bytes read from the card per step.
 const STEP: usize = 4096;
 
@@ -513,7 +505,7 @@ async fn install_file(
         sha.update(&buf[..n]);
         off += n;
         progress(((off as u64 * 1000) / len as u64) as u16);
-        breathe().await;
+        crate::audio::rest().await;
     }
     let digest: [u8; 32] = sha.finalize().into();
     if digest != h.sha256 {
@@ -537,7 +529,7 @@ async fn install_file(
         inst.write(&mut Nor, off as u32, &buf[..n]).map_err(UpdError::from)?;
         off += n;
         progress(inst.permille());
-        breathe().await;
+        crate::audio::rest().await;
     }
     if inst.phase() != Phase::Verifying {
         return Err(UpdError::Damaged);
@@ -547,7 +539,7 @@ async fn install_file(
     set_phase(UpdPhase::Verifying);
     while !inst.verify_step(&mut Nor, &mut buf[..STEP]).map_err(UpdError::from)? {
         progress(inst.permille());
-        breathe().await;
+        crate::audio::rest().await;
     }
     inst.commit(&mut Nor).map_err(UpdError::from)?;
     progress(1000);
@@ -678,6 +670,7 @@ pub fn poll() {
         let mut buf = [0u8; 256];
         let mut done = 0;
         let t0 = atj2157_hal::time::now_us();
+        // RESTS: the USB task (thread mode), at most `POLL_US`.
         while done < POLL_BYTES && atj2157_hal::time::now_us() - t0 < POLL_US {
             match inst.verify_step(&mut Nor, &mut buf) {
                 Ok(true) => break,

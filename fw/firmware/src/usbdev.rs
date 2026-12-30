@@ -355,6 +355,11 @@ impl Target for Fw {
             crate::audio::DSP_ON.store(data == b"dsp on", Ordering::Relaxed);
             return true;
         }
+        // REST-1: how long the card task kept thread mode waiting.
+        if data == b"rest" || data == b"rest clear" {
+            crate::audio::rest_reply(data.len() > 4);
+            return true;
+        }
         if data == b"status" {
             crate::audio::status_reply();
             return true;

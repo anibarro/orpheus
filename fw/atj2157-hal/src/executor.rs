@@ -32,6 +32,11 @@ struct Account {
     polls: AtomicU32,
     /// What the card task is doing ([`doing`]).
     doing: AtomicU32,
+    /// The longest single command of the card since nothing was owed (µs):
+    /// a card may take 1.1 s for one, and no rest shortens that.
+    card: AtomicU32,
+    /// `card` when `most` was found.
+    of: [AtomicU32; 2],
     /// The most ever owed (µs) and what the card task did then: outside
     /// playback, and in it ([`PLAYING`]).
     most: [AtomicU32; 2],
@@ -43,12 +48,15 @@ static ACCOUNT: Account = Account {
     at: AtomicU32::new(0),
     polls: AtomicU32::new(0),
     doing: AtomicU32::new(0),
+    card: AtomicU32::new(0),
+    of: [const { AtomicU32::new(0) }; 2],
     most: [const { AtomicU32::new(0) }; 2],
     then: [const { AtomicU32::new(0) }; 2],
 };
 
-/// Bit of [`doing`]: a file plays (its loop has rules of its own).
-pub const PLAYING: u32 = 1 << 31;
+/// Bit of [`doing`]: a loop of sound runs, with rules of its own
+/// (`pace::job`).
+pub const PLAYING: u32 = orpheus_power::pace::job::PLAY << 8;
 
 /// The card task notes what it does from here on.
 pub fn doing(what: u32) {
@@ -68,11 +76,21 @@ pub fn owed_us() -> u32 {
     ACCOUNT.owed.load(Ordering::Relaxed).saturating_add(run)
 }
 
-/// The most it ever owed (µs) and what the card task did then: outside
-/// playback, and in it. `clear`: counted anew.
-pub fn most_owed(clear: bool) -> [(u32, u32); 2] {
+/// The card answered one command, begun at `from` (low 32 bits of the µs).
+pub fn card_took(from: u32) {
+    let us = crate::time::now_us_raw().wrapping_sub(from);
+    // (Of a card that thread mode uses too: the next stretch clears it.)
+    if us > ACCOUNT.card.load(Ordering::Relaxed) {
+        ACCOUNT.card.store(us, Ordering::Relaxed);
+    }
+}
+
+/// The most it ever owed (µs), the longest single command of the card in
+/// that, and what the card task did then: outside playback, and in it.
+/// `clear`: counted anew.
+pub fn most_owed(clear: bool) -> [[u32; 3]; 2] {
     core::array::from_fn(|i| {
-        let r = (ACCOUNT.most[i].load(Ordering::Relaxed), ACCOUNT.then[i].load(Ordering::Relaxed));
+        let r = [&ACCOUNT.most, &ACCOUNT.of, &ACCOUNT.then].map(|a| a[i].load(Ordering::Relaxed));
         if clear {
             ACCOUNT.most[i].store(0, Ordering::Relaxed);
         }
@@ -91,6 +109,9 @@ fn on_rt() {
     );
     a.owed.store(owed, Ordering::Relaxed);
     a.at.store(t0, Ordering::Relaxed);
+    if owed == 0 {
+        a.card.store(0, Ordering::Relaxed);
+    }
     // SAFETY: called only from the RT line's handler, after `start_rt`.
     unsafe { RT.on_interrupt() };
     // Only this handler writes these, and it does not nest.
@@ -102,10 +123,11 @@ fn on_rt() {
     a.at.store(now, Ordering::Relaxed);
     a.polls.store(polls, Ordering::Relaxed);
     let doing = a.doing.load(Ordering::Relaxed);
-    let i = (doing >> 31) as usize;
+    let i = usize::from(doing & PLAYING != 0);
     if owed > a.most[i].load(Ordering::Relaxed) {
         a.most[i].store(owed, Ordering::Relaxed);
         a.then[i].store(doing, Ordering::Relaxed);
+        a.of[i].store(a.card.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 }
 

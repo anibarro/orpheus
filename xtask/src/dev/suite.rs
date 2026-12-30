@@ -901,9 +901,19 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         );
     }
     let mut results = Vec::new();
+    let mut worst = [player::Held::default(); 2];
+    // REST-1: how long the card task keeps thread mode waiting, by journey.
+    let counts = !sim && player::held(p, true).is_some();
     for j in &js {
         log(&format!("== suite/{}", j.name));
-        let r = run_journey(p, &f, j, &exp, &masks, &homes, &out);
+        let mut r = run_journey(p, &f, j, &exp, &masks, &homes, &out);
+        if counts
+            && r.error.is_none()
+            && let Some(h) = player::held(p, true)
+        {
+            worst = [worst[0].max(h[0]), worst[1].max(h[1])];
+            r.error = player::held_note(h);
+        }
         log(&format!(
             "   {} in {:.1} s{}",
             if r.pass() { "pass" } else { "FAIL" },
@@ -919,6 +929,13 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             notes.push("suite stopped: the player is not at Home".into());
             break;
         }
+    }
+    if counts {
+        notes.push(format!(
+            "thread mode waited for the card task at most {}; beside sound {}",
+            worst[0].text(),
+            worst[1].text()
+        ));
     }
     // Idle Home must not thrash the code cache (2026-11-25: a layout where
     // the settings lookup and its closure shared a line made idle Home

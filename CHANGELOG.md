@@ -225,6 +225,10 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **The player no longer restarts by itself during long card work** (a picture
+  of several MB, clearing the caches, "Rebuild", a slow card): the screen and
+  USB get their turn after every step. (Not yet checked on the player; the
+  radio tape's part follows.)
 - **A setting's name shrank to a letter** beside a long value in the focused
   row (Radio › Region); the value is cut now, and moves.
 - **An alarm or the timer made no sound** while the Recorder or a radio tape

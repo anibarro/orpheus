@@ -49,11 +49,15 @@ fn run_with(seed: u64, count: usize, max_len: usize, scratch_len: usize, every: 
             (0..n).map(|_| (r() % 7) as u8 + b'a').collect()
         })
         .collect();
-    let mut st = MemStore::new();
+    // Every other time the store is tired after each write (REST-1).
+    let mut st = MemStore { tired: seed % 2 == 1, ..MemStore::new() };
     let mut scratch = vec![0u8; scratch_len];
     let mut s = ExtSort::new(FileName::new("x-a.tmp").unwrap(), FileName::new("x-b.tmp").unwrap());
     s.reset(&mut st).unwrap();
     for it in &items {
+        while !s.ready(&mut st, &mut scratch, &cmp, it.len() + 4).unwrap() {
+            maybe_suspend(&mut s, &mut st, &mut scratch, &mut r, every);
+        }
         s.push(&mut st, &mut scratch, it, &cmp).unwrap();
         maybe_suspend(&mut s, &mut st, &mut scratch, &mut r, every);
     }

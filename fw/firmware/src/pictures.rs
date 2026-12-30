@@ -33,17 +33,15 @@ use core::sync::atomic::Ordering;
 use core::task::{Context, Poll};
 
 use atj2157_hal::time;
-use embassy_time::Timer;
 #[cfg(not(feature = "photos"))]
 use orpheus_apps::services::FileRef;
 use orpheus_apps::services::{ArtSize, PicError, PicFormat, PicInfo, PicSource, PicState};
-use orpheus_audio::chore::Pace;
 use orpheus_audio::{ByteSource, SeekSource};
 use orpheus_fs::{DirEntry, File, Locator, OpenMode};
 #[cfg(not(feature = "photos"))]
 use orpheus_img::Orient;
 use orpheus_img::art::{Tee, cover_rank};
-use orpheus_img::thumb::{ART, ART_BIG, CacheFile, CacheKind, ThumbKey, ThumbMeta};
+use orpheus_img::thumb::{ART, ART_BIG, CacheFile, CacheKind, Storing, ThumbKey, ThumbMeta};
 use orpheus_img::{Decoder, Fit, Format, Info, Options, Placement, RowSink, Scaler, Step, Target};
 use orpheus_index::card::spin;
 use orpheus_meta::{MetaStep, Opts, TagReader, Tags};
@@ -269,14 +267,14 @@ pub(crate) async fn run(
     limit_us: u64,
 ) -> Result<(), Stop> {
     let start = time::now_us();
-    let mut pace = Pace::new(start);
     let mut l = atj2157_hal::log::LineBuf::new();
     l.push_str("pic: decode ").push_u32(f.size().min(u64::from(u32::MAX)) as u32).push_str(" B");
     l.emit();
     let mut next_note = start + 1_000_000;
-    // Longest stretch without giving the CPU back (VER-12 soak finding,
-    // 2026-11-25: browsing pictures stalled thread mode for seconds).
-    let mut longest = 0u64;
+    // The most thread mode was owed (VER-12 soak finding, 2026-11-25:
+    // browsing pictures stalled it for seconds; 2026-12-30: a file of 9 MB
+    // reset the player, the rests counted from the last card read).
+    let mut longest = 0u32;
     let mut r = Err(Stop::Img(orpheus_img::Error::Corrupt));
     // Each step does some work or needs data the next fill brings: bounded
     // by the file, the bound only stops a broken decoder.
@@ -321,26 +319,20 @@ pub(crate) async fn run(
             l.push_str("pic: still decoding, ")
                 .push_u32(((time::now_us() - start) / 1000) as u32)
                 .push_str(" ms, longest ")
-                .push_u32((longest / 1000) as u32)
+                .push_u32(longest / 1000)
                 .push_str(" ms");
             l.emit();
         }
-        let now = time::now_us();
-        if let Some(us) = pace.rest_us(now) {
-            longest = longest.max(pace.since(now));
-            // WAITS: rest
-            Timer::after_micros(us).await;
-            pace.rested(time::now_us());
-        }
+        longest = longest.max(atj2157_hal::executor::owed_us());
+        crate::audio::rest().await;
     }
-    longest = longest.max(pace.since(time::now_us()));
     let total = time::now_us() - start;
     if total >= 500_000 || longest >= 50_000 {
         let mut l = atj2157_hal::log::LineBuf::new();
         l.push_str("pic: slow ")
             .push_u32((total / 1000) as u32)
             .push_str(" ms, longest ")
-            .push_u32((longest / 1000) as u32)
+            .push_u32(longest / 1000)
             .push_str(" ms without a yield");
         if let Some(i) = dec.info() {
             l.push_str(", ").push_u32(i.width).push_str("x").push_u32(i.height);
@@ -425,6 +417,7 @@ impl CacheFile for CardFile<'_, '_> {
     fn read_at(&mut self, off: u32, buf: &mut [u8]) -> Result<usize, ()> {
         self.f.set_position(u64::from(off));
         let mut n = 0;
+        // RESTS: the caller, between two steps of the cache.
         while n < buf.len() {
             match spin(self.cx, self.vol.read(self.f, &mut buf[n..])) {
                 Ok(0) => break,
@@ -524,9 +517,18 @@ pub(crate) async fn store(
     px: &[u16],
 ) -> bool {
     let Some(mut f) = open_bucket(vol, kind, key, true).await else { return false };
-    let r =
-        poll_fn(|cx| Poll::Ready(kind.store(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, key, meta, px)))
-            .await;
+    let mut st = Storing::new();
+    let r = loop {
+        let r = poll_fn(|cx| {
+            let c = &mut CardFile { vol: &mut *vol, cx, f: &mut f };
+            Poll::Ready(kind.store_step(c, key, meta, px, &mut st).map_err(|_| ()))
+        })
+        .await;
+        if r != Ok(false) {
+            break r;
+        }
+        crate::audio::rest().await;
+    };
     vol.close(f).await.is_ok() && r.is_ok()
 }
 
@@ -698,7 +700,6 @@ async fn embedded(
     ring.reset(f.size());
     let (reader, rest) = place(arena, || TagReader::new(format, Opts::default()))?;
     let (tags, _) = place(rest, Tags::default)?;
-    let mut t0 = time::now_us();
     for _ in 0..4096 {
         match reader.step(ring, tags) {
             MetaStep::Done => break,
@@ -713,11 +714,7 @@ async fn embedded(
         if tags.picture.is_some_and(|p| p.kind == 3) || player_waiting() {
             break;
         }
-        if time::now_us() - t0 >= 8_000 {
-            // WAITS: rest
-            Timer::after_micros(1_500).await;
-            t0 = time::now_us();
-        }
+        crate::audio::rest().await;
     }
     let _ = vol.close(f).await;
     tags.picture.map(|p| p.at).filter(|at| !at.unsync && at.len > 0 && !player_waiting())

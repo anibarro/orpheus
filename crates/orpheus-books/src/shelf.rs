@@ -748,6 +748,14 @@ struct TextEnd {
 }
 
 impl ConvJob {
+    /// The next step makes one of its files (else it converts).
+    fn makes_files(&self) -> bool {
+        self.end.is_none()
+            && (self.norm.as_ref().is_none_or(|f| f.position() == 0)
+                || self.toc.is_none()
+                || (matches!(self.c, Parse::Epub(_)) && !self.lost && self.tables.iter().any(Option::is_none)))
+    }
+
     /// The text up to the end of the file's sector: the first piece is
     /// shorter by the head, every other one a sector written once (512
     /// bytes from behind the head changed two sectors each).
@@ -1314,7 +1322,9 @@ impl Desk {
     /// let go for it (its memory is the scratch).
     #[must_use]
     pub fn wants_scratch_now(&self, sh: &Shelf) -> bool {
-        self.needs_scratch(sh) && matches!(self.next_kind(sh), Some(Kind::Convert | Kind::Scan))
+        self.needs_scratch(sh)
+            && self.held <= HELD
+            && matches!(self.next_work(sh), Some(Kind::Convert | Kind::Scan))
     }
 
     /// What is left after a step that returned `changed`: work for any
@@ -1341,7 +1351,9 @@ impl Desk {
     #[must_use]
     pub fn next_kind(&self, sh: &Shelf) -> Option<Kind> {
         let k = self.next_work(sh)?;
-        Some(if self.held > HELD { Kind::Write } else { k })
+        // (An EPUB's too, though it waits for the scratch first.)
+        let makes = k == Kind::Convert && matches!(&self.work, Work::Convert(j) if j.makes_files());
+        Some(if self.held > HELD || makes { Kind::Write } else { k })
     }
 
     /// [`Desk::next_kind`] as the volume is now. A chore admitted for a kind
@@ -1713,7 +1725,7 @@ impl Desk {
     fn needs_dirs(&self, sh: &Shelf) -> bool {
         sh.save.is_some()
             || matches!(&self.work, Work::Scan(j) if !j.started)
-            || matches!(&self.work, Work::Convert(j) if matches!(j.c, Parse::None))
+            || matches!(&self.work, Work::Convert(j) if j.norm.is_none())
             || (sh.book.phase == Phase::Ready && !sh.book.complete && self.layout().is_none())
     }
 
@@ -2059,10 +2071,30 @@ impl Desk {
             }
             return true;
         }
+        // Its files, each step one thing: a file made and its head written
+        // load 65 lines of code together (2026-12-30).
+        let Some(norm) = job.norm.as_mut() else {
+            job.norm = vol.open(self.path.file(CACHE_DIR, b.id, "txt"), OpenMode::Create).await.ok();
+            if job.norm.is_none() {
+                b.phase = Phase::Failed;
+                drop_work(&mut self.work, &mut self.orphans);
+            }
+            return true;
+        };
+        if norm.position() == 0 {
+            // The header is written last (complete): zeros until then, on
+            // the card before the text goes over an older one. (An older
+            // file is written over, not truncated: that wrote out the whole
+            // cache and freed its chain in one step. What it still holds
+            // after the new text's end is never read: `text_len`.)
+            let _ = vol.write(norm, &[0u8; NORM_HEADER]).await;
+            self.settle = true;
+            return true;
+        }
         // The contents file in a step of its own, after the text's (both
         // in one step, with the head, were a 46-ms piece while music
         // played: an underrun, BOOK-1/2b).
-        if !matches!(job.c, Parse::None) && job.norm.is_some() && job.toc.is_none() {
+        if job.toc.is_none() {
             job.toc = vol.open(self.path.file(CACHE_DIR, b.id, "toc"), OpenMode::Create).await.ok();
             if job.toc.is_none() {
                 b.phase = Phase::Failed;
@@ -2070,13 +2102,11 @@ impl Desk {
             }
             return true;
         }
-        if matches!(job.c, Parse::Epub(_)) {
-            return self.epub_step(sh, vol, scratch).await;
-        }
+        // What converts the book, in a step of its own: together with the
+        // files it loaded 95 lines of code (2026-12-26).
         if matches!(job.c, Parse::None) {
             if b.format == Format::Epub {
                 begin_epub(&mut job.c, b.src_size);
-                job.tables = [None, None, None];
                 job.out.n = 0;
             } else {
                 // The head: the encoding and (plain text) the line style.
@@ -2087,20 +2117,10 @@ impl Desk {
                 job.eof = n < job.inbuf.len();
                 begin_plain(&mut job.c, b.format, &job.inbuf[..n], job.eof);
             }
-            job.norm = vol.open(self.path.file(CACHE_DIR, b.id, "txt"), OpenMode::Create).await.ok();
-            let Some(norm) = job.norm.as_mut() else {
-                b.phase = Phase::Failed;
-                drop_work(&mut self.work, &mut self.orphans);
-                return true;
-            };
-            // The header is written last (complete): zeros until then, on
-            // the card before the text goes over an older one. (An older
-            // file is written over, not truncated: that wrote out the whole
-            // cache and freed its chain in one step. What it still holds
-            // after the new text's end is never read: `text_len`.)
-            let _ = vol.write(norm, &[0u8; NORM_HEADER]).await;
-            self.settle = true;
             return true;
+        }
+        if matches!(job.c, Parse::Epub(_)) {
+            return self.epub_step(sh, vol, scratch).await;
         }
         let Parse::Plain(c) = &mut job.c else { return false };
         // Feed until the input piece is used or the output must be written.

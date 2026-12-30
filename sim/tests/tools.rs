@@ -3,7 +3,9 @@
 //! indicators, the timer's alert and presets, alarms on their days, once,
 //! snooze, the alert lighting a dark screen.
 
-use orpheus_apps::services::{ClockService, PlayerCmd, PlayerService, RadioRequest, RadioService, ToolsService};
+use orpheus_apps::services::{
+    ClockService, PlayerCmd, PlayerService, RadioRequest, RadioService, ToolsService,
+};
 use orpheus_apps::settings::{SettingId, id};
 use orpheus_apps::tools::{self, Alert, RING_MS, SNOOZE_MS, Sound};
 use orpheus_sim::AppSim;

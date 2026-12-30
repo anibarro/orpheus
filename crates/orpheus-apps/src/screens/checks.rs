@@ -142,7 +142,10 @@ impl CheckScreen {
             let on = self.at == i;
             let r = Rect::new(8, y, w - 16, 20);
             if on {
-                g.fill(r, if self.sounds { g.c(Role::Accent) } else { g.pal.mix(Role::Bg, Role::TextDim, 70) });
+                g.fill(
+                    r,
+                    if self.sounds { g.c(Role::Accent) } else { g.pal.mix(Role::Bg, Role::TextDim, 70) },
+                );
             }
             let c = g.c(match (on, self.sounds) {
                 (true, true) => Role::OnAccent,
@@ -170,8 +173,9 @@ impl CheckScreen {
             g.text(16, y + 10, t.as_str(), FontId::Ui, g.c(Role::Text));
             // Two g to each side (1,024 a g, `orpheus_steps`).
             let half = w - 4 - mid;
-            let len = i16::try_from((i32::from(v) * i32::from(half) / 2048).clamp(-i32::from(half), half.into()))
-                .unwrap_or(0);
+            let len =
+                i16::try_from((i32::from(v) * i32::from(half) / 2048).clamp(-i32::from(half), half.into()))
+                    .unwrap_or(0);
             g.hline(mid - half, y + 16, half * 2, rule);
             g.vline(mid, y + 13, 7, rule);
             g.fill(Rect::new(mid + len.min(0), y + 14, len.abs().max(1), 5), g.c(Role::Accent));

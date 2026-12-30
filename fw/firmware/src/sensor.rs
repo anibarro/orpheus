@@ -451,7 +451,7 @@ pub fn info() -> orpheus_apps::services::StepsInfo {
 /// The last sample, while the sensor is there (Diagnostics › Motion).
 #[must_use]
 #[inline(never)]
-pub fn sample() -> Option<[i16; 3]> {
+pub fn motion() -> Option<[i16; 3]> {
     with(|s| s.present.then_some(s.last))
 }
 

@@ -49,6 +49,7 @@ pub use auth::AuthScreen;
 pub use bluetooth::{BluetoothScreen, BtConnectScreen, BtView, bt_kind_icon, connect_arg, phase_label};
 #[cfg(feature = "books")]
 pub use books::{BookList, BookListScreen, GotoScreen, ReaderScreen};
+use checks::CheckScreen;
 pub use clocks::{
     AlarmDaysScreen, AlertScreen, PICK_ALARM, PICK_TIMER, ToolsScreen, push_days, push_hm, push_hms,
     push_lap, push_stopwatch,
@@ -85,7 +86,6 @@ pub use soundcard::SoundCardScreen;
 pub use steps::{DAY_SHORT, StepsScreen, push_distance, push_energy, push_grouped, steps_hint};
 pub use system::{BootScreen, ChargingScreen, GoodbyeScreen, LockScreen, Notice, NoticeScreen};
 pub use text::TextScreen;
-use checks::CheckScreen;
 pub use update::{MIN_BATTERY as UPDATE_MIN_BATTERY, UpdateScreen};
 
 use orpheus_ui::event::{Event, ServiceEvent};

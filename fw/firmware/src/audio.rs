@@ -4201,7 +4201,7 @@ async fn alert_tone(out: &mut PcmOut) {
             } else {
                 n = (n + 1) % SINE.len();
                 let s = u32::from(SINE.get(n).copied().unwrap_or(0) as u16);
-                s * u32::from(steady & 1) | (s * u32::from(steady >> 1 & 1)) << 16
+                (s * u32::from(steady & 1)) | ((s * u32::from(steady >> 1 & 1)) << 16)
             };
             out.push(s).await;
         }

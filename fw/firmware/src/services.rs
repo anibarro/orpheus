@@ -2763,7 +2763,7 @@ impl SystemService for Fw {
     }
 
     fn motion(&self) -> Option<[i16; 3]> {
-        crate::sensor::sample()
+        crate::sensor::motion()
     }
 
     fn test_tone(&mut self, sides: u8) {

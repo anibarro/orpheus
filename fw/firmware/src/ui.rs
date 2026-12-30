@@ -1229,6 +1229,28 @@ const _: () = assert!(
     orpheus_apps::settings::STORE_KEYS + orpheus_apps::settings::MIN_FREE_STORE_KEYS
         <= orpheus_settings::MAX_KEYS
 );
+
+/// Records an older firmware left under keys this one no longer uses
+/// (`settings::MOVED`, `RETIRED`): read once, their words written, then
+/// removed. Cut in between, the next start does it again.
+#[inline(never)]
+async fn moved_settings(s: &mut Store<NorRegion, 4>, c: &mut orpheus_apps::settings::SettingsCache) {
+    use orpheus_apps::settings::{MOVED, RETIRED};
+    let mut b = [0u8; 8];
+    for &k in MOVED {
+        if let Ok(Some(len)) = s.get(k, &mut b).await {
+            c.load_moved(k, &b[..len.min(8)]);
+        }
+    }
+    for (k, v) in c.take_dirty() {
+        if s.set(k, &v).await.is_err() {
+            return;
+        }
+    }
+    for &k in MOVED.iter().chain(RETIRED) {
+        let _ = s.remove(k).await;
+    }
+}
 static mut UI_CELL: core::mem::MaybeUninit<Ui> = core::mem::MaybeUninit::uninit();
 
 /// Once, from the UI task.
@@ -1415,7 +1437,8 @@ pub async fn ui() {
                 }
             }
         }
-        STORE_KEYS.store(n as u16, core::sync::atomic::Ordering::Relaxed);
+        moved_settings(s, &mut fw.settings).await;
+        STORE_KEYS.store(s.keys().count() as u16, core::sync::atomic::Ordering::Relaxed);
         STORE_CRC.store(crc, core::sync::atomic::Ordering::Relaxed);
     }
     // The radio presets: straight into their static (332 bytes).

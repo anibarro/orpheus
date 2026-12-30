@@ -615,13 +615,9 @@ impl ListScreen {
                     v.push_u32(d.stack_free);
                     v.push_str(" B");
                 });
-                for (tag, s) in (1..).zip([
-                    Str::CheckKeys,
-                    Str::GDisplay,
-                    Str::GSound,
-                    Str::CheckMotion,
-                    Str::CardSpeed,
-                ]) {
+                for (tag, s) in
+                    (1..).zip([Str::CheckKeys, Str::GDisplay, Str::GSound, Str::CheckMotion, Str::CardSpeed])
+                {
                     if let Some(r) = rows.push(l.get(s), tag) {
                         r.acc = Accessory::Chevron;
                     }

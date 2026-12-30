@@ -1701,6 +1701,28 @@ tests = ["sim/tests/settings_matrix.rs::matrix::s0d4b", "sim/tests/tools.rs::an_
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d4b"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d4b"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 
 [[setting]]
+id = "0x0D3D"
+name = "(storage) alarms 1 and 2: days and on, packed"
+scope = "local"
+values = ["bit fields of the settings that name it"]
+default = 7967
+contexts = ["Alarms"]
+oracle = "Not shown: holds the bits of settings that each have their own entry and tests."
+tests = ["crates/orpheus-apps/src/settings.rs::tests::a_setting_moved_into_a_word_keeps_its_value"]
+cover = { "Alarms" = ["crates/orpheus-apps/src/settings.rs::tests::a_setting_moved_into_a_word_keeps_its_value"] }
+
+[[setting]]
+id = "0x0D3E"
+name = "(storage) alarms 3 and 4: days and on, packed"
+scope = "local"
+values = ["bit fields of the settings that name it"]
+default = 96
+contexts = ["Alarms"]
+oracle = "Not shown: holds the bits of settings that each have their own entry and tests."
+tests = ["crates/orpheus-apps/src/settings.rs::tests::a_setting_moved_into_a_word_keeps_its_value"]
+cover = { "Alarms" = ["crates/orpheus-apps/src/settings.rs::tests::a_setting_moved_into_a_word_keeps_its_value"] }
+
+[[setting]]
 id = "0x0D3C"
 name = "(storage) the alarms' sound, packed"
 scope = "local"
@@ -1710,6 +1732,17 @@ contexts = ["Alarms"]
 oracle = "Not shown: holds the bits of Alarm volume, Rising volume and each alarm's Sound; each of those has its own entry and tests."
 tests = ["crates/orpheus-apps/src/settings.rs::tests::alarm_sound_packed"]
 cover = { "Alarms" = ["crates/orpheus-apps/src/settings.rs::tests::alarm_sound_packed"] }
+
+[[setting]]
+id = "0x0D52"
+name = "(storage) the Recorder's small settings, packed"
+scope = "local"
+values = ["bit fields of the settings that name it"]
+default = 20
+contexts = ["Recorder"]
+oracle = "Not shown: holds the bits of settings that each have their own entry and tests."
+tests = ["crates/orpheus-apps/src/settings.rs::tests::a_setting_moved_into_a_word_keeps_its_value"]
+cover = { "Recorder" = ["crates/orpheus-apps/src/settings.rs::tests::a_setting_moved_into_a_word_keeps_its_value"] }
 
 [[setting]]
 id = "0x0D50"

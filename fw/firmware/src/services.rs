@@ -14,8 +14,8 @@ use orpheus_apps::services::{
 };
 use orpheus_apps::services::{
     Bookmark, BrowseFilter, BrowseService, DirId, Entry, FileOp, FileRef, Levels, LibList, LibListing,
-    LibNow, LibRow, LibraryService, LibraryState, Listing, LyricLine, PicReq, PicSource, PicState,
-    PictureService, PlayerCmd, PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
+    LibNow, LibRow, LibraryService, LibraryState, Listing, PicReq, PicSource, PicState, PictureService,
+    PlayerCmd, PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
 };
 use orpheus_apps::services::{BtDevice, BtList, BtPhase, BtRequest, StepsInfo, StepsService, ToolsService};
 use orpheus_apps::services::{DriveInfo, DriveRequest, UsbDriveService, drive_event};
@@ -53,6 +53,8 @@ pub struct Fw {
     /// stays small (it is built on the stack).
     pub browse: &'static mut media::BrowseWin,
     pub text: &'static mut media::TextWin,
+    /// The page of lyrics, while it is what `text` holds.
+    lyrics: crate::lyrics::Shown,
     pub qwin: &'static mut media::QueueWin,
     pub bms: &'static mut media::BmWin,
     pub player: media::PlayerSnap,
@@ -117,6 +119,10 @@ pub struct Fw {
     /// The presets (a static, in their stored form); changed since saved.
     pub presets: &'static mut Presets,
     pub presets_dirty: bool,
+    /// What apps keep over a restart; written by the UI loop.
+    pub kept: orpheus_apps::kept::Kept,
+    /// The queue position whose file Properties shows, and the file.
+    queue_file: (u32, media::Row),
     /// Stopwatch, timer, alarms (UI-5d).
     pub tools: Tools,
     /// An alert paused the music (resumed when it ends).
@@ -273,6 +279,7 @@ impl Fw {
             actions: heapless_queue::Queue::new(),
             browse: UI_BROWSE.take(),
             text: UI_TEXT.take(),
+            lyrics: crate::lyrics::Shown::NONE,
             qwin: UI_QWIN.take(),
             bms: UI_BMS.take(),
             player: media::PlayerSnap::IDLE,
@@ -319,6 +326,8 @@ impl Fw {
             radio_freq_since: 0,
             presets,
             presets_dirty: false,
+            kept: orpheus_apps::kept::Kept::new(),
+            queue_file: (u32::MAX, media::Row::EMPTY),
             tools: Tools::default(),
             alert_paused: false,
             rtc_alarm: None,
@@ -451,10 +460,17 @@ impl Fw {
                 *self.browse = *w;
                 self.wanted.filter(|_| changed)
             }
-            media::tag::TEXT => {
-                if let Some([dir, index, offset, len]) =
-                    atj2157_hal::prof::parcel_take(cs, &mut self.text.buf)
-                {
+            // Both come the same way into the same window; the parcel says
+            // which it is.
+            media::tag::TEXT | media::tag::LYRICS => {
+                let got = atj2157_hal::prof::parcel_take(cs, &mut self.text.buf);
+                if let Some(h) = got.and_then(orpheus_apps::lyrics::Head::from_words) {
+                    // The viewer's text is gone (it asks again); its file
+                    // stays known.
+                    (self.text.offset, self.text.len) = (u32::MAX, 0);
+                    self.lyrics.arrived(h);
+                } else if let Some([dir, index, offset, len]) = got {
+                    self.lyrics.head = None;
                     self.text.file = FileRef { dir, index };
                     self.text.offset = offset;
                     self.text.len = len;
@@ -463,6 +479,7 @@ impl Fw {
             }
             media::tag::QUEUE => {
                 *self.qwin = *media::QWINDOW.borrow(cs).borrow();
+                self.queue_file = *media::QFILE_ROW.borrow(cs).borrow();
                 None
             }
             media::tag::PICTURE => {
@@ -488,6 +505,9 @@ impl Fw {
                 if (ev::NAME_READY..=ev::NAME_FAILED).contains(&value) && !named {
                     return;
                 }
+            }
+            if value == ev::RENAMED {
+                self.lyrics.head = None;
             }
             if matches!(
                 value,
@@ -1004,6 +1024,7 @@ impl SettingsService for Fw {
     }
     fn factory_reset(&mut self) {
         self.settings.reset();
+        self.kept.reset();
         self.setting_to_bt(id::BLUETOOTH);
     }
 }
@@ -1049,6 +1070,15 @@ impl PowerService for Fw {
     }
 }
 
+impl orpheus_apps::services::KeptService for Fw {
+    fn kept(&self) -> &orpheus_apps::kept::Kept {
+        &self.kept
+    }
+    fn kept_mut(&mut self) -> &mut orpheus_apps::kept::Kept {
+        &mut self.kept
+    }
+}
+
 impl ClockService for Fw {
     fn now(&self) -> DateTime {
         let n = atj2157_hal::rtc_clock::now();
@@ -1065,6 +1095,8 @@ impl ClockService for Fw {
         }
     }
     fn set_now(&mut self, t: DateTime) {
+        use orpheus_apps::tools::seconds;
+        self.kept.clock_set(seconds(&self.now()), seconds(&t));
         let _ = atj2157_hal::rtc_clock::set(atj2157_hal::rtc_clock::DateTime {
             year: t.year,
             month: t.month,
@@ -1207,6 +1239,17 @@ pub fn apply_volume(v: u8) {
     atj2157_hal::dac::set_volume(code, code);
 }
 
+fn entry(r: &media::Row) -> Entry<'_> {
+    Entry {
+        name: r.name.as_str(),
+        kind: r.kind,
+        size: r.size,
+        modified: r.modified,
+        file: r.file,
+        child: r.child,
+    }
+}
+
 impl BrowseService for Fw {
     fn browse(&mut self, dir: DirId, filter: BrowseFilter) -> Listing {
         let entry = self.entry_of(dir);
@@ -1228,15 +1271,7 @@ impl BrowseService for Fw {
         self.browse.listing
     }
     fn entry(&self, i: u32) -> Option<Entry<'_>> {
-        let r = self.browse.row(i)?;
-        Some(Entry {
-            name: r.name.as_str(),
-            kind: r.kind,
-            size: r.size,
-            modified: r.modified,
-            file: r.file,
-            child: r.child,
-        })
+        self.browse.row(i).map(entry)
     }
     fn want(&mut self, first: u32, count: u32) {
         self.wanted = Some((first, count));
@@ -1336,6 +1371,7 @@ impl TextService for Fw {
         let size = w.rows[..w.n as usize].iter().find(|r| r.file == f)?.size;
         self.text_size = u32::try_from(size).unwrap_or(u32::MAX);
         *self.text = media::TextWin::EMPTY;
+        self.lyrics.head = None;
         self.text.file = f;
         media::request(media::Req::Text { file: f, offset: 0 });
         Some(self.text_size)
@@ -1408,15 +1444,32 @@ impl PlayerService for Fw {
         let title = self.qwin.title(self.player.qgen, i)?;
         Some(QueueEntry { title, artist: "", duration_ms: 0 })
     }
+    fn queue_file(&self, i: u32) -> Option<Entry<'_>> {
+        (self.queue_file.0 == i).then(|| entry(&self.queue_file.1))
+    }
+    fn want_queue_file(&mut self, i: u32) {
+        // (It takes the place of a window's request: ask for that again.)
+        self.qreq = (u32::MAX, u32::MAX);
+        media::request(media::Req::QueueWin { first: i | media::QFILE });
+    }
     fn want_queue(&mut self, first: u32, count: u32) {
         self.qwant = Some(first.saturating_sub(self.player.queue_pos));
         self.want_rows(first, count);
     }
-    fn lyrics_count(&self) -> u32 {
-        0
+    fn lyrics(&self) -> Option<orpheus_apps::lyrics::View<'_>> {
+        let h = self.lyrics.head.filter(|h| h.file == self.player.file)?;
+        Some(orpheus_apps::lyrics::View::new(h, &self.text.buf))
     }
-    fn lyric(&self, _i: u32) -> Option<LyricLine<'_>> {
-        None
+    fn want_lyrics(&mut self) {
+        let p = &self.player;
+        let (file, ms, duration_ms) = (p.file, p.position_ms, p.duration_ms);
+        if !matches!(p.source, Source::Playing | Source::Paused)
+            || self.lyrics().is_some_and(|v| v.covers(ms, duration_ms))
+        {
+            return;
+        }
+        let track = orpheus_fs::Locator { dir: file.dir, index: file.index };
+        self.lyrics.ask(orpheus_library::lyrics::Ask { track, ms, duration_ms });
     }
     fn levels(&self) -> Levels {
         let (peak, bands) = crate::audio::levels::levels();

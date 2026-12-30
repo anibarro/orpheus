@@ -693,11 +693,14 @@ const SEED_US: [u32; KINDS] = [
     15_000,
     20_000,
     40_000,
+    // lyrics (`crate::lyrics`): 16 folder entries, or a page (2 to 20 reads
+    // of 512 bytes), or a file's tags (at most 16 reads, 12 KiB)
+    20_000,
     // requests: browse, want, text, queue-win, release, image, picture,
     // lib-list, rebuild, drain, sensor, alert, otp, delete, update, games
     // (its first piece, as `job:games`), books (a wake-up while playing),
     // care (only noted for the idle loop while playing), lists (noted: the
-    // work is `job:l…`)
+    // work is `job:l…`), lyrics (noted)
     10_000,
     15_000,
     15_000,
@@ -714,6 +717,7 @@ const SEED_US: [u32; KINDS] = [
     30_000,
     30_000,
     15_000,
+    1_000,
     1_000,
     1_000,
     1_000,

@@ -79,8 +79,8 @@ recording goes on (not yet checked on the player).
 
 An alarm does **not** wake the player from off yet: it rings only while
 the player is on (the screen may be off). The Alarm tab says "Rings only
-while on". Switching the player off also stops the stopwatch and the
-timer.
+while on". Switching the player off stops the timer;
+the stopwatch runs on by the clock, to the second, without its laps.
 
 ## What has been tested
 
@@ -92,5 +92,4 @@ beeps and the backlight flash have **not been checked by a person yet**
 ## Not yet
 
 **In progress**: alarms that wake the player from off, alarms that resume
-music or start the radio, a rising volume, a stopwatch that survives a
-restart.
+music or start the radio, a rising volume.

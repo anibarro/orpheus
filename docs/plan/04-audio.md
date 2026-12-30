@@ -326,7 +326,7 @@ ReplayGain (track/album gain and peak), R128 gains, embedded picture location
 more than they are given.
 
 Lyrics: `.lrc` next to the file (time-tagged, UTF-8 or the tag code page) or
-embedded USLT/`LYRICS`. Album art: embedded picture, else `cover.jpg`,
+embedded USLT/SYLT/`LYRICS` (05 §7.1, GAPS-1). Album art: embedded picture, else `cover.jpg`,
 `folder.jpg`, `front.jpg`, `AlbumArt*.jpg` in the file's directory; decoded
 once to a 56 × 56 RGB565 thumbnail cached under `.orpheus/cache/art/`.
 

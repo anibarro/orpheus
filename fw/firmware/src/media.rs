@@ -112,13 +112,15 @@ pub const FIND_SETS: u32 = 16;
 /// card work's kinds from [`JOB_BOOKS`] on (`crate::books::kind`,
 /// `orpheus_books::shelf::Kind`: writes, the library search, reads, a
 /// conversion piece, a layout piece, the layout's index written).
-pub const JOB_KINDS: usize = JOB_LISTS + 3;
+pub const JOB_KINDS: usize = JOB_LYRICS + 1;
 /// Playlists (`crate::playlists::kind`): reads, writes, their folder made.
 pub const JOB_LISTS: usize = JOB_BOOKS + orpheus_books::shelf::KINDS;
+/// Lyrics (`crate::lyrics`): a few folder entries, a file's tags, a page.
+pub const JOB_LYRICS: usize = JOB_LISTS + 3;
 pub const JOB_BOOKS: usize = 7;
 pub const JOB_NAMES: [&str; JOB_KINDS] = [
     "count", "index", "focus", "rows", "win", "qtitle", "games", "bwrite", "bscan", "bread", "bconv", "blay",
-    "bindex", "lread", "lwrite", "lfolder",
+    "bindex", "lread", "lwrite", "lfolder", "lyrics",
 ];
 const _: () = {
     let n = orpheus_books::shelf::KIND_NAMES;
@@ -155,7 +157,7 @@ pub const LETTER_RUNS: usize = 80;
 pub mod tag {
     #[cfg(feature = "photos")]
     pub use orpheus_apps::services::data::THUMBS;
-    pub use orpheus_apps::services::data::{BROWSE, LIBRARY, PICTURE, QUEUE, TEXT};
+    pub use orpheus_apps::services::data::{BROWSE, LIBRARY, LYRICS, PICTURE, QUEUE, TEXT};
     /// The Authenticator's import file was read or deleted (`OtpJob`).
     pub const OTP: u16 = 0x100;
     /// Playlists: `playlist_event` in the low byte.
@@ -173,7 +175,8 @@ pub enum Req {
     Want { first: u32 },
     /// Text window of `file` from `offset`.
     Text { file: FileRef, offset: u32 },
-    /// Titles of queue positions `first..first + QWIN` (Up next).
+    /// Titles of queue positions `first..first + QWIN` (Up next); with
+    /// [`QFILE`], the file of the position in the other bits.
     QueueWin { first: u32 },
     /// Hand the card to the USB task (stops playback first).
     Release,
@@ -221,6 +224,9 @@ pub enum Req {
     /// Playlists (`crate::playlists`).
     #[cfg_attr(not(feature = "playlists"), allow(dead_code))]
     Lists(ListAsk),
+    /// The Lyrics view wants a page (`crate::lyrics`): noted, the work is a
+    /// job ([`JOB_LYRICS`]).
+    Lyrics(orpheus_library::lyrics::Ask),
     /// The Sequencer's project list and deletions (`crate::audio::seq`).
     #[cfg(feature = "seq")]
     Seq(orpheus_apps::seq::desk::Op),
@@ -232,7 +238,7 @@ pub type ListAsk = crate::playlists::Ask;
 pub type ListAsk = core::convert::Infallible;
 
 /// Request kinds ([`Req::kind`]) and their names for the log.
-pub const REQ_KINDS: usize = 19 + cfg!(feature = "seq") as usize;
+pub const REQ_KINDS: usize = 20 + cfg!(feature = "seq") as usize;
 pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "browse",
     "want",
@@ -253,6 +259,7 @@ pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "books",
     "care",
     "lists",
+    "lyrics",
     #[cfg(feature = "seq")]
     "seq",
 ];
@@ -282,8 +289,9 @@ impl Req {
             Req::Books => 16,
             Req::Care(_) => 17,
             Req::Lists(_) => 18,
+            Req::Lyrics(_) => 19,
             #[cfg(feature = "seq")]
-            Req::Seq(_) => 19,
+            Req::Seq(_) => 20,
         }
     }
 
@@ -806,6 +814,10 @@ pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
     });
 }
 
+/// [`Req::QueueWin`] for [`QFILE_ROW`].
+pub const QFILE: u32 = 1 << 31;
+/// The file of a queue position (`u32::MAX`: none), as a listing's row.
+pub static QFILE_ROW: Mutex<RefCell<(u32, Row)>> = Mutex::new(RefCell::new((u32::MAX, Row::EMPTY)));
 pub static QWINDOW: Mutex<RefCell<QueueWin>> = Mutex::new(RefCell::new(QueueWin::EMPTY));
 pub static BMS: Mutex<RefCell<BmWin>> = Mutex::new(RefCell::new(BmWin::EMPTY));
 /// The letter runs of the current sorted listing (listing generation,
@@ -1150,6 +1162,8 @@ pub struct Server {
     pub folder_art: Option<(u32, Option<crate::pictures::ArtRef>)>,
     /// The music library.
     pub lib: crate::library::LibState,
+    /// Now Playing's lyrics.
+    pub lyrics: orpheus_library::lyrics::Desk,
 }
 
 impl Server {
@@ -1192,6 +1206,7 @@ impl Server {
             art_gen: 0,
             folder_art: None,
             lib: crate::library::LibState::new(),
+            lyrics: orpheus_library::lyrics::Desk::new(),
         }
     }
 
@@ -1263,6 +1278,10 @@ impl Server {
             }
             #[cfg(not(feature = "playlists"))]
             Req::Lists(a) => match a {},
+            Req::Lyrics(a) => {
+                self.lyrics.ask(a);
+                true
+            }
             Req::Browse { dir, entry, filter } => {
                 #[cfg(feature = "playlists")]
                 crate::playlists::hide();
@@ -1365,6 +1384,14 @@ impl Server {
             #[cfg(feature = "seq")]
             Req::Seq(op) => {
                 Own(crate::audio::seq::serve(vol, op, scratch)).await;
+                true
+            }
+            Req::QueueWin { first } if first & QFILE != 0 => {
+                self.qjob = Some((self.qgen, first, 0));
+                if idle {
+                    Own(self.queue_file(vol, first & !QFILE)).await;
+                    self.qjob = None;
+                }
                 true
             }
             Req::QueueWin { first } if idle => {
@@ -1541,12 +1568,13 @@ impl Server {
 
     /// A listing piece is waiting (while a track plays).
     #[must_use]
+    #[inline(always)] // in every pass of the playback loop
     pub fn has_job(&self) -> bool {
         #[cfg(feature = "playlists")]
         if crate::playlists::busy() {
             return true;
         }
-        self.job.is_some() || self.qjob.is_some() || self.games.is_some()
+        self.job.is_some() || self.qjob.is_some() || self.games.is_some() || self.lyrics.busy()
     }
 
     /// The next job is a playlist's work, which may take minutes (a big
@@ -1554,7 +1582,7 @@ impl Server {
     /// aloud and an alert do not wait for its end.
     #[must_use]
     pub fn long_job(&self) -> bool {
-        cfg!(feature = "playlists") && self.job_kind() >= JOB_LISTS
+        cfg!(feature = "playlists") && (JOB_LISTS..JOB_LYRICS).contains(&self.job_kind())
     }
 
     /// The current track's play position.
@@ -1612,6 +1640,7 @@ impl Server {
             return 5;
         }
         match self.job {
+            None if self.lyrics.busy() => JOB_LYRICS,
             #[cfg(feature = "playlists")]
             None if crate::playlists::busy() => JOB_LISTS + crate::playlists::kind(),
             Some(Job::Count { .. }) | None => 0,
@@ -1634,7 +1663,9 @@ impl Server {
             return;
         }
         if let Some((qgen, first, mut mask)) = self.qjob.take() {
-            if qgen == self.qgen {
+            if first & QFILE != 0 {
+                Own(self.queue_file(vol, first & !QFILE)).await;
+            } else if qgen == self.qgen {
                 let mut more = true;
                 while more && crate::audio::piece_left() {
                     (mask, more) = Own(self.queue_title(vol, first, mask)).await;
@@ -1647,6 +1678,7 @@ impl Server {
             return;
         }
         match self.job.take() {
+            None if self.lyrics.busy() => Own(crate::lyrics::step(vol, &mut self.lyrics, mem)).await,
             #[cfg(feature = "playlists")]
             None => Own(crate::playlists::step(vol, self, mem)).await,
             #[cfg(not(feature = "playlists"))]
@@ -2309,6 +2341,19 @@ impl Server {
         });
         let mask = mask | 1 << i;
         (mask, todo & !(1 << i) != 0)
+    }
+
+    /// The file of queue position `pos` (Up next › Properties).
+    async fn queue_file(&mut self, vol: &mut Vol, pos: u32) {
+        let item = self.player.as_ref().filter(|p| pos < p.len()).map(|p| p.item_at(pos));
+        if let Some(&q) = item.and_then(|i| self.queue.get(i as usize)) {
+            let mut e = DirEntry::new();
+            if card::open_item(vol, q, &mut e).await.is_ok() {
+                let row = Self::row(&e);
+                critical_section::with(|cs| *QFILE_ROW.borrow(cs).borrow_mut() = (pos, row));
+                ready(tag::QUEUE);
+            }
+        }
     }
 
     /// The Up next window at `first`, whole (idle: nothing plays).

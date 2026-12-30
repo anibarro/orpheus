@@ -436,6 +436,14 @@ impl Ui {
                     let _ = store.set(orpheus_fm::presets::STORE_KEY, self.fw.presets.bytes()).await;
                 }
             }
+            // The stopwatch, Home's order, USB Drive's last images.
+            while let Some(key) = self.fw.kept.take_dirty() {
+                if session {
+                    SESSION_HELD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                } else {
+                    let _ = store.set(key, self.fw.kept.raw(key)).await;
+                }
+            }
         }
         #[cfg(feature = "meas")]
         self.measuring();
@@ -1423,7 +1431,15 @@ pub async fn ui() {
             }
             _ => *fw.presets = orpheus_fm::Presets::new(),
         }
+        for key in orpheus_apps::kept::KEYS {
+            if let Ok(Some(_)) = s.get(key, fw.kept.raw(key)).await {
+                let crc = STORE_CRC.load(core::sync::atomic::Ordering::Relaxed);
+                let crc = orpheus_proto::hash::crc32_update(crc, fw.kept.raw(key));
+                STORE_CRC.store(crc, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
+    orpheus_apps::tools::restore_watch(fw, now().0);
     fw.init_player();
     fw.bt_boot(bt_last);
     fw.radio_boot();

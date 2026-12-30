@@ -16,6 +16,13 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Lyrics** on the player (not yet checked there): Now Playing's Lyrics view
+  reads an `.lrc` file beside the song or the words in its tags (ID3, FLAC,
+  APE, MP4), of any length; words without times move with the song.
+- **Home's order**: Settings › Display › Home screen › Menu › Move up, Move
+  down. **USB Drive** lists the last three images. **Stopwatch** goes on over
+  a restart. **Up next** › Menu › Properties shows a track's file. (Not yet
+  checked on the player.)
 - **Names typed on the player** (Files, not yet checked on the player):
   Rename… for files, folders, recordings and playlists, New folder… and a name
   for a new playlist, with the on-screen keyboard.
@@ -218,6 +225,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **A setting's name shrank to a letter** beside a long value in the focused
+  row (Radio › Region); the value is cut now, and moves.
 - **An alarm or the timer made no sound** while the Recorder or a radio tape
   ran; only the screen showed it.
 - **The queue plays only the songs that were put into it**: when a queued song
@@ -310,7 +319,7 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - The clock has stopped after some restarts (set it again).
 - Menus are English only on the player; Russian and Japanese run in the
   simulator. CJK file names need the font pack (in progress).
-- Now Playing's Lyrics view is empty on the player.
+- The lyrics of `.kar` files show in the simulator only.
 - Hybrid-mode Opus still causes more flash reads than other codecs.
 
 [Unreleased]: https://github.com/timschmidt/orpheus/commits/main

@@ -62,7 +62,7 @@ impl HomeScreen {
         self.lang = svc.lang();
         let hidden = svc.setting(id::HOME_HIDDEN);
         self.n = 0;
-        for app in App::GRID {
+        for app in svc.kept().home() {
             let shown = app == App::Settings || hidden & (1 << app as u8) == 0;
             if shown && svc.app_available(app) {
                 self.apps[usize::from(self.n)] = app as u8;
@@ -322,9 +322,9 @@ impl<S: Services + ?Sized> Screen<S> for HomeScreen {
             }
             Event::Ui(UiEvent::Menu { id: 1, .. }) => Nav::Push(HOME_APPS, Arg(0)),
             Event::Service(_) => {
-                let before = (self.n, self.lang.code());
+                let before = (self.apps, self.n, self.lang.code());
                 self.load(cx.svc);
-                if before != (self.n, self.lang.code()) {
+                if before != (self.apps, self.n, self.lang.code()) {
                     self.drawn_focus = None;
                     cx.ui.redraw();
                 }

@@ -277,9 +277,9 @@ pub const fn speed_of_opts(opts: u8) -> u16 {
 pub const BT_LAST_KEY: u16 = 0x06F0;
 
 /// Store keys the firmware keeps beside the stored settings: the
-/// Bluetooth address, the radio presets ([`orpheus_fm::presets::STORE_KEY`])
-/// and the [`RETIRED`] keys an older firmware may have left.
-pub const OTHER_STORE_KEYS: usize = 2 + RETIRED.len();
+/// Bluetooth address, the radio presets ([`orpheus_fm::presets::STORE_KEY`]),
+/// what apps keep ([`crate::kept::KEYS`]) and the [`RETIRED`] keys an older firmware may have left.
+pub const OTHER_STORE_KEYS: usize = 2 + crate::kept::KEYS.len() + RETIRED.len();
 
 /// Store keys in use at most: every stored setting and the others.
 pub const STORE_KEYS: usize = STORED + OTHER_STORE_KEYS;
@@ -1551,6 +1551,10 @@ mod tests {
         }
         block_on(s.set(BT_LAST_KEY, &[1, 2, 3, 4, 5, 6])).unwrap();
         block_on(s.set(orpheus_fm::presets::STORE_KEY, &presets)).unwrap();
+        let mut kept = crate::kept::Kept::new();
+        for k in crate::kept::KEYS {
+            block_on(s.set(k, kept.raw(k))).unwrap();
+        }
         assert_eq!(s.indexed(), STORE_KEYS);
         assert!(MAX_KEYS - s.indexed() >= MIN_FREE_STORE_KEYS);
 

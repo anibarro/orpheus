@@ -20,7 +20,8 @@ again (on a card with free space, or after freeing space).
 ## Presenting an image
 
 1. Home › USB Drive › **Images**, then OK on the image. **Choose file…**
-   browses the whole card; other files are shown dimmed.
+   browses the whole card; other files are shown dimmed. The last three
+   images are on the first page too.
 2. Check the options and press OK on **Connect**:
 
 | Row | Meaning |

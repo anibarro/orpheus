@@ -1,7 +1,7 @@
 # Settings
 
-Settings are grouped by topic. Changes apply at once and are kept when the
-player is off. Up and Down move, OK opens or changes, Back goes up a level.
+Changes apply at once and are kept when the player is switched off. Up and
+Down move, OK opens or changes, Back goes up a level.
 
 ![Settings](../shots/app_settings_dark_latin.png)
 
@@ -17,18 +17,19 @@ player is off. Up and Down move, OK opens or changes, Back goes up a level.
 | **Bluetooth** | On/off, device name, reconnect | See [Bluetooth](bluetooth.md). No Output choice: the headphone jack stays on while Bluetooth plays |
 | **Radio** | Region, mono, seek, tapes | [Radio](radio.md), [tapes](tapes.md) |
 | **Recording** | Format, quality, gain, voice start, auto split, monitor, low cut (the microphone) | See [Recorder](recorder.md); monitor is **in progress** |
-| **USB** | On connect (ask, charge only, file transfer, keyboard, last disk image), read-only card, dev channel, keyboard (its layout), keypad digits, Then Enter | Works |
-| **Language** | English; Russian and Japanese | English on the player; the others are **in progress** |
-| **Storage** | Card info, rebuild library, clear caches, check card, format card | Works; a person's check is open ([below](#storage)) |
+| **USB** | On connect (ask, charge only, file transfer, keyboard, last disk image), read-only card, dev channel (the developer connection), keyboard (its layout), keypad digits, Then Enter | Works |
+| **Language** | English; Russian and Japanese | English on the player; the others run in the simulator and are **in progress** on the player |
+| **Storage** | Card info, rebuild library, clear caches, check card, format card | [Below](#storage) |
 | **System** | About, update firmware, diagnostics, factory reset, recovery mode | Works; diagnostics **being checked** |
 | **Accessibility** | Text size, hold delay, key rate (repeat), [screen reader and speech](screen-reader.md) | See [Accessibility](accessibility.md) |
 
 ![Display](../shots/app_display_dark_latin.png)
 
-**Brightness** has the original firmware's levels, 1 to 11 (6 at first).
+**Brightness** has the original firmware's levels, 1 to 11 (6 at first),
+and changes at once.
 
-**Theme**: Dark, Light, Amber, White/black and Black/white
-(high contrast).
+**Theme**: Dark, Light, Amber, and two high-contrast themes, White/black
+and Black/white.
 
 **List roll-around** (on at first): Down on a list's last row goes to
 the first, Up on the first to the last; a held key stops at the end.
@@ -55,9 +56,8 @@ Each stops the music first.
   player makes them again. Your files stay.
 * **Check card**: reads the whole card, changes nothing, and reports any
   problems (then check the card on a computer).
-  A deleted long file's space returns over some seconds; if the player is
-  switched off or connected as a USB drive before that, a card check on a
-  computer gives back the rest. No file is harmed.
+  Deleting a long file frees its space over some seconds. Switched off
+  before that, the rest stays taken until a card check on a computer.
 * **Format card…**: **erases everything on the card** (it asks first);
   FAT32 up to 32 GB, exFAT above. Settings and Authenticator accounts
   stay.
@@ -65,14 +65,14 @@ Each stops the music first.
 ## System
 
 * **About**: version, build, firmware slot, serial number, hardware.
-* **Diagnostics**: uptime and other figures; checks of the keys,
-  display, sound and motion sensor; the card's speed.
+* **Diagnostics**: uptime and other figures; checks of the keys, display,
+  sound, motion sensor and card speed.
 * **Update firmware…**: installs an update file from the card
   ([install](install.md#update)).
-* **Factory reset**: every setting back to its default. The card is
-  not touched.
+* **Factory reset**: every setting back to its default. Music, the library
+  and bookmarks on the card are not touched.
 * **Recovery mode**: restarts into the chip's USB recovery mode, for the
   install tools ([troubleshooting](troubleshooting.md)).
 
-Pressing OK five times on About shows a **Developer** group until the next
-restart (battery logging for tests).
+OK five times on About shows a **Developer** group until the next restart
+(battery logging for tests).

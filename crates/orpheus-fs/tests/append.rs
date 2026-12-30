@@ -104,7 +104,7 @@ fn regress_an_append_filled_gigabytes_with_zeros() {
             // And on from there.
             add(vol, b"er").await;
             assert!(log(vol).await.2.ends_with(b"newer"));
-        })
+        });
     }
 }
 

@@ -27,7 +27,7 @@ use core::task::{Context, Poll};
 
 use orpheus_apps::browse::{EntryKind, FileRef, is_audio_name, natural_cmp};
 use orpheus_apps::services::{LibList, Listing, Pick, playlist, playlist_event};
-use orpheus_fs::{DirEntry, Locator, OpenMode};
+use orpheus_fs::{DirEntry, Locator};
 use orpheus_index::card::spin;
 use orpheus_library::List;
 use orpheus_meta::text::CodePage;

@@ -21,7 +21,8 @@ Host tests, the simulator and the firmware's build and static checks only:
 * **Sizes**, the same tree without and with the feature `names`: resident
   60,096 B both (four small tables and texts were of exactly 8 or 32 bytes
   and one static began as `None`: 02 §3.4), bss +324 B (the name being typed,
-  292 B), worst stack 13,428 B, **margin 11,148 B**.
+  292 B), worst stack 13,436 B, **margin 11,140 B**. With recordings and
+  playlists, on next-image 623b47c3: resident 60,128 B, stack the same.
 * **Random keys on the player** (`dev fuzz-ui`): OK on the name screen becomes
   Back, or the session would make folders and rename files outside
   `/.orpheus/`. A measurement run neither renames nor deletes (`Delete` went

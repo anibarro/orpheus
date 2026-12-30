@@ -1460,7 +1460,7 @@ pub const JA: &[(Str, &str)] = &[
     (PlayQueue, "キュー"),
     (AllSongs, "すべての曲"),
     (AddToPlaylist, "リストへ…"),
-    (NewPlaylist, "新しいプレイリスト"),
+    (NewPlaylist, "新しいリスト"),
     (RemoveFromPlaylist, "リストから削除"),
     (AddedToPlaylist, "プレイリストに追加しました"),
     (AlreadyFavourite, "お気に入りに登録済み"),

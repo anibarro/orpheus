@@ -1761,7 +1761,7 @@ strings! {
     #[cfg(feature = "names")]
     FolderMade = "Folder made",
     #[cfg(feature = "names")]
-    NameNumber = "Hold OK: a number",
+    NameNumber = "Hold OK: numbered",
     #[cfg(feature = "names")]
     NameExists = "This name is taken",
     // The Authenticator's typed accounts and passphrases (OTP-2b, §7.9).

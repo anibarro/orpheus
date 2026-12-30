@@ -101,17 +101,16 @@ and noise, without low-cut and automatic gain:
 FLAC files: music within 0.3 % of the size before, stereo hiss 1.2 % larger.
 ffmpeg decoded 24 files of the new encoder to exactly the samples that went in.
 
-Firmware of 2b5d1555 (default features): resident 59,532 B, `.bss` 140,856 B,
-111 code and 46 rodata pages, stack margin 12,132 B (budget 4,096 B); within
-the budgets, none of which was changed.
+Firmware of b08fdf04 (default features, next-image b0169fb2 merged in): resident
+60,092 B, `.bss` 140,872 B, 111 code and 48 rodata pages, stack margin 11,348 B
+(budget 4,096 B); within the budgets, none of which was changed.
 
-## Checks (2b5d1555)
+## Checks (b08fdf04)
 
-Host tests 332 groups, clippy of the workspace and of the firmware (default and
-all features), golden, settings matrix, firmware build, size, check-resident,
-stack, fmt: pass. `xtask site --check` failed on that commit (recorder.md 647
-words of at most 600); shortened in the commit of this file, passes now. Not
-run: the full gate, fuzzing, coverage, anything on a player.
+Host tests 336 groups, clippy of the workspace and of the firmware (default and
+all features), golden, settings matrix, site, firmware build, size,
+check-resident, stack, fmt: pass. Not run: the full gate, fuzzing, coverage,
+anything on a player.
 
 ## Open
 

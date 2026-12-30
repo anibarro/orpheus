@@ -239,8 +239,14 @@ impl Md {
         if self.front == 1 {
             if eol && (is_rule_of(body, '-') || is_rule_of(body, '.')) {
                 self.front = 2;
+                return;
             }
-            return;
+            // A blank line after the first rule, or a line that is prose:
+            // it was a rule, and this is the text.
+            if (self.lines > 1 || !body.is_empty()) && (indent > 0 || front_matter(body, eol)) {
+                return;
+            }
+            self.front = 2;
         }
         // Fences.
         let fence = body.first().copied().filter(|&f| (f == '`' || f == '~') && body.starts_with(&[f, f, f]));
@@ -391,6 +397,19 @@ impl Md {
 }
 
 /// `line` is `ch` three or more times, spaces between allowed.
+/// Whether a line's beginning (all of it if `eol`) can be front matter:
+/// blank, a list item, a key with its colon, or anything that does not
+/// begin with a word.
+fn front_matter(body: &[char], eol: bool) -> bool {
+    if !body.first().is_some_and(|c| c.is_alphanumeric() || *c == '#') {
+        return true;
+    }
+    match body.iter().position(|&c| is_space(c)) {
+        Some(end) => body[..end].contains(&':'),
+        None => !eol || body.contains(&':'),
+    }
+}
+
 fn is_rule_of(line: &[char], ch: char) -> bool {
     let mut n = 0;
     for &c in line {

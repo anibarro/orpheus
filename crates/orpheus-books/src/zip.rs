@@ -229,16 +229,6 @@ impl Name {
         name_hash(self.as_bytes())
     }
 
-    /// Up to and including the last `/` (the folder of a document).
-    #[must_use]
-    pub fn folder(&self) -> &[u8] {
-        let b = self.as_bytes();
-        match b.iter().rposition(|&c| c == b'/') {
-            Some(i) => &b[..=i],
-            None => &[],
-        }
-    }
-
     /// Ends with `suffix` (ASCII letters folded).
     #[must_use]
     pub fn ends_with(&self, suffix: &[u8]) -> bool {

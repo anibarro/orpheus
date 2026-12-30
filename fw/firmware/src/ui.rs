@@ -1437,7 +1437,9 @@ pub async fn ui() {
                 }
             }
         }
-        moved_settings(s, &mut fw.settings).await;
+        // In a frame and function of its own: once a start, and the task's
+        // poll is `idle-home`'s lines (hot.toml).
+        crate::frame::Own(moved_settings(s, &mut fw.settings)).await;
         STORE_KEYS.store(s.keys().count() as u16, core::sync::atomic::Ordering::Relaxed);
         STORE_CRC.store(crc, core::sync::atomic::Ordering::Relaxed);
     }

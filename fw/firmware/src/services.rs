@@ -129,6 +129,8 @@ pub struct Fw {
     pub alert_paused: bool,
     /// The level an alert has now (0: none) and whether it beeps.
     alert_level: (u8, bool),
+    /// Diagnostics › Sound: when the tone ends (`test_tone`).
+    tone_until: u64,
     /// The RTC alarm as armed (hour, minute); the alarms changed since.
     pub rtc_alarm: Option<(u8, u8)>,
     pub alarms_changed: bool,
@@ -333,6 +335,7 @@ impl Fw {
             tools: Tools::default(),
             alert_paused: false,
             alert_level: (0, false),
+            tone_until: 0,
             rtc_alarm: None,
             alarms_changed: true,
             last_alarm_minute: 0xFF,
@@ -2266,6 +2269,9 @@ impl Fw {
         // the beep, for which music that played pauses and resumes after.
         let sound = orpheus_apps::tools::ring(self, now_ms, self.volume);
         self.alert_volume(sound);
+        if now_ms > self.tone_until {
+            crate::audio::TONE.store(0, Ordering::Relaxed);
+        }
         let ringing = matches!(sound, Sound::Beep(_));
         let sounding = crate::audio::ALERT.load(Ordering::Relaxed);
         if ringing && !sounding {
@@ -2747,6 +2753,22 @@ impl SystemService for Fw {
     /// System › Diagnostics (read-only; VER-13): the same counters as the
     /// developer channel's `status` and `prof`.
     #[inline(never)]
+    fn key_ladders(&self) -> [u16; 2] {
+        let s = yoton_bsp::keys::sample();
+        [s.ladder1, s.ladder2]
+    }
+
+    fn motion(&self) -> Option<[i16; 3]> {
+        crate::sensor::sample()
+    }
+
+    fn test_tone(&mut self, sides: u8) {
+        self.tone_until = embassy_time::Instant::now().as_millis() + services::TONE_MS;
+        if crate::audio::TONE.swap(sides, Ordering::Relaxed) == 0 && sides != 0 {
+            let _ = media::try_request(media::Req::Alert);
+        }
+    }
+
     fn diagnostics(&self) -> orpheus_apps::services::Diagnostics {
         orpheus_apps::services::Diagnostics {
             uptime_s: u32::try_from(embassy_time::Instant::now().as_secs()).unwrap_or(u32::MAX),

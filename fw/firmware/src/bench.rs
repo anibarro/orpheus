@@ -27,7 +27,8 @@ use yoton_bsp::card::Card;
 
 use crate::audio::reply;
 
-const PIECE: usize = 32 * 1024;
+pub const PIECE: usize = 32 * 1024;
+pub const PIECES_A_MIB: u32 = 1024 * 1024 / PIECE as u32;
 const PATH: &str = "/.orpheus/test/bench.bin";
 
 /// Word `i` of piece `k`: never the same twice in a file of ≤ 256 MiB.
@@ -191,28 +192,28 @@ fn kbps(bytes: u64, us: u64) -> u64 {
     bytes * 1000 / us.max(1)
 }
 
-pub async fn card_bench(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
-    #[cfg(feature = "card-late")]
-    if let Some(a) = args.trim_start().strip_prefix("late") {
-        return late(vol, arena, a).await;
+/// What [`pass`] measured.
+pub struct Pass {
+    /// The step that failed.
+    pub failed: Option<&'static [u8]>,
+    /// Microseconds of the writes, then of the reads.
+    us: [u64; 2],
+    /// Words that came back different.
+    pub bad: u32,
+}
+
+impl Pass {
+    /// KB/s of the writes (0) or the reads (1).
+    pub fn rate(&self, pieces: u32, phase: usize) -> u32 {
+        let us = self.us.get(phase).copied().unwrap_or(0);
+        u32::try_from(kbps(u64::from(pieces) * PIECE as u64, us)).unwrap_or(u32::MAX)
     }
-    #[cfg(feature = "card-trace")]
-    if let Some(a) = args.trim_start().strip_prefix("paced") {
-        return paced(vol, arena, a).await;
-    }
-    let mut it = args.split_whitespace();
-    let mib: u32 = it.next().and_then(|a| a.parse().ok()).unwrap_or(8).clamp(1, 256);
-    let hs = it.next() == Some("hs");
-    let delays = it.next().and_then(|t| u8::from_str_radix(t, 16).ok());
-    let Some(buf) = arena.get_mut(..PIECE) else { return };
-    let khz = if hs { vol.device().high_speed(50_000).await.unwrap_or(0) } else { 24_000 };
-    if let Some(d) = delays {
-        Card::set_timing(d);
-    }
-    let pieces = mib * (1024 * 1024 / PIECE as u32);
-    let bytes = u64::from(pieces) * PIECE as u64;
+}
+
+/// `pieces` pieces written to the test file and read back; the file is
+/// removed after (also Diagnostics › Card speed, `crate::care`).
+pub async fn pass(vol: &mut Volume<'static, Card>, buf: &mut [u8], pieces: u32) -> Pass {
     let mut failed: Option<&[u8]> = None;
-    // Microseconds of the writes, then of the reads; words that differ.
     let mut us = [0u64; 2];
     let mut bad = 0u32;
     // One open file: written, rewound, read (each `Volume` call is a
@@ -247,10 +248,33 @@ pub async fn card_bench(vol: &mut Volume<'static, Card>, arena: &mut [u8], args:
         }
         Err(_) => failed = Some(b"create"),
     }
-    let (tw, tr) = (us[0], us[1]);
-    let st = vol.device().stats();
     let _ = vol.remove(PATH).await;
     let _ = vol.flush().await;
+    Pass { failed, us, bad }
+}
+
+pub async fn card_bench(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
+    #[cfg(feature = "card-late")]
+    if let Some(a) = args.trim_start().strip_prefix("late") {
+        return late(vol, arena, a).await;
+    }
+    #[cfg(feature = "card-trace")]
+    if let Some(a) = args.trim_start().strip_prefix("paced") {
+        return paced(vol, arena, a).await;
+    }
+    let mut it = args.split_whitespace();
+    let mib: u32 = it.next().and_then(|a| a.parse().ok()).unwrap_or(8).clamp(1, 256);
+    let hs = it.next() == Some("hs");
+    let delays = it.next().and_then(|t| u8::from_str_radix(t, 16).ok());
+    let Some(buf) = arena.get_mut(..PIECE) else { return };
+    let khz = if hs { vol.device().high_speed(50_000).await.unwrap_or(0) } else { 24_000 };
+    if let Some(d) = delays {
+        Card::set_timing(d);
+    }
+    let pieces = mib * PIECES_A_MIB;
+    let r = pass(vol, buf, pieces).await;
+    let mut failed = r.failed;
+    let st = vol.device().stats();
     if hs && vol.device().reinit().await.is_err() {
         failed = failed.or(Some(b"reinit"));
     }
@@ -266,13 +290,13 @@ pub async fn card_bench(vol: &mut Volume<'static, Card>, arena: &mut [u8], args:
             return;
         }
         w.s(b"bench w=")
-            .u(kbps(bytes, tw))
+            .u(u64::from(r.rate(pieces, 0)))
             .s(b" r=")
-            .u(kbps(bytes, tr))
+            .u(u64::from(r.rate(pieces, 1)))
             .s(b" mib=")
             .u(u64::from(mib))
             .s(b" bad=")
-            .u(u64::from(bad))
+            .u(u64::from(r.bad))
             .s(b" clk=")
             .u(lvl)
             .s(b" sd=")

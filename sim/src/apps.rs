@@ -107,6 +107,8 @@ pub struct HostServices {
     /// The fake accelerometer and the step history (`set:walk=on`,
     /// `set:steps=N`, `set:week=…`, `set:sensor=off`).
     pub steps: FakeSteps,
+    /// Diagnostics › Sound: the sides that sound, until when.
+    tone: (u8, u64),
     /// Stopwatch, timer, alarms (UI-5d).
     pub tools: Tools,
     /// What sounds for the alert, and how loud.
@@ -208,6 +210,12 @@ impl Default for HostServices {
 }
 
 impl HostServices {
+    /// The sides Diagnostics › Sound sounds on now (0 = silent).
+    #[must_use]
+    pub fn test_tone_now(&self) -> u8 {
+        if self.now_ms < self.tone.1 { self.tone.0 } else { 0 }
+    }
+
     /// The services over another card (the browser build's).
     #[must_use]
     pub fn with_media(media: Media) -> Self {
@@ -245,6 +253,7 @@ impl HostServices {
             drain: DrainLog::default(),
             drain_files: 0,
             steps: FakeSteps::default(),
+            tone: (0, 0),
             tools: Tools::default(),
             alert: tools::Sound::None,
             alarm_wake: false,
@@ -822,6 +831,8 @@ impl StorageService for HostServices {
                 }
                 None => o.ok = false,
             },
+            // The firmware measures its card; here the card's word is known.
+            StorageRequest::Speed => (o.dirs, o.files) = (12_340, 20_560),
             StorageRequest::Format => {
                 o.ok = self.media.format_card();
                 self.card = if o.ok { CardState::Ready } else { CardState::Unreadable };
@@ -1249,6 +1260,19 @@ impl SystemService for HostServices {
 
     fn boot_slot(&self) -> Option<BootSlot> {
         self.boot_slot
+    }
+
+    /// As the ladders read with nothing pressed.
+    fn key_ladders(&self) -> [u16; 2] {
+        [1023, 1023]
+    }
+
+    fn motion(&self) -> Option<[i16; 3]> {
+        self.steps.sensor.then_some([-210, 96, 1002])
+    }
+
+    fn test_tone(&mut self, sides: u8) {
+        self.tone = (sides, self.now_ms + services::TONE_MS);
     }
 
     /// Fixed values but the time running (the simulator has no pager,

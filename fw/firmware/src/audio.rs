@@ -355,6 +355,14 @@ pub static PLAYING: AtomicBool = AtomicBool::new(false);
 /// The timer or an alarm rings (UI-5d, set by the UI): the card task
 /// sounds the alert while it is set (`alert_tone`).
 pub static ALERT: AtomicBool = AtomicBool::new(false);
+/// Diagnostics › Sound: the sides [`alert_tone`] gives a steady tone (bit 0
+/// left, bit 1 right) while no alert beeps.
+pub static TONE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Something for [`alert_tone`].
+fn tones() -> bool {
+    ALERT.load(Ordering::Relaxed) || TONE.load(Ordering::Relaxed) != 0
+}
 /// Settings › Sound › Key click (VER-13): the frame of the click the next
 /// output frame gets (`orpheus_dsp::click`), `u32::MAX` while none sounds.
 /// The UI sets it to 0 ([`click`]); the playback loop mixes it into the
@@ -2880,7 +2888,7 @@ async fn pause(
     if crate::sensor::card_due() {
         sensor_flush_rows(vol, spare).await;
     }
-    if ALERT.load(Ordering::Relaxed) {
+    if tones() {
         speech::end_alone();
         alert_tone(out).await;
     }
@@ -3684,7 +3692,7 @@ async fn release(
     // a frame of its own: the worst stack chain is the larger, not both.
     match care {
         Some(StorageRequest::Format) => Apart(crate::care::format(slot, arena)).await,
-        Some(op) => Apart(crate::care::run(slot, op)).await,
+        Some(op) => Apart(crate::care::run(slot, op, arena)).await,
         None => Apart(to_usb(slot, lend, ring, arena)).await,
     }
 }
@@ -4160,7 +4168,7 @@ use orpheus_dsp::alert::SINE;
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
 /// for the card task (it comes back to sound on). At most a minute (the
-/// UI ends the ringing then).
+/// UI ends the ringing then). Without an alert, [`TONE`]'s steady tone.
 #[inline(never)]
 async fn alert_tone(out: &mut PcmOut) {
     let rate = match RATE.load(Ordering::Relaxed) {
@@ -4172,10 +4180,18 @@ async fn alert_tone(out: &mut PcmOut) {
     }
     let mut beeps = Beeps::new(rate);
     let t0 = time::now_us();
-    while ALERT.load(Ordering::Relaxed) && !work_waiting() && time::now_us() - t0 < 61_000_000 {
+    let mut n = 0;
+    while tones() && !work_waiting() && time::now_us() - t0 < 61_000_000 {
+        let steady = if ALERT.load(Ordering::Relaxed) { 0 } else { TONE.load(Ordering::Relaxed) };
         for _ in 0..256 {
-            let s = u32::from(beeps.next() as u16);
-            out.push(s | s << 16).await;
+            let s = if steady == 0 {
+                u32::from(beeps.next() as u16) * 0x1_0001
+            } else {
+                n = (n + 1) % SINE.len();
+                let s = u32::from(SINE.get(n).copied().unwrap_or(0) as u16);
+                s * u32::from(steady & 1) | (s * u32::from(steady >> 1 & 1)) << 16
+            };
+            out.push(s).await;
         }
     }
     out.finish().await;
@@ -5032,7 +5048,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             if crate::sensor::card_due() && !work_waiting() {
                 Apart(sensor_flush(vol, arena, false)).await;
             }
-            if ALERT.load(Ordering::Relaxed) && !work_waiting() {
+            if tones() && !work_waiting() {
                 speech::end_alone();
                 let mut out = PcmOut::new();
                 Apart(alert_tone(&mut out)).await;

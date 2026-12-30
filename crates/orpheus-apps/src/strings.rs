@@ -1862,6 +1862,17 @@ strings! {
     // (The jack is the only way out: no speaker, and not over Bluetooth.)
     AlarmJack = "Headphones only",
     TabMonth = "Month",
+    CheckKeys = "Keys",
+    CheckMotion = "Motion",
+    CheckLeft = "Left",
+    CheckBoth = "Left and right",
+    CheckRight = "Right",
+    CheckHoldBack = "Hold Back to leave",
+    CheckOkTone = "OK tone on/off",
+    CardSpeed = "Card speed",
+    CardWrites = "Write",
+    CardReads = "Read",
+    CardDiffers = "The data came back wrong",
 }
 
 /// Number of strings.

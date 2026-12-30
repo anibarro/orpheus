@@ -1550,8 +1550,9 @@ pub async fn ui() {
         ui.fw.sync_sound_card();
         #[cfg(feature = "remote")]
         ui.fw.sync_remote();
-        // SENS-1 / UI-5c: the Steps app counts while it is open.
-        let steps_open = ui.shell.top_id() == screens::STEPS;
+        // SENS-1 / UI-5c: the Steps app counts while it is open; the motion
+        // check needs the sensor too.
+        let steps_open = matches!(ui.shell.top_id(), screens::STEPS | screens::CHECKS);
         ui.fw.sync_steps(steps_open);
         // UI-5d: an alert lights the screen (keys stay as they were).
         if ui.fw.sync_tools(now().0) == Some(orpheus_apps::services::tools_event::ALERT) {

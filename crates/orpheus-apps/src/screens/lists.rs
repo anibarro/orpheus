@@ -195,6 +195,9 @@ fn rows_visible() -> u32 {
     5
 }
 
+/// Diagnostics › Card speed (the rows before it are the checks').
+const T_SPEED: u16 = 5;
+
 fn info_from(arg: u32) -> Info {
     match arg {
         0 => Info::Battery,
@@ -612,6 +615,17 @@ impl ListScreen {
                     v.push_u32(d.stack_free);
                     v.push_str(" B");
                 });
+                for (tag, s) in (1..).zip([
+                    Str::CheckKeys,
+                    Str::GDisplay,
+                    Str::GSound,
+                    Str::CheckMotion,
+                    Str::CardSpeed,
+                ]) {
+                    if let Some(r) = rows.push(l.get(s), tag) {
+                        r.acc = Accessory::Chevron;
+                    }
+                }
             }
             _ => {
                 add(Str::Version, &|v| {
@@ -751,6 +765,14 @@ impl ListScreen {
                 self.about_ok(cx);
                 Nav::Stay
             }
+            ListKind::Info(Info::Diagnostics) => match tag {
+                0 => Nav::Stay,
+                T_SPEED => {
+                    Self::storage(cx, lang, StorageRequest::Speed);
+                    Nav::Stay
+                }
+                _ => Nav::Push(super::CHECKS, Arg(u32::from(tag))),
+            },
             ListKind::Info(_) => Nav::Stay,
             ListKind::Developer => {
                 self.developer_ok(cx, tag);
@@ -972,6 +994,26 @@ impl ListScreen {
                 }
                 cx.ui.dialog(DialogSpec::info(DLG + 0x40, l.get(title), t.as_str(), l.get(Str::Ok)));
             }
+            Some(StorageRequest::Speed) if o.ok => {
+                let mut t = StrBuf::<96>::new();
+                for (s, n) in [(Str::CardWrites, o.dirs), (Str::CardReads, o.files)] {
+                    if !t.is_empty() {
+                        t.push('\n');
+                    }
+                    t.push_str(l.get(s));
+                    t.push(' ');
+                    t.push_u32(n / 1000);
+                    t.push('.');
+                    t.push_u32(n / 100 % 10);
+                    t.push_str(" MB/s");
+                }
+                if o.problems > 0 {
+                    t.push('\n');
+                    t.push_str(l.get(Str::CardDiffers));
+                }
+                cx.ui.dialog(DialogSpec::info(DLG + 0x40, l.get(Str::CardSpeed), t.as_str(), l.get(Str::Ok)));
+            }
+            Some(StorageRequest::Speed) => cx.ui.toast(l.get(Str::CheckFailed)),
             Some(StorageRequest::Format) if o.ok => cx.ui.toast(l.get(Str::CardFormatted)),
             Some(StorageRequest::Format) => cx.ui.dialog(DialogSpec::info(
                 DLG + 0x40,
@@ -1064,7 +1106,7 @@ impl<S: Services + ?Sized> Screen<S> for ListScreen {
             }
             Event::Service(ref s) => {
                 if let orpheus_ui::event::ServiceEvent::Other { kind: other::STORAGE, .. } = *s
-                    && matches!(self.kind, ListKind::Group(_))
+                    && matches!(self.kind, ListKind::Group(_) | ListKind::Info(Info::Diagnostics))
                 {
                     self.storage_done(cx);
                 }

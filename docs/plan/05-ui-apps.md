@@ -1544,18 +1544,26 @@ picks the card up again; one at a time ("The card is busy"); a toast
   card that is safe to format; relayed by the lead); no automatic test
   formats the player's card.
 
-**System › Diagnostics** is a read-only page (the spec's full list below
-is not built): Uptime, Processor (the core clock now, MHz), Code loads
-(pager line loads since start-up), Audio underruns, Free stack (bytes
-never used). Read when the page opens and on each service event.
+**System › Diagnostics**: Uptime, Processor (the core clock now, MHz), Code
+loads (pager line loads since start-up), Audio underruns, Free stack (bytes
+never used), read when the page opens and on each service event; below them
+the checks (`screens/checks.rs`, GAPS-1):
 
-Diagnostics (also the bring-up aid for workers): key test (shows raw ladder
-values and decoded keys), display test (colour bars, gradients, pixel grid),
-audio test (1 kHz tone left/right, sweep), sensor live view, card speed test
-(sequential read/write MB/s, random read latency), memory and pager statistics
-(free pool, stack high-water mark, faults/s, resident size), clock and power
-state, event list (the last 32 coded events: boot reasons, card errors,
-underruns, faults survived; 02-architecture §8).
+* **Keys**: each key lit while it is down and marked once it was; the two
+  ladders' raw values. Menu and the volume keys are only shown; a held Back
+  leaves.
+* **Display**, full screen, OK or Next: colour bars, four ramps, a pixel
+  grid with a frame at the edge, then white, black, red, green and blue.
+* **Sound**: a tone (1.4 kHz, −12 dBFS) left, on both sides or right, at the
+  player's volume; music and the radio stop for it. The screen renews it
+  every tick, so it ends 0.7 s after the screen is gone.
+* **Motion**: the sensor's axes live, two g to each side; as in the Steps
+  app, steps count while it is open.
+* **Card speed**: 8 MiB written to `/.orpheus/test/bench.bin`, read back,
+  compared and removed (`crate::bench::pass`, as `card bench`).
+
+Not built: a sweep, random read latency, and the event list of
+02-architecture §8 (a log ring already outlives a restart, `xtask dev log`).
 
 **Acceptance**: every setting round-trips through the store; factory reset
 restores defaults and leaves the card untouched; golden images for each group.

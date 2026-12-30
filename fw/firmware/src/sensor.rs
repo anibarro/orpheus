@@ -448,6 +448,13 @@ pub fn info() -> orpheus_apps::services::StepsInfo {
     with(|s| orpheus_apps::services::StepsInfo { sensor: s.present, counting: s.counting, dated: s.dated })
 }
 
+/// The last sample, while the sensor is there (Diagnostics › Motion).
+#[must_use]
+#[inline(never)]
+pub fn sample() -> Option<[i16; 3]> {
+    with(|s| s.present.then_some(s.last))
+}
+
 /// Steps `ago` days before today.
 #[must_use]
 #[inline(never)]

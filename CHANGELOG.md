@@ -16,6 +16,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Diagnostics checks** (not yet checked on the player): keys, display, left
+  and right sound, the motion sensor and the card's speed, in Settings ›
+  System › Diagnostics.
 - **Pictures over music** (not yet checked on the player): while music plays,
   the viewer and its slideshow show the pictures you have looked at before.
 - **Steps: a Month tab** with the last thirty days (not yet checked on the

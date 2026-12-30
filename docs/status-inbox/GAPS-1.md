@@ -131,3 +131,35 @@ adversarial tests over both parts).
 **For the player**: run a slideshow of 10 photos once, play a FLAC, run it
 again: underruns 0; time of a picture's first look before and after
 (`pic:` lines); `dev suite` pictures journeys.
+
+## The alarm's volume stays the alarm's (2026-12-30)
+
+After an alarm nobody stopped, its music or radio plays on at the alarm's
+volume, and the player's own volume is not touched: it returns at a pause, a
+stop, the end of the queue or when something else is started (a folder, a list,
+a bookmark, a station). A volume key goes on from what is heard and is the
+user's. The firmware stores no volume at all (it starts at 12), so nothing of
+the alarm's can outlive a restart. `sim/tests/tools.rs::
+an_alarms_volume_never_becomes_the_users`.
+
+## Item 6: Diagnostics' checks (2026-12-30)
+
+Keys, Display, Sound, Motion, Card speed (05 §7.11); not built: sweep, random
+read latency, the event list. The screen is in the bank `system`.
+
+**For the player**: (a) Keys: each key lights, two at once; the ladder values
+per key are worth writing down. (b) Sound: left is left. (c) Motion: flat on
+the table Z is near 1,000. (d) Card speed against `dev card bench 8`.
+
+## Store keys (2026-12-30)
+
+With every feature the settings store had fewer than 32 of its 192 keys free.
+The alarms' days and on (eight keys) are bits of `0x0D3D`/`0x0D3E` now, the
+Recorder's eight small settings of `0x0D52`. At the start the firmware reads
+the old records once, writes the words and removes the old ones and the four
+retired since November; a removed key's place is given away when a new one
+needs it (`orpheus-settings`), so they no longer count. An older firmware
+started afterwards shows defaults for those sixteen settings.
+
+**For the player**: before the update note the alarms and the Recorder's
+settings, after it they are the same; `test info` shows fewer keys.

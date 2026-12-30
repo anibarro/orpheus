@@ -64,7 +64,8 @@ Each stops the music first.
 ## System
 
 * **About**: version, build, firmware slot, serial number, hardware.
-* **Diagnostics**: uptime, processor clock and other figures, read only.
+* **Diagnostics**: uptime and other figures; checks of the keys,
+  display, sound and motion sensor; the card's speed.
 * **Update firmware…**: installs an update file from the card
   ([install](install.md#update)).
 * **Factory reset**: every setting back to its default. Music, the library

@@ -458,6 +458,42 @@ fn favourites_are_made_and_kept_once() {
     });
 }
 
+/// VER-5, 2026-12-26, found by reading: an entry behind the end of a list
+/// whose exFAT entry says that it is longer than what is valid of it wrote
+/// zeros over the whole gap, gigabytes for a damaged one. A gap a computer
+/// can have left is filled, a larger one refused and the list not touched.
+#[test]
+fn regress_a_list_with_a_gap_was_filled_without_end() {
+    for (gap, filled) in [(64 << 10, true), ((64 << 10) + 1, false), (8 << 20, false)] {
+        let mut c = vec![CacheSlot::EMPTY; 8];
+        let mut vol = mount(image("gap", Fmt::ExFat(4096, 32)), None, &mut c);
+        let mut d = Driver::new(&mut vol, all);
+        let one = locate(d.vol, "/Music/Ann/First/1 One.mp3");
+        let top = locate(d.vol, "/top.mp3");
+        assert_eq!(d.act(From::File(one), To::List(FAVOURITES)), Outcome::Added { list: 0, n: 1 });
+        let old = read(d.vol, FAV).unwrap();
+        let size = old.len() as u64 + gap;
+        block_on(async {
+            d.vol.set_write_prefix(None);
+            let mut f = d.vol.open(FAV, OpenMode::ReadWrite).await.unwrap();
+            d.vol.set_len(&mut f, size).await.unwrap();
+            d.vol.close(f).await.unwrap();
+            d.vol.set_write_prefix(Some("/.orpheus"));
+        });
+        let done = d.act(From::File(top), To::List(FAVOURITES));
+        let f = block_on(d.vol.open(FAV, OpenMode::Read)).unwrap();
+        if filled {
+            assert_eq!(done, Outcome::Added { list: 0, n: 1 });
+            assert_eq!(f.valid_length(), f.size());
+            let is = read(d.vol, FAV).unwrap();
+            assert!(is.starts_with(&old) && is.ends_with("\0\n../top.mp3\n"), "{:?}", &is[is.len() - 20..]);
+        } else {
+            assert_eq!(done, Outcome::Failed, "a gap of {gap}");
+            assert_eq!((f.size(), f.valid_length()), (size, old.len() as u64), "a gap of {gap}");
+        }
+    }
+}
+
 #[test]
 fn lists_are_made_filled_and_deleted() {
     everywhere("lists", |d| {

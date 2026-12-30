@@ -418,7 +418,7 @@ the shared `tests/adversarial.rs`:
 * `sweep(data, skip, head, body)`: the generic table for a format without
   spelled-out fields — cut at every byte of the head and at 64 points
   beyond, every head byte damaged, a 16- and a 32-bit field at every head
-  offset in both byte orders at 0/1/max−1/max — run through the crate's
+  offset in both byte orders at the edge values (since 2026-12-26 also just below 2^32 and at 2^31) — run through the crate's
   fuzz body, so the oracles are the bodies' (§8.1);
 * `config(name, cases)`: the proptest configuration — a fixed seed per
   property (FNV-1a of its name; ChaCha), no forking, shrinking, failures

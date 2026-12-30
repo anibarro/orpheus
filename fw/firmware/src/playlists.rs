@@ -27,7 +27,7 @@ use core::task::{Context, Poll};
 
 use orpheus_apps::browse::{EntryKind, FileRef, is_audio_name, natural_cmp};
 use orpheus_apps::services::{LibList, Listing, Pick, playlist, playlist_event};
-use orpheus_fs::{DirEntry, Locator, OpenMode};
+use orpheus_fs::{DirEntry, Locator};
 use orpheus_index::card::spin;
 use orpheus_library::List;
 use orpheus_meta::text::CodePage;
@@ -648,8 +648,7 @@ fn journal(vol: &mut Vol, cx: &mut Context<'_>, l: Locator, hash: u32) {
     use orpheus_library::journal;
     let mut b = [0u8; journal::FIXED];
     let n = journal::Row::remove(l, hash).encode(&mut b);
-    if let Ok(mut j) = spin(cx, vol.open(journal::PATH, OpenMode::Create)) {
-        j.set_position(j.size());
+    if let Ok(mut j) = spin(cx, vol.open_append(journal::PATH)) {
         let _ = spin(cx, vol.write(&mut j, &b[..n]));
         let _ = spin(cx, vol.close(j));
     }

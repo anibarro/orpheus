@@ -21,6 +21,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::task::Poll;
 
+#[path = "../../../tests/keep.rs"]
+mod kept;
+use kept::keep;
+
 use orpheus_fs::host::{RamDisk, block_on};
 use orpheus_fs::{CacheSlot, DirCursor, DirEntry, MountOptions, OpenMode, Volume, WalkCache};
 use orpheus_index::card::{CardIo, Handles, Mode, Place};
@@ -284,7 +288,7 @@ fn measure_rows_piece() {
             let (warm, _) = piece(&mut vol, &ix, 8, 8, &mut None);
             between_pieces(&mut vol, true);
             let (after, _) = piece(&mut vol, &ix, 16, 8, &mut None);
-            vol.set_walk_cache(Box::leak(Box::new(WalkCache::EMPTY)));
+            vol.set_walk_cache(keep(Box::new(WalkCache::EMPTY)));
             between_pieces(&mut vol, false);
             let (lost, _) = piece(&mut vol, &ix, 16, 8, &mut None);
             // From the kept place.
@@ -292,7 +296,7 @@ fn measure_rows_piece() {
             piece(&mut vol, &ix, 0, 8, &mut at);
             between_pieces(&mut vol, true);
             let (kept, _) = piece(&mut vol, &ix, 8, 8, &mut at);
-            vol.set_walk_cache(Box::leak(Box::new(WalkCache::EMPTY)));
+            vol.set_walk_cache(keep(Box::new(WalkCache::EMPTY)));
             between_pieces(&mut vol, false);
             let (kept_lost, _) = piece(&mut vol, &ix, 16, 8, &mut at);
             println!(
@@ -327,7 +331,7 @@ fn regress_later_rows_pieces_do_no_path_lookup() {
         for k in 1..6u32 {
             between_pieces(&mut vol, true);
             if k % 2 == 0 {
-                vol.set_walk_cache(Box::leak(Box::new(WalkCache::EMPTY)));
+                vol.set_walk_cache(keep(Box::new(WalkCache::EMPTY)));
             }
             let (p, names) = piece(&mut vol, &ix, 8 * k, 8, &mut at);
             assert_eq!(names, expected(8 * k as usize, 8), "piece {k}");

@@ -1303,7 +1303,9 @@ Requirements:
   two names on one file for a moment, marked so that freeing one cannot harm
   the other, and never none (since 2026-12-26; `orpheus-fs` README); a small
   file that holds something of the user's is replaced whole with
-  `Volume::save` (old or new after a cut, never `OpenMode::Truncate`); exFAT
+  `Volume::save` (old or new after a cut, never `OpenMode::Truncate`); the
+  player's logs grow through `Volume::open_append`, which never fills the gap
+  a damaged exFAT entry claims and frees nothing behind it; exFAT
   allocation bitmap likewise; the dirty flag / volume flags handled per spec;
   everything flushed before USB storage mode hands the card to the host and
   before power-off.

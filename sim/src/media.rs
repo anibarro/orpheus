@@ -925,8 +925,7 @@ impl Media {
             );
             let n = row.encode(&mut b);
             let vol = self.vol.as_mut().expect("mounted");
-            if let Ok(mut j) = block_on(vol.open(orpheus_library::journal::PATH, OpenMode::Create)) {
-                j.set_position(j.size());
+            if let Ok(mut j) = block_on(vol.open_append(orpheus_library::journal::PATH)) {
                 let _ = block_on(vol.write(&mut j, &b[..n]));
                 let _ = block_on(vol.close(j));
             }

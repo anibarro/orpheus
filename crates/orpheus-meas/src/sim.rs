@@ -4,7 +4,6 @@
 //! `fw/firmware/src/meas.rs` does it. It notes what it was asked and what
 //! would have sounded.
 
-use std::boxed::Box;
 use std::collections::BTreeMap;
 use std::string::{String, ToString};
 use std::vec;
@@ -14,6 +13,10 @@ use orpheus_fs::host::{FaultyDisk, RamDisk, block_on};
 use orpheus_fs::{CacheSlot, MountOptions, OpenMode, SECTOR_SIZE, Volume};
 use orpheus_input::Key;
 use orpheus_power::clock::Level;
+
+#[path = "../../../tests/keep.rs"]
+mod kept;
+use kept::keep;
 
 use crate::card::{self, Path, Unusable};
 use crate::engine::{Engine, NotArmed, Now, Player, Sound, Work};
@@ -162,7 +165,7 @@ pub fn card(mib: usize) -> RamDisk {
 /// Mount as the firmware does: writes only under `/.orpheus`.
 #[must_use]
 pub fn mount(d: Disk) -> Volume<'static, Disk> {
-    let cache = Box::leak(vec![CacheSlot::EMPTY; 8].into_boxed_slice());
+    let cache = keep(vec![CacheSlot::EMPTY; 8].into_boxed_slice());
     let o = MountOptions { write_prefix: Some("/.orpheus"), ..MountOptions::default() };
     block_on(Volume::mount(d, cache, o)).expect("mount")
 }

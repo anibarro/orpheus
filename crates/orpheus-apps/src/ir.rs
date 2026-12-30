@@ -433,7 +433,8 @@ pub mod card {
         .ok_or(IrError::Full)?;
         let _ = vol.create_dir("/.orpheus").await;
         let _ = vol.create_dir("/.orpheus/ir").await;
-        let mut f = vol.open(FAVOURITES, OpenMode::Create).await.map_err(|_| IrError::Card)?;
+        let mut f = vol.open_append(FAVOURITES).await.map_err(|_| IrError::Card)?;
+        f.set_position(0);
         let (there, lines) = look(vol, &mut f, line).await?;
         let r = if there {
             Err(IrError::There)
@@ -662,6 +663,36 @@ mod tests {
             card::run(&mut vol, &mut st, IrRequest::Open(Source::File(1))).await;
             assert_eq!((st.title(), st.deck.remote().buttons().len()), ("b", 1));
         });
+    }
+
+    /// VER-5, 2026-12-26, found by reading: with a damaged exFAT entry that
+    /// says the favourites are longer than what is valid of them, adding one
+    /// filled the gap with zeros (`Volume::open_append`).
+    #[test]
+    fn regress_a_favourite_was_added_behind_a_gap() {
+        let mut slots = [CacheSlot::EMPTY; 8];
+        let mut disk = RamDisk::new(64 * 1024);
+        let mut buf = std::vec![[0u8; SECTOR_SIZE]; 16];
+        block_on(orpheus_fs::format::format(&mut disk, Some(orpheus_fs::FsKind::ExFat), 1, &mut buf))
+            .unwrap();
+        let opts = MountOptions { read_only: false, write_prefix: None, partition: None };
+        let mut vol = block_on(Volume::mount(disk, &mut slots, opts)).unwrap();
+        let mut st = std::boxed::Box::new(IrState::new());
+        block_on(async {
+            for r in [IrRequest::Open(Source::BuiltIn(1)), IrRequest::Add(0)] {
+                card::run(&mut vol, &mut st, r).await;
+                assert_eq!(st.result, Some(Ok(())));
+            }
+            let mut f = vol.open(FAVOURITES, OpenMode::ReadWrite).await.unwrap();
+            vol.set_len(&mut f, 8 << 20).await.unwrap();
+            vol.close(f).await.unwrap();
+            card::run(&mut vol, &mut st, IrRequest::Add(0)).await;
+            assert_eq!(st.result, Some(Err(IrError::There)), "the lines are still read from the first on");
+            card::run(&mut vol, &mut st, IrRequest::Add(1)).await;
+            assert_eq!(st.result, Some(Ok(())));
+            card::run(&mut vol, &mut st, IrRequest::Open(Source::Favourites)).await;
+        });
+        assert_eq!(st.deck.text(), "Power · TV · LG = nec 4 8\nMute · TV · LG = nec 4 9\n".as_bytes());
     }
 
     /// Bug (2026-12-26, JACK-2): removing a favourite deleted the file and

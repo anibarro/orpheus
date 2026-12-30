@@ -47,6 +47,7 @@ const PAGES: &[(&str, &str)] = &[
     ("media_files", "files"),
     ("media_np", "now-playing"),
     ("media_text", "files"),
+    ("names", "files"),
     ("photos", "pictures"),
     ("pictures", "pictures"),
     ("playlist", "music"),

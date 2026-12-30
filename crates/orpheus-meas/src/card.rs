@@ -109,9 +109,8 @@ pub async fn prepare<D: BlockDevice>(vol: &mut Volume<'_, D>, run: u16) -> Resul
 /// full or gone (part of it may be there).
 pub async fn append<D: BlockDevice>(vol: &mut Volume<'_, D>, run: u16, data: &[u8]) -> bool {
     vol.set_write_prefix(Some(DIR));
-    let ok = match vol.open(Path::log(run).as_str(), OpenMode::Create).await {
+    let ok = match vol.open_append(Path::log(run).as_str()).await {
         Ok(mut f) => {
-            f.set_position(f.size());
             let wrote = vol.write(&mut f, data).await.is_ok();
             vol.close(f).await.is_ok() && wrote && vol.flush().await.is_ok()
         }

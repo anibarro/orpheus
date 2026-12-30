@@ -166,6 +166,13 @@ pub struct ExtentIter {
     next_idx: u32,
 }
 
+/// How much of `left` bytes goes into a sector from byte `at` on. Compared
+/// as 64 bits: a `usize` of the player has 32, and what is left of a gap
+/// can be 4 GiB.
+fn in_sector(at: usize, left: u64) -> usize {
+    left.min(SECTOR_SIZE as u64 - at as u64) as usize
+}
+
 impl<D: BlockDevice> Volume<'_, D> {
     /// Open a file by path.
     pub async fn open(&mut self, path: &str, mode: OpenMode) -> Result<File, D::Error> {
@@ -425,7 +432,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                 self.dev.read(lba, chunks).await.map_err(Error::Io)?;
                 len
             } else {
-                let m = (512 - byte).min(lim as usize);
+                let m = in_sector(byte, lim);
                 let i = self.cache.load(&mut self.dev, lba, Kind::Data, false).await?;
                 buf[done..done + m].copy_from_slice(&self.cache.data(i)[byte..byte + m]);
                 m
@@ -488,7 +495,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                 self.cache.invalidate_range(lba, k);
                 u64::from(k) * 512
             } else {
-                let m = (512 - byte).min(rem as usize);
+                let m = in_sector(byte, rem);
                 let fresh = pos - byte as u64 >= f.valid;
                 let i = self.cache.load(&mut self.dev, lba, Kind::Data, fresh).await?;
                 let s = self.cache.data_mut(i);
@@ -598,6 +605,32 @@ impl<D: BlockDevice> Volume<'_, D> {
     /// those of [`Volume::reserve`] if the length does not change. exFAT extends by allocation only (the new range
     /// reads as zeros through the valid-data length); FAT zero-fills.
     pub async fn set_len(&mut self, f: &mut File, len: u64) -> Result<(), D::Error> {
+        self.resize(f, len, true).await
+    }
+
+    /// Open a file to add to its end, creating it empty if missing.
+    ///
+    /// For the player's own logs. On exFAT a file can be longer than what
+    /// was ever written of it (its valid-data length); the player's logs
+    /// never are, so such an entry is damaged or another system's. The file
+    /// then ends where its content does, and that is where the next write
+    /// goes: filling a gap of gigabytes with zeros would hold the card for
+    /// minutes. The clusters behind are not freed: by a damaged length they
+    /// may be other files' (at worst they stay marked used until a file
+    /// system check). FAT has no such length.
+    pub async fn open_append(&mut self, path: &str) -> Result<File, D::Error> {
+        let mut f = self.open(path, OpenMode::Create).await?;
+        if f.valid < f.size {
+            let end = f.valid;
+            self.resize(&mut f, end, false).await?;
+        }
+        f.pos = f.size;
+        Ok(f)
+    }
+
+    /// [`Volume::set_len`]; without `free` a shorter file's last clusters
+    /// stay marked used.
+    async fn resize(&mut self, f: &mut File, len: u64, free: bool) -> Result<(), D::Error> {
         if f.flags & WRITE == 0 {
             return Err(Error::ReadOnly);
         }
@@ -671,6 +704,9 @@ impl<D: BlockDevice> Volume<'_, D> {
             // The new end on the card before any of the tail is free: the
             // two can be in different FAT sectors, written in either order.
             self.fat_sync(last).await?;
+        }
+        if !free {
+            return Ok(());
         }
         if contig {
             self.free_chain(tail, Some(old - keep)).await?;
@@ -889,6 +925,23 @@ mod tests {
         fn sector_count(&self) -> u32 {
             0
         }
+    }
+
+    /// VER-5, 2026-12-26: writing far behind a file's valid end on exFAT
+    /// fills the gap with zeros; begun inside a sector with exactly 4 GiB
+    /// (or a multiple) left, the length taken as `usize` was 0 on the
+    /// player, and the loop never went on. Found by reading. Without the fix
+    /// it fails where `usize` has 32 bits (i686, 07 §3.5), not on a 64-bit
+    /// host.
+    #[test]
+    fn regress_a_gap_of_4_gib_was_filled_for_ever() {
+        for left in [1 << 32, (1 << 32) + 1, 3 << 32, u64::MAX] {
+            assert_eq!(in_sector(100, left), 412, "{left:#x}");
+        }
+        assert_eq!(
+            (in_sector(0, 511), in_sector(500, 12), in_sector(500, 13), in_sector(511, 0)),
+            (511, 12, 12, 0)
+        );
     }
 
     /// RAM figures quoted in the README (host build; pointers are 8 bytes

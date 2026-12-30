@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-const SG_IO: libc::c_ulong = 0x2285;
+const SG_IO: libc::Ioctl = 0x2285;
 const SG_DXFER_NONE: libc::c_int = -1;
 const SG_DXFER_FROM_DEV: libc::c_int = -3;
 

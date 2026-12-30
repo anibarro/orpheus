@@ -319,7 +319,7 @@ the clock and may fall back to 1.5×.
 One parser crate (`orpheus-audio::meta`), bounded output (each field truncated
 to 127 bytes UTF-8): ID3v1, ID3v2.2/2.3/2.4 (Latin-1 with configurable code
 page, UTF-16, UTF-8, unsynchronisation, compressed frames skipped), APEv2,
-Vorbis comments, FLAC metadata blocks, MP4 `ilst`, WAV `LIST/INFO`. Fields:
+Vorbis comments, FLAC metadata blocks, MP4 `ilst`, WAV `LIST/INFO` (UTF-8 if it is valid, else the code page). Fields:
 title, artist, album, album artist, genre, year, track, disc, duration,
 ReplayGain (track/album gain and peak), R128 gains, embedded picture location
 (offset and length only), lyrics location. Parsers are fuzzed and never read
@@ -783,6 +783,15 @@ and index rows store locators; exported playlists store paths.
   (an older library is rebuilt). Only `find_song` reads the journal; the
   other queries see a tape after the update the tape asks for when it
   ends.
+* **Damage** (VER-2, 2026-12-26; host): a card with faults still gets a
+  library. A music file that cannot be read is listed by its file name and
+  read again by the next update; of a folder with a broken cluster chain,
+  what comes before the break is listed. If the old library turns out to be
+  damaged or unreadable during an update, everything is read anew. A storage
+  error while a *folder* is read ends the build, and the old library stays.
+  The queue of folders ends at 2 MiB, so folders that contain each other
+  cannot fill the card. An update asked for while one runs is done after it
+  (`Wanted`).
 
 ### 6.5 Queue and shuffle
 
@@ -800,8 +809,9 @@ An item whose entry is free or has another name is passed over with the
 notice "Song not found", in Up next it is "?", and it does not go into a playlist
 made from the queue. Names come from where the item comes from (folder,
 library, playlist); an item added from a file's menu, and the rest of a
-folder with more than 256 songs, get theirs before the queue is saved, or
-when the file is deleted on the player. `queue.bin` (`YQU2`) holds the
+folder with more than 256 songs, get theirs from the card in the next pause,
+before the card goes to a computer or the player goes off, or when the file
+is deleted on the player; not before the first song (up to 560 sectors). `queue.bin` (`YQU2`) holds the
 names; the older `YQU1` is read, its items without names.
 
 ### 6.6 Playlists

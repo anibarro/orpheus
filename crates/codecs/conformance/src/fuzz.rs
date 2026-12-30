@@ -222,12 +222,12 @@ fn meta_of(format: Format, sel: u8, file: &[u8]) {
     let mut continues = 0usize;
     for _ in 0..drive::budget(file.len()) {
         match r.step(&mut src, &mut tags) {
-            Ok(MetaStep::Done) | Err(_) => return,
-            Ok(MetaStep::Continue) => {
+            MetaStep::Done => return,
+            MetaStep::Continue => {
                 continues += 1;
                 assert!(continues <= file.len() + 16, "tag reader spins");
             }
-            Ok(MetaStep::NeedData(n)) => {
+            MetaStep::NeedData(n) => {
                 assert!(n > src.available() && !src.at_end(), "tag reader NeedData contract");
                 if chunk == 0 { src.refill() } else { src.trickle(chunk) }
             }

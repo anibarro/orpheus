@@ -80,6 +80,9 @@ pub mod journal;
 pub mod lyrics;
 mod query;
 pub mod song;
+mod wanted;
+
+pub use wanted::Wanted;
 
 pub use build::{Builder, Config, MIN_SCRATCH, Progress, ScanStats, Suspended};
 pub use collate::{sort_name, strip_article};

@@ -214,6 +214,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **An alarm or the timer made no sound** while the Recorder or a radio tape
+  ran; only the screen showed it.
 - **The queue plays only the songs that were put into it**: when a queued song
   was deleted and a new file (a tape, a recording) took its place on the card,
   the queue played that file. The song is passed over now, and the player says
@@ -296,8 +298,7 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   the end counts them ("Saved · Gaps: 2").
 - Recording as FLAC could restart the player. The fix is in the code, not yet
   on the player.
-- An alarm or the timer makes no sound while the Recorder records or a radio
-  tape runs; only the screen shows it.
+- An alarm or the timer is silent when the player's volume is 0.
 - A short gap (about a tenth of a second) when a track runs into an `.m4a`
   file.
 - A faint regular ticking in wired headphones (AU-0b), also heard with the

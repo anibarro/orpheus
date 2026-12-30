@@ -158,6 +158,8 @@ pub(crate) mod speech {
         core::future::pending().await
     }
 }
+/// The alert beside the recorder and the tape (REC-FIX).
+pub(crate) mod alarm;
 /// The games' sound effects (GAME-SND).
 #[cfg(feature = "game-sound")]
 pub mod effects;
@@ -2818,6 +2820,7 @@ async fn pause(
         }
         stats_set(0xFFF, if faded { orpheus_dsp::PAUSE_FADE_MS } else { 0 });
         media::player_changed(|p| p.source = Source::Paused);
+        Apart(name_queue(vol, srv, true)).await;
         Apart(save_store(vol, srv, spare)).await;
     }
     // TTS-3: the screen reader alone while paused (Music while speaking
@@ -4116,37 +4119,8 @@ async fn trace_write(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
 
 // ------------------------------------------------------------ alert tone
 
-/// 2 kHz sine, one period in 32 steps, −12 dBFS.
-static SINE: [i16; 32] = [
-    0, 1561, 3062, 4445, 5657, 6652, 7391, 7846, 8000, 7846, 7391, 6652, 5657, 4445, 3062, 1561, 0, -1561,
-    -3062, -4445, -5657, -6652, -7391, -7846, -8000, -7846, -7391, -6652, -5657, -4445, -3062, -1561,
-];
-
-/// The alert's sound at `rate`: four 100 ms beeps of 2 kHz, 100 ms apart,
-/// every 1.2 s.
-pub(crate) struct Beeps {
-    step: u32,
-    beep: u32,
-    cycle: u32,
-    phase: u32,
-    n: u32,
-}
-
-impl Beeps {
-    pub(crate) fn new(rate: u32) -> Beeps {
-        let step = ((2000u64 << 32) / u64::from(rate.max(1))) as u32;
-        Beeps { step, beep: (rate / 10).max(1), cycle: (rate * 6 / 5).max(1), phase: 0, n: 0 }
-    }
-
-    pub(crate) fn next(&mut self) -> i16 {
-        let t = self.n % self.cycle;
-        let on = t < 8 * self.beep && (t / self.beep) % 2 == 0;
-        let v = if on { SINE.get((self.phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
-        self.phase = self.phase.wrapping_add(self.step);
-        self.n = self.n.wrapping_add(1);
-        v
-    }
-}
+pub(crate) use orpheus_dsp::alert::Beeps;
+use orpheus_dsp::alert::SINE;
 
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
@@ -4203,19 +4177,38 @@ fn name_now(vol: &mut Volume<'static, Card>, cx: &mut core::task::Context<'_>, s
     orpheus_index::card::spin(cx, card::name_items(vol, some));
 }
 
-/// Write the queue to `/.orpheus/queue.bin` (encoded in `arena`, free
-/// decoder-arena memory: 2,580 bytes for 256 items); items added by their
-/// entry alone get their names first. True if written.
-async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut Server) -> bool {
-    mark(12);
+/// Queue items known by their entry alone get their names from the card
+/// (the queue is to be saved then). Not before a song starts: up to 560
+/// sectors for a folder of 2,000 songs (`what_the_names_of_a_long_folder_cost`
+/// in `orpheus-player`), but in a pause (`yields`: a request comes first) and
+/// before a computer may change the card. Until then only the player itself
+/// deletes files, which gives the item its name (`Server::file_gone`).
+async fn name_queue(vol: &mut Volume<'static, Card>, srv: &mut Server, yields: bool) {
     let q = &mut srv.queue[..srv.qlen as usize];
+    let unnamed = |c: &[Item]| c.iter().filter(|i| i.name == Item::UNNAMED).count();
     for some in q.chunks_mut(8) {
+        let n = unnamed(some);
+        if n == 0 {
+            continue;
+        }
+        if yields && !(media::REQS.is_empty() && media::PLAY.is_empty()) {
+            break;
+        }
         core::future::poll_fn(|cx| {
             name_now(vol, cx, some);
             core::task::Poll::Ready(())
         })
         .await;
+        // (One whose entry is free stays without.)
+        srv.queue_dirty |= unnamed(some) < n;
     }
+}
+
+/// Write the queue to `/.orpheus/queue.bin` (encoded in `arena`, free
+/// decoder-arena memory: 2,580 bytes for 256 items). True if written.
+async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut Server) -> bool {
+    mark(12);
+    let q = &srv.queue[..srv.qlen as usize];
     let ok = card::save_queue(vol, q, arena).await;
     mark(0);
     ok
@@ -4250,6 +4243,7 @@ async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &
     srv.play_req(PlayReq::Cmd(Command::Stop));
     #[cfg(feature = "playlists")]
     Apart(crate::playlists::finish(vol, srv, scratch)).await;
+    Apart(name_queue(vol, srv, false)).await;
     Apart(save_store(vol, srv, scratch)).await;
     if crate::drain::due() {
         drain_flush(vol, scratch).await;
@@ -4370,6 +4364,7 @@ async fn request_flow(
             srv.feed(Event::Shutdown);
             #[cfg(feature = "playlists")]
             Apart(crate::playlists::finish(vol, srv, arena)).await;
+            Apart(name_queue(vol, srv, false)).await;
             Apart(save_store(vol, srv, arena)).await;
             // The battery log's last rows (the UI ended it), the steps.
             drain_flush(vol, arena).await;
@@ -4845,7 +4840,10 @@ pub async fn audio() {
                 let r = player_request(v, &mut ring, arena, srv, p);
                 DropApart::new(r).await;
             }
-            Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
+            Idle::Tape(cfg, khz) => {
+                let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)));
+                Apart(alarm::beside(tape)).await;
+            }
             #[cfg(feature = "seq")]
             Idle::Seq => Apart(seq::run(v, srv, &mut ring, arena)).await,
             #[cfg(feature = "jack")]
@@ -5135,14 +5133,18 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 // Recording (AU-13): the arena is the recorder's until it
                 // is done.
                 #[cfg(not(feature = "voice-rec"))]
-                Apart(crate::rec::run(vol, arena, c)).await;
+                {
+                    let rec = core::pin::pin!(Apart(crate::rec::run(vol, arena, c)));
+                    Apart(alarm::beside(rec)).await;
+                }
                 // With pre-record it needs the stream ring's memory too
                 // (empty: nothing plays).
                 #[cfg(feature = "voice-rec")]
                 {
                     let mem = ring.s.take_buf();
                     if let Some(all) = pool::join(mem, arena) {
-                        Apart(crate::rec::run(vol, all, c)).await;
+                        let rec = core::pin::pin!(Apart(crate::rec::run(vol, all, c)));
+                        Apart(alarm::beside(rec)).await;
                     }
                     ring.s = StreamRing::new(mem);
                 }

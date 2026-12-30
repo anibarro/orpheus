@@ -20,6 +20,8 @@ use crate::TagSource;
 pub struct TagState {
     /// The folder's first entry, and the next entry to read.
     start: Option<DirCursor>,
+    /// It is the card's root.
+    root: bool,
     cur: Option<DirCursor>,
     /// The audio file whose tags are being read.
     file: Option<File>,
@@ -31,7 +33,7 @@ pub struct TagState {
 impl TagState {
     #[must_use]
     pub const fn new() -> TagState {
-        TagState { start: None, cur: None, file: None, last: None }
+        TagState { start: None, root: false, cur: None, file: None, last: None }
     }
 }
 
@@ -61,10 +63,17 @@ impl<D: BlockDevice> DirSource for CardTags<'_, '_, '_, '_, D> {
         self.st.last = None;
         let Some(cur) = self.st.cur.as_mut() else { return Ok(None) };
         let e = &mut *self.e;
+        let root = self.st.root;
         let r = self.io.with_vol(|vol, cx| {
             loop {
-                if !spin(cx, vol.read_dir(cur, e))? {
-                    return Ok(None);
+                match spin(cx, vol.read_dir(cur, e)) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(None),
+                    // A damaged folder ends there and the others count. Not
+                    // the root: a library without music would take the place
+                    // of a good one.
+                    Err(orpheus_fs::Error::Corrupt) if !root => return Ok(None),
+                    Err(x) => return Err(x),
                 }
                 if is_dot(e) {
                     continue;
@@ -86,6 +95,7 @@ impl<D: BlockDevice> TagSource for CardTags<'_, '_, '_, '_, D> {
         self.st.start = None;
         self.st.cur = None;
         self.st.last = None;
+        self.st.root = dir.is_none();
         let e = &mut *self.e;
         let found = self.io.with_vol(|vol, cx| -> Result<Option<(DirCursor, DirCursor)>, Self::Error> {
             let start = match dir {
@@ -93,7 +103,7 @@ impl<D: BlockDevice> TagSource for CardTags<'_, '_, '_, '_, D> {
                 Some(l) => {
                     match spin(cx, vol.open_locator(l, e)) {
                         Ok(()) => {}
-                        Err(orpheus_fs::Error::NotFound) => return Ok(None),
+                        Err(orpheus_fs::Error::NotFound | orpheus_fs::Error::Corrupt) => return Ok(None),
                         Err(x) => return Err(x),
                     }
                     match vol.dir_cursor(e) {

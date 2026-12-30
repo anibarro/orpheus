@@ -318,6 +318,11 @@ enum P<T> {
     End,
 }
 
+/// [`Track::asked`] once the source had less than the track claims (or could
+/// not read it): the track ends with the bytes in the window, until it is
+/// rewound.
+const CUT: u8 = u8::MAX;
+
 /// One track's cursor.
 #[derive(bytemuck::Zeroable, Clone, Copy, Debug)]
 struct Track {
@@ -329,7 +334,7 @@ struct Track {
     base: u32,
     lo: u8,
     hi: u8,
-    /// Bytes asked for by the last `Need` (a short answer cuts the track).
+    /// Bytes asked for by the last `Need`; [`CUT`] after a shorter answer.
     asked: u8,
     win: [u8; WINDOW],
     tick: u64,
@@ -355,6 +360,7 @@ impl Track {
         self.base = self.start;
         self.lo = 0;
         self.hi = 0;
+        self.asked = 0;
         self.tick = tick;
         self.status = 0;
         self.st = if self.start < self.end { St::Delta } else { St::Done };
@@ -379,7 +385,7 @@ impl Track {
     fn check(&self, n: usize) -> P<()> {
         if self.have() >= n {
             P::Ok(())
-        } else if self.left() as usize > self.have() {
+        } else if self.asked != CUT && self.left() as usize > self.have() {
             P::Need
         } else {
             P::End
@@ -414,17 +420,14 @@ impl Track {
     }
 
     fn supply(&mut self, d: &[u8]) {
-        let n = d.len().min(usize::from(self.asked));
+        let asked = usize::from(self.asked);
+        let n = d.len().min(asked);
         let hi = usize::from(self.hi);
         if let (Some(w), Some(d)) = (self.win.get_mut(hi..hi + n), d.get(..n)) {
             w.copy_from_slice(d);
         }
         self.hi += n as u8;
-        if n < usize::from(self.asked) {
-            // The source had less than the chunk claimed: the track ends here.
-            self.end = self.base + u32::from(self.hi);
-        }
-        self.asked = 0;
+        self.asked = if n < asked { CUT } else { 0 };
     }
 
     /// A variable-length number at window offset `at`: (value, bytes).
@@ -735,12 +738,6 @@ impl Smf {
     #[must_use]
     pub fn tracks(&self) -> usize {
         usize::from(self.n)
-    }
-
-    /// Byte range of track `i` in the file.
-    #[must_use]
-    pub fn track_range(&self, i: usize) -> Option<(u32, u32)> {
-        self.tracks.iter().take(usize::from(self.n)).nth(i).map(|t| (t.start, t.end))
     }
 
     fn sequential(&self) -> bool {

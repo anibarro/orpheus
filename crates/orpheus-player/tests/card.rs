@@ -264,3 +264,70 @@ fn queue_items_have_their_names() {
         }
     });
 }
+
+/// A card that counts the sectors read.
+struct Counting(CowDisk, u32);
+
+impl orpheus_fs::BlockDevice for Counting {
+    type Error = <CowDisk as orpheus_fs::BlockDevice>::Error;
+    async fn read(&mut self, lba: u32, buf: &mut [orpheus_fs::Sector]) -> Result<(), Self::Error> {
+        self.1 += buf.len() as u32;
+        self.0.read(lba, buf).await
+    }
+    async fn write(&mut self, lba: u32, buf: &[orpheus_fs::Sector]) -> Result<(), Self::Error> {
+        self.0.write(lba, buf).await
+    }
+    fn sector_count(&self) -> u32 {
+        self.0.sector_count()
+    }
+}
+
+/// What the names of a queue cost before the first song (the coordinator's
+/// question, 2026-12-26): a folder of more songs than the queue holds, in an
+/// order that has nothing to do with the card's. Measured then on a card of
+/// 32 GiB, sectors read on FAT32 and exFAT: 300 songs 102 and 81, 2,000 songs
+/// 556 and 414. So the firmware reads them in a pause (`audio::name_queue`);
+/// here 300 songs, that it does not get worse.
+#[test]
+fn what_the_names_of_a_long_folder_cost() {
+    let songs = 300u32;
+    for kind in [FsKind::Fat32, FsKind::ExFat] {
+        let ((), disk) = mounted(card(kind), None, |v| {
+            block_on(v.create_dir("/.orpheus")).unwrap();
+            block_on(v.create_dir("/.orpheus/m")).unwrap();
+            for i in 0..songs {
+                // The order on the card: 0, 1, 2 …; by name another one.
+                let name = i * 7919 % 10_007;
+                write(v, &format!("/.orpheus/m/{name:05} Artist name - Title.mp3"));
+            }
+            block_on(v.flush()).unwrap();
+        });
+        let mut cache = vec![CacheSlot::EMPTY; 8];
+        let vol = Volume::mount(Counting(disk, 0), &mut cache, MountOptions::default());
+        let mut vol = block_on(vol).unwrap();
+        let mut all = Vec::new();
+        let mut cur = block_on(vol.open_dir("/.orpheus/m")).unwrap();
+        let mut e = DirEntry::new();
+        while block_on(vol.read_dir(&mut cur, &mut e)).unwrap() {
+            all.push((e.name().to_string(), Item::new(e.locator(), e.name())));
+        }
+        assert_eq!(all.len(), songs as usize);
+        let mut q: Vec<Item> = all.iter().take(256).map(|a| a.1).collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        for (n, a) in all.iter().take(256).enumerate() {
+            put_in_order(&mut q, n, a.1.locator());
+        }
+        let unnamed = q.iter().filter(|i| i.name == Item::UNNAMED).count();
+        let (mut reads, mut hits) = (0, 0);
+        for some in q.chunks_mut(1).filter(|i| i[0].name == Item::UNNAMED) {
+            let before = vol.device().1;
+            block_on(name_items(&mut vol, some));
+            let n = vol.device().1 - before;
+            reads += n;
+            hits += u32::from(n == 0);
+        }
+        println!("{kind:?}: {unnamed} names, {reads} sectors read, {hits} from the cache alone");
+        assert!(unnamed > 50 && reads <= 2 * unnamed as u32);
+        assert!(q.iter().zip(&all).all(|(i, a)| *i == a.1));
+    }
+}

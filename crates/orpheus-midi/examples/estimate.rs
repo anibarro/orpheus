@@ -102,7 +102,7 @@ fn main() {
         let t = std::time::Instant::now();
         let mut events = 0u64;
         for _ in 0..200 {
-            let (i, _) = orpheus_midi::summary(&mut SliceSource::new(file), rate, kar, |_| {}).unwrap();
+            let i = orpheus_midi::summary(&mut SliceSource::new(file), rate, kar, |_| {}).unwrap();
             events += u64::from(i.events);
         }
         println!(

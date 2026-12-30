@@ -16,6 +16,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Lyrics** on the player (not yet checked there): Now Playing's Lyrics view
+  reads an `.lrc` file beside the song or the words in its tags (ID3, FLAC,
+  APE, MP4), of any length; words without times move with the song.
 - **Remote** (UI-6b, a row in the Bluetooth app, simulator only): presentation
   remote with a timer or countdown and a slide counter, keys for PowerPoint,
   Keynote, Google Slides, Impress, browsers and media players, or your own;
@@ -306,7 +309,7 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - The clock has stopped after some restarts (set it again).
 - Menus are English only on the player; Russian and Japanese run in the
   simulator. CJK file names need the font pack (in progress).
-- Now Playing's Lyrics view is empty on the player.
+- The lyrics of `.kar` files show in the simulator only.
 - Hybrid-mode Opus still causes more flash reads than other codecs.
 
 [Unreleased]: https://github.com/timschmidt/orpheus/commits/main

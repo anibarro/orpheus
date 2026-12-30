@@ -630,8 +630,20 @@ point of the change. Swapping two UI elements."
   (04 §6.4). **Details** is in the menu too.
 * Entries added on the player carry no title of their own; lists show their
   file names.
-* Not built: fade around a skip, lyrics on the player (the simulator has
-  them), Rename… and New folder… (text entry). Speed and Levels: AU-6.
+* **Lyrics (GAPS-1, 2026-12-30).** `orpheus_library::lyrics` finds
+  `NAME.lrc` beside the file (16 folder entries a step; a folder without any
+  is remembered), else ID3 SYLT/USLT, `LYRICS`, `Lyrics` or `©lyr` in the tags;
+  only while the view is open. The screen gets a page of at most 1,408 bytes
+  (`orpheus_apps::lyrics`: about 30 rows around the position, sorted by time)
+  and asks for the next one when fewer than five rows follow. No index: a
+  text up to 8 KiB is read whole for each page, so its lines may be in any
+  order; a larger one is read on from near the position and taken to be in
+  order. Without times: rows by position / duration, from the first 8 KiB. The page lies
+  in the text viewer's window in the UI task, which the viewer fills again
+  when it comes back. Left out: `.kar` on the player (a second pass over the
+  MIDI file), Ogg files' tags, ID3 tags with unsynchronisation, SYLT in MPEG
+  frames.
+* Not built: fade around a skip, Rename… and New folder… (text entry). Speed and Levels: AU-6.
 
 **Acceptance**: every list reachable; 3000-entry lists scroll without stalls;
 track change by end-of-track and by Next keeps the display consistent; resume

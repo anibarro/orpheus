@@ -32,7 +32,7 @@ Up and Down cycle through the views; the player remembers your choice.
 | Big art | The cover over the whole screen; the text appears for 3 s after a key |
 | Up next | The queue. OK jumps to a track; Menu removes or moves it |
 | Details | Codec, bit rate, sample rate, channels, file |
-| Lyrics | The words in time, from an `.lrc` file beside the song or a `.kar` file: in the simulator and the browser; **in progress** on the player (empty there) |
+| Lyrics | The words, from an `.lrc` file beside the song (same name) or from its tags. Without times they move evenly with the song. **Not tried on the player yet**; `.kar` files show theirs in the simulator only |
 | Levels | How loud the left and right sound is, and its bass to treble in 16 bars |
 
 ![Big art](../shots/media_np_bigart_dark_latin.png)

@@ -23,6 +23,7 @@ use orpheus_meta::text::{CodePage, Text};
 
 use crate::card::Card;
 use crate::edit::{self, Piece, Record};
+use crate::names::{self, Why};
 use crate::path::{Path, relative, resolve};
 use crate::scan::{Entry, Format, Marks, Scan, WINDOW, label, text};
 use crate::tree::{DEPTH, Tree, Visit, spell};
@@ -97,9 +98,11 @@ pub struct Config {
 #[derive(Debug, Clone)]
 pub struct Work {
     win: [u8; WINDOW],
-    /// A folder's path.
-    a: Path,
-    /// A track's path; after [`Outcome::Deleted`] what was deleted.
+    /// A folder's path; after [`Outcome::Renamed`] and [`Outcome::Made`] the
+    /// new one.
+    pub a: Path,
+    /// A track's path; after [`Outcome::Deleted`] what was deleted, after
+    /// [`Outcome::Renamed`] the old path, after [`Outcome::Look`] the path.
     pub b: Path,
 }
 
@@ -128,7 +131,10 @@ pub enum Show {
 /// Where tracks come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum From {
+    /// (Any entry for [`To::Look`] and [`To::Rename`], a folder too.)
     File(Locator),
+    /// The folder with this first cluster, 0 the root ([`To::Make`]).
+    In(u32),
     /// A folder's files, in the order they are stored; its own entry.
     Folder(Locator),
     /// A list, from the top.
@@ -154,6 +160,13 @@ pub enum To {
     Out,
     /// Off the card (`From::File`).
     Bin,
+    /// Nowhere: whether its name may change ([`Outcome::Look`]), or for a
+    /// `From::In` whether a folder may be made there.
+    Look,
+    /// The name [`Shelf::name`] gives, in the same folder.
+    Rename,
+    /// A new folder of the name [`Shelf::name`] gives (`From::In`).
+    Make,
 }
 
 /// How an action ended.
@@ -176,6 +189,20 @@ pub enum Outcome {
     Already,
     Removed,
     Deleted(Locator),
+    /// Its path is in `Work::b`; why its name stays.
+    Look(Option<Why>),
+    /// Where it was and where it is (its entry is a new one), and whether it
+    /// is a folder.
+    Renamed {
+        from: Locator,
+        to: Locator,
+        folder: bool,
+    },
+    Made(Locator),
+    /// The name is taken: nothing was done.
+    Exists,
+    /// [`To::Look`], [`To::Rename`], [`To::Make`]: as [`Outcome::Failed`].
+    NotNamed,
     /// Nothing the player can play.
     Nothing,
     /// The card would not (full, read-only, not allowed).
@@ -209,6 +236,12 @@ pub trait Shelf {
     fn row(&mut self, i: u32, id: u32, name: &str, seconds: u32);
     /// Entry `i` names no track of the card.
     fn missing(&mut self, i: u32);
+    /// [`To::Rename`] and [`To::Make`]: the new name goes behind the folder
+    /// in `path`; `false`: it does not fit.
+    fn name(&mut self, path: &mut Path) -> bool {
+        let _ = path;
+        false
+    }
 }
 
 /// How a folder is reached.
@@ -572,18 +605,38 @@ impl Desk {
     /// The next call writes to the card (its time differs from a read's).
     #[must_use]
     pub fn writes(&self) -> bool {
-        self.acts[0].is_some_and(|a| a.to != To::Queue) && self.phase >= Phase::Twice
+        self.acts[0].is_some_and(|a| !matches!(a.to, To::Queue | To::Look)) && self.phase >= Phase::Twice
     }
 
-    /// The next call makes the home folder: its cluster is zeroed, 256
-    /// sectors on a card with 128 KiB clusters. Once in a card's life, and
-    /// a call of its own: the way to the first track is known.
+    /// The next call makes a folder ([`To::Make`]; else the home folder, once
+    /// in a card's life): its cluster is zeroed, 256
+    /// sectors on a card with 128 KiB clusters. A call of its own: the way
+    /// there is known.
+    #[inline(always)]
     #[must_use]
     pub fn makes_folder(&self) -> bool {
-        self.home == 0
-            && self.phase == Phase::Known
-            && self.target.is_none()
-            && self.acts[0].is_some_and(|a| matches!(a.to, To::List(FAVOURITES | NEW)))
+        self.phase == Phase::Known
+            && match self.acts[0] {
+                Some(Act { to: To::List(FAVOURITES | NEW), .. }) => self.home == 0 && self.target.is_none(),
+                Some(Act { to: To::Make, .. }) => true,
+                _ => false,
+            }
+    }
+
+    /// A playlist of the card may name a file: not once every folder was
+    /// looked through and there was none (one opened from Files aside).
+    #[must_use]
+    pub fn may_be_listed(&self) -> bool {
+        !self.looked || self.n > 0 || self.opened != NOWHERE
+    }
+
+    /// The next call is one of its own: it writes several sectors at once
+    /// ([`Self::makes_folder`], a rename).
+    // Inlined: the playback loop asks, and may not reach a code bank.
+    #[inline(always)]
+    #[must_use]
+    pub fn alone(&self) -> bool {
+        self.makes_folder() || self.phase == Phase::Known && self.acts[0].is_some_and(|a| a.to == To::Rename)
     }
 
     fn showing(&self) -> bool {
@@ -612,7 +665,7 @@ impl Desk {
             let r = if let Some(dir) = self.place {
                 self.step_place(&mut cx, dir)
             } else if let Some(a) = self.acts[0] {
-                self.step_act(&mut cx, a)
+                self.step_act(&mut cx, a, shelf)
             } else if self.showing() {
                 rows = true;
                 self.step_show(&mut cx, shelf)
@@ -621,7 +674,7 @@ impl Desk {
             };
             let did = r.unwrap_or_else(|_| self.fail(shelf));
             match did {
-                Did::More if (cfg.left)() && !self.makes_folder() => {}
+                Did::More if (cfg.left)() && !self.alone() => {}
                 Did::More | Did::Idle if rows => return Did::Rows,
                 d => return d,
             }
@@ -651,6 +704,8 @@ impl Desk {
     }
 
     fn end(&mut self, o: Outcome) -> Did {
+        let naming = self.acts[0].is_some_and(|a| matches!(a.to, To::Look | To::Rename | To::Make));
+        let o = if naming && o == Outcome::Failed { Outcome::NotNamed } else { o };
         self.acts.rotate_left(1);
         self.acts[ACTS - 1] = None;
         self.phase = Phase::Start;
@@ -990,7 +1045,12 @@ impl Desk {
 
     // ------------------------------------------------------------- acting
 
-    fn step_act<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, a: Act) -> Result<Did, Error<D::Error>> {
+    fn step_act<D: BlockDevice>(
+        &mut self,
+        cx: &mut Cx<'_, '_, D>,
+        a: Act,
+        shelf: &mut impl Shelf,
+    ) -> Result<Did, Error<D::Error>> {
         match self.phase {
             Phase::Start => {
                 self.done = 0;
@@ -1017,7 +1077,7 @@ impl Desk {
             }
             Phase::Target => self.step_target(cx, a),
             Phase::Twice => self.step_twice(cx, a),
-            Phase::Tracks | Phase::Known => self.step_tracks(cx, a),
+            Phase::Tracks | Phase::Known => self.step_tracks(cx, a, shelf),
             Phase::End => self.finish(cx, a),
         }
     }
@@ -1123,7 +1183,7 @@ impl Desk {
     /// [`Desk::track`] gives the track it just gave, `l`, once more.
     fn again(&mut self, a: Act, l: Locator) {
         match a.from {
-            From::File(_) => {}
+            From::File(_) | From::In(_) => {}
             From::Folder(_) | From::Driver(_) => self.fed = Fed::Track(l),
             From::List(_) | From::Row(..) | From::Around(..) => {
                 self.rows = Rows::of(&self.list, self.rows.row.saturating_sub(1), self.rows.end);
@@ -1144,6 +1204,10 @@ impl Desk {
                     return Ok(Next::Track(l));
                 }
                 self.path_of(cx, l)
+            }
+            From::In(dir) => {
+                let dir = if dir == 0 { cx.vol.root().dir_cluster() } else { dir };
+                self.path_of(cx, Locator { dir, index: u32::MAX })
             }
             From::Folder(entry) => {
                 if self.dir.is_none() {
@@ -1265,6 +1329,10 @@ impl Desk {
         if !self.source.path(cx, true)? {
             return Ok(Next::End);
         }
+        if l.index == u32::MAX {
+            // The folder itself.
+            return Ok(Next::Track(l));
+        }
         match cx.vol.open_locator(l, cx.e) {
             Ok(()) if cx.w.b.push(cx.e.name()) => Ok(Next::Track(l)),
             Err(x @ Error::Io(_)) => Err(x),
@@ -1277,6 +1345,7 @@ impl Desk {
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         a: Act,
+        shelf: &mut impl Shelf,
     ) -> Result<Did, Error<D::Error>> {
         if self.full {
             self.phase = Phase::End;
@@ -1298,9 +1367,9 @@ impl Desk {
         };
         if self.done == 0 && self.phase == Phase::Tracks {
             self.phase = Phase::Known;
-            if self.makes_folder() {
+            if self.alone() {
                 // The same track once more, in a piece that is known to
-                // make the folder.
+                // make the folder or to rename.
                 self.again(a, l);
                 return Ok(Did::More);
             }
@@ -1322,6 +1391,13 @@ impl Desk {
                 }
                 return Ok(self.end(Outcome::Deleted(l)));
             }
+            To::Look if l.index == u32::MAX => {
+                // What is made there is the player's business only in its own.
+                let why = names::own(cx.w.b.as_str()).then_some(Why::ByName);
+                return Ok(self.end(Outcome::Look(why)));
+            }
+            To::Look => return Ok(self.end(Outcome::Look(names::stays(cx.w.b.as_str())))),
+            To::Rename | To::Make => return self.step_name(cx, l, a.to == To::Make, shelf),
             _ => {}
         }
         // Into a list.
@@ -1329,6 +1405,57 @@ impl Desk {
             return Ok(self.end(Outcome::Failed));
         }
         Ok(Did::More)
+    }
+
+    /// Rename the entry `l`, or make a folder (`make`); the path of it, or of
+    /// the folder it goes into, is in `Work::b`.
+    #[inline(never)]
+    fn step_name<D: BlockDevice>(
+        &mut self,
+        cx: &mut Cx<'_, '_, D>,
+        l: Locator,
+        make: bool,
+        shelf: &mut impl Shelf,
+    ) -> Result<Did, Error<D::Error>> {
+        let folder = make || cx.e.is_dir();
+        let list = !folder && Format::of(cx.w.b.name()).is_some();
+        cx.w.a.clear();
+        let fits = cx.w.a.push_str(cx.w.b.as_str()) && (make || cx.w.a.pop()) && shelf.name(&mut cx.w.a);
+        let stays = if make { names::own(cx.w.b.as_str()) } else { names::stays(cx.w.b.as_str()).is_some() };
+        if !fits || stays {
+            return Ok(self.end(Outcome::Failed));
+        }
+        match cx.vol.stat(cx.w.a.as_str(), cx.e) {
+            // Its own name: only the letters' case may differ.
+            Ok(()) if make || cx.e.locator() != l => return Ok(self.end(Outcome::Exists)),
+            Ok(()) | Err(Error::NotFound) => {}
+            Err(x) => return Err(x),
+        }
+        Self::guard(cx, false);
+        let r = if make {
+            cx.vol.create_dir(cx.w.a.as_str())
+        } else {
+            cx.vol.rename(cx.w.b.as_str(), cx.w.a.as_str())
+        };
+        let r = r.and_then(|()| cx.vol.flush());
+        Self::guard(cx, true);
+        r?;
+        if folder || list {
+            // Ways that lead through it, and the lists found.
+            self.forget_all();
+        }
+        cx.vol.stat(cx.w.a.as_str(), cx.e)?;
+        let to = cx.e.locator();
+        Ok(self.end(if make { Outcome::Made(to) } else { Outcome::Renamed { from: l, to, folder } }))
+    }
+
+    /// Nothing is known of the card's folders and lists any more.
+    fn forget_all(&mut self) {
+        self.close();
+        self.found = [NOWHERE; FOUND];
+        (self.n, self.slots) = (0, 0);
+        (self.looked, self.looking) = (false, false);
+        (self.home, self.goal) = (UNKNOWN, UNKNOWN);
     }
 
     /// Writes outside `Config::guard` from here (`false`) or no longer

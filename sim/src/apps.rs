@@ -2205,6 +2205,21 @@ impl BrowseService for HostServices {
     }
 }
 
+impl orpheus_apps::names::NameService for HostServices {
+    fn name_begin(&mut self, what: orpheus_apps::names::NameWhat, at: FileRef) -> bool {
+        self.media.name_begin(what, at)
+    }
+    fn naming(&self) -> &orpheus_apps::names::Naming {
+        &self.media.naming
+    }
+    fn naming_mut(&mut self) -> Option<&mut orpheus_apps::names::Naming> {
+        Some(&mut self.media.naming)
+    }
+    fn name_go(&mut self) -> bool {
+        self.media.name_go()
+    }
+}
+
 impl TextService for HostServices {
     fn text_open(&mut self, f: FileRef) -> Option<u32> {
         self.media.text_open(f)

@@ -7,6 +7,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[path = "../../../tests/keep.rs"]
+mod kept;
+use kept::keep;
+
 use orpheus_pager::overlay::{FILL, Hw, Overlay, Refused, Stored, Window};
 use orpheus_pager::{PagerCore, mpu};
 
@@ -355,7 +359,7 @@ fn no_path_ends_the_loan_with_the_handler_set() {
                     // BASEPRI, then the watchdog's reset (`wdt::reboot`): the
                     // memory was never given back, `.bss` is zero again.
                     assert!(w.borrow().lent);
-                    std::mem::forget(o);
+                    keep(Box::new(o));
                     *w.borrow_mut() = World::default();
                     clean(&w);
                 }

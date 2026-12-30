@@ -16,6 +16,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Names typed on the player** (Files, not yet checked on the player):
+  Rename… for files and folders and New folder…, with the on-screen keyboard.
+  A song that plays goes on playing, and the queue and bookmarks keep it.
 - **Remote** (UI-6b, a row in the Bluetooth app, simulator only): presentation
   remote with a timer or countdown and a slide counter, keys for PowerPoint,
   Keynote, Google Slides, Impress, browsers and media players, or your own;

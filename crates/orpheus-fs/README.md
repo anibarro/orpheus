@@ -58,6 +58,7 @@ pub trait BlockDevice {                    // 512-byte sectors, absolute LBAs
 | `open(path, OpenMode::{Read, ReadWrite, Create, CreateNew, Truncate})` | Case-insensitive path walk; `.` ignored, `..` refused |
 | `read`, `read_exact_or_eof`, `write`, `File::seek/set_position` | Seek is free (no I/O); writing past the end zero-fills the gap |
 | `set_len` | FAT: zero-fills; exFAT: allocates only (valid-data length unchanged, reads as zeros) |
+| `open_append(path)` | A log of the player's, at its end: on exFAT cut to its valid length first (nothing filled, nothing freed). Not for files of the owner's |
 | `mark_valid` | exFAT: valid length := size (raw-LBA scratch files) |
 | `save(path, data)` | **The way to save a small file.** The whole content replaced: a cut or an error leaves the old file or the new one, whole. Makes missing folders and the file. An error means not saved, the old file is as it was |
 | `save_step(&mut Save, path, data, changed) -> bool` | `save` in steps of at most two sector writes, for beside music: call until `true`, with the same data. `changed` (also `save_range`): the bytes that differ, when the caller knows; everything otherwise |

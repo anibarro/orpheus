@@ -214,7 +214,7 @@ fn regress_delete_takes_the_song_the_question_named() {
 /// where the listing can change (sorted, a file gone) under the question.
 #[test]
 fn regress_delete_in_files_takes_the_file_the_question_named() {
-    let mut s = sim("next ok down*2 ok down*2 ok ok wait:100 down*2 menu down*6 ok wait:50");
+    let mut s = sim("next ok down*2 ok down*2 ok ok wait:100 down*2 menu down*7 ok wait:50");
     let (first, asked) = (s.sys.entry(0).expect("a file"), s.sys.entry(2).expect("a file"));
     let (above, name) = (first.file, asked.name.to_string());
     assert!(s.sys.file_op(FileOp::Delete(above)));

@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use orpheus_apps::browse::{DirId, EntryKind, FileRef, is_hidden_name, kind_of, letter_of, natural_cmp};
+use orpheus_apps::names::{NameState, NameWhat, Naming};
 use orpheus_apps::services::{
     ArtSize, Bookmark, BrowseFilter, DateTime, Entry, KEPT_TURNS, Levels, LibList, LibListing, LibNow,
     LibRow, LibraryState, Listing, LyricLine, PicError, PicInfo, PicReq, PicSource, PicState, Pick,
@@ -22,7 +23,8 @@ use orpheus_audio::{Format, SliceSource};
 use orpheus_fs::host::{Base, OverlayDisk, block_on};
 use orpheus_fs::{CacheSlot, DirEntry, MountOptions, OpenMode, Volume};
 use orpheus_img::thumb::ThumbKey;
-use orpheus_playlist::desk::{From, To};
+use orpheus_playlist::desk::{From, Outcome, To};
+use orpheus_playlist::names::Why;
 use orpheus_ui::event::{DataReady, Event, ServiceEvent, Source};
 use orpheus_ui::geom::Rect;
 use orpheus_ui::gfx::Gfx;
@@ -238,6 +240,8 @@ pub struct Media {
     lists: SimPlaylists,
     /// What "Add to playlist…" adds (`PlayerCmd::Hold`).
     held: Option<Pick>,
+    /// The name being typed (TXT-1).
+    pub naming: Naming,
     /// Every folder has been read (paths of the library's tracks).
     learnt_all: bool,
     art_small: Vec<u16>,
@@ -342,6 +346,7 @@ impl Media {
         Media {
             lists: SimPlaylists::new(&vol),
             held: None,
+            naming: Naming::NEW,
             vol: Some(vol),
             base,
             duration_probe: None,
@@ -795,6 +800,93 @@ impl Media {
         })
     }
 
+    /// `NameService::name_begin`; the card answers at once.
+    pub fn name_begin(&mut self, what: NameWhat, at: FileRef) -> bool {
+        self.naming.begin(what, at);
+        let from = match what {
+            NameWhat::NewFolder => From::In(at.dir),
+            _ => From::File(orpheus_fs::Locator { dir: at.dir, index: at.index }),
+        };
+        let got = self.lists.name(self.vol.as_mut().expect("mounted"), from, To::Look, String::new());
+        let event = match got.named {
+            Some((Outcome::Look(None), path, _)) => {
+                if what == NameWhat::NewFolder || self.naming.old(path.rsplit('/').next().unwrap_or("")) {
+                    self.naming.state = NameState::Typing;
+                    let songs = what == NameWhat::Folder
+                        || what == NameWhat::File && orpheus_apps::browse::is_audio_name(&path);
+                    self.naming.listed = songs && self.lists.may_be_listed();
+                    playlist_event::NAME_READY
+                } else {
+                    playlist_event::NAME_LONG
+                }
+            }
+            Some((Outcome::Look(Some(Why::Book)), ..)) => playlist_event::NAME_BOOK,
+            Some((Outcome::Look(Some(Why::ByName)), ..)) => playlist_event::NAME_FOLDER,
+            _ => playlist_event::NAME_FAILED,
+        };
+        self.list_event(Some(event));
+        true
+    }
+
+    /// `NameService::name_go`.
+    pub fn name_go(&mut self) -> bool {
+        let at = self.naming.at;
+        let typed = format!("{}{}", self.naming.text(), self.naming.ext());
+        let (from, to) = match self.naming.what {
+            NameWhat::NewFolder => (From::In(at.dir), To::Make),
+            _ => (From::File(orpheus_fs::Locator { dir: at.dir, index: at.index }), To::Rename),
+        };
+        let got = self.lists.name(self.vol.as_mut().expect("mounted"), from, to, typed);
+        let place = |l: orpheus_fs::Locator| FileRef { dir: l.dir, index: l.index };
+        self.naming.state = NameState::Typing;
+        let event = match got.named {
+            Some((Outcome::Renamed { to, folder, .. }, old, new)) => {
+                (self.naming.state, self.naming.new) = (NameState::Done, place(to));
+                self.log.push(format!("renamed {old} to {new}"));
+                self.follow(&old, &new, at, place(to), folder);
+                playlist_event::RENAMED
+            }
+            Some((Outcome::Made(l), _, new)) => {
+                (self.naming.state, self.naming.new) = (NameState::Done, place(l));
+                self.log.push(format!("made {new}"));
+                playlist_event::FOLDER_MADE
+            }
+            Some((Outcome::Exists, ..)) => playlist_event::NAME_EXISTS,
+            _ => playlist_event::NAME_FAILED,
+        };
+        if self.naming.state == NameState::Done {
+            // The folder is read again by the screen that shows it.
+            self.rows.clear();
+        }
+        self.list_event(Some(event));
+        true
+    }
+
+    /// All that goes by the path or the entry of what was renamed.
+    fn follow(&mut self, old: &str, new: &str, was: FileRef, is: FileRef, folder: bool) {
+        let moved = |p: &mut String| {
+            if let Some(rest) = p.strip_prefix(old).filter(|r| r.is_empty() || r.starts_with('/')) {
+                *p = format!("{new}{rest}");
+            }
+        };
+        self.file_paths.remove(&was);
+        self.file_paths.insert(is, old.to_string());
+        self.file_paths.values_mut().for_each(moved);
+        if folder {
+            self.dir_paths.values_mut().for_each(moved);
+        }
+        for q in self.queue.iter_mut().chain(&mut self.resume) {
+            moved(&mut q.path);
+            if q.file == was {
+                q.file = is;
+            }
+        }
+        self.bookmarks.iter_mut().chain(&mut self.marks).for_each(|b| moved(&mut b.0));
+        if let Some(ms) = self.positions.remove(&was) {
+            self.positions.insert(is, ms);
+        }
+    }
+
     pub fn delete(&mut self, f: FileRef) -> bool {
         let Some(path) = self.file_paths.get(&f).cloned() else { return false };
         let ok = block_on(self.vol.as_mut().expect("mounted").remove(&path)).is_ok();
@@ -814,8 +906,7 @@ impl Media {
             );
             let n = row.encode(&mut b);
             let vol = self.vol.as_mut().expect("mounted");
-            if let Ok(mut j) = block_on(vol.open(orpheus_library::journal::PATH, OpenMode::Create)) {
-                j.set_position(j.size());
+            if let Ok(mut j) = block_on(vol.open_append(orpheus_library::journal::PATH)) {
                 let _ = block_on(vol.write(&mut j, &b[..n]));
                 let _ = block_on(vol.close(j));
             }

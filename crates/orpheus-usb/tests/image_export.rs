@@ -7,6 +7,10 @@
 
 use std::collections::VecDeque;
 
+#[path = "../../../tests/keep.rs"]
+mod kept;
+use kept::keep;
+
 use embassy_futures::block_on;
 use embassy_usb_driver::{
     Direction, Endpoint, EndpointAddress, EndpointError, EndpointIn, EndpointInfo, EndpointOut, EndpointType,
@@ -254,7 +258,7 @@ fn export<'t>(card: &[u8], storage: &'t mut [Extent], path: &str, req: Request, 
     let table = ExtentTable::from_raw(storage, runs).unwrap();
     let mut dev = ImageDevice::new(Raw(card.to_vec()), table, bytes, e.medium.block_size()).unwrap();
     dev.set_writable(!e.read_only);
-    let buf: &'static mut [u8] = Box::leak(vec![0u8; 16 * 1024].into_boxed_slice());
+    let buf: &'static mut [u8] = keep(vec![0u8; 16 * 1024].into_boxed_slice());
     let mut bot = Bot::new(
         In { info: info(Direction::In), sent: Vec::new() },
         Out { info: info(Direction::Out), queue: VecDeque::new() },

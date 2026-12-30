@@ -123,16 +123,23 @@ of every session. Newest entries first in §3.
 * **The page's own backup worked on the stock player** (Chromium 156 on the
   Raspberry Pi; first run of the page on a real player): two equal reads, the
   original firmware recognised, everything below `0x7E0000` equal to the first
-  backup, 14 sectors above it not. The page was served from the Raspberry Pi with a release that holds only the monitor and the reader, so that it
-  cannot write. The second `orpheus-ramtest` run passed too, and the player
+  backup, 14 sectors above it not. The page was served from the
+  Raspberry Pi with a release that holds only the monitor and the reader, so
+  that it cannot write. The second `orpheus-ramtest` run passed too, and the player
   restarted by itself at once.
 * **`orpheus-writetest`** (`orpheus_host::writetest`, built with `xtask
-  backup-tool`): the first write, **not run; only with the yes of the
-  player's owner**. The empty block `0x763000` is written, read back and
+  backup-tool`): **the first write on a stock player passed**, with the yes of
+  its owner (`--write-one-block`, 52 s with both comparisons; back in its own
+  firmware about 12 s later). The empty block `0x763000` is written, read back and
   erased (17 flash operations), the chip compared with the backup before and
   after. On the simulated player with the power cut at each operation, and
   in `boot-emu` (`monitor_write_test`, 18 of 18 tests pass). The only program
   of `orpheus-backup` that holds a flash writer, and not the sector-0 one.
+* **`orpheus-writetest --rehearse-restore`: not run; only with the yes of the
+  player's owner.** 34 empty blocks (a run of 32, one alone, stage 2's place)
+  are filled and `flows::restore`, the installer's own, brings the backup
+  back; the boot record is equal and not written. Host test with the power cut
+  at 8 points.
 
 ### 2026-12-30 — WEB-3: a RAM monitor of our own, so that the web page keeps the player (worker, no hardware)
 

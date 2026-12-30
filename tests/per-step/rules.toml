@@ -8,6 +8,11 @@
 kinds = ["join"]
 loads = 150
 
+# Half a capture ring of a recording: a deadline, unlike the steps.
+[[budget]]
+kinds = ["rec"]
+loads = 12
+
 [[budget]]
 kinds = ["*"]
 loads = 60
@@ -31,15 +36,14 @@ loads = 88
 reason = "2026-12-26: 65 lines touched, 80 loads: makes the library's file and reads the first folder"
 
 # --- the runs: examples that call `orpheus_step_mark` around each step and
-# print `NUMBER KIND`. `card`: a freshly formatted image is the first
-# argument; `file`: a file, or one `join` generates (alac:, aac:).
+# print `NUMBER KIND`. The first argument is a freshly formatted image, the
+# second `file`: a file, or one `join` generates (alac:, aac:).
 
 [[run]]
 name = "books-search"
 package = "orpheus-books"
 example = "steps"
 args = ["search"]
-card = true
 feature = "books"
 
 [[run]]
@@ -47,7 +51,6 @@ name = "books-text"
 package = "orpheus-books"
 example = "steps"
 args = ["text"]
-card = true
 feature = "books"
 
 [[run]]
@@ -55,7 +58,6 @@ name = "books-markdown"
 package = "orpheus-books"
 example = "steps"
 args = ["markdown"]
-card = true
 feature = "books"
 
 [[run]]
@@ -63,7 +65,6 @@ name = "books-fb2"
 package = "orpheus-books"
 example = "steps"
 args = ["fb2"]
-card = true
 feature = "books"
 
 [[run]]
@@ -71,7 +72,6 @@ name = "books-epub"
 package = "orpheus-books"
 example = "steps"
 args = ["epub"]
-card = true
 feature = "books"
 
 [[run]]
@@ -139,6 +139,24 @@ example = "join"
 file = "crates/codecs/wavpack/tests/data/sine_44100_2.wv"
 feature = "wavpack"
 
+[[run]]
+name = "rec-flac"
+package = "orpheus-rec"
+example = "block"
+args = ["flac"]
+
+[[run]]
+name = "rec-adpcm"
+package = "orpheus-rec"
+example = "block"
+args = ["adpcm"]
+
+[[run]]
+name = "rec-wav"
+package = "orpheus-rec"
+example = "block"
+args = ["wav"]
+
 # --- what the player has instead of the host's parts
 
 [[rename]]
@@ -180,4 +198,15 @@ host = "<orpheus_audio::source::SliceSource as orpheus_audio::source::ByteSource
 player = [
     "<firmware::audio::Ring as orpheus_audio::source::ByteSource>::peek",
     "<orpheus_audio::ring::StreamRing as orpheus_audio::source::ByteSource>::peek",
+]
+
+# Inlined on the host.
+[[stand_in]]
+host = "<orpheus_rec::session::Session<&mut [i16], &mut [u8]>>::flush_block"
+player = [
+    "<orpheus_rec::session::Session<&mut [i16], &mut [u8]>>::flush_block",
+    "<orpheus_rec::encoder::Encoder<&mut [i16]>>::encode",
+    "<orpheus_rec::encoder::Encoder<&mut [i16]>>::push",
+    "<orpheus_rec::chain::Chain>::process",
+    "orpheus_rec::meter::amp",
 ]

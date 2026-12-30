@@ -359,7 +359,7 @@ fn kar_lyric_timing() {
     let d = demo(songs::karaoke);
     let rate = 48_000u64;
     let mut got = Vec::new();
-    let (info, _) = summary(&mut SliceSource::new(&d), rate as u32, true, |l| {
+    let info = summary(&mut SliceSource::new(&d), rate as u32, true, |l| {
         got.push((l.frame, l.before, l.text().to_vec()));
     })
     .unwrap();
@@ -401,8 +401,7 @@ fn kar_lyric_timing() {
         w.end_track(200);
     });
     let mut got = Vec::new();
-    let (info, _) =
-        summary(&mut SliceSource::new(&f), 44_100, false, |l| got.push((l.frame, l.after))).unwrap();
+    let info = summary(&mut SliceSource::new(&f), 44_100, false, |l| got.push((l.frame, l.after))).unwrap();
     assert_eq!(info.lyrics, LyricMode::Lyric);
     // 144 ticks at 120 BPM = 0.75 s, then 48 ticks at 240 BPM = 0.125 s.
     assert_eq!(got, [(0, Break::None), (22_050, Break::Line), (33_075 + 5_512, Break::None)]);

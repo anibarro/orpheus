@@ -147,6 +147,12 @@ impl Win<'_> {
             let k = (self.len - from) as usize;
             if k <= self.buf.len() && k >= n + (pos - from) as usize {
                 return match r.read(from, &mut self.buf[..k])? {
+                    Some(got) if from + (got as u64) < pos => {
+                        // The file ends before the read position.
+                        (self.start, self.lo, self.hi) = (pos, 0, 0);
+                        self.len = from + got as u64;
+                        Ok(false)
+                    }
                     Some(got) => {
                         self.start = from;
                         self.lo = (pos - from) as usize;
@@ -221,9 +227,9 @@ pub fn read_budgeted<R: ReadAt>(
     let mut reader = TagReader::new(format, opts);
     for _ in 0..4096 {
         match reader.step(&mut w, tags) {
-            Ok(MetaStep::Done) | Err(_) => break,
-            Ok(MetaStep::Continue) => {}
-            Ok(MetaStep::NeedData(n)) => {
+            MetaStep::Done => break,
+            MetaStep::Continue => {}
+            MetaStep::NeedData(n) => {
                 if w.cut || !w.fill(&mut r, n, 0)? {
                     w.cut = true;
                 }
@@ -337,5 +343,37 @@ mod tests {
         let mut tags = Tags::default();
         let info = read(&f, Budget { bytes: 4096, reads: 1, first: 4096 }, &mut tags);
         assert!(info.truncated && info.reads == 1 && tags.title.is_empty(), "{info:?}");
+    }
+
+    /// A file shorter than its directory entry says (a cluster chain cut by
+    /// a pulled card): `said` is what the entry says.
+    fn read_short(f: &[u8], said: u64, format: Format, win: usize) -> (Tags, ReadInfo) {
+        let mut tags = Tags::default();
+        let mut w = std::vec![0u8; win];
+        let b = Budget::default();
+        let i = read_budgeted(&mut Mem(f), said, format, Opts::default(), &mut w, b, &mut tags).unwrap();
+        (tags, i)
+    }
+
+    /// VER-2, 2026-12-26: when the end of the file was not where the entry
+    /// says, the read position came to lie behind the bytes read: the next
+    /// look at them took a length below zero.
+    #[test]
+    fn regress_a_file_shorter_than_its_entry() {
+        let f = mp3(1000, false);
+        for cut in [0, 1, 9, 10, 600, 4096, 5000, f.len() - 700, f.len() - 100, f.len() - 1] {
+            for more in [1u64, 127, 128, 200, 511, 512, 900, 1024, 5000, 1 << 31] {
+                for win in [512, 1024, 4608] {
+                    for format in [Format::Mpeg, Format::Flac, Format::Wav, Format::Aiff, Format::Mp4] {
+                        let (_, i) = read_short(&f[..cut], cut as u64 + more, format, win);
+                        assert!(i.bytes <= 16 * 1024 && i.reads <= 8, "{cut} {more} {win}: {i:?}");
+                    }
+                }
+                if cut >= 4096 {
+                    let (t, _) = read_short(&f[..cut], cut as u64 + more, Format::Mpeg, 4608);
+                    assert_eq!((t.title.as_str(), t.album.as_str()), ("Title", "Album"));
+                }
+            }
+        }
     }
 }

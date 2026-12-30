@@ -350,4 +350,95 @@ mod tests {
         assert_eq!(duration_ms(Format::Ape, ape, 0, 1 << 20), Some(9500));
         assert_eq!(duration_ms(Format::Ape, &ape[..70], 0, 1 << 20), None);
     }
+
+    /// Every beginning of every header, and every byte of it at the values
+    /// that hurt: no more than an answer.
+    #[test]
+    fn cut_and_damaged_headers() {
+        let riff = |kind: &[u8; 4]| {
+            let mut w = Vec::from(*b"RIFF\0\0\0\0WAVELIST\x03\0\0\0abc\0fmt \x10\0\0\0");
+            w[8..12].copy_from_slice(kind);
+            w.extend_from_slice(&[1, 0, 2, 0, 0x44, 0xAC, 0, 0, 0x10, 0xB1, 2, 0, 4, 0, 16, 0]);
+            w.extend_from_slice(b"data\x40\xC4\x0A\0");
+            w
+        };
+        let mut a =
+            Vec::from(*b"FORM\0\0\0\0AIFCANNO\0\0\0\x03abc\0COMM\0\0\0\x12\0\x02\0\x01\x58\x88\0\x10");
+        a.extend_from_slice(&[0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]);
+        let wv = include_bytes!("../../codecs/wavpack/tests/data/sine_44100_2.wv");
+        let ape = include_bytes!("../../codecs/ape/tests/data/fast_8000_1.ape");
+        let flac = include_bytes!("../../codecs/flac/tests/data/sine_44100_2.flac");
+        for (format, h, ms) in [
+            (Format::Wav, &riff(b"WAVE")[..], Some(4000)),
+            (Format::Aiff, &a, Some(2000)),
+            (Format::WavPack, &wv[..200], Some(300)),
+            (Format::Ape, &ape[..200], Some(9500)),
+            (Format::Flac, &flac[..60], Some(150)),
+        ] {
+            assert_eq!(duration_ms(format, h, 0, 1 << 20), ms, "{format:?}");
+            for n in 0..h.len() {
+                let got = duration_ms(format, &h[..n], 0, 1 << 20);
+                assert!(got.is_none() || got == ms, "{format:?} {n}: {got:?}");
+                for v in [0, 1, 0x7F, 0x80, 0xFF] {
+                    let mut d = Vec::from(h);
+                    d[n] = v;
+                    let _ = duration_ms(format, &d, 0, 1 << 20);
+                }
+            }
+        }
+        // Another file under the name; a rate of 0 or beyond all rates.
+        assert_eq!(duration_ms(Format::Wav, &riff(b"AVI "), 0, 1 << 20), None);
+        let mut w = riff(b"WAVE");
+        w[40..44].fill(0);
+        assert_eq!(duration_ms(Format::Wav, &w, 0, 1 << 20), None);
+        for exp in [[0, 0], [0x40, 0x1F], [0x7F, 0xFF]] {
+            let k = a.len() - 10;
+            a[k..k + 2].copy_from_slice(&exp);
+            assert_eq!(duration_ms(Format::Aiff, &a, 0, 1 << 20), None);
+        }
+        assert_eq!(duration_ms(Format::Ogg(orpheus_audio::OggCodec::Vorbis), b"OggS", 0, 1 << 20), None);
+    }
+
+    /// The tag stands behind the side information, whose length goes by
+    /// version and channels.
+    #[test]
+    fn mpeg_tag_positions() {
+        // (header, bytes of a frame, side information, samples, rate)
+        for (hdr, size, side, samples, rate) in [
+            ([0xFFu8, 0xFB, 0x90, 0x00], 417, 32, 1152u32, 44_100u32),
+            ([0xFF, 0xFB, 0x90, 0xC0], 417, 17, 1152, 44_100),
+            ([0xFF, 0xF3, 0x90, 0x00], 261, 17, 576, 22_050),
+            ([0xFF, 0xF3, 0x90, 0xC0], 261, 9, 576, 22_050),
+        ] {
+            let mut s = Vec::new();
+            for _ in 0..4 {
+                s.extend_from_slice(&hdr);
+                s.resize(s.len() + size - 4, 0);
+            }
+            let ms = (1000u64 * u64::from(samples) * 1000 / u64::from(rate)) as u32;
+            let mut x = s.clone();
+            x[4 + side..8 + side].copy_from_slice(b"Info");
+            x[8 + side..12 + side].copy_from_slice(&1u32.to_be_bytes());
+            x[12 + side..16 + side].copy_from_slice(&1000u32.to_be_bytes());
+            assert_eq!(duration_ms(Format::Mpeg, &x, 0, 100_000), Some(ms), "{hdr:x?}");
+            // A tag that counts nothing leaves the bitrate.
+            x[11 + side] = 0;
+            assert_eq!(
+                duration_ms(Format::Mpeg, &x, 0, 100_000),
+                duration_ms(Format::Mpeg, &s, 0, 100_000),
+                "{hdr:x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_totals() {
+        let mut f = Vec::from(&include_bytes!("../../codecs/flac/tests/data/sine_44100_2.flac")[..60]);
+        f[21] &= 0xF0;
+        f[22..26].fill(0);
+        assert_eq!(duration_ms(Format::Flac, &f, 0, 1 << 20), None);
+        let mut w = Vec::from(&include_bytes!("../../codecs/wavpack/tests/data/sine_44100_2.wv")[..60]);
+        w[12..16].fill(0xFF);
+        assert_eq!(duration_ms(Format::WavPack, &w, 0, 1 << 20), None);
+    }
 }

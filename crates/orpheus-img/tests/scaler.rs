@@ -248,8 +248,7 @@ fn album_art_from_tag_to_cache() {
             &mut SliceSource::new(&file),
             orpheus_audio::Format::Mpeg,
             Default::default(),
-        )
-        .unwrap();
+        );
         let pic = tags.picture.expect("picture");
         assert_eq!(pic.at.unsync, unsync);
         // The art path: seek to the picture, narrow the source, decode into

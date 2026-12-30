@@ -26,15 +26,20 @@ fn have(tool: &str) -> bool {
     Command::new("sh").arg("-c").arg(format!("command -v {tool}")).output().is_ok_and(|o| o.status.success())
 }
 
+/// A file of the running test's own (the tests run at the same time).
+fn image_file(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("orpheus-library-card");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(format!("{name}-{:?}.img", std::thread::current().id()))
+}
+
 fn image(exfat: bool) -> Option<RamDisk> {
     let tool = if exfat { "mkfs.exfat" } else { "mkfs.fat" };
     if !have(tool) {
         eprintln!("{tool} missing: skipped");
         return None;
     }
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("orpheus-library-card");
-    std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join(if exfat { "exfat.img" } else { "fat32.img" });
+    let p = image_file(if exfat { "exfat" } else { "fat32" });
     let f = std::fs::File::create(&p).unwrap();
     f.set_len(64 << 20).unwrap();
     drop(f);
@@ -45,7 +50,9 @@ fn image(exfat: bool) -> Option<RamDisk> {
         c.args(["-F", "32", "-s", "1"]);
     }
     assert!(c.arg(&p).output().unwrap().status.success());
-    Some(RamDisk::from_bytes(std::fs::read(&p).unwrap()))
+    let disk = RamDisk::from_bytes(std::fs::read(&p).unwrap());
+    let _ = std::fs::remove_file(&p);
+    Some(disk)
 }
 
 fn fsck(disk: &RamDisk, exfat: bool) {
@@ -53,10 +60,10 @@ fn fsck(disk: &RamDisk, exfat: bool) {
     if !have(tool) {
         return;
     }
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("orpheus-library-card");
-    let p = dir.join(if exfat { "check-exfat.img" } else { "check-fat32.img" });
+    let p = image_file(if exfat { "check-exfat" } else { "check-fat32" });
     std::fs::write(&p, &disk.data).unwrap();
     let o = Command::new(tool).arg("-n").arg(&p).output().unwrap();
+    let _ = std::fs::remove_file(&p);
     assert!(
         o.status.success(),
         "{tool}: {}{}",
@@ -144,6 +151,16 @@ fn session(
     cfg: Config,
     steps: usize,
 ) -> Result<(Library, ScanStats), Box<Suspended>> {
+    session_of(vol, st, cfg, steps, 32)
+}
+
+fn session_of(
+    vol: &mut Vol<'_>,
+    st: Option<Suspended>,
+    cfg: Config,
+    steps: usize,
+    budget: u32,
+) -> Result<(Library, ScanStats), Box<Suspended>> {
     let mut scratch = vec![0x5Au8; 16 * 1024];
     let mut h = Handles::new();
     let mut e = DirEntry::new();
@@ -157,7 +174,7 @@ fn session(
         let mut out = None;
         for _ in 0..steps {
             let mut src = CardTags::new(&io, &mut tags, &mut e);
-            if let Progress::Done(l) = b.step(&mut io.store(), &mut src, 32).unwrap() {
+            if let Progress::Done(l) = b.step(&mut io.store(), &mut src, budget).unwrap() {
                 out = Some(Ok((l, b.stats())));
                 break;
             }
@@ -337,4 +354,108 @@ fn fat32_build_query_update() {
 #[test]
 fn exfat_build_query_update() {
     scenario(true);
+}
+
+/// VER-2, 2026-12-26: a folder whose chain of clusters is broken, and the
+/// card had no library. The rest is listed, what is left of the folder too.
+#[test]
+fn regress_one_broken_folder_and_no_library() {
+    let Some(disk) = image(false) else { return };
+    let mut card = Card::new();
+    let title = |s: String| Tags { title: s, ..empty_tags() };
+    for d in ["Good", "Broken", "Later"] {
+        let at = card.path_dir(&["Music", d]);
+        for i in 0..60 {
+            let c = Carrier::Id3v2 { art: 0, art_first: false };
+            card.add_file(at, &format!("{d} {i:02}.mp3"), c, title(format!("{d} {i:02}")), 2048, 1000);
+        }
+    }
+    let disk = populate(disk, &card);
+    let mut cache = vec![CacheSlot::EMPTY; 8];
+    let mut vol = mount(disk, &mut cache, true);
+    let cluster = block_on(vol.open_dir("/Music/Broken")).unwrap().dir_cluster() as usize;
+    let cfg = Config { serial: vol.serial(), ..Config::default() };
+    let (disk, r) = block_on(vol.unmount());
+    r.unwrap();
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([disk.data[at], disk.data[at + 1]]));
+    let fat = u16_at(14) * 512;
+    let fat_len = u32::from_le_bytes(disk.data[36..40].try_into().unwrap()) as usize * 512;
+    // The entry behind the first cluster: free, out of range; its own.
+    for next in [0u32, 0x0ABC_DEF0, cluster as u32] {
+        let mut disk = RamDisk::from_bytes(disk.data.clone());
+        for copy in 0..2 {
+            let at = fat + copy * fat_len + cluster * 4;
+            disk.data[at..at + 4].copy_from_slice(&next.to_le_bytes());
+        }
+        let mut cache = vec![CacheSlot::EMPTY; 8];
+        let mut vol = mount(disk, &mut cache, true);
+        let (lib, ..) = build(&mut vol, cfg);
+        let names = query(&mut vol, |io| names_of(&lib, &mut io.store()));
+        for d in ["Good", "Later"] {
+            for i in 0..60 {
+                assert!(names.iter().any(|n| n.contains(&format!("Songs {d} {i:02} "))), "{next:x} {d} {i}");
+            }
+        }
+        assert!(names.iter().any(|n| n.contains("Songs Broken 00 ")), "{next:x}");
+    }
+}
+
+/// Files, a folder and what the scan stands on deleted between its
+/// sessions, first build and update: it ends, and everything that stayed is
+/// listed.
+#[test]
+fn deleted_while_the_scan_rests() {
+    let title = |s: String| Tags { title: s, ..empty_tags() };
+    let mut card = Card::new();
+    for d in 0..5 {
+        let at = card.path_dir(&["Music", &format!("F{d}")]);
+        for i in 0..8 {
+            let c = Carrier::Id3v2 { art: 0, art_first: false };
+            card.add_file(at, &format!("{i}.mp3"), c, title(format!("T{d}{i}")), 2048, 1000);
+        }
+    }
+    for exfat in [false, true] {
+        let Some(disk) = image(exfat) else { return };
+        let full = populate(disk, &card);
+        for (update, when) in (0..24).flat_map(|w| [(false, w * 3 + 1), (true, w * 2 + 1)]) {
+            let mut cache = vec![CacheSlot::EMPTY; 8];
+            let mut vol = mount(RamDisk::from_bytes(full.data.clone()), &mut cache, false);
+            let cfg = Config { serial: vol.serial(), ..Config::default() };
+            if update {
+                build(&mut vol, cfg);
+                // One file more, so that its folder is read a second time.
+                block_on(async {
+                    let mut f = vol.open("/Music/F2/new.mp3", OpenMode::CreateNew).await.unwrap();
+                    vol.write(&mut f, &[0; 600]).await.unwrap();
+                    vol.close(f).await.unwrap();
+                });
+            }
+            let mut st = None;
+            for k in 0.. {
+                assert!(k < 10_000, "no progress");
+                if k == when {
+                    for p in ["/Music/F1/3.mp3", "/Music/F2/0.mp3", "/Music/F2/7.mp3", "/Music/F4/7.mp3"] {
+                        block_on(vol.remove(p)).unwrap();
+                    }
+                    for i in 0..8 {
+                        block_on(vol.remove(&format!("/Music/F3/{i}.mp3"))).unwrap();
+                    }
+                    block_on(vol.remove("/Music/F3")).unwrap();
+                }
+                // One entry a step: it rests everywhere.
+                match session_of(&mut vol, st.take(), cfg, 1, 1) {
+                    Ok((l, _)) => {
+                        let names = query(&mut vol, |io| names_of(&l, &mut io.store()));
+                        for (d, i) in (0..5).flat_map(|d| (0..8).map(move |i| (d, i))) {
+                            let gone = d == 3 || matches!((d, i), (1, 3) | (2, 0 | 7) | (4, 7));
+                            let there = names.iter().any(|n| n.contains(&format!("Songs T{d}{i} ")));
+                            assert!(there || gone, "exFAT {exfat}, update {update}, {when}: T{d}{i} missing");
+                        }
+                        break;
+                    }
+                    Err(s) => st = Some(*s),
+                }
+            }
+        }
+    }
 }

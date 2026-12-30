@@ -433,17 +433,21 @@ pub static READY: Channel<CriticalSectionRawMutex, u16, 4> = Channel::new();
 /// Send a request; when the queue is full the oldest kind of request is
 /// simply retried by the screen (it asks again on its next draw).
 pub fn request(r: Req) {
-    // A measurement run's key script may get anywhere in the menus: nothing
-    // on the card changes by it.
-    #[cfg(feature = "meas")]
-    if crate::meas::holds() && matches!(r, Req::Delete(_) | Req::Update(_) | Req::Rebuild | Req::Care(_)) {
-        return;
-    }
-    let _ = REQS.try_send(r);
+    let _ = try_request(r);
 }
 
 /// Send a request; false if the queue is full.
 pub fn try_request(r: Req) -> bool {
+    // A measurement run's key script may get anywhere in the menus: nothing
+    // on the card changes by it.
+    #[cfg(feature = "meas")]
+    if crate::meas::holds() && matches!(r, Req::Delete(_) | Req::Update(_) | Req::Rebuild | Req::Care(_)) {
+        return false;
+    }
+    #[cfg(all(feature = "meas", feature = "names"))]
+    if crate::meas::holds() && matches!(r, Req::Lists(crate::playlists::Ask::Look)) {
+        return false;
+    }
     REQS.try_send(r).is_ok()
 }
 
@@ -810,10 +814,10 @@ pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
     });
 }
 
-/// [`Req::QueueWin`] for [`QUEUE_FILE`].
+/// [`Req::QueueWin`] for [`QFILE_ROW`].
 pub const QFILE: u32 = 1 << 31;
 /// The file of a queue position (`u32::MAX`: none), as a listing's row.
-pub static QUEUE_FILE: Mutex<RefCell<(u32, Row)>> = Mutex::new(RefCell::new((u32::MAX, Row::EMPTY)));
+pub static QFILE_ROW: Mutex<RefCell<(u32, Row)>> = Mutex::new(RefCell::new((u32::MAX, Row::EMPTY)));
 pub static QWINDOW: Mutex<RefCell<QueueWin>> = Mutex::new(RefCell::new(QueueWin::EMPTY));
 pub static BMS: Mutex<RefCell<BmWin>> = Mutex::new(RefCell::new(BmWin::EMPTY));
 /// The letter runs of the current sorted listing (listing generation,
@@ -2230,6 +2234,28 @@ impl Server {
         self.titles_stale();
     }
 
+    /// The file `old` is `new` now: the queue, the player and what the UI is
+    /// told of the track that plays follow.
+    #[cfg(feature = "names")]
+    #[inline(never)]
+    pub(crate) fn file_renamed(&mut self, old: TrackRef, new: TrackRef) {
+        let was = self.queue_id;
+        let q = &mut self.queue[..self.qlen as usize];
+        if orpheus_player::queue::renamed(q, old.into(), new.into()) {
+            self.queue_id = orpheus_player::image::queue_id(new.serial, q);
+            self.queue_dirty = true;
+        }
+        if let Some(pl) = self.player.as_mut() {
+            pl.renamed(old, new, (was, self.queue_id), &mut self.store);
+        }
+        player_changed(|p| {
+            if p.file == (FileRef { dir: old.dir, index: old.index }) {
+                p.file = FileRef { dir: new.dir, index: new.index };
+            }
+        });
+        self.titles_stale();
+    }
+
     /// Slots of the Up next window at `first` that are queue positions
     /// (at most [`QWIN`]), as a mask.
     fn qwin_slots(&self, first: u32) -> u32 {
@@ -2324,7 +2350,7 @@ impl Server {
             let mut e = DirEntry::new();
             if card::open_item(vol, q, &mut e).await.is_ok() {
                 let row = Self::row(&e);
-                critical_section::with(|cs| *QUEUE_FILE.borrow(cs).borrow_mut() = (pos, row));
+                critical_section::with(|cs| *QFILE_ROW.borrow(cs).borrow_mut() = (pos, row));
                 ready(tag::QUEUE);
             }
         }

@@ -643,7 +643,7 @@ point of the change. Swapping two UI elements."
   when it comes back. Left out: `.kar` on the player (a second pass over the
   MIDI file), Ogg files' tags, ID3 tags with unsynchronisation, SYLT in MPEG
   frames.
-* Not built: fade around a skip, Rename… and New folder… (text entry). Speed and Levels: AU-6.
+* Not built: fade around a skip. Rename… and New folder…: Files (§7.2). Speed and Levels: AU-6.
 
 **Acceptance**: every list reachable; 3000-entry lists scroll without stalls;
 track change by end-of-track and by Next keeps the display consistent; resume
@@ -677,6 +677,29 @@ A browser over the card. Directories first, then files, natural sort
   paging is immediate after the first visit (04-audio §"Directory index").
   First visit shows names in on-disk order immediately and re-sorts when the
   index is ready, keeping the focused item in place.
+
+**Names, as built** (TXT-1, 2026-12-26; not run on a player). Rename… (a
+file or folder; also in Music › Folders and Pictures) and New folder… (Files):
+
+* The card is asked first (`desk::To::Look`): the full name (a row holds 80
+  bytes of it) or why it stays. Then the keyboard (§5.2, `Charset::FileName`),
+  with the extension fixed behind the text; the text lives in
+  `orpheus_apps::names::Naming` in the service, not in the screen.
+* What stays (`orpheus_playlist::names`): the folders the player finds by
+  name (`/Books`, `/DCIM`, `/Images`, `/IR`, `/Peripherals`, `/Photos`,
+  `/Pictures`, `/Playlists`, `/Recordings`, `/Recordings/Radio`), all in
+  `/.orpheus` and all in `/Books` (reading places go by the path). Nothing
+  while a recording or tape runs.
+* Songs and folders ask first, as playlists name files by path and will show
+  them as missing; not asked if the card is known to have no playlist.
+* A name that is taken changes nothing and the text stays. Another case of
+  the same name is allowed.
+* What follows a renamed file: the queue, the track that plays (its open
+  handle too, `Volume::follow`), the file read ahead, bookmarks, the resume
+  place and the automatic ones. The library drops the old entry at once and
+  finds the new one with its next update, when the player is idle.
+* The rename is `Volume::rename` (04 §6.6): the power may go at any write and
+  the file is there under the old name, the new one or both.
 
 **Acceptance**: 5000-entry directory opens to a usable list in < 300 ms and is
 fully sorted in < 3 s on the reference card; delete and rename update the list

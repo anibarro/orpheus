@@ -926,6 +926,10 @@ impl UsbDriveService for HostServices {
 
     fn drive_start(&mut self, req: DriveRequest, name: &str) {
         let test = self.drive_test_mode();
+        if self.media.file_path(req.file).is_none() {
+            // (One of the last images, before any folder was listed.)
+            self.media.learn(orpheus_usb::msc::image::USER_DIR);
+        }
         self.drive.start(req, name, test, &mut self.media);
         if self.drive.info.phase.is_active() {
             self.remote_taken();
@@ -2218,6 +2222,21 @@ impl BrowseService for HostServices {
     }
     fn refresh(&mut self) {
         self.media.relist();
+    }
+}
+
+impl orpheus_apps::names::NameService for HostServices {
+    fn name_begin(&mut self, what: orpheus_apps::names::NameWhat, at: FileRef) -> bool {
+        self.media.name_begin(what, at)
+    }
+    fn naming(&self) -> &orpheus_apps::names::Naming {
+        &self.media.naming
+    }
+    fn naming_mut(&mut self) -> Option<&mut orpheus_apps::names::Naming> {
+        Some(&mut self.media.naming)
+    }
+    fn name_go(&mut self) -> bool {
+        self.media.name_go()
     }
 }
 

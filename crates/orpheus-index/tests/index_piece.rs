@@ -27,6 +27,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::task::Poll;
 
+#[path = "../../../tests/keep.rs"]
+mod kept;
+use kept::keep;
+
 use orpheus_audio::chore::{Costs, Piece, Spent};
 use orpheus_fs::host::{RamDisk, block_on};
 use orpheus_fs::{CacheSlot, DirCursor, DirEntry, MountOptions, OpenMode, PathWalk, Volume, WalkCache};
@@ -246,7 +250,7 @@ fn as_on_the_player(vol: &mut Vol<'_>) {
 
 /// The walk cache lost (a directory removed or renamed, a remount).
 fn cache_lost(vol: &mut Vol<'_>) {
-    vol.set_walk_cache(Box::leak(Box::new(WalkCache::EMPTY)));
+    vol.set_walk_cache(keep(Box::new(WalkCache::EMPTY)));
     vol.invalidate_cached(0, u32::MAX);
 }
 

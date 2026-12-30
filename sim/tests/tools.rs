@@ -70,14 +70,19 @@ fn stopwatch_over_a_restart() {
         t
     };
     let mut s = sim(APP);
-    s.sys.clock.second = 0;
+    (s.sys.clock.second, s.sys.clock_run) = (0, true);
     run(&mut s, "ok wait:9900 next wait:900");
-    let (ran, clock) = (s.sys.tools().stopwatch.elapsed(s.now.0), s.sys.clock.second);
+    let ran = s.sys.tools().stopwatch.elapsed(s.now.0);
     let mut t = restart(&mut s, 20);
     let sw = t.sys.tools().stopwatch;
     assert!(sw.running() && sw.laps() == 0);
     let want = ran + 20_000;
-    assert!(sw.elapsed(t.now.0).abs_diff(want) <= 1000, "{} for {want}, clock {clock}", sw.elapsed(t.now.0));
+    assert!(
+        sw.elapsed(t.now.0).abs_diff(want) <= 1000,
+        "{} for {want}, clock {}",
+        sw.elapsed(t.now.0),
+        s.sys.clock.second
+    );
     // The clock set an hour on: nothing changes.
     let mut c = t.sys.clock;
     c.hour += 1;

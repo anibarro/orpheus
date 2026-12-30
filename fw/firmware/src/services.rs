@@ -479,7 +479,7 @@ impl Fw {
             }
             media::tag::QUEUE => {
                 *self.qwin = *media::QWINDOW.borrow(cs).borrow();
-                self.queue_file = *media::QUEUE_FILE.borrow(cs).borrow();
+                self.queue_file = *media::QFILE_ROW.borrow(cs).borrow();
                 None
             }
             media::tag::PICTURE => {
@@ -498,7 +498,17 @@ impl Fw {
         if tag & 0xFF00 == media::tag::LISTS {
             use services::playlist_event as ev;
             let value = u32::from(tag & 0xFF);
-            if matches!(value, ev::ADDED | ev::FAVOURITE | ev::REMOVED | ev::DELETED) {
+            #[cfg(feature = "names")]
+            if (ev::NAME_READY..=ev::NAME_FAILED).contains(&value) && !crate::playlists::names::heard(value) {
+                return;
+            }
+            if value == ev::RENAMED {
+                self.lyrics.head = None;
+            }
+            if matches!(
+                value,
+                ev::ADDED | ev::FAVOURITE | ev::REMOVED | ev::DELETED | ev::RENAMED | ev::FOLDER_MADE
+            ) {
                 // What is listed may be older than the card.
                 self.browse.listing.complete = false;
             }
@@ -2773,5 +2783,21 @@ impl System for Fw {
     #[cfg(feature = "usb-audio")]
     fn mic_wanted(&self) -> bool {
         crate::uac::mic_wanted()
+    }
+}
+
+#[cfg(feature = "names")]
+impl orpheus_apps::names::NameService for Fw {
+    fn name_begin(&mut self, what: orpheus_apps::names::NameWhat, at: FileRef) -> bool {
+        crate::playlists::names::begin(what, at)
+    }
+    fn naming(&self) -> &orpheus_apps::names::Naming {
+        crate::playlists::names::naming()
+    }
+    fn naming_mut(&mut self) -> Option<&mut orpheus_apps::names::Naming> {
+        crate::playlists::names::naming_mut()
+    }
+    fn name_go(&mut self) -> bool {
+        crate::playlists::names::go()
     }
 }

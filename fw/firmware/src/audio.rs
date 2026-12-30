@@ -1023,6 +1023,22 @@ pub(crate) struct Next {
     title: media::Name,
 }
 
+/// The file renamed last, for the handles of the files that play (card
+/// task only): they take it in the pass after the rename. All zero at first
+/// (`.bss`; a `None` would be 16 resident bytes).
+#[cfg(feature = "names")]
+static MOVED: critical_section::Mutex<core::cell::Cell<orpheus_fs::Moved>> =
+    critical_section::Mutex::new(core::cell::Cell::new(orpheus_fs::Moved::NONE));
+#[cfg(feature = "names")]
+static MOVED_NOW: AtomicBool = AtomicBool::new(false);
+
+/// `m` was renamed.
+#[cfg(feature = "names")]
+pub(crate) fn file_moved(m: orpheus_fs::Moved) {
+    critical_section::with(|cs| MOVED.borrow(cs).set(m));
+    MOVED_NOW.store(true, Ordering::Relaxed);
+}
+
 impl ByteSource for Ring {
     fn peek(&self, n: usize) -> Option<(&[u8], &[u8])> {
         self.s.peek(n)
@@ -1057,6 +1073,9 @@ impl Ring {
     pub(crate) fn reset(&mut self, len: u64) {
         self.s.reset(Some(len));
         self.cancel_next();
+        // Its handle is newer than any rename.
+        #[cfg(feature = "names")]
+        MOVED_NOW.store(false, Ordering::Relaxed);
         self.shown = None;
     }
 
@@ -1103,11 +1122,27 @@ impl Ring {
         }
     }
 
+    /// A file was renamed since the last pass: if it is one of these, its
+    /// handle goes to the new entry ([`Volume::follow`]).
+    #[cfg(feature = "names")]
+    fn follow(&mut self, vol: &Volume<'static, Card>) {
+        if !MOVED_NOW.load(Ordering::Relaxed) {
+            return;
+        }
+        MOVED_NOW.store(false, Ordering::Relaxed);
+        let m = critical_section::with(|cs| MOVED.borrow(cs).get());
+        for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
+            vol.follow(f, &m);
+        }
+    }
+
     /// Paused: the files stay readable however many others are saved
     /// meanwhile (`Volume::keep`; one that is gone is found when read).
     #[cold]
     #[inline(never)]
     fn keep(&mut self, vol: &Volume<'static, Card>) {
+        #[cfg(feature = "names")]
+        self.follow(vol);
         for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
             let _ = vol.keep(f);
         }
@@ -1128,6 +1163,8 @@ impl Ring {
         mut f: Option<&mut File>,
         next: bool,
     ) -> bool {
+        #[cfg(feature = "names")]
+        self.follow(vol);
         let mut any = false;
         loop {
             let Ring { s, file: own, next_file, .. } = self;
@@ -4029,9 +4066,8 @@ pub(crate) async fn drain_flush_rows(vol: &mut Volume<'static, Card>, buf: &mut 
     let mut path = [0u8; 64];
     let Some((n, rows, pl)) = crate::drain::begin_write(buf, &mut path) else { return };
     let ok = match path.get(..pl).map(core::str::from_utf8) {
-        Some(Ok(p)) => match vol.open(p, OpenMode::Create).await {
+        Some(Ok(p)) => match vol.open_append(p).await {
             Ok(mut f) => {
-                f.set_position(f.size());
                 let wrote = vol.write(&mut f, buf.get(..n).unwrap_or(&[])).await.is_ok();
                 vol.close(f).await.is_ok() && wrote && vol.flush().await.is_ok()
             }
@@ -4108,9 +4144,8 @@ async fn trace_write(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
     let mut path = [0u8; 48];
     let Some((n, pl)) = crate::sensor::begin_trace_write(buf, &mut path) else { return };
     if let Some(Ok(p)) = path.get(..pl).map(core::str::from_utf8)
-        && let Ok(mut f) = vol.open(p, OpenMode::Create).await
+        && let Ok(mut f) = vol.open_append(p).await
     {
-        f.set_position(f.size());
         let _ = vol.write(&mut f, buf.get(..n).unwrap_or(&[])).await;
         let _ = vol.close(f).await;
         let _ = vol.flush().await;

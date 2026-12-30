@@ -42,6 +42,43 @@ folders in pieces; 300 files of hostile bytes), `orpheus_apps::lyrics`,
 4. Lyrics during a capture of the profiler: the page is lost and comes within
    2 s after it.
 
+5. Rename the song that plays with its lyrics open (TXT-1): "No lyrics" comes;
+   rename its `.lrc` the same way: they are back.
+
 **User check** (for USER-CHECKS when it is on the player): a song with an
 `.lrc` in your own script: the line changes with the voice; a song with words
 in its tags without times: the pace is bearable.
+
+## 2 Small ones, and a row's label
+
+`orpheus_apps::kept`: what apps keep over a restart, three records of the
+settings store in their stored form (`0x06F2` stopwatch 8 B, `0x06F3` Home's
+order 24 B, `0x06F4` USB Drive's last images 144 B), written by the UI loop
+like the radio presets, held back in a test session, cleared by a factory
+reset. They are not in the settings table and so not in `effects.toml`; their
+tests are named below.
+
+* **Stopwatch over a restart** (05 §7.8): right to a second, laps not kept.
+  Switched off, it counts on as far as the clock does (which has stopped after
+  some restarts: then it stands). `sim/tests/tools.rs::stopwatch_over_a_restart`.
+* **Properties of a queued track**: Up next › Menu › Properties, a chore of the
+  card task in the place of the titles' window.
+* **Home's order**: Home screen › Menu › Move up, Move down. Settings is no
+  longer in that list (it cannot be hidden and is last), so the list has room
+  for every app again: with 15 apps the last had no row.
+  `sim/tests/apps.rs::home_order_is_the_users`.
+* **USB Drive's last three images**, with the mode they had; the name is
+  checked before the card is lent. `sim/tests/usb_drive.rs::last_images_…`.
+* **A setting's label beside a long value** (from the player, 12-30): the
+  label keeps half the row, focused or not; the value is cut and moves in the
+  focused row; when both are too long both move. The extra room information
+  pages gave the value (`wide_value`) is gone: one rule for all rows.
+  `sim/tests/ui7.rs::regress_a_long_value_cut_the_label_to_a_letter`.
+
+Merged with next-image cff28da8 (TXT-1, VER-5): resident 60,332, `.bss`
+141,532, room for code 58,602, 7 common pages free, `lists` 55,644, stack
+margin 10,628; all within budgets.
+
+**For the player**: start the stopwatch, `reboot`, look (± 1 s); move two apps,
+reboot, look; present an image, disconnect, present it again from the first
+page; Properties of a queued track while a FLAC plays (underruns 0).

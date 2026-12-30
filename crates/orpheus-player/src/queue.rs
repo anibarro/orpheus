@@ -66,6 +66,19 @@ impl From<TrackRef> for Item {
     }
 }
 
+/// The file `old` is `new` now (renamed): its items follow. `true`: there
+/// were some.
+pub fn renamed(q: &mut [Item], old: Item, new: Item) -> bool {
+    let mut any = false;
+    for i in q.iter_mut().filter(|i| i.locator() == old.locator()) {
+        if i.name == Item::UNNAMED || i.name == old.name {
+            *i = new;
+            any = true;
+        }
+    }
+    any
+}
+
 /// Item `n` of the queue becomes the file at `l`, in a queue that holds the
 /// same files in another order (a folder as it lies on the card, taken in
 /// the listing's order): the file's item is swapped in, name and all. A file

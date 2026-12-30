@@ -914,7 +914,7 @@ impl ListScreen {
     /// the one shown before or after it.
     fn move_app<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, up: bool) {
         let to = if up { self.list.focus.checked_sub(1) } else { self.list.focus.checked_add(1) };
-        let app = |i| self.rows.get(i).and_then(|r| App::from_index(r.tag as u8));
+        let app = |i| self.rows.get(i).filter(|r| !r.header).and_then(|r| App::from_index(r.tag as u8));
         if let Some(i) = to
             && let (Some(a), Some(b)) = (app(self.list.focus), app(i))
         {

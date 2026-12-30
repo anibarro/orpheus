@@ -99,6 +99,28 @@ fn run_case(script: &str) -> Vec<Shot> {
     r.unwrap_or_else(|e| panic!("script `{script}`: {e:#}"))
 }
 
+/// TXT-1: Rename… and New folder… in Files: the name typed, a name that is
+/// taken, why a folder of the player's keeps its name, the question for a
+/// song that playlists may name.
+fn names_cases(add: &mut dyn FnMut(String, String)) {
+    let new = "next ok wait:100 menu down*7 ok wait:200 expect-screen:Names";
+    let song = "next ok down*2 ok down*2 ok ok wait:100 menu down*6 ok wait:200 expect-screen:Names";
+    let journeys = [
+        ("names_new", format!("{new} {}", type_text("demo"))),
+        ("names_taken", format!("{new} {} hold:ok wait:100 expect-screen:Names", type_text("music"))),
+        ("names_rename", song.to_string()),
+        ("names_playlists", format!("{song} {} hold:ok wait:100", type_text("x"))),
+        ("names_stays", "next ok wait:100 menu down*6 ok wait:200 expect-screen:Files".into()),
+    ];
+    for t in ["dark", "light"] {
+        for l in ["latin", "cyrillic", "cjk"] {
+            for (name, script) in &journeys {
+                add(format!("{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+            }
+        }
+    }
+}
+
 /// UI-3 / UI-4: Files, text viewer, Music root, Now Playing views,
 /// equaliser. `{album}` is the script's album (`set:queue=`), `{artist}`
 /// the rows down to its artist folder in /Music, `{book}` the rows down to
@@ -113,10 +135,10 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         ("files_big_sorted", "next ok down*2 ok ok wait:600 down*3 wait:100"),
         ("files_letter", "next ok down*2 ok ok wait:600 press:next wait:700"),
         ("files_menu", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu"),
-        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*7 ok"),
+        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*9 ok"),
         ("files_props", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*5 ok"),
-        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*6 ok"),
-        ("files_hidden", "next ok menu down*7 ok menu wait:100"),
+        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*7 ok"),
+        ("files_hidden", "next ok menu down*9 ok menu wait:100"),
         // A firmware file: not built yet (a disk image opens USB Drive since USB-6).
         ("files_notice", "goto:UsbDrive down*2 ok wait:100 down*6 ok expect-screen:Notice"),
         ("files_disk_image", "next ok down ok wait:100 ok expect-screen:DriveOptions"),
@@ -179,6 +201,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
             }
         }
     }
+    names_cases(add);
     pictures_cases(add);
     photos_cases(add);
     library_cases(add);

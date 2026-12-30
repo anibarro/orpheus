@@ -2570,6 +2570,12 @@ BOOK-1 since 2026-11-27).** EPUB 2 and 3 convert into the same normalised stream
   spine fail to open. The library search reads an EPUB's title and author
   from its package document when the scratch is lent (else the file name,
   replaced by the package's title when the book is first converted).
+  (VER-2, 2026-12-30: a read of the book that fails is made up to three
+  times more; then the part has its note, also if the zip's directory
+  cannot be read as far as the part, and at the book's end if the package
+  document broke off. A table record that the card does not take or give
+  back ends the conversion, `Fail::Card`: nothing is kept as complete, the
+  next opening converts again.)
 * **The scratch**: `Shelf::needs_scratch()` says when; `step_with(…,
   Some(scratch))` lends it, unchanged, for every step while it says so. A
   deflated entry without it waits (`Book::waiting`, the reader shows

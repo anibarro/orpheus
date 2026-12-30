@@ -309,6 +309,15 @@ then passed with it).
 | The same in the library's sort files: the scan held the card for good | 12-26 | VER-2 | `orpheus-index` `tests/extsort.rs::regress_a_damaged_sort_file_never_ended` | new |
 | Wrong data in the library's sort files restarted the player | 12-26 | VER-2 | `orpheus-library` `tests/faults.rs::regress_a_damaged_sort_file_reset_the_player` | new |
 | One failed read while a MIDI song played and that track's instruments stayed silent, also after going back | 12-26 | VER-2 | `orpheus-midi` `tests/card.rs::regress_a_track_stayed_silent_after_one_failed_read` | new |
+| An EPUB chapter with more than 16 contents entries: music started while more of them were read took the lent memory unnoticed, and the rest of the chapter was unpacked from what it left there: wrong text, kept as the book | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_a_long_contents_list_forgot_the_lent_memory` | new |
+| One failed card read while an EPUB was converted: a chapter missing or cut off, or "cannot be read", and kept so | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_one_failed_read_and_a_chapter_was_gone` | new |
+| EPUB chapters behind a bad sector of the zip directory were left out without a word | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_chapters_behind_a_bad_sector_left_out_in_silence` | new |
+| A full or failing card while an EPUB was converted: chapters left out without a word, for good | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_a_full_card_left_chapters_out` | new |
+| An EPUB whose package document breaks off was a shorter book without a word | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_a_broken_package_document_was_a_short_book` | new |
+| An EPUB chapter in Windows-1251 shown as Latin-1 if its first piece was a few bytes long | 12-30 | VER-2 | `orpheus-books` `tests/epub_card.rs::regress_the_encoding_judged_from_a_few_bytes` | new |
+| A Markdown file that begins with a rule (`---`) was an empty book, or lost its text up to the next rule | 12-30 | VER-2 | `orpheus-books` `tests/text_formats.rs::regress_a_rule_at_the_top_made_an_empty_book` | new |
+| A page break (form feed) at the start of a line, and Unicode's paragraph separator, joined two paragraphs | 12-30 | VER-2 | `orpheus-books` `tests/text_formats.rs::regress_a_page_break_joined_two_pages` | new |
+| A UTF-8 file that says it is UTF-16 (EPUB, FB2) was shown as Chinese characters and boxes | 12-30 | VER-2 | `orpheus-books` `tests/text_formats.rs::regress_a_wrong_utf16_declaration_was_believed` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

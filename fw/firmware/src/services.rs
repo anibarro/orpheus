@@ -23,7 +23,7 @@ use orpheus_apps::services::{PresetOp, Presets, RadioInfo, RadioPhase, RadioRequ
 use orpheus_apps::services::{RecInfo, RecRequest, RecorderService, rec_settings};
 use orpheus_apps::services::{UpdateFile, UpdateInfo, UpdateRequest, UpdateService};
 use orpheus_apps::settings::{SettingId, SettingsCache, id};
-use orpheus_apps::tools::Tools;
+use orpheus_apps::tools::{Sound, Tools};
 use orpheus_apps::{App, Lang};
 use orpheus_ui::event::Source;
 use orpheus_ui::event::{BtState, Event, ServiceEvent};
@@ -127,6 +127,8 @@ pub struct Fw {
     pub tools: Tools,
     /// An alert paused the music (resumed when it ends).
     pub alert_paused: bool,
+    /// The level an alert has now (0: none) and whether it beeps.
+    alert_level: (u8, bool),
     /// The RTC alarm as armed (hour, minute); the alarms changed since.
     pub rtc_alarm: Option<(u8, u8)>,
     pub alarms_changed: bool,
@@ -330,6 +332,7 @@ impl Fw {
             queue_file: (u32::MAX, media::Row::EMPTY),
             tools: Tools::default(),
             alert_paused: false,
+            alert_level: (0, false),
             rtc_alarm: None,
             alarms_changed: true,
             last_alarm_minute: 0xFF,
@@ -639,7 +642,10 @@ impl Fw {
     /// connected sink, and again at every connection).
     pub fn set_volume(&mut self, v: u8) {
         self.volume = v;
-        self.apply_dac();
+        // (An alert's level stands; the key's step is heard after it.)
+        if self.alert_level.0 == 0 {
+            self.apply_dac();
+        }
     }
 
     /// Volume policy (06 §4.2): while connected to a sink that takes
@@ -1207,8 +1213,11 @@ impl PlaybackService for Fw {
         let max = u8::try_from(self.settings.get(id::VOLUME_LIMIT)).unwrap_or(30);
         let v = i16::from(self.volume) + i16::from(delta);
         self.set_volume(u8::try_from(v.clamp(0, i16::from(max))).unwrap_or(0));
-        // The radio's volume: tuner volume and amplifier gain pairs.
-        crate::fm::request(orpheus_fm::Req::Volume(self.volume));
+        // The radio's volume: tuner volume and amplifier gain pairs. (Under
+        // an alert it stands, as the DAC's.)
+        if self.alert_level.0 == 0 {
+            crate::fm::request(orpheus_fm::Req::Volume(self.volume));
+        }
         (self.volume, max)
     }
 }
@@ -2243,8 +2252,11 @@ impl Fw {
         if let Some(v) = e {
             self.pending.push(Event::Service(ServiceEvent::Other { kind: services::other::TOOLS, value: v }));
         }
-        // The alert's sound: the music pauses for it and resumes after.
-        let ringing = self.tools.ringing().is_some();
+        // The alert's sound (`tools::ring`): an alarm's music or radio, or
+        // the beep, for which music that played pauses and resumes after.
+        let sound = orpheus_apps::tools::ring(self, now_ms, self.volume);
+        self.alert_volume(sound);
+        let ringing = matches!(sound, Sound::Beep(_));
         let sounding = crate::audio::ALERT.load(Ordering::Relaxed);
         if ringing && !sounding {
             if self.player.source == Source::Playing {
@@ -2261,6 +2273,35 @@ impl Fw {
         }
         self.arm_rtc_alarm();
         e
+    }
+
+    /// The one place that sets an alert's level, for both loops that beep
+    /// (`audio::alert_tone`, `audio::alarm`) and for an alarm's music or
+    /// radio: the DAC, the radio's pair and the amplifier's gain. After it
+    /// everything is the user's again.
+    fn alert_volume(&mut self, sound: Sound) {
+        let level = match sound {
+            Sound::Beep(v) | Sound::Play(v) => v,
+            Sound::GoOn(v) => {
+                self.volume = v;
+                0
+            }
+            Sound::None => 0,
+        };
+        let beeps = matches!(sound, Sound::Beep(_));
+        if (level, beeps) == self.alert_level {
+            return;
+        }
+        self.alert_level = (level, beeps);
+        crate::fm::request(orpheus_fm::Req::Alert(beeps));
+        if level == 0 {
+            self.apply_dac();
+        } else {
+            apply_volume(level);
+        }
+        // Beside a beep the radio (its tape) stays as loud as it is.
+        let radio = if level == 0 || beeps { self.volume } else { level };
+        crate::fm::request(orpheus_fm::Req::Volume(radio));
     }
 
     /// The RTC alarm at the next alarm's time (re-armed when the alarms or

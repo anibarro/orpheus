@@ -109,6 +109,8 @@ pub struct HostServices {
     pub steps: FakeSteps,
     /// Stopwatch, timer, alarms (UI-5d).
     pub tools: Tools,
+    /// What sounds for the alert, and how loud.
+    pub alert: tools::Sound,
     /// `set:alarmwake=1`: alarms can wake the player from off (PWR-3c).
     pub alarm_wake: bool,
     /// `set:clockvalid=0`: the RTC lost its time (U-RTC).
@@ -244,6 +246,7 @@ impl HostServices {
             drain_files: 0,
             steps: FakeSteps::default(),
             tools: Tools::default(),
+            alert: tools::Sound::None,
             alarm_wake: false,
             clock_valid: true,
             clock_run: false,
@@ -2123,6 +2126,11 @@ impl Host for HostServices {
                 self.jack.interrupt();
             }
             self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::TOOLS, value: e }));
+        }
+        self.alert = tools::ring(self, self.now_ms, self.volume);
+        if let tools::Sound::GoOn(v) = self.alert {
+            self.volume = v;
+            self.radio.volume(v);
         }
     }
 }

@@ -1172,6 +1172,8 @@ fn tools_cases(add: &mut dyn FnMut(String, String)) {
         ("timer_alert", format!("{timer} ok wait:60100 expect-screen:Alert")),
         ("alarm", format!("set:0x0d35=1 {alarm}")),
         ("alarm_menu", format!("{alarm} menu")),
+        ("alarm_sounds", format!("set:0x0d35=1 set:0x0d48=1 set:0x0d4a=2 {alarm} down*5")),
+        ("alarm_volume", format!("{timer} menu down ok wait:100")),
         ("alarm_picker", format!("{alarm} down menu ok wait:100 expect-screen:Picker up*2")),
         ("alarm_days", format!("{alarm} down*2 menu down ok wait:100 expect-screen:AlarmDays down*5")),
         ("alarm_alert", ring.into()),

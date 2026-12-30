@@ -27,7 +27,7 @@ the tests compare with what the code draws. Made again with
 | [Sequencer](sequencer.md) | 39 | 82 |
 | [Settings](settings.md) | 41 | 176 |
 | [Steps](steps.md) | 12 | 73 |
-| [Stopwatch timer alarm](stopwatch-timer-alarm.md) | 17 | 98 |
+| [Stopwatch timer alarm](stopwatch-timer-alarm.md) | 19 | 110 |
 | [Toolkit](toolkit.md) | 20 | 84 |
 | [Update](update.md) | 14 | 33 |
 | [USB drive](usb-drive.md) | 17 | 100 |

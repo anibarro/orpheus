@@ -82,3 +82,27 @@ margin 10,628; all within budgets.
 **For the player**: start the stopwatch, `reboot`, look (± 1 s); move two apps,
 reboot, look; present an image, disconnect, present it again from the first
 page; Properties of a queued track while a FLAC plays (underruns 0).
+
+## Item 3: the alarm's sound (2026-12-30)
+
+* `tools::ring` (host crate, both the firmware and the simulator): what
+  sounds and how loud. Each alarm: beep, music where it stopped, the radio's
+  last station; if nothing sounds within 6 s, it beeps.
+* Alarm volume (as player, at least 15 of 30; or 10 to 30) and Rising volume
+  (from 5, 30 s), the timer's too, bounded by the volume limit. One place sets
+  the level (`Fw::alert_volume`): the DAC, the tuner's pair, and the music's
+  amplifier gain while it beeps beside the radio.
+* Settings `0x0D45, 46, 48–4B` packed into `0x0D3C`; the new service context
+  `alert` in effects.toml.
+* Tests: `sim/tests/tools.rs` (own volume, radio, music),
+  `loudness_is_heard_and_within_the_limit`, `an_alarm_has_the_musics_gain`
+  (orpheus-fm).
+
+Resident 60,332 (unchanged), `.bss` 141,540 (+8), room for code 57,628 (−920),
+stack margin 10,628.
+
+**For the player**: volume 0, timer 1 min: the beep is heard; the same with the
+radio on at volume 1, and beside a tape (`rec status` alarm=); the radio is as
+loud as before after it. An alarm with Music and one with Radio, OK stops them.
+Rising volume by ear. With Bluetooth headphones connected: is it heard there
+(the module's feed is behind the DAC's volume)?

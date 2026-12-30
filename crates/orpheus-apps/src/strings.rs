@@ -1854,6 +1854,13 @@ strings! {
     // REC-FIX.
     // (The gaps of a finished recording, their number after it.)
     RecGaps = "Gaps:",
+    // GAPS-1: the alarm's sound.
+    AlarmVolume = "Alarm volume",
+    AlarmRising = "Rising volume",
+    AlarmBeep = "Beep",
+    AlarmAsPlayer = "As player",
+    // (The jack is the only way out: no speaker, and not over Bluetooth.)
+    AlarmJack = "Headphones only",
 }
 
 /// Number of strings.

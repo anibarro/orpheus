@@ -228,6 +228,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **Now Playing showed the file name** and no artist on the player: it shows
+  the artist and title from the music library (by Bertrand Fan). The cover is
+  not loaded again when they arrive, nor in Big art for each song of an album.
 - **The cover on Now Playing came late and the music skipped** while it was
   loaded (up to half a minute in Big art): it is read in short pieces between
   the music now. Found and first fixed by Bertrand Fan.

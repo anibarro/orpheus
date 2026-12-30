@@ -768,10 +768,14 @@ pub static BROWSE: Mutex<RefCell<BrowseWin>> = Mutex::new(RefCell::new(BrowseWin
 const _: () = assert!(TEXT_WIN <= orpheus_proto::prof::PARCEL_MAX);
 pub static PLAYER: Mutex<RefCell<PlayerSnap>> = Mutex::new(RefCell::new(PlayerSnap::IDLE));
 
+/// An artist as the Bluetooth sink and the screen get it.
+pub(crate) type Artist = Name<{ TrackInfo::FIELD_BYTES[1] }>;
+
 /// Indexed tags for the open track. Keep these separate from the UI snapshot.
 #[derive(Clone, Copy)]
 pub(crate) struct TrackTags {
-    artist: Name<{ TrackInfo::FIELD_BYTES[1] }>,
+    title: Name,
+    artist: Artist,
     album: Name<{ TrackInfo::FIELD_BYTES[2] }>,
     genre: Name<{ TrackInfo::FIELD_BYTES[3] }>,
     ready: bool,
@@ -784,6 +788,7 @@ impl TrackTags {
 }
 
 static TRACK_TAGS: Mutex<RefCell<TrackTags>> = Mutex::new(RefCell::new(TrackTags {
+    title: Name::EMPTY,
     artist: Name::EMPTY,
     album: Name::EMPTY,
     genre: Name::EMPTY,
@@ -792,6 +797,20 @@ static TRACK_TAGS: Mutex<RefCell<TrackTags>> = Mutex::new(RefCell::new(TrackTags
 
 pub(crate) fn track_tags(cs: CriticalSection<'_>) -> TrackTags {
     *TRACK_TAGS.borrow(cs).borrow()
+}
+
+/// The player's state for the UI, with the library's title in place of the
+/// file name once it is known, and the artist.
+pub(crate) fn player_named(cs: CriticalSection<'_>, artist: &mut Artist) -> PlayerSnap {
+    let mut p = *PLAYER.borrow(cs).borrow();
+    let tags = TRACK_TAGS.borrow(cs).borrow();
+    if tags.ready {
+        p.title = tags.title;
+        *artist = tags.artist;
+    } else {
+        *artist = Name::EMPTY;
+    }
+    p
 }
 
 pub(crate) fn open_track(track: TrackRef, title: Name) {
@@ -813,11 +832,14 @@ pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
         }
         let mut tags = TRACK_TAGS.borrow(cs).borrow_mut();
         match index {
-            0 => tags.artist = Name::new(text),
-            1 => tags.album = Name::new(text),
-            2 => {
+            0 => tags.title = Name::new(text),
+            1 => tags.artist = Name::new(text),
+            2 => tags.album = Name::new(text),
+            3 => {
                 tags.genre = Name::new(text);
-                tags.ready = !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
+                // (A file without tags has its name for a title: nothing new.)
+                tags.ready = tags.title.as_str() != p.title.as_str()
+                    || !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
                 if tags.ready {
                     p.track_gen = p.track_gen.wrapping_add(1);
                 }
@@ -2842,6 +2864,8 @@ impl Server {
             {
                 let title = Name::title(e.name());
                 self.can_resume = true;
+                // (After a card change: not the names of the last track.)
+                critical_section::with(|cs| TRACK_TAGS.borrow(cs).borrow_mut().ready = false);
                 player_changed(|p| p.title = title);
             }
         }

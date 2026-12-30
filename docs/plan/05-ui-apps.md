@@ -589,6 +589,15 @@ point of the change. Swapping two UI elements."
   changes. Goldens: `media_np_*` (at rest), `media_np_scrolled_*` (2 s
   in); host test `settings_matrix::effects::
   now_playing_names_scroll_unless_reduced_motion`.
+* **On the player** (FORK-1, after 3d5123d2 of bertrandom/orpheus) the title
+  and artist are the library's (`Library::names_of`, read one string a step
+  once the track's place is found, for the Bluetooth sink and the screen):
+  at once when a track opens, about 2 s into a gapless one (its first
+  seconds stay free of card work); until then, and for a file the library
+  does not have, the file name without an artist. The names arriving redraw
+  their line only, never the cover. Up next, the bookmarks and the resume
+  point after a start show file names: a library search per row costs about
+  2 × log₂(tracks) card reads.
 * **The album** is not on the Standard view at normal text size any more
   (the owner's choice: the names line is artist and title). It stays in
   Large text's Standard view, the screen reader's description, Go to

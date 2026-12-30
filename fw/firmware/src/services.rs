@@ -57,7 +57,9 @@ pub struct Fw {
     lyrics: crate::lyrics::Shown,
     pub qwin: &'static mut media::QueueWin,
     pub bms: &'static mut media::BmWin,
+    /// Its title is the library's once that is known (`media::player_named`).
     pub player: media::PlayerSnap,
+    artist: media::Artist,
     /// The Levels view's hold marks.
     pub hold: core::cell::Cell<orpheus_dsp::spectrum::Hold>,
     /// Up next has asked for queue rows from this far after the current
@@ -283,6 +285,7 @@ impl Fw {
             qwin: UI_QWIN.take(),
             bms: UI_BMS.take(),
             player: media::PlayerSnap::IDLE,
+            artist: media::Artist::EMPTY,
             hold: core::cell::Cell::new(orpheus_dsp::spectrum::Hold::new()),
             qwant: None,
             qreq: (u32::MAX, u32::MAX),
@@ -550,7 +553,7 @@ impl Fw {
     /// follow it.
     #[inline(never)]
     pub fn sync_player(&mut self) {
-        self.player = critical_section::with(|cs| *media::PLAYER.borrow(cs).borrow());
+        self.player = critical_section::with(|cs| media::player_named(cs, &mut self.artist));
         let p = self.player;
         if p.bm_gen != self.bm_seen {
             self.bm_seen = p.bm_gen;
@@ -1206,7 +1209,7 @@ impl PlaybackService for Fw {
         } else {
             0
         };
-        Some(Playing { source: p.source, title: p.title.as_str(), artist: "", progress })
+        Some(Playing { source: p.source, title: p.title.as_str(), artist: self.artist.as_str(), progress })
     }
     fn volume_step(&mut self, delta: i8) -> (u8, u8) {
         #[cfg(feature = "usb-audio")]
@@ -1435,7 +1438,7 @@ impl PlayerService for Fw {
         }
         Some(TrackInfo {
             title: p.title.as_str(),
-            artist: "",
+            artist: self.artist.as_str(),
             album: "",
             file: p.file,
             path: "",

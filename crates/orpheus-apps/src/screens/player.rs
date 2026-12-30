@@ -75,6 +75,48 @@ fn push_time<const N: usize>(b: &mut StrBuf<N>, ms: u32) {
     b.push_duration(ms / 1000);
 }
 
+/// Which file a track is, for redraws (its art belongs to it).
+fn file_key(t: &TrackInfo<'_>) -> u32 {
+    hash(t.path) ^ t.file.dir.rotate_left(16) ^ t.file.index
+}
+
+/// The names shown of a track. Apart from the file: on the player they
+/// arrive after it (the file name until the library answers).
+fn names_key(title: &str, artist: &str) -> u32 {
+    hash(title) ^ hash(artist).rotate_left(11)
+}
+
+impl Snap {
+    /// Same track, art and view as `was`: only the clock, the bar, the play
+    /// state, Big art's overlay or the names changed, and the art in the
+    /// frame buffer is still valid (it is not asked for again: a card read
+    /// of up to 80 ms while playing). New names need everything drawn again
+    /// under Big art's overlay (it dims the art) and in `large` text (they
+    /// are the whole view). Big art without its overlay shows the art and
+    /// nothing else: another track with the same `art` (an album's next)
+    /// changes nothing on the screen.
+    fn minor(&self, was: &Snap, large: bool) -> bool {
+        let names_apart = match self.view {
+            V_STANDARD => !large,
+            V_BIG_ART => !self.overlay && !was.overlay,
+            _ => return false,
+        };
+        // (Track 0: none, the idle screen.)
+        let art_only = self.view == V_BIG_ART && names_apart && self.track != 0 && was.track != 0;
+        Snap {
+            second: self.second,
+            bar: self.bar,
+            source: self.source,
+            overlay: self.overlay,
+            scroll: self.scroll,
+            names: if names_apart { self.names } else { was.names },
+            track: if art_only { self.track } else { was.track },
+            qpos: if art_only { self.qpos } else { was.qpos },
+            ..*was
+        } == *self
+    }
+}
+
 /// Up next as a list source (rows from the current track on).
 struct QueueSource<'a, S: ?Sized> {
     svc: &'a S,
@@ -102,7 +144,10 @@ impl<S: PlayerService + ?Sized> ListSource for QueueSource<'_, S> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 struct Snap {
     view: u8,
+    /// The file ([`file_key`]).
     track: u32,
+    /// Its title and artist ([`names_key`]).
+    names: u32,
     source: Source,
     second: u32,
     bar: i16,
@@ -203,7 +248,7 @@ impl NowPlayingScreen {
 
     fn snap<S: Services + ?Sized>(&self, svc: &S) -> Snap {
         let p = svc.player();
-        let track = svc.track().map_or(0, |t| hash(t.title) ^ hash(t.path));
+        let (track, names) = svc.track().map_or((0, 0), |t| (file_key(&t), names_key(t.title, t.artist)));
         // The bar's length in pixels exactly as it is drawn (F-UI-4: rounded
         // another way here, a longer bar was not redrawn until the second
         // changed).
@@ -212,6 +257,7 @@ impl NowPlayingScreen {
         Snap {
             view: self.view,
             track,
+            names,
             source: p.source,
             second: p.position_ms / 1000,
             bar,
@@ -497,10 +543,17 @@ impl NowPlayingScreen {
             y += NP_COL_PITCH;
             g.text_in(tx, y, tw, v.as_str(), FontId::Ui, dim, Align::Left);
         }
-        let over = (Self::names_width(&t, g) - (w - 12)).max(0);
-        snap.scroll = self.names.show(g, snap.track, over, now);
-        Self::draw_names(svc, g, snap.scroll);
+        self.show_names(svc, g, snap, now);
         self.draw_progress_rows(svc, g);
+    }
+
+    /// The names line of a new track, or a track's new names: from its start.
+    fn show_names<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, snap: &mut Snap, now: Instant) {
+        let Some(t) = svc.track() else { return };
+        let (w, _) = g.size();
+        let over = (Self::names_width(&t, g) - (w - 12)).max(0);
+        snap.scroll = self.names.show(g, snap.track ^ snap.names, over, now);
+        Self::draw_names(svc, g, snap.scroll);
     }
 
     /// The names line's pieces: the artist (dim) and a dash when there is
@@ -846,7 +899,10 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             }
             Event::Data(d) if d.tag == data::QUEUE || d.tag == data::LYRICS => {
                 self.list.invalidate();
-                self.drawn = None;
+                // Neither is on these views: their art stays.
+                if !matches!(self.view, V_STANDARD | V_BIG_ART) {
+                    self.drawn = None;
+                }
                 return Nav::Stay;
             }
             Event::Ui(UiEvent::Menu { id, value }) => return self.menu_pick(cx, id, value),
@@ -928,7 +984,10 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         }
         if self.list_view() && !idle {
             // Lists track their own changes; redraw fully on track change.
-            let d = if self.drawn.is_some_and(|s| s.track == snap.track && s.qpos == snap.qpos) {
+            let d = if self
+                .drawn
+                .is_some_and(|s| (s.track, s.names, s.qpos) == (snap.track, snap.names, snap.qpos))
+            {
                 dirty
             } else {
                 self.list.invalidate();
@@ -952,21 +1011,8 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             return;
         }
         let same = self.drawn == Some(snap);
-        // Same track, art and view since the last full draw: only the clock,
-        // the bar, the play state or Big art's overlay changed. The art in
-        // the frame buffer is still valid then (it is not asked for again).
-        let minor = !idle
-            && matches!(self.view, V_STANDARD | V_BIG_ART)
-            && self.drawn.is_some_and(|d| {
-                Snap {
-                    second: snap.second,
-                    bar: snap.bar,
-                    source: snap.source,
-                    overlay: snap.overlay,
-                    scroll: snap.scroll,
-                    ..d
-                } == snap
-            });
+        let large = g.text != TextSize::Normal;
+        let minor = !idle && self.drawn.is_some_and(|d| snap.minor(&d, large));
         let arrived = core::mem::take(&mut self.art_arrived);
         if dirty == Dirty::Changed && minor && arrived {
             // The art is in the frame buffer now, over the placeholder (and
@@ -982,7 +1028,9 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         if dirty == Dirty::Changed && minor {
             let was = self.drawn.unwrap_or(snap);
             if self.view == V_STANDARD {
-                if snap.scroll != was.scroll {
+                if snap.names != was.names {
+                    self.show_names(svc, g, &mut snap, cx.now);
+                } else if snap.scroll != was.scroll {
                     Self::draw_names(svc, g, snap.scroll);
                 }
                 if (snap.second, snap.bar, snap.source) != (was.second, was.bar, was.source) {
@@ -1421,7 +1469,64 @@ impl<S: Services + ?Sized> Screen<S> for EqualiserScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::seek_step_ms;
+    use super::*;
+
+    /// Regression (2026-12-24, with the library's names on the player): the
+    /// artist arrives after the title; when the file is named like its
+    /// title tag nothing else changes, and the names line was not redrawn.
+    #[test]
+    fn regress_now_playing_redraws_for_the_artist() {
+        assert_ne!(names_key("Song", ""), names_key("Song", "Artist"));
+        assert_ne!(names_key("Same", "Same"), names_key("Other", "Other"));
+    }
+
+    /// Regression (2026-12-24, seen in the player's log): the names arriving
+    /// about 2 s into a gapless track counted as a new track, and Big art
+    /// read its cover from the card again (80 ms while playing).
+    #[test]
+    fn regress_now_playing_names_keep_the_art() {
+        let was = |view, overlay| Snap {
+            view,
+            track: 1,
+            names: names_key("01 - Song", ""),
+            source: Source::Playing,
+            second: 1,
+            bar: 0,
+            overlay,
+            lyric: 0,
+            qpos: 0,
+            qlen: 2,
+            art: 7,
+            scroll: 0,
+        };
+        let names = names_key("Song", "Artist");
+        for view in [V_STANDARD, V_BIG_ART] {
+            let w = was(view, false);
+            assert!(Snap { names, second: 2, ..w }.minor(&w, false), "view {view}: the art stays");
+            assert!(!Snap { names, art: 8, ..w }.minor(&w, false), "view {view}: other art");
+        }
+        // An album's next track (2026-12-24, on the player: three loads of
+        // the same cover at each song change, with the placeholder between
+        // them): Standard shows its names and place, Big art only the art.
+        let next = |w: Snap| Snap { names, track: 2, qpos: 1, second: 0, ..w };
+        let w = was(V_STANDARD, false);
+        assert!(!next(w).minor(&w, false));
+        let w = was(V_BIG_ART, false);
+        assert!(next(w).minor(&w, false));
+        assert!(!Snap { art: 8, ..next(w) }.minor(&w, false));
+        assert!(!Snap { overlay: true, ..next(w) }.minor(&w, false));
+        // From and to the idle screen.
+        assert!(!Snap { track: 0, ..w }.minor(&w, false));
+        assert!(!w.minor(&Snap { track: 0, ..w }, false));
+        // Drawn over the art, or the whole view: all again.
+        let w = was(V_BIG_ART, true);
+        assert!(!Snap { names, ..w }.minor(&w, false));
+        assert!(!Snap { names, overlay: false, ..w }.minor(&w, false));
+        assert!(Snap { second: 2, ..w }.minor(&w, false));
+        let w = was(V_STANDARD, false);
+        assert!(!Snap { names, ..w }.minor(&w, true));
+        assert!(Snap { second: 2, ..w }.minor(&w, true));
+    }
 
     /// Settings › Playback › Seek step (VER-13): the first steps of a held
     /// Prev/Next are the setting's; the ladder goes up from there to 30 s.

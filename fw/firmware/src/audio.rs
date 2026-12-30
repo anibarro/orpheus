@@ -1743,7 +1743,8 @@ fn publish_card(vol: &Volume<'static, Card>) {
 
 /// The card's free space for Card info: counted once after a mount (exFAT:
 /// the allocation bitmap, about 240 KB for 238 GB; FAT32: FSINFO, else one
-/// scan of the FAT), then kept by the volume as files grow or go.
+/// scan of the FAT; after a power cut FSINFO's until the idle loop has counted
+/// again), then kept by the volume as files grow or go.
 async fn count_free(vol: &mut Volume<'static, Card>) {
     if let Ok(b) = vol.free_bytes().await {
         let mib = u32::try_from(b >> 20).unwrap_or(crate::state::FREE_UNKNOWN - 1);
@@ -5070,6 +5071,14 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             // The music library builds when it is due and nothing else waits.
             if crate::library::wait_ms(srv) == Some(0) && !srv.wants_build() && !work_waiting() && !speaking {
                 Apart(crate::library::slot(vol, srv, arena)).await;
+            }
+            // Free space again after a power cut (FAT32), last of all: a
+            // piece a pass, 2,048 clusters.
+            if vol.count_due() && !work_waiting() && !speaking {
+                // (An error: with the next request, or the next mount.)
+                if matches!(vol.count_step(16).await, Ok(done) if !done || !vol.count_due()) {
+                    continue;
+                }
             }
             // Player requests and the recorder's (AU-13) share the third
             // arm.

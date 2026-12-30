@@ -77,8 +77,13 @@ single sector.
   would be one more loss in every song: not done.
 * Every power cut of a recording on FAT12, FAT16, FAT32 and exFAT:
   `regress_every_cut_of_a_recording`. The file is there up to its last entry.
-* On FAT32 a cut leaves the count of free space too high until something counts
-  again (the mark is not read at mount). Not changed here.
+* **FAT32's free space after a cut**: FSINFO's count stayed too high for good, as
+  no mount looked at the mark. Now it does, and the idle loop counts again, 16
+  sectors a pass; the count is wrong until then, nobody waits for it, and the
+  mark stays on the card until it is right (`orpheus-fs/tests/recount.rs`; agreed
+  with SAFE-SAVE). A card with a mark from elsewhere is counted too. A 32 GB card
+  with clusters of 32 KB has 8,000 such sectors. A card given to a computer before
+  the count is through still has the mark: the computer may offer a repair.
 
 ## Measured
 

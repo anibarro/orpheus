@@ -708,7 +708,11 @@ as long as the memory allows, and nothing is written that need not be
   in between. The volume's "in use" mark is set once and stays until the close
   (before: off and on again at each checkpoint, four single sectors). A power cut
   costs at most 10 s and what the ring held; the card mounts as always
-  (`orpheus-fs/tests/powercut_every.rs`, every cut of a recording).
+  (`orpheus-fs/tests/powercut_every.rs`, every cut of a recording). FAT32's
+  count of free space on the card is too high after one: the next mount sees the
+  mark, uses the count meanwhile, and the idle loop counts again in pieces
+  (`Volume::count_step`, `orpheus-fs/tests/recount.rs`). Only FAT[1]'s mark
+  starts that, not Linux's own in the boot sector.
 * What a pause every 768 KB may last without a gap, by
   `orpheus-rec/tests/slow_card.rs` with the player's sizes (ms; FLAC of a signal
   that it packs to about 62 %):

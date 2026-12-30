@@ -186,6 +186,10 @@ impl MockPlayer {
         self.inst = None;
         self.commit = false;
         self.mode = if pick.is_some() { Mode::Firmware } else { Mode::Adfu };
+        if bootrec::valid(&self.nor.data) {
+            let rec = self.nor.data[..bootrec::LEN].to_vec();
+            self.stage1_ran(&rec);
+        }
     }
 
     /// The slot stage 2 starts (index in `layout::SLOTS`).
@@ -334,6 +338,25 @@ impl MockPlayer {
         }
     }
 
+    /// What the boot record `rec` leaves in RAM: its copy, stage 2, and
+    /// stage 2's answer where there is one and no slot.
+    fn stage1_ran(&mut self, rec: &[u8]) {
+        let at = orpheus_proto::layout::dual::STAGE2 as usize;
+        let s2 = self.nor.data[at..at + bootrec::STAGE2_LEN].to_vec();
+        let mut copy = |at: u32, d: &[u8]| {
+            if let Ok(s) = self.ram(at, d.len()) {
+                s.copy_from_slice(d);
+            }
+        };
+        copy(bootrec::RUN, rec);
+        copy(orpheus_proto::layout::STAGE2_LOAD, &s2);
+        if bootrec::stage2_ok(&s2) {
+            copy(bootrec::RUN, &[0xFF; 128]);
+            let d = orpheus_proto::boot::decide(0, |_, _| false);
+            copy(0x13_7FF8, &[d.count, d.info].map(u32::to_le_bytes).concat());
+        }
+    }
+
     /// What `fw/payloads/ramtest` does on a player without a stage 2.
     fn ram_test(&mut self) {
         let copy = |m: &mut Self, at: u32, d: &[u8]| {
@@ -343,17 +366,7 @@ impl MockPlayer {
         };
         if self.word(ramtest::ARGS + 4) == ramtest::OP_START {
             let rec = self.ram(ramtest::RECORD, bootrec::LEN).map(|s| s.to_vec()).unwrap_or_default();
-            copy(self, bootrec::RUN, &rec);
-            let s2 = orpheus_proto::layout::dual::STAGE2 as usize;
-            let s2 = self.nor.data[s2..s2 + bootrec::STAGE2_LEN].to_vec();
-            copy(self, orpheus_proto::layout::STAGE2_LOAD, &s2);
-            if bootrec::stage2_ok(&s2) {
-                // Stage 2 looks for a slot and finds none.
-                let h = self.nor.data[0x76_2000..0x76_2080].to_vec();
-                copy(self, bootrec::RUN, &h);
-                let d = orpheus_proto::boot::decide(0, |_, _| false);
-                copy(self, 0x13_7FF8, &[d.count, d.info].map(u32::to_le_bytes).concat());
-            }
+            self.stage1_ran(&rec);
         } else if self.returns {
             self.away = false;
             let d = self.nor.data[..ramtest::PIECE as usize].to_vec();

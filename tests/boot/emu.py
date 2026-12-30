@@ -643,6 +643,19 @@ def t_boot():
     assert how == "recovery" and p.read(0x137FFC, 4) != b"\xa5" * 4, "stage 2 decided"
 
 
+def t_boot_record_on_stock():
+    """`orpheus_host::writetest`'s boot test: the record in sector 0 before
+    the original's own bytes, stage 2, no Orpheus: recovery, with traces."""
+    for ctl in (0x138, 0x8000_1138, 0xFFFF_FFFF, 0x1130, 0):
+        f = stock(x7df400=FILES["stage2"])
+        f.d[:0x200] = FILES["stage1"]
+        how, p = start(f, spi_ctl=ctl)
+        assert how == "recovery" and not f.ops
+        assert p.read(0x102080, 0x180) == FILES["stage1"][0x80:]
+        assert p.stage2_bytes == FILES["stage2"]
+        assert p.read(0x137FFC, 4) == le(0x42060000)
+
+
 def t_boot_without_stage2():
     bad = [bytearray(FILES["stage2"]) for _ in range(4)]
     bad[0][0] ^= 1

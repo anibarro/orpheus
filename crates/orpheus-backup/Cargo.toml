@@ -1,6 +1,6 @@
 [package]
 name = "orpheus-backup"
-description = "Programs for a player with its original firmware: the whole flash chip into a file, and tests; only orpheus-writetest holds a flash writer"
+description = "Programs for a player with its original firmware: the whole flash chip into a file, and tests; only orpheus-writetest and orpheus-boottest hold a flash writer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

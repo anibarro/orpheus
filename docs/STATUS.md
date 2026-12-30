@@ -141,18 +141,24 @@ of every session. Newest entries first in §3.
   the backup back; back in its own firmware after about 10 s. The boot record
   and the original firmware's own blocks were equal and so not rewritten.
   Host test with the power cut at 8 points.
-* **`orpheus-writetest --start-1`, `--start-2`: not run; only with the yes of
-  the player's owner.** The start chain before the boot record is ever
-  written: stage 2 goes to its place (the original firmware does not look
-  there), the player restarts normally, then the packed boot record started
-  from RAM must read and start that stage 2, which must answer "no image"
-  (`0x42060000` at `0x137FFC`) and enter USB recovery; then the sector is
-  erased. Until the end the original boot record is untouched, so a hang costs
-  a reset. `boot-emu` `chain_from_ram` (19 of 19) runs the real images; the
-  steps ran against the simulated player. What stays untested after it: the
-  ROM accepting our record from the NOR, and the sector-0 writer. The ROM has
-  no recovery key, so a record that it starts and that hangs needs the case
-  opened (`CLAUDE.md` rule 8: ask the owner with that said).
+* **`orpheus-writetest --start-1`, `--start-2` passed on the stock player**,
+  with the yes of its owner (27 s and 53 s). Stage 2 went to its place (the
+  original firmware does not look there and started as always), then the
+  packed boot record started from RAM read and started that stage 2, which
+  answered "no image" (`0x42060000` at `0x137FFC`) and entered USB recovery;
+  then the sector was erased. The original boot record was never touched.
+* **`orpheus-boottest`: not run; only with the yes of the player's owner.**
+  Stage 2, then stage 1 in sector 0, both as an install writes them; the RAM
+  that shows whether they ran is emptied; restart by the watchdog; the ROM
+  must start the record from the NOR and the player come back in USB
+  recovery with those traces; then `flows::restore` writes the original boot
+  record and empties stage 2's place. All power cuts on the simulated player,
+  and `boot-emu` `boot_record_on_stock` (20 of 20) with the real images.
+  **Risk, to be told to the owner first (`CLAUDE.md` rule 8)**: the ROM has no
+  recovery key, so a record that it starts and that hangs needs the case
+  opened. A record it refuses, or a torn one, ends in USB recovery. The
+  companion port boots a player from a record of the same format. After the
+  test a start from power-off with our record is still untested.
 
 ### 2026-12-30 — WEB-3: a RAM monitor of our own, so that the web page keeps the player (worker, no hardware)
 

@@ -208,6 +208,86 @@ pub async fn chain_remove<T: Transport>(
     Ok(())
 }
 
+/// What a restart with the new boot record showed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Booted {
+    /// The ROM started it from the flash; it started stage 2, which found
+    /// no Orpheus.
+    Yes,
+    /// Recovery mode without their traces: the ROM did not take the record.
+    NotStarted,
+}
+
+/// The RAM where both stages leave traces, emptied before the restart.
+const TRACES: (u32, usize) = (bootrec::RUN, 0x800);
+
+/// The new boot record tried from the flash, step 1: stage 2, then stage 1
+/// (as [`crate::flows::first_install`] does), and the traces of earlier
+/// runs emptied. `permit` as for an install. The caller then restarts the
+/// player ([`Link::reset`]). Continues an interrupted run.
+pub async fn boot_put<T: Transport>(
+    d: &mut Link<T>,
+    p: &Payloads<'_>,
+    backup: &[u8],
+    (stage1, stage2): (&[u8], &[u8]),
+    permit: &Sector0Permit,
+    progress: Progress<'_>,
+) -> Result<()> {
+    if !bootrec::valid(stage1) || stage1.len() != bootrec::LEN {
+        bail!("the boot record in this program is not valid");
+    }
+    let two = stage2_sector(stage2)?;
+    let Payloads::Rom { monitor: Some(_), norwrite0: Some(_), .. } = p else {
+        bail!("this needs the monitor and the boot record's writer")
+    };
+    let mut one = backup.get(..SECTOR as usize).unwrap_or_default().to_vec();
+    if classify(backup) != ChipKind::Stock || backup.len() != NOR_SIZE as usize {
+        bail!("the backup does not show the original firmware");
+    }
+    one[..stage1.len()].copy_from_slice(stage1);
+    nor::ready(d, p).await?;
+    let now = chip(d, p, &mut |_, n, all| progress("compare with the backup", n, all)).await?;
+    let s = SECTOR as usize;
+    let (at, top) = (STAGE2_SECTOR as usize, full::FREE_END as usize);
+    let blank = |b: &[u8]| b.iter().all(|b| *b == 0xFF);
+    if !blank(&backup[at..top]) || now[s..at] != backup[s..at] {
+        bail!("the player's flash does not match this backup: nothing was written");
+    }
+    // Sector 0: the original, ours, or what a cut in its writing leaves.
+    let (zero, orig) = (&now[..s], &backup[..s]);
+    if zero != orig && zero != one && (now[at..top] != two[..] || bootrec::valid(zero)) {
+        bail!("the player's boot record is neither the backup's nor this program's: nothing was written");
+    }
+    nor::write_dual(d, p, STAGE2_SECTOR, &two, &mut |_, _, _| {}).await?;
+    nor::write_sector0(d, p, &one, permit, &mut |_, _, _| {}).await?;
+    d.write(TRACES.0, &[0; TRACES.1]).await
+}
+
+/// Step 2, after the restart, on the ROM's link: did both stages run?
+/// Reads only the player's memory.
+pub async fn boot_seen<T: Transport>(d: &mut Link<T>, stage1: &[u8], stage2: &[u8]) -> Result<Booted> {
+    if d.mode().await != Some(Mode::Rom) {
+        bail!("the player is not in its boot ROM's recovery mode");
+    }
+    let t = ram(d, TRACES.0, TRACES.1).await?;
+    let info = u32::from_le_bytes(ram(d, BOOT_INFO, 4).await?.try_into().unwrap_or_default());
+    let two = (STAGE2_LOAD - TRACES.0) as usize;
+    let ran = t[128..bootrec::LEN] == stage1[128..] && t[two..two + stage2.len()] == *stage2;
+    Ok(if ran && info == NO_IMAGE { Booted::Yes } else { Booted::NotStarted })
+}
+
+/// Step 3: the installer's own restore, which has the boot record and stage
+/// 2's place to write. Returns the sectors written.
+pub async fn boot_back<T: Transport>(
+    d: &mut Link<T>,
+    p: &Payloads<'_>,
+    backup: &[u8],
+    permit: &Sector0Permit,
+    progress: Progress<'_>,
+) -> Result<u32> {
+    restore(d, p, backup, permit, progress).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +384,55 @@ mod tests {
         assert_eq!(d.t.nor.ops, ops);
         block_on(chain_remove(&mut d, &p, &bk, &mut quiet)).unwrap();
         assert!(d.t.chip() == bk && (d.t.violations, d.t.sector0_writes) == (0, 0));
+    }
+
+    #[test]
+    fn the_boot_record_is_tried_and_put_back_even_when_cut() {
+        let t = [mock::TAG_MONITOR, mock::TAG_NORREAD, mock::TAG_NORWRITE, mock::TAG_NORWRITE0];
+        let t = t.map(mock::payload);
+        let p =
+            Payloads::Rom { monitor: Some(&t[0]), norread: &t[1], norwrite: &t[2], norwrite0: Some(&t[3]) };
+        let (s1, s2) = (mock::stage1(), mock::stage2());
+        let bk = MockPlayer::stock(4).chip();
+        let permit = Sector0Permit::new(&bk, true).unwrap();
+        let put = |d: &mut Link<MockPlayer>, bk: &[u8]| {
+            block_on(boot_put(d, &p, bk, (&s1, &s2), &permit, &mut quiet))
+        };
+        let mut d = Link::new(MockPlayer::stock(4));
+        put(&mut d, &bk).unwrap();
+        let ops = d.t.nor.ops;
+        assert_eq!(d.t.nor.data[..512], s1[..]);
+        // Before the restart there is nothing to see.
+        d.t.monitor = false;
+        assert_eq!(block_on(boot_seen(&mut Link::new(d.t), &s1, &s2)).unwrap(), Booted::NotStarted);
+        let mut d = Link::new(MockPlayer::stock(4));
+        put(&mut d, &bk).unwrap();
+        block_on(d.reset());
+        let mut d = Link::new(d.t);
+        assert_eq!(block_on(boot_seen(&mut d, &s1, &s2)).unwrap(), Booted::Yes);
+        assert_eq!(block_on(boot_back(&mut d, &p, &bk, &permit, &mut quiet)).unwrap(), 2);
+        assert!(d.t.chip() == bk && d.t.violations == 0);
+        // Power lost at any step, either way: the player starts the original,
+        // or is in recovery mode; the run is continued or undone.
+        for cut in 0..ops {
+            let mut d = Link::new(MockPlayer::stock(4));
+            d.t.nor.cut_after = Some(cut);
+            assert!(put(&mut d, &bk).is_err());
+            d.t.nor.power_on();
+            d.t.monitor = false;
+            let whole = d.t.nor.data[..512] == bk[..512] || !bootrec::valid(&d.t.nor.data);
+            let ours = bootrec::stage2_ok(&d.t.nor.data[0x7D_F400..0x7D_F800]);
+            assert!(whole || ours, "cut {cut}");
+            if cut % 2 == 0 {
+                put(&mut d, &bk).unwrap();
+                d.t.monitor = false;
+            }
+            block_on(boot_back(&mut d, &p, &bk, &permit, &mut quiet)).unwrap();
+            assert!(d.t.chip() == bk, "cut {cut}");
+        }
+        // Another player's backup: nothing is written.
+        let mut d = Link::new(MockPlayer::stock(6));
+        assert!(put(&mut d, &bk).is_err());
+        assert_eq!((d.t.nor.ops, d.t.sector0_writes), (0, 0));
     }
 }

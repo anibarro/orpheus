@@ -210,7 +210,7 @@ pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
     c.args(["--config", "profile.release.strip=true"]).env("ORPHEUS_NORREAD", files.join("norread.bin"));
     c.env("ORPHEUS_MONITOR", files.join("monitor.bin")).env("ORPHEUS_NORWRITE", files.join("norwrite.bin"));
     c.env("ORPHEUS_RAMTEST", files.join("ramtest.bin")).env("ORPHEUS_STAGE1", files.join("stage1.bin"));
-    c.env("ORPHEUS_STAGE2", files.join("stage2.bin"));
+    c.env("ORPHEUS_STAGE2", files.join("stage2.bin")).env("ORPHEUS_NORWRITE0", files.join("norwrite0.bin"));
     let target = args.value("target");
     let mut dir = root().join("target");
     if let Some(t) = &target {
@@ -223,7 +223,9 @@ pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
     run(&mut c)?;
     let suffix = target.map_or(String::new(), |t| format!("-{t}"));
     let out = out_dir().join(format!("orpheus-backup{suffix}"));
-    for name in ["orpheus-backup", "orpheus-ramtest", "orpheus-recovery", "orpheus-writetest"] {
+    for name in
+        ["orpheus-backup", "orpheus-ramtest", "orpheus-recovery", "orpheus-writetest", "orpheus-boottest"]
+    {
         std::fs::copy(dir.join("release").join(name), out_dir().join(format!("{name}{suffix}")))?;
     }
     Ok(format!("ok, {} (reader {size} bytes)", out.display()))

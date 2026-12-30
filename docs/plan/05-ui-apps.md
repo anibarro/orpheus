@@ -686,6 +686,12 @@ file or folder; also in Music › Folders and Pictures) and New folder… (Files
   handle too, `Volume::follow`), the file read ahead, bookmarks, the resume
   place and the automatic ones. The library drops the old entry at once and
   finds the new one with its next update, when the player is idle.
+* What does not follow: playlists and `.cue` sheets that name the song (or a
+  folder on the way to it) call it missing; an `.lrc` file beside it needs
+  the new name too; "Recently added" may take it for a new song. Bookmarks,
+  queue and resume place go to the card at the next pause or track change, as
+  always: after a power loss before that they still have the old name, and
+  the song is missing there. A–B is kept.
 * The rename is `Volume::rename` (04 §6.6): the power may go at any write and
   the file is there under the old name, the new one or both.
 

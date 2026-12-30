@@ -32,6 +32,9 @@
 //! offset of an embedded picture, 0 for a picture file), the thumbnail
 //! size and the user rotation.
 
+use crate::scale::Layout;
+use crate::{Fit, Flow, Frame, Orient, Placement, RowSink, Scaler, Target};
+
 /// One cache kind: where its buckets live and the thumbnail geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheKind {
@@ -109,6 +112,50 @@ impl ThumbKey {
     }
 }
 
+/// The thumbnail (`w` × `h`, cropped to fill it) of a picture that is on the
+/// screen: at `at` in `view`, whole and turned as it is to be seen. `None`
+/// when it is smaller there than the thumbnail, or `work`
+/// ([`Scaler::need_words`]) is too short. For pictures that take long to
+/// decode a second time.
+pub fn from_view<'p>(
+    view: &[u16],
+    stride: usize,
+    at: &Layout,
+    work: &mut [u32],
+    px: &'p mut [u16],
+    (w, h): (u16, u16),
+) -> Option<&'p [u16]> {
+    let (vw, vh) = (at.ow as usize, at.oh as usize);
+    let mut row = [[0u8; 3]; 128];
+    if vw < usize::from(w) || vh < usize::from(h) || vw > row.len() {
+        return None;
+    }
+    let p = Placement { fit: Fit::Cover, ..Placement::fit(w, h) };
+    let t = Target { buf: &mut *px, stride: usize::from(w), x: 0, y: 0 };
+    let mut s = Scaler::new(work, p, t).ok()?;
+    s.begin(&Frame {
+        first_col: 0,
+        width: at.ow,
+        height: at.oh,
+        full_width: at.ow,
+        full_height: at.oh,
+        orient: Orient::NORMAL,
+        bottom_up: false,
+        approximate: false,
+    });
+    for y in 0..vh {
+        let from = (at.dy as usize + y) * stride + at.dx as usize;
+        for (c, &v) in row.iter_mut().zip(view.get(from..from + vw)?) {
+            let (r, g, b) = ((v >> 11) as u8, (v >> 5 & 63) as u8, (v & 31) as u8);
+            *c = [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2];
+        }
+        if s.row(y as u32, &row[..vw]) == Flow::Stop {
+            break;
+        }
+    }
+    s.complete().then_some(px)
+}
+
 /// What is stored with a thumbnail besides its pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ThumbMeta {
@@ -117,6 +164,12 @@ pub struct ThumbMeta {
     pub orig_h: u16,
     /// Decoded at reduced detail (progressive DC only and the like).
     pub approximate: bool,
+}
+
+impl ThumbMeta {
+    /// No thumbnail because it would take too long, not because the picture
+    /// is damaged.
+    pub const SLOW: ThumbMeta = ThumbMeta { orig_w: 0, orig_h: 0, approximate: true };
 }
 
 /// A bucket file, opened (and created if missing) by the caller.
@@ -471,6 +524,65 @@ mod tests {
     #[test]
     fn crc_known() {
         assert_eq!(crc32(0, b"123456789"), 0xCBF4_3926);
+    }
+
+    /// Bug (2026-12-30, on the player): good pictures that took over 20 s got
+    /// the broken sign, and were decoded in vain each time their cache was
+    /// lost. A slow one is told apart, and the view leaves the thumbnail.
+    #[test]
+    fn regress_a_slow_picture_was_a_broken_one() {
+        let mut f = MemFile::default();
+        THUMBS.store(&mut f, &key(1), &ThumbMeta::SLOW, &[0; 1200]).unwrap();
+        THUMBS.store(&mut f, &key(2), &ThumbMeta::default(), &[0; 1200]).unwrap();
+        assert_eq!(THUMBS.meta(&mut f, &key(1)), Ok(Some(ThumbMeta::SLOW)));
+        assert_ne!(THUMBS.meta(&mut f, &key(2)), Ok(Some(ThumbMeta::SLOW)));
+
+        // Red left of blue, over grey: shown whole in a box of 128 x 100 at
+        // (0, 14) of the screen, 128 x 96 with bars.
+        let colour = |x: u32, y: u32| -> [u8; 3] {
+            if y >= 600 {
+                [128; 3]
+            } else if x < 800 {
+                [248, 0, 0]
+            } else {
+                [0, 0, 248]
+            }
+        };
+        let mut view = std::vec![0x1234u16; 128 * 128];
+        let mut work = std::vec![0u32; Scaler::need_words(128)];
+        let mut s = Scaler::new(
+            &mut work,
+            Placement::fit(128, 100),
+            Target { buf: &mut view, stride: 128, x: 0, y: 14 },
+        )
+        .unwrap();
+        s.begin(&Frame {
+            first_col: 0,
+            width: 1600,
+            height: 1200,
+            full_width: 1600,
+            full_height: 1200,
+            orient: Orient::NORMAL,
+            bottom_up: false,
+            approximate: false,
+        });
+        for y in 0..1200 {
+            let row: std::vec::Vec<_> = (0..1600).map(|x| colour(x, y)).collect();
+            if s.row(y, &row) == Flow::Stop {
+                break;
+            }
+        }
+        let lay = s.layout();
+        assert_eq!((lay.ow, lay.oh, lay.dy), (128, 96, 2));
+        let mut px = [0u16; 1200];
+        let t = from_view(&view[14 * 128..], 128, &lay, &mut work, &mut px, (40, 30)).unwrap();
+        let (red, blue) = (t[2 * 40 + 5], t[2 * 40 + 35]);
+        assert!(red >> 11 >= 29 && red & 0x7FF == 0 && blue >= 29 && blue <= 31, "{red:04x} {blue:04x}");
+        let grey = t[27 * 40 + 20];
+        assert!((15..=17).contains(&(grey >> 11)) && (15..=17).contains(&(grey & 31)), "{grey:04x}");
+        // Too flat to fill the cell: not blown up.
+        let flat = Layout { oh: 20, ..lay };
+        assert!(from_view(&view[14 * 128..], 128, &flat, &mut work, &mut px, (40, 30)).is_none());
     }
 
     #[test]

@@ -149,7 +149,7 @@ async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &PicJob,
     match r {
         Ok(()) => dec.info().map_or(PicState::Failed(PicError::Corrupt), |i| PicState::Shown(pic_info(i))),
         Err(Stop::Cancelled) => PicState::Pending,
-        Err(Stop::Io) => PicState::Failed(PicError::Io),
+        Err(Stop::Io | Stop::Late) => PicState::Failed(PicError::Io),
         Err(Stop::Img(e)) => PicState::Failed(pic_error(e)),
     }
 }
@@ -238,6 +238,8 @@ pub(crate) fn pic_error(e: orpheus_img::Error) -> PicError {
 pub(crate) enum Stop {
     Cancelled,
     Io,
+    /// Over the time it was given.
+    Late,
     Img(orpheus_img::Error),
 }
 
@@ -310,7 +312,7 @@ pub(crate) async fn run(
             break;
         }
         if time::now_us() - start > limit_us {
-            r = Err(Stop::Img(orpheus_img::Error::Truncated));
+            r = Err(Stop::Late);
             break;
         }
         if time::now_us() >= next_note {

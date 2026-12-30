@@ -36,7 +36,8 @@ them have appeared.
 Thumbnails are made once and kept on the card in `/.orpheus/cache`, at
 most about 10 MB. You can delete that folder; they are made again. While
 a track is loaded no new ones are made, and pictures without one show a
-placeholder.
+placeholder. So does a picture that would take over a minute; open it once,
+and its thumbnail is there from then on.
 
 **Menu › Thumbnails** changes between this view and a plain list. The menu
 also has Slideshow, Properties, Delete…, Sort by, Show hidden and Card

@@ -16,6 +16,8 @@ prof = []
 # `orpheus_pager::bounce`). Only the firmware enables it: without it such a
 # fault is fatal, as before PG-2, and the payloads keep their room.
 cold-code = []
+# Writing NOR sector 0 (`nor::sector0`): only `payloads/norwrite0`.
+sector0 = []
 
 [dependencies]
 atj2157-pac = { path = "../../crates/atj2157-pac" }

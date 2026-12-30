@@ -68,23 +68,22 @@ fn run(args: &[String]) -> Result<()> {
         bail!("this build has no reader in it: build it with `cargo xtask backup-tool`");
     }
     to_recovery()?;
-    let link = open()?;
+    let mut link = open()?;
     println!("The player is in recovery mode. Its flash is only read from here on.");
     let t0 = Instant::now();
-    let r = if check { check_piece(link) } else { whole(link, &file) };
-    let link = r.context(STUCK)?;
+    let r = if check { check_piece(&mut link) } else { whole(&mut link, &file) };
+    r.context(STUCK)?;
     println!("Done in {} s. Restarting the player.", t0.elapsed().as_secs());
-    let mut link = link;
     block_on(link.reset());
     println!("If its screen stays dark, unplug it and switch it on.");
     Ok(())
 }
 
-fn check_piece(link: Link<Nusb>) -> Result<Link<Nusb>> {
+fn check_piece(link: &mut Link<Nusb>) -> Result<()> {
     let mut show = |_: &str, _: u64, _: u64| {};
     let n = 0x1000;
-    let (link, a) = block_on(rombackup::read(link, READER, 0, n, &mut again, &mut show))?;
-    let (link, b) = block_on(rombackup::read(link, READER, 0, n, &mut again, &mut show))?;
+    let a = block_on(rombackup::read(link, READER, 0, n, &mut show))?;
+    let b = block_on(rombackup::read(link, READER, 0, n, &mut show))?;
     if a != b {
         bail!("two reads of the same piece differ");
     }
@@ -92,10 +91,10 @@ fn check_piece(link: Link<Nusb>) -> Result<Link<Nusb>> {
         bail!("the piece reads as {:#04x} everywhere", a[0]);
     }
     println!("Check passed: the same 4 KiB twice, SHA-256 {}.", &sha256_hex(&a)[..16]);
-    Ok(link)
+    Ok(())
 }
 
-fn whole(link: Link<Nusb>, file: &Path) -> Result<Link<Nusb>> {
+fn whole(link: &mut Link<Nusb>, file: &Path) -> Result<()> {
     println!("Reading the whole flash twice. Leave the cable in.");
     let mut last = u64::MAX;
     let mut show = |what: &str, done: u64, total: u64| {
@@ -106,12 +105,12 @@ fn whole(link: Link<Nusb>, file: &Path) -> Result<Link<Nusb>> {
             let _ = std::io::stdout().flush();
         }
     };
-    let (link, data) = block_on(rombackup::backup(link, READER, &mut again, &mut show))?;
+    let data = block_on(rombackup::backup(link, READER, &mut show))?;
     println!();
     save(file, &data)?;
     println!("Saved {}.", file.display());
     describe(&data);
-    Ok(link)
+    Ok(())
 }
 
 fn describe(data: &[u8]) {
@@ -144,27 +143,6 @@ fn open() -> Result<Link<Nusb>> {
     // The ROM needs a moment after enumeration before it answers.
     std::thread::sleep(Duration::from_millis(300));
     Ok(Link::new(Nusb::bulk(&info).context("open the player (run this with sudo)")?))
-}
-
-/// Wait for the player to leave the bus and come back after a piece.
-fn again(d: Link<Nusb>) -> Result<Link<Nusb>> {
-    let before = find(ADFU_VID, ADFU_PID).map(|i| i.id());
-    drop(d);
-    let t0 = Instant::now();
-    loop {
-        std::thread::sleep(Duration::from_millis(50));
-        let now = find(ADFU_VID, ADFU_PID).map(|i| i.id());
-        if now.is_some() && now != before {
-            return open();
-        }
-        // Back before the first look, or never gone: ask it.
-        if t0.elapsed() > Duration::from_secs(6) && now.is_some() {
-            return open();
-        }
-        if t0.elapsed() > Duration::from_secs(25) {
-            bail!("the player did not come back after reading");
-        }
-    }
 }
 
 /// Bring the original firmware into the chip's recovery mode.

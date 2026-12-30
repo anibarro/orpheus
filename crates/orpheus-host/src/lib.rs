@@ -25,6 +25,7 @@ pub mod flows;
 pub mod mock;
 pub mod nor;
 pub mod rombackup;
+pub mod romflash;
 pub mod transport;
 
 #[cfg(feature = "native")]

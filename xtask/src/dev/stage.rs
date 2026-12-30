@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail};
 use orpheus_host::native::nor;
 use orpheus_proto::hash::{crc32, sum32};
-use orpheus_proto::layout::{NOR_SIZE, SECTOR, STAGE2_MAGIC, dual, full};
+use orpheus_proto::layout::{NOR_SIZE, SECTOR, dual, full};
 use orpheus_proto::slot::{LAYOUT_DUAL, LAYOUT_FULL, SlotHeader};
 
 use super::{backup_verify, to_ymon};
@@ -123,8 +123,7 @@ pub fn cmd_install_full(args: &mut Args) -> Result<String> {
         );
     }
     // Stage 2 must be the one that tries the full-layout slots.
-    let b = crate::build::build_fw("stage2", "stage2", true, None)?;
-    let (s2, _) = crate::build::flatten(&b.elf)?;
+    let s2 = crate::build::stage2()?;
     let payload = norprog_payload()?;
     let mut d = to_ymon()?;
     let (cur, _) = nor::read(&mut d, dual::STAGE2, s2.len())?;
@@ -323,7 +322,7 @@ pub fn describe_boot(mb: &orpheus_proto::mailbox::Mailbox) -> String {
 }
 
 fn nor_payloads<'a>(ymon: &'a [u8], nordump: &'a [u8], norprog: &'a [u8]) -> orpheus_host::nor::Payloads<'a> {
-    orpheus_host::nor::Payloads { ymon, nordump, norprog, norprog0: None }
+    orpheus_host::nor::Payloads::Ymon { ymon, nordump, norprog, norprog0: None }
 }
 
 /// `switch-slot`: make stage 2 start the other full-layout slot (at most
@@ -339,16 +338,7 @@ pub fn cmd_switch_slot() -> Result<String> {
 }
 
 pub fn cmd_install_stage2(_args: &mut Args) -> Result<String> {
-    let b = crate::build::build_fw("stage2", "stage2", true, None)?;
-    let (img, base) = crate::build::flatten(&b.elf)?;
-    if base != orpheus_proto::layout::STAGE2_LOAD {
-        bail!("stage 2 links at {base:#x}, expected 0x102400");
-    }
-    if img.len() > dual::STAGE2_MAX as usize
-        || u32::from_le_bytes([img[0], img[1], img[2], img[3]]) != STAGE2_MAGIC
-    {
-        bail!("stage 2 image invalid ({} bytes)", img.len());
-    }
+    let img = crate::build::stage2()?;
     backup_verify()?;
     let mut d = to_ymon()?;
     let (cur, _) = nor::read(&mut d, dual::BOOT_SECTOR, 0x1000)?;
@@ -376,11 +366,8 @@ pub fn cmd_install_stage2(_args: &mut Args) -> Result<String> {
 /// `--adfu` sets the mailbox ADFU word first.
 pub fn cmd_stage2_ramtest(args: &mut Args) -> Result<String> {
     let adfu = args.flag("adfu");
-    let b = crate::build::build_fw("stage2", "stage2", true, None)?;
-    let (img, base) = crate::build::flatten(&b.elf)?;
-    if base != orpheus_proto::layout::STAGE2_LOAD || img.len() > 1024 {
-        bail!("stage 2 image invalid");
-    }
+    let img = crate::build::stage2()?;
+    let base = orpheus_proto::layout::STAGE2_LOAD;
     let mut d = to_ymon()?;
     let mut mb = orpheus_proto::mailbox::Mailbox::default();
     if adfu {

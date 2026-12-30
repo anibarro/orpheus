@@ -18,8 +18,8 @@ use anyhow::{Result, anyhow, bail};
 use orpheus_proto::devchan::{Info, REBOOT_ADFU, REQ_INFO, REQ_REBOOT, REQ_TEST, REQ_UPDATE, VERSION};
 use orpheus_proto::layout::{NOR_SIZE, SECTOR, full, full_writable};
 use orpheus_proto::mem::{YMON_ARGS, YMON_BASE, YMON_PAYLOAD};
-use orpheus_proto::norread;
 use orpheus_proto::slot::{HEADER_SIZE, SlotHeader};
+use orpheus_proto::{bootrec, norread, norwrite};
 use orpheus_update::install::{Flash, Installer, Phase};
 use orpheus_update::sim::SimNor;
 use orpheus_update::wire::{self, State, Status};
@@ -38,6 +38,9 @@ pub const TAG_NORDUMP: &[u8] = b"MOCK-NORDUMP";
 pub const TAG_NORPROG: &[u8] = b"MOCK-NORPROG";
 /// The boot-ROM reader ([`crate::rombackup`]).
 pub const TAG_NORREAD: &[u8] = b"MOCK-NORREAD";
+/// The boot-ROM writers ([`crate::romflash`]).
+pub const TAG_NORWRITE: &[u8] = b"MOCK-NORWRITE.";
+pub const TAG_NORWRITE0: &[u8] = b"MOCK-NORWRITE0";
 pub const TAG_NORPROG0: &[u8] = b"MOCK-NORPROG0";
 
 /// Stand-ins for the payload images.
@@ -46,6 +49,18 @@ pub fn payload(tag: &[u8]) -> Vec<u8> {
     let mut v = tag.to_vec();
     v.resize(64, 0);
     v
+}
+
+/// A stage 1 and a stage 2 that pass every check, for the simulated chip.
+#[must_use]
+pub fn stage1() -> Vec<u8> {
+    bootrec::pack(&[0x11; 300]).map(|r| r.to_vec()).unwrap_or_default()
+}
+#[must_use]
+pub fn stage2() -> Vec<u8> {
+    let mut s = orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes().to_vec();
+    s.resize(700, 0x5A);
+    bootrec::seal_stage2(&s).map(|r| r.to_vec()).unwrap_or_default()
 }
 
 const RAM_BASE: u32 = 0x0010_0000;
@@ -76,6 +91,12 @@ pub struct MockPlayer {
     pub fail_call: Option<usize>,
     /// Flip a bit in the next `nordump` result (an unreliable read).
     pub flaky_read: bool,
+    /// Damage the next piece of data a boot-ROM writer gets.
+    pub flaky_write: bool,
+    /// Times the player left the bus and came back.
+    pub reattached: usize,
+    /// After this many returns one bit at the address changes.
+    pub flip_after: Option<(usize, usize)>,
     /// Forbidden writes attempted (see the module documentation).
     pub violations: usize,
     /// Sector-0 writes by the sector-0 payload.
@@ -108,6 +129,9 @@ impl MockPlayer {
             calls: 0,
             fail_call: None,
             flaky_read: false,
+            flaky_write: false,
+            reattached: 0,
+            flip_after: None,
             violations: 0,
             sector0_writes: 0,
             inst: None,
@@ -206,6 +230,14 @@ impl MockPlayer {
                     && self.ram(norread::LOAD, TAG_NORREAD.len()).is_ok_and(|s| s == TAG_NORREAD)
                 {
                     self.rom_reader();
+                } else if addr & !1 == norwrite::LOAD
+                    && let Ok(tag) = self.ram(norwrite::LOAD, TAG_NORWRITE0.len()).map(|s| s.to_vec())
+                {
+                    if tag == TAG_NORWRITE {
+                        self.rom_writer(false);
+                    } else if tag == TAG_NORWRITE0 {
+                        self.rom_writer(true);
+                    }
                 }
                 (Vec::new(), 0)
             }
@@ -257,6 +289,103 @@ impl MockPlayer {
         if let Ok(s) = self.ram(norread::REPORT, w.len()) {
             s.copy_from_slice(&w);
         }
+    }
+
+    /// What `fw/payloads/norwrite` and `norwrite0` do before they go back to
+    /// the ROM; the chip can lose power in every step (`nor.cut_after`).
+    fn rom_writer(&mut self, zero: bool) {
+        let mut words = [0u32; norwrite::ARG_WORDS];
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = self.word(norwrite::ARGS + 4 * i as u32);
+        }
+        if let Ok(s) = self.ram(norwrite::ARGS, 4) {
+            s.fill(0);
+        }
+        let mut r = norwrite::Report {
+            error: norwrite::REFUSED,
+            addr: 0,
+            len: 0,
+            jedec: norwrite::JEDEC,
+            crc: 0,
+            erased: 0,
+            programmed: 0,
+        };
+        if let Some(a) = norwrite::Args::from_words(&words) {
+            (r.addr, r.len) = (a.addr, a.len);
+            r.error = self.rom_write(&a, zero, &mut r).err().unwrap_or(norwrite::OK);
+        }
+        if self.nor.dead {
+            return; // no power: no report
+        }
+        let w: Vec<u8> = r.words().iter().flat_map(|w| w.to_le_bytes()).collect();
+        if let Ok(s) = self.ram(norwrite::REPORT, w.len()) {
+            s.copy_from_slice(&w);
+        }
+    }
+
+    fn rom_write(
+        &mut self,
+        a: &norwrite::Args,
+        zero: bool,
+        r: &mut norwrite::Report,
+    ) -> std::result::Result<(), u32> {
+        if !(if zero { a.valid0() } else { a.valid() }) {
+            return Err(norwrite::REFUSED);
+        }
+        let len = if a.op == norwrite::OP_ERASE { 0 } else { a.len as usize };
+        let mut data = self.ram(norwrite::BUF, len).map_err(|_| norwrite::REFUSED)?.to_vec();
+        if self.flaky_write && !data.is_empty() {
+            self.flaky_write = false;
+            data[len / 2] ^= 0x10;
+        }
+        if len > 0 && !a.data_ok(&data) || zero && !norwrite::sector0_data_ok(a.op, &data) {
+            return Err(norwrite::BAD_DATA);
+        }
+        let s2 = orpheus_proto::layout::dual::STAGE2 as usize;
+        if zero
+            && a.op == norwrite::OP_WRITE
+            && !bootrec::stage2_ok(&self.nor.data[s2..s2 + bootrec::STAGE2_LEN])
+        {
+            return Err(norwrite::NO_STAGE2);
+        }
+        let failed = |_| norwrite::FAILED;
+        self.nor.sector0 = zero;
+        let at = a.addr as usize;
+        let done = if a.op == norwrite::OP_BITS {
+            r.programmed += 1;
+            self.nor.program(a.addr, &data).map_err(failed)
+        } else {
+            (0..a.len / SECTOR).try_for_each(|i| {
+                let (sa, o) = (a.addr + i * SECTOR, (i * SECTOR) as usize);
+                let blank = vec![0xFF; SECTOR as usize];
+                let want = if len > 0 { &data[o..o + SECTOR as usize] } else { &blank[..] };
+                let cur = &self.nor.data[sa as usize..(sa + SECTOR) as usize];
+                if cur == want {
+                    return Ok(());
+                }
+                if cur != blank {
+                    self.nor.erase_sector(sa).map_err(failed)?;
+                    r.erased += 1;
+                }
+                let mut pages: Vec<_> = want.chunks(256).enumerate().collect();
+                if zero {
+                    pages.reverse(); // the record's own page last
+                }
+                for (p, page) in pages {
+                    if page.iter().any(|b| *b != 0xFF) {
+                        self.nor.program(sa + p as u32 * 256, page).map_err(failed)?;
+                        r.programmed += 1;
+                    }
+                }
+                Ok(())
+            })
+        };
+        self.nor.sector0 = false;
+        self.violations += std::mem::take(&mut self.nor.forbidden);
+        self.sector0_writes += usize::from(zero);
+        done?;
+        r.crc = orpheus_proto::hash::crc32(&self.nor.data[at..at + a.len as usize]);
+        Ok(())
     }
 
     fn exec(&mut self, at: u32) {
@@ -424,7 +553,7 @@ impl MockPlayer {
 
 impl Transport for MockPlayer {
     async fn bulk_out(&mut self, data: &[u8], _timeout_ms: u32) -> Result<()> {
-        if self.mode != Mode::Adfu {
+        if self.mode != Mode::Adfu || self.nor.dead {
             bail!("bulk OUT: no ADFU device");
         }
         if let Some((cdb, n)) = self.pending.take() {
@@ -522,6 +651,21 @@ impl Transport for MockPlayer {
             REQ_TEST => Ok(()),
             r => bail!("control OUT {r:#x}: stalled"),
         }
+    }
+
+    async fn reattach(&mut self) -> Result<()> {
+        self.replies.clear();
+        self.pending = None;
+        self.reattached += 1;
+        if let Some((n, at)) = self.flip_after
+            && n == self.reattached
+        {
+            self.nor.data[at] ^= 1;
+        }
+        if self.nor.dead {
+            bail!("the player did not come back on USB");
+        }
+        Ok(())
     }
 
     async fn sleep_ms(&mut self, ms: u32) {

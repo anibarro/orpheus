@@ -584,6 +584,7 @@ Raw numbers are in `docs/STATUS.md` §4; each item names the bring-up image
 | Bluetooth module SDP | The module (`ATS2851`, appears as "ZS285AH_TARNS") offers A2DP source+sink, AVRCP CT/TG, HFP HF/AG, **HID (0x1124)** and PnP records to a host; pairing used no PIN prompt (host agent NoInputNoOutput) | firmware |
 | Boot ROM without ymon | The ROM's ADFU jump (0x20) starts a payload at `0x11E000`; the HAL's `nor::init` and polled reads work from there; ROM entries `0x11D5`, `0x1259`, `0x1145` then re-enter USB recovery with `0x122000–0x131FFF` intact. 2 × 8 MiB in 234 s (2026-12-30, a second YM03 with its original firmware) | payload-norread |
 | Original firmware's flash, raw | Sector 0 is scrambled like the rest (starts `76 22 6F 23`), so the record's type 0xA5 is not visible; the sampled parts of `0x7DF000–0x7DFFFF` are erased; `0x7E0000` starts `AA 55` and is not scrambled (2026-12-30, one unit) | payload-norread |
+| Boot record | 512 bytes at NOR 0, loaded to `0x101000`, entered at `0x101011`: halfword 0 = `0x1234` + the sum of the other 255 halfwords, byte 2 = `0xA5`, byte 3 = `0x01`; no signature. Tried descrambled, then plain; without a valid record the ROM goes on to SD and then USB recovery. It has no key for recovery (companion repository, FINDINGS §8, §10; the record is `orpheus_proto::bootrec`) | stage1 (not yet run on a player) |
 
 ## 10. Rules for hardware discovery work
 

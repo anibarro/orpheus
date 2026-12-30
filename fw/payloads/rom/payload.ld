@@ -1,16 +1,18 @@
 /*
- * Boot-ROM RAM payload (no ymon): loaded at 0x11E000 and jumped to with the
- * ROM's ADFU command 0x20. Arguments at 0x11F800, result block at 0x11F840,
- * data in 0x122000..0x137C00 (`orpheus_proto::norread`). The HAL's start-up
- * code and vector table are not wanted here.
+ * A RAM payload the boot ROM starts (no ymon): loaded at 0x11E000 and
+ * jumped to with the ROM's ADFU command 0x20. Arguments and report are at
+ * 0x11F800 for the reader, which must end below them (`cargo xtask
+ * install-files` checks it), and at 0x121F00 for the longer writers; the
+ * data lies in 0x122000..0x137C00 (`orpheus_proto::norread`, `norwrite`).
+ * The HAL's start-up code and vector table are not wanted here.
  */
 ENTRY(payload_entry)
 
 MEMORY
 {
-    PAYLOAD (rwx) : ORIGIN = 0x0011E000, LENGTH = 0x1800
-    /* Between the argument block and the data buffer: the payload's .bss. */
-    SCRATCH (rw)  : ORIGIN = 0x00120000, LENGTH = 0x2000
+    PAYLOAD (rwx) : ORIGIN = 0x0011E000, LENGTH = 0x3000
+    /* Between the image and the argument block: the payload's .bss. */
+    SCRATCH (rw)  : ORIGIN = 0x00121000, LENGTH = 0xF00
 }
 
 SECTIONS

@@ -4,7 +4,7 @@
 //! The ROM loads `fw/payloads/norread` into RAM and jumps to it; the reader
 //! copies one piece of the NOR to RAM and re-enters the ROM's USB recovery,
 //! so the USB device leaves the bus and returns after every piece
-//! (`orpheus_proto::norread`). The caller supplies that wait as `again`.
+//! (`orpheus_proto::norread`, [`Transport::reattach`]).
 
 use anyhow::{Result, bail};
 use orpheus_proto::hash::crc32;
@@ -22,6 +22,8 @@ const STEP: usize = 0x200;
 const READ_STEP: usize = 0x1000;
 /// Runs of one piece before giving up.
 const TRIES: usize = 3;
+/// A payload's image ends below this (`fw/payloads/rom/payload.ld`).
+const PAYLOAD_END: u32 = orpheus_proto::norwrite::LOAD_END;
 
 async fn ram<T: Transport>(d: &mut Link<T>, addr: u32, len: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(len);
@@ -32,79 +34,87 @@ async fn ram<T: Transport>(d: &mut Link<T>, addr: u32, len: usize) -> Result<Vec
     Ok(out)
 }
 
-async fn report<T: Transport>(d: &mut Link<T>) -> Result<Option<Report>> {
-    let b = d.read(REPORT, 4 * REPORT_WORDS).await?;
-    let mut w = [0u32; REPORT_WORDS];
-    for (w, b) in w.iter_mut().zip(b.chunks_exact(4)) {
-        *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    }
-    Ok(Report::from_words(&w))
-}
-
 fn words(w: &[u32]) -> Vec<u8> {
     w.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-/// Read one piece. `again` gives the device back once the ROM answers after
-/// the reader ran.
+/// The boot ROM's recovery mode answers, and nothing else runs.
+pub(crate) async fn rom_answers<T: Transport>(d: &mut Link<T>) -> Result<()> {
+    match d.mode().await {
+        Some(Mode::Rom) => Ok(()),
+        Some(Mode::Ymon) => bail!("another tool's monitor is running: unplug the player and start again"),
+        None => bail!("the player's recovery mode does not answer"),
+    }
+}
+
+/// Let the ROM run `image` with `args`, and fetch its report of `N` words
+/// once the player is back on the bus.
+pub(crate) async fn run<T: Transport, const N: usize>(
+    d: &mut Link<T>,
+    image: &[u8],
+    (args_at, args): (u32, &[u32]),
+    report_at: u32,
+) -> Result<[u32; N]> {
+    if image.is_empty() || image.len() > (args_at.min(PAYLOAD_END) - LOAD) as usize {
+        bail!("the payload's image has {} bytes", image.len());
+    }
+    // It is still there from the run before, unless the ROM or a restart
+    // overwrote it: never jump to anything else.
+    if ram(d, LOAD, image.len()).await? != image {
+        d.write_verify(LOAD, image, STEP).await?;
+    }
+    d.write_verify(report_at, &words(&[0; N]), STEP).await?;
+    d.write_verify(args_at, &words(args), STEP).await?;
+    // The device may leave the bus before the status arrives.
+    let _ = d.jump(LOAD).await;
+    d.t.reattach().await?;
+    let b = d.read(report_at, 4 * N).await?;
+    let mut w = [0u32; N];
+    for (w, b) in w.iter_mut().zip(b.chunks_exact(4)) {
+        *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    }
+    Ok(w)
+}
+
+/// Read one piece.
 async fn piece<T: Transport>(
-    mut d: Link<T>,
+    d: &mut Link<T>,
     reader: &[u8],
     addr: u32,
     len: u32,
-    again: &mut dyn FnMut(Link<T>) -> Result<Link<T>>,
-) -> Result<(Link<T>, Vec<u8>, Report)> {
-    // The reader is still there from the piece before, unless the ROM or a
-    // restart overwrote it: never jump to anything else.
-    if ram(&mut d, LOAD, reader.len()).await? != reader {
-        d.write_verify(LOAD, reader, STEP).await?;
-    }
+) -> Result<(Vec<u8>, Report)> {
     let args = Args { addr, len, dst: BUF_START };
-    d.write_verify(REPORT, &words(&[0; REPORT_WORDS]), STEP).await?;
-    d.write_verify(ARGS, &words(&args.words()), STEP).await?;
-    // The device may leave the bus before the status arrives.
-    let _ = d.jump(LOAD).await;
-    let mut d = again(d)?;
-    let Some(r) = report(&mut d).await? else { bail!("the reader did not finish at {addr:#x}") };
+    let w = run::<T, REPORT_WORDS>(d, reader, (ARGS, &args.words()), REPORT).await?;
+    let Some(r) = Report::from_words(&w) else { bail!("the reader did not finish at {addr:#x}") };
     if r.error != OK || (r.addr, r.len) != (addr, len) {
         bail!("the reader could not read the flash at {addr:#x} (code {:#x})", r.error);
     }
     if r.jedec != JEDEC {
         bail!("unexpected flash chip (JEDEC {:06x}, expected {JEDEC:06x}); not a YM03?", r.jedec);
     }
-    let data = ram(&mut d, BUF_START, len as usize).await?;
-    Ok((d, data, r))
+    Ok((ram(d, BUF_START, len as usize).await?, r))
 }
 
 /// Read `[addr, addr + len)`. Every piece is checked against the CRC the
 /// reader computed on the player, and read again if it differs.
 pub async fn read<T: Transport>(
-    mut d: Link<T>,
+    d: &mut Link<T>,
     reader: &[u8],
     addr: u32,
     len: u32,
-    again: &mut dyn FnMut(Link<T>) -> Result<Link<T>>,
     progress: Progress<'_>,
-) -> Result<(Link<T>, Vec<u8>)> {
-    if reader.is_empty() || reader.len() > (ARGS - LOAD) as usize {
-        bail!("the reader's image has {} bytes", reader.len());
-    }
+) -> Result<Vec<u8>> {
     if addr > NOR_SIZE || len > NOR_SIZE - addr {
         bail!("{addr:#x}+{len:#x} is not inside the flash");
     }
-    match d.mode().await {
-        Some(Mode::Rom) => {}
-        Some(Mode::Ymon) => bail!("another tool's monitor is running: unplug the player and start again"),
-        None => bail!("the player's recovery mode does not answer"),
-    }
+    rom_answers(d).await?;
     let mut out = Vec::with_capacity(len as usize);
     while out.len() < len as usize {
         let at = addr + out.len() as u32;
         let n = (len - out.len() as u32).min(CHUNK);
         let mut tries = 0;
         let data = loop {
-            let (link, data, r) = piece(d, reader, at, n, again).await?;
-            d = link;
+            let (data, r) = piece(d, reader, at, n).await?;
             if crc32(&data) == r.crc {
                 break data;
             }
@@ -116,28 +126,22 @@ pub async fn read<T: Transport>(
         out.extend_from_slice(&data);
         progress("read", out.len() as u64, u64::from(len));
     }
-    Ok((d, out))
+    Ok(out)
 }
 
 /// The whole chip, read twice from the NOR; refused unless both agree.
-pub async fn backup<T: Transport>(
-    d: Link<T>,
-    reader: &[u8],
-    again: &mut dyn FnMut(Link<T>) -> Result<Link<T>>,
-    progress: Progress<'_>,
-) -> Result<(Link<T>, Vec<u8>)> {
+pub async fn backup<T: Transport>(d: &mut Link<T>, reader: &[u8], progress: Progress<'_>) -> Result<Vec<u8>> {
     let all = u64::from(NOR_SIZE);
-    let (d, first) =
-        read(d, reader, 0, NOR_SIZE, again, &mut |_, n, _| progress("first read", n, 2 * all)).await?;
-    let (d, second) =
-        read(d, reader, 0, NOR_SIZE, again, &mut |_, n, _| progress("second read", all + n, 2 * all)).await?;
+    let first = read(d, reader, 0, NOR_SIZE, &mut |_, n, _| progress("first read", n, 2 * all)).await?;
+    let second =
+        read(d, reader, 0, NOR_SIZE, &mut |_, n, _| progress("second read", all + n, 2 * all)).await?;
     if let Some(i) = first.iter().zip(&second).position(|(a, b)| a != b) {
         bail!("the two reads of the flash differ at {i:#x}: no backup was made; try again");
     }
     if first.iter().all(|b| *b == first[0]) {
         bail!("the flash reads as {:#04x} everywhere: that is no backup", first[0]);
     }
-    Ok((d, first))
+    Ok(first)
 }
 
 #[cfg(test)]
@@ -154,30 +158,20 @@ mod tests {
     fn whole_chip_through_the_rom_only() {
         let (m, reader) = stock();
         let want = m.chip();
-        let mut returns = 0;
-        let mut again = |d| {
-            returns += 1;
-            Ok(d)
-        };
-        let (d, got) = block_on(backup(Link::new(m), &reader, &mut again, &mut quiet)).unwrap();
+        let mut d = Link::new(m);
+        let got = block_on(backup(&mut d, &reader, &mut quiet)).unwrap();
         assert_eq!(got, want);
         assert_eq!(d.t.chip(), want, "nothing written");
-        assert_eq!((d.t.violations, d.t.calls, d.t.ymon), (0, 0, false));
-        assert_eq!(returns, 2 * NOR_SIZE.div_ceil(CHUNK));
+        assert_eq!((d.t.violations, d.t.nor.ops, d.t.ymon), (0, 0, false));
+        assert_eq!(d.t.reattached, 2 * NOR_SIZE.div_ceil(CHUNK) as usize);
     }
 
     #[test]
     fn a_differing_second_read_is_no_backup() {
         let (m, reader) = stock();
-        let mut n = 0;
-        let mut again = |mut d: Link<MockPlayer>| {
-            n += 1;
-            if n == NOR_SIZE.div_ceil(CHUNK) {
-                d.t.nor.data[0x12_3456] ^= 1;
-            }
-            Ok(d)
-        };
-        let e = block_on(backup(Link::new(m), &reader, &mut again, &mut quiet)).err().unwrap();
+        let mut d = Link::new(m);
+        d.t.flip_after = Some((NOR_SIZE.div_ceil(CHUNK) as usize, 0x12_3456));
+        let e = block_on(backup(&mut d, &reader, &mut quiet)).unwrap_err();
         assert!(e.to_string().contains("differ at 0x123456"), "{e}");
     }
 
@@ -186,9 +180,10 @@ mod tests {
         let (mut m, reader) = stock();
         let want = m.chip()[..0x100].to_vec();
         m.flaky_read = true;
-        let (d, got) = block_on(read(Link::new(m), &reader, 0, 0x100, &mut Ok, &mut quiet)).unwrap();
+        let mut d = Link::new(m);
+        let got = block_on(read(&mut d, &reader, 0, 0x100, &mut quiet)).unwrap();
         assert_eq!(got, want);
-        let e = block_on(read(d, b"something else", 0, 0x100, &mut Ok, &mut quiet)).err().unwrap();
+        let e = block_on(read(&mut d, b"something else", 0, 0x100, &mut quiet)).unwrap_err();
         assert!(e.to_string().contains("did not finish"), "{e}");
     }
 }

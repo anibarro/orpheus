@@ -126,7 +126,7 @@ struct Blobs {
 
 impl Blobs {
     fn payloads(&self) -> Payloads<'_> {
-        Payloads {
+        Payloads::Ymon {
             ymon: &self.ymon,
             nordump: &self.nordump,
             norprog: &self.norprog,
@@ -418,13 +418,5 @@ pub fn mock_ofw(seed: u8, version: &str) -> Vec<u8> {
 #[wasm_bindgen(js_name = mockStage)]
 #[must_use]
 pub fn mock_stage(which: u8) -> Vec<u8> {
-    if which == 1 {
-        let mut s = vec![0x11u8; flows::STAGE1_LEN];
-        s[2] = 0xA5;
-        s
-    } else {
-        let mut s = orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes().to_vec();
-        s.resize(700, 0x5A);
-        s
-    }
+    if which == 1 { mock::stage1() } else { mock::stage2() }
 }

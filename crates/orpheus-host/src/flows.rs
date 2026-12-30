@@ -19,7 +19,8 @@
 //!   the caller ([`sha256_hex`]) before they get here.
 
 use anyhow::{Result, bail};
-use orpheus_proto::layout::{NOR_SIZE, SECTOR, STAGE2_MAGIC, dual, full, full_writable};
+use orpheus_proto::bootrec;
+use orpheus_proto::layout::{NOR_SIZE, SECTOR, dual, full, full_writable};
 use orpheus_proto::mem::YMON_PAYLOAD;
 use orpheus_proto::slot::{self, LAYOUT_FULL, SlotHeader};
 use orpheus_update::slots::{self, SUPERSEDED, SlotState, SwitchStep};
@@ -27,14 +28,15 @@ use orpheus_update::{Digest, Sha256};
 
 use crate::adfu::Link;
 use crate::nor::{self, BUF, Payloads, Sector0Permit};
+use crate::romflash;
 use crate::transport::{Progress, Transport};
 
-/// JEDEC id of the YM03's NOR (`5E 40 17`) as `nordump` reports it.
-pub const JEDEC: u32 = 0x0017_405E;
+/// JEDEC id of the YM03's NOR (`5E 40 17`) as the payloads report it.
+pub const JEDEC: u32 = orpheus_proto::norwrite::JEDEC;
 /// The sector holding the vendor boot-record copy and stage 2.
 pub const STAGE2_SECTOR: u32 = dual::BOOT_SECTOR;
 /// Size of the boot record stage 1 replaces in sector 0.
-pub const STAGE1_LEN: usize = 0x200;
+pub const STAGE1_LEN: usize = bootrec::LEN;
 
 /// Lowercase hex SHA-256 (release manifest entries).
 #[must_use]
@@ -77,28 +79,27 @@ pub fn classify(chip: &[u8]) -> ChipKind {
     let s2 = STAGE2_SECTOR as usize;
     let sector = SECTOR as usize;
     let stock = chip[s2..s2 + sector].iter().all(|&b| b == 0xFF)
-        && chip[2] != 0xA5
+        && chip[2] != bootrec::TYPE_512
         && !blank(&chip[..STAGE1_LEN])
         && !blank(&chip[sector..2 * sector]);
     if stock { ChipKind::Stock } else { ChipKind::Other }
 }
 
-/// Read the whole chip twice through ymon and `nordump`; refuse unless both
+/// Read the whole chip twice; refuse unless both
 /// reads agree and the chip is the YM03's. The backup the person keeps.
 pub async fn backup<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
     progress: Progress<'_>,
 ) -> Result<Vec<u8>> {
-    d.ensure_ymon(p.ymon).await?;
+    nor::ready(d, p).await?;
     let n = NOR_SIZE as usize;
     let (first, jedec) =
-        nor::read(d, p.nordump, 0, n, &mut |_, done, _| progress("backup read 1", done, 2 * n as u64))
-            .await?;
+        nor::read(d, p, 0, n, &mut |_, done, _| progress("backup read 1", done, 2 * n as u64)).await?;
     if jedec != JEDEC {
         bail!("unexpected flash chip (JEDEC {jedec:06x}); not a YM03?");
     }
-    let (second, _) = nor::read(d, p.nordump, 0, n, &mut |_, done, _| {
+    let (second, _) = nor::read(d, p, 0, n, &mut |_, done, _| {
         progress("backup read 2", n as u64 + done, 2 * n as u64);
     })
     .await?;
@@ -125,20 +126,25 @@ pub async fn program_bits<T: Transport>(
     {
         bail!("refusing NOR program {addr:#x}+{:#x}", data.len());
     }
-    let (cur, _) = nor::read(d, p.nordump, addr, data.len(), &mut |_, _, _| {}).await?;
+    let (cur, _) = nor::read(d, p, addr, data.len(), &mut |_, _, _| {}).await?;
     if cur == data {
         return Ok(());
     }
     if cur.iter().zip(data).any(|(c, n)| n & !c != 0) {
         bail!("program at {addr:#x} would need an erase");
     }
-    d.load_payload(p.norprog).await?;
-    d.write(BUF, data).await?;
-    let r = d.call(YMON_PAYLOAD, &[2, addr, data.len() as u32], 10_000).await?;
-    if r.get(..4) != Some(&[0, 0, 0, 0]) {
-        bail!("program at {addr:#x} failed");
+    match p {
+        Payloads::Ymon { norprog, .. } => {
+            d.load_payload(norprog).await?;
+            d.write(BUF, data).await?;
+            let r = d.call(YMON_PAYLOAD, &[2, addr, data.len() as u32], 10_000).await?;
+            if r.get(..4) != Some(&[0, 0, 0, 0]) {
+                bail!("program at {addr:#x} failed");
+            }
+        }
+        Payloads::Rom { norwrite, .. } => romflash::bits(d, norwrite, addr, data).await?,
     }
-    let (back, _) = nor::read(d, p.nordump, addr, data.len(), &mut |_, _, _| {}).await?;
+    let (back, _) = nor::read(d, p, addr, data.len(), &mut |_, _, _| {}).await?;
     if back != data {
         bail!("program verify failed at {addr:#x}");
     }
@@ -161,12 +167,12 @@ fn check_release(r: &Release<'_>) -> Result<()> {
     {
         bail!("firmware image is not a full-layout slot image");
     }
-    if r.stage2.len() > dual::STAGE2_MAX as usize
-        || r.stage2.get(..4) != Some(&STAGE2_MAGIC.to_le_bytes()[..])
-    {
+    let mut s2 = r.stage2.to_vec();
+    s2.resize(s2.len().max(bootrec::STAGE2_LEN), 0xFF);
+    if !bootrec::stage2_ok(&s2) {
         bail!("stage 2 image invalid");
     }
-    if r.stage1.len() != STAGE1_LEN || r.stage1[2] != 0xA5 {
+    if r.stage1.len() != STAGE1_LEN || !bootrec::valid(r.stage1) {
         bail!("stage 1 image invalid");
     }
     Ok(())
@@ -201,19 +207,19 @@ async fn backup_is_of_this_player<T: Transport>(
     progress: Progress<'_>,
 ) -> Result<()> {
     let (cur, _) =
-        nor::read(d, p.nordump, 0, NOR_SIZE as usize, &mut |_, n, all| progress("check backup", n, all))
-            .await?;
+        nor::read(d, p, 0, NOR_SIZE as usize, &mut |_, n, all| progress("check backup", n, all)).await?;
     let same = |r: std::ops::Range<usize>| cur[r.clone()] == backup[r];
     let (s2, top) = (STAGE2_SECTOR as usize, full::FREE_END as usize);
     let sector = SECTOR as usize;
-    // Stage 2 goes in first: its place may hold ours, whole or in part.
     let ours = |at: usize, new: &[u8]| cur[at..at + new.len()] == *new;
-    let stage2 = ours(s2 + 0x400, rel.stage2);
+    // Only the two boot sectors are touched before the rest is complete, so
+    // as long as either may be torn, everything else proves the player.
+    let rest = same(sector..s2);
     let ok = same(top..NOR_SIZE as usize)
         && if same(0..sector) {
-            same(sector..s2) && (same(s2..s2 + sector) || stage2 || erased_part(&cur[s2..s2 + sector]))
+            rest
         } else {
-            stage2 && (ours(0, rel.stage1) && same(STAGE1_LEN..sector) || erased_part(&cur[..sector]))
+            ours(s2 + 0x400, rel.stage2) && (rest || ours(0, rel.stage1) && same(STAGE1_LEN..sector))
         };
     if !ok {
         bail!(
@@ -221,11 +227,6 @@ async fn backup_is_of_this_player<T: Transport>(
         );
     }
     Ok(())
-}
-
-/// A sector whose rewriting was cut short: it ends erased.
-fn erased_part(sector: &[u8]) -> bool {
-    sector.iter().rev().take(256).all(|&b| b == 0xFF)
 }
 
 /// First install (from the original firmware, in ADFU): stage 2, then
@@ -247,7 +248,7 @@ pub async fn first_install<T: Transport>(
         bail!("the backup does not show the original firmware: use Update or Recovery instead");
     }
     check_release(rel)?;
-    d.ensure_ymon(p.ymon).await?;
+    nor::ready(d, p).await?;
     backup_is_of_this_player(d, p, backup, rel, progress).await?;
     // 1. Stage 2 beside the vendor record copy's sector.
     let s = STAGE2_SECTOR as usize;
@@ -289,11 +290,10 @@ pub async fn restore<T: Transport>(
     if classify(backup) != ChipKind::Stock {
         bail!("this backup is not of the original firmware");
     }
-    d.ensure_ymon(p.ymon).await?;
+    nor::ready(d, p).await?;
     let end = full::FREE_END;
     let (cur, _) =
-        nor::read(d, p.nordump, 0, end as usize, &mut |_, done, total| progress("compare", done, total))
-            .await?;
+        nor::read(d, p, 0, end as usize, &mut |_, done, total| progress("compare", done, total)).await?;
     let differs = |a: u32| {
         let r = a as usize..(a + SECTOR) as usize;
         cur[r.clone()] != backup[r]
@@ -326,8 +326,7 @@ pub async fn restore<T: Transport>(
         written += 1;
     }
     let (back, _) =
-        nor::read(d, p.nordump, 0, end as usize, &mut |_, done, total| progress("verify", done, total))
-            .await?;
+        nor::read(d, p, 0, end as usize, &mut |_, done, total| progress("verify", done, total)).await?;
     if let Some(at) = back.iter().zip(&backup[..end as usize]).position(|(a, b)| a != b) {
         bail!("restore verify failed at {at:#x}");
     }
@@ -344,14 +343,14 @@ pub struct Slots {
 }
 
 async fn headers<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<(Vec<u8>, Vec<u8>)> {
-    let (a, _) = nor::read(d, p.nordump, full::SLOT_A, slot::HEADER_SIZE, &mut |_, _, _| {}).await?;
-    let (b, _) = nor::read(d, p.nordump, full::SLOT_B, slot::HEADER_SIZE, &mut |_, _, _| {}).await?;
+    let (a, _) = nor::read(d, p, full::SLOT_A, slot::HEADER_SIZE, &mut |_, _, _| {}).await?;
+    let (b, _) = nor::read(d, p, full::SLOT_B, slot::HEADER_SIZE, &mut |_, _, _| {}).await?;
     Ok((a, b))
 }
 
 /// Recovery: what the slots hold.
 pub async fn slots<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<Slots> {
-    d.ensure_ymon(p.ymon).await?;
+    nor::ready(d, p).await?;
     let (a, b) = headers(d, p).await?;
     Ok(Slots { a: slots::state_of(&a), b: slots::state_of(&b), can_switch: slots::switch(&a, &b).is_some() })
 }
@@ -360,7 +359,7 @@ pub async fn slots<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<Sl
 /// failing to start, which ends in USB recovery). At most two small writes
 /// to the slots' header sectors; after each one a complete image starts.
 pub async fn switch_slot<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<()> {
-    d.ensure_ymon(p.ymon).await?;
+    nor::ready(d, p).await?;
     let (a, b) = headers(d, p).await?;
     let Some(steps) = slots::switch(&a, &b) else { bail!("no other firmware to switch to") };
     for s in steps.iter().flatten() {
@@ -387,7 +386,7 @@ pub async fn reinstall<T: Transport>(
     if h.layout != LAYOUT_FULL || firmware.len() > full::SLOT_A_SIZE as usize {
         bail!("firmware image is not a full-layout slot image");
     }
-    d.ensure_ymon(p.ymon).await?;
+    nor::ready(d, p).await?;
     write_slot(d, p, full::SLOT_A, firmware, progress).await
 }
 

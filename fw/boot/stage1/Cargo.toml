@@ -1,0 +1,20 @@
+[package]
+name = "stage1"
+description = "Boot stage 1 (512-byte boot record in NOR sector 0, started by the mask ROM): loads stage 2 from NOR 0x7DF400 to 0x102400, or enters USB recovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "stage1"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+atj2157-pac = { path = "../../../crates/atj2157-pac" }
+orpheus-proto.workspace = true
+
+[lints]
+workspace = true

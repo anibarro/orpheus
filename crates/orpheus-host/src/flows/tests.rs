@@ -1,7 +1,7 @@
 //! Every flow against the simulated player ([`crate::mock`]).
 
 use orpheus_proto::devchan::{REBOOT_ADFU, REBOOT_NORMAL};
-use orpheus_proto::layout::{NOR_SIZE, SECTOR, full};
+use orpheus_proto::layout::{NOR_SIZE, SECTOR, STAGE2_MAGIC, full};
 use orpheus_update::sim::{image, ofw_header};
 
 use super::*;
@@ -26,16 +26,12 @@ fn blobs() -> Blobs {
 }
 
 fn payloads(b: &Blobs) -> Payloads<'_> {
-    Payloads { ymon: &b.ymon, nordump: &b.nordump, norprog: &b.norprog, norprog0: Some(&b.norprog0) }
+    Payloads::Ymon { ymon: &b.ymon, nordump: &b.nordump, norprog: &b.norprog, norprog0: Some(&b.norprog0) }
 }
 
 fn release_files() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let fw = image(7, 0x3000, 2);
-    let mut s2 = STAGE2_MAGIC.to_le_bytes().to_vec();
-    s2.resize(700, 0x5A);
-    let mut s1 = vec![0x11u8; STAGE1_LEN];
-    s1[2] = 0xA5;
-    (fw, s2, s1)
+    (fw, mock::stage2(), mock::stage1())
 }
 
 fn ofw_file(img: &[u8], version: &str) -> Vec<u8> {
@@ -312,4 +308,258 @@ fn update_refused_by_the_player_reports_why() {
     assert!(e.to_string().contains("layout"), "{e}");
     assert_eq!(d.t.booted(), Some(0));
     assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+// ---------------------------------------------- through the boot ROM alone
+
+struct RomBlobs {
+    norread: Vec<u8>,
+    norwrite: Vec<u8>,
+    norwrite0: Vec<u8>,
+}
+
+fn rom_blobs() -> RomBlobs {
+    RomBlobs {
+        norread: mock::payload(mock::TAG_NORREAD),
+        norwrite: mock::payload(mock::TAG_NORWRITE),
+        norwrite0: mock::payload(mock::TAG_NORWRITE0),
+    }
+}
+
+fn rom(b: &RomBlobs) -> Payloads<'_> {
+    Payloads::Rom { norread: &b.norread, norwrite: &b.norwrite, norwrite0: Some(&b.norwrite0) }
+}
+
+/// What the player does when it is switched on with this chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Start {
+    /// The original firmware, whole.
+    Original,
+    /// The original's boot record over something else: it would hang.
+    Broken,
+    Orpheus,
+    /// USB recovery: the ROM finds no record, or a boot stage enters it.
+    Recovery,
+}
+
+/// The boot ROM's and the boot stages' choice; `original`: the chip as it
+/// left the factory.
+fn power_on(chip: &[u8], original: &[u8]) -> Start {
+    let top = full::FREE_END as usize;
+    if chip[..STAGE1_LEN] == original[..STAGE1_LEN] {
+        let s2 = STAGE2_SECTOR as usize;
+        // The original firmware does not use stage 2's sector.
+        let whole = chip[..s2] == original[..s2] && chip[top..] == original[top..];
+        return if whole { Start::Original } else { Start::Broken };
+    }
+    let s2 = STAGE2_SECTOR as usize + 0x400;
+    if !bootrec::valid(chip) || !bootrec::stage2_ok(&chip[s2..s2 + bootrec::STAGE2_LEN]) {
+        return Start::Recovery;
+    }
+    let mut nor = orpheus_update::sim::SimNor::new();
+    nor.data.copy_from_slice(chip);
+    let pick = slots::stage2_pick(&mut nor.reader());
+    if pick == Some(0) { Start::Orpheus } else { Start::Recovery }
+}
+
+#[test]
+fn the_same_install_and_restore_through_the_boot_rom() {
+    let (want, bk, _) = installed();
+    let b = rom_blobs();
+    let p = rom(&b);
+    let (fw, s2, s1) = release_files();
+    let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
+    let mut d = Link::new(MockPlayer::stock(5));
+    assert_eq!(block_on(backup(&mut d, &p, &mut noop)).unwrap(), bk);
+    let permit = Sector0Permit::new(&bk, true).unwrap();
+    d.t.flaky_write = true; // one piece arrives damaged: sent again
+    block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).unwrap();
+    assert_eq!(d.t.chip(), want.chip(), "the same chip as under ymon");
+    assert_eq!((d.t.violations, d.t.sector0_writes, d.t.nor.unerased, d.t.ymon), (0, 1, 0, false));
+    assert_eq!(power_on(&d.t.chip(), &bk), Start::Orpheus);
+    assert!(block_on(restore(&mut d, &p, &bk, &permit, &mut noop)).unwrap() > 2);
+    assert_eq!(d.t.chip(), bk);
+    assert_eq!((d.t.violations, d.t.sector0_writes), (0, 2));
+    // The recovery actions, too.
+    let mut d = Link::new(MockPlayer::new().with_orpheus(&image(1, 0x2000, 2)));
+    d.t.mode = Mode::Adfu;
+    d.t.nor.load(full::SLOT_B, &image(2, 0x2000, 2));
+    assert!(block_on(slots(&mut d, &p)).unwrap().can_switch);
+    block_on(switch_slot(&mut d, &p)).unwrap();
+    assert_eq!((d.t.booted(), d.t.violations), (Some(1), 0));
+    block_on(reinstall(&mut d, &p, &image(3, 0x1800, 1), &mut noop)).unwrap();
+    assert_eq!(d.t.booted(), Some(0));
+}
+
+/// Cut the power in flash operation `cut` of `flow`; the chip then.
+fn cut_at(d: &mut Link<MockPlayer>, cut: usize, flow: &mut dyn FnMut(&mut Link<MockPlayer>) -> bool) -> bool {
+    d.t.nor.ops = 0;
+    d.t.nor.cut_after = Some(cut);
+    d.t.nor.seed = cut as u32 * 2 + 1;
+    let finished = flow(d);
+    assert_eq!(finished, !d.t.nor.dead, "cut {cut}");
+    d.t.nor.power_on();
+    finished
+}
+
+/// The operations to cut: every one near the start and the end of a flow,
+/// and a sample of the like ones between; all with `ORPHEUS_ALL_CUTS=1`
+/// (a minute or two).
+fn cuts(ops: usize) -> Vec<usize> {
+    let all = std::env::var_os("ORPHEUS_ALL_CUTS").is_some();
+    (0..ops).filter(|i| all || *i < 45 || ops - i <= 20 || i % 17 == 0).collect()
+}
+
+fn in_parallel(cuts: &[usize], f: impl Fn(usize) + Sync) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(2, usize::from) {
+            s.spawn(|| {
+                while let Some(c) = cuts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    f(*c);
+                }
+            });
+        }
+    });
+}
+
+/// A stock player with little firmware in it: the flows then have few
+/// enough operations to cut each interesting one.
+fn small_stock() -> MockPlayer {
+    let mut m = MockPlayer::stock(5);
+    m.nor.data[0x1_4000..0x76_2000].fill(0xFF);
+    m
+}
+
+/// Regression (found by the power-cut test below, 2026-12-30): an install
+/// cut while the last page of the boot sector was being written was not
+/// taken up again ("this backup does not match the connected player"),
+/// because a half-written sector was only known by its erased end.
+#[test]
+fn regress_an_install_cut_inside_the_boot_sector_resumes() {
+    let (want, _, _) = installed();
+    let (b, yb) = (rom_blobs(), blobs());
+    let (fw, s2, s1) = release_files();
+    let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
+    for p in [rom(&b), payloads(&yb)] {
+        let mut m = MockPlayer::stock(5);
+        let bk = m.chip();
+        let permit = Sector0Permit::new(&bk, true).unwrap();
+        m.nor.load(STAGE2_SECTOR + 0x400, &s2);
+        m.nor.data[..0x800].fill(0xFF);
+        m.nor.data[0xFFF] &= 0x7F;
+        m.nor.data[0x900] ^= 0x40;
+        let mut d = Link::new(m);
+        block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).unwrap();
+        assert!(d.t.chip() == want.chip());
+    }
+}
+
+#[test]
+fn power_cuts_during_an_install_leave_a_way_on() {
+    let b = rom_blobs();
+    let p = rom(&b);
+    let (fw, s2, s1) = release_files();
+    let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
+    let bk = small_stock().chip();
+    let permit = Sector0Permit::new(&bk, true).unwrap();
+    let flow =
+        |d: &mut Link<MockPlayer>| block_on(first_install(d, &p, &bk, &rel, &permit, &mut noop)).is_ok();
+    let mut d = Link::new(small_stock());
+    assert!(flow(&mut d));
+    let (want, ops) = (d.t.chip(), d.t.nor.ops);
+    println!("{} of {ops} operations cut", cuts(ops).len());
+    let seen = std::sync::Mutex::new(Vec::new());
+    in_parallel(&cuts(ops), |cut| {
+        let flow = &mut |d: &mut Link<MockPlayer>| {
+            block_on(first_install(d, &p, &bk, &rel, &permit, &mut noop)).is_ok()
+        };
+        let mut d = Link::new(small_stock());
+        assert!(!cut_at(&mut d, cut, flow));
+        let s = power_on(&d.t.chip(), &bk);
+        assert_ne!(s, Start::Broken, "cut {cut}");
+        seen.lock().unwrap().push(s);
+        // Either way on works: finish the install, or go back.
+        let mut back = Link::new(small_stock());
+        back.t.nor.data.copy_from_slice(&d.t.nor.data);
+        assert!(flow(&mut d), "cut {cut}: the install does not resume");
+        assert_eq!(d.t.chip(), want, "cut {cut}");
+        block_on(restore(&mut back, &p, &bk, &permit, &mut noop)).unwrap();
+        assert_eq!(back.t.chip(), bk, "cut {cut}");
+        assert_eq!((d.t.violations, back.t.violations), (0, 0));
+    });
+    let seen = seen.into_inner().unwrap();
+    for s in [Start::Original, Start::Recovery, Start::Orpheus] {
+        assert!(seen.contains(&s), "{s:?} never happened");
+    }
+}
+
+#[test]
+fn power_cuts_during_a_restore_leave_a_way_on() {
+    let b = rom_blobs();
+    let p = rom(&b);
+    let (fw, s2, s1) = release_files();
+    let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
+    let bk = small_stock().chip();
+    let permit = Sector0Permit::new(&bk, true).unwrap();
+    let mut d = Link::new(small_stock());
+    block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).unwrap();
+    let orpheus = d.t.chip();
+    d.t.nor.ops = 0;
+    block_on(restore(&mut d, &p, &bk, &permit, &mut noop)).unwrap();
+    println!("{} of {} operations cut", cuts(d.t.nor.ops).len(), d.t.nor.ops);
+    in_parallel(&cuts(d.t.nor.ops), |cut| {
+        let mut flow = |d: &mut Link<MockPlayer>| block_on(restore(d, &p, &bk, &permit, &mut noop)).is_ok();
+        let mut d = Link::new(MockPlayer::new());
+        d.t.nor.data.copy_from_slice(&orpheus);
+        assert!(!cut_at(&mut d, cut, &mut flow));
+        assert_ne!(power_on(&d.t.chip(), &bk), Start::Broken, "cut {cut}");
+        assert!(flow(&mut d), "cut {cut}: the restore does not resume");
+        assert_eq!((d.t.chip() == bk, d.t.violations), (true, 0), "cut {cut}");
+    });
+}
+
+#[test]
+fn sector_0_takes_only_a_stage_1_with_its_stage_2_or_the_original() {
+    let (b, yb) = (rom_blobs(), blobs());
+    for p in [rom(&b), payloads(&yb)] {
+        let mut d = Link::new(MockPlayer::stock(9));
+        block_on(nor::ready(&mut d, &p)).unwrap();
+        let bk = d.t.chip();
+        let permit = Sector0Permit::new(&bk, true).unwrap();
+        let mut ours = mock::stage1();
+        ours.extend_from_slice(&bk[STAGE1_LEN..SECTOR as usize]);
+        let write = |d: &mut Link<MockPlayer>, s: &[u8]| {
+            block_on(nor::write_sector0(d, &p, s, &permit, &mut noop)).map_err(|e| e.to_string())
+        };
+        assert!(write(&mut d, &ours).unwrap_err().contains("no stage 2"));
+        d.t.nor.load(STAGE2_SECTOR + 0x400, &mock::stage2());
+        let mut bad = ours.clone();
+        bad[0x55] ^= 1;
+        assert!(write(&mut d, &bad).unwrap_err().contains("only a stage 1"));
+        let mut bad = ours.clone();
+        bad[0x855] ^= 1;
+        assert!(write(&mut d, &bad).unwrap_err().contains("only a stage 1"));
+        assert_eq!((d.t.sector0_writes, &d.t.chip()[..0x1000]), (0, &bk[..0x1000]));
+        write(&mut d, &ours).unwrap();
+        write(&mut d, &bk[..SECTOR as usize]).unwrap();
+        assert_eq!((d.t.violations, &d.t.chip()[..0x1000]), (0, &bk[..0x1000]));
+    }
+}
+
+#[test]
+fn the_rom_writer_itself_refuses_what_it_must_not_write() {
+    let b = rom_blobs();
+    let mut d = Link::new(MockPlayer::stock(9));
+    let before = d.t.chip();
+    let s = vec![0u8; SECTOR as usize];
+    // Past the host's own guards.
+    for addr in [0, full::FREE_END] {
+        assert!(block_on(romflash::write(&mut d, &b.norwrite, addr, &s, &[], &mut noop)).is_err());
+        assert!(block_on(romflash::erase(&mut d, &b.norwrite, addr, SECTOR)).is_err());
+        assert!(block_on(romflash::bits(&mut d, &b.norwrite, addr, &[0; 4])).is_err());
+    }
+    let e = block_on(romflash::write_sector0(&mut d, &b.norwrite0, &[0xFF; 0x1000])).unwrap_err();
+    assert!(e.to_string().contains("nothing was written"), "{e}");
+    assert_eq!((d.t.chip() == before, d.t.nor.ops, d.t.violations), (true, 0, 0));
 }

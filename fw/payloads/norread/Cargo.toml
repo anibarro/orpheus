@@ -15,6 +15,7 @@ bench = false
 [dependencies]
 atj2157-hal = { path = "../../atj2157-hal" }
 orpheus-proto.workspace = true
+payload-rom = { path = "../rom" }
 
 [lints]
 workspace = true

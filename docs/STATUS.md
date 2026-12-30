@@ -97,6 +97,52 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-30 — WEB-3 / T-6: our own flash writer, boot-record writer and stage 1 (worker, no hardware)
+
+An install no longer depends on files of the companion repository. **None of
+this has written a real player**; every such test needs the owner of that
+player to agree to it first.
+
+* **`payload-norwrite`** (`fw/payloads/norwrite`): started by the boot ROM
+  like the reader; writes, erases or clears bits in up to 64 KiB of
+  `0x1000–0x7DFFFF`. Before the first erase it has checked a CRC over the
+  arguments, one over the data and the flash chip's id; it leaves sectors
+  that hold the data, reads back what it wrote, and clears its arguments so
+  that a second jump does nothing. Contract: `orpheus_proto::norwrite`.
+* **`payload-norwrite0`**: sector 0 only, the one user of the HAL's new
+  `sector0` feature (the firmware does not enable it). Takes a stage 1 with
+  the ROM's checksum, and only over a stage 2 that it would start, or the
+  original sector from the backup. The record's own page goes last.
+* **Stage 1** (`fw/boot/stage1`, 456 of 512 bytes, assembly: Rust came to
+  590): sets SPI0 up from scratch, reads stage 2, checks magic and a new sum
+  (header word 1, `orpheus_proto::bootrec`), three tries, then the ROM's USB
+  recovery. Every wait is bounded, because the ROM has no key for recovery
+  and a stage 1 that hangs needs the case opened. Its entry is position
+  independent, so a test can start the very record from RAM: on a stock
+  player it must end in USB recovery without a write.
+* **Installer flows**: `nor::Payloads` is now ymon's four files or the
+  ROM-started three; the flows are the same code. `Transport::reattach`
+  follows the player over its restarts (desktop; not possible in a page).
+  `nor::write_sector0` refuses anything but a valid stage 1 plus the
+  original's own bytes, or the original.
+* **Tests**: `cargo xtask boot-emu` runs the built files on an emulated
+  Cortex-M4 with a simulated flash (10 tests: writes, refusals, a bad cell,
+  power cuts in each step of a boot-record write, start-up from any SPI0
+  state, missing or damaged stage 2, dead flash). It found that the first
+  stage 1 copied itself from an odd address (`adr` of a Thumb label). On the
+  simulated player the power was cut in each of the 151 flash operations of
+  an install and the 330 of a restore (`ORPHEUS_ALL_CUTS=1`; a sample by
+  default): the player always starts one of the two firmwares or USB
+  recovery, and both the install and the way back then finish.
+* **Bug fixed**: an install cut inside the last page of a boot sector was
+  not taken up again. `regress_an_install_cut_inside_the_boot_sector_resumes`.
+* **What this cannot show**: timing, clocks, and the real SPI controller's
+  and ROM's behaviour where the simulation guesses.
+* **Open, in this order, each on a player only with its owner's yes**:
+  the writer on a blank sector (`0x763000`); stage 1 from RAM; a restore
+  rehearsal; then stage 2 and sector 0. The Install page still uses the ymon
+  files: a payload that keeps the player on the bus is missing.
+
 ### 2026-12-30 — WEB-3 / T-6: a backup through the boot ROM alone; first install checks whose backup it has (worker, no hardware)
 
 For a player that still has its original firmware, on a Linux computer

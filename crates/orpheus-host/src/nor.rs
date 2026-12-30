@@ -1,6 +1,7 @@
-//! NOR flash access through RAM payloads run by ymon.
+//! NOR flash access through RAM payloads, run by ymon or by the boot ROM
+//! alone ([`Payloads`]).
 //!
-//! The payloads: `nordump` (read; the reference repository's C payload),
+//! The payloads under ymon: `nordump` (read; the reference repository's C payload),
 //! `payload-norprog` (erase/program for the full layout, Rust,
 //! `fw/payloads/norprog`, with the HAL's guard), `norprog0` (sector 0
 //! only, the reference repository's). The bytes are passed in, so the
@@ -16,25 +17,39 @@
 //!   confirmation.
 
 use anyhow::{Result, bail};
-use orpheus_proto::layout::{NOR_SIZE, SECTOR, dual_writable, full_writable};
+use orpheus_proto::bootrec;
+use orpheus_proto::layout::{NOR_SIZE, SECTOR, dual, dual_writable, full_writable};
 use orpheus_proto::mem::{YMON_ARGS, YMON_PAYLOAD};
 
 use crate::adfu::Link;
+use crate::flows::JEDEC;
 use crate::transport::{Progress, Transport};
+use crate::{rombackup, romflash};
 
 /// Data buffer the payloads use.
 pub const BUF: u32 = 0x0012_2000;
 /// Bytes per `nordump` call.
 pub const CHUNK: usize = 0x8000;
 
-/// The payload images (bytes as loaded at `YMON_PAYLOAD`).
+/// The payload images, and with them the way they are run. In both the
+/// sector-0 writer is there for the first install and the restore only.
 #[derive(Clone, Copy)]
-pub struct Payloads<'a> {
-    pub ymon: &'a [u8],
-    pub nordump: &'a [u8],
-    pub norprog: &'a [u8],
-    /// The sector-0 writer (first install, restore only).
-    pub norprog0: Option<&'a [u8]>,
+pub enum Payloads<'a> {
+    /// Under the `ymon` monitor, which keeps the player on the bus (the
+    /// reference repository's monitor, reader and sector-0 writer).
+    Ymon { ymon: &'a [u8], nordump: &'a [u8], norprog: &'a [u8], norprog0: Option<&'a [u8]> },
+    /// Started by the boot ROM itself ([`crate::romflash`]): all from this
+    /// repository. The player leaves the bus after each run, so the
+    /// transport must know [`Transport::reattach`].
+    Rom { norread: &'a [u8], norwrite: &'a [u8], norwrite0: Option<&'a [u8]> },
+}
+
+/// The recovery mode answers and the payloads can run.
+pub async fn ready<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<()> {
+    match p {
+        Payloads::Ymon { ymon, .. } => d.ensure_ymon(ymon).await,
+        Payloads::Rom { .. } => rombackup::rom_answers(d).await,
+    }
 }
 
 /// Permission to rewrite NOR sector 0 (the boot record). Exists only when
@@ -42,7 +57,8 @@ pub struct Payloads<'a> {
 /// (`xtask dev restore vendor --i-have-a-backup`, the browser installer's
 /// confirmed first-install and restore steps).
 pub struct Sector0Permit {
-    _private: (),
+    /// The player's own sector 0, from the backup.
+    original: Vec<u8>,
 }
 
 impl Sector0Permit {
@@ -50,13 +66,30 @@ impl Sector0Permit {
     /// `confirmed`: the person said yes to this very step.
     #[must_use]
     pub fn new(backup: &[u8], confirmed: bool) -> Option<Sector0Permit> {
-        (confirmed && backup.len() == NOR_SIZE as usize).then_some(Sector0Permit { _private: () })
+        (confirmed && backup.len() == NOR_SIZE as usize)
+            .then(|| Sector0Permit { original: backup[..SECTOR as usize].to_vec() })
     }
 }
 
-/// Read NOR bytes (raw, not descrambled) with `nordump`. Returns data and
-/// the JEDEC id.
+/// Read NOR bytes (raw, not descrambled). Returns data and the JEDEC id.
 pub async fn read<T: Transport>(
+    d: &mut Link<T>,
+    p: &Payloads<'_>,
+    addr: u32,
+    len: usize,
+    progress: Progress<'_>,
+) -> Result<(Vec<u8>, u32)> {
+    match p {
+        Payloads::Ymon { nordump, .. } => ymon_read(d, nordump, addr, len, progress).await,
+        // The reader's host side refuses any other chip.
+        Payloads::Rom { norread, .. } => {
+            Ok((rombackup::read(d, norread, addr, u32::try_from(len)?, progress).await?, JEDEC))
+        }
+    }
+}
+
+/// [`read`] with `nordump` under ymon.
+pub async fn ymon_read<T: Transport>(
     d: &mut Link<T>,
     nordump: &[u8],
     addr: u32,
@@ -92,7 +125,7 @@ fn status(r: &[u8]) -> u32 {
 async fn write_with<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
-    prog: &[u8],
+    sector0: bool,
     addr: u32,
     data: &[u8],
     allow: fn(u32, u32) -> bool,
@@ -106,9 +139,22 @@ async fn write_with<T: Transport>(
     if data.is_empty() || !allow(addr, data.len() as u32) {
         bail!("refusing NOR write {addr:#x}+{:#x}", data.len());
     }
-    let (cur, _) = read(d, p.nordump, addr, data.len(), &mut |_, _, _| {}).await?;
-    d.load_payload(prog).await?;
+    let (cur, _) = read(d, p, addr, data.len(), &mut |_, _, _| {}).await?;
     let total = data.len() as u64;
+    let prog = match (p, sector0) {
+        (Payloads::Ymon { norprog, .. }, false) => *norprog,
+        (Payloads::Ymon { norprog0: Some(p0), .. }, true) => *p0,
+        (Payloads::Rom { norwrite, .. }, false) => {
+            romflash::write(d, norwrite, addr, &data, &cur, progress).await?;
+            return verify(d, p, addr, &data).await;
+        }
+        (Payloads::Rom { norwrite0: Some(p0), .. }, true) => {
+            romflash::write_sector0(d, p0, &data).await?;
+            return verify(d, p, addr, &data).await;
+        }
+        (_, true) => bail!("no sector-0 payload"),
+    };
+    d.load_payload(prog).await?;
     for (si, sector) in data.chunks(SECTOR as usize).enumerate() {
         let sa = addr + (si as u32) * SECTOR;
         let off = si * SECTOR as usize;
@@ -135,9 +181,13 @@ async fn write_with<T: Transport>(
         }
         progress("write", off as u64 + u64::from(SECTOR), total);
     }
-    let (back, _) = read(d, p.nordump, addr, data.len(), &mut |_, _, _| {}).await?;
+    verify(d, p, addr, &data).await
+}
+
+async fn verify<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>, addr: u32, data: &[u8]) -> Result<()> {
+    let (back, _) = read(d, p, addr, data.len(), &mut |_, _, _| {}).await?;
     if back != data {
-        let i = back.iter().zip(&data).position(|(a, b)| a != b).unwrap_or(0);
+        let i = back.iter().zip(data).position(|(a, b)| a != b).unwrap_or(0);
         bail!("NOR verify FAILED at {:#x}", addr as usize + i);
     }
     Ok(())
@@ -151,7 +201,7 @@ pub async fn write_full<T: Transport>(
     data: &[u8],
     progress: Progress<'_>,
 ) -> Result<()> {
-    write_with(d, p, p.norprog, addr, data, full_writable, progress).await
+    write_with(d, p, false, addr, data, full_writable, progress).await
 }
 
 /// Write inside the dual-boot free region (`0x762000..0x7E0000`).
@@ -162,22 +212,31 @@ pub async fn write_dual<T: Transport>(
     data: &[u8],
     progress: Progress<'_>,
 ) -> Result<()> {
-    write_with(d, p, p.norprog, addr, data, dual_writable, progress).await
+    write_with(d, p, false, addr, data, dual_writable, progress).await
 }
 
-/// Rewrite NOR sector 0 (the boot record) with the sector-0 payload.
+/// Rewrite NOR sector 0 (the boot record) with the sector-0 payload: with
+/// a stage 1 before the original's own remaining bytes, once the stage 2 it
+/// starts is in place, or with the original itself. Nothing else.
 pub async fn write_sector0<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
     data: &[u8],
-    _permit: &Sector0Permit,
+    permit: &Sector0Permit,
     progress: Progress<'_>,
 ) -> Result<()> {
     if data.len() != SECTOR as usize {
         bail!("sector 0 image must be exactly one sector");
     }
-    let Some(prog) = p.norprog0 else { bail!("no sector-0 payload") };
-    write_with(d, p, prog, 0, data, |a, l| a == 0 && l == SECTOR, progress).await
+    if data != permit.original {
+        if !bootrec::valid(data) || data[bootrec::LEN..] != permit.original[bootrec::LEN..] {
+            bail!("sector 0 takes only a stage 1 or the original from the backup");
+        }
+        if !bootrec::stage2_ok(&read(d, p, dual::STAGE2, bootrec::STAGE2_LEN, &mut |_, _, _| {}).await?.0) {
+            bail!("no stage 2 in the flash: the new boot record would find nothing to start");
+        }
+    }
+    write_with(d, p, true, 0, data, |a, l| a == 0 && l == SECTOR, progress).await
 }
 
 /// Erase `[addr, addr + len)` (sector aligned, full-layout guard), skipping
@@ -196,8 +255,19 @@ pub async fn erase_full<T: Transport>(
     let mut a = addr;
     while a < addr + len {
         let n = (addr + len - a).min(CHUNK as u32);
-        let (cur, _) = read(d, p.nordump, a, n as usize, &mut |_, _, _| {}).await?;
-        d.load_payload(p.norprog).await?;
+        let (cur, _) = read(d, p, a, n as usize, &mut |_, _, _| {}).await?;
+        let norprog = match p {
+            Payloads::Ymon { norprog, .. } => *norprog,
+            Payloads::Rom { norwrite, .. } => {
+                if cur.iter().any(|&b| b != 0xFF) {
+                    erased += romflash::erase(d, norwrite, a, n).await?;
+                }
+                a += n;
+                progress("erase", u64::from(a - addr), u64::from(len));
+                continue;
+            }
+        };
+        d.load_payload(norprog).await?;
         for (i, s) in cur.chunks(SECTOR as usize).enumerate() {
             if s.iter().all(|&b| b == 0xFF) {
                 continue;
@@ -212,7 +282,7 @@ pub async fn erase_full<T: Transport>(
         a += n;
         progress("erase", u64::from(a - addr), u64::from(len));
     }
-    let (back, _) = read(d, p.nordump, addr, len as usize, &mut |_, _, _| {}).await?;
+    let (back, _) = read(d, p, addr, len as usize, &mut |_, _, _| {}).await?;
     if let Some(i) = back.iter().position(|&b| b != 0xFF) {
         bail!("NOR erase verify FAILED at {:#x}", addr as usize + i);
     }

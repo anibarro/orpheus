@@ -277,6 +277,7 @@ then passed with it).
 | A WAV's or AIFF's own texts (`INFO`, `NAME`), written in UTF-8 as most programs do, shown in the code page: "GymnopÃ©die" in the song list | 12-26 | META | `orpheus-meta` `tests::regress_utf8_in_a_wavs_info_was_read_as_latin1` | new |
 | Every thumbnail in Pictures was the broken-picture sign: after the search for the camera's own thumbnail the picture was read on from there, not from its start. The second try at a folder's cover (without the big copy) had the same fault | 12-26 | AU-14b | `orpheus-audio` `ring::tests::regress_reset_read_on_from_where_the_file_was` | new |
 | Deleting a long file (105 MB, on a card that takes 0.2 s a sector) reset the player: its clusters were freed in one go, and the watchdog's task did not run | 12-30 | AU-12b | `orpheus-fs` `remove_step::regress_deleting_a_long_file_was_one_piece`, `orpheus-playlist` `desk::regress_deleting_a_long_file_was_one_piece` | new |
+| Opening a folder with a picture of 9 MB reset the player: a decode rested after 8 ms without a card read, and a picture read slower than it is decoded reads all the time | 12-30 | AU-14b | `orpheus-audio` `chore::tests::regress_a_decode_that_reads_all_the_time_never_rested` | new |
 | "No picture" stayed in the caches of thumbnails and covers for good pictures that the fault above had given up | 12-26 | AU-14b | `orpheus-img` `thumb::tests::regress_old_no_picture_entries_were_kept_for_good` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)

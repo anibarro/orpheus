@@ -16,6 +16,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Steps: a Month tab** with the last thirty days (not yet checked on the
+  player). Days before this version are there as far as the old seven reach.
 - **Alarms play the music or the radio** (not yet checked on the player):
   Menu › Sound on the Alarm tab; a volume of their own that is heard when the
   player's is 0, and one that rises over 30 seconds. The timer has it too.

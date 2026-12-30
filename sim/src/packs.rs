@@ -502,6 +502,7 @@ pub const RU: &[(Str, &str)] = &[
     // Steps, Stopwatch, Timer, Alarm (UI-5c, UI-5d).
     (TabToday, "Сегодня"),
     (TabWeek, "Неделя"),
+    (TabMonth, "Месяц"),
     (Goal, "Цель"),
     (GoalReached, "Цель достигнута"),
     (Km, "км"),
@@ -1235,6 +1236,7 @@ pub const JA: &[(Str, &str)] = &[
     // back to English (their kanji are not in the simulator's font subset).
     (TabToday, "今日"),
     (TabWeek, "7日間"),
+    (TabMonth, "30日間"),
     (Goal, "目標"),
     (GoalReached, "目標達成"),
     (StepsUnit, "歩"),

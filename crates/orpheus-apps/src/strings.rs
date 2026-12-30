@@ -1861,6 +1861,7 @@ strings! {
     AlarmAsPlayer = "As player",
     // (The jack is the only way out: no speaker, and not over Bluetooth.)
     AlarmJack = "Headphones only",
+    TabMonth = "Month",
 }
 
 /// Number of strings.

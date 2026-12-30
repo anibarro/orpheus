@@ -106,3 +106,13 @@ radio on at volume 1, and beside a tape (`rec status` alarm=); the radio is as
 loud as before after it. An alarm with Music and one with Radio, OK stops them.
 Rising volume by ear. With Bluetooth headphones connected: is it heard there
 (the module's feed is behind the DAC's volume)?
+
+## Item 4: Steps' Month tab (2026-12-30)
+
+Thirty bars, Up/Down choose a day, its date, count and distance below. The
+history holds 30 days (120 B more on the card and in RAM: see the numbers at
+the end); the file is the old 68 bytes and 96 more behind them, so either
+firmware reads the other's (`the_seven_day_file_reads_both_ways`, and the
+adversarial tests over both parts).
+
+**For the player**: after the update Week shows the same days as before.

@@ -1119,6 +1119,8 @@ fn update_cases(add: &mut dyn FnMut(String, String)) {
     add("update_writing_amber".into(), format!("@apps theme:amber {install} wait:2700"));
 }
 
+const MONTH: &str = "set:week=6482/9120/3400/12010/7700/0/5230/8800/4100/10400/2600/7300/9900/6100/0/3300/11800/5600/8200/7000/1500/9400/10100/4800/6600/13200/300/5900/8700/7600";
+
 /// UI-5c: Steps over the fake accelerometer (`sim/src/steps.rs`). Home
 /// grid: Steps is the seventh app (`next*6 ok`). The week: today (a
 /// Tuesday) first.
@@ -1138,6 +1140,8 @@ fn steps_cases(add: &mut dyn FnMut(String, String)) {
         ("no_clock", format!("set:clockvalid=0 set:steps=120 {app}")),
         ("background_off", format!("set:0x0d24=0 {week} {app}")),
         ("miles", format!("set:0x0d23=1 {week} {app}")),
+        ("month", format!("{MONTH} {app} prev")),
+        ("month_day", format!("{MONTH} {app} prev down*16")),
     ];
     for t in ["dark", "light"] {
         for l in ["latin", "cyrillic", "cjk"] {

@@ -1318,8 +1318,13 @@ Settings keys `0x0D20–0x0D25`. History: today and six days in
 `/.orpheus/steps.bin` (versioned, CRC-checked), written 10 min after the
 first unsaved step, at a day change, at power-off and before a card
 hand-over; not kept while the clock is not valid (the strip says so).
-Not built: the Month tab (needs 30 days of history), "Always" (needs
+Not built: "Always" (needs
 PWR-3c), the Details row with the coefficient, active minutes.
+
+*GAPS-1 (2026-12-30):* the Month tab: thirty bars, Up/Down choose a day, its
+date, count and distance show below. The history keeps thirty days; the file
+(164 bytes) is the old one with the 23 older days and a second CRC behind it,
+so either firmware reads the other's.
 
 ### 7.8 Stopwatch
 

@@ -147,18 +147,20 @@ of every session. Newest entries first in §3.
   packed boot record started from RAM read and started that stage 2, which
   answered "no image" (`0x42060000` at `0x137FFC`) and entered USB recovery;
   then the sector was erased. The original boot record was never touched.
-* **`orpheus-boottest`: not run; only with the yes of the player's owner.**
-  Stage 2, then stage 1 in sector 0, both as an install writes them; the RAM
-  that shows whether they ran is emptied; restart by the watchdog; the ROM
-  must start the record from the NOR and the player come back in USB
-  recovery with those traces; then `flows::restore` writes the original boot
-  record and empties stage 2's place. All power cuts on the simulated player,
-  and `boot-emu` `boot_record_on_stock` (20 of 20) with the real images.
-  **Risk, to be told to the owner first (`CLAUDE.md` rule 8)**: the ROM has no
-  recovery key, so a record that it starts and that hangs needs the case
-  opened. A record it refuses, or a torn one, ends in USB recovery. The
-  companion port boots a player from a record of the same format. After the
-  test a start from power-off with our record is still untested.
+* **`orpheus-boottest` passed on the stock player**, with the yes of its owner,
+  who had been told the risk below (78 s). Stage 2, then stage 1 in sector 0,
+  both as an install writes them; the RAM that shows whether they ran was
+  emptied; after a restart by the watchdog the ROM started the record from
+  the NOR and the player came back in USB recovery with those traces; then
+  `flows::restore` wrote the original boot record and emptied stage 2's place
+  (2 sectors) and the original firmware started. All power cuts on the
+  simulated player, and `boot-emu` `boot_record_on_stock` (20 of 20) with the
+  real images. **Risk of every such write (`CLAUDE.md` rule 8)**: the ROM has
+  no recovery key, so a record that it starts and that hangs needs the case
+  opened. A record it refuses, or a torn one, ends in USB recovery.
+* **Still untested on a stock player**: a start with our record from
+  power-off (this one was a watchdog restart), Orpheus itself, erasing the
+  original firmware and restoring it, and any write from the web page.
 
 ### 2026-12-30 — WEB-3: a RAM monitor of our own, so that the web page keeps the player (worker, no hardware)
 

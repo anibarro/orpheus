@@ -50,7 +50,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// What a whole-chip image holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChipKind {
-    /// The original firmware (vendor boot record, no stage 2).
+    /// The original firmware (scrambled boot record, no stage 2).
     Stock,
     /// Orpheus in the full layout (a valid or superseded slot A or B).
     OrpheusFull,
@@ -69,10 +69,18 @@ pub fn classify(chip: &[u8]) -> ChipKind {
     if st(full::SLOT_A) != SlotState::Empty || st(full::SLOT_B) != SlotState::Empty {
         return ChipKind::OrpheusFull;
     }
-    let s2 = dual::STAGE2 as usize;
-    let has_stage2 = chip[s2..s2 + 4] == STAGE2_MAGIC.to_le_bytes();
-    // A vendor boot record has type 0xA5 at byte 2.
-    if !has_stage2 && chip[2] == 0xA5 { ChipKind::Stock } else { ChipKind::Other }
+    // The original firmware leaves stage 2's sector erased, and its boot
+    // record is scrambled in the chip like the rest of it (seen on a stock
+    // player, 2026-12-30: byte 2 is 0x6F). A plain record (type 0xA5 at
+    // byte 2) is a stage 1, ours or the Rockbox port's.
+    let blank = |r: &[u8]| r.iter().all(|&b| b == r[0]);
+    let s2 = STAGE2_SECTOR as usize;
+    let sector = SECTOR as usize;
+    let stock = chip[s2..s2 + sector].iter().all(|&b| b == 0xFF)
+        && chip[2] != 0xA5
+        && !blank(&chip[..STAGE1_LEN])
+        && !blank(&chip[sector..2 * sector]);
+    if stock { ChipKind::Stock } else { ChipKind::Other }
 }
 
 /// Read the whole chip twice through ymon and `nordump`; refuse unless both

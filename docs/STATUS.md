@@ -100,7 +100,10 @@ of every session. Newest entries first in §3.
 ### 2026-12-30 — WEB-3 / T-6: a backup through the boot ROM alone; first install checks whose backup it has (worker, no hardware)
 
 For a player that still has its original firmware, on a Linux computer
-(arm64 included). **Nothing below has run on a player yet.**
+(arm64 included). **The backup ran on a stock player on 2026-12-30**
+(Raspberry Pi): `--check` passed, then the whole chip twice in 234 s, both
+reads equal, the player restarted into its own firmware. The installer's
+first install and restore have still only met the simulated player.
 
 * **`payload-norread`** (`fw/payloads/norread`, 4.8 KB) and
   `orpheus_host::rombackup`: the ROM loads the reader (0x13), jumps to it
@@ -120,11 +123,14 @@ For a player that still has its original firmware, on a Linux computer
   before the first write (a resumed install: the parts an install never
   changes). `regress_first_install_refuses_another_players_backup`. The
   restore is unchanged: it must still work after the vendor data moved on.
-* **Assumed, to be answered by the first `--check`**: SPI0 comes up from the
-  ROM's ADFU state with the HAL's `nor::init` (as `norprog` does under
-  ymon); the ROM entry points work when called from a ROM-started payload;
-  `0x122000–0x131FFF` survives the ROM's restart (a CRC mismatch would show
-  it).
+* **Bug fixed, found by that run**: `flows::classify` called the real chip
+  `Other`, so the installer would have refused its backup. It wanted 0xA5 at
+  byte 2, but the original boot record is scrambled in the chip (0x6F there).
+  Stock is now: no slot, stage 2's sector erased, sector 0 neither blank nor
+  a plain record. `regress_a_real_stock_chip_is_recognised`.
+* **Answered on the player** (01 §9): `nor::init` brings SPI0 up from the
+  ROM's ADFU state; the ROM entry points work from a ROM-started payload;
+  `0x122000–0x131FFF` survives the ROM's restart.
 * **Open**: the Install page still needs `ymon.bin` and `nordump.bin`. The
   reader's re-enumeration loses a WebUSB permission for a device without a
   serial number, so the browser needs a reader that returns to the ROM.

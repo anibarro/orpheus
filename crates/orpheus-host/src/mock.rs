@@ -117,8 +117,9 @@ impl MockPlayer {
         }
     }
 
-    /// A player with the original firmware: a vendor boot record and data
-    /// everywhere (`seed`), vendor data at the top.
+    /// A player with the original firmware: scrambled data everywhere
+    /// (`seed`), the boot record included, stage 2's sector erased, vendor
+    /// data at the top (as a real one reads, 2026-12-30).
     #[must_use]
     pub fn stock(seed: u8) -> Self {
         let mut m = Self::new();
@@ -130,9 +131,9 @@ impl MockPlayer {
             *b = x as u8;
         }
         // Erased stretches, as a real chip has.
-        m.nor.data[0x76_2000..0x7D_F000].fill(0xFF);
-        m.nor.data[2] = 0xA5;
-        m.nor.data[orpheus_proto::layout::dual::STAGE2 as usize] = 0;
+        m.nor.data[0x76_2000..0x7E_0000].fill(0xFF);
+        m.nor.data[..4].copy_from_slice(&[0x76, 0x22, 0x6F, 0x23]);
+        m.nor.data[0x7E_0000..0x7E_0002].copy_from_slice(&[0xAA, 0x55]);
         m
     }
 

@@ -16,6 +16,7 @@ then passed with it).
 
 | Bug | Date | Fix | Test or check | Status |
 |---|---|---|---|---|
+| A real stock chip was not recognised as stock (scrambled boot record) | 12-30 | WEB-3 | `orpheus_host::flows::regress_a_real_stock_chip_is_recognised` | new |
 | First install accepted another player's backup | 12-30 | WEB-3 | `orpheus_host::flows::regress_first_install_refuses_another_players_backup` | new |
 | USB-W1: SETUP read not drop-safe, EP0 deaf until a restart | 11-24 | `c7b46d7c` | `orpheus-usb/tests/ep0_model.rs::regress_usb_w1_setup_read_is_drop_safe`; `dev usb-cancel` | covered (the model's `Before` flavour is the unfixed driver) |
 | USB-W1: an overtaken transfer's status landed on the next one (PEEK stall) | 11-24 | `c7b46d7c` | `ep0_model.rs::regress_usb_w1_overtaken_transfer_is_given_up` | covered (`Before`) |

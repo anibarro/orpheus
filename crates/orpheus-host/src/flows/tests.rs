@@ -121,6 +121,28 @@ fn first_install_refuses_a_player_that_is_not_stock() {
     assert_eq!(d.t.chip(), before);
 }
 
+/// Regression (first backup of a stock player, 2026-12-30): a real chip was
+/// classified `Other`, so the installer would have refused both the first
+/// install and the restore. The test wanted the boot record's plain type
+/// byte (0xA5), but the original firmware's record is scrambled in the chip.
+#[test]
+fn regress_a_real_stock_chip_is_recognised() {
+    let stock = MockPlayer::stock(3).chip();
+    assert_eq!((stock[2], classify(&stock)), (0x6F, ChipKind::Stock));
+    let with = |at: usize, d: &[u8]| {
+        let mut c = stock.clone();
+        c[at..at + d.len()].copy_from_slice(d);
+        classify(&c)
+    };
+    // A stage 1 without its stage 2, a stage 2, blank flash: no way back.
+    assert_eq!(with(2, &[0xA5]), ChipKind::Other);
+    assert_eq!(with(STAGE2_SECTOR as usize + 0x400, &STAGE2_MAGIC.to_le_bytes()), ChipKind::Other);
+    assert_eq!(with(0, &[0xFF; 0x200]), ChipKind::Other);
+    assert_eq!(classify(&vec![0xFF; NOR_SIZE as usize]), ChipKind::Other);
+    assert_eq!(classify(&vec![0; NOR_SIZE as usize]), ChipKind::Other);
+    assert_eq!(classify(&stock[1..]), ChipKind::Other);
+}
+
 /// Regression (found by reading, 2026-12-30): the first install took any
 /// backup of an original firmware, so one kept from another player, or from
 /// before the player was used again, was accepted and its boot sector

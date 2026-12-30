@@ -25,6 +25,7 @@ const HELP: &str = "\
 orpheus-backup: save the player's flash chip to a file (never writes the player)
 
   sudo ./orpheus-backup --check       read one small piece, twice; save nothing
+  ./orpheus-backup --file FILE.bin    say what a saved backup holds (no player)
   sudo ./orpheus-backup [FILE.bin]    the whole chip, read twice (default ym03-backup.bin)
 
 Connect the player over USB with its original firmware running (it shows up as
@@ -47,6 +48,13 @@ fn main() {
 }
 
 fn run(args: &[String]) -> Result<()> {
+    if let [flag, file] = args
+        && flag == "--file"
+    {
+        let data = std::fs::read(file).with_context(|| format!("read {file}"))?;
+        describe(&data);
+        return Ok(());
+    }
     let check = args.iter().any(|a| a == "--check");
     let files: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
     if files.len() > 1 || args.iter().any(|a| a.starts_with('-') && a != "--check") {
@@ -101,12 +109,17 @@ fn whole(link: Link<Nusb>, file: &Path) -> Result<Link<Nusb>> {
     let (link, data) = block_on(rombackup::backup(link, READER, &mut again, &mut show))?;
     println!();
     save(file, &data)?;
-    println!("Saved {} ({} bytes).\nSHA-256 {}", file.display(), data.len(), sha256_hex(&data));
-    match classify(&data) {
+    println!("Saved {}.", file.display());
+    describe(&data);
+    Ok(link)
+}
+
+fn describe(data: &[u8]) {
+    println!("{} bytes, SHA-256 {}", data.len(), sha256_hex(data));
+    match classify(data) {
         ChipKind::Stock => println!("It holds the original firmware. Keep a second copy elsewhere."),
         k => println!("Note: this does not look like the original firmware ({k:?})."),
     }
-    Ok(link)
 }
 
 /// Write the file whole or not at all, owned by the user behind `sudo`.

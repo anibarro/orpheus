@@ -22,6 +22,8 @@ mod ir;
 mod jack;
 mod library;
 mod lists;
+#[cfg(feature = "names")]
+mod names;
 mod pictures;
 mod player;
 mod radio;
@@ -64,6 +66,8 @@ pub use ir::{IrListScreen, IrRemoteScreen, IrSearchScreen};
 pub use jack::{GeneratorScreen, JackList, JackListScreen, PeripheralScreen};
 pub use library::LibraryScreen;
 pub use lists::{ListKind, ListScreen};
+#[cfg(feature = "names")]
+pub use names::NameScreen;
 pub use pictures::PictureScreen;
 pub use player::{EqualiserScreen, NowPlayingScreen};
 pub use radio::{PresetsScreen, RadioScreen};
@@ -292,6 +296,9 @@ pub const REMOTE_KEYS: ScreenId = ScreenId(97);
 /// What one of them presses. Arg: its number.
 #[cfg(feature = "remote")]
 pub const REMOTE_KEY: ScreenId = ScreenId(98);
+/// A name typed on the player ([`crate::names`]).
+#[cfg(feature = "names")]
+pub const NAME_ENTRY: ScreenId = ScreenId(99);
 
 /// What stopping the tape keeps: a song cut off is dropped unless Partial
 /// songs is on (05 §7.3.1).
@@ -416,6 +423,8 @@ pub enum AppScreen {
     RemoteList(RemoteListScreen),
     #[cfg(feature = "remote")]
     Present(PresentScreen),
+    #[cfg(feature = "names")]
+    Names(NameScreen),
 }
 
 macro_rules! each {
@@ -492,6 +501,8 @@ macro_rules! each {
             AppScreen::RemoteList($s) => $e,
             #[cfg(feature = "remote")]
             AppScreen::Present($s) => $e,
+            #[cfg(feature = "names")]
+            AppScreen::Names($s) => $e,
         }
     };
 }
@@ -576,17 +587,25 @@ impl<S: Services + ?Sized> Screen<S> for AppScreen {
 /// there, on the UI's deepest stack).
 #[inline(never)]
 fn playlist_toast(event: u32) -> Str {
-    match event {
-        playlist_event::ADDED => Str::AddedToPlaylist,
-        playlist_event::FAVOURITE => Str::AddedFavourites,
-        playlist_event::ALREADY => Str::AlreadyFavourite,
-        playlist_event::REMOVED => Str::RemovedFromPlaylist,
-        playlist_event::DELETED => Str::Deleted,
-        playlist_event::NOTHING => Str::NothingToPlay,
-        playlist_event::BOOKMARKS_NOT_SAVED => Str::BookmarksNotSaved,
-        playlist_event::GAME_NOT_SAVED => Str::GameNotSaved,
-        _ => Str::CouldNotChange,
-    }
+    // (A `match` of 16 numbers becomes a 32-byte table, which stays
+    // resident: 02 §3.4.)
+    static SAYS: &[(u32, Str)] = &[
+        (playlist_event::ADDED, Str::AddedToPlaylist),
+        (playlist_event::FAVOURITE, Str::AddedFavourites),
+        (playlist_event::ALREADY, Str::AlreadyFavourite),
+        (playlist_event::REMOVED, Str::RemovedFromPlaylist),
+        (playlist_event::DELETED, Str::Deleted),
+        (playlist_event::NOTHING, Str::NothingToPlay),
+        (playlist_event::BOOKMARKS_NOT_SAVED, Str::BookmarksNotSaved),
+        (playlist_event::GAME_NOT_SAVED, Str::GameNotSaved),
+        #[cfg(feature = "names")]
+        (playlist_event::RENAMED, Str::Renamed),
+        #[cfg(feature = "names")]
+        (playlist_event::FOLDER_MADE, Str::FolderMade),
+        #[cfg(feature = "names")]
+        (playlist_event::NAME_EXISTS, Str::NameExists),
+    ];
+    SAYS.iter().find(|(e, _)| *e == event).map_or(Str::CouldNotChange, |s| s.1)
 }
 
 impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
@@ -726,6 +745,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             REMOTE_KEY => AppScreen::RemoteList(RemoteListScreen::new(RemoteView::Key(0))),
             #[cfg(feature = "remote")]
             REMOTE_PRESENT => AppScreen::Present(PresentScreen::default()),
+            #[cfg(feature = "names")]
+            NAME_ENTRY => AppScreen::Names(NameScreen::default()),
             _ => AppScreen::Home(HomeScreen::default()),
         }
     }
@@ -811,6 +832,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::RemoteList(l) => l.screen_id(),
             #[cfg(feature = "remote")]
             AppScreen::Present(_) => REMOTE_PRESENT,
+            #[cfg(feature = "names")]
+            AppScreen::Names(_) => NAME_ENTRY,
         }
     }
 
@@ -895,6 +918,8 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::RemoteList(l) => l.name(),
             #[cfg(feature = "remote")]
             AppScreen::Present(_) => "Present",
+            #[cfg(feature = "names")]
+            AppScreen::Names(_) => "Names",
         }
     }
 
@@ -982,7 +1007,9 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             // The card task answers a while after the menu (it finds the
             // file's folder first): the user may be anywhere by then.
             ServiceEvent::Other { kind: other::PLAYLIST, value } => {
-                cx.ui.toast(lang.get(playlist_toast(value)));
+                if !playlist_event::quiet(value) {
+                    cx.ui.toast(lang.get(playlist_toast(value)));
+                }
                 Nav::Stay
             }
             // The timer or an alarm rings: the alert goes over whatever
@@ -996,6 +1023,7 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
                         lang.get(Str::ApeLevelTooHigh)
                     }
                     ServiceEvent::Other { value: player_event::RATE, .. } => lang.get(Str::RateTooHigh),
+                    ServiceEvent::Other { value: player_event::MISSING, .. } => lang.get(Str::SongNotFound),
                     ServiceEvent::Other { value, .. } => {
                         b.push_str(lang.get(Str::TooFastNow));
                         b.push(' ');

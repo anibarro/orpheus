@@ -1220,13 +1220,46 @@ symbols = [
     "orpheus_codec_aac::adts_info",
 ]
 
+# A block of a recording: processed, encoded, into the ring (`xtask per-step`,
+# `rec-*`; a half of the capture ring lasts 46 ms). Had no place until
+# 2026-12-26; clear of `tape-work`, which holds the capture loop's waits.
+[[cluster]]
+name = "rec-block"
+bins = ["firmware"]
+at_lines = [1, 8]
+symbols = [
+    "<orpheus_rec::session::Session<*>>::flush_block",
+    "<orpheus_rec::session::Session<*>>::emit",
+    "<orpheus_rec::encoder::Encoder<*>>::encode",
+    "<orpheus_rec::encoder::Encoder<*>>::push",
+    "<orpheus_rec::chain::Chain>::process",
+    "orpheus_rec::meter::amp",
+    "orpheus_rec::meter::log2_q8",
+    "orpheus_rec::flac::*",
+    "*orpheus_rec::flac::plan::*",
+    "<orpheus_rec::bits::BitWriter>::*",
+]
+
+# The boxes of an MP4 walked while the last track plays (`Head`, and the
+# window it reads through): 145 calls of `step_some`, 179 of `look_at` for a
+# short file (`xtask per-step`, `prepare`; on the player's captures of
+# 2026-12-26 `step_some` and `WindowSource::len` shared a line).
+[[cluster]]
+name = "mp4-head"
+bins = ["firmware"]
+at_lines = [21, 28]
+symbols = [
+    "<orpheus_mp4::head::Head>::*",
+    "<orpheus_audio::source::WindowSource as orpheus_audio::source::ByteSource>::*",
+]
+
 # What the steps of the books' card work call outside their bank for every
 # piece of text or name: lines found together with the order of the bank
 # `books` (`first` in resident.toml; `xtask per-step`).
 [[cluster]]
 name = "text-steps"
 bins = ["firmware"]
-at_lines = [19, 21]
+at_lines = [28, 30]
 symbols = [
     "<orpheus_books::shelf::OutBuf as orpheus_books::norm::Sink>::*",
     "core::char::methods::encode_utf8_raw",
@@ -1238,6 +1271,8 @@ symbols = [
     "<core::str::pattern::CharPredicateSearcher<<char>::is_whitespace> as *",
     "<core::str::iter::CharIndices as *",
     "core::str::validations::next_code_point*",
+    "core::str::converts::from_utf8",
+    "<orpheus_books::fb2::MetaText<*>>::as_str",
 ]
 
 # A name's characters checked one by one when a file is made, against
@@ -1246,7 +1281,7 @@ symbols = [
 [[cluster]]
 name = "name-check"
 bins = ["firmware"]
-at_lines = [7, 8]
+at_lines = [11, 12]
 symbols = [
     "<str>::contains::<char>",
     "<core::str::iter::Split<char> as core::iter::traits::iterator::Iterator>::next",

@@ -1468,6 +1468,14 @@ pub trait RemotePart {}
 #[cfg(not(feature = "remote"))]
 impl<T: ?Sized> RemotePart for T {}
 
+#[cfg(feature = "names")]
+pub use crate::names::NameService as NamePart;
+/// (Without the feature `names`.)
+#[cfg(not(feature = "names"))]
+pub trait NamePart {}
+#[cfg(not(feature = "names"))]
+impl<T: ?Sized> NamePart for T {}
+
 /// Everything the apps need. Implemented automatically for any type with
 /// all the parts; the toolkit's `System` (status bar, volume, mini-player)
 /// can be implemented with [`status`], [`mini_player`] and
@@ -1501,6 +1509,7 @@ pub trait Services:
     + IrPart
     + SoundCardPart
     + RemotePart
+    + NamePart
 {
 }
 
@@ -1533,6 +1542,7 @@ impl<T> Services for T where
         + IrPart
         + SoundCardPart
         + RemotePart
+        + NamePart
 {
 }
 
@@ -2080,6 +2090,8 @@ pub mod player_event {
     pub const APE_LEVEL: u32 = 1;
     /// A file was skipped: the player cannot decode its sample rate in time.
     pub const RATE: u32 = 2;
+    /// A file was skipped: it is not on the card any more.
+    pub const MISSING: u32 = 3;
     /// From here on: the speed (percent) this track goes on at, for the one
     /// asked for is too fast for it.
     pub const SPEED: u32 = 100;
@@ -2102,6 +2114,26 @@ pub mod playlist_event {
     pub const BOOKMARKS_NOT_SAVED: u32 = 8;
     /// A game or the scores could not be written.
     pub const GAME_NOT_SAVED: u32 = 9;
+    // Names (TXT-1, `crate::names`).
+    /// The present name is there to be typed over.
+    pub const NAME_READY: u32 = 10;
+    /// It stays: a book's (its reading place goes by its path).
+    pub const NAME_BOOK: u32 = 11;
+    /// It stays: a folder the player looks for, or its own files.
+    pub const NAME_FOLDER: u32 = 12;
+    /// It is too long to be typed.
+    pub const NAME_LONG: u32 = 13;
+    pub const RENAMED: u32 = 14;
+    pub const FOLDER_MADE: u32 = 15;
+    /// Another entry has the name; nothing was changed.
+    pub const NAME_EXISTS: u32 = 16;
+    pub const NAME_FAILED: u32 = 17;
+
+    /// For the screen that asked; the others are said by the shell.
+    #[must_use]
+    pub const fn quiet(value: u32) -> bool {
+        matches!(value, NAME_READY..=NAME_LONG)
+    }
 }
 
 /// Numbers of playlists in [`LibList::Playlist`] and [`PlayerCmd::AddTo`]

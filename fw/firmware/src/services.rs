@@ -481,7 +481,18 @@ impl Fw {
         if tag & 0xFF00 == media::tag::LISTS {
             use services::playlist_event as ev;
             let value = u32::from(tag & 0xFF);
-            if matches!(value, ev::ADDED | ev::FAVOURITE | ev::REMOVED | ev::DELETED) {
+            #[cfg(feature = "names")]
+            {
+                // (Also a new list's "added", which is not a name's own.)
+                let named = crate::playlists::names::heard(value);
+                if (ev::NAME_READY..=ev::NAME_FAILED).contains(&value) && !named {
+                    return;
+                }
+            }
+            if matches!(
+                value,
+                ev::ADDED | ev::FAVOURITE | ev::REMOVED | ev::DELETED | ev::RENAMED | ev::FOLDER_MADE
+            ) {
                 // What is listed may be older than the card.
                 self.browse.listing.complete = false;
             }
@@ -1432,7 +1443,8 @@ impl PlayerService for Fw {
         use media::PlayReq;
         use orpheus_fs::Locator;
         use orpheus_player::Command;
-        use orpheus_player::queue::Edit;
+        use orpheus_player::queue::{Edit, Item};
+        let item = |f: FileRef| Item::unnamed(Locator { dir: f.dir, index: f.index });
         let r = match c {
             PlayerCmd::PlayPause => PlayReq::Cmd(Command::Toggle),
             PlayerCmd::Stop => PlayReq::Stop,
@@ -1463,8 +1475,8 @@ impl PlayerService for Fw {
             PlayerCmd::Remove(p) => PlayReq::Edit(Edit::Remove(p)),
             PlayerCmd::MoveUp(p) => PlayReq::Edit(Edit::MoveUp(p)),
             PlayerCmd::MoveDown(p) => PlayReq::Edit(Edit::MoveDown(p)),
-            PlayerCmd::PlayNext(f) => PlayReq::Edit(Edit::PlayNext(Locator { dir: f.dir, index: f.index })),
-            PlayerCmd::AddToQueue(f) => PlayReq::Edit(Edit::Add(Locator { dir: f.dir, index: f.index })),
+            PlayerCmd::PlayNext(f) => PlayReq::Edit(Edit::PlayNext(item(f))),
+            PlayerCmd::AddToQueue(f) => PlayReq::Edit(Edit::Add(item(f))),
             #[cfg(feature = "playlists")]
             PlayerCmd::Enqueue { .. }
             | PlayerCmd::Hold(_)
@@ -2722,5 +2734,21 @@ impl System for Fw {
     #[cfg(feature = "usb-audio")]
     fn mic_wanted(&self) -> bool {
         crate::uac::mic_wanted()
+    }
+}
+
+#[cfg(feature = "names")]
+impl orpheus_apps::names::NameService for Fw {
+    fn name_begin(&mut self, what: orpheus_apps::names::NameWhat, at: FileRef) -> bool {
+        crate::playlists::names::begin(what, at)
+    }
+    fn naming(&self) -> &orpheus_apps::names::Naming {
+        crate::playlists::names::naming()
+    }
+    fn naming_mut(&mut self) -> Option<&mut orpheus_apps::names::Naming> {
+        crate::playlists::names::naming_mut()
+    }
+    fn name_go(&mut self) -> bool {
+        crate::playlists::names::go()
     }
 }

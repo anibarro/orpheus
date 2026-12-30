@@ -47,16 +47,31 @@ and it remembers where you were.
 | Properties | Size and date; tags for music files |
 | Sort | Name, Date or Size |
 | Show hidden | Shows dot-files, `System Volume Information` and `/.orpheus` |
-| Card info | Capacity, free space, file system |
+| Rename… | Type a new name for a file or folder ([below](#names)) |
 | Delete… | Asks, then deletes the file from the card |
+| New folder… | Type its name; it is made in the folder shown |
+| Card info | Capacity, free space, file system |
 
-**In progress**: Rename and New folder. **New, not yet checked on the
-player**: Add to playlist…, Play next and Add to queue on a folder
-or a playlist, opening a playlist or a `.cue` sheet, and Delete… on anything
-but your own recordings in `/Recordings`. Apart from the lists
-in `/Playlists` and the files you delete, Orpheus does not change your
-files: it writes only inside `/.orpheus/` on the card, and the
-[Recorder](recorder.md) in `/Recordings`.
+**New, not yet checked on the player**: Rename… and New folder…, Add to
+playlist…, Play next and Add to queue on a folder or a playlist, opening a
+playlist or a `.cue` sheet, and Delete… on anything but your recordings in
+`/Recordings`. Orpheus writes only inside `/.orpheus/` on the card, in
+`/Playlists` and (the [Recorder](recorder.md)) in `/Recordings`; it changes
+other files only when you rename or delete them.
+
+## Names
+
+Type with the on-screen keyboard; hold OK when you are done. The ending
+(`.mp3`) stays as it is. A song that plays goes on playing under its new
+name, and the queue and its bookmarks keep it.
+
+* Playlists and `.cue` sheets find songs by file name: after a rename they
+  show the song as missing. The player asks first if there are playlists.
+* Music finds the song again when its library is next updated; it may then be
+  among the recently added ones.
+* Books, and folders the player looks for (`/Books`, `/Recordings`,
+  `/Playlists` …), keep their names.
+* Stop a recording first.
 
 ## Cards
 

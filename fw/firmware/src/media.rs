@@ -48,7 +48,9 @@ use orpheus_apps::services::{
 };
 use orpheus_bt::TrackInfo;
 use orpheus_index::LetterTable;
+use orpheus_player::card;
 use orpheus_player::image::StoreImage;
+use orpheus_player::queue::{Item, put_in_order};
 use orpheus_player::{Action, Actions, Bookmark, Command, Config, Event, Player, Repeat, State, TrackRef};
 use orpheus_ui::event::Source;
 
@@ -407,7 +409,7 @@ pub enum PlayReq {
     Edit(QueueEdit),
 }
 
-pub type QueueEdit = orpheus_player::queue::Edit<Locator>;
+pub type QueueEdit = orpheus_player::queue::Edit<Item>;
 
 /// Set by the card task once the volume is flushed for power-off.
 static WALK_STEPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -423,17 +425,21 @@ pub static READY: Channel<CriticalSectionRawMutex, u16, 4> = Channel::new();
 /// Send a request; when the queue is full the oldest kind of request is
 /// simply retried by the screen (it asks again on its next draw).
 pub fn request(r: Req) {
-    // A measurement run's key script may get anywhere in the menus: nothing
-    // on the card changes by it.
-    #[cfg(feature = "meas")]
-    if crate::meas::holds() && matches!(r, Req::Delete(_) | Req::Update(_) | Req::Rebuild | Req::Care(_)) {
-        return;
-    }
-    let _ = REQS.try_send(r);
+    let _ = try_request(r);
 }
 
 /// Send a request; false if the queue is full.
 pub fn try_request(r: Req) -> bool {
+    // A measurement run's key script may get anywhere in the menus: nothing
+    // on the card changes by it.
+    #[cfg(feature = "meas")]
+    if crate::meas::holds() && matches!(r, Req::Delete(_) | Req::Update(_) | Req::Rebuild | Req::Care(_)) {
+        return false;
+    }
+    #[cfg(all(feature = "meas", feature = "names"))]
+    if crate::meas::holds() && matches!(r, Req::Lists(crate::playlists::Ask::Look)) {
+        return false;
+    }
     REQS.try_send(r).is_ok()
 }
 
@@ -562,6 +568,7 @@ impl TextWin {
 /// (percent) a track goes on at.
 pub const SAY_APE: u8 = orpheus_apps::services::player_event::APE_LEVEL as u8;
 pub const SAY_RATE: u8 = orpheus_apps::services::player_event::RATE as u8;
+pub const SAY_MISSING: u8 = orpheus_apps::services::player_event::MISSING as u8;
 
 #[derive(Clone, Copy)]
 pub struct PlayerSnap {
@@ -1111,7 +1118,7 @@ pub struct Server {
     /// The index file of an abandoned build, removed (with the scratch
     /// files) before the next build starts.
     orphan: Option<FileName>,
-    pub queue: [Locator; QUEUE],
+    pub queue: [Item; QUEUE],
     pub qlen: u32,
     /// Identity of the queue (`orpheus_player::image::queue_id`).
     pub queue_id: u32,
@@ -1167,7 +1174,7 @@ impl Server {
             qjob: None,
             games: None,
             orphan: None,
-            queue: [Locator { dir: 0, index: 0 }; QUEUE],
+            queue: [Item::EMPTY; QUEUE],
             qlen: 0,
             queue_id: 0,
             queue_dirty: false,
@@ -1560,7 +1567,7 @@ impl Server {
     /// Track `i` of the queue in play order.
     #[cfg(feature = "playlists")]
     #[must_use]
-    pub fn queued(&self, i: u32) -> Option<Locator> {
+    pub fn queued(&self, i: u32) -> Option<Item> {
         let p = self.player.as_ref().filter(|p| i < p.len().min(self.qlen))?;
         self.queue.get(p.item_at(i) as usize).copied()
     }
@@ -2184,6 +2191,39 @@ impl Server {
         self.publish();
     }
 
+    /// A file is deleted: what the queue calls by its entry alone (added
+    /// since the last save) gets its name, or a new file in its place would
+    /// play for it.
+    #[cfg(feature = "playlists")]
+    pub(crate) fn file_gone(&mut self, l: Locator, name_hash: u32) {
+        for q in self.queue.iter_mut().filter(|q| q.locator() == l && q.name == Item::UNNAMED) {
+            q.name = Item::name(name_hash);
+        }
+        self.titles_stale();
+    }
+
+    /// The file `old` is `new` now: the queue, the player and what the UI is
+    /// told of the track that plays follow.
+    #[cfg(feature = "names")]
+    #[inline(never)]
+    pub(crate) fn file_renamed(&mut self, old: TrackRef, new: TrackRef) {
+        let was = self.queue_id;
+        let q = &mut self.queue[..self.qlen as usize];
+        if orpheus_player::queue::renamed(q, old.into(), new.into()) {
+            self.queue_id = orpheus_player::image::queue_id(new.serial, q);
+            self.queue_dirty = true;
+        }
+        if let Some(pl) = self.player.as_mut() {
+            pl.renamed(old, new, (was, self.queue_id), &mut self.store);
+        }
+        player_changed(|p| {
+            if p.file == (FileRef { dir: old.dir, index: old.index }) {
+                p.file = FileRef { dir: new.dir, index: new.index };
+            }
+        });
+        self.titles_stale();
+    }
+
     /// Slots of the Up next window at `first` that are queue positions
     /// (at most [`QWIN`]), as a mask.
     fn qwin_slots(&self, first: u32) -> u32 {
@@ -2240,9 +2280,9 @@ impl Server {
         let item = self.player.as_ref().map_or(0, |pl| pl.item_at(first.saturating_add(i)));
         let (t0, io0, l0) = (atj2157_hal::time::now_us(), yoton_bsp::card::io_count(), page_loads());
         let title = match self.queue.get(item as usize) {
-            Some(&l) => {
+            Some(&q) => {
                 let mut e = DirEntry::new();
-                if vol.open_locator(l, &mut e).await.is_ok() {
+                if card::open_item(vol, q, &mut e).await.is_ok() {
                     Short::title(e.name())
                 } else {
                     Short::new("?")
@@ -2384,7 +2424,7 @@ impl Server {
                 continue;
             }
             seen += 1;
-            let l = e.locator();
+            let l = Item::new(e.locator(), e.name());
             if (self.qlen as usize) < QUEUE {
                 self.queue[self.qlen as usize] = l;
                 self.qlen += 1;
@@ -2429,14 +2469,14 @@ impl Server {
             if start.is_some_and(|s| loc(s) == l) {
                 found = Some(self.qlen);
             }
-            self.queue[self.qlen as usize] = l;
+            self.queue[self.qlen as usize] = Item::new(l, e.name());
             self.qlen += 1;
         }
         found
     }
 
-    /// The queue in the order of `ix`: (items, item of `start`); `None` if
-    /// the index cannot be read.
+    /// The queue, filled from the folder, in the order of `ix`: (items, item
+    /// of `start`); `None` if the index cannot be read.
     #[inline(never)]
     fn queue_from_index(
         &mut self,
@@ -2458,7 +2498,7 @@ impl Server {
                 if start.is_some_and(|s| loc(s) == r.loc) {
                     found = Some(n);
                 }
-                self.queue[n as usize] = r.loc;
+                put_in_order(self.queue.get_mut(..self.qlen as usize)?, n as usize, r.loc);
                 n += 1;
             }
             i += got as u32;
@@ -2704,15 +2744,15 @@ impl Server {
         // The resume point: its track, else (the queue ended) its queue item.
         if let Some(r) = self.player.as_ref().and_then(Player::saved) {
             let at = match r.track {
-                Some(t) => Some((t.locator(), Some(t))),
+                Some(t) => Some(Item::from(t)),
                 None if r.queue_id == self.queue_id && r.item < self.qlen => {
-                    Some((self.queue[r.item as usize], None))
+                    Some(self.queue[r.item as usize])
                 }
                 None => None,
             };
-            if let Some((l, t)) = at
-                && vol.open_locator(l, &mut e).await.is_ok()
-                && t.is_none_or(|t| t.matches(e.name()))
+            if let Some(q) = at
+                && card::open_item(vol, q, &mut e).await.is_ok()
+                && r.track.is_none_or(|t| t.matches(e.name()))
             {
                 let title = Name::title(e.name());
                 self.can_resume = true;

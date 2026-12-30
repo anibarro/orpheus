@@ -647,15 +647,6 @@ fn members() -> Vec<(String, String)> {
     v
 }
 
-/// Host-workspace package names (no fuzz projects), sorted.
-pub fn workspace_packages() -> Vec<String> {
-    let fuzz: Vec<PathBuf> = fuzz_dirs().into_iter().map(|f| f.dir).collect();
-    let mut v: Vec<String> =
-        members().into_iter().filter(|(d, _)| !fuzz.contains(&root().join(d))).map(|(_, n)| n).collect();
-    v.sort();
-    v
-}
-
 /// Whether a package has a library target (`cargo test --lib` is an error
 /// otherwise).
 pub fn package_has_lib(name: &str) -> bool {

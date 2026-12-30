@@ -1016,10 +1016,10 @@ impl Turn {
 
 /// Developer (`card-trace`): a step of the writer of 50 ms and more in the
 /// log: `rec: KIND MS ms ops=N at=OFFSET @END`.
-#[cfg(feature = "card-trace")]
+#[cfg(all(feature = "card-trace", not(feature = "voice-rec")))]
 struct Step(u64, u32);
 
-#[cfg(feature = "card-trace")]
+#[cfg(all(feature = "card-trace", not(feature = "voice-rec")))]
 impl Step {
     fn now() -> Step {
         Step(now_ms(), yoton_bsp::card::io_count())
@@ -1549,8 +1549,7 @@ fn delete_now(vol: &mut Vol, cx: &mut core::task::Context<'_>, f: FileRef) -> bo
         let mut b = [0u8; orpheus_library::journal::FIXED];
         let n = orpheus_library::journal::Row::remove(Locator { dir: f.dir, index: f.index }, hash)
             .encode(&mut b);
-        if let Ok(mut j) = spin(cx, vol.open(orpheus_library::journal::PATH, OpenMode::Create)) {
-            j.set_position(j.size());
+        if let Ok(mut j) = spin(cx, vol.open_append(orpheus_library::journal::PATH)) {
             let _ = spin(cx, vol.write(&mut j, &b[..n]));
             let _ = spin(cx, vol.close(j));
         }
@@ -1906,6 +1905,16 @@ pub fn status_reply() {
             w.h(*r);
         }
         w.s(t!(b" dma_events=")).u(u64::from(dma::events(DMA_CH)));
+        // The alert beside it (`audio::alarm`): what it does, where the
+        // DAC's DMA is, the DAC's registers.
+        let (now, left) = crate::audio::alarm::state();
+        w.s(t!(b" alarm=")).u(u64::from(now)).s(t!(b" dac_left=")).u(u64::from(left)).s(t!(b" dac="));
+        for (i, r) in atj2157_hal::dac::regs().iter().enumerate() {
+            if i > 0 {
+                w.s(b",");
+            }
+            w.h(*r);
+        }
         opts_text(w);
     });
 }

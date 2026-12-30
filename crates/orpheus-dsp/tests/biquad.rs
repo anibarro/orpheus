@@ -170,3 +170,32 @@ fn fixed_point_sections_match_analytic_response() {
     }
     println!("worst measured error {worst:.5} dB");
 }
+
+/// Values no band can have give the section that changes nothing; the most
+/// extreme ones a user can set give a stable one.
+#[test]
+fn senseless_bands_pass_the_sound() {
+    use orpheus_dsp::biquad::{design, sqrt};
+    for shape in [Shape::Peaking, Shape::LowShelf, Shape::HighShelf] {
+        for (f, q, g, rate) in [
+            (0.0, 0.7, 6.0, 44_100),
+            (-5.0, 0.7, 6.0, 44_100),
+            (f32::NAN, 0.7, 6.0, 44_100),
+            (1000.0, 0.0, 6.0, 44_100),
+            (1000.0, f32::NAN, 6.0, 44_100),
+            (1000.0, 0.7, 0.0, 44_100),
+            (21_609.0, 0.7, 6.0, 44_100),
+            (1000.0, 0.7, 6.0, 0),
+        ] {
+            assert!(design(shape, f, q, g, rate).is_identity(), "{shape:?} {f} {q} {g} {rate}");
+        }
+        for (f, q, g) in
+            [(1.0, 0.01, 12.0), (20.0, 10.0, -12.0), (21_000.0, 10.0, 12.0), (21_000.0, 0.1, -12.0)]
+        {
+            let c = design(shape, f, q, g, 44_100);
+            let [a1, a2] = [c.a1, c.a2].map(|v| f64::from(v) / f64::from(1 << 28));
+            assert!(a2.abs() < 1.0 && a1.abs() < 1.0 + a2, "{shape:?} {f} {q} {g}: poles inside the circle");
+        }
+    }
+    assert_eq!([f32::NAN, -1.0, 0.0].map(sqrt), [0.0; 3]);
+}

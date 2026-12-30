@@ -2,9 +2,9 @@
 
 ![Playlists](../shots/playlist_root_dark_latin.png)
 
-**New, not yet checked on the player.** Playlists also work in the simulator
-and on the website's
-[Try it](https://timschmidt.github.io/orpheus/try.html) page.
+New. Making lists, adding to them, playing them and `.cue` files were tried
+on the player with the project's tools; a person's check is open (user check
+44 in [USER-CHECKS.md](../USER-CHECKS.md)).
 
 Music › Playlists shows your **Favourites**, the play **Queue**, and the
 `.m3u`, `.m3u8` and `.pls` files in the card's folders (up to 64). OK opens
@@ -14,9 +14,10 @@ the card is shown dimmed and passed over.
 * **Menu on a song**: Play next, Add to queue, Add to Favourites, Add to
   playlist…. Artists, albums, genres, folders and whole playlists have Play
   next, Add to queue and Add to playlist… too.
-* **Add to playlist…** offers your lists and *New playlist*, which makes
-  "Playlist 1" and so on. The player has no keyboard: rename the file on a
-  computer.
+* **Add to playlist…** offers your lists and *New playlist*: type its name
+  and hold OK, or only hold OK for "Playlist 1" and so on.
+* **Rename…** (menu on a list) gives it another name. The Favourites keep
+  theirs. New, not yet checked on the player.
 * **Remove from list** takes a song off a playlist. The song stays on the
   card.
 * The player keeps its lists in the folder **`/Playlists`** on the card.

@@ -701,9 +701,9 @@ async fn embedded(
     let mut t0 = time::now_us();
     for _ in 0..4096 {
         match reader.step(ring, tags) {
-            Ok(MetaStep::Done) | Err(_) => break,
-            Ok(MetaStep::Continue) => {}
-            Ok(MetaStep::NeedData(_)) => {
+            MetaStep::Done => break,
+            MetaStep::Continue => {}
+            MetaStep::NeedData(_) => {
                 if (ring.eof() && !ring.reseek()) || (!ring.fill(vol, Some(&mut f)).await && !ring.eof()) {
                     break;
                 }

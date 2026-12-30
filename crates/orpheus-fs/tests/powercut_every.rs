@@ -30,7 +30,7 @@ use check::{Found, Node, check};
 use common::*;
 use orpheus_fs::host::{HostError, OverlayDisk, block_on};
 use orpheus_fs::{
-    BlockDevice, CacheSlot, DirEntry, Error, MountOptions, OpenMode, Removal, Save, Sector, Volume,
+    BlockDevice, CacheSlot, DirEntry, Error, FsKind, MountOptions, OpenMode, Removal, Save, Sector, Volume,
 };
 
 /// A card that remembers its writes.
@@ -638,6 +638,21 @@ fn renames(s: &mut Script<'_, '_>) {
         v.close(f).await
     });
     s.rename("an empty file over a file", "/nothing", "/d/moved.bin");
+    // As many entries as its one cluster holds (exFAT: a set of three does
+    // not cross a sector): a longer name needs another.
+    let exfat = s.vol.kind() == FsKind::ExFat;
+    let files = if exfat { cl / 512 * 5 } else { cl / 32 - 2 };
+    s.step("furnish: a full folder", async |v| {
+        v.create_dir("/full").await?;
+        for i in 1..files {
+            let f = v.open(&format!("/full/F{i}"), OpenMode::CreateNew).await?;
+            v.close(f).await?;
+        }
+        add(v, "/full/SONG", 33, 2 * cl + 9).await
+    });
+    let free = block_on(s.vol.free_clusters()).unwrap();
+    s.rename("in a full folder", "/full/SONG", "/full/a name for which the folder gets another cluster.mp3");
+    assert_eq!(block_on(s.vol.free_clusters()).unwrap(), free - 1, "the folder did not grow");
     s.rename("a folder", "/a folder with a long name", "/folder");
     s.rename("a folder's case", "/folder", "/Folder");
     s.rename("a folder into another", "/Folder", "/keep/a folder with a long name");

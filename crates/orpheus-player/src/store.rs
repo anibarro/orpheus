@@ -170,6 +170,16 @@ pub struct Bookmarks {
 }
 
 impl Bookmarks {
+    /// The file `old` is `new` now; `true`: it had bookmarks.
+    pub(crate) fn renamed(&mut self, old: TrackRef, new: TrackRef) -> bool {
+        let mut any = false;
+        for b in self.items.iter_mut().filter(|b| b.track == old) {
+            b.track = new;
+            any = true;
+        }
+        any
+    }
+
     #[must_use]
     pub fn as_slice(&self) -> &[Bookmark] {
         &self.items[..usize::from(self.n)]
@@ -268,6 +278,16 @@ pub struct AutoMarks {
 }
 
 impl AutoMarks {
+    /// As [`Bookmarks::renamed`].
+    pub(crate) fn renamed(&mut self, old: TrackRef, new: TrackRef) -> bool {
+        let mut any = false;
+        for m in self.items.iter_mut().filter(|m| m.track == old) {
+            m.track = new;
+            any = true;
+        }
+        any
+    }
+
     #[must_use]
     pub fn as_slice(&self) -> &[AutoMark] {
         &self.items[..usize::from(self.n)]

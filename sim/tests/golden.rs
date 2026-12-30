@@ -99,6 +99,38 @@ fn run_case(script: &str) -> Vec<Shot> {
     r.unwrap_or_else(|e| panic!("script `{script}`: {e:#}"))
 }
 
+/// TXT-1: Rename… and New folder… in Files: the name typed, a name that is
+/// taken, why a folder of the player's keeps its name, the question for a
+/// song that playlists may name.
+fn names_cases(add: &mut dyn FnMut(String, String)) {
+    let new = "next ok wait:100 menu down*7 ok wait:200 expect-screen:Names";
+    let song = "next ok down*2 ok down*2 ok ok wait:100 menu down*6 ok wait:200 expect-screen:Names";
+    let journeys = [
+        ("names_new", format!("{new} {}", type_text("demo"))),
+        ("names_taken", format!("{new} {} hold:ok wait:100 expect-screen:Names", type_text("music"))),
+        ("names_rename", song.to_string()),
+        ("names_playlists", format!("{song} {} hold:ok wait:100", type_text("x"))),
+        (
+            "names_list",
+            "goto:Music wait:50 down*6 ok wait:100 down*2 menu down*5 ok wait:100 expect-screen:Names".into(),
+        ),
+        (
+            "names_new_list",
+            "goto:Music wait:50 down*6 ok wait:100 down*2 menu down*4 ok wait:100 ok wait:100 \
+             expect-screen:Names"
+                .into(),
+        ),
+        ("names_stays", "next ok wait:100 menu down*6 ok wait:200 expect-screen:Files".into()),
+    ];
+    for t in ["dark", "light"] {
+        for l in ["latin", "cyrillic", "cjk"] {
+            for (name, script) in &journeys {
+                add(format!("{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+            }
+        }
+    }
+}
+
 /// UI-3 / UI-4: Files, text viewer, Music root, Now Playing views,
 /// equaliser. `{album}` is the script's album (`set:queue=`), `{artist}`
 /// the rows down to its artist folder in /Music, `{book}` the rows down to
@@ -113,10 +145,10 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
         ("files_big_sorted", "next ok down*2 ok ok wait:600 down*3 wait:100"),
         ("files_letter", "next ok down*2 ok ok wait:600 press:next wait:700"),
         ("files_menu", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu"),
-        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*7 ok"),
+        ("files_sort", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*9 ok"),
         ("files_props", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*5 ok"),
-        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*6 ok"),
-        ("files_hidden", "next ok menu down*7 ok menu wait:100"),
+        ("files_delete", "next ok down*2 ok down*{artist} ok ok wait:100 down*{track} menu down*7 ok"),
+        ("files_hidden", "next ok menu down*9 ok menu wait:100"),
         // A firmware file: not built yet (a disk image opens USB Drive since USB-6).
         ("files_notice", "goto:UsbDrive down*2 ok wait:100 down*6 ok expect-screen:Notice"),
         ("files_disk_image", "next ok down ok wait:100 ok expect-screen:DriveOptions"),
@@ -170,6 +202,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
             }
         }
     }
+    names_cases(add);
     pictures_cases(add);
     photos_cases(add);
     library_cases(add);
@@ -1459,6 +1492,8 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         // speed: the track goes on at the nearest that works, and the menu
         // says so.
         ("rate_too_high", "set:skipped=rate wait:200 expect-screen:Home"),
+        // A queued song whose file is gone is passed over.
+        ("song_missing", "set:skipped=missing wait:200 expect-screen:Home"),
         ("speed_too_fast", "set:0x0206=7 set:queue=takk goto:NowPlaying wait:200 set:speedcap=150 wait:200"),
         (
             "speed_too_fast_menu",
@@ -1820,8 +1855,8 @@ fn regress_large_text_cut_buttons_and_overlapped() {
 /// focused row's value, "FM", a red button, tiles of 4096 and the screen
 /// saver in the light themes were below 4.5:1. Every text of the golden
 /// images' screens is measured where it is drawn, in every theme (the accents
-/// are `theme.rs`'s). Not yet: the Sequencer's grid and keys (page 3.0, track
-/// names 3.9, muted ones 2.2), whose author does them next.
+/// are `theme.rs`'s). The Sequencer's grid and keys followed (pattern 3.0,
+/// track names 3.9, muted ones 2.2).
 #[test]
 fn regress_texts_too_faint() {
     fn lum(c: u16) -> f32 {
@@ -1862,7 +1897,7 @@ fn regress_texts_too_faint() {
                             (a.max(b) + 0.05) / (a.min(b) + 0.05)
                         });
                         let c = c.into_iter().fold(0.0, f32::max);
-                        if c < 4.5 && !matches!(sim.screen(), "SeqGrid" | "SeqKeys") {
+                        if c < 4.5 {
                             let what = format!("{look} {} {:?}: {c:.1}:1", sim.screen(), d.text);
                             found.lock().unwrap().insert(what, name.to_string());
                         }

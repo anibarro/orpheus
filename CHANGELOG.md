@@ -7,15 +7,19 @@ first release. The detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
 
 ## [Unreleased]
 
-Nothing has been released yet. State on 2026-11-27: Orpheus runs from
-flash on the reference player in the full layout (the original firmware
-replaced) and is used there every day. "Not yet checked on the player"
-below means built into the firmware and covered by its automated tests on
-the player, but not yet tried by a person; the open checks are in
-[docs/USER-CHECKS.md](docs/USER-CHECKS.md).
+Nothing has been released yet. State on 2026-12-26: Orpheus runs from flash
+on the reference player in the full layout (the original firmware replaced)
+and is used there every day. "Not yet checked" below means: in the player's
+firmware, but not yet tried there by a person; "simulator only" means: built
+and tested on the computer, switched off in the player's firmware; the open
+checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Names typed on the player** (Files, not yet checked on the player):
+  Rename… for files, folders, recordings and playlists, New folder… and a name
+  for a new playlist, with the on-screen keyboard.
+  A song that plays goes on playing, and the queue and bookmarks keep it.
 - **Remote** (UI-6b, a row in the Bluetooth app, simulator only): presentation
   remote with a timer or countdown and a slide counter, keys for PowerPoint,
   Keynote, Google Slides, Impress, browsers and media players, or your own;
@@ -48,32 +52,30 @@ the player, but not yet tried by a person; the open checks are in
   bookmarks; shuffle, repeat, A–B repeat, sleep timer; music library
   (artists, albums, songs, genres, recently added) built in the
   background; album art from tags or folder covers.
-- **Playlists** (in the firmware since 2026-12-25; nothing of them has run on
-  a player): Music › Playlists with
-  Favourites, the queue and the `.m3u`, `.m3u8` and `.pls` files on the
-  card; Add to Favourites, Add to playlist…, Remove from list; Play next and
-  Add to queue on albums, artists, genres, folders and playlists; `.cue`
-  sheets as a list of tracks; Go to folder and Delete file… in Now Playing.
-  The player's lists are ordinary files in `/Playlists` on the card.
-- **AAC-LC and Apple Lossless** (`.m4a`, `.mp4`, `.aac`; seeking, gapless
-  joins): decoders, MP4 container and tags are built and tested on the host
-  and part of the browser version. In the firmware since 2026-12-25, not yet
-  run on the player. The first start with this firmware builds the music
-  library again, to read their tags; "Recently added" then goes by the files'
-  dates.
-- **WavPack and Monkey's Audio** (`.wv`, `.ape`): decoders built and tested on
-  the host and part of the simulator and browser versions. In the firmware
-  since 2026-12-25, not yet run on the player.
-- **High sample rates and fast playback** (DSP-96; tested on the host, not yet
-  run on the player): FLAC, ALAC, Vorbis and the 2:1 filter for 96 kHz files
-  need about half the work; the equaliser runs after the change of speed;
-  loud 96 kHz/24-bit FLAC files, whose frames are larger than the read-ahead,
-  play. A file or a speed that is too much for the player is noticed in the
-  first moments: it says "Sample rate too high" and skips the file, or "Too fast,
+- **Playlists** (tried on the player with the project's tools, not yet
+  checked by a person): Music › Playlists with Favourites, the queue and the
+  `.m3u`, `.m3u8` and `.pls` files on the card; Add to Favourites, Add to
+  playlist…, Remove from list; Play next and Add to queue on albums,
+  artists, genres, folders and playlists; `.cue` sheets as a list of tracks;
+  Go to folder and Delete file… in Now Playing. The player's lists are
+  ordinary files in `/Playlists` on the card.
+- **AAC-LC and Apple Lossless** (`.m4a`, `.mp4`, `.aac`), with seeking, tags
+  and covers. On the player they decode exactly as in the tests; not yet
+  checked by ear. The first start with this firmware builds the music
+  library again, to read their tags; "Recently added" then goes by the
+  files' dates.
+- **WavPack and Monkey's Audio** (`.wv`, `.ape`): the same state. Monkey's
+  Audio "Extra High" and "Insane" are too much for the player and are
+  refused with a message.
+- **High sample rates and fast playback**: 96 kHz WAV and FLAC files and 192
+  kHz WAV files play on the player without dropouts. Loud 96 kHz/24-bit FLAC
+  files, which never played before, should too (not yet tried there). A file
+  or a speed that is too much for the player is noticed in the first
+  moments: it says "Sample rate too high" and skips the file, or "Too fast,
   now 1.5×" and goes on at the nearest speed that works.
-- **Code banks** (PG-4): the apps' code shares one 128 KiB window of
-  addresses, which made room for the two lines above and playlists. Not yet
-  run on the player as a whole firmware.
+- **Room for more apps**: the apps' code is loaded in turns into one part of
+  the memory. That made room for playlists, the new formats, speed, reading
+  aloud and the rest of Pictures.
 - **MIDI and the synthesiser**: `.mid`, `.midi`, `.kar` and `.rmi` files
   play from Music and Files through Orpheus's own synthesiser (band-limited
   oscillators, FM, drum models, filters, chorus, delay, reverb) and its own
@@ -85,10 +87,10 @@ the player, but not yet tried by a person; the open checks are in
   on pause.
 - **Files**: sorted browsing (name, date, size) through an on-card
   directory index, letter jump, hidden files, text viewer.
-- **Pictures**: JPEG, PNG, BMP, GIF and QOI viewer with fit/fill,
-  rotation and slideshow. New, not yet checked on the player: a grid of
-  thumbnails, full size with panning, a remembered rotation, a picture as
-  wallpaper, Delete, shuffle and repeat in the slideshow.
+- **Pictures**: JPEG, PNG, BMP, GIF and QOI viewer with fit/fill, rotation
+  and slideshow. New, not yet tried on the player: a grid of thumbnails,
+  full size with panning, a remembered rotation, a picture as wallpaper,
+  Delete, shuffle and repeat in the slideshow.
 - **Radio**: FM with presets, scanning, regions and RDS, the clock set
   from RDS if wanted; the audio takes the analogue path. Works on the
   player; stereo and RDS not yet checked by a person.
@@ -105,10 +107,10 @@ the player, but not yet tried by a person; the open checks are in
   wind and drag) and Bricks (a brick breaker); settings, scores and saved
   games. Played by hand on the player: "all worked well".
 - **Books**: a library of TXT, Markdown, FB2 and EPUB books with contents,
-  bookmarks, Go to and reading settings (fonts, sizes, spacing, themes);
-  on the player and on by default since 2026-11-27. Read aloud: the
-  player reads an English book, the sentence marked and the pages
-  following (not yet checked on the player).
+  bookmarks, Go to and reading settings (fonts, sizes, spacing, themes); on
+  the player and on by default since 2026-11-27. Read aloud: the player
+  reads an English book, the sentence marked and the pages following (not
+  yet tried on the player).
 - **Accessibility and speech**: a screen reader for every screen with
   Orpheus's own English formant speech voice (speech rate 0.25×–10×,
   voice, pitch, verbosity, sound cues, music lowered or paused while
@@ -152,12 +154,18 @@ the player, but not yet tried by a person; the open checks are in
   the player but switched off, not yet run on one): a
   drum machine with 8 drum and 2 synth tracks, patterns, per-step
   parameter locks, songs, live recording and export to WAV and MIDI.
-- **Jack tools** (simulator only: the firmware has no room for them yet, and
-  nothing of them has run on a player): a signal generator (twelve
-  waveforms, sweeps, multi-tones, bursts, two independent channels, presets)
-  and Peripherals, which controls devices through adapters in the headphone
-  jack from profiles on the card (pulses, tones, servo, serial, timed
-  sequences); adapter designs that nobody has built or checked yet
+- **USB sound card** (simulator only): the player as a computer's headphone
+  output and microphone, without a driver; a red microphone on every screen
+  while a computer records it. A test on the player showed that its USB port
+  can do it.
+- **Sound effects in the games** (simulator only), with their own volume, and
+  the music lowered if you like.
+- **Jack tools** (simulator only; nothing of them has run on a player): a
+  signal generator (twelve waveforms, sweeps, multi-tones, bursts, two
+  independent channels, presets) and Peripherals, which controls devices
+  through adapters in the headphone jack from profiles on the card (pulses,
+  tones, servo, serial, timed sequences); adapter designs that nobody has
+  built or checked yet
 - **Tools**: `cargo xtask` for building, size, stack and residency
   budgets, tests, 1,826 golden images, codec conformance, fuzz targets
   with committed corpora, adversarial-input suites, coverage, sanitizers,
@@ -192,7 +200,8 @@ the player, but not yet tried by a person; the open checks are in
 - Restart (power menu) and a reboot save the place first, so the track
   reopens paused where it was.
 - Playback speed (0.5× to 2×, the pitch kept) is in Now Playing's menu again
-  (not yet checked on the player). MIDI and stereo Opus files play at 1.0×.
+  (measured on the player, not yet checked by ear). MIDI and stereo Opus
+  files play at 1.0×.
 - A skip or a seek fades out and in (10 ms), and a decoder that comes late
   leaves a short silence instead of the last 64 ms again (not yet checked on
   the player).
@@ -208,6 +217,35 @@ the player, but not yet tried by a person; the open checks are in
   jack and Bluetooth always carry the same sound).
 
 ### Fixed
+
+- **An alarm or the timer made no sound** while the Recorder or a radio tape
+  ran; only the screen showed it.
+- **The queue plays only the songs that were put into it**: when a queued song
+  was deleted and a new file (a tape, a recording) took its place on the card,
+  the queue played that file. The song is passed over now, and the player says
+  "Song not found".
+- **The player restarted by itself** when a track was started while a freshly
+  opened book was still being laid out, and with some Opus speech files.
+- **A change of the equaliser or the bass stopped the sound** for up to half a
+  second, or ended the track.
+- **Format card failed** on a slow card and left the card unusable until a
+  restart; an unreadable card could not be formatted at all.
+- **A time being set was lost** when the quick settings, an alarm or the USB
+  question came up over it: the alarm kept its old time.
+- **Delete could remove another recording** than the one its question named.
+- **The Authenticator's accounts could be lost** when the power went during an
+  import, a new PIN, "Next code" or a delete. A new PIN now asks for the
+  present one.
+- **Power cuts while the card is written** could leave two files sharing a
+  piece of the card, or make a file vanish. Writes are ordered now so that
+  neither happens, tested with a cut at every write.
+- A tape or a recording was ended without a question when music or USB needed
+  the player; it asks "Stop recording?" first.
+- With Now Playing open the processor ran at its highest speed for nothing;
+  long titles stop scrolling after three rounds. How much battery
+  that saves is not measured.
+- Faint texts: every text has a contrast of at least 4.5:1 in every theme
+  (still to come: the Sequencer). About 150 texts that were cut off are whole.
 
 - **Saves are whole or not made**: the queue, bookmarks and the place to
   resume, the step history, the Jack generator's presets, games and scores,
@@ -257,17 +295,22 @@ the player, but not yet tried by a person; the open checks are in
   underruns); MP3 joins are clean.
 - Making album art for a new track can cause a short dropout.
 - Pictures cannot be viewed while a track is loaded (shared memory).
-- Opening a book while music plays can cause a short dropout, and once
-  failed ("The book could not be read."); an EPUB is prepared with the
-  music stopped. On a player whose Home choice predates Books, Books stays
-  hidden until switched on in Settings › Display › Home screen.
+- An EPUB is prepared only while no track is loaded: it waits until the music
+  is stopped. Other books are prepared beside music, which can still cause a
+  short dropout on a slow memory card.
+- On a slow memory card a recording can lose moments of sound; the note at
+  the end counts them ("Saved · Gaps: 2").
+- Recording as FLAC could restart the player. The fix is in the code, not yet
+  on the player.
+- An alarm or the timer is silent when the player's volume is 0.
+- A short gap (about a tenth of a second) when a track runs into an `.m4a`
+  file.
 - A faint regular ticking in wired headphones (AU-0b), also heard with the
   Rockbox port, not with the original firmware.
 - The clock has stopped after some restarts (set it again).
 - Menus are English only on the player; Russian and Japanese run in the
   simulator. CJK file names need the font pack (in progress).
-- Storage › Clear caches, Check card and Format card, System ›
-  Diagnostics, and Now Playing's Lyrics view do nothing on the player yet.
+- Now Playing's Lyrics view is empty on the player.
 - Hybrid-mode Opus still causes more flash reads than other codecs.
 
 [Unreleased]: https://github.com/timschmidt/orpheus/commits/main

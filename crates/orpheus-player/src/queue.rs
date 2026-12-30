@@ -4,10 +4,91 @@
 //! `/.orpheus/queue.bin`, a window of it in RAM) and resolves an item index
 //! when the player asks to open it.
 
-use orpheus_fs::{BlockDevice, DirEntry, Volume};
+use orpheus_fs::{BlockDevice, DirEntry, Locator, Volume};
 
 use crate::shuffle::Shuffle;
-use crate::store::TrackRef;
+use crate::store::{TrackRef, name_hash};
+
+/// An item of the play queue: where its file's directory entry is, and what
+/// the file is called. The entry alone does not say which file it is: when
+/// the file is deleted, the next new file (a tape, a recording, a copy from
+/// a computer) may take its entry. 10 bytes: the player holds 256 of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C, packed(2))]
+pub struct Item {
+    pub dir: u32,
+    pub index: u32,
+    /// [`Item::name`] of the file name, or [`Item::UNNAMED`].
+    pub name: u16,
+}
+
+impl Item {
+    /// The name is not known (yet: `card::name_items`).
+    pub const UNNAMED: u16 = 0;
+    pub const EMPTY: Self = Self { dir: 0, index: 0, name: Self::UNNAMED };
+
+    /// What stands for a name with this [`name_hash`]: 16 bits of it, never
+    /// [`Item::UNNAMED`].
+    #[must_use]
+    pub const fn name(hash: u32) -> u16 {
+        match (hash ^ hash >> 16) as u16 {
+            Self::UNNAMED => 1,
+            n => n,
+        }
+    }
+
+    #[must_use]
+    pub fn new(l: Locator, name: &str) -> Self {
+        Self { name: Self::name(name_hash(name)), ..Self::unnamed(l) }
+    }
+
+    #[must_use]
+    pub const fn unnamed(l: Locator) -> Self {
+        Self { dir: l.dir, index: l.index, name: Self::UNNAMED }
+    }
+
+    #[must_use]
+    pub const fn locator(&self) -> Locator {
+        Locator { dir: self.dir, index: self.index }
+    }
+
+    /// Whether `name` (of the entry `open_locator` found) is this item's;
+    /// an item without a name takes any.
+    #[must_use]
+    pub fn matches(&self, name: &str) -> bool {
+        self.name == Self::UNNAMED || self.name == Self::name(name_hash(name))
+    }
+}
+
+impl From<TrackRef> for Item {
+    fn from(t: TrackRef) -> Self {
+        Self { dir: t.dir, index: t.index, name: Self::name(t.name_hash) }
+    }
+}
+
+/// The file `old` is `new` now (renamed): its items follow. `true`: there
+/// were some.
+pub fn renamed(q: &mut [Item], old: Item, new: Item) -> bool {
+    let mut any = false;
+    for i in q.iter_mut().filter(|i| i.locator() == old.locator()) {
+        if i.name == Item::UNNAMED || i.name == old.name {
+            *i = new;
+            any = true;
+        }
+    }
+    any
+}
+
+/// Item `n` of the queue becomes the file at `l`, in a queue that holds the
+/// same files in another order (a folder as it lies on the card, taken in
+/// the listing's order): the file's item is swapped in, name and all. A file
+/// it does not hold (a folder longer than the queue) goes in without a name.
+pub fn put_in_order(q: &mut [Item], n: usize, l: Locator) {
+    match q.iter().skip(n).position(|i| i.locator() == l) {
+        Some(k) => swap(q, n, n + k),
+        None => set(q, n, Item::unnamed(l)),
+    }
+}
 
 /// File extensions the built codecs play (case-insensitive).
 pub const AUDIO_EXTENSIONS: [&str; 11] =

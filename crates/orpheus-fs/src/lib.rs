@@ -41,7 +41,7 @@ pub use block::{BlockDevice, SECTOR_SIZE, Sector, SyncPoll};
 pub use cache::CacheSlot;
 pub use care::CheckReport;
 pub use dir::{DirCursor, DirEntry, Locator, MAX_NAME_UTF8, PathWalk, Removal, WalkCache, name_ok};
-pub use file::replace::{REMEMBERED, Replace, Save};
+pub use file::replace::{Moved, REMEMBERED, Replace, Save};
 pub use file::{Extent, ExtentIter, File, OpenMode, SeekFrom};
 pub use volume::{DateTime, FsKind, MountOptions, Volume};
 

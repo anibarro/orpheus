@@ -6,6 +6,10 @@
 
 use std::f64::consts::PI;
 
+#[path = "../../../tests/keep.rs"]
+mod kept;
+use kept::keep;
+
 use orpheus_audio::pcm::Fed;
 use orpheus_audio::{PcmBlock, SampleKind};
 use orpheus_dsp::cost;
@@ -23,7 +27,7 @@ thread_local! {
 
 /// A new state of `MEM` bytes.
 fn blank() -> Stretch<'static> {
-    let mem = Box::leak(vec![0u32; MEM.get() / 4].into_boxed_slice());
+    let mem = keep(vec![0u32; MEM.get() / 4].into_boxed_slice());
     Stretch::new_in(bytemuck::cast_slice_mut(mem)).unwrap()
 }
 

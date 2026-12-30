@@ -78,6 +78,7 @@ use orpheus_index::Progress;
 use orpheus_index::card::{CardIo, Handles, Mode};
 use orpheus_player::card;
 use orpheus_player::image::{IMAGE_LEN, decode_queue, queue_file_len};
+use orpheus_player::queue::Item;
 use orpheus_player::{Command, Event, TrackRef};
 use orpheus_power::pace;
 use orpheus_power::trial::{self, Trial};
@@ -157,6 +158,8 @@ pub(crate) mod speech {
         core::future::pending().await
     }
 }
+/// The alert beside the recorder and the tape (REC-FIX).
+pub(crate) mod alarm;
 /// The games' sound effects (GAME-SND).
 #[cfg(feature = "game-sound")]
 pub mod effects;
@@ -1016,6 +1019,22 @@ pub(crate) struct Next {
     title: media::Name,
 }
 
+/// The file renamed last, for the handles of the files that play (card
+/// task only): they take it in the pass after the rename. All zero at first
+/// (`.bss`; a `None` would be 16 resident bytes).
+#[cfg(feature = "names")]
+static MOVED: critical_section::Mutex<core::cell::Cell<orpheus_fs::Moved>> =
+    critical_section::Mutex::new(core::cell::Cell::new(orpheus_fs::Moved::NONE));
+#[cfg(feature = "names")]
+static MOVED_NOW: AtomicBool = AtomicBool::new(false);
+
+/// `m` was renamed.
+#[cfg(feature = "names")]
+pub(crate) fn file_moved(m: orpheus_fs::Moved) {
+    critical_section::with(|cs| MOVED.borrow(cs).set(m));
+    MOVED_NOW.store(true, Ordering::Relaxed);
+}
+
 impl ByteSource for Ring {
     fn peek(&self, n: usize) -> Option<(&[u8], &[u8])> {
         self.s.peek(n)
@@ -1050,6 +1069,9 @@ impl Ring {
     pub(crate) fn reset(&mut self, len: u64) {
         self.s.reset(Some(len));
         self.cancel_next();
+        // Its handle is newer than any rename.
+        #[cfg(feature = "names")]
+        MOVED_NOW.store(false, Ordering::Relaxed);
         self.shown = None;
     }
 
@@ -1096,11 +1118,27 @@ impl Ring {
         }
     }
 
+    /// A file was renamed since the last pass: if it is one of these, its
+    /// handle goes to the new entry ([`Volume::follow`]).
+    #[cfg(feature = "names")]
+    fn follow(&mut self, vol: &Volume<'static, Card>) {
+        if !MOVED_NOW.load(Ordering::Relaxed) {
+            return;
+        }
+        MOVED_NOW.store(false, Ordering::Relaxed);
+        let m = critical_section::with(|cs| MOVED.borrow(cs).get());
+        for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
+            vol.follow(f, &m);
+        }
+    }
+
     /// Paused: the files stay readable however many others are saved
     /// meanwhile (`Volume::keep`; one that is gone is found when read).
     #[cold]
     #[inline(never)]
     fn keep(&mut self, vol: &Volume<'static, Card>) {
+        #[cfg(feature = "names")]
+        self.follow(vol);
         for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
             let _ = vol.keep(f);
         }
@@ -1121,6 +1159,8 @@ impl Ring {
         mut f: Option<&mut File>,
         next: bool,
     ) -> bool {
+        #[cfg(feature = "names")]
+        self.follow(vol);
         let mut any = false;
         loop {
             let Ring { s, file: own, next_file, .. } = self;
@@ -2813,6 +2853,7 @@ async fn pause(
         }
         stats_set(0xFFF, if faded { orpheus_dsp::PAUSE_FADE_MS } else { 0 });
         media::player_changed(|p| p.source = Source::Paused);
+        Apart(name_queue(vol, srv, true)).await;
         Apart(save_store(vol, srv, spare)).await;
     }
     // TTS-3: the screen reader alone while paused (Music while speaking
@@ -3855,9 +3896,10 @@ async fn play_item(
     }
 }
 
-/// Open the file of `t` into `file` (a track must still carry its name:
-/// the entry may have been replaced); its title goes to `keep` (a file
-/// read ahead), else it is published. Returns its identity and extension.
+/// Open the file of `t` into `file` (it must still carry its name: the
+/// entry may be another file's by now); its title goes to `keep` (a file
+/// read ahead), else it is published, and the user hears of a file that is
+/// not there. Returns its identity and extension.
 async fn open_target(
     vol: &mut Volume<'static, Card>,
     srv: &Server,
@@ -3866,20 +3908,28 @@ async fn open_target(
     file: &mut Option<File>,
 ) -> Option<(TrackRef, [u8; 8], u8)> {
     *file = None;
-    let l = match t {
+    let q = match t {
         Target::Item(i) => *srv.queue[..srv.qlen as usize].get(i as usize)?,
-        Target::Track(t) => t.locator(),
+        Target::Track(t) if t.serial == vol.serial() => t.into(),
+        Target::Track(_) => return None,
     };
     let mut e = DirEntry::new();
-    vol.open_locator(l, &mut e).await.ok()?;
-    if let Target::Track(t) = t
-        && (t.serial != vol.serial() || !t.matches(e.name()))
-    {
-        return None;
+    let found = match card::open_item(vol, q, &mut e).await {
+        // (An item has fewer bits of the name than a track.)
+        Ok(()) if matches!(t, Target::Track(t) if !t.matches(e.name())) => Err(orpheus_fs::Error::NotFound),
+        r => r,
+    };
+    match found {
+        Ok(()) => {}
+        Err(orpheus_fs::Error::NotFound) if keep.is_none() => {
+            media::player_changed(|p| p.say(media::SAY_MISSING));
+            return None;
+        }
+        Err(_) => return None,
     }
     *file = Some(vol.open_entry(&e).ok()?);
     let name = e.name();
-    let track = TrackRef::new(vol.serial(), l, name);
+    let track = TrackRef::new(vol.serial(), q.locator(), name);
     let mut ext = [0u8; 8];
     let mut n = 0;
     if let Some((_, x)) = name.rsplit_once('.') {
@@ -4012,9 +4062,8 @@ pub(crate) async fn drain_flush_rows(vol: &mut Volume<'static, Card>, buf: &mut 
     let mut path = [0u8; 64];
     let Some((n, rows, pl)) = crate::drain::begin_write(buf, &mut path) else { return };
     let ok = match path.get(..pl).map(core::str::from_utf8) {
-        Some(Ok(p)) => match vol.open(p, OpenMode::Create).await {
+        Some(Ok(p)) => match vol.open_append(p).await {
             Ok(mut f) => {
-                f.set_position(f.size());
                 let wrote = vol.write(&mut f, buf.get(..n).unwrap_or(&[])).await.is_ok();
                 vol.close(f).await.is_ok() && wrote && vol.flush().await.is_ok()
             }
@@ -4091,9 +4140,8 @@ async fn trace_write(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
     let mut path = [0u8; 48];
     let Some((n, pl)) = crate::sensor::begin_trace_write(buf, &mut path) else { return };
     if let Some(Ok(p)) = path.get(..pl).map(core::str::from_utf8)
-        && let Ok(mut f) = vol.open(p, OpenMode::Create).await
+        && let Ok(mut f) = vol.open_append(p).await
     {
-        f.set_position(f.size());
         let _ = vol.write(&mut f, buf.get(..n).unwrap_or(&[])).await;
         let _ = vol.close(f).await;
         let _ = vol.flush().await;
@@ -4102,37 +4150,8 @@ async fn trace_write(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
 
 // ------------------------------------------------------------ alert tone
 
-/// 2 kHz sine, one period in 32 steps, −12 dBFS.
-static SINE: [i16; 32] = [
-    0, 1561, 3062, 4445, 5657, 6652, 7391, 7846, 8000, 7846, 7391, 6652, 5657, 4445, 3062, 1561, 0, -1561,
-    -3062, -4445, -5657, -6652, -7391, -7846, -8000, -7846, -7391, -6652, -5657, -4445, -3062, -1561,
-];
-
-/// The alert's sound at `rate`: four 100 ms beeps of 2 kHz, 100 ms apart,
-/// every 1.2 s.
-pub(crate) struct Beeps {
-    step: u32,
-    beep: u32,
-    cycle: u32,
-    phase: u32,
-    n: u32,
-}
-
-impl Beeps {
-    pub(crate) fn new(rate: u32) -> Beeps {
-        let step = ((2000u64 << 32) / u64::from(rate.max(1))) as u32;
-        Beeps { step, beep: (rate / 10).max(1), cycle: (rate * 6 / 5).max(1), phase: 0, n: 0 }
-    }
-
-    pub(crate) fn next(&mut self) -> i16 {
-        let t = self.n % self.cycle;
-        let on = t < 8 * self.beep && (t / self.beep) % 2 == 0;
-        let v = if on { SINE.get((self.phase >> 27) as usize).copied().unwrap_or(0) } else { 0 };
-        self.phase = self.phase.wrapping_add(self.step);
-        self.n = self.n.wrapping_add(1);
-        v
-    }
-}
+pub(crate) use orpheus_dsp::alert::Beeps;
+use orpheus_dsp::alert::SINE;
 
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
@@ -4182,11 +4201,46 @@ async fn ram_tone(secs: u32) {
     });
 }
 
+/// [`card::name_items`] in a frame of its own: its directory entry is not in
+/// the card task's future.
+#[inline(never)]
+fn name_now(vol: &mut Volume<'static, Card>, cx: &mut core::task::Context<'_>, some: &mut [Item]) {
+    orpheus_index::card::spin(cx, card::name_items(vol, some));
+}
+
+/// Queue items known by their entry alone get their names from the card
+/// (the queue is to be saved then). Not before a song starts: up to 560
+/// sectors for a folder of 2,000 songs (`what_the_names_of_a_long_folder_cost`
+/// in `orpheus-player`), but in a pause (`yields`: a request comes first) and
+/// before a computer may change the card. Until then only the player itself
+/// deletes files, which gives the item its name (`Server::file_gone`).
+async fn name_queue(vol: &mut Volume<'static, Card>, srv: &mut Server, yields: bool) {
+    let q = &mut srv.queue[..srv.qlen as usize];
+    let unnamed = |c: &[Item]| c.iter().filter(|i| i.name == Item::UNNAMED).count();
+    for some in q.chunks_mut(8) {
+        let n = unnamed(some);
+        if n == 0 {
+            continue;
+        }
+        if yields && !(media::REQS.is_empty() && media::PLAY.is_empty()) {
+            break;
+        }
+        core::future::poll_fn(|cx| {
+            name_now(vol, cx, some);
+            core::task::Poll::Ready(())
+        })
+        .await;
+        // (One whose entry is free stays without.)
+        srv.queue_dirty |= unnamed(some) < n;
+    }
+}
+
 /// Write the queue to `/.orpheus/queue.bin` (encoded in `arena`, free
-/// decoder-arena memory: 2,068 bytes for 256 items). True if written.
-async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &Server) -> bool {
+/// decoder-arena memory: 2,580 bytes for 256 items). True if written.
+async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut Server) -> bool {
     mark(12);
-    let ok = card::save_queue(vol, &srv.queue[..srv.qlen as usize], arena).await;
+    let q = &srv.queue[..srv.qlen as usize];
+    let ok = card::save_queue(vol, q, arena).await;
     mark(0);
     ok
 }
@@ -4220,6 +4274,7 @@ async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &
     srv.play_req(PlayReq::Cmd(Command::Stop));
     #[cfg(feature = "playlists")]
     Apart(crate::playlists::finish(vol, srv, scratch, true)).await;
+    Apart(name_queue(vol, srv, false)).await;
     Apart(save_store(vol, srv, scratch)).await;
     if crate::drain::due() {
         drain_flush(vol, scratch).await;
@@ -4340,6 +4395,7 @@ async fn request_flow(
             srv.feed(Event::Shutdown);
             #[cfg(feature = "playlists")]
             Apart(crate::playlists::finish(vol, srv, arena, false)).await;
+            Apart(name_queue(vol, srv, false)).await;
             Apart(save_store(vol, srv, arena)).await;
             // The battery log's last rows (the UI ended it), the steps.
             drain_flush(vol, arena).await;
@@ -4815,7 +4871,10 @@ pub async fn audio() {
                 let r = player_request(v, &mut ring, arena, srv, p);
                 DropApart::new(r).await;
             }
-            Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
+            Idle::Tape(cfg, khz) => {
+                let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)));
+                Apart(alarm::beside(tape)).await;
+            }
             #[cfg(feature = "seq")]
             Idle::Seq => Apart(seq::run(v, srv, &mut ring, arena)).await,
             #[cfg(feature = "jack")]
@@ -5105,14 +5164,18 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 // Recording (AU-13): the arena is the recorder's until it
                 // is done.
                 #[cfg(not(feature = "voice-rec"))]
-                Apart(crate::rec::run(vol, arena, c)).await;
+                {
+                    let rec = core::pin::pin!(Apart(crate::rec::run(vol, arena, c)));
+                    Apart(alarm::beside(rec)).await;
+                }
                 // With pre-record it needs the stream ring's memory too
                 // (empty: nothing plays).
                 #[cfg(feature = "voice-rec")]
                 {
                     let mem = ring.s.take_buf();
                     if let Some(all) = pool::join(mem, arena) {
-                        Apart(crate::rec::run(vol, all, c)).await;
+                        let rec = core::pin::pin!(Apart(crate::rec::run(vol, all, c)));
+                        Apart(alarm::beside(rec)).await;
                     }
                     ring.s = StreamRing::new(mem);
                 }

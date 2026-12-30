@@ -200,6 +200,10 @@ const M_PLAYLIST: u16 = 11;
 const M_MOUNT: u16 = 12;
 #[cfg(feature = "photos")]
 const M_GRID: u16 = 13;
+#[cfg(feature = "names")]
+const M_RENAME: u16 = 20;
+#[cfg(feature = "names")]
+const M_NEWDIR: u16 = 21;
 const DLG_DELETE: u16 = 6;
 
 impl FilesScreen {
@@ -402,6 +406,22 @@ impl FilesScreen {
                 Nav::Stay
             }
             M_CARD => Nav::Push(INFO, Arg(1)),
+            #[cfg(feature = "names")]
+            M_RENAME => {
+                use crate::names::NameWhat;
+                let Some((f, k)) = focused else { return Nav::Stay };
+                let what = if k == EntryKind::Dir { NameWhat::Folder } else { NameWhat::File };
+                // Its row may have the focus from the start, not from a key.
+                self.focus_file = Some(f);
+                super::names::begin(cx, what, f);
+                Nav::Stay
+            }
+            #[cfg(feature = "names")]
+            M_NEWDIR => {
+                let at = FileRef { dir: self.dir.0, index: u32::MAX };
+                super::names::begin(cx, crate::names::NameWhat::NewFolder, at);
+                Nav::Stay
+            }
             #[cfg(feature = "photos")]
             M_GRID => {
                 let v = cx.svc.setting(id::PICTURE_GRID);
@@ -488,6 +508,10 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
             Event::Service(ServiceEvent::Other { kind: other::PLAYLIST, value: playlist_event::DELETED }) => {
                 self.rebrowse(cx);
                 return Nav::Stay;
+            }
+            #[cfg(feature = "names")]
+            Event::Service(ServiceEvent::Other { kind: other::PLAYLIST, value }) => {
+                return super::names::answer(cx, value);
             }
             Event::Service(ServiceEvent::CardRemoved) => return Nav::Home,
             #[cfg(feature = "photos")]
@@ -576,6 +600,8 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 if focused.is_some() {
                     out.action(M_PLAY, l.get(Str::PlayFolder));
                     out.action(M_PROPS, l.get(Str::Properties));
+                    #[cfg(feature = "names")]
+                    out.action(M_RENAME, l.get(Str::Rename));
                     out.action(M_DELETE, l.get(Str::DeleteMenu));
                 }
             }
@@ -620,8 +646,16 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 if focused.is_some() {
                     out.action(M_PROPS, l.get(Str::Properties));
                 }
+                #[cfg(feature = "names")]
+                if focused.is_some() {
+                    out.action(M_RENAME, l.get(Str::Rename));
+                }
                 if focused.is_some_and(|k| k != EntryKind::Dir) {
                     out.action(M_DELETE, l.get(Str::DeleteMenu));
+                }
+                #[cfg(feature = "names")]
+                if self.mode == BrowseMode::Files {
+                    out.action(M_NEWDIR, l.get(Str::NewFolder));
                 }
                 out.sub(M_SORT, l.get(Str::SortBy));
                 out.toggle(M_HIDDEN, l.get(Str::ShowHidden), cx.svc.setting(id::SHOW_HIDDEN) != 0);
@@ -675,6 +709,9 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
 
     fn restore(&mut self, cx: &mut Cx<'_, S>, r: &Resume) {
         let f = (r.data[8] == 1).then(|| FileRef::from_bytes(&r.data[..8]));
+        // Renamed, or a folder made here.
+        #[cfg(feature = "names")]
+        let f = cx.svc.naming_mut().and_then(|n| n.named(self.dir, f)).or(f);
         self.focus_file = f;
         if let Some(f) = f {
             cx.svc.focus_hint(f);

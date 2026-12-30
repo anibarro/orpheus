@@ -5,6 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../../../tests/keep.rs"]
+mod kept;
+pub use kept::keep;
+
 use orpheus_fs::host::{FileDisk, HostError, block_on};
 use orpheus_fs::{CacheSlot, MountOptions, Volume};
 
@@ -202,7 +206,7 @@ pub fn mount<'c>(path: &Path, cache: &'c mut [CacheSlot]) -> Vol<'c> {
     let mut dev = FileDisk::open(path).unwrap();
     dev.elide_zero_writes = true;
     let mut vol = block_on(Volume::mount(dev, cache, MountOptions::default())).expect("mount");
-    vol.set_walk_cache(Box::leak(Box::new(orpheus_fs::WalkCache::EMPTY)));
+    vol.set_walk_cache(keep(Box::new(orpheus_fs::WalkCache::EMPTY)));
     vol
 }
 

@@ -41,7 +41,7 @@ fn regress_long_titles_ran_for_ever() {
         ("a settings row", "set:0x1001=1 prev ok down*8 ok down"),
         ("a menu's row", "set:0x1001=2 goto:Files down*2 ok menu down*3"),
         ("a menu over a long title", "set:queue=podcast goto:NowPlaying menu"),
-        ("a dialog over a long row", "goto:Files down*2 ok down ok wait:300 menu down*6 ok"),
+        ("a dialog over a long row", "goto:Files down*2 ok down ok wait:300 menu down*7 ok"),
         ("the quick panel", "set:queue=podcast hold:menu"),
         ("the radio's text", "set:presets=demo set:radio=101900 goto:Radio wait:2500"),
         ("a station in the strip", "set:presets=demo set:radio=101900 goto:Radio wait:2500 back"),

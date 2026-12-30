@@ -75,7 +75,8 @@ fn the_limit_is_what_it_was() {
 #[test]
 fn flac_with_the_longest_blocks_plays() {
     let (need, pcm) = play(FLAC, "flac").unwrap();
-    assert_eq!(need, 62_365);
+    // (32-bit x86 aligns a `u64` to 4 bytes, the player to 8.)
+    assert_eq!(need, 62_365 - (8 - align_of::<u64>()));
     assert!(pcm.len() == 2 * 17_640 && pcm == alone(FLAC, "flac"));
     // One sample more per block (STREAMINFO's maximum): over the limit.
     let mut f = FLAC.to_vec();
@@ -86,7 +87,7 @@ fn flac_with_the_longest_blocks_plays() {
     let (format, mp4) = probe(&mut src, &cfg, Some("flac")).unwrap();
     let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
     let need = orpheus_codecs::inspect(format, &src, &hint).unwrap().arena;
-    assert_eq!(need, 62_373);
+    assert_eq!(need, 62_373 - (8 - align_of::<u64>()));
     let mut mem = vec![0u8; ARENA];
     assert!(beside_decoder(&mut mem, need).is_none());
 }

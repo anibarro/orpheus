@@ -9,8 +9,8 @@ mod bodies;
 #[path = "../../../tests/replay.rs"]
 mod replay;
 
-use orpheus_fs::Locator;
 use orpheus_player::image::{IMAGE_LEN, StoreImage, encode_queue, queue_file_len, queue_id};
+use orpheus_player::queue::Item;
 use orpheus_player::{Actions, Command, Config, Event, Player, Repeat, TrackRef};
 
 #[test]
@@ -26,12 +26,13 @@ fn player_resume_corpus() {
 fn queue_seeds() -> Vec<(String, Vec<u8>)> {
     let mut v = Vec::new();
     for (sel, n) in [(0u8, 0usize), (0, 1), (0, 12), (3, 200), (1, 3), (2, 2)] {
-        let locs: Vec<Locator> = (0..n as u32).map(|i| Locator { dir: 5 + i / 50, index: i * 3 }).collect();
+        let locs: Vec<Item> =
+            (0..n as u32).map(|i| Item { dir: 5 + i / 50, index: i * 3, name: i as u16 * 5 }).collect();
         let mut f = vec![0u8; queue_file_len(n)];
         encode_queue(0x1234_5678, &locs, &mut f).unwrap();
         let mut d = vec![sel];
         d.extend_from_slice(&f);
-        v.push((format!("queue-{n}-{sel}"), d));
+        v.push((format!("queue2-{n}-{sel}"), d));
     }
     v
 }
@@ -46,7 +47,7 @@ fn image(shuffle: bool, bookmarks: u32) -> Vec<u8> {
     let cfg = Config::default();
     let mut p = Player::new(cfg, &mut img.load(&[]));
     let mut out = Actions::default();
-    let locs: Vec<Locator> = (0..12).map(|i| Locator { dir: 5, index: i * 3 }).collect();
+    let locs: Vec<Item> = (0..12).map(|i| Item { dir: 5, index: i * 3, name: i as u16 }).collect();
     let id = queue_id(0x1234_5678, &locs);
     let mut ev = |p: &mut Player, img: &mut StoreImage, e: Event| {
         out.clear();

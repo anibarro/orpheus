@@ -52,7 +52,8 @@ Alarms follow the player's clock and do not ring while it is not set
 When the timer reaches zero or an alarm is due, an alert opens over any
 screen: "Time's up" with the duration, or "Alarm" with the time. The
 screen lights, the backlight flashes and a beep pattern plays through the
-headphones at the current volume; music pauses and resumes afterwards. It
+headphones at the current volume; music pauses and resumes afterwards. A
+recording or a tape goes on under it (the microphone may hear the beeps). It
 rings for a minute unless you stop it.
 
 | Key | Does |
@@ -68,7 +69,13 @@ A **bell** shows while an alarm is on, a timer runs or an alarm is
 snoozed. A **dot** shows while the stopwatch runs. Auto-off waits while
 the stopwatch or the timer runs.
 
+An alarm and the timer beep through the headphone jack at the player's
+volume: **at volume 0 they are silent**. They also sound while the
+[Recorder](recorder.md) records or a [radio tape](tapes.md) runs, and the
+recording goes on (not yet checked on the player).
+
 ## The player must be on
+
 
 An alarm does **not** wake the player from off yet: it rings only while
 the player is on (the screen may be off). The Alarm tab says "Rings only

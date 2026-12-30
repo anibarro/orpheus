@@ -1062,6 +1062,12 @@ impl<S: Services + ?Sized> Screen<S> for ListScreen {
                 cx.ui.redraw();
                 return Nav::Stay;
             }
+            // The cable is out: nothing to ask any more.
+            Event::Service(orpheus_ui::event::ServiceEvent::Usb { host: false })
+                if self.kind == ListKind::Usb =>
+            {
+                return Nav::Pop;
+            }
             Event::Service(ref s) => {
                 if let orpheus_ui::event::ServiceEvent::Other { kind: other::STORAGE, .. } = *s
                     && matches!(self.kind, ListKind::Group(_))

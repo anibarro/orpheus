@@ -228,6 +228,10 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **Connected to a computer nothing happened**: the player asks what to do, or
+  does what Settings › USB › When connected says. Unplugged while the computer
+  had the card, it takes the card back (by Bertrand Fan; not yet checked on
+  this player).
 - **A skip showed the empty cover** between two covers, in Big art twice: the
   last cover stays until the next one is there (by Bertrand Fan).
 - **Now Playing showed the file name** and no artist on the player: it shows

@@ -313,6 +313,7 @@ then passed with it).
 | UI-NP (bertrandom/orpheus 3d5123d2): Now Playing on the player showed the file name, never the artist and title | 12-24 | FORK-1 | `orpheus-library/tests/library.rs::regress_now_playing_names_from_the_library`, `orpheus_apps::screens::player::regress_now_playing_redraws_for_the_artist`; the player's screen | new |
 | UI-NP (bertrandom/orpheus 5acbc91e, 0547c6af): the names arriving, and in Big art each song of an album, loaded the same cover again | 12-24 | FORK-1 | `orpheus_apps::screens::player::regress_now_playing_names_keep_the_art` | new |
 | UI-ART (bertrandom/orpheus ac72d7ef, 5f247441): a skip in Big art showed the placeholder twice: before the new cover, and when the title band over it went | 12-24 | FORK-1 | `orpheus_apps::screens::player::regress_big_art_skip_shows_no_placeholder` | new |
+| USB-4 (bertrandom/orpheus 6fca71c5): connected to a computer the player never asked what to do, and When connected did nothing | 12-24 | FORK-1 | `orpheus_usb::host::regress_a_computer_was_never_noticed` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

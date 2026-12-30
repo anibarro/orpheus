@@ -81,3 +81,6 @@ say so and the rest of the player keeps working.
 While the player is a card reader for a computer (Settings › USB, or the
 dialog when you plug it in), the card belongs to the computer and Files is
 not available; eject it on the computer before you unplug.
+The question comes when a computer is plugged into the running player;
+Settings › USB › When connected can answer it for good. A charger is not
+asked about, nor a cable that was in when the player started.

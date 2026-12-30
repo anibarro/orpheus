@@ -16,6 +16,7 @@ then passed with it).
 
 | Bug | Date | Fix | Test or check | Status |
 |---|---|---|---|---|
+| A rebuild of the site deleted a prepared release (it kept another folder) | 12-30 | WEB-3 | `xtask::release::regress_a_site_rebuild_keeps_the_release_the_page_loads` | new |
 | A real stock chip was not recognised as stock (scrambled boot record) | 12-30 | WEB-3 | `orpheus_host::flows::regress_a_real_stock_chip_is_recognised` | new |
 | A backup was refused once the original firmware had started again (it writes above 0x7E0000) | 12-30 | WEB-3 | `orpheus_host::flows::regress_a_backup_is_good_after_the_original_firmware_ran` | new |
 | The RAM monitor's restart did nothing (SYSRESETREQ is ignored) | 12-30 | WEB-3 | `xtask boot-emu` `monitor_restart` | new |

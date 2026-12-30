@@ -19,6 +19,7 @@ mod metrics;
 mod ofw;
 mod pagelink;
 mod profile;
+mod release;
 mod resident;
 mod rules;
 mod sanitize;
@@ -53,6 +54,9 @@ usage: cargo xtask <command> [options]
                                    player's flash through the boot ROM
                                    (crates/orpheus-backup; never writes the player),
                                    and orpheus-ramtest: two tests from RAM
+  install-release                  the files the Install page loads, with their
+                                   manifest, into target/orpheus/site/release/
+                                   (after site, wasm and build)
   install-files                    what an install needs besides the firmware
                                    (reader, two writers, stage 1, stage 2)
                                    in target/orpheus/install/; writes no player
@@ -137,6 +141,7 @@ fn main() -> ExitCode {
         "build" => build::cmd_build(&mut args),
         "bringup" => build::cmd_bringup(&mut args),
         "install-files" => build::cmd_install_files(&mut args),
+        "install-release" => release::cmd(&mut args),
         "boot-emu" => build::cmd_boot_emu(&mut args),
         "backup-tool" => build::cmd_backup_tool(&mut args),
         "pagelink" => pagelink::cmd(&mut args),

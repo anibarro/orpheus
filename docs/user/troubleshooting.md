@@ -1,7 +1,9 @@
 # Troubleshooting and recovery
 
 The YM03 is hard to break: its chip has a USB recovery mode (**ADFU**) in
-read-only memory, and Orpheus is built so that it can always get there.
+read-only memory, and Orpheus' start code is built to get there whenever it
+finds nothing to start. The chip itself has no key for it: see
+[the FAQ](faq.md#will-it-damage-my-player) for the one step with a risk.
 
 ## The player restarts by itself
 

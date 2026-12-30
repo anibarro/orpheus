@@ -460,6 +460,10 @@ its radio text), one copy of each song (05 §7.3.1).
 6. Optional: Menu › Tape settings… › Split search *Tighter* or
    *Looser* if cuts were early or late; Keep *Everything* keeps the talk.
 
+7. With an old card (TAPE-2): the songs are saved after Stop ("saving songs");
+   does the wait suit you, and is "This card is slow: the tape has gaps" shown
+   only for tapes in which you hear gaps?
+
 Report per song: start and end right / early / late (by how much), name
 right or not; any song twice; anything that sounded broken (gaps,
 clicks) in the tape or in the radio while taping.

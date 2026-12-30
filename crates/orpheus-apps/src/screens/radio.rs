@@ -403,7 +403,7 @@ impl RadioScreen {
         );
         // Stop focused (a confirm's default): everything finished is kept. Not
         // when songs would be lost.
-        d.focus = u8::from(end == TapeRequest::Stop).into();
+        d.focus = u8::from(end == TapeRequest::Stop);
         cx.ui.dialog(d);
     }
 

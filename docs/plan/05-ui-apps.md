@@ -1100,6 +1100,45 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   dropped at once); the splitter's queue holds 8 and, full, lets talk go
   before a song. Log: `tape: piece …` for each piece the deck looks at,
   `tape: end …` and `tape: times …` when it ends.
+* **Slow cards (TAPE-2, 2026-12-30; host-tested, not yet run on a player).**
+  An old card that stands still for 1.1 s lost 74.7 s of a 20-minute tape, half
+  of it while a song was extracted. The recording comes before the songs:
+  * `orpheus_tape::gate` times every card step in frames captured. One longer
+    than the stage bridges (240 ms) is a strike: songs wait for 10 s, twice as
+    long after each further one (21 minutes at most). 15 s of extraction
+    without one take a strike back. Nothing waits once the tape has stopped or
+    is paused. So on an old card the songs are saved after the tape.
+  * A song that waits until the ring comes round to it is given up before a
+    write and counted ("One song lost"); the recording is never held up for it.
+    More Buffer keeps more of them.
+  * Songs are written in whole sectors, FAT sectors go back one at a time, and
+    clusters are found ahead (`Work::Room`: 512 KiB for a song, 2 MiB for the
+    ring, 4 MiB before the capture). A song's end is steps of their own
+    (`Finish`, `Rename`, `Enter`, `List`). The tape's folder is made before it
+    is needed (`/Recordings/Radio/.next`, renamed at the first song).
+  * The losses in the first 35 s and after the ring starts again are the
+    card's own: nothing but the ring's chunks is written there.
+  * After a tape that lost a second or more: "This card is slow: the tape has
+    gaps". It does not name ADPCM: the ring file is PCM whatever the format, so
+    another format leaves as many gaps in a tape.
+  * While the last songs are saved the Radio says "saving songs". OK held asks
+    "Stop saving?" (Cancel focused); what has not been saved is then lost, and
+    so it is at power-off, which waits 3 s at most.
+  * Up to 64 gaps are remembered for the songs (4 before: older ones held what
+    the ring had there an hour ago).
+
+  A model of a tape of 12 minutes, FLAC, songs of 150 s, Buffer 10 minutes
+  (`orpheus-tape/tests/slow_card.rs`; seconds lost, before and after):
+
+  | Card | Lost | Saving after the stop |
+  |---|---|---|
+  | Good | 0.2 / 0.0 | 979 / 731 |
+  | Old, pauses every 768 KB | 251.5 / 126.2 | 5,509 / 1,089 |
+  | Old, pauses for 8 MB after its writes moved | 234.2 / 21.0 | not ended after 8,000 s / 996 |
+
+  The model is harder on the code before than the player was (74.7 s of a
+  20-minute tape).
+
 * **Simulator**: `set:tapestation=on` puts a scripted station on 101.90
   (talk, two songs, a jingle, talk, the first song again; RT+ 2.5 s late
   through the fake tuner's `Scripted`), `set:tapestall=MS`.

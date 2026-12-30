@@ -21,6 +21,8 @@ mod id_tests;
 pub mod ir;
 #[cfg(feature = "jack")]
 pub mod jack;
+pub mod kept;
+pub mod lyrics;
 #[cfg(feature = "names")]
 pub mod names;
 #[cfg(feature = "photos")]

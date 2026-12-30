@@ -6,6 +6,7 @@
 use orpheus_power::charger::ChargeState;
 use orpheus_ui::event::{Event, Key, KeyPhase, UiEvent};
 use orpheus_ui::gfx::Gfx;
+use orpheus_ui::menu::MenuBuilder;
 use orpheus_ui::nav::{Arg, Cx, Dirty, Nav, Resume, Screen, ScreenId, StripUse, Wants};
 use orpheus_ui::text::StrBuf;
 use orpheus_ui::theme::Role;
@@ -20,7 +21,7 @@ use super::{
 use crate::App;
 use crate::services::{
     BootSlot, FsKind, LibList, LibraryState, PlayerCmd, PowerRequest, Services, StorageRequest, UsbMode,
-    other, playlist,
+    data, other, playlist,
 };
 use crate::settings::{self, Action, GROUPS, Info, Kind, SettingId, format_value, id};
 use crate::strings::{Lang, Str};
@@ -44,6 +45,14 @@ pub enum ListKind {
     /// Settings › System › Developer: the battery logger (PWR-5).
     Developer,
 }
+
+/// [`ListKind::Properties`] of a place in the queue instead of a row of the
+/// listing.
+pub(super) const QUEUED: u32 = 1 << 31;
+
+// Home screen's menu.
+const M_APP_UP: u16 = 1;
+const M_APP_DOWN: u16 = 2;
 
 // Row tags that are not setting keys.
 const T_POWER_OFF: u16 = 1;
@@ -83,7 +92,6 @@ fn music_rows<S: Services + ?Sized>(svc: &S, l: Lang, rows: &mut Rows) {
         && let Some(r) = rows.push(l.get(Str::ResumeTitle), T_RESUME)
     {
         r.value.push_str_or_ellipsis(t);
-        r.wide_value = true;
     }
     rows.push(l.get(Str::ShuffleAll), T_SHUFFLE_ALL);
     let lib = svc.library();
@@ -121,11 +129,12 @@ fn music_rows<S: Services + ?Sized>(svc: &S, l: Lang, rows: &mut Rows) {
 
 /// Properties of a listing row (05 §7.2).
 fn properties_rows<S: Services + ?Sized>(svc: &S, l: Lang, row: u32, rows: &mut Rows) {
-    let Some(e) = svc.entry(row) else { return };
+    let queued = row & QUEUED != 0;
+    let e = if queued { svc.queue_file(row & !QUEUED) } else { svc.entry(row) };
+    let Some(e) = e else { return };
     let mut add = |label: Str, f: &dyn Fn(&mut StrBuf<24>)| {
         if let Some(r) = rows.push(l.get(label), 0) {
             f(&mut r.value);
-            r.wide_value = true;
         }
     };
     add(Str::Name, &|v| {
@@ -422,14 +431,13 @@ impl ListScreen {
             ListKind::Info(info) => self.info_rows(svc, info, &mut rows),
             ListKind::HomeApps => {
                 let hidden = svc.setting(id::HOME_HIDDEN);
-                for (i, app) in App::ALL.iter().enumerate() {
-                    if !svc.app_available(*app) {
+                // (Settings is always there and last.)
+                for app in svc.kept().home() {
+                    if app == App::Settings || !svc.app_available(app) {
                         continue;
                     }
-                    let Some(r) = rows.push(l.get(app.label()), u16::try_from(i).unwrap_or(0)) else { break };
-                    let fixed = *app == App::Settings;
-                    r.acc = Accessory::Check(fixed || hidden & (1 << i) == 0);
-                    r.dim = fixed;
+                    let Some(r) = rows.push(l.get(app.label()), app as u16) else { break };
+                    r.acc = Accessory::Check(hidden & (1 << app as u8) == 0);
                 }
             }
             ListKind::PowerMenu => {
@@ -537,7 +545,6 @@ impl ListScreen {
         let mut add = |label: Str, f: &dyn Fn(&mut StrBuf<24>)| {
             if let Some(r) = rows.push(l.get(label), 0) {
                 f(&mut r.value);
-                r.wide_value = true;
             }
         };
         match info {
@@ -750,10 +757,8 @@ impl ListScreen {
                 Nav::Stay
             }
             ListKind::HomeApps => {
-                if App::from_index(u8::try_from(tag).unwrap_or(0)) != Some(App::Settings) {
-                    let hidden = cx.svc.setting(id::HOME_HIDDEN) ^ (1 << tag);
-                    self.set(cx, id::HOME_HIDDEN, hidden);
-                }
+                let hidden = cx.svc.setting(id::HOME_HIDDEN) ^ (1 << tag);
+                self.set(cx, id::HOME_HIDDEN, hidden);
                 Nav::Stay
             }
             ListKind::PowerMenu => match tag {
@@ -905,6 +910,22 @@ impl ListScreen {
         self.refresh(cx.svc);
     }
 
+    /// Home screen › Move up, Move down: the focused app changes places with
+    /// the one shown before or after it.
+    fn move_app<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>, up: bool) {
+        let to = if up { self.list.focus.checked_sub(1) } else { self.list.focus.checked_add(1) };
+        let app = |i| self.rows.get(i).filter(|r| !r.header).and_then(|r| App::from_index(r.tag as u8));
+        if let Some(i) = to
+            && let (Some(a), Some(b)) = (app(self.list.focus), app(i))
+        {
+            cx.svc.kept_mut().swap_home(a, b);
+            self.refresh(cx.svc);
+            let mut l = self.list;
+            l.set_focus(&self.rows, i, rows_visible(), cx.now);
+            self.list = l;
+        }
+    }
+
     /// Card work for Settings › Storage (not while other card work runs).
     fn storage<S: Services + ?Sized>(cx: &mut Cx<'_, S>, lang: Lang, r: StorageRequest) {
         if cx.svc.storage_outcome().busy {
@@ -999,6 +1020,11 @@ impl<S: Services + ?Sized> Screen<S> for ListScreen {
             ListKind::Properties(_) => ListKind::Properties(arg.0),
             k => k,
         };
+        if let ListKind::Properties(row) = self.kind
+            && row & QUEUED != 0
+        {
+            cx.svc.want_queue_file(row & !QUEUED);
+        }
         self.refresh(cx.svc);
         let mut l = self.list;
         // Choice lists open on the current value.
@@ -1025,6 +1051,15 @@ impl<S: Services + ?Sized> Screen<S> for ListScreen {
             Event::Key(Key::Prev | Key::Next, _) if self.kind == ListKind::Quick => return Nav::Stay,
             Event::Ui(UiEvent::Dialog { id, button }) => {
                 self.dialog_done(cx, id, button);
+                return Nav::Stay;
+            }
+            Event::Ui(UiEvent::Menu { id, .. }) if self.kind == ListKind::HomeApps => {
+                self.move_app(cx, id == M_APP_UP);
+                return Nav::Stay;
+            }
+            Event::Data(d) if d.tag == data::QUEUE && matches!(self.kind, ListKind::Properties(_)) => {
+                self.refresh(cx.svc);
+                cx.ui.redraw();
                 return Nav::Stay;
             }
             Event::Service(ref s) => {
@@ -1055,6 +1090,13 @@ impl<S: Services + ?Sized> Screen<S> for ListScreen {
         let mut l = self.list;
         l.draw(&self.rows, g, dirty, cx.now, Role::Bg);
         self.list = l;
+    }
+
+    fn menu(&self, _cx: &Cx<'_, S>, out: &mut MenuBuilder) {
+        if self.kind == ListKind::HomeApps && out.parent().is_none() {
+            out.action(M_APP_UP, self.lang.get(Str::MoveUp));
+            out.action(M_APP_DOWN, self.lang.get(Str::MoveDown));
+        }
     }
 
     fn wants(&self) -> Wants {

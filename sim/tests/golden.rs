@@ -173,7 +173,16 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
             "np_lyrics",
             "set:0x0d03=2 set:queue={album} set:track={lyr} set:pos=25000 goto:NowPlaying wait:100",
         ),
+        (
+            "np_lyrics_plain",
+            "set:0x0d03=2 set:queue=lyrics set:track=0 set:pos=70000 goto:NowPlaying wait:200",
+        ),
+        (
+            "np_lyrics_long",
+            "set:0x0d03=2 set:queue=lyrics set:track=1 set:pos=125000 goto:NowPlaying wait:200",
+        ),
         ("np_upnext", "set:0x0d03=3 set:queue={album} goto:NowPlaying wait:100 down"),
+        ("np_upnext_file", "set:0x0d03=3 set:queue={album} goto:NowPlaying wait:100 down menu ok wait:100"),
         // MIDI-1: a karaoke file's lyrics in Now Playing (the demo songs are
         // written to /Music/MIDI by `set:queue=midi`; Hill Song is track 1).
         ("np_kar_lyrics", "set:0x0d03=2 set:queue=midi set:track=1 set:pos=8200 goto:NowPlaying wait:100"),
@@ -837,6 +846,7 @@ fn drive_cases(add: &mut dyn FnMut(String, String)) {
         ("writing", format!("set:drivehost=1 set:drivewrite=8 {test} up ok down ok wait:3000")),
         ("stop_ask", format!("set:drivehost=1 set:drivewrite=8 {test} up ok down ok wait:3000 back")),
         ("fragmented", format!("{app} down ok wait:100 ok ok wait:100")),
+        ("recent", format!("{iso} ok wait:500 back wait:100 back wait:100 down*3")),
     ];
     for t in ["dark", "light"] {
         for l in ["latin", "cyrillic", "cjk"] {
@@ -1475,6 +1485,7 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
         ("formatted", "prev ok down*10 ok down*4 ok next ok wait:50"),
         ("diagnostics", "prev ok down*11 ok down*2 ok expect-screen:Info"),
         ("home_apps", "prev ok down*2 ok down*11 ok expect-screen:HomeApps down*2"),
+        ("home_apps_moved", "prev ok down*2 ok down*11 ok down*2 menu ok wait:50"),
         ("power_menu", "hold:power expect-screen:PowerMenu"),
         ("quick", "set:playing=1 set:bt=connected hold:menu expect-screen:QuickPanel down*3 next"),
         ("lock", "set:playing=1 power down expect-screen:Lock"),
@@ -1529,6 +1540,12 @@ fn app_cases(add: &mut dyn FnMut(String, String)) {
     // loaded).
     for (t, l) in [("dark", "latin"), ("light", "cyrillic"), ("dark", "cjk")] {
         let p = format!("@apps theme:{t} lang:{l}");
+        // The longest value of the settings beside its label (GAPS-1): in the
+        // focused row (the value moves) and under it.
+        let radio = format!("{p} set:0x0701=1 prev ok down*6 ok");
+        add(format!("app_value_long_{t}_{l}"), radio.clone());
+        add(format!("app_value_long_moved_{t}_{l}"), format!("{radio} down*2 up*2 wait:2300"));
+        add(format!("app_value_long_below_{t}_{l}"), format!("{radio} down"));
         add(format!("app_list_roll_{t}_{l}"), format!("{p} prev ok down*2 ok down*10"));
         add(format!("app_list_roll_off_{t}_{l}"), format!("{p} prev ok down*2 ok down*10 ok"));
         add(format!("app_group_rolled_{t}_{l}"), format!("{p} prev ok down*2 ok up"));
@@ -1934,6 +1951,10 @@ fn regress_texts_that_never_scroll_were_cut() {
     let mut scripts = std::collections::BTreeMap::<String, String>::new();
     for (name, script) in cases() {
         let Some(s) = script.strip_prefix("@apps ") else { continue };
+        // (Drawn to show a value too long for its row.)
+        if name.starts_with("app_value_long") {
+            continue;
+        }
         let own = ["theme:", "lang:", "accent:", "shot:"];
         let s: Vec<&str> = s.split_whitespace().filter(|w| !own.iter().any(|p| w.starts_with(p))).collect();
         scripts.entry(s.join(" ")).or_insert(name);

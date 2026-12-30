@@ -53,6 +53,8 @@ struct Rig {
     now: u64,
     /// Every sample fed (after the chain).
     fed: Vec<i16>,
+    /// The next header rewrite.
+    header_at: u64,
     /// Files that splits ended.
     files: Vec<Vec<u8>>,
     no_more_files: bool,
@@ -71,11 +73,12 @@ impl Rig {
             max_wait_ms: 500,
         };
         let mut r = Rig {
-            s: Session::new(cfg, 1 << 30, 0, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]),
+            s: Session::new(cfg, 1 << 30, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]),
             ring: vec![0; ring_bytes],
             file: Vec::new(),
             now: 0,
             fed: Vec::new(),
+            header_at: 10_000,
             files: Vec::new(),
             no_more_files: false,
         };
@@ -89,7 +92,7 @@ impl Rig {
         let mut cfg = *self.s.config();
         f(&mut cfg);
         let mut r = Rig {
-            s: Session::new(cfg, 1 << 30, 0, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]),
+            s: Session::new(cfg, 1 << 30, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]),
             file: Vec::new(),
             ..self
         };
@@ -156,9 +159,10 @@ impl Rig {
             self.feed(&mut b);
             self.now += (frames as u64 * 1000) / u64::from(adc.rate);
             self.writes(true);
-            if self.s.header_due(self.now) {
+            if self.now >= self.header_at && self.s.header_ready() {
+                self.header_at += 10_000;
                 let mut h = [0u8; MAX_HEADER];
-                let n = self.s.header(&mut h, self.now);
+                let n = self.s.header(&mut h);
                 self.rewrite_header(&h[..n]);
             }
         }
@@ -337,7 +341,7 @@ fn marks_pause_limit_and_card_full() {
         chunk: 4096,
         max_wait_ms: 500,
     };
-    let mut s = Session::new(cfg, 1 << 30, 0, vec![0i16; BUF_SAMPLES], vec![0u8; MAX_BLOCK_BYTES]);
+    let mut s = Session::new(cfg, 1 << 30, vec![0i16; BUF_SAMPLES], vec![0u8; MAX_BLOCK_BYTES]);
     let mut ring = vec![0u8; 16 * 1024];
     let mut sink = |at: usize, b: &[u8]| ring[at..at + b.len()].copy_from_slice(b);
     s.begin(0, &mut sink);
@@ -357,7 +361,7 @@ fn marks_pause_limit_and_card_full() {
 
     // Card full: 1 MiB + a little free.
     let cfg = Config { limit_ms: None, ..cfg };
-    let mut s = Session::new(cfg, (1 << 20) + 9_000, 0, vec![0i16; BUF_SAMPLES], vec![0u8; MAX_BLOCK_BYTES]);
+    let mut s = Session::new(cfg, (1 << 20) + 9_000, vec![0i16; BUF_SAMPLES], vec![0u8; MAX_BLOCK_BYTES]);
     s.begin(0, &mut sink);
     let mut stopped = None;
     for i in 0..1000 {

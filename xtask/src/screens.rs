@@ -35,6 +35,7 @@ const PAGES: &[(&str, &str)] = &[
     ("app_slider", "settings"),
     ("app_sound", "settings"),
     ("app_time", "settings"),
+    ("app_value", "settings"),
     ("auth", "authenticator"),
     ("books", "books"),
     ("bt", "bluetooth"),

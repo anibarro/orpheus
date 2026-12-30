@@ -633,8 +633,20 @@ point of the change. Swapping two UI elements."
   (04 §6.4). **Details** is in the menu too.
 * Entries added on the player carry no title of their own; lists show their
   file names.
-* Not built: fade around a skip, lyrics on the player (the simulator has
-  them). Rename… and New folder…: Files (§7.2). Speed and Levels: AU-6.
+* **Lyrics (GAPS-1, 2026-12-30).** `orpheus_library::lyrics` finds
+  `NAME.lrc` beside the file (16 folder entries a step; a folder without any
+  is remembered), else ID3 SYLT/USLT, `LYRICS`, `Lyrics` or `©lyr` in the tags;
+  only while the view is open. The screen gets a page of at most 1,408 bytes
+  (`orpheus_apps::lyrics`: about 30 rows around the position, sorted by time)
+  and asks for the next one when fewer than five rows follow. No index: a
+  text up to 8 KiB is read whole for each page, so its lines may be in any
+  order; a larger one is read on from near the position and taken to be in
+  order. Without times: rows by position / duration, from the first 8 KiB. The page lies
+  in the text viewer's window in the UI task, which the viewer fills again
+  when it comes back. Left out: `.kar` on the player (a second pass over the
+  MIDI file), Ogg files' tags, ID3 tags with unsynchronisation, SYLT in MPEG
+  frames.
+* Not built: fade around a skip. Rename… and New folder…: Files (§7.2). Speed and Levels: AU-6.
 
 **Acceptance**: every list reachable; 3000-entry lists scroll without stalls;
 track change by end-of-track and by Next keeps the display consistent; resume
@@ -1056,8 +1068,10 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   the tape's own, the capture's, the card loop's and each card step's —
   is built in place in an arena slot and polled in a frame of its own
   (the first version added 8.4 KB to the card task's `.bss` storage and
-  a 14.7 KB stack frame); the arena holds the 16 KiB capture ring, the
-  stage (the rest, ≥ 16 KiB), `Live`, `Card`, the encoder's buffers. The
+  a 14.7 KB stack frame); the capture ring is in SRAM3 (04 §5.2); the arena holds the
+  stage (the rest with the stream ring's memory: 48 KiB, which
+  bridge a pause of the card of 240 ms at 44.1 kHz; less with `voice-rec`,
+  whose capture ring is in the pool; 16 KiB and 30 ms before REC-FIX), `Live`, `Card`, the encoder's buffers. The
   UI reads the tape through the recorder's SRAM3 block (flag `TAPE`;
   `name` the song or a note's song). Developer: `tape start [format]
   [rate] [buffer]`, `tape stop|pause|resume|status|steps`. Deletes in
@@ -1139,7 +1153,8 @@ per role, defined in 06.
 * Files: `/Recordings/REC-YYYYMMDD-HHMMSS.ext` (`-2`… for a second file in
   the same second; `REC-0001.ext`… while the clock is not set). Radio tapes
   go to `/Recordings/Radio/` (§7.3.1); Recordings… lists both, newest first. The header is
-  rewritten every 10 s so a power loss costs at most 10 s.
+  rewritten every 10 s, the directory entry in between, so a power loss costs at
+  most 10 s and what waited for the card.
 * The key click is forced off while the microphone is live. Playback of other
   audio is stopped when recording starts.
 
@@ -1362,9 +1377,14 @@ DMA repeats by itself (`audio::alarm`, `orpheus_dsp::alert`, REC-FIX
 2026-12-26; silent there before); the recording goes on, and `rec status` says
 `alarm=` 0 off, 1 pause, 2 beep (4 more: through the Monitor).
 Not built: the alarm actions resume music / radio preset and the volume
-ramp (beep only), persistence of the stopwatch across a restart, the
-alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
+ramp (beep only), the alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
 on").
+
+*GAPS-1 (2026-12-30):* the stopwatch goes on over a restart: each start, stop
+and reset writes the clock and the time shown (8 bytes, `orpheus_apps::kept`),
+and a running one is set forward by the clock, right to a second (the clock
+counts whole ones). Its laps are not kept. Setting the clock does not move
+it; without a valid clock it stands at the time of the last key.
 
 ### 7.9 Authenticator
 
@@ -1417,6 +1437,10 @@ lockout timing; import parser fuzzed; codes roll over on the second.
 Present a file from the card to a computer as a disk or a CD-ROM, for booting
 installers and rescue systems (06-connectivity §"Disk and CD emulation").
 
+* As built (GAPS-1): the last three images are on the first page, with the
+  mode they were presented in (`orpheus_apps::kept`, one record of the
+  settings store). The place on the card is checked against the name: another
+  file there is refused as not found.
 * List of `.iso` and `.img` (and `.bin/.raw/.vhd` fixed) files found under
   `/Images` and the last-used locations, plus "Choose file…".
 * After choosing: Mode (CD-ROM for `.iso`, Removable disk otherwise; user can
@@ -1458,8 +1482,10 @@ As built (UI-7, 2026-12-26) many names are shorter, because the value
 beside them cut them until the row had the focus: Auto resume, Show clock,
 Auto off, If locked, Date (the format), Seek, On connect, Read-only card,
 Dev channel, Keyboard, Keypad digits, Then Enter, Key rate, Speed (of the
-speech), Auto gain, Tape settings…, Stride, Slide time. A focused row shows
-its value whole and scrolls the name.
+speech), Auto gain, Tape settings…, Stride, Slide time. *A label
+keeps at least half the row; a longer value beside it is cut, and moves in the
+focused row as titles do (2026-12-30; before, the focused row showed the value
+whole and left the label a quarter: "R…  United Sta…").*
 
 *As built (VER-13 follow-up, 2026-11-26):* Display › Brightness offers the
 stock firmware's levels 1–11, default 6, and writes the stock PWM4 duty of

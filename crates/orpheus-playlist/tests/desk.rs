@@ -553,6 +553,37 @@ fn a_file_is_deleted_and_a_test_may_not() {
     });
 }
 
+/// Bug (2026-12-30, on the player): deleting a file of 105 MB was one piece
+/// and ended in a watchdog reset. Now the answer comes with the entry gone,
+/// and the space is given back a FAT sector a piece.
+#[test]
+fn regress_deleting_a_long_file_was_one_piece() {
+    everywhere("long", |d| {
+        let before = block_on(d.vol.free_clusters()).unwrap();
+        // 8 MB, or three quarters of a small card.
+        let len = (u64::from(before) * u64::from(d.vol.cluster_size()) / 4 * 3).min(8 << 20);
+        block_on(async {
+            d.vol.set_write_prefix(None);
+            let mut f = d.vol.open("/long.mp3", OpenMode::Create).await.unwrap();
+            for _ in 0..len >> 17 {
+                d.vol.write(&mut f, &[5; 128 * 1024]).await.unwrap();
+            }
+            d.vol.close(f).await.unwrap();
+            d.vol.set_write_prefix(Some("/.orpheus"));
+        });
+        let free = block_on(d.vol.free_clusters()).unwrap();
+        let l = locate(d.vol, "/long.mp3");
+        d.most = (0, 0);
+        assert_eq!(d.act(From::File(l), To::Bin), Outcome::Deleted(l));
+        assert_eq!(d.last.as_str(), "/long.mp3");
+        if d.cfg.left as usize == one as fn() -> bool as usize {
+            assert!(d.most.1 <= 6, "{} sectors written in one piece", d.most.1);
+        }
+        assert!(before - free >= 1000, "a short file: {} clusters", before - free);
+        assert_eq!(block_on(d.vol.free_clusters()).unwrap(), before);
+    });
+}
+
 /// TXT-1: rename a file and a folder, make a folder; what is refused.
 #[test]
 fn files_and_folders_get_names() {

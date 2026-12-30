@@ -18,7 +18,7 @@
 use core::cmp::Ordering;
 use core::task::Waker;
 
-use orpheus_fs::{BlockDevice, DirEntry, Error, File, Locator, OpenMode, PathWalk, Volume};
+use orpheus_fs::{BlockDevice, DirEntry, Error, File, Locator, OpenMode, PathWalk, Removal, Volume};
 use orpheus_meta::text::{CodePage, Text};
 
 use crate::card::Card;
@@ -383,6 +383,8 @@ pub struct Desk {
     made: Locator,
     dir: Option<orpheus_fs::DirCursor>,
     failed: bool,
+    /// A deleted file's clusters are still being freed (`START`: none are).
+    freeing: Removal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -535,6 +537,7 @@ impl Desk {
             made: NOWHERE,
             dir: None,
             failed: false,
+            freeing: Removal::START,
         }
     }
 
@@ -596,7 +599,7 @@ impl Desk {
     /// Whether a call has something to do.
     #[must_use]
     pub fn busy(&self) -> bool {
-        self.place.is_some() || self.acts[0].is_some() || self.showing()
+        self.place.is_some() || self.acting() || self.freeing() || self.showing()
     }
 
     /// Whether an action waits or runs.
@@ -605,10 +608,29 @@ impl Desk {
         self.acts[0].is_some()
     }
 
+    /// Whether a deleted file's space is still being given back. Everything
+    /// but another deletion goes first. Left undone the clusters stay taken
+    /// without a file, never the other way round.
+    #[must_use]
+    pub fn freeing(&self) -> bool {
+        self.freeing != Removal::START
+    }
+
+    /// The next step is that work. (Inlined: the card task asks while it
+    /// plays, and may not reach a code bank there.)
+    #[inline(always)]
+    fn frees(&self) -> bool {
+        self.freeing != Removal::START
+            && self.place.is_none()
+            && self.acts[0].map_or_else(|| !self.showing(), |a| a.to == To::Bin && self.phase == Phase::Start)
+    }
+
     /// The next call writes to the card (its time differs from a read's).
     #[must_use]
     pub fn writes(&self) -> bool {
-        self.acts[0].is_some_and(|a| !matches!(a.to, To::Queue | To::Look)) && self.phase >= Phase::Twice
+        self.frees()
+            || self.acts[0].is_some_and(|a| !matches!(a.to, To::Queue | To::Look))
+                && self.phase >= Phase::Twice
     }
 
     /// The next call makes a folder ([`To::Make`]; else the home folder, once
@@ -665,7 +687,9 @@ impl Desk {
         let mut cx = Cx { vol: Card::new(vol, waker), e, w, cfg };
         let mut rows = false;
         loop {
-            let r = if let Some(dir) = self.place {
+            let r = if self.frees() {
+                Ok(self.free(&mut cx))
+            } else if let Some(dir) = self.place {
                 self.step_place(&mut cx, dir)
             } else if let Some(a) = self.acts[0] {
                 self.step_act(&mut cx, a, shelf)
@@ -682,6 +706,16 @@ impl Desk {
                 d => return d,
             }
         }
+    }
+
+    /// More of a deleted file's space. A card that fails here keeps it
+    /// taken, without a file: the file is gone all the same.
+    #[inline(never)]
+    fn free<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>) -> Did {
+        if !matches!(cx.vol.remove_step(&mut self.freeing, ""), Ok(false)) {
+            self.freeing = Removal::START;
+        }
+        Did::More
     }
 
     /// The card failed.
@@ -1405,11 +1439,13 @@ impl Desk {
             To::Bin => {
                 let list = Format::of(cx.w.b.name()).is_some();
                 Self::guard(cx, false);
-                let r = cx.vol.remove(cx.w.b.as_str()).and_then(|()| cx.vol.flush());
+                let mut r = Removal::START;
+                let gone = cx.vol.remove_step(&mut r, cx.w.b.as_str());
                 Self::guard(cx, true);
-                if r.is_err() {
+                if gone.is_err() {
                     return Ok(self.end(Outcome::Failed));
                 }
+                self.freeing = r;
                 if list {
                     self.forget(l);
                     self.close();

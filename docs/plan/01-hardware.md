@@ -340,6 +340,7 @@ dev poke/peek` sessions; anything needing instruments or the case open is a
 | U-LCM-2 | DMA blit: channel 1 mode `0x9600` vs the special channel; RGB565 byte order in DMA mode | Zero-CPU flush | Bring-up with read-back | LCD-1 |
 | U-DMA-1 | DAC DMA from SRAM3 (`0x18000000`) | PCM ring placement | Tone test with the ring in SRAM3; cadence counters | AU-1 |
 | U-DMA-2 | Reload mode is documented (bit 18); remaining: what the second pending bit (n + 16) signals, whether the remaining-count register is readable while running, whether source/length can be changed for the *next* lap while a lap runs | Circular audio/UART buffers without refill deadlines | Loop a buffer on the DAC channel, sample the count, observe both pending bits; read datasheet §5.3 `DMAIP` first | AU-1 |
+| U-DMA-3 | The ADC's DMA (channel 6) **writes** to SRAM3 (`0x304000`, for the DMA `0x1800_4000`). Known: channel 0 writes there (the pager), the DAC's channel reads there | The recorder's and the tape's capture ring (REC-FIX, 2026-12-26) | `rec start mic wav 10`, meanwhile `rec raw`: `ring=` is 0x304000 and the words change; the file is not silent | REC-FIX |
 
 ### USB
 

@@ -66,3 +66,57 @@ fn regress_a_covered_screen_forgot_what_was_entered() {
         assert!(s.fb == uncovered.fb, "{script}");
     }
 }
+
+/// Regression (2026-12-30, seen on the player): beside a long value the
+/// focused row's label shrank to one letter ("R…  United Sta…"). A label
+/// keeps half the row before it is cut, in every row of the settings, focused
+/// or not, with the longest value each can have, in the three scripts; the
+/// value is cut instead and moves in the focused row.
+#[test]
+fn regress_a_long_value_cut_the_label_to_a_letter() {
+    use orpheus_apps::settings::{GROUPS, Kind, format_choice, id};
+    use orpheus_ui::font::FontId;
+    let mut bad = Vec::new();
+    let (mut cut_labels, mut moving) = (0, 0);
+    for look in ["latin", "cyrillic", "cjk"] {
+        for (g, group) in GROUPS.iter().enumerate() {
+            let mut s = sim(&format!("lang:{look}"));
+            let lang = s.sys.lang;
+            for item in group.items {
+                let Kind::Choice(c) = item.kind else { continue };
+                if [id::TEXT_SIZE, id::THEME].contains(&item.id) {
+                    continue;
+                }
+                let width = |s: &mut AppSim, c| {
+                    let mut b = orpheus_ui::text::StrBuf::<96>::new();
+                    format_choice(c, lang, &mut b);
+                    s.text_width(b.as_str(), FontId::Ui)
+                };
+                let long = (0..c.len()).max_by_key(|&i| width(&mut s, c[i])).unwrap();
+                s.sys.settings.set(item.id, long as i16);
+            }
+            s.run_script(&format!("prev ok down*{g} ok")).unwrap();
+            for _ in 0..group.items.len() {
+                s.shell.invalidate();
+                orpheus_ui::trace::start();
+                s.draw();
+                let drawn = orpheus_ui::trace::take();
+                for d in drawn.iter().filter(|d| d.list && d.cut) {
+                    let label = group.items.iter().any(|i| lang.get(i.label) == d.text);
+                    moving += usize::from(!label && d.moves);
+                    cut_labels += usize::from(label);
+                    // (Half a row beside a chevron, less the letter that
+                    // did not fit.)
+                    if label && d.rect.w < 34 {
+                        bad.push(format!("{look} {:?}: {} px", d.text, d.rect.w));
+                    }
+                }
+                s.run_script("down").unwrap();
+            }
+        }
+    }
+    bad.sort();
+    bad.dedup();
+    assert!(bad.is_empty(), "labels cut below half the row:\n{}", bad.join("\n"));
+    assert!(cut_labels > 0 && moving > 0, "{cut_labels} labels cut, {moving} values moving");
+}

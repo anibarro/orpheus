@@ -30,7 +30,6 @@ use orpheus_apps::services::{LibList, Listing, Pick, playlist, playlist_event};
 use orpheus_fs::{DirEntry, Locator};
 use orpheus_index::card::spin;
 use orpheus_library::List;
-use orpheus_meta::text::CodePage;
 use orpheus_player::queue::{Edit, Item};
 use orpheus_playlist::desk::{self, Config, Desk, Did, From, Outcome, Shelf, Show, To, Work};
 
@@ -81,10 +80,7 @@ fn config() -> Config {
         new_name: "Playlist",
         guard: Some("/.orpheus"),
         free: !test,
-        code_page: match library::CODE_PAGE.load(Ordering::Relaxed) {
-            2 => CodePage::Windows1251,
-            _ => CodePage::Windows1252,
-        },
+        code_page: library::code_page(),
         audio: is_audio_name,
         order: natural_cmp,
         left,
@@ -600,7 +596,7 @@ pub async fn queue(
     start: Option<u32>,
 ) -> Option<(u32, Option<u32>)> {
     // What was asked for before is finished first.
-    finish(vol, srv, mem).await;
+    finish(vol, srv, mem, false).await;
     act(From::Around(id, start.unwrap_or(0)), To::Queue);
     let mut n = 0usize;
     loop {
@@ -636,10 +632,11 @@ async fn rest(took_us: u32) {
 }
 
 /// Finish what is being changed on the card (before the card or the power
-/// goes, before a list plays).
-pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8]) {
+/// goes, before a list plays). `free`: a deleted file's space too, in the
+/// same time; not at power-off, which waits for nobody's space.
+pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], free: bool) {
     let t0 = crate::audio::now32();
-    while matches!(state(), Some(Some(s)) if s.desk.acting() || s.gone.is_some())
+    while matches!(state(), Some(Some(s)) if s.desk.acting() || s.gone.is_some() || free && s.desk.freeing())
         && crate::audio::now32().wrapping_sub(t0) < FINISH_US
     {
         if media::PLAY.is_full() {
@@ -851,6 +848,8 @@ pub mod names {
             Outcome::Look(Some(Why::Book)) => ev::NAME_BOOK,
             Outcome::Look(Some(Why::ByName)) => ev::NAME_FOLDER,
             Outcome::Renamed { from, to, folder } => {
+                // (A song's words go by its name.)
+                srv.lyrics.forget();
                 if !folder {
                     let old = TrackRef::new(serial, from, w.b.name());
                     srv.file_renamed(old, TrackRef::new(serial, to, w.a.name()));

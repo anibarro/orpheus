@@ -376,6 +376,7 @@ impl ToolsScreen {
                         ));
                     } else {
                         sw.reset();
+                        tools::keep_watch(cx.svc, now);
                     }
                 } else {
                     self.switch_tab(TAB_TIMER);
@@ -396,7 +397,10 @@ impl ToolsScreen {
     fn ok_key<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
         let now = cx.now.0;
         match self.tab {
-            TAB_SW => cx.svc.tools_mut().stopwatch.toggle(now),
+            TAB_SW => {
+                cx.svc.tools_mut().stopwatch.toggle(now);
+                tools::keep_watch(cx.svc, now);
+            }
             TAB_TIMER => {
                 if !cx.svc.tools().timer.started() {
                     let secs = cx.svc.tools().timer.duration() / 1000;
@@ -465,6 +469,7 @@ impl<S: Services + ?Sized> Screen<S> for ToolsScreen {
             Event::Ui(UiEvent::Dialog { id: DLG_RESET, button }) => {
                 if button == 1 {
                     cx.svc.tools_mut().stopwatch.reset();
+                    tools::keep_watch(cx.svc, cx.now.0);
                     self.lap_top = 0;
                 }
                 return Nav::Stay;

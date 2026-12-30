@@ -330,28 +330,45 @@ fn no_sleep() -> bool {
     orpheus_fs::SyncPoll::active() || SPIN.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// End of the card task's last rest ([`pace`]), µs counter.
-static LAST_REST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-/// On the real-time executor, rest [`orpheus_power::pace::REST_US`] after
-/// every [`orpheus_power::pace::RUN_US`] of card work: the SD driver spins
-/// for its transfers, so card loops never yield otherwise and starve thread
-/// mode into the watchdog. Thread-mode users (the USB card reader) keep
-/// full speed.
+/// On the real-time executor, a rest (`pace::card_rest`) when thread mode
+/// is owed [`orpheus_power::pace::RUN_US`]: the SD driver spins for its
+/// transfers, so card loops never yield otherwise and starve thread mode
+/// into the watchdog. Thread-mode users (the USB card reader) keep full
+/// speed.
 async fn pace() {
-    use core::sync::atomic::Ordering::Relaxed;
+    turn(orpheus_power::pace::card_rest).await;
+}
+
+/// The one rest of the card task's long work outside playback (REST-1):
+/// called after every step of a loop, whatever the step did (card, decoder,
+/// NOR). Nothing until thread mode is owed 8 ms, by all that ran since it
+/// last got through its work; then its turn (`pace::turn_us`), which ends
+/// when it sleeps. Not for the chores of playback, which have a budget.
+pub async fn rest() {
+    turn(orpheus_power::pace::turn_us).await;
+}
+
+async fn turn(rule: fn(u32) -> Option<u32>) {
     // Thread mode needs no pacing; inside a synchronous poller a timer
     // would never fire (`orpheus_fs::SyncPoll`).
-    if orpheus_power::pace::should_rest(
+    if !orpheus_power::pace::may_rest(
         atj2157_hal::rt::in_handler_mode(),
         orpheus_fs::SyncPoll::active(),
-        URGENT.load(Relaxed) != 0,
-        atj2157_hal::time::now_us() as u32,
-        LAST_REST.load(Relaxed),
+        URGENT.load(core::sync::atomic::Ordering::Relaxed) != 0,
     ) {
-        // WAITS: rest
-        embassy_time::Timer::after_micros(u64::from(orpheus_power::pace::REST_US)).await;
-        LAST_REST.store(atj2157_hal::time::now_us() as u32, Relaxed);
+        return;
+    }
+    if let Some(us) = rule(atj2157_hal::executor::owed_us()) {
+        let until = atj2157_hal::time::now_us() + u64::from(us);
+        // WAITS: rest (it ends early when thread mode sleeps)
+        core::future::poll_fn(|cx| {
+            if atj2157_hal::wake::rest_until(until, cx.waker()) {
+                core::task::Poll::Ready(())
+            } else {
+                core::task::Poll::Pending
+            }
+        })
+        .await;
     }
 }
 

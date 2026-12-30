@@ -595,6 +595,11 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     pub fn serial(&self) -> u32 {
         self.g.serial
     }
+    /// Write commands given to the card since the mount (wrapping): a slow
+    /// card takes 0.2 s for each, so long work counts them (REST-1).
+    pub fn writes(&self) -> u32 {
+        self.cache.writes
+    }
     /// First sector of the volume on the device.
     pub fn base_lba(&self) -> u32 {
         self.g.base
@@ -1077,6 +1082,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         self.cache.invalidate_range(lba + u32::from(skip_first), n - u32::from(skip_first));
         for k in u32::from(skip_first)..n {
             self.dev.write(lba + k, core::slice::from_ref(&ZERO)).await.map_err(Error::Io)?;
+            self.cache.writes += 1;
         }
         Ok(())
     }

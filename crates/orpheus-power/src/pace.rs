@@ -6,8 +6,11 @@
 //! the CPU back on its own: thread mode (the UI, USB, the watchdog's task)
 //! starves, and a long loop ends in a watchdog reset (Shuffle all over the
 //! library, the album-cover search in a large folder, the card walk). The
-//! card's read and write ask [`due`] before each transfer and, when the
-//! task has worked [`RUN_US`] since its last rest, sleep [`REST_US`] first.
+//! real-time executor keeps the account of what it owes thread mode
+//! ([`owed_after`], REST-1): its run time, less the time that thread mode
+//! really got. The card's read and write ask [`card_rest`] before each
+//! transfer; every other loop of the card task calls the one helper
+//! (`yoton_bsp::card::rest`, [`turn_us`]) after each step.
 
 /// Longest stretch of card work before a rest (µs).
 pub const RUN_US: u32 = 8_000;
@@ -15,13 +18,6 @@ pub const RUN_US: u32 = 8_000;
 /// a third (1.5 ms left a screenshot over USB timing out behind a long
 /// cover search).
 pub const REST_US: u32 = 4_000;
-
-/// Whether a rest is due at `now_us`, the last one having ended at
-/// `last_us` (both from a free-running µs counter; wrapping is fine).
-#[must_use]
-pub fn due(now_us: u32, last_us: u32) -> bool {
-    now_us.wrapping_sub(last_us) >= RUN_US
-}
 
 /// What the PCM ring must hold, beyond the rest and the piece after it,
 /// for a playback rest to start (µs): the outer loop's part or a card read
@@ -103,14 +99,56 @@ pub fn rest_len(backlog_us: u32) -> u32 {
     backlog_us.saturating_add(IDLE_PROBE_US).min(REST_US)
 }
 
-/// Whether the card task should rest before a transfer: only on the
-/// real-time executor (`handler`), never inside a synchronous poller
-/// (`sync`: a timer would not fire there) or during work with a deadline
-/// (`urgent`: the playback ring's refill), and only when [`due`].
+/// What the real-time executor owes thread mode when it starts to run
+/// again: `owed` from before, `gap_us` since it left. Thread mode that got
+/// all through what it had (`done`: its executor finished a round) is owed
+/// nothing. One that is still busy got its code back from the page store
+/// first ([`RELOAD_US`]: no better than run time); each µs after that pays
+/// for [`PAYS`]. So short waits (the card's, 50 µs each) and rests of 1 ms
+/// count as none, however many there are.
 #[must_use]
-pub fn should_rest(handler: bool, sync: bool, urgent: bool, now_us: u32, last_us: u32) -> bool {
-    handler && !sync && !urgent && due(now_us, last_us)
+#[inline(always)]
+pub const fn owed_after(owed: u32, gap_us: u32, done: bool) -> u32 {
+    if done {
+        0
+    } else if gap_us <= RELOAD_US {
+        owed.saturating_add(gap_us)
+    } else {
+        owed.saturating_add(RELOAD_US).saturating_sub((gap_us - RELOAD_US).saturating_mul(PAYS))
+    }
 }
+
+/// Whether the card task may rest at all: only on the real-time executor
+/// (`handler`), never inside a synchronous poller (`sync`: a timer would
+/// not fire there) or during work with a deadline (`urgent`: the playback
+/// ring's refill).
+#[must_use]
+pub const fn may_rest(handler: bool, sync: bool, urgent: bool) -> bool {
+    handler && !sync && !urgent
+}
+
+/// The rest before a card transfer when `owed` µs are owed: what pays for
+/// them, about [`REST_US`]. Bounded: this one also runs in the chores of
+/// playback.
+#[must_use]
+pub fn card_rest(owed: u32) -> Option<u32> {
+    (owed >= RUN_US).then(|| (RELOAD_US + owed / PAYS).clamp(REST_US, REST_US * 3 / 2))
+}
+
+/// The rest between two steps of long work outside playback when `owed` µs
+/// are owed: as long (half the CPU for a busy thread mode), at most 0.1 s.
+/// It ends as soon as thread mode sleeps ([`rest_over`]), so an idle player
+/// loses next to nothing.
+#[must_use]
+pub fn turn_us(owed: u32) -> Option<u32> {
+    (owed >= RUN_US).then(|| owed.min(100_000))
+}
+
+/// The longest thread mode may be owed outside playback (µs): the suite and
+/// the mixed run fail above it (REST-1). The watchdog waits 5.6 s.
+pub const HELD_LIMIT_US: u32 = 500_000;
+/// The same while a file plays: its loop gives a turn at [`HOLD_US`] owed.
+pub const HELD_PLAYING_US: u32 = HOLD_US + HOLD_US / 10;
 
 /// Longest the file playback loop runs on while thread mode has work and
 /// gets nowhere with it (µs): several fit into the watchdog's 5.6 s and
@@ -241,14 +279,71 @@ mod tests {
 
     /// Regression (2026-11-25): card loops on the RT executor never
     /// yielded and reset the player through the watchdog. A rest is due
-    /// after RUN_US of work, also across the counter's wrap.
+    /// after RUN_US of work.
     #[test]
     fn regress_card_work_rests_every_8_ms() {
-        assert!(!due(1_000, 0));
-        assert!(!due(RUN_US - 1, 0));
-        assert!(due(RUN_US, 0));
-        assert!(due(5_000, u32::MAX - 4_000));
-        assert!(!due(2_000, u32::MAX - 4_000));
+        assert_eq!(card_rest(RUN_US - 1), None);
+        assert_eq!(card_rest(RUN_US), Some(RELOAD_US + RUN_US / PAYS));
+        assert_eq!(card_rest(u32::MAX), Some(6_000), "bounded: playback's chores rest too");
+        assert_eq!(turn_us(RUN_US - 1), None);
+        assert_eq!(turn_us(RUN_US), Some(RUN_US));
+        assert_eq!(turn_us(u32::MAX), Some(100_000));
+    }
+
+    /// Work on the real-time executor for `total` µs beside a thread mode
+    /// that is busy all the time: steps of `step` µs, after each the wait
+    /// that `rest` gives for what is owed. The most ever owed, and thread
+    /// mode's time.
+    fn beside_a_busy_thread(total: u32, step: u32, mut rest: impl FnMut(u32) -> u32) -> (u32, u32) {
+        let (mut t, mut owed, mut most, mut got) = (0, 0, 0, 0);
+        while t < total {
+            owed += step;
+            most = most.max(owed);
+            let gap = rest(owed);
+            owed = owed_after(owed, gap, false);
+            got += gap;
+            t += step + gap;
+        }
+        (most, got)
+    }
+
+    /// Bug (2026-12-30, on the player): three watchdog resets in a week
+    /// had one cause, a loop of the card task beside which thread mode got
+    /// nowhere: no rest at all (stereo FLAC from the radio, a long delete),
+    /// or one counted from the wrong moment (the thumbnail of a picture of
+    /// 9 MB). What counts is what thread mode got.
+    #[test]
+    fn regress_long_card_work_owes_thread_mode_nothing_for_long() {
+        const LONG: u32 = 10_000_000;
+        // As it was: 1.5 ms after 8 ms, 1 ms after a step of an update,
+        // the card's own waits of 50 µs. Nothing useful was given.
+        for (step, gap) in [(8_000, 1_500), (60_000, 1_000), (100, 50)] {
+            let (most, _) = beside_a_busy_thread(LONG, step, |_| gap);
+            assert!(most > 5_600_000, "{step} µs, then {gap}: {most}");
+        }
+        // The card's own rest, and the helper's.
+        for step in [100, 3_000, 8_000] {
+            let (most, got) = beside_a_busy_thread(LONG, step, |o| card_rest(o).unwrap_or(0));
+            assert!(most <= RUN_US + 2 * step, "{step}: {most}");
+            assert!(got >= LONG / 4, "{step}: {got}");
+        }
+        for step in [100, 8_000, 60_000, 400_000] {
+            let (most, got) = beside_a_busy_thread(LONG, step, |o| turn_us(o).unwrap_or(0));
+            assert!(most <= HELD_LIMIT_US.min(RUN_US + 2 * step), "{step}: {most}");
+            assert!(got >= LONG / 6, "{step}: {got}");
+        }
+    }
+
+    /// A thread mode with nothing to do is owed nothing, however short the
+    /// wait was; a busy one is paid only by what is left after its reloads.
+    #[test]
+    fn what_a_wait_pays() {
+        assert_eq!(owed_after(400_000, 20, true), 0);
+        assert_eq!(owed_after(400_000, 20, false), 400_020);
+        assert_eq!(owed_after(400_000, RELOAD_US, false), 403_000);
+        assert_eq!(owed_after(10_000, RELOAD_US + 1_000, false), 7_000);
+        assert_eq!(owed_after(10_000, u32::MAX, false), 0);
+        assert_eq!(owed_after(u32::MAX, 5, false), u32::MAX);
     }
 
     /// A due rest waits for the ring (rest + piece + margin), but for at
@@ -296,11 +391,10 @@ mod tests {
     /// synchronous pollers never rest; thread mode never rests.
     #[test]
     fn regress_playback_refill_is_never_paced() {
-        assert!(should_rest(true, false, false, RUN_US, 0));
-        assert!(!should_rest(true, false, true, RUN_US, 0), "urgent refill");
-        assert!(!should_rest(true, true, false, RUN_US, 0), "synchronous poller");
-        assert!(!should_rest(false, false, false, RUN_US, 0), "thread mode");
-        assert!(!should_rest(true, false, false, RUN_US - 1, 0), "not due");
+        assert!(may_rest(true, false, false));
+        assert!(!may_rest(true, false, true), "urgent refill");
+        assert!(!may_rest(true, true, false), "synchronous poller");
+        assert!(!may_rest(false, false, false), "thread mode");
     }
 
     /// What a minute of a stream did to thread mode.

@@ -485,10 +485,12 @@ impl<D: BlockDevice> Volume<'_, D> {
                         let s = done as usize;
                         let (chunks, _) = d[s..s + k as usize * 512].as_chunks::<512>();
                         self.dev.write(lba, chunks).await.map_err(Error::Io)?;
+                        self.cache.writes += 1;
                     }
                     None => {
                         for j in 0..k {
                             self.dev.write(lba + j, core::slice::from_ref(&ZERO)).await.map_err(Error::Io)?;
+                            self.cache.writes += 1;
                         }
                     }
                 }

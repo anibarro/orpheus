@@ -215,6 +215,12 @@ pub trait Storage {
     fn sync(&mut self, _file: FileName) -> Result<(), Self::Error> {
         Ok(())
     }
+    /// The caller wants its turn: a step ends at the next place it can
+    /// (REST-1). The card's store says so after [`card::SESSION_WRITES`]
+    /// write commands; a step always gets somewhere before it asks.
+    fn tired(&mut self) -> bool {
+        false
+    }
     /// Delete a file the builder no longer needs (default: empty it). A
     /// missing file is not an error.
     fn remove(&mut self, file: FileName) -> Result<(), Self::Error> {

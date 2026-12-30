@@ -161,6 +161,21 @@ of every session. Newest entries first in §3.
 * **Still untested on a stock player**: a start with our record from
   power-off (this one was a watchdog restart), Orpheus itself, erasing the
   original firmware and restoring it, and any write from the web page.
+* **A complete release for the Install page**: `cargo xtask install-release`
+  (after `site`, `wasm`, `build`) writes `site/release/` with the manifest.
+  Tried in Chromium at `8bf8dc88` with the real firmware, stage 1 and stage 2
+  and the simulated player (its stand-ins for the four RAM programs): backup,
+  refusal without the confirmation, install (every byte of the chip checked:
+  stages, slot A, the rest erased, the original's own area untouched),
+  restore to the very bytes of the original. That chip image then booted in
+  the emulator: stage 1, stage 2, the firmware's resident image loaded and
+  entered. Resident 61,324 B, stack margin 4,256 B: unchanged, in budget.
+  **Not installed on a player; not published.** The next write of a boot
+  record on the stock player is to be the real install (its owner's wish:
+  no more swaps for tests).
+* **Said wrongly before**: the page and the manual called recovery mode
+  always reachable. It is not if the chip starts a boot record that hangs;
+  both now say so.
 
 ### 2026-12-30 — WEB-3: a RAM monitor of our own, so that the web page keeps the player (worker, no hardware)
 

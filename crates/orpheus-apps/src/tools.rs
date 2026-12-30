@@ -11,7 +11,7 @@
 //! ([`id::TIMER_PRESET0`]…); [`Tools::poll`] (at least once a second)
 //! turns a finished timer or an alarm minute into an [`Alert`].
 
-use crate::services::{DateTime, SettingsService};
+use crate::services::{ClockService, DateTime, KeptService, SettingsService, ToolsService};
 use crate::settings::{SettingId, id};
 
 /// Laps kept (the newest; older ones are counted but not listed).
@@ -103,6 +103,11 @@ impl Stopwatch {
     /// Next while stopped: back to zero.
     pub fn reset(&mut self) {
         *self = Stopwatch::default();
+    }
+
+    /// As it was before a restart, `ms` on it; its laps are gone.
+    pub fn resume(&mut self, ms: u64, running: bool, now: u64) {
+        *self = Stopwatch { since: running.then_some(now), acc: ms, ..Stopwatch::default() };
     }
 
     /// Laps taken since the reset.
@@ -336,6 +341,33 @@ pub struct Tools {
 /// Minutes since 2000-01-01 of a local time.
 fn minute_number(t: &DateTime) -> u32 {
     orpheus_minutes(t.year, t.month, t.day) * 1440 + u32::from(t.hour) * 60 + u32::from(t.minute)
+}
+
+/// Seconds since 2000-01-01 of a local time.
+#[must_use]
+pub fn seconds(t: &DateTime) -> u32 {
+    minute_number(t) * 60 + u32::from(t.second)
+}
+
+/// The stopwatch was started, stopped or reset: kept for a restart, a
+/// running one against the clock (without a clock it will stand there).
+pub fn keep_watch<S: KeptService + ClockService + ToolsService + ?Sized>(s: &mut S, now: u64) {
+    let w = &s.tools().stopwatch;
+    let ms = u32::try_from(w.elapsed(now)).unwrap_or(u32::MAX);
+    let at = if w.running() && s.clock_valid() { seconds(&s.now()).max(1) } else { 0 };
+    s.kept_mut().set_watch(at, ms);
+}
+
+/// After a start: the stopwatch as it was left. The clock counts whole
+/// seconds, so a running one is right to a second.
+pub fn restore_watch<S: KeptService + ClockService + ToolsService + ?Sized>(s: &mut S, now: u64) {
+    let (at, ms) = s.kept().watch();
+    if (at, ms) == (0, 0) {
+        return;
+    }
+    let gone = if at != 0 && s.clock_valid() { seconds(&s.now()).checked_sub(at) } else { None };
+    let ms = u64::from(ms) + u64::from(gone.unwrap_or(0)) * 1000;
+    s.tools_mut().stopwatch.resume(ms, gone.is_some(), now);
 }
 
 const fn orpheus_minutes(year: u16, month: u8, day: u8) -> u32 {

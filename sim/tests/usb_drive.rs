@@ -172,3 +172,31 @@ fn choose_file_lists_the_card_with_images_bright() {
     let s = sim(&format!("{APP} down*2 ok wait:100 expect-screen:DriveFiles"));
     assert!(s.sys.media.listing().count > 5, "the card root");
 }
+
+/// GAPS-1: the last images on the app's first page, over a restart too, with
+/// the mode they had; a place on the card that holds another file now is
+/// refused.
+#[test]
+fn last_images_are_on_the_first_page() {
+    let mut s = sim(&format!("{APP} {ISO} up*2 ok down*2 ok wait:400 expect-screen:DriveStatus"));
+    run(&mut s, "back wait:100 back wait:100 expect-screen:UsbDrive");
+    let recent = "down*3 ok wait:100 expect-screen:DriveOptions";
+    let mut t = AppSim::new();
+    let k = orpheus_apps::kept::KEY_IMAGES;
+    t.sys.kept.raw(k).copy_from_slice(s.sys.kept.raw(k));
+    for s in [&mut s, &mut t] {
+        if s.screen() != "UsbDrive" {
+            run(s, APP);
+        }
+        run(s, &format!("{recent} ok wait:400 expect-screen:DriveStatus"));
+        let i = s.sys.drive();
+        assert_eq!((i.phase, i.medium), (DrivePhase::Attached, DriveMedium::RemovableDisk));
+        assert_eq!(s.sys.drive_name(), "rescue.iso");
+        run(s, "back wait:100 expect-screen:UsbDrive");
+    }
+    let m = s.sys.kept.image(0).unwrap();
+    s.sys.kept.used_image(m.file, m.size, m.medium, "another.iso");
+    run(&mut s, "back wait:50");
+    run(&mut s, &format!("{} {recent} ok wait:400", "ok wait:100 expect-screen:UsbDrive"));
+    assert_eq!(s.sys.drive().refusal, Some(DriveRefusal::NotFound));
+}

@@ -119,6 +119,13 @@ pub fn unix_of(t: &DateTime) -> u64 {
     u64::try_from(s).unwrap_or(0)
 }
 
+/// What apps keep over a restart (`crate::kept`); a change is written soon
+/// after, as a setting is.
+pub trait KeptService {
+    fn kept(&self) -> &crate::kept::Kept;
+    fn kept_mut(&mut self) -> &mut crate::kept::Kept;
+}
+
 pub trait ClockService {
     fn now(&self) -> DateTime;
     /// Set the RTC (local time; the UTC offset setting converts).
@@ -1489,6 +1496,7 @@ pub trait Services:
     + PictureService
     + SettingsService
     + PowerService
+    + KeptService
     + ClockService
     + StorageService
     + PlaybackService
@@ -1522,6 +1530,7 @@ impl<T> Services for T where
         + PictureService
         + SettingsService
         + PowerService
+        + KeptService
         + ClockService
         + StorageService
         + PlaybackService
@@ -2026,7 +2035,7 @@ pub mod data {
     pub const QUEUE: u16 = 2;
     /// The text window moved.
     pub const TEXT: u16 = 3;
-    /// Lyrics of the current track were loaded.
+    /// A page of the current track's lyrics (or that it has none).
     pub const LYRICS: u16 = 4;
     /// The picture asked for with `PictureService::show_picture` is in the
     /// frame buffer (or could not be shown): see `picture_state`.
@@ -2342,13 +2351,6 @@ pub struct QueueEntry<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct LyricLine<'a> {
-    /// `None` for unsynchronised lyrics.
-    pub time_ms: Option<u32>,
-    pub text: &'a str,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Bookmark<'a> {
     pub title: &'a str,
     pub position_ms: u32,
@@ -2460,10 +2462,18 @@ pub trait PlayerService {
     fn queue_entry(&self, i: u32) -> Option<QueueEntry<'_>>;
     /// Answer with `Event::Data(QUEUE)`.
     fn want_queue(&mut self, first: u32, count: u32);
-    /// Lines of the current track's lyrics (`.lrc` beside the file or
-    /// embedded); 0 if none.
-    fn lyrics_count(&self) -> u32;
-    fn lyric(&self, i: u32) -> Option<LyricLine<'_>>;
+    /// The file of queue position `i`, once [`PlayerService::want_queue_file`]
+    /// has brought it.
+    fn queue_file(&self, i: u32) -> Option<Entry<'_>>;
+    /// Its answer is `Event::Data(QUEUE)`.
+    fn want_queue_file(&mut self, i: u32);
+    /// The current track's lyrics around the position (`.lrc` beside the
+    /// file, or embedded); `None` until they have been looked for.
+    fn lyrics(&self) -> Option<crate::lyrics::View<'_>>;
+    /// The lyrics are on the screen: get the page around the position unless
+    /// [`PlayerService::lyrics`] covers it. Answer with
+    /// `Event::Data(LYRICS)`. Cheap: called with every tick.
+    fn want_lyrics(&mut self);
     fn levels(&self) -> Levels;
     /// Title of the resume point when stopped ("Resume ‹title›").
     fn resume_title(&self) -> Option<&str>;

@@ -70,7 +70,7 @@ the 128 instruments), so they sound different from a computer.
 For a heavy file the processor runs faster (up to 288 MHz in
 [Automatic](power.md)); if that is not enough, the player leaves out the
 effects (chorus, delay, reverb), then some notes. The lyrics of `.kar` files show in the
-simulator; on the player that view is **in progress**.
+simulator only.
 
 ## Playlists and speed
 

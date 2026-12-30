@@ -223,6 +223,7 @@ then passed with it).
 | Check card: the line "Started" lay over the OK button of the result | 12-26 | UI-7 | `sim/tests/ui7.rs::regress_a_toast_covered_a_dialogs_button` | new, R |
 | Now Playing in the quick panel opened "Not available yet" | 12-26 | UI-7 | `sim/tests/ui7.rs::regress_quick_panel_now_playing_was_not_available` | new, R |
 | Music's lists without a library said "This arrives in a later version" | 12-26 | UI-7 | `sim/tests/ui7.rs::regress_music_without_a_library_named_a_later_version` | new, R |
+| The focused settings row cut its label to one letter beside a long value ("R…  United Sta…") | 12-30 | GAPS-1 | `sim/tests/ui7.rs::regress_a_long_value_cut_the_label_to_a_letter` | new, R |
 | OK on an update file in Files said "Not available yet" | 12-26 | UI-7 | `sim/tests/ui7.rs::regress_a_firmware_file_was_not_available` | new, R |
 | "Clear caches?" lost the last line of its text; list rows and joined lines in the Russian and Japanese packs were cut ("Ста…") | 12-26 | UI-7 | `sim/tests/gaps.rs::regress_wrapped_texts_lost_their_last_line`, `sim/tests/golden.rs::regress_texts_that_never_scroll_were_cut` | new, R |
 | A time being set was the old one again after the quick panel, an alarm or the USB question; Up next's row and the equaliser's band were the first ones, a picture at full size was fitted | 12-26 | UI-7 | `sim/tests/ui7.rs::regress_a_covered_screen_forgot_what_was_entered` | new, R |

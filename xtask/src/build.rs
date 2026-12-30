@@ -223,9 +223,14 @@ pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
     run(&mut c)?;
     let suffix = target.map_or(String::new(), |t| format!("-{t}"));
     let out = out_dir().join(format!("orpheus-backup{suffix}"));
-    for name in
-        ["orpheus-backup", "orpheus-ramtest", "orpheus-recovery", "orpheus-writetest", "orpheus-boottest"]
-    {
+    for name in [
+        "orpheus-backup",
+        "orpheus-ramtest",
+        "orpheus-recovery",
+        "orpheus-writetest",
+        "orpheus-boottest",
+        "orpheus-usbinfo",
+    ] {
         std::fs::copy(dir.join("release").join(name), out_dir().join(format!("{name}{suffix}")))?;
     }
     Ok(format!("ok, {} (reader {size} bytes)", out.display()))

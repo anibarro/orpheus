@@ -178,11 +178,22 @@ of every session. Newest entries first in §3.
   `0x7E0000`, the page's own steps, then the owner saw Orpheus on the screen
   and the player enumerated as `1209:0001` "YM03" at high speed 3 s after it
   left recovery mode.
-* **Open: USB drops after that start.** From 33 s after the start the player
-  left and rejoined the bus 9 times in 34 s, with two "device not accepting
-  address, error -71"; quiet afterwards. Cause not known: a choice on the
-  player (each changes the USB personality), the port or the firmware; the
-  owner says that the cable is new and good.
+* **Open: that player drops off USB while Orpheus runs** (Raspberry Pi 500,
+  port of the RP1 controller, high speed). 9 drops from 33 s after the start,
+  about 27 in 14 minutes, back after 0.3 s, often with error -71 at the
+  address or descriptor stage; in between up to 2 minutes of quiet. The same
+  port and cable showed none with the original firmware or in recovery mode
+  (16 minutes, several whole-flash reads). Not a restart of the player (that
+  takes 3 s) and, by the code, no personality change: the firmware never sends
+  `ServiceEvent::Usb { host: true }`. To tell apart: `vbus_present` failing
+  three polls in a row; the controller's supply or clock at a level change
+  (`clock::set_level` passes through 24 MHz, where USB does not work,
+  U-PWR-5); a marginal high-speed link. **`orpheus-usbinfo`** (`xtask
+  backup-tool`) reads the player's counters and log for that; not yet run.
+  A test without new firmware: Power mode High performance (no changes).
+* **Found on the way**: because that event is never sent, the "computer
+  connected" question and "When connected" do nothing on the player, so its
+  owner cannot choose File transfer there. Not fixed yet.
 * **Said wrongly before**: the page and the manual called recovery mode
   always reachable. It is not if the chip starts a boot record that hangs;
   both now say so.

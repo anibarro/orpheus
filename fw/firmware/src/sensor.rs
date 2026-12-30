@@ -60,7 +60,7 @@ pub const RATE: u16 = 25;
 /// Samples per detector batch (one second).
 const BATCH: usize = RATE as usize;
 /// Trace ring (samples) and the fill that makes a write due.
-const TRACE_RING: usize = 64;
+const TRACE_RING: usize = 58;
 const TRACE_DUE: usize = 32;
 /// The steps file is written this long after the first unsaved step.
 const SAVE_AFTER_MS: u64 = 10 * 60_000;

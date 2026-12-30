@@ -26,7 +26,7 @@ the tests compare with what the code draws. Made again with
 | [Remote](remote.md) | 29 | 105 |
 | [Sequencer](sequencer.md) | 39 | 82 |
 | [Settings](settings.md) | 41 | 176 |
-| [Steps](steps.md) | 12 | 73 |
+| [Steps](steps.md) | 14 | 85 |
 | [Stopwatch timer alarm](stopwatch-timer-alarm.md) | 19 | 110 |
 | [Toolkit](toolkit.md) | 20 | 84 |
 | [Update](update.md) | 14 | 33 |

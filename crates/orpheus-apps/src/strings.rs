@@ -461,7 +461,7 @@ strings! {
     // Pictures (05 §7.6).
     PicLoading = "Loading…",
     PicBusy = "Stop playback to view pictures",
-    PicBusyAction = "The picture decoder shares its memory with the music.",
+    PicBusyAction = "While music plays, only pictures seen before show.",
     PicFailed = "Cannot show this picture",
     PicUnsupported = "This kind of picture is not supported.",
     PicCorrupt = "The file is damaged or incomplete.",

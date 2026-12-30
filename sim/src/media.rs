@@ -23,7 +23,7 @@ use orpheus_apps::services::{
 use orpheus_audio::{Format, SliceSource};
 use orpheus_fs::host::{Base, OverlayDisk, block_on};
 use orpheus_fs::{CacheSlot, DirEntry, MountOptions, OpenMode, Volume};
-use orpheus_img::thumb::ThumbKey;
+use orpheus_img::thumb::{ThumbKey, ThumbMeta};
 use orpheus_playlist::desk::{From, Outcome, To};
 use orpheus_playlist::names::Why;
 use orpheus_ui::event::{DataReady, Event, ServiceEvent, Source};
@@ -1733,9 +1733,6 @@ impl Media {
             return PicState::Nothing;
         }
         match req.src {
-            // The decoder memory is the audio decoder's while a track is
-            // loaded (as on the player).
-            PicSource::File(_) if self.current().is_some() => return PicState::Busy,
             PicSource::Art(size) if self.art(size).is_none() => return PicState::Nothing,
             _ if self.picio || req.keep => {
                 self.waiting.set(Some((s, req)));
@@ -1847,6 +1844,27 @@ impl Media {
                 None => PicState::Nothing,
             },
             PicSource::File(f) => {
+                let whole = req.at.is_none() && !req.fill && (w, h) == (128, 128);
+                // The decoder memory is the audio decoder's while a track is
+                // loaded (as on the player): what was shown before.
+                if self.current().is_some() {
+                    let Some(key) = self.photo_key(f) else { return PicState::Failed(PicError::Io) };
+                    let turns = photos.turns(key);
+                    let same = req.turns >= KEPT_TURNS || req.turns == turns;
+                    return match photos.view(key).filter(|_| whole && !req.keep && same) {
+                        Some((px, m)) => {
+                            out(r, &px);
+                            PicState::Shown(PicInfo {
+                                width: m.orig_w.into(),
+                                height: m.orig_h.into(),
+                                reduced: m.approximate,
+                                turns,
+                                ..PicInfo::default()
+                            })
+                        }
+                        None => PicState::Busy,
+                    };
+                }
                 let Some(data) = self.file_paths.get(&f).and_then(|p| read_card_file(&self.base, p)) else {
                     return PicState::Failed(PicError::Io);
                 };
@@ -1866,6 +1884,17 @@ impl Media {
                         out(r, &px);
                         if let Some(k) = key {
                             photos.set_turns(k, turns);
+                            if whole {
+                                let (w, h) = if info.sideways {
+                                    (info.height, info.width)
+                                } else {
+                                    (info.width, info.height)
+                                };
+                                let sat = |v: u32| u16::try_from(v).unwrap_or(u16::MAX).max(1);
+                                let m =
+                                    ThumbMeta { orig_w: sat(w), orig_h: sat(h), approximate: info.reduced };
+                                photos.keep_view(k, &m, &px);
+                            }
                         }
                         info.stored = req.keep && photos.set_wallpaper(&px);
                         PicState::Shown(info)

@@ -1638,7 +1638,8 @@ impl PictureService for Fw {
             _ if s.w <= 0 || s.h <= 0 => PicState::Nothing,
             PicSource::File(_) if !card => PicState::Failed(services::PicError::Io),
             // The decoder memory is the audio decoder's while a track is
-            // loaded.
+            // loaded. (With `photos` the card task looks for a view of it.)
+            #[cfg(not(feature = "photos"))]
             PicSource::File(_) if self.player.source != Source::Idle => PicState::Busy,
             PicSource::Art(_) if self.player.art == 0 || !card => PicState::Nothing,
             #[cfg(feature = "photos")]

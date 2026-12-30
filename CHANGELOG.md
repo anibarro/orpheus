@@ -16,6 +16,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Pictures over music** (not yet checked on the player): while music plays,
+  the viewer and its slideshow show the pictures you have looked at before.
 - **Steps: a Month tab** with the last thirty days (not yet checked on the
   player). Days before this version are there as far as the old seven reach.
 - **Alarms play the music or the radio** (not yet checked on the player):

@@ -643,7 +643,7 @@ point of the change. Swapping two UI elements."
   when it comes back. Left out: `.kar` on the player (a second pass over the
   MIDI file), Ogg files' tags, ID3 tags with unsynchronisation, SYLT in MPEG
   frames.
-* Not built: fade around a skip. Rename… and New folder…: Files (§7.2). Speed and Levels: AU-6.
+* Rename… and New folder…: Files (§7.2). Speed and Levels: AU-6.
 
 **Acceptance**: every list reachable; 3000-entry lists scroll without stalls;
 track change by end-of-track and by Next keeps the display consistent; resume
@@ -1277,8 +1277,13 @@ and, since PG-4, in the firmware; never run on a player).**
   that the entry still has that place and is a picture. The viewer goes to
   the next picture, or back to the folder after the last. A failure is
   told ("Could not be changed").
-* **Not built**: animated GIF; a slideshow while music plays (the arena is
-  the audio decoder's); art in the mini-player.
+* **Over music** (GAPS-1, 2026-12-30): the arena is the audio decoder's, so
+  nothing is decoded; the viewer keeps what it showed of a whole picture
+  (`thumb::VIEWS`, 32 KiB each, 512 at most, beside the thumbnails) and shows
+  that while a track is loaded. The slideshow passes over the others; if
+  there is none, the viewer says so until the music stops. Filling, full size
+  and another rotation need the decoder.
+* **Not built**: animated GIF; art in the mini-player.
 
 ### 7.7 Steps (pedometer)
 

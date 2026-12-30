@@ -116,3 +116,18 @@ firmware reads the other's (`the_seven_day_file_reads_both_ways`, and the
 adversarial tests over both parts).
 
 **For the player**: after the update Week shows the same days as before.
+
+## Item 5: slideshow over music; fade around a skip (2026-12-30)
+
+* The decoder's memory: MP3 leaves some 41 KB of the arena, FLAC 24 KB, Opus
+  2 KB, and the stream ring is in use, so decoding beside music would work
+  for some files only, as work cut into the playback loop. Instead the viewer
+  keeps what it showed (32 KiB a picture, 512 at most) and shows that beside
+  music, as Big art does. The slideshow passes over the others.
+  `sim/tests/photos.rs::slideshow_over_music`.
+* Cost: the first look at a picture writes 32 KiB before it appears.
+* Fade around a skip: built since AU-6 (10 ms); 05 §7.1 said otherwise.
+
+**For the player**: run a slideshow of 10 photos once, play a FLAC, run it
+again: underruns 0; time of a picture's first look before and after
+(`pic:` lines); `dev suite` pictures journeys.

@@ -212,7 +212,7 @@ For a new feature, in this order:
    `let mut lease = pool::borrow(Use::X)`, `let (data, room) =
    lease.parts()`, and the mode's future in `room` with `pool::placed`, so
    that it does not enlarge the task's storage for good. The
-   future may have 7,064 bytes at most, 4,752 with the feature `playlists`,
+   future may have 7,064 bytes at most, 4,744 with the feature `playlists`,
    whose state is in the arena's kept end (`pool::FUTURE_MAX`: the pool less
    the largest `Use` and 8 bytes of alignment); a larger one fails
    `cargo build` and `xtask build` with an assertion that names the

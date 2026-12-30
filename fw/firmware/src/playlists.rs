@@ -518,7 +518,7 @@ pub async fn queue(
     start: Option<u32>,
 ) -> Option<(u32, Option<u32>)> {
     // What was asked for before is finished first.
-    finish(vol, srv, mem).await;
+    finish(vol, srv, mem, false).await;
     act(From::Around(id, start.unwrap_or(0)), To::Queue);
     let mut n = 0usize;
     loop {
@@ -554,10 +554,11 @@ async fn rest(took_us: u32) {
 }
 
 /// Finish what is being changed on the card (before the card or the power
-/// goes, before a list plays).
-pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8]) {
+/// goes, before a list plays). `free`: a deleted file's space too, in the
+/// same time; not at power-off, which waits for nobody's space.
+pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], free: bool) {
     let t0 = crate::audio::now32();
-    while matches!(state(), Some(Some(s)) if s.desk.acting() || s.gone.is_some())
+    while matches!(state(), Some(Some(s)) if s.desk.acting() || s.gone.is_some() || free && s.desk.freeing())
         && crate::audio::now32().wrapping_sub(t0) < FINISH_US
     {
         if media::PLAY.is_full() {

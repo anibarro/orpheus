@@ -1070,6 +1070,55 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         }
     }
 
+    /// Free the clusters from `c` on whose entries lie in one sector of the
+    /// FAT (exFAT: of the bitmap, and of the FAT if there is a chain), and
+    /// write it. `left`: how many there are in one piece, or 0 for a chain.
+    /// Returns where to go on.
+    ///
+    /// A cluster that is free already ends it (a damaged chain; a loop comes
+    /// back to one): it is not this file's.
+    pub(crate) async fn free_sector(
+        &mut self,
+        mut c: u32,
+        mut left: u32,
+    ) -> Result<Option<(u32, u32)>, D::Error> {
+        let chain = left == 0;
+        let of = |v: &Self, c: u32| {
+            let map = if v.g.is_exfat() { v.g.bitmap_start + (c.saturating_sub(2)) / 4096 } else { 0 };
+            (map, if chain { v.fat_sector(c) } else { 0 })
+        };
+        let (start, here) = (c, of(self, c));
+        let next = loop {
+            if !self.g.valid_cluster(c) {
+                return Err(Error::Corrupt);
+            }
+            let next = if chain {
+                self.fat_get(c).await?
+            } else {
+                left -= 1;
+                if left > 0 { Link::Next(c.wrapping_add(1)) } else { Link::End }
+            };
+            if matches!(next, Link::Free | Link::Bad) || self.g.is_exfat() && !self.bitmap_get(c).await? {
+                return Err(Error::Corrupt);
+            }
+            self.release_cluster(c).await?;
+            let Link::Next(k) = next else { break None };
+            c = k;
+            if of(self, c) != here {
+                break Some((c, left));
+            }
+        };
+        // As `free_chain`: a cluster known to be free.
+        self.next_free = start;
+        self.fsinfo_dirty = true;
+        if self.g.is_exfat() {
+            self.cache.flush_range(&mut self.dev, here.0, 1).await?;
+        } else {
+            self.fat_sync(start).await?;
+        }
+        Ok(next)
+    }
+
     /// Zero a cluster on the device (direct writes).
     pub(crate) async fn zero_cluster(&mut self, c: u32, skip_first: bool) -> Result<(), D::Error> {
         let lba = self.g.cluster_lba(c);

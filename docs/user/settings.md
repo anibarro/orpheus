@@ -58,6 +58,10 @@ Each stops the music first.
   player makes them again. Your files stay.
 * **Check card**: reads the whole card, changes nothing, and reports any
   problems (then check the card on a computer).
+  The space of a long file is given back over some seconds after it was
+  deleted. If the player is switched off, or connected as a USB drive,
+  before that is done, the rest of the space stays taken: a card check on
+  a computer gives it back. No file is harmed.
 * **Format card…**: **erases everything on the card** (it asks first);
   FAT32 up to 32 GB, exFAT above. Settings and Authenticator accounts
   stay.

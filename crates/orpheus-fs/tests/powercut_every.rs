@@ -29,7 +29,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use check::{Found, Node, check};
 use common::*;
 use orpheus_fs::host::{HostError, OverlayDisk, block_on};
-use orpheus_fs::{BlockDevice, CacheSlot, DirEntry, Error, MountOptions, OpenMode, Save, Sector, Volume};
+use orpheus_fs::{
+    BlockDevice, CacheSlot, DirEntry, Error, MountOptions, OpenMode, Removal, Save, Sector, Volume,
+};
 
 /// A card that remembers its writes.
 struct Log {
@@ -583,6 +585,21 @@ fn everything(s: &mut Script<'_, '_>) {
     s.step("remove and write into its place", async |v| {
         v.remove("/keep/after.bin").await?;
         add(v, "/successor.bin", 16, 100 * cl).await
+    });
+    s.step("two more, in many pieces", async |v| braid(v, "/long a.bin", "/long b.bin", 40, 40).await);
+    s.step("remove in steps, other work between them", async |v| {
+        // The space given back is taken again before the rest is free, and
+        // the second removal starts while that file is new.
+        for (path, new) in [("/long a.bin", "/between 1.bin"), ("/long b.bin", "/between 2.bin")] {
+            let (mut r, mut n) = (Removal::START, 0);
+            while !v.remove_step(&mut r, path).await? {
+                n += 1;
+                if n == 2 {
+                    add(v, new, 41, 30 * cl).await?;
+                }
+            }
+        }
+        Ok(())
     });
     s.step("remove a tree", async |v| {
         let (mut buf, mut e) = ([0; 256], DirEntry::new());

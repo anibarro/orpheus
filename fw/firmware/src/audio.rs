@@ -4219,7 +4219,7 @@ async fn load_state(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut
 async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) {
     srv.play_req(PlayReq::Cmd(Command::Stop));
     #[cfg(feature = "playlists")]
-    Apart(crate::playlists::finish(vol, srv, scratch)).await;
+    Apart(crate::playlists::finish(vol, srv, scratch, true)).await;
     Apart(save_store(vol, srv, scratch)).await;
     if crate::drain::due() {
         drain_flush(vol, scratch).await;
@@ -4339,7 +4339,7 @@ async fn request_flow(
             // `SHUT_DOWN` lets the power go.
             srv.feed(Event::Shutdown);
             #[cfg(feature = "playlists")]
-            Apart(crate::playlists::finish(vol, srv, arena)).await;
+            Apart(crate::playlists::finish(vol, srv, arena, false)).await;
             Apart(save_store(vol, srv, arena)).await;
             // The battery log's last rows (the UI ended it), the steps.
             drain_flush(vol, arena).await;

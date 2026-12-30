@@ -107,43 +107,53 @@ impl<D: BlockDevice> Volume<'_, D> {
         buf: &mut [u8],
         e: &mut DirEntry,
     ) -> Result<u32, D::Error> {
+        let mut files = 0;
+        while let Some(n) = self.remove_tree_step(path, buf, e).await? {
+            files += n;
+        }
+        Ok(files)
+    }
+
+    /// One step of [`Volume::remove_tree`]: one file or one empty folder
+    /// less (the files: 0 or 1); `None` when `path` is gone. Nothing is kept
+    /// between the steps: each goes down from `path` again.
+    pub async fn remove_tree_step(
+        &mut self,
+        path: &str,
+        buf: &mut [u8],
+        e: &mut DirEntry,
+    ) -> Result<Option<u32>, D::Error> {
         let top = path.trim_end_matches('/').len();
         let Some(b) = buf.get_mut(..top) else { return Err(Error::NameTooLong) };
         b.copy_from_slice(&path.as_bytes()[..top]);
         let mut len = top;
-        let mut files = 0u32;
         loop {
             let here = as_str(buf, len)?;
             let first = match self.open_dir(here).await {
                 Ok(mut cur) => self.read_dir(&mut cur, e).await?,
-                Err(Error::NotFound) if len == top => return Ok(files),
+                Err(Error::NotFound) if len == top => return Ok(None),
                 Err(Error::NotADirectory) => {
                     // A file (only `path` itself can be one here).
                     self.remove(here).await?;
-                    return Ok(files + 1);
+                    return Ok(Some(1));
                 }
                 Err(x) => return Err(x),
             };
-            if first {
-                let name = e.name().as_bytes();
-                let end = len + 1 + name.len();
-                let Some(slot) = buf.get_mut(len..end) else { return Err(Error::NameTooLong) };
-                slot[0] = b'/';
-                slot[1..].copy_from_slice(name);
-                if e.is_dir() {
-                    len = end;
-                } else {
-                    self.remove(as_str(buf, end)?).await?;
-                    files += 1;
-                }
-                continue;
+            if !first {
+                // Empty.
+                self.remove(here).await?;
+                return Ok(Some(0));
             }
-            // Empty: remove it and go back up.
-            self.remove(here).await?;
-            if len == top {
-                return Ok(files);
+            let name = e.name().as_bytes();
+            let end = len + 1 + name.len();
+            let Some(slot) = buf.get_mut(len..end) else { return Err(Error::NameTooLong) };
+            slot[0] = b'/';
+            slot[1..].copy_from_slice(name);
+            if !e.is_dir() {
+                self.remove(as_str(buf, end)?).await?;
+                return Ok(Some(1));
             }
-            len = buf[..len].iter().rposition(|&c| c == b'/').unwrap_or(0);
+            len = end;
         }
     }
 }

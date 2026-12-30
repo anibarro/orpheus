@@ -9,7 +9,9 @@ mod common;
 use check::check;
 use common::*;
 use orpheus_fs::host::{HostError, block_on};
-use orpheus_fs::{BlockDevice, CacheSlot, Error, MountOptions, OpenMode, REMEMBERED, Save, Sector, Volume};
+use orpheus_fs::{
+    BlockDevice, CacheSlot, DirEntry, Error, MountOptions, OpenMode, REMEMBERED, Save, Sector, Volume,
+};
 
 /// A card that refuses writes: from number `from` on, `n` of them.
 struct Refuses {
@@ -420,5 +422,57 @@ fn what_a_save_costs() {
             println!("{name}, {what}: {} ({}), {} ({}), {most}", old.0, old.1, new.0, new.1);
             assert!(most <= 2, "{name}, {what}: {most} writes in a step");
         }
+    }
+}
+
+/// Bug (found by reading, 2026-12-26, before the player could rename): a
+/// song that plays is renamed, a new file takes its old entry and is saved
+/// anew: the song's handle was refused and it ended there. The handle
+/// follows the rename now, and only the renamed file's does.
+#[test]
+fn regress_a_renamed_open_file_was_refused_for_another_ones_save() {
+    for fmt in FMTS {
+        let img = card(fmt, "follow");
+        with(&img, 8, async |v| {
+            for follow in [false, true] {
+                let (old, new) =
+                    if follow { ("/d/new.bin", "/d/again.bin") } else { ("/d/other.bin", "/d/new.bin") };
+                let data = text(9_000, 9_000);
+                let mut f = v.open(old, OpenMode::Read).await.unwrap();
+                let mut some = v.open("/d/some.bin", OpenMode::Read).await.unwrap();
+                let mut b = vec![0; 4_000];
+                v.read_exact_or_eof(&mut f, &mut b).await.unwrap();
+                v.rename(old, new).await.unwrap();
+                if follow {
+                    let mut e = DirEntry::new();
+                    v.stat(new, &mut e).await.unwrap();
+                    let m = v.moved(&e);
+                    v.follow(&mut f, &m);
+                    v.follow(&mut some, &m);
+                }
+                // The old entry's next file, and its next content.
+                v.save(old, b"first").await.unwrap();
+                v.save(old, &text(3, 700)).await.unwrap();
+                let mut rest = vec![0; 5_000];
+                let r = v.read_exact_or_eof(&mut f, &mut rest).await;
+                if follow {
+                    assert_eq!(r.unwrap(), 5_000, "{}", fmt.label());
+                    assert_eq!([b, rest].concat(), data);
+                } else {
+                    // (What a handle that does not follow comes to.)
+                    assert!(matches!(r, Err(Error::NotFound)), "{}: {r:?}", fmt.label());
+                    v.remove(old).await.unwrap();
+                }
+                let mut b = vec![0; 2_068];
+                v.read_exact_or_eof(&mut some, &mut b).await.unwrap();
+                assert_eq!(b, text(2_068, 2_068), "another file's handle");
+                // Its own content replaced: refused as ever.
+                if follow {
+                    v.save(new, b"gone").await.unwrap();
+                    f.set_position(0);
+                    assert!(matches!(v.read_exact_or_eof(&mut f, &mut b).await, Err(Error::NotFound)));
+                }
+            }
+        });
     }
 }

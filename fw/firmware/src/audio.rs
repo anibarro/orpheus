@@ -693,11 +693,14 @@ const SEED_US: [u32; KINDS] = [
     15_000,
     20_000,
     40_000,
+    // lyrics (`crate::lyrics`): 16 folder entries, or a page (2 to 20 reads
+    // of 512 bytes), or a file's tags (at most 16 reads, 12 KiB)
+    20_000,
     // requests: browse, want, text, queue-win, release, image, picture,
     // lib-list, rebuild, drain, sensor, alert, otp, delete, update, games
     // (its first piece, as `job:games`), books (a wake-up while playing),
     // care (only noted for the idle loop while playing), lists (noted: the
-    // work is `job:l…`)
+    // work is `job:l…`), lyrics (noted)
     10_000,
     15_000,
     15_000,
@@ -714,6 +717,7 @@ const SEED_US: [u32; KINDS] = [
     30_000,
     30_000,
     15_000,
+    1_000,
     1_000,
     1_000,
     1_000,
@@ -1019,6 +1023,22 @@ pub(crate) struct Next {
     title: media::Name,
 }
 
+/// The file renamed last, for the handles of the files that play (card
+/// task only): they take it in the pass after the rename. All zero at first
+/// (`.bss`; a `None` would be 16 resident bytes).
+#[cfg(feature = "names")]
+static MOVED: critical_section::Mutex<core::cell::Cell<orpheus_fs::Moved>> =
+    critical_section::Mutex::new(core::cell::Cell::new(orpheus_fs::Moved::NONE));
+#[cfg(feature = "names")]
+static MOVED_NOW: AtomicBool = AtomicBool::new(false);
+
+/// `m` was renamed.
+#[cfg(feature = "names")]
+pub(crate) fn file_moved(m: orpheus_fs::Moved) {
+    critical_section::with(|cs| MOVED.borrow(cs).set(m));
+    MOVED_NOW.store(true, Ordering::Relaxed);
+}
+
 impl ByteSource for Ring {
     fn peek(&self, n: usize) -> Option<(&[u8], &[u8])> {
         self.s.peek(n)
@@ -1053,6 +1073,9 @@ impl Ring {
     pub(crate) fn reset(&mut self, len: u64) {
         self.s.reset(Some(len));
         self.cancel_next();
+        // Its handle is newer than any rename.
+        #[cfg(feature = "names")]
+        MOVED_NOW.store(false, Ordering::Relaxed);
         self.shown = None;
     }
 
@@ -1099,11 +1122,27 @@ impl Ring {
         }
     }
 
+    /// A file was renamed since the last pass: if it is one of these, its
+    /// handle goes to the new entry ([`Volume::follow`]).
+    #[cfg(feature = "names")]
+    fn follow(&mut self, vol: &Volume<'static, Card>) {
+        if !MOVED_NOW.load(Ordering::Relaxed) {
+            return;
+        }
+        MOVED_NOW.store(false, Ordering::Relaxed);
+        let m = critical_section::with(|cs| MOVED.borrow(cs).get());
+        for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
+            vol.follow(f, &m);
+        }
+    }
+
     /// Paused: the files stay readable however many others are saved
     /// meanwhile (`Volume::keep`; one that is gone is found when read).
     #[cold]
     #[inline(never)]
     fn keep(&mut self, vol: &Volume<'static, Card>) {
+        #[cfg(feature = "names")]
+        self.follow(vol);
         for f in [&mut self.file, &mut self.next_file].into_iter().flatten() {
             let _ = vol.keep(f);
         }
@@ -1124,6 +1163,8 @@ impl Ring {
         mut f: Option<&mut File>,
         next: bool,
     ) -> bool {
+        #[cfg(feature = "names")]
+        self.follow(vol);
         let mut any = false;
         loop {
             let Ring { s, file: own, next_file, .. } = self;
@@ -1743,7 +1784,8 @@ fn publish_card(vol: &Volume<'static, Card>) {
 
 /// The card's free space for Card info: counted once after a mount (exFAT:
 /// the allocation bitmap, about 240 KB for 238 GB; FAT32: FSINFO, else one
-/// scan of the FAT), then kept by the volume as files grow or go.
+/// scan of the FAT; after a power cut FSINFO's until the idle loop has counted
+/// again), then kept by the volume as files grow or go.
 async fn count_free(vol: &mut Volume<'static, Card>) {
     if let Ok(b) = vol.free_bytes().await {
         let mib = u32::try_from(b >> 20).unwrap_or(crate::state::FREE_UNKNOWN - 1);
@@ -4025,9 +4067,8 @@ pub(crate) async fn drain_flush_rows(vol: &mut Volume<'static, Card>, buf: &mut 
     let mut path = [0u8; 64];
     let Some((n, rows, pl)) = crate::drain::begin_write(buf, &mut path) else { return };
     let ok = match path.get(..pl).map(core::str::from_utf8) {
-        Some(Ok(p)) => match vol.open(p, OpenMode::Create).await {
+        Some(Ok(p)) => match vol.open_append(p).await {
             Ok(mut f) => {
-                f.set_position(f.size());
                 let wrote = vol.write(&mut f, buf.get(..n).unwrap_or(&[])).await.is_ok();
                 vol.close(f).await.is_ok() && wrote && vol.flush().await.is_ok()
             }
@@ -4104,9 +4145,8 @@ async fn trace_write(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
     let mut path = [0u8; 48];
     let Some((n, pl)) = crate::sensor::begin_trace_write(buf, &mut path) else { return };
     if let Some(Ok(p)) = path.get(..pl).map(core::str::from_utf8)
-        && let Ok(mut f) = vol.open(p, OpenMode::Create).await
+        && let Ok(mut f) = vol.open_append(p).await
     {
-        f.set_position(f.size());
         let _ = vol.write(&mut f, buf.get(..n).unwrap_or(&[])).await;
         let _ = vol.close(f).await;
         let _ = vol.flush().await;
@@ -4118,19 +4158,30 @@ async fn trace_write(vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
 pub(crate) use orpheus_dsp::alert::Beeps;
 use orpheus_dsp::alert::SINE;
 
+/// The DAC for an alert, its DMA stopped or (`runs`) already playing at the
+/// rate it has: sets the sample rate and returns it; the volume is as the user
+/// left it. The one place for both sounds of an alert, the idle loop's
+/// ([`alert_tone`]) and the one beside a recording (`alarm::Sound`): a level of
+/// its own is set here, and taken back at the end of `alert_tone` and in
+/// `Sound::stop`.
+fn alert_dac(runs: bool) -> u32 {
+    let rate = match RATE.load(Ordering::Relaxed) {
+        0 => 44_100,
+        r => r,
+    };
+    if !runs {
+        dac::set_rate(rate);
+    }
+    rate
+}
+
 /// The alert (UI-5d): four 100 ms beeps of 2 kHz, 100 ms apart, every
 /// 1.2 s, at the current volume, while [`ALERT`] is set and nothing waits
 /// for the card task (it comes back to sound on). At most a minute (the
 /// UI ends the ringing then).
 #[inline(never)]
 async fn alert_tone(out: &mut PcmOut) {
-    let rate = match RATE.load(Ordering::Relaxed) {
-        0 => 44_100,
-        r => r,
-    };
-    if !out.running {
-        dac::set_rate(rate);
-    }
+    let rate = alert_dac(out.running);
     let mut beeps = Beeps::new(rate);
     let t0 = time::now_us();
     while ALERT.load(Ordering::Relaxed) && !work_waiting() && time::now_us() - t0 < 61_000_000 {
@@ -4238,7 +4289,7 @@ async fn load_state(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &mut
 async fn hand_over(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: &mut [u8]) {
     srv.play_req(PlayReq::Cmd(Command::Stop));
     #[cfg(feature = "playlists")]
-    Apart(crate::playlists::finish(vol, srv, scratch)).await;
+    Apart(crate::playlists::finish(vol, srv, scratch, true)).await;
     Apart(name_queue(vol, srv, false)).await;
     Apart(save_store(vol, srv, scratch)).await;
     if crate::drain::due() {
@@ -4359,7 +4410,7 @@ async fn request_flow(
             // `SHUT_DOWN` lets the power go.
             srv.feed(Event::Shutdown);
             #[cfg(feature = "playlists")]
-            Apart(crate::playlists::finish(vol, srv, arena)).await;
+            Apart(crate::playlists::finish(vol, srv, arena, false)).await;
             Apart(name_queue(vol, srv, false)).await;
             Apart(save_store(vol, srv, arena)).await;
             // The battery log's last rows (the UI ended it), the steps.
@@ -4856,8 +4907,7 @@ async fn run_mode(
     match what {
         Idle::Play(_) => {}
         Idle::Tape(cfg, khz) => {
-            let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)));
-            Apart(alarm::beside(tape)).await;
+            Apart(tape_mode(v, ring, arena, srv, cfg, khz)).await;
         }
         #[cfg(feature = "seq")]
         Idle::Seq => Apart(seq::run(v, srv, ring, arena)).await,
@@ -4968,6 +5018,26 @@ async fn resume_at_start(srv: &mut Server) {
     }
 }
 
+/// The radio's tape, with the stream ring's memory (empty: nothing plays) as
+/// the recorder's. Not in the task's own poll: that runs at every half of
+/// playback (`play-pcm` of hot.toml).
+async fn tape_mode(
+    vol: &mut Volume<'static, Card>,
+    ring: &mut Ring,
+    arena: &mut [u8],
+    srv: &mut Server,
+    cfg: orpheus_tape::Config,
+    khz: u32,
+) {
+    let mem = ring.s.take_buf();
+    if let Some(all) = pool::join(mem, arena) {
+        let (lap, all) = all.split_at_mut(alarm::LAP_BYTES);
+        let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(vol, all, srv, cfg, khz)));
+        Apart(alarm::beside(tape, lap)).await;
+    }
+    ring.s = StreamRing::new(mem);
+}
+
 /// The idle loop: requests, developer commands and background work until a
 /// player request or a card hand-over (for the task).
 #[allow(clippy::too_many_lines)]
@@ -5059,6 +5129,14 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             if crate::library::wait_ms(srv) == Some(0) && !srv.wants_build() && !work_waiting() && !speaking {
                 Apart(crate::library::slot(vol, srv, arena)).await;
             }
+            // Free space again after a power cut (FAT32), last of all: a
+            // piece a pass, 2,048 clusters.
+            if vol.count_due() && !work_waiting() && !speaking {
+                // (An error: with the next request, or the next mount.)
+                if matches!(vol.count_step(16).await, Ok(done) if !done || !vol.count_due()) {
+                    continue;
+                }
+            }
             // Player requests and the recorder's (AU-13) share the third
             // arm.
             let next = select3(
@@ -5144,24 +5222,15 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 return Idle::SoundCard;
             }
             Either3::Third(Either::Second(c)) => {
-                // Recording (AU-13): the arena is the recorder's until it
-                // is done.
-                #[cfg(not(feature = "voice-rec"))]
-                {
-                    let rec = core::pin::pin!(Apart(crate::rec::run(vol, arena, c)));
-                    Apart(alarm::beside(rec)).await;
+                // Recording (AU-13): the arena and the stream ring's memory
+                // (empty: nothing plays) are the recorder's until it is done.
+                let mem = ring.s.take_buf();
+                if let Some(all) = pool::join(mem, arena) {
+                    let (lap, all) = all.split_at_mut(alarm::LAP_BYTES);
+                    let rec = core::pin::pin!(Apart(crate::rec::run(vol, all, c)));
+                    Apart(alarm::beside(rec, lap)).await;
                 }
-                // With pre-record it needs the stream ring's memory too
-                // (empty: nothing plays).
-                #[cfg(feature = "voice-rec")]
-                {
-                    let mem = ring.s.take_buf();
-                    if let Some(all) = pool::join(mem, arena) {
-                        let rec = core::pin::pin!(Apart(crate::rec::run(vol, all, c)));
-                        Apart(alarm::beside(rec)).await;
-                    }
-                    ring.s = StreamRing::new(mem);
-                }
+                ring.s = StreamRing::new(mem);
                 continue;
             }
         };

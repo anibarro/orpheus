@@ -96,7 +96,8 @@ fn a_new_list_and_an_old_one_take_tracks() {
     run(&mut s, "menu down*4 ok wait:100 expect-screen:MusicLibrary");
     // New playlist, Favourites, Mix.
     assert_eq!(rows(&s), ["Mix"]);
-    run(&mut s, "ok wait:100 expect-screen:Files");
+    // No name typed: it gets a number.
+    run(&mut s, "ok wait:100 expect-screen:Names hold:ok wait:100 expect-screen:Files");
     assert_eq!(happened(&s, playlist_event::ADDED), 1);
     // (Row 1 is the first song's lyrics.)
     run(&mut s, "down*2 menu down*4 ok wait:100");
@@ -214,7 +215,7 @@ fn regress_delete_takes_the_song_the_question_named() {
 /// where the listing can change (sorted, a file gone) under the question.
 #[test]
 fn regress_delete_in_files_takes_the_file_the_question_named() {
-    let mut s = sim("next ok down*2 ok down*2 ok ok wait:100 down*2 menu down*6 ok wait:50");
+    let mut s = sim("next ok down*2 ok down*2 ok ok wait:100 down*2 menu down*7 ok wait:50");
     let (first, asked) = (s.sys.entry(0).expect("a file"), s.sys.entry(2).expect("a file"));
     let (above, name) = (first.file, asked.name.to_string());
     assert!(s.sys.file_op(FileOp::Delete(above)));

@@ -27,10 +27,9 @@ use core::task::{Context, Poll};
 
 use orpheus_apps::browse::{EntryKind, FileRef, is_audio_name, natural_cmp};
 use orpheus_apps::services::{LibList, Listing, Pick, playlist, playlist_event};
-use orpheus_fs::{DirEntry, Locator, OpenMode};
+use orpheus_fs::{DirEntry, Locator};
 use orpheus_index::card::spin;
 use orpheus_library::List;
-use orpheus_meta::text::CodePage;
 use orpheus_player::queue::{Edit, Item};
 use orpheus_playlist::desk::{self, Config, Desk, Did, From, Outcome, Shelf, Show, To, Work};
 
@@ -81,10 +80,7 @@ fn config() -> Config {
         new_name: "Playlist",
         guard: Some("/.orpheus"),
         free: !test,
-        code_page: match library::CODE_PAGE.load(Ordering::Relaxed) {
-            2 => CodePage::Windows1251,
-            _ => CodePage::Windows1252,
-        },
+        code_page: library::code_page(),
         audio: is_audio_name,
         order: natural_cmp,
         left,
@@ -133,6 +129,12 @@ pub enum Ask {
     Folder(FileRef),
     /// [`set_test`].
     Test(bool),
+    /// The present name of what [`NAMING`] is about, if it may change.
+    #[cfg(feature = "names")]
+    Look,
+    /// The name typed there.
+    #[cfg(feature = "names")]
+    Name,
 }
 
 fn loc(f: FileRef) -> Locator {
@@ -161,6 +163,13 @@ pub fn mounted(vol: &Vol) {
             place: None,
             first: 0,
         });
+        // What was asked of the card before is lost.
+        #[cfg(feature = "names")]
+        if names::lost()
+            && let Some(Some(s)) = state()
+        {
+            s.tell = playlist_event::NAME_FAILED as u8;
+        }
     }
 }
 
@@ -276,6 +285,21 @@ pub fn ask(vol: &Vol, a: Ask) {
             return;
         }
         Ask::Test(_) | Ask::Folder(_) => return,
+        #[cfg(feature = "names")]
+        Ask::Look | Ask::Name if s.desk.acting() => {
+            names::done();
+            s.tell = playlist_event::NAME_FAILED as u8;
+            return;
+        }
+        #[cfg(feature = "names")]
+        Ask::Look | Ask::Name => match names::action(s, matches!(a, Ask::Name)) {
+            Some(x) => x,
+            None => {
+                names::done();
+                s.tell = playlist_event::NAME_FAILED as u8;
+                return;
+            }
+        },
         _ if s.desk.acting() => {
             s.tell = playlist_event::FAILED as u8;
             return;
@@ -308,12 +332,12 @@ pub fn busy() -> bool {
 }
 
 /// The next step's chore kind after `media::JOB_LISTS`: a read, a write,
-/// the lists' folder made.
+/// a folder made or a name changed.
 #[must_use]
 pub fn kind() -> usize {
     match state() {
         Some(Some(s)) if s.gone.is_some() => 1,
-        Some(Some(s)) if s.desk.makes_folder() => 2,
+        Some(Some(s)) if s.desk.alone() => 2,
         Some(Some(s)) => usize::from(s.desk.writes()),
         _ => 0,
     }
@@ -365,6 +389,10 @@ impl Shelf for Rows {
             }
         });
     }
+    #[cfg(feature = "names")]
+    fn name(&mut self, path: &mut orpheus_playlist::Path) -> bool {
+        names::typed(path)
+    }
 }
 
 /// One step of the desk in a frame of its own (as the library's sessions:
@@ -378,6 +406,11 @@ fn step_now(vol: &mut Vol, cx: &mut Context<'_>, s: &mut State, w: &mut Work, tr
     let did = s.desk.step(vol, cx.waker(), &mut e, w, &cfg, &mut rows);
     if let Did::Track(l) = did {
         NAME.store(name_at(vol, cx, l, &mut e), Ordering::Relaxed);
+    }
+    #[cfg(feature = "names")]
+    if let Did::Done(Outcome::Renamed { folder: false, .. }) = did {
+        // (The desk has just been at the new entry.)
+        crate::audio::file_moved(vol.moved(&e));
     }
     did
 }
@@ -500,6 +533,8 @@ async fn step_as(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], mine: bool) ->
         }
         Did::Done(o) => {
             s.tell = match o {
+                #[cfg(feature = "names")]
+                o if names::list_named() => names::listed(o),
                 Outcome::Taken { .. } => 0,
                 Outcome::Added { list: desk::FAVOURITES, .. } => playlist_event::FAVOURITE,
                 Outcome::Added { .. } => playlist_event::ADDED,
@@ -513,6 +548,10 @@ async fn step_as(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], mine: bool) ->
                 }
                 Outcome::Nothing => playlist_event::NOTHING,
                 Outcome::Failed => playlist_event::FAILED,
+                #[cfg(feature = "names")]
+                o => names::answered(srv, s, w, vol.serial(), o),
+                #[cfg(not(feature = "names"))]
+                _ => playlist_event::FAILED,
             } as u8;
         }
         Did::Idle | Did::More => {}
@@ -557,7 +596,7 @@ pub async fn queue(
     start: Option<u32>,
 ) -> Option<(u32, Option<u32>)> {
     // What was asked for before is finished first.
-    finish(vol, srv, mem).await;
+    finish(vol, srv, mem, false).await;
     act(From::Around(id, start.unwrap_or(0)), To::Queue);
     let mut n = 0usize;
     loop {
@@ -593,10 +632,11 @@ async fn rest(took_us: u32) {
 }
 
 /// Finish what is being changed on the card (before the card or the power
-/// goes, before a list plays).
-pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8]) {
+/// goes, before a list plays). `free`: a deleted file's space too, in the
+/// same time; not at power-off, which waits for nobody's space.
+pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], free: bool) {
     let t0 = crate::audio::now32();
-    while matches!(state(), Some(Some(s)) if s.desk.acting() || s.gone.is_some())
+    while matches!(state(), Some(Some(s)) if s.desk.acting() || s.gone.is_some() || free && s.desk.freeing())
         && crate::audio::now32().wrapping_sub(t0) < FINISH_US
     {
         if media::PLAY.is_full() {
@@ -614,9 +654,225 @@ fn journal(vol: &mut Vol, cx: &mut Context<'_>, l: Locator, hash: u32) {
     use orpheus_library::journal;
     let mut b = [0u8; journal::FIXED];
     let n = journal::Row::remove(l, hash).encode(&mut b);
-    if let Ok(mut j) = spin(cx, vol.open(journal::PATH, OpenMode::Create)) {
-        j.set_position(j.size());
+    if let Ok(mut j) = spin(cx, vol.open_append(journal::PATH)) {
         let _ = spin(cx, vol.write(&mut j, &b[..n]));
         let _ = spin(cx, vol.close(j));
+    }
+}
+
+/// Names typed on the player (TXT-1): the one that is being typed, in turn
+/// the UI's and the card task's.
+#[cfg(feature = "names")]
+pub mod names {
+    use core::cell::UnsafeCell;
+    use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+
+    use orpheus_apps::browse::{FileRef, is_audio_name};
+    use orpheus_apps::names::{NameState, NameWhat, Naming};
+    use orpheus_apps::services::playlist_event as ev;
+    use orpheus_fs::Locator;
+    use orpheus_player::TrackRef;
+    use orpheus_playlist::Path;
+    use orpheus_playlist::desk::{From, NEW as NEW_LIST, Outcome, To, Work};
+    use orpheus_playlist::names::Why;
+
+    use super::{Ask, State, loc};
+    use crate::media::{self, Server};
+
+    struct Shared(UnsafeCell<Naming>);
+    // SAFETY: `TURN` says whose it is; see there.
+    unsafe impl Sync for Shared {}
+    static NAMING: Shared = Shared(UnsafeCell::new(Naming::NEW));
+
+    /// Whose [`NAMING`] is. The UI gives it away with a request (`READ`: both
+    /// read; `WRITE`: the card task's alone) and takes it back with the
+    /// answer's event; the card task is through with it from `BACK` on.
+    static TURN: AtomicU8 = AtomicU8::new(UI);
+    const UI: u8 = 0;
+    const READ: u8 = 1;
+    const WRITE: u8 = 2;
+    const BACK: u8 = 3;
+
+    /// The new entry of what was named.
+    static NEW: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+    /// (In flash.)
+    static NOTHING: Naming = Naming::NEW;
+
+    // ------------------------------------------------------------- the UI
+
+    pub fn naming() -> &'static Naming {
+        if TURN.load(Ordering::Acquire) == WRITE {
+            return &NOTHING;
+        }
+        // SAFETY: the UI task calls this and keeps the reference for one
+        // event or frame, in which it calls nothing that gives the turn
+        // away. Only it writes at `UI`, the card task only at `WRITE`.
+        unsafe { &*NAMING.0.get() }
+    }
+
+    pub fn naming_mut() -> Option<&'static mut Naming> {
+        // SAFETY: the UI's turn: the card task does not look at it, and the
+        // UI task holds one reference at a time (`Fw` lends it).
+        (TURN.load(Ordering::Acquire) == UI).then(|| unsafe { &mut *NAMING.0.get() })
+    }
+
+    fn ask(turn: u8, a: Ask, state: NameState) -> bool {
+        TURN.store(turn, Ordering::Release);
+        if media::try_request(media::Req::Lists(a)) {
+            return true;
+        }
+        TURN.store(UI, Ordering::Release);
+        if let Some(n) = naming_mut() {
+            n.state = state;
+        }
+        false
+    }
+
+    #[inline(never)]
+    pub fn begin(what: NameWhat, at: FileRef) -> bool {
+        let Some(n) = naming_mut() else { return false };
+        n.begin(what, at);
+        if what == NameWhat::NewList {
+            return true;
+        }
+        ask(WRITE, Ask::Look, NameState::Idle)
+    }
+
+    pub fn go() -> bool {
+        let Some(n) = naming_mut() else { return false };
+        n.state = NameState::Busy;
+        ask(READ, Ask::Name, NameState::Typing)
+    }
+
+    /// The UI hears of `playlist_event` `value`; `false`: not a name's, or
+    /// one that was answered before.
+    #[inline(never)]
+    pub fn heard(value: u32) -> bool {
+        if TURN.load(Ordering::Acquire) != BACK {
+            return false;
+        }
+        TURN.store(UI, Ordering::Release);
+        let Some(n) = naming_mut() else { return false };
+        n.state = match value {
+            ev::RENAMED | ev::FOLDER_MADE | ev::ADDED => NameState::Done,
+            ev::NAME_READY | ev::NAME_EXISTS => NameState::Typing,
+            ev::NAME_FAILED if n.state == NameState::Busy => NameState::Typing,
+            _ => NameState::Idle,
+        };
+        n.new = FileRef { dir: NEW[0].load(Ordering::Relaxed), index: NEW[1].load(Ordering::Relaxed) };
+        true
+    }
+
+    // ------------------------------------------------------ the card task
+
+    /// The card task is through with it; the event follows.
+    pub(super) fn done() {
+        TURN.store(BACK, Ordering::Release);
+    }
+
+    /// The card was mounted again: `true` if the UI waits for an answer.
+    pub(super) fn lost() -> bool {
+        let waits = TURN.load(Ordering::Acquire) != UI;
+        if waits {
+            done();
+        }
+        waits
+    }
+
+    /// What the desk does for [`Ask::Look`] or [`Ask::Name`].
+    /// `None`: nothing was given for the new list.
+    pub(super) fn action(s: &mut State, go: bool) -> Option<(From, To)> {
+        let n = naming_read();
+        let (what, at) = n.map_or((NameWhat::File, FileRef { dir: 0, index: 0 }), |n| (n.what, n.at));
+        Some(match (what, go) {
+            (NameWhat::NewList, _) => {
+                let p = s.held?;
+                (s.from(p), To::List(NEW_LIST))
+            }
+            (NameWhat::List, false) => (From::List(at.index), To::Look),
+            (NameWhat::List, true) => (From::List(at.index), To::Rename),
+            (NameWhat::NewFolder, false) => (From::In(at.dir), To::Look),
+            (NameWhat::NewFolder, true) => (From::In(at.dir), To::Make),
+            (_, false) => (From::File(loc(at)), To::Look),
+            (_, true) => (From::File(loc(at)), To::Rename),
+        })
+    }
+
+    /// A new list is being made under the name typed.
+    pub(super) fn list_named() -> bool {
+        naming_read().is_some_and(|n| n.what == NameWhat::NewList)
+    }
+
+    /// The desk is finished with it: the event for the UI.
+    pub(super) fn listed(o: Outcome) -> u32 {
+        done();
+        match o {
+            Outcome::Added { .. } => ev::ADDED,
+            Outcome::Nothing => ev::NOTHING,
+            Outcome::Exists => ev::NAME_EXISTS,
+            _ => ev::NAME_FAILED,
+        }
+    }
+
+    fn naming_read() -> Option<&'static Naming> {
+        // SAFETY: the UI does not write it in these turns, and nor does the
+        // card task while it has this reference.
+        matches!(TURN.load(Ordering::Acquire), READ | WRITE).then(|| unsafe { &*NAMING.0.get() })
+    }
+
+    /// The name typed, behind the folder in `path`.
+    pub(super) fn typed(path: &mut Path) -> bool {
+        naming_read().is_some_and(|n| !n.text().is_empty() && path.push(n.text()) && path.push_str(n.ext()))
+    }
+
+    /// The desk is finished with a name: the event for the UI.
+    #[inline(never)]
+    pub(super) fn answered(srv: &mut Server, s: &mut State, w: &Work, serial: u32, o: Outcome) -> u32 {
+        let event = match o {
+            Outcome::Look(None) => {
+                if TURN.load(Ordering::Acquire) != WRITE {
+                    return 0;
+                }
+                // SAFETY: the card task's turn, and its only reference.
+                let n = unsafe { &mut *NAMING.0.get() };
+                let name = w.b.name();
+                if n.what == NameWhat::NewFolder || n.old(name) {
+                    let songs = n.what == NameWhat::Folder || n.what == NameWhat::File && is_audio_name(name);
+                    n.listed = songs && s.desk.may_be_listed();
+                    ev::NAME_READY
+                } else {
+                    ev::NAME_LONG
+                }
+            }
+            Outcome::Look(Some(Why::Book)) => ev::NAME_BOOK,
+            Outcome::Look(Some(Why::ByName)) => ev::NAME_FOLDER,
+            Outcome::Renamed { from, to, folder } => {
+                // (A song's words go by its name.)
+                srv.lyrics.forget();
+                if !folder {
+                    let old = TrackRef::new(serial, from, w.b.name());
+                    srv.file_renamed(old, TrackRef::new(serial, to, w.a.name()));
+                    s.gone = Some((from, old.name_hash));
+                }
+                // The library finds it under its new name when idle.
+                crate::library::rebuild(srv);
+                new(to);
+                ev::RENAMED
+            }
+            Outcome::Made(l) => {
+                new(l);
+                ev::FOLDER_MADE
+            }
+            Outcome::Exists => ev::NAME_EXISTS,
+            _ => ev::NAME_FAILED,
+        };
+        done();
+        event
+    }
+
+    fn new(l: Locator) {
+        NEW[0].store(l.dir, Ordering::Relaxed);
+        NEW[1].store(l.index, Ordering::Relaxed);
     }
 }

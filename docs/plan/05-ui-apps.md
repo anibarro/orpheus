@@ -615,8 +615,11 @@ point of the change. Swapping two UI elements."
   folder gives its own files, in the order they are stored). The queue takes
   256 tracks; what does not fit is left out.
 * **Add to playlist…** lists New playlist, Favourites and the M3U lists. A
-  new list is called "Playlist 1", … (there is no text entry on the
-  player). The Favourites take a track once. The toast comes when the card
+  new list gets the name typed (TXT-1; `NameWhat::NewList`: nothing is asked
+  of the card first; a name that is taken changes nothing), without one
+  "Playlist 1", …. **Rename…** on a list in Playlists: it keeps its number,
+  so the focus stays on it. `Favourites.m3u8` keeps its name (`Desk::stays`),
+  and `.m3u8`, `.m3u` or `.pls` is fixed. The Favourites take a track once. The toast comes when the card
   has it ("Added to …", "Already in Favourites", "Could not be changed").
 * **All songs** is the last row of an artist's albums, when they are more
   than one.
@@ -630,8 +633,20 @@ point of the change. Swapping two UI elements."
   (04 §6.4). **Details** is in the menu too.
 * Entries added on the player carry no title of their own; lists show their
   file names.
-* Not built: fade around a skip, lyrics on the player (the simulator has
-  them), Rename… and New folder… (text entry). Speed and Levels: AU-6.
+* **Lyrics (GAPS-1, 2026-12-30).** `orpheus_library::lyrics` finds
+  `NAME.lrc` beside the file (16 folder entries a step; a folder without any
+  is remembered), else ID3 SYLT/USLT, `LYRICS`, `Lyrics` or `©lyr` in the tags;
+  only while the view is open. The screen gets a page of at most 1,408 bytes
+  (`orpheus_apps::lyrics`: about 30 rows around the position, sorted by time)
+  and asks for the next one when fewer than five rows follow. No index: a
+  text up to 8 KiB is read whole for each page, so its lines may be in any
+  order; a larger one is read on from near the position and taken to be in
+  order. Without times: rows by position / duration, from the first 8 KiB. The page lies
+  in the text viewer's window in the UI task, which the viewer fills again
+  when it comes back. Left out: `.kar` on the player (a second pass over the
+  MIDI file), Ogg files' tags, ID3 tags with unsynchronisation, SYLT in MPEG
+  frames.
+* Not built: fade around a skip. Rename… and New folder…: Files (§7.2). Speed and Levels: AU-6.
 
 **Acceptance**: every list reachable; 3000-entry lists scroll without stalls;
 track change by end-of-track and by Next keeps the display consistent; resume
@@ -665,6 +680,35 @@ A browser over the card. Directories first, then files, natural sort
   paging is immediate after the first visit (04-audio §"Directory index").
   First visit shows names in on-disk order immediately and re-sorts when the
   index is ready, keeping the focused item in place.
+
+**Names, as built** (TXT-1, 2026-12-26; not run on a player). Rename… (a
+file or folder; also in Music › Folders, Pictures and Recordings) and New folder… (Files):
+
+* The card is asked first (`desk::To::Look`): the full name (a row holds 80
+  bytes of it) or why it stays. Then the keyboard (§5.2, `Charset::FileName`),
+  with the extension fixed behind the text; the text lives in
+  `orpheus_apps::names::Naming` in the service, not in the screen.
+* What stays (`orpheus_playlist::names`): the folders the player finds by
+  name (`/Books`, `/DCIM`, `/Images`, `/IR`, `/Peripherals`, `/Photos`,
+  `/Pictures`, `/Playlists`, `/Recordings`, `/Recordings/Radio`), all in
+  `/.orpheus` and all in `/Books` (reading places go by the path). Nothing
+  while a recording or tape runs.
+* Songs and folders ask first, as playlists name files by path and will show
+  them as missing; not asked if the card is known to have no playlist.
+* A name that is taken changes nothing and the text stays. Another case of
+  the same name is allowed.
+* What follows a renamed file: the queue, the track that plays (its open
+  handle too, `Volume::follow`), the file read ahead, bookmarks, the resume
+  place and the automatic ones. The library drops the old entry at once and
+  finds the new one with its next update, when the player is idle.
+* What does not follow: playlists and `.cue` sheets that name the song (or a
+  folder on the way to it) call it missing; an `.lrc` file beside it needs
+  the new name too; "Recently added" may take it for a new song. Bookmarks,
+  queue and resume place go to the card at the next pause or track change, as
+  always: after a power loss before that they still have the old name, and
+  the song is missing there. A–B is kept.
+* The rename is `Volume::rename` (04 §6.6): the power may go at any write and
+  the file is there under the old name, the new one or both.
 
 **Acceptance**: 5000-entry directory opens to a usable list in < 300 ms and is
 fully sorted in < 3 s on the reference card; delete and rename update the list
@@ -1024,8 +1068,10 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   the tape's own, the capture's, the card loop's and each card step's —
   is built in place in an arena slot and polled in a frame of its own
   (the first version added 8.4 KB to the card task's `.bss` storage and
-  a 14.7 KB stack frame); the arena holds the 16 KiB capture ring, the
-  stage (the rest, ≥ 16 KiB), `Live`, `Card`, the encoder's buffers. The
+  a 14.7 KB stack frame); the capture ring is in SRAM3 (04 §5.2); the arena holds the
+  stage (the rest with the stream ring's memory: 48 KiB, which
+  bridge a pause of the card of 240 ms at 44.1 kHz; less with `voice-rec`,
+  whose capture ring is in the pool; 16 KiB and 30 ms before REC-FIX), `Live`, `Card`, the encoder's buffers. The
   UI reads the tape through the recorder's SRAM3 block (flag `TAPE`;
   `name` the song or a note's song). Developer: `tape start [format]
   [rate] [buffer]`, `tape stop|pause|resume|status|steps`. Deletes in
@@ -1107,7 +1153,8 @@ per role, defined in 06.
 * Files: `/Recordings/REC-YYYYMMDD-HHMMSS.ext` (`-2`… for a second file in
   the same second; `REC-0001.ext`… while the clock is not set). Radio tapes
   go to `/Recordings/Radio/` (§7.3.1); Recordings… lists both, newest first. The header is
-  rewritten every 10 s so a power loss costs at most 10 s.
+  rewritten every 10 s, the directory entry in between, so a power loss costs at
+  most 10 s and what waited for the card.
 * The key click is forced off while the microphone is live. Playback of other
   audio is stopped when recording starts.
 
@@ -1329,10 +1376,32 @@ card task, the same beeps come from a loop of 88 or 96 frames that the DAC's
 DMA repeats by itself (`audio::alarm`, `orpheus_dsp::alert`, REC-FIX
 2026-12-26; silent there before); the recording goes on, and `rec status` says
 `alarm=` 0 off, 1 pause, 2 beep (4 more: through the Monitor).
-Not built: the alarm actions resume music / radio preset and the volume
-ramp (beep only), persistence of the stopwatch across a restart, the
-alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
+Not built: the alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
 on").
+
+*GAPS-1 (2026-12-30):* the stopwatch goes on over a restart: each start, stop
+and reset writes the clock and the time shown (8 bytes, `orpheus_apps::kept`),
+and a running one is set forward by the clock, right to a second (the clock
+counts whole ones). Its laps are not kept. Setting the clock does not move
+it; without a valid clock it stands at the time of the last key.
+
+*GAPS-1, the alert's sound (2026-12-30):* `tools::ring`, once a UI loop,
+says what sounds and how loud, for the firmware and the simulator. Menu on the
+Alarm tab: Sound (beep, music where it stopped, the radio's last station; one
+each alarm), Alarm volume and Rising volume (also on the Timer tab: they are
+its too). The settings `0x0D45–0x0D4B` are packed into `0x0D3C`.
+
+* Level (`tools::loudness`): "As player" is the player's volume, at least 15 of
+  30; or a step 10 to 30. The volume limit bounds it. Rising begins at 5 and is
+  there after 30 s.
+* `Fw::alert_volume` alone sets it, for both loops that beep and for the music
+  or the radio: the DAC, the tuner's pair, and while it beeps the music's
+  amplifier gain (`orpheus_fm::Req::Alert`; the radio's is 1 of 7 at volume
+  1). After it everything is the user's again.
+* Music or the radio that does not sound within 6 s, or that plays or is being
+  recorded already: it beeps. OK, Back and Next stop what the alarm started.
+  Nobody there: after the minute it plays on, at the alarm's volume, which is
+  then the player's.
 
 ### 7.9 Authenticator
 
@@ -1385,6 +1454,10 @@ lockout timing; import parser fuzzed; codes roll over on the second.
 Present a file from the card to a computer as a disk or a CD-ROM, for booting
 installers and rescue systems (06-connectivity §"Disk and CD emulation").
 
+* As built (GAPS-1): the last three images are on the first page, with the
+  mode they were presented in (`orpheus_apps::kept`, one record of the
+  settings store). The place on the card is checked against the name: another
+  file there is refused as not found.
 * List of `.iso` and `.img` (and `.bin/.raw/.vhd` fixed) files found under
   `/Images` and the last-used locations, plus "Choose file…".
 * After choosing: Mode (CD-ROM for `.iso`, Removable disk otherwise; user can
@@ -1426,8 +1499,10 @@ As built (UI-7, 2026-12-26) many names are shorter, because the value
 beside them cut them until the row had the focus: Auto resume, Show clock,
 Auto off, If locked, Date (the format), Seek, On connect, Read-only card,
 Dev channel, Keyboard, Keypad digits, Then Enter, Key rate, Speed (of the
-speech), Auto gain, Tape settings…, Stride, Slide time. A focused row shows
-its value whole and scrolls the name.
+speech), Auto gain, Tape settings…, Stride, Slide time. *A label
+keeps at least half the row; a longer value beside it is cut, and moves in the
+focused row as titles do (2026-12-30; before, the focused row showed the value
+whole and left the label a quarter: "R…  United Sta…").*
 
 *As built (VER-13 follow-up, 2026-11-26):* Display › Brightness offers the
 stock firmware's levels 1–11, default 6, and writes the stock PWM4 duty of
@@ -2495,6 +2570,12 @@ BOOK-1 since 2026-11-27).** EPUB 2 and 3 convert into the same normalised stream
   spine fail to open. The library search reads an EPUB's title and author
   from its package document when the scratch is lent (else the file name,
   replaced by the package's title when the book is first converted).
+  (VER-2, 2026-12-30: a read of the book that fails is made up to three
+  times more; then the part has its note, also if the zip's directory
+  cannot be read as far as the part, and at the book's end if the package
+  document broke off. A table record that the card does not take or give
+  back ends the conversion, `Fail::Card`: nothing is kept as complete, the
+  next opening converts again.)
 * **The scratch**: `Shelf::needs_scratch()` says when; `step_with(…,
   Some(scratch))` lends it, unchanged, for every step while it says so. A
   deflated entry without it waits (`Book::waiting`, the reader shows

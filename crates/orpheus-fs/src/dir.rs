@@ -258,6 +258,22 @@ impl DirCursor {
     }
 }
 
+/// Where a [`Volume::remove_step`] is (two words).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Removal {
+    /// The clusters from here on are to be freed; [`Removal::START`]'s 0, or
+    /// 1: what waits in the cache goes to the card.
+    c: u32,
+    /// How many, in one piece; 0: a chain.
+    left: u32,
+}
+
+impl Removal {
+    /// Nothing is done yet.
+    pub const START: Removal = Removal { c: 0, left: 0 };
+    const FLUSH: Removal = Removal { c: 1, left: 0 };
+}
+
 /// Where a path walk in stretches is ([`Volume::walk_step`]; 56 bytes,
 /// `Copy`): keep it between the calls. [`PathWalk::START`] before the first.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2174,6 +2190,13 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
 
     /// Remove a file or an empty directory.
     pub async fn remove(&mut self, path: &str) -> Result<(), D::Error> {
+        let info = self.unname(path).await?;
+        self.free_entry_clusters(&info).await
+    }
+
+    /// The entry `path` of a file or an empty directory is gone from the
+    /// card; its clusters are still taken.
+    async fn unname(&mut self, path: &str) -> Result<EntryInfo, D::Error> {
         self.check_prefix(path)?;
         self.begin_write().await?;
         let w = self.walk(path).await?;
@@ -2187,7 +2210,38 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         self.delete_entry(&info).await?;
         // The entry must be gone on disk before its clusters can be reused.
         self.cache.flush(&mut self.dev).await?;
-        self.free_entry_clusters(&info).await
+        Ok(info)
+    }
+
+    /// One step of [`Volume::remove`] and the [`Volume::flush`] after it:
+    /// `Ok(true)` when all is on the card. The first step takes the entry
+    /// away (`path` is not looked at after it); each of the others frees
+    /// the clusters of one sector of the FAT (or bitmap) and writes it, or
+    /// writes what else waits in the cache. A card may take 0.2 s for one
+    /// such sector, and a file of 100 MB has dozens.
+    ///
+    /// Other work on the volume may come between the steps, a new mount may
+    /// not: forget `r` then. What is not freed by the end stays taken
+    /// without a file, as after a power cut (`care` finds it).
+    pub async fn remove_step(&mut self, r: &mut Removal, path: &str) -> Result<bool, D::Error> {
+        match r.c {
+            0 => {
+                let info = self.unname(path).await?;
+                *r = match self.clusters_of(&info) {
+                    Some((c, contig)) if self.g.valid_cluster(c) => Removal { c, left: contig.unwrap_or(0) },
+                    _ => Removal::FLUSH,
+                };
+                Ok(false)
+            }
+            1 => self.flush_step().await,
+            c => {
+                *r = match self.free_sector(c, r.left).await? {
+                    Some((c, left)) => Removal { c, left },
+                    None => Removal::FLUSH,
+                };
+                Ok(false)
+            }
+        }
     }
 
     /// Remove the *file* a [`Locator`] points at, if it is still named
@@ -2210,15 +2264,21 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     }
 
     pub(crate) async fn free_entry_clusters(&mut self, info: &EntryInfo) -> Result<(), D::Error> {
-        if info.first_cluster == 0 || info.twin {
-            return Ok(());
+        match self.clusters_of(info) {
+            Some((first, contig)) => self.free_chain(first, contig).await,
+            None => Ok(()),
         }
-        let contig = if self.g.is_exfat() && info.contig {
-            Some(info.size.div_ceil(u64::from(self.g.cluster_bytes())) as u32)
-        } else {
-            None
-        };
-        self.free_chain(info.first_cluster, contig).await
+    }
+
+    /// The clusters that are free once the entry is gone: the first, and
+    /// how many if they lie in one piece (exFAT `NoFatChain`).
+    fn clusters_of(&self, info: &EntryInfo) -> Option<(u32, Option<u32>)> {
+        if info.first_cluster == 0 || info.twin {
+            return None;
+        }
+        let contig = (self.g.is_exfat() && info.contig)
+            .then(|| info.size.div_ceil(u64::from(self.g.cluster_bytes())) as u32);
+        Some((info.first_cluster, contig))
     }
 
     /// Rename or move a file or directory. An existing *file* at `to` is

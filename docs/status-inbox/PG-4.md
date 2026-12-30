@@ -336,6 +336,11 @@ On `b0169fb2`. Description: 02 §3.8 "The link step", 07 §2 `same-bytes`.
 * **Same bytes**: cargo put the checkout's path into the symbol names of
   `crates/*`. The firmware is now compiled through `xtask` as rustc's wrapper.
   The first build after this compiles the device workspace anew.
+* Merged with next-image `1b2d9ba1`: `idle-home` was 64 B over its 12 lines
+  with `usb-audio`; what the USB supervisor does for a computer's reboot
+  request is `usbdev::reattach_or_reboot` now, not in the poll that runs once
+  a second on Home (cluster 11,968 -> 11,764 B). Room for code 50,124 B, six
+  common pages free; with `usb-audio` 37,174 B and four.
 * Not run on a player.
 
 ## Per codec

@@ -190,7 +190,6 @@ impl JackListScreen {
                         r.acc = Accessory::Toggle(v != 0);
                     } else {
                         format_value(s, v, l, &mut r.value);
-                        r.wide_value = true;
                     }
                 }
             }

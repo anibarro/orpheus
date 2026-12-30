@@ -19,7 +19,7 @@
 use core::borrow::{Borrow, BorrowMut};
 use core::cell::{Ref, RefCell, RefMut};
 
-use orpheus_fs::{BlockDevice, DirEntry, File, Locator, OpenMode, Volume};
+use orpheus_fs::{BlockDevice, DirEntry, File, Locator, OpenMode, Removal, Volume};
 use orpheus_library::journal;
 use orpheus_library::{Song, flags};
 use orpheus_rec::encoder::{Encoder, MAX_HEADER};
@@ -280,6 +280,8 @@ struct Extract<B> {
     header_len: u64,
     bytes: u64,
     fade: u64,
+    /// Given up: how far its file is removed.
+    gone: Removal,
 }
 
 impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
@@ -343,6 +345,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
             header_len,
             bytes: 0,
             fade: cfg.frames(FADE_MS),
+            gone: Removal::START,
         });
         Ok(())
     }
@@ -474,10 +477,16 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
     }
 
     /// Given up: the file closed and removed (in place, as
-    /// [`Extract::finish`]).
-    async fn abort<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
-        let _ = vol.flush_file(&mut self.file).await;
-        let _ = remove(vol, self.path.as_str()).await;
+    /// [`Extract::finish`]), a step at a time; `true` when it is gone. A
+    /// song can be 15 minutes long: 170 MB as WAV.
+    async fn abort<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) -> bool {
+        if self.gone == Removal::START {
+            let _ = vol.flush_file(&mut self.file).await;
+        }
+        vol.set_write_prefix(Some(SONG_PREFIX));
+        let r = vol.remove_step(&mut self.gone, self.path.as_str()).await;
+        vol.set_write_prefix(Some(HOME_PREFIX));
+        !matches!(r, Ok(false))
     }
 
     fn into_buf(self) -> B {
@@ -928,10 +937,13 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         own!(self.saved(vol, saved, loc));
     }
 
-    /// The song given up: its file closed and removed.
+    /// The song given up: its file closed and removed, in several calls
+    /// ([`Card::work`] says [`Work::Abort`] until it is gone).
     pub async fn abort_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
-        if let Some(job) = self.job.as_mut() {
-            own!(job.abort(vol));
+        if let Some(job) = self.job.as_mut()
+            && !own!(job.abort(vol))
+        {
+            return;
         }
         self.release();
         self.done_save = None;
@@ -1197,11 +1209,20 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         Some(path)
     }
 
+    /// Before [`Card::shut`]: a song still being extracted is given up.
+    /// `true`: call [`Card::abort_step`], rest, and ask again (else `shut`
+    /// does it all in one go).
+    pub fn leaves_song(&mut self) -> bool {
+        if self.job.is_some() {
+            self.give_up();
+        }
+        self.job.is_some()
+    }
+
     /// [`Card::close`] in place (the firmware keeps the card side in its
     /// arena): the ring closed, a song still being extracted given up.
     pub async fn shut<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) -> Option<End> {
-        if self.job.is_some() {
-            self.give_up();
+        while self.leaves_song() {
             own!(self.abort_step(vol));
         }
         // `close` is `flush_file` and the handle's drop: the handle stays
@@ -1231,8 +1252,7 @@ async fn append<D: BlockDevice>(vol: &mut Volume<'_, D>, path: &str, bytes: &[u8
     if let Some(dir) = path.rsplit_once('/').map(|(d, _)| d) {
         make_dirs(vol, dir).await;
     }
-    if let Ok(mut f) = vol.open(path, OpenMode::Create).await {
-        f.set_position(f.size());
+    if let Ok(mut f) = vol.open_append(path).await {
         let _ = vol.write(&mut f, bytes).await;
         let _ = vol.close(f).await;
     }

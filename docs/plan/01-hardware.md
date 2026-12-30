@@ -340,6 +340,7 @@ dev poke/peek` sessions; anything needing instruments or the case open is a
 | U-LCM-2 | DMA blit: channel 1 mode `0x9600` vs the special channel; RGB565 byte order in DMA mode | Zero-CPU flush | Bring-up with read-back | LCD-1 |
 | U-DMA-1 | DAC DMA from SRAM3 (`0x18000000`) | PCM ring placement | Tone test with the ring in SRAM3; cadence counters | AU-1 |
 | U-DMA-2 | Reload mode is documented (bit 18); remaining: what the second pending bit (n + 16) signals, whether the remaining-count register is readable while running, whether source/length can be changed for the *next* lap while a lap runs | Circular audio/UART buffers without refill deadlines | Loop a buffer on the DAC channel, sample the count, observe both pending bits; read datasheet §5.3 `DMAIP` first | AU-1 |
+| U-DMA-3 | The ADC's DMA (channel 6) **writes** to SRAM3 (`0x304000`, for the DMA `0x1800_4000`). Known: channel 0 writes there (the pager), the DAC's channel reads there | The recorder's and the tape's capture ring (REC-FIX, 2026-12-26) | `rec start mic wav 10`, meanwhile `rec raw`: `ring=` is 0x304000 and the words change; the file is not silent | REC-FIX |
 
 ### USB
 
@@ -386,6 +387,7 @@ that. Added:
 | U-BT-5 | DMA channel 9 completion interrupt (line 35 [DS]) for UART TX | `bt status`: `dma_no_irq` stays 0 | BT-2 |
 | U-BT-2 | ~~Analogue tap point~~ **Answered 2026-11-24: after the PA** (silent at PA volume 0, full level at 7; measured through a host A2DP sink). Still open: headphone output live while streaming | **User check** (listen) | BT-2 |
 | U-BT-6 | Module wire facts seen with a BlueZ A2DP sink (2026-11-24 [HW], lead) | Address text, volume, connect | **Answered**: addresses arrive least-significant byte first (HCI order: `E0:AD:47:32:1B:1F` arrives as `1F 1B 32 47 AD E0`; commands take the bytes back unchanged, only the text is reversed); the sink's absolute volume is 0 after every connection until command 0x26 (the player sends its volume on connect, UI-6a); connect (0x03) is refused while an inquiry runs (stop it first, UI-6a); the module's SDP record advertises the HID UUID 0x1124 (06 §4.3 step 1); `bt on` reconnects to the last device within about 10 s | BT-2/UI-6a |
+| U-BT-7 | Command 0x05 subs 0x14 / 0x15 | Heard live on a speaker, music playing: `bt cmd 05 14 00`, 9 s later `bt cmd 05 15 00` | **Answered 2026-12-23 [HW]** (second player, stock before): `14 00` **silences** the module, `15 00` lets the sound through again (both acknowledged; the offline analysis had "active / stopped" the other way round). Without either command the module passes the sound from the connection on. Seen at the same time: the module reconnects to its last device by itself, also before the start-up exchange has ended | BT-2 |
 | U-BT-3 … | bluetooth.md §8 questions 7–10 (unknown commands, incoming connections, upgrade image, enable pin) | 06 §4.3 | BT-3 |
 | U-IMG-1 | What the image/video block at `0xC0090000` does (JPEG acceleration?) | Read `MMM_VP.AL`/`MMM_ID.AL` register use; only pursue if it decodes JPEG | later |
 

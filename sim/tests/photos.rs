@@ -87,8 +87,8 @@ fn regress_delete_takes_the_file_it_asked_about() {
         let mut s = sim(6);
         run(&mut s, &format!("set:0x0D04={grid} {GRID}"));
         run(&mut s, if grid == 1 { "next*3" } else { "down*3" });
-        // Files' menu: Slideshow, Thumbnails, Properties, Delete…
-        run(&mut s, "menu down*3 ok wait:50");
+        // Files' menu: Slideshow, Thumbnails, Properties, Rename…, Delete…
+        run(&mut s, "menu down*4 ok wait:50");
         assert!(s.shell.dialog_open());
         // A file comes before it in the listing while the question is up.
         let v = s.sys.media.volume();

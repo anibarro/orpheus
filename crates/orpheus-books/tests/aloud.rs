@@ -22,6 +22,10 @@ use std::process::Command;
 #[path = "common/epubkit.rs"]
 mod kit;
 
+#[path = "../../../tests/keep.rs"]
+mod kept;
+use kept::keep;
+
 use orpheus_books::aloud::{Aloud, Note, PIECE, Run, Sleep, State, Voice};
 use orpheus_books::files::{self, CACHE_DIR, NORM_HEADER};
 use orpheus_books::inflate::SCRATCH;
@@ -360,7 +364,7 @@ struct Rig {
 
 impl Rig {
     fn new(files: &[(&str, Vec<u8>)]) -> Option<Rig> {
-        let cache: &'static mut [CacheSlot] = Box::leak(vec![CacheSlot::EMPTY; 8].into_boxed_slice());
+        let cache: &'static mut [CacheSlot] = keep(vec![CacheSlot::EMPTY; 8].into_boxed_slice());
         let mut vol: Vol = block_on(Volume::mount(image()?, cache, MountOptions::default())).unwrap();
         block_on(vol.create_dir("/Books")).unwrap();
         for (n, d) in files {
@@ -905,6 +909,45 @@ fn held_and_lost() {
     r.settle();
     assert_eq!((r.aloud.state(), r.mouth.going), (State::Off, false));
     assert_eq!(r.notes, [Note::Lost]);
+}
+
+/// The keys at the ends of a book without headings, and while nothing is
+/// read: no way on is said, and nothing moves.
+#[test]
+fn keys_where_there_is_nothing() {
+    let text = b"One is here. Two is here. Three is the last.".to_vec();
+    let Some(mut r) = Rig::new(&[("a.txt", text)]) else { return };
+    let skip = |r: &mut Rig, unit, next| {
+        let n = r.aloud.skip(&mut r.books.shelf, &mut r.mouth, unit, next);
+        r.settle();
+        n
+    };
+    // No book open, then one open and not read.
+    r.aloud.start(&r.books.shelf, 0);
+    assert_eq!(r.aloud.state(), State::Off);
+    r.open(0);
+    assert_eq!(skip(&mut r, Unit::Sentence, true), None);
+    assert_eq!(r.aloud.chapter(&mut r.books.shelf, &mut r.mouth, true), None);
+    assert!(r.mouth.runs.is_empty() && r.aloud.sentence().is_none());
+    r.start();
+    let all = r.sentences.clone();
+    assert_eq!(all.len(), 3);
+    for next in [true, false] {
+        assert_eq!(r.aloud.chapter(&mut r.books.shelf, &mut r.mouth, next), Some(Note::NoMore));
+        assert_eq!(skip(&mut r, Unit::Paragraph, next), Some(Note::NoMore));
+    }
+    assert_eq!(r.aloud.sentence().unwrap().0, all[0]);
+    for at in &all[1..] {
+        assert_eq!(skip(&mut r, Unit::Sentence, true), None);
+        assert_eq!(r.aloud.sentence().unwrap().0, *at);
+    }
+    assert_eq!(skip(&mut r, Unit::Sentence, true), Some(Note::NoMore));
+    assert_eq!(r.aloud.sentence().unwrap().0, all[2], "still the last one");
+    // It is read to its end; the reader is off.
+    for _ in 0..400 {
+        r.tick();
+    }
+    assert_eq!((r.aloud.state(), r.notes.as_slice()), (State::Off, &[Note::End][..]));
 }
 
 /// A check of the fixture itself.

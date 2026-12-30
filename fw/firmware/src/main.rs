@@ -38,6 +38,7 @@ mod ir;
 mod jack;
 mod kbd;
 mod library;
+mod lyrics;
 #[cfg(feature = "meas")]
 mod meas;
 mod media;

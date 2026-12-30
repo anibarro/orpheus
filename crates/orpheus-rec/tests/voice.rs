@@ -64,8 +64,8 @@ fn config(p: Params, chain: ChainConfig, ring: usize) -> Config {
     }
 }
 
-fn session(cfg: Config, now: u64) -> S {
-    Session::new(cfg, 1 << 30, now, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES])
+fn session(cfg: Config) -> S {
+    Session::new(cfg, 1 << 30, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES])
 }
 
 impl Rig {
@@ -176,7 +176,7 @@ fn voice_snr(x: &[i16], y: &[i16]) -> f64 {
 fn speex_files_play_with_the_projects_own_decoder() {
     let x = bursts(16_000 * 7 + 123);
     for level in 0..3 {
-        let mut r = Rig::new(session(config(voice(level), ChainConfig::default(), 32 * 1024), 0), 0);
+        let mut r = Rig::new(session(config(voice(level), ChainConfig::default(), 32 * 1024)), 0);
         r.feed(&x);
         assert_eq!(r.s.status().frames, x.len() as u64);
         let f = r.finish().to_vec();
@@ -221,7 +221,7 @@ fn speex_files_play_with_libspeex() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     let x = bursts(16_000 * 5 + 77);
     for level in 0..3 {
-        let mut r = Rig::new(session(config(voice(level), ChainConfig::default(), 32 * 1024), 0), 0);
+        let mut r = Rig::new(session(config(voice(level), ChainConfig::default(), 32 * 1024)), 0);
         r.feed(&x);
         let f = r.finish().to_vec();
         let p = dir.join(format!("voice{level}.spx"));
@@ -244,7 +244,7 @@ fn speex_files_play_with_libspeex() {
 #[test]
 fn a_cut_speex_file_plays_to_its_last_whole_page() {
     let x = bursts(16_000 * 4);
-    let mut r = Rig::new(session(config(voice(1), ChainConfig::default(), 32 * 1024), 0), 0);
+    let mut r = Rig::new(session(config(voice(1), ChainConfig::default(), 32 * 1024)), 0);
     r.feed(&x);
     let whole = r.finish().to_vec();
     let y = spx(&whole);
@@ -264,13 +264,13 @@ fn a_stereo_source_is_mixed_for_speex_and_an_empty_one_is_a_file() {
     let x = bursts(48_000);
     let both: Vec<i16> = x.iter().flat_map(|&s| [s, 0]).collect();
     let p = Params { channels: 2, ..voice(2) };
-    let mut r = Rig::new(session(config(p, ChainConfig::default(), 32 * 1024), 0), 0);
+    let mut r = Rig::new(session(config(p, ChainConfig::default(), 32 * 1024)), 0);
     r.feed(&both);
     assert_eq!(r.s.status().frames, 48_000);
     let y = spx(r.finish());
     let half: Vec<i16> = x.iter().map(|s| s / 2).collect();
     assert!(voice_snr(&half[..40_000], &y) > 12.0);
-    let mut r = Rig::new(session(config(voice(0), ChainConfig::default(), 32 * 1024), 0), 0);
+    let mut r = Rig::new(session(config(voice(0), ChainConfig::default(), 32 * 1024)), 0);
     assert_eq!(spx(r.finish()).len(), 320);
 }
 
@@ -294,8 +294,7 @@ fn the_two_seconds_before_the_start_are_in_the_file() {
         let (mut pre, mut chain) = armed(p, ChainConfig::default());
         let r5 = rate as usize * 5 / 320 * 320;
         hear(&mut pre, &mut chain, &ramp(0, r5), rate);
-        let mut r =
-            Rig::new(session(config(p, ChainConfig::default(), 12 * 1024), 0).with_pre(pre, chain), 0);
+        let mut r = Rig::new(session(config(p, ChainConfig::default(), 12 * 1024)).with_pre(pre, chain), 0);
         r.feed(&ramp(r5, rate as usize * 3));
         assert_eq!(r.s.status().dropouts, 0);
         r.s.mark();
@@ -331,8 +330,7 @@ fn the_start_makes_room_before_it_queues() {
         let (mut pre, mut chain) = armed(p, ChainConfig::default());
         hear(&mut pre, &mut chain, &ramp(0, 200_000), p.rate);
         let held = pre.len() as u64;
-        let mut r =
-            Rig::new(session(config(p, ChainConfig::default(), 16 * 1024), 0).with_pre(pre, chain), 0);
+        let mut r = Rig::new(session(config(p, ChainConfig::default(), 16 * 1024)).with_pre(pre, chain), 0);
         r.feed_by(&ramp(200_000, 40 * block), block);
         let st = r.s.status();
         assert_eq!((st.dropouts, st.frames), (0, held + 40 * block as u64), "{p:?}");
@@ -349,7 +347,7 @@ fn voice_activation_keeps_the_onset() {
             |n: usize, k: i16| (0..n).map(|i| if i / 40 % 2 == 0 { k } else { -k }).collect::<Vec<i16>>();
         let (mut pre, mut chain) = armed(p, vox);
         hear(&mut pre, &mut chain, &quiet(16_000, 100), 16_000);
-        let mut r = Rig::new(session(config(p, vox, 16 * 1024), 0).with_pre(pre, chain), 0);
+        let mut r = Rig::new(session(config(p, vox, 16 * 1024)).with_pre(pre, chain), 0);
         for _ in 0..2 {
             r.feed(&quiet(80_000, 100));
             let before = r.s.elapsed_ms();
@@ -371,8 +369,7 @@ fn a_late_card_costs_quality_before_audio() {
     let p = mono(44_100);
     let run = |stall_blocks: usize| {
         let (pre, chain) = armed(p, ChainConfig::default());
-        let mut r =
-            Rig::new(session(config(p, ChainConfig::default(), 12 * 1024), 0).with_pre(pre, chain), 0);
+        let mut r = Rig::new(session(config(p, ChainConfig::default(), 12 * 1024)).with_pre(pre, chain), 0);
         r.feed(&ramp(0, 32_000));
         r.stalled = true;
         r.feed(&ramp(32_000, stall_blocks * 320));
@@ -399,7 +396,7 @@ fn stop_with_a_full_queue_loses_nothing() {
         let (mut pre, mut chain) = armed(p, ChainConfig::default());
         hear(&mut pre, &mut chain, &ramp(0, 32_000), 16_000);
         let held = pre.len();
-        let mut r = Rig::new(session(config(p, ChainConfig::default(), 8 * 1024), 0).with_pre(pre, chain), 0);
+        let mut r = Rig::new(session(config(p, ChainConfig::default(), 8 * 1024)).with_pre(pre, chain), 0);
         r.stalled = true;
         let n = if p.format == Format::Wav { 320 } else { 8_000 };
         r.feed(&ramp(32_000, n));
@@ -421,7 +418,7 @@ fn a_split_has_no_gap() {
     let p = mono(16_000);
     let cfg = Config { split_ms: Some(3_000), ..config(p, ChainConfig::default(), 12 * 1024) };
     let (pre, chain) = armed(p, ChainConfig::default());
-    let mut r = Rig::new(session(cfg, 0).with_pre(pre, chain), 0);
+    let mut r = Rig::new(session(cfg).with_pre(pre, chain), 0);
     let mut at = 0;
     while r.files.is_empty() && r.s.ended().is_none() {
         r.feed(&ramp(at, 320));
@@ -449,7 +446,7 @@ fn a_split_has_no_gap() {
 fn a_pause_is_not_recorded() {
     let p = mono(16_000);
     let (pre, chain) = armed(p, ChainConfig::default());
-    let mut r = Rig::new(session(config(p, ChainConfig::default(), 12 * 1024), 0).with_pre(pre, chain), 0);
+    let mut r = Rig::new(session(config(p, ChainConfig::default(), 12 * 1024)).with_pre(pre, chain), 0);
     r.feed(&ramp(0, 3_200));
     r.s.pause();
     r.feed(&vec![12_345; 48_000]);

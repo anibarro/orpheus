@@ -37,6 +37,7 @@ use embassy_time::Timer;
 #[cfg(not(feature = "photos"))]
 use orpheus_apps::services::FileRef;
 use orpheus_apps::services::{ArtSize, PicError, PicFormat, PicInfo, PicSource, PicState};
+use orpheus_audio::chore::Pace;
 use orpheus_audio::{ByteSource, SeekSource};
 use orpheus_fs::{DirEntry, File, Locator, OpenMode};
 #[cfg(not(feature = "photos"))]
@@ -268,7 +269,7 @@ pub(crate) async fn run(
     limit_us: u64,
 ) -> Result<(), Stop> {
     let start = time::now_us();
-    let mut t0 = start;
+    let mut pace = Pace::new(start);
     let mut l = atj2157_hal::log::LineBuf::new();
     l.push_str("pic: decode ").push_u32(f.size().min(u64::from(u32::MAX)) as u32).push_str(" B");
     l.emit();
@@ -294,12 +295,10 @@ pub(crate) async fn run(
             }
             Ok(Step::Progress) => {}
             Ok(Step::NeedData(_)) => {
-                longest = longest.max(time::now_us() - t0);
                 if (ring.eof() && !ring.reseek()) || (!ring.fill(vol, Some(f)).await && !ring.eof()) {
                     r = Err(Stop::Io);
                     break;
                 }
-                t0 = time::now_us();
             }
             Err(e) => {
                 r = Err(Stop::Img(e));
@@ -326,15 +325,15 @@ pub(crate) async fn run(
                 .push_str(" ms");
             l.emit();
         }
-        let el = time::now_us() - t0;
-        if el >= 8_000 {
-            longest = longest.max(el);
+        let now = time::now_us();
+        if let Some(us) = pace.rest_us(now) {
+            longest = longest.max(pace.since(now));
             // WAITS: rest
-            Timer::after_micros(1_500).await;
-            t0 = time::now_us();
+            Timer::after_micros(us).await;
+            pace.rested(time::now_us());
         }
     }
-    longest = longest.max(time::now_us() - t0);
+    longest = longest.max(pace.since(time::now_us()));
     let total = time::now_us() - start;
     if total >= 500_000 || longest >= 50_000 {
         let mut l = atj2157_hal::log::LineBuf::new();

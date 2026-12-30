@@ -16,6 +16,12 @@ use crate::scan::{Entry, Scan, Span, Step, WINDOW};
 /// The largest list read: a longer file with a playlist's name is not one.
 pub const MAX_FILE: u32 = 4 << 20;
 
+/// The longest gap between a list's valid end and its size that [`append`]
+/// fills. A computer may leave one on exFAT (it reads as zeros), and a
+/// damaged entry can claim gigabytes; the list is the owner's, so its end is
+/// not moved either.
+pub const MAX_GAP: u64 = 64 << 10;
+
 /// First line of a list the player makes.
 const HEADER: &[u8] = b"#EXTM3U\n";
 
@@ -172,11 +178,16 @@ fn make_dir<D: BlockDevice>(vol: &mut Card<'_, '_, '_, D>, dir: &str) -> Result<
 /// Write the records behind the end of the list; a last line without its
 /// end gets one first. The list on the card grows with the next flush
 /// (`Volume::flush_file`): until then a power cut leaves the old one.
+/// `Corrupt`, with nothing changed, if it ends in more than [`MAX_GAP`]
+/// that was never written.
 pub fn append<D: BlockDevice>(
     vol: &mut Card<'_, '_, '_, D>,
     f: &mut File,
     r: &Record<'_>,
 ) -> Result<(), Error<D::Error>> {
+    if f.size() - f.valid_length() > MAX_GAP {
+        return Err(Error::Corrupt);
+    }
     if f.size() == 0 {
         vol.write(f, HEADER)?;
     } else {
@@ -231,7 +242,6 @@ pub fn create<D: BlockDevice>(
     e: &mut DirEntry,
     out: &mut Path,
 ) -> Result<(), Error<D::Error>> {
-    make_dir(vol, folder)?;
     for n in 1..=999 {
         out.clear();
         let mut d = [0u8; 10];
@@ -249,9 +259,19 @@ pub fn create<D: BlockDevice>(
             Ok(()) => continue,
             Err(x) => return Err(x),
         }
-        let mut f = vol.open(out.as_str(), OpenMode::CreateNew)?;
-        vol.write(&mut f, HEADER)?;
-        return vol.flush_file(&mut f);
+        return create_as(vol, folder, out.as_str());
     }
     Err(Error::AlreadyExists)
+}
+
+/// Make the list `path` in `folder`; never over another file.
+pub fn create_as<D: BlockDevice>(
+    vol: &mut Card<'_, '_, '_, D>,
+    folder: &str,
+    path: &str,
+) -> Result<(), Error<D::Error>> {
+    make_dir(vol, folder)?;
+    let mut f = vol.open(path, OpenMode::CreateNew)?;
+    vol.write(&mut f, HEADER)?;
+    vol.flush_file(&mut f)
 }

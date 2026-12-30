@@ -28,7 +28,7 @@ where
     D::Error: core::fmt::Debug,
 {
     let mut vol = block_on(Volume::mount(disk, c, MountOptions::default())).expect("mount");
-    vol.set_walk_cache(Box::leak(Box::new(WalkCache::EMPTY)));
+    vol.set_walk_cache(keep(Box::new(WalkCache::EMPTY)));
     vol.set_time(orpheus_fs::DateTime::from_fat(0x5B79, 0x6000, 0));
     vol
 }

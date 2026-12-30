@@ -122,6 +122,10 @@ pub enum Req {
     Scan,
     /// The player's volume, 0–30.
     Volume(u8),
+    /// An alarm beeps from the DAC: the amplifier at the music's gain (the
+    /// radio's own is 1 of 7 at volume 1), until `false`. The tuner's volume
+    /// stays, which a recording of the radio hears.
+    Alert(bool),
     Config(Config),
 }
 
@@ -224,6 +228,7 @@ pub struct Radio {
     stereo: bool,
     muted: bool,
     volume: u8,
+    alert: bool,
     /// Amplifier gain now (as last sent).
     pa: u8,
     routed: bool,
@@ -277,6 +282,7 @@ impl Radio {
             stereo: false,
             muted: false,
             volume: 12,
+            alert: false,
             pa: PA_MUSIC,
             routed: false,
             failed: false,
@@ -448,6 +454,7 @@ impl Radio {
                     self.want.volume = true;
                 }
             }
+            Req::Alert(on) => self.alert = on,
             Req::Config(c) => {
                 if c != self.cfg {
                     if self.phase.is_on() {
@@ -537,7 +544,7 @@ impl Radio {
     fn pa_target(&self) -> u8 {
         if matches!(self.phase, Phase::Playing | Phase::Seeking | Phase::Scanning) && self.step != Step::Stop
         {
-            volume::for_ui(self.volume).1
+            if self.alert { PA_MUSIC } else { volume::for_ui(self.volume).1 }
         } else {
             0
         }
@@ -1251,6 +1258,22 @@ mod tests {
         assert_eq!(chip.khz(), 94_700);
         assert!(r.scan_results().is_empty());
         assert_eq!(r.info().scan_seq, 0);
+    }
+
+    /// An alarm beside the radio at volume 1 (gain 1 of 7) has the music's
+    /// gain, and the radio its own after it; the tuner's volume stays.
+    #[test]
+    fn an_alarm_has_the_musics_gain() {
+        let (mut r, mut chip, t) = started(Region::Europe, 94_700);
+        r.request(Req::Volume(1), t);
+        let t = run(&mut r, &mut chip, t, 100);
+        assert_eq!((chip.volume(), chip.gain()), volume::for_ui(1));
+        r.request(Req::Alert(true), t);
+        let t = run(&mut r, &mut chip, t, 100);
+        assert_eq!((chip.volume(), chip.gain()), (volume::for_ui(1).0, PA_MUSIC));
+        r.request(Req::Alert(false), t);
+        run(&mut r, &mut chip, t, 100);
+        assert_eq!((chip.volume(), chip.gain()), volume::for_ui(1));
     }
 
     #[test]

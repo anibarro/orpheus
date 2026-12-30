@@ -10,6 +10,7 @@ use orpheus_apps::browse::{is_audio_name, natural_cmp};
 use orpheus_apps::services::{FileRef, LibKind, LibList, LibListing, LibRow, playlist, playlist_event};
 use orpheus_fs::{DirEntry, Locator};
 use orpheus_meta::text::CodePage;
+use orpheus_playlist::Path;
 use orpheus_playlist::desk::{self, Config, Desk, Did, From, Outcome, Shelf, Show, To, Work};
 
 use crate::library::Vol;
@@ -38,6 +39,8 @@ const CONFIG: Config = Config {
 struct Rows {
     count: u32,
     rows: BTreeMap<u32, (u32, String, u32, bool)>,
+    /// The name typed (TXT-1).
+    typed: String,
 }
 
 impl Shelf for Rows {
@@ -51,6 +54,9 @@ impl Shelf for Rows {
         if let Some(r) = self.rows.get_mut(&i) {
             r.3 = true;
         }
+    }
+    fn name(&mut self, path: &mut Path) -> bool {
+        !self.typed.is_empty() && path.push(&self.typed)
     }
 }
 
@@ -70,6 +76,9 @@ pub struct Got {
     pub start_ms: u32,
     /// `playlist_event`.
     pub event: Option<u32>,
+    /// `To::Look`, `To::Rename`, `To::Make`: how it ended, the old path and
+    /// the new one.
+    pub named: Option<(Outcome, String, String)>,
 }
 
 impl SimPlaylists {
@@ -101,6 +110,10 @@ impl SimPlaylists {
                     Outcome::Deleted(_) => got.event = Some(playlist_event::DELETED),
                     Outcome::Nothing => got.event = Some(playlist_event::NOTHING),
                     Outcome::Failed => got.event = Some(playlist_event::FAILED),
+                    Outcome::NotNamed => got.event = Some(playlist_event::NAME_FAILED),
+                    Outcome::Look(_) | Outcome::Renamed { .. } | Outcome::Made(_) | Outcome::Exists => {
+                        got.named = Some((o, w.b.as_str().into(), w.a.as_str().into()));
+                    }
                 },
                 Did::More | Did::Rows | Did::Place(_) => {}
             }
@@ -111,6 +124,19 @@ impl SimPlaylists {
     pub fn act(&mut self, vol: &mut Vol, from: From, to: To, feed: Vec<Locator>, cap: usize) -> Got {
         self.desk.act(from, to);
         self.run(vol, feed.into_iter(), cap)
+    }
+
+    /// [`Self::act`] with a name typed.
+    pub fn name(&mut self, vol: &mut Vol, from: From, to: To, feed: Vec<Locator>, typed: String) -> Got {
+        self.rows.typed = typed;
+        let got = self.act(vol, from, to, feed, 0);
+        self.rows.typed.clear();
+        got
+    }
+
+    #[must_use]
+    pub fn may_be_listed(&self) -> bool {
+        self.desk.may_be_listed()
     }
 
     pub fn opened(&mut self, f: FileRef) {

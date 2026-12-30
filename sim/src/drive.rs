@@ -106,6 +106,9 @@ impl SimDrive {
         self.info.medium = req.medium;
         self.info.read_only = !req.write;
         let Some(path) = media.file_path(req.file) else { return self.fail(DriveRefusal::NotFound) };
+        if !orpheus_apps::kept::same_name(name, path.rsplit('/').next().unwrap_or(&path)) {
+            return self.fail(DriveRefusal::NotFound);
+        }
         self.path = path;
         let vol = media.volume();
         let Ok(f) = block_on(vol.open(&self.path, OpenMode::Read)) else {

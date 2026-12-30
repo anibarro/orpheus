@@ -35,7 +35,8 @@ and Black/white.
 **List roll-around** (on at first): Down on a list's last row goes to
 the first, Up on the first to the last; a held key stops at the end.
 
-**Home screen** chooses which apps Home shows; all at first.
+**Home screen** chooses the apps Home shows and their order (Menu ›
+**Move up**, **Move down**).
 
 **Key click**: a click for each press (or presses and holds). **Fade on
 pause**: the music fades out in 60 ms.
@@ -56,6 +57,10 @@ Each stops the music first.
   player makes them again. Your files stay.
 * **Check card**: reads the whole card, changes nothing, and reports any
   problems (then check the card on a computer).
+  The space of a long file is given back over some seconds after it was
+  deleted. If the player is switched off, or connected as a USB drive,
+  before that is done, the rest of the space stays taken: a card check on
+  a computer gives it back. No file is harmed.
 * **Format card…**: **erases everything on the card** (it asks first);
   FAT32 up to 32 GB, exFAT above. Settings and Authenticator accounts
   stay.

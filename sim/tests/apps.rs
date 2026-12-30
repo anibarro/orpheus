@@ -175,7 +175,8 @@ fn regress_home_hid_apps_added_after_the_mask_was_saved() {
     // Hiding it still hides it, and only it (the Sequencer's bit: `set:seq=off`
     // above).
     let books = App::Books as usize;
-    run(&mut s, &format!("prev ok down*2 ok down*11 ok expect-screen:HomeApps down*{books} ok"));
+    let row = App::GRID.iter().position(|a| *a == App::Books).unwrap();
+    run(&mut s, &format!("prev ok down*2 ok down*11 ok expect-screen:HomeApps down*{row} ok"));
     let seq = 1 << App::Sequencer as usize;
     assert_eq!(s.sys.settings.get(id::HOME_HIDDEN), 1 << books | seq);
     run(&mut s, "hold:back expect-screen:Home prev*2 ok");
@@ -195,11 +196,28 @@ fn home_grid_and_hidden_apps() {
     // Hide Radio (bit 2) in Settings > Display > Home screen.
     run(&mut s, "prev ok down*2 ok down*11 ok expect-screen:HomeApps down*2 ok");
     assert_ne!(s.sys.settings.get(id::HOME_HIDDEN) & (1 << 2), 0);
-    // Settings cannot be hidden.
-    run(&mut s, "down*8 ok");
     run(&mut s, "hold:back expect-screen:Home");
     // Ten apps now: Prev from the first is Settings (the tenth).
     run(&mut s, "prev ok expect-screen:Settings");
+}
+
+/// GAPS-1: Home screen › Move up, Move down; the order holds over a restart.
+#[test]
+fn home_order_is_the_users() {
+    let mut s =
+        sim("prev ok down*2 ok down*11 ok expect-screen:HomeApps down*2 menu ok wait:50 menu ok wait:50");
+    assert_eq!(s.sys.kept.home()[..3], [App::Radio, App::Music, App::Files]);
+    // At the top it stays; down again.
+    run(&mut s, "menu ok wait:50 menu down ok wait:50");
+    assert_eq!(s.sys.kept.home()[..3], [App::Music, App::Radio, App::Files]);
+    run(&mut s, "hold:back expect-screen:Home next ok expect-screen:Radio");
+    let mut t = AppSim::new();
+    while let Some(k) = s.sys.kept.take_dirty() {
+        t.sys.kept.raw(k).copy_from_slice(s.sys.kept.raw(k));
+    }
+    run(&mut t, "set:seq=on set:seq=off next ok expect-screen:Radio hold:back");
+    orpheus_apps::services::SettingsService::factory_reset(&mut t.sys);
+    assert_eq!(t.sys.kept.home(), App::GRID);
 }
 
 #[test]

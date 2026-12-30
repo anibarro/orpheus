@@ -14,6 +14,7 @@ use orpheus_playlist::Path;
 use orpheus_playlist::desk::{
     Config, Desk, Did, FAVOURITES, FOUND_FROM, From, NEW, OPENED, Outcome, Shelf, Show, To, Work,
 };
+use orpheus_playlist::names::Why;
 
 const FORMATS: [Fmt; 3] = [Fmt::Fat(32, 1, 64), Fmt::ExFat(4096, 32), Fmt::ExFat(512, 8)];
 
@@ -143,6 +144,10 @@ fn locate(vol: &mut Vol<'_>, path: &str) -> Locator {
     e.locator()
 }
 
+fn cluster(vol: &mut Vol<'_>, path: &str) -> u32 {
+    block_on(vol.open_dir(path)).unwrap().dir_cluster()
+}
+
 fn name_of(vol: &mut Vol<'_>, l: Locator) -> String {
     let mut e = DirEntry::new();
     block_on(vol.open_locator(l, &mut e)).unwrap();
@@ -154,6 +159,8 @@ struct Rows {
     count: u32,
     whole: bool,
     rows: std::collections::BTreeMap<u32, (u32, String, u32, bool)>,
+    /// What the user typed ([`Shelf::name`]).
+    typed: String,
 }
 
 impl Shelf for Rows {
@@ -165,6 +172,9 @@ impl Shelf for Rows {
     }
     fn missing(&mut self, i: u32) {
         self.rows.get_mut(&i).expect("a named row").3 = true;
+    }
+    fn name(&mut self, path: &mut Path) -> bool {
+        !self.typed.is_empty() && path.push(&self.typed)
     }
 }
 
@@ -180,6 +190,8 @@ struct Driver<'v, 'c> {
     cap: usize,
     /// `Work::b` when an action ended.
     last: Path,
+    /// `Work::a` then.
+    new: Path,
     /// Most sectors read and written by a piece.
     most: (u32, u32),
 }
@@ -198,6 +210,7 @@ impl<'v, 'c> Driver<'v, 'c> {
             feed: Vec::new(),
             cap: 256,
             last: Path::new(),
+            new: Path::new(),
             most: (0, 0),
         }
     }
@@ -230,6 +243,7 @@ impl<'v, 'c> Driver<'v, 'c> {
                 }
                 d => {
                     self.last = self.w.b;
+                    self.new = self.w.a;
                     out.push(d);
                 }
             }
@@ -444,6 +458,42 @@ fn favourites_are_made_and_kept_once() {
     });
 }
 
+/// VER-5, 2026-12-26, found by reading: an entry behind the end of a list
+/// whose exFAT entry says that it is longer than what is valid of it wrote
+/// zeros over the whole gap, gigabytes for a damaged one. A gap a computer
+/// can have left is filled, a larger one refused and the list not touched.
+#[test]
+fn regress_a_list_with_a_gap_was_filled_without_end() {
+    for (gap, filled) in [(64 << 10, true), ((64 << 10) + 1, false), (8 << 20, false)] {
+        let mut c = vec![CacheSlot::EMPTY; 8];
+        let mut vol = mount(image("gap", Fmt::ExFat(4096, 32)), None, &mut c);
+        let mut d = Driver::new(&mut vol, all);
+        let one = locate(d.vol, "/Music/Ann/First/1 One.mp3");
+        let top = locate(d.vol, "/top.mp3");
+        assert_eq!(d.act(From::File(one), To::List(FAVOURITES)), Outcome::Added { list: 0, n: 1 });
+        let old = read(d.vol, FAV).unwrap();
+        let size = old.len() as u64 + gap;
+        block_on(async {
+            d.vol.set_write_prefix(None);
+            let mut f = d.vol.open(FAV, OpenMode::ReadWrite).await.unwrap();
+            d.vol.set_len(&mut f, size).await.unwrap();
+            d.vol.close(f).await.unwrap();
+            d.vol.set_write_prefix(Some("/.orpheus"));
+        });
+        let done = d.act(From::File(top), To::List(FAVOURITES));
+        let f = block_on(d.vol.open(FAV, OpenMode::Read)).unwrap();
+        if filled {
+            assert_eq!(done, Outcome::Added { list: 0, n: 1 });
+            assert_eq!(f.valid_length(), f.size());
+            let is = read(d.vol, FAV).unwrap();
+            assert!(is.starts_with(&old) && is.ends_with("\0\n../top.mp3\n"), "{:?}", &is[is.len() - 20..]);
+        } else {
+            assert_eq!(done, Outcome::Failed, "a gap of {gap}");
+            assert_eq!((f.size(), f.valid_length()), (size, old.len() as u64), "a gap of {gap}");
+        }
+    }
+}
+
 #[test]
 fn lists_are_made_filled_and_deleted() {
     everywhere("lists", |d| {
@@ -499,6 +549,128 @@ fn a_file_is_deleted_and_a_test_may_not() {
         assert_eq!(read(d.vol, "/Music/Ann/First/2 Two.mp3"), None);
         assert_eq!(read(d.vol, "/Music/Ann/First/1 One.mp3").unwrap(), "1");
         // The guard stands again.
+        assert!(block_on(d.vol.open("/x", OpenMode::Create)).is_err());
+    });
+}
+
+/// Bug (2026-12-30, on the player): deleting a file of 105 MB was one piece
+/// and ended in a watchdog reset. Now the answer comes with the entry gone,
+/// and the space is given back a FAT sector a piece.
+#[test]
+fn regress_deleting_a_long_file_was_one_piece() {
+    everywhere("long", |d| {
+        let before = block_on(d.vol.free_clusters()).unwrap();
+        // 8 MB, or three quarters of a small card.
+        let len = (u64::from(before) * u64::from(d.vol.cluster_size()) / 4 * 3).min(8 << 20);
+        block_on(async {
+            d.vol.set_write_prefix(None);
+            let mut f = d.vol.open("/long.mp3", OpenMode::Create).await.unwrap();
+            for _ in 0..len >> 17 {
+                d.vol.write(&mut f, &[5; 128 * 1024]).await.unwrap();
+            }
+            d.vol.close(f).await.unwrap();
+            d.vol.set_write_prefix(Some("/.orpheus"));
+        });
+        let free = block_on(d.vol.free_clusters()).unwrap();
+        let l = locate(d.vol, "/long.mp3");
+        d.most = (0, 0);
+        assert_eq!(d.act(From::File(l), To::Bin), Outcome::Deleted(l));
+        assert_eq!(d.last.as_str(), "/long.mp3");
+        if d.cfg.left as usize == one as fn() -> bool as usize {
+            assert!(d.most.1 <= 6, "{} sectors written in one piece", d.most.1);
+        }
+        assert!(before - free >= 1000, "a short file: {} clusters", before - free);
+        assert_eq!(block_on(d.vol.free_clusters()).unwrap(), before);
+    });
+}
+
+/// TXT-1: rename a file and a folder, make a folder; what is refused.
+#[test]
+fn files_and_folders_get_names() {
+    everywhere("names", |d| {
+        let name = |d: &mut Driver<'_, '_>, from: From, to: To, typed: &str| {
+            typed.clone_into(&mut d.rows.typed);
+            d.act(from, to)
+        };
+        let old = locate(d.vol, "/Music/Ann/First/2 Two.mp3");
+        assert_eq!(d.act(From::File(old), To::Look), Outcome::Look(None));
+        assert_eq!(d.last.as_str(), "/Music/Ann/First/2 Two.mp3");
+        // Taken, by a file and by a folder; not a word is written.
+        d.vol.device().written = 0;
+        assert_eq!(name(d, From::File(old), To::Rename, "3 three.FLAC"), Outcome::Exists);
+        let ann = locate(d.vol, "/Music/Ann");
+        assert_eq!(name(d, From::File(ann), To::Rename, "bob"), Outcome::Exists);
+        let music = cluster(d.vol, "/Music");
+        assert_eq!(name(d, From::In(music), To::Make, "Ann"), Outcome::Exists);
+        assert_eq!(d.vol.device().written, 0);
+        // A longer name, one that is not ASCII, then only the case.
+        let mut at = old;
+        for (typed, was) in [
+            ("A name that needs several entries of the folder, longer than the old one.mp3", "2 Two.mp3"),
+            (
+                "Zwölf 十二.mp3",
+                "A name that needs several entries of the folder, longer than the old one.mp3",
+            ),
+            ("ZWÖLF 十二.mp3", "Zwölf 十二.mp3"),
+        ] {
+            let o = name(d, From::File(at), To::Rename, typed);
+            let to = locate(d.vol, &format!("/Music/Ann/First/{typed}"));
+            assert_eq!(o, Outcome::Renamed { from: at, to, folder: false }, "{typed}");
+            assert_eq!(d.last.name(), was);
+            assert_eq!(d.new.name(), typed);
+            assert_eq!(name_of(d.vol, to), typed);
+            assert_eq!(read(d.vol, &format!("/Music/Ann/First/{typed}")).unwrap(), "2");
+            at = to;
+        }
+        // A folder: what is in it keeps its place, a playlist in it is found
+        // under the new way.
+        let coffee = locate(d.vol, "/Music/Bob/Café.mp3");
+        found(d, "bob");
+        let bob = locate(d.vol, "/Music/Bob");
+        let o = name(d, From::File(bob), To::Rename, "Robert");
+        let to = locate(d.vol, "/Music/Robert");
+        assert_eq!(o, Outcome::Renamed { from: bob, to, folder: true });
+        assert_eq!(locate(d.vol, "/Music/Robert/Café.mp3"), coffee);
+        assert_eq!(d.act(From::File(coffee), To::Look), Outcome::Look(None));
+        assert_eq!(d.last.as_str(), "/Music/Robert/Café.mp3");
+        let l = found(d, "bob");
+        assert!(!d.show(Show::List(l), 0, 8).rows[&0].3);
+        // A playlist's own name.
+        let list = locate(d.vol, "/Music/Robert/bob.m3u");
+        assert!(matches!(name(d, From::File(list), To::Rename, "aaa.m3u"), Outcome::Renamed { .. }));
+        let names: Vec<_> = d.show(Show::Found, 0, 32).rows.values().map(|r| r.1.clone()).collect();
+        assert_eq!(names, ["aaa", "Alpha", "zebra"]);
+        // New folders: in a folder, in the root, the player's own by name.
+        for (dir, typed, path) in [(music, "Neu", "/Music/Neu"), (0, "Top", "/Top"), (0, "Books", "/Books")] {
+            let o = name(d, From::In(dir), To::Make, typed);
+            assert_eq!(o, Outcome::Made(locate(d.vol, path)), "{path}");
+        }
+        // What stays, and what no name is.
+        for (path, why) in [
+            ("/Books", Why::ByName),
+            ("/Playlists", Why::ByName),
+            ("/.orpheus", Why::ByName),
+            ("/.orpheus/hidden.m3u", Why::ByName),
+        ] {
+            let l = locate(d.vol, path);
+            assert_eq!(d.act(From::File(l), To::Look), Outcome::Look(Some(why)), "{path}");
+            assert_eq!(name(d, From::File(l), To::Rename, "x"), Outcome::NotNamed, "{path}");
+        }
+        let own = cluster(d.vol, "/.orpheus");
+        assert_eq!(d.act(From::In(own), To::Look), Outcome::Look(Some(Why::ByName)));
+        let books = cluster(d.vol, "/Books");
+        assert_eq!(d.act(From::In(books), To::Look), Outcome::Look(None));
+        assert_eq!(d.act(From::In(0), To::Look), Outcome::Look(None));
+        assert_eq!(name(d, From::In(own), To::Make, "x"), Outcome::NotNamed);
+        let top = locate(d.vol, "/top.mp3");
+        for typed in ["a/b.mp3", "a:b.mp3", "", "end.", &"x".repeat(600)] {
+            assert_eq!(name(d, From::File(top), To::Rename, typed), Outcome::NotNamed, "{typed:?}");
+        }
+        assert_eq!(read(d.vol, "/top.mp3").unwrap(), "5");
+        // An automated test may not, and the guard stands.
+        d.cfg.free = false;
+        assert_eq!(name(d, From::File(top), To::Rename, "y.mp3"), Outcome::NotNamed);
+        assert_eq!(name(d, From::In(music), To::Make, "y"), Outcome::NotNamed);
         assert!(block_on(d.vol.open("/x", OpenMode::Create)).is_err());
     });
 }
@@ -678,6 +850,117 @@ fn power_cut_while_deleting() {
                 assert_eq!(o, Outcome::Deleted(l));
                 assert_eq!(read(&mut vol, "/top.mp3"), None);
                 break;
+            }
+        }
+    }
+}
+
+#[test]
+fn playlists_get_names() {
+    everywhere("list-names", |d| {
+        let name = |d: &mut Driver<'_, '_>, from: From, to: To, typed: &str| {
+            typed.clone_into(&mut d.rows.typed);
+            let o = d.act(from, to);
+            d.rows.typed.clear();
+            o
+        };
+        let names = |d: &mut Driver<'_, '_>| -> Vec<String> {
+            d.show(Show::Found, 0, 32).rows.values().map(|r| r.1.clone()).collect()
+        };
+        let (bob, zebra) = (found(d, "bob"), found(d, "zebra"));
+        assert_eq!(d.act(From::List(bob), To::Look), Outcome::Look(None));
+        assert_eq!(d.last.as_str(), "/Music/Bob/bob.m3u");
+        // It keeps its number (the screen's focus goes by it), not its row.
+        let o = name(d, From::List(bob), To::Rename, "zz top.m3u");
+        assert!(matches!(o, Outcome::Renamed { folder: false, .. }), "{o:?}");
+        assert_eq!(names(d), ["Alpha", "zebra", "zz top"]);
+        assert_eq!((found(d, "zz top"), found(d, "zebra")), (bob, zebra));
+        assert_eq!(d.show(Show::List(bob), 0, 8).rows[&0].1, "Bob - Coffee");
+        // A new one by its name; never over another.
+        let one = locate(d.vol, "/Music/Ann/First/1 One.mp3");
+        let two = locate(d.vol, "/Music/Ann/First/2 Two.mp3");
+        let o = name(d, From::File(one), To::List(NEW), "Party.m3u8");
+        assert_eq!(o, Outcome::Added { list: NEW, n: 1 });
+        let party = read(d.vol, "/Playlists/Party.m3u8").unwrap();
+        assert!(party.contains("1 One.mp3"), "{party}");
+        assert_eq!(name(d, From::File(two), To::List(NEW), "PARTY.m3u8"), Outcome::Exists);
+        assert_eq!(read(d.vol, "/Playlists/Party.m3u8").unwrap(), party);
+        // Without a name it gets a number.
+        assert_eq!(d.act(From::File(two), To::List(NEW)), Outcome::Added { list: NEW, n: 1 });
+        assert_eq!(names(d), ["Alpha", "Party", "Playlist 1", "zebra", "zz top"]);
+        // The Favourites are found by their name.
+        assert_eq!(d.act(From::File(one), To::List(FAVOURITES)), Outcome::Added { list: FAVOURITES, n: 1 });
+        let fav = locate(d.vol, FAV);
+        for from in [From::File(fav), From::List(FAVOURITES)] {
+            assert_eq!(d.act(from, To::Look), Outcome::Look(Some(Why::ByName)));
+            assert_eq!(name(d, from, To::Rename, "Other.m3u8"), Outcome::NotNamed);
+        }
+    });
+}
+
+/// Bug (TXT-1, 2026-12-30, found by reading): Rename… on an entry that was
+/// gone from the card ended with `Nothing`, which is no answer about a name:
+/// the player's name buffer stayed with the card task, and every later
+/// Rename… said "Could not be changed" until the card was mounted again.
+#[test]
+fn regress_a_gone_entry_kept_the_name_buffer() {
+    everywhere("gone-name", |d| {
+        let l = locate(d.vol, "/top.mp3");
+        d.vol.set_write_prefix(None);
+        block_on(d.vol.remove("/top.mp3")).unwrap();
+        d.vol.set_write_prefix(Some("/.orpheus"));
+        for (from, to) in [(From::File(l), To::Look), (From::File(l), To::Rename), (From::List(60), To::Look)]
+        {
+            "x.mp3".clone_into(&mut d.rows.typed);
+            assert_eq!(d.act(from, to), Outcome::NotNamed, "{from:?} {to:?}");
+        }
+    });
+}
+
+/// The power goes after any write of a rename or a new folder: the file is
+/// whole under the old name, the new one or both, nothing else is touched.
+#[test]
+fn power_cut_while_naming() {
+    for fmt in FORMATS {
+        let base = image("cut-name", fmt);
+        for (path, to, typed) in [
+            ("/top.mp3", To::Rename, "bottom of the card.mp3"),
+            ("/Music/Bob", To::Rename, "Robert"),
+            ("", To::Make, "New folder"),
+        ] {
+            for cuts in 0..400 {
+                let mut c = vec![CacheSlot::EMPTY; 4];
+                let mut vol = mount(base.clone(), Some(cuts), &mut c);
+                let from = match to {
+                    To::Make => From::In(vol.root().dir_cluster()),
+                    _ => From::File(locate(&mut vol, path)),
+                };
+                let mut d = Driver::new(&mut vol, all);
+                typed.clone_into(&mut d.rows.typed);
+                let o = d.act(from, to);
+                let dev = vol.into_device().inner;
+                let whole = !dev.is_cut();
+                let mut c = vec![CacheSlot::EMPTY; 4];
+                let mut vol = mount(dev.inner, None, &mut c);
+                let new = format!("/{}{typed}", if path.starts_with("/Music") { "Music/" } else { "" });
+                for (p, data) in FILES {
+                    let moved = (!path.is_empty() && p.starts_with(path)).then(|| p.replacen(path, &new, 1));
+                    let here = read(&mut vol, p);
+                    let there = moved.as_ref().and_then(|m| read(&mut vol, m));
+                    let want = String::from_utf8_lossy(data).into_owned();
+                    assert!(
+                        [&here, &there].iter().any(|r| r.as_ref() == Some(&want)),
+                        "{} {p} after {cuts} writes",
+                        fmt.label()
+                    );
+                    assert!(!whole || moved.is_none() || here.is_none(), "{p}: the old name is left");
+                }
+                if whole {
+                    assert!(matches!(o, Outcome::Renamed { .. } | Outcome::Made(_)), "{o:?}");
+                    eprintln!("{} {typed}: {cuts} writes", fmt.label());
+                    break;
+                }
+                assert!(cuts < 399);
             }
         }
     }

@@ -277,9 +277,9 @@ pub const fn speed_of_opts(opts: u8) -> u16 {
 pub const BT_LAST_KEY: u16 = 0x06F0;
 
 /// Store keys the firmware keeps beside the stored settings: the
-/// Bluetooth address, the radio presets ([`orpheus_fm::presets::STORE_KEY`])
-/// and the [`RETIRED`] keys an older firmware may have left.
-pub const OTHER_STORE_KEYS: usize = 2 + RETIRED.len();
+/// Bluetooth address, the radio presets ([`orpheus_fm::presets::STORE_KEY`]),
+/// what apps keep ([`crate::kept::KEYS`]) and the [`RETIRED`] keys an older firmware may have left.
+pub const OTHER_STORE_KEYS: usize = 2 + crate::kept::KEYS.len() + RETIRED.len();
 
 /// Store keys in use at most: every stored setting and the others.
 pub const STORE_KEYS: usize = STORED + OTHER_STORE_KEYS;
@@ -407,6 +407,13 @@ pub mod id {
     /// The two seconds before the start (AU-13c).
     #[cfg(feature = "voice-rec")]
     pub const REC_PRE: SettingId = SettingId(0x080B);
+    /// The word the alarms' sound is packed into.
+    pub const ALARM_WORD: SettingId = SettingId(0x0D3C);
+    /// How loud the alarms and the timer are ([`crate::tools::LOUDNESS`]).
+    pub const ALARM_VOLUME: SettingId = SettingId(0x0D45);
+    pub const ALARM_RISING: SettingId = SettingId(0x0D46);
+    /// What alarm `i` plays (`ALARM_SOUND0 + i`): [`super::ALARM_SOUNDS`].
+    pub const ALARM_SOUND0: SettingId = SettingId(0x0D48);
     /// Alarm `i` (05 §7.8, UI-5d): `ALARM0 + 3i` minutes after midnight,
     /// `+ 1` repeat days (bit 0 Monday … bit 6 Sunday, 0 once), `+ 2` on.
     pub const ALARM0: SettingId = SettingId(0x0D30);
@@ -773,6 +780,13 @@ pub const STEP_BACKGROUND: &[Choice] = ch![S(Str::Off), S(Str::WhileOn)];
 /// Steps › Sensitivity.
 pub const STEP_SENSITIVITY: &[Choice] = ch![S(Str::Low), S(Str::Medium), S(Str::High)];
 
+/// Alarm › Alarm volume: as the player ([`crate::tools::loudness`]), or a
+/// step of the player's volume.
+pub const ALARM_VOLUMES: &[Choice] =
+    ch![S(Str::AlarmAsPlayer), Lit("10"), Lit("15"), Lit("20"), Lit("25"), Lit("30")];
+/// Alarm › Sound: the music where it stopped, the radio's last station.
+pub const ALARM_SOUNDS: &[Choice] = ch![S(Str::AlarmBeep), S(Str::AppMusic), S(Str::AppRadio)];
+
 /// Settings that belong to apps rather than to a Settings group (stored
 /// like the others; edited in the apps).
 pub const APP_ITEMS: &[Setting] = &[
@@ -814,6 +828,14 @@ pub const APP_ITEMS: &[Setting] = &[
     r(0x0D39, Str::TabAlarm, 0, 1439, 1, Unit::None, 12 * 60),
     r(0x0D3A, Str::RepeatDays, 0, 127, 1, Unit::None, 0),
     t(0x0D3B, Str::TabAlarm, 0),
+    // Their sound (GAPS-1).
+    r(0x0D3C, Str::AlarmVolume, 0, i16::MAX, 1, Unit::None, 0),
+    c(0x0D45, Str::AlarmVolume, ALARM_VOLUMES, 0).packed(0x0D3C, 0, 3),
+    t(0x0D46, Str::AlarmRising, 0).packed(0x0D3C, 3, 1),
+    c(0x0D48, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 4, 2),
+    c(0x0D49, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 6, 2),
+    c(0x0D4A, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 8, 2),
+    c(0x0D4B, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 10, 2),
     // Timer presets (UI-5d): seconds, newest first.
     r(0x0D40, Str::TabTimer, 0, 32400, 1, Unit::None, 60),
     r(0x0D41, Str::TabTimer, 0, 32400, 1, Unit::None, 180),
@@ -1021,7 +1043,7 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 /// sound card's word with `sound-card`, Pictures' view with `photos`, the
 /// presenter remote's four with `remote`, the recorder's two with
 /// `voice-rec`).
-pub const STORED: usize = 98
+pub const STORED: usize = 99
     + PHOTOS_STORED
     + GAMES_STORED
     + BOOKS_STORED
@@ -1551,6 +1573,10 @@ mod tests {
         }
         block_on(s.set(BT_LAST_KEY, &[1, 2, 3, 4, 5, 6])).unwrap();
         block_on(s.set(orpheus_fm::presets::STORE_KEY, &presets)).unwrap();
+        let mut kept = crate::kept::Kept::new();
+        for k in crate::kept::KEYS {
+            block_on(s.set(k, kept.raw(k))).unwrap();
+        }
         assert_eq!(s.indexed(), STORE_KEYS);
         assert!(MAX_KEYS - s.indexed() >= MIN_FREE_STORE_KEYS);
 
@@ -1755,6 +1781,27 @@ mod tests {
         }
         assert!(!c.set(SettingId(0x0801), 1), "nothing to set");
         assert_eq!(c.take_dirty().count(), 0, "a stored Source is skipped");
+    }
+
+    /// GAPS-1: the alarms' sound lives in bits of one word: every value of
+    /// each keeps the others.
+    #[test]
+    fn alarm_sound_packed() {
+        let word = id::ALARM_WORD;
+        let all: Vec<&Setting> = super::all().filter(|s| s.pack.is_some_and(|(w, ..)| w == word)).collect();
+        assert_eq!(all.len(), 6);
+        let mut c = SettingsCache::new();
+        for (i, s) in all.iter().enumerate() {
+            assert_eq!(c.get(s.id), 0);
+            for v in [1, 2, 5].into_iter().filter(|&v| s.validate(v) == v) {
+                assert!(c.set(s.id, v));
+                for (j, o) in all.iter().enumerate().filter(|(j, _)| *j != i) {
+                    assert_eq!(c.get(o.id), i16::from(j < i), "{:#06x}", o.id.0);
+                }
+            }
+            c.set(s.id, 1);
+        }
+        assert!(c.take_dirty().all(|(k, _)| k == word.0), "one word is stored");
     }
 
     /// UI-5e: the tape's settings live in bits of the word 0x0D51 (Buffer

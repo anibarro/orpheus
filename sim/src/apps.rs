@@ -14,8 +14,8 @@ use orpheus_apps::services::{
 use orpheus_apps::services::{AuthEntry, AuthOutcome, AuthRequest, AuthService, Code, VaultState};
 use orpheus_apps::services::{
     Bookmark, BrowseFilter, BrowseService, DirId, Entry, FileOp, FileRef, Levels, LibList, LibListing,
-    LibNow, LibRow, LibraryService, LibraryState, Listing, LyricLine, PicReq, PicState, PictureService,
-    PlayerCmd, PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
+    LibNow, LibRow, LibraryService, LibraryState, Listing, PicReq, PicState, PictureService, PlayerCmd,
+    PlayerService, PlayerState, QueueEntry, TextService, TrackInfo,
 };
 use orpheus_apps::services::{BootSlot, UpdateFile, UpdateInfo, UpdateRequest, UpdateService};
 use orpheus_apps::services::{BtDevice, BtList, BtPhase, BtRequest, StepsInfo, StepsService, ToolsService};
@@ -109,6 +109,8 @@ pub struct HostServices {
     pub steps: FakeSteps,
     /// Stopwatch, timer, alarms (UI-5d).
     pub tools: Tools,
+    /// What sounds for the alert, and how loud.
+    pub alert: tools::Sound,
     /// `set:alarmwake=1`: alarms can wake the player from off (PWR-3c).
     pub alarm_wake: bool,
     /// `set:clockvalid=0`: the RTC lost its time (U-RTC).
@@ -179,6 +181,8 @@ pub struct HostServices {
     drift: services::ClockDrift,
     /// The RDS clock time the clock was last set from (Set from RDS).
     rds_set: Option<u64>,
+    /// What apps keep over a restart.
+    pub kept: orpheus_apps::kept::Kept,
     /// Music while speaking › Paused (TTS-3): the player paused while the
     /// screen reader speaks, as the firmware's UI task does.
     pub speech_pause: services::SpeechPause,
@@ -242,6 +246,7 @@ impl HostServices {
             drain_files: 0,
             steps: FakeSteps::default(),
             tools: Tools::default(),
+            alert: tools::Sound::None,
             alarm_wake: false,
             clock_valid: true,
             clock_run: false,
@@ -272,6 +277,7 @@ impl HostServices {
             timer_hold: Some(services::TimerHold::default()),
             drift: services::ClockDrift::new(),
             rds_set: None,
+            kept: orpheus_apps::kept::Kept::new(),
             speech_pause: services::SpeechPause::new(),
             speech_pauses: 0,
         }
@@ -713,6 +719,7 @@ impl SettingsService for HostServices {
 
     fn factory_reset(&mut self) {
         self.settings.reset();
+        self.kept.reset();
         self.lang = Lang::ENGLISH;
         self.log.push(Logged::FactoryReset);
     }
@@ -766,12 +773,23 @@ impl PowerService for HostServices {
     }
 }
 
+impl services::KeptService for HostServices {
+    fn kept(&self) -> &orpheus_apps::kept::Kept {
+        &self.kept
+    }
+
+    fn kept_mut(&mut self) -> &mut orpheus_apps::kept::Kept {
+        &mut self.kept
+    }
+}
+
 impl ClockService for HostServices {
     fn now(&self) -> DateTime {
         self.clock
     }
 
     fn set_now(&mut self, t: DateTime) {
+        self.kept.clock_set(orpheus_apps::tools::seconds(&self.clock), orpheus_apps::tools::seconds(&t));
         self.clock = t;
         self.log.push(Logged::SetTime(t));
     }
@@ -911,6 +929,10 @@ impl UsbDriveService for HostServices {
 
     fn drive_start(&mut self, req: DriveRequest, name: &str) {
         let test = self.drive_test_mode();
+        if self.media.file_path(req.file).is_none() {
+            // (One of the last images, before any folder was listed.)
+            self.media.learn(orpheus_usb::msc::image::USER_DIR);
+        }
         self.drive.start(req, name, test, &mut self.media);
         if self.drive.info.phase.is_active() {
             self.remote_taken();
@@ -1619,6 +1641,7 @@ impl Host for HostServices {
                     "yoasobi" => "/Music/YOASOBI/THE BOOK",
                     "podcast" => "/Music/Podcasts",
                     "midi" => self.media.add_midi_demo(),
+                    "lyrics" => self.media.add_lyrics_demo(),
                     _ => "/Music/Sigur Rós/Takk…",
                 };
                 self.media.learn(path);
@@ -2104,6 +2127,11 @@ impl Host for HostServices {
             }
             self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::TOOLS, value: e }));
         }
+        self.alert = tools::ring(self, self.now_ms, self.volume);
+        if let tools::Sound::GoOn(v) = self.alert {
+            self.volume = v;
+            self.radio.volume(v);
+        }
     }
 }
 
@@ -2205,6 +2233,21 @@ impl BrowseService for HostServices {
     }
 }
 
+impl orpheus_apps::names::NameService for HostServices {
+    fn name_begin(&mut self, what: orpheus_apps::names::NameWhat, at: FileRef) -> bool {
+        self.media.name_begin(what, at)
+    }
+    fn naming(&self) -> &orpheus_apps::names::Naming {
+        &self.media.naming
+    }
+    fn naming_mut(&mut self) -> Option<&mut orpheus_apps::names::Naming> {
+        Some(&mut self.media.naming)
+    }
+    fn name_go(&mut self) -> bool {
+        self.media.name_go()
+    }
+}
+
 impl TextService for HostServices {
     fn text_open(&mut self, f: FileRef) -> Option<u32> {
         self.media.text_open(f)
@@ -2234,11 +2277,28 @@ impl PlayerService for HostServices {
         self.media.queue_entry(i)
     }
     fn want_queue(&mut self, _first: u32, _count: u32) {}
-    fn lyrics_count(&self) -> u32 {
-        self.media.lyrics_count()
+    fn queue_file(&self, i: u32) -> Option<Entry<'_>> {
+        self.media.queue_file(i)
     }
-    fn lyric(&self, i: u32) -> Option<LyricLine<'_>> {
-        self.media.lyric(i)
+    fn want_queue_file(&mut self, i: u32) {
+        self.media.want_queue_file(i);
+        self.events.push(Event::Data(orpheus_ui::event::DataReady {
+            tag: orpheus_apps::services::data::QUEUE,
+            first: 0,
+            count: 0,
+        }));
+    }
+    fn lyrics(&self) -> Option<orpheus_apps::lyrics::View<'_>> {
+        self.media.lyrics()
+    }
+    fn want_lyrics(&mut self) {
+        if self.media.want_lyrics() {
+            self.events.push(Event::Data(orpheus_ui::event::DataReady {
+                tag: orpheus_apps::services::data::LYRICS,
+                first: 0,
+                count: 0,
+            }));
+        }
     }
     fn levels(&self) -> Levels {
         self.media.levels()

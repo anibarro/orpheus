@@ -206,12 +206,6 @@ impl<const V: usize> Xml<V> {
         }
     }
 
-    /// Inside markup (not text): a feed may stop anywhere, this only tells.
-    #[must_use]
-    pub fn in_text(&self) -> bool {
-        self.st == St::Text
-    }
-
     fn name(&self) -> &[u8] {
         &self.name[..usize::from(self.name_n)]
     }

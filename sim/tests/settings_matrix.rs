@@ -204,6 +204,12 @@ fn service_scripts() -> Vec<(&'static str, &'static str, Probe)> {
         ("bt-module", "wait:3000", |s| format!("{:?} {}", s.sys.bt.phase, s.sys.bt.reconnect)),
         ("steps-counter", "set:walk=on wait:20000", |s| format!("{}", s.sys.steps.history.today())),
         ("alarms", "set:clock=06:59:58 set:clockrun=1 wait:3000", |s| s.screen().to_string()),
+        // How alarm 2 sounds and how loud it is, at once and later.
+        ("alert", "set:0x0d35=1 set:clock=07:29:58 set:clockrun=1 wait:3000", |s| {
+            let first = s.sys.alert;
+            run(s, "wait:9000");
+            format!("{first:?} {:?}", s.sys.alert)
+        }),
         ("sleep", "set:queue=takk wait:200", |s| format!("{:?}", s.sys.sleep_left)),
         ("volume", "set:volume=29 vol+ vol+", |s| format!("{}", s.sys.volume)),
         // Keys on Home and in a list: the clicks the sound output got.
@@ -1811,6 +1817,30 @@ mod matrix {
     #[test]
     fn s0d44() {
         row(0x0D44);
+    }
+    #[test]
+    fn s0d45() {
+        row(0x0D45);
+    }
+    #[test]
+    fn s0d46() {
+        row(0x0D46);
+    }
+    #[test]
+    fn s0d48() {
+        row(0x0D48);
+    }
+    #[test]
+    fn s0d49() {
+        row(0x0D49);
+    }
+    #[test]
+    fn s0d4a() {
+        row(0x0D4A);
+    }
+    #[test]
+    fn s0d4b() {
+        row(0x0D4B);
     }
     #[test]
     fn s0d50() {

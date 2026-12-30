@@ -1,0 +1,20 @@
+[package]
+name = "payload-norread"
+description = "Boot-ROM RAM payload: reads NOR into RAM, never writes it (backup without ymon)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "payload-norread"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+atj2157-hal = { path = "../../atj2157-hal" }
+orpheus-proto.workspace = true
+
+[lints]
+workspace = true

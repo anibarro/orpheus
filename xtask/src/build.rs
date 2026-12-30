@@ -121,8 +121,34 @@ pub fn cmd_build(args: &mut Args) -> Result<String> {
     Ok(format!("{out}; payloads {} ok", PAYLOADS.len()))
 }
 
-/// The ymon RAM payloads (`fw/payloads/`).
-pub const PAYLOADS: [&str; 1] = ["payload-norprog"];
+/// The RAM payloads (`fw/payloads/`): the NOR programmer under ymon, and
+/// the backup reader the boot ROM starts itself.
+pub const PAYLOADS: [&str; 2] = ["payload-norprog", "payload-norread"];
+
+/// The backup program with its reader inside, static for a musl target
+/// (`--target aarch64-unknown-linux-musl`: a Raspberry Pi).
+pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
+    let p = build_fw("payload-norread", "payload-norread", true, None)?;
+    if p.load_addr != orpheus_proto::norread::LOAD {
+        bail!("the reader loads at {:#x}", p.load_addr);
+    }
+    let mut c = cargo();
+    c.current_dir(root()).args(["build", "--release", "--package", "orpheus-backup"]);
+    c.args(["--config", "profile.release.strip=true"]).env("ORPHEUS_NORREAD", &p.bin);
+    let target = args.value("target");
+    let mut dir = root().join("target");
+    if let Some(t) = &target {
+        c.args(["--target", t]);
+        dir.push(t);
+        if t.ends_with("-musl") {
+            c.env(format!("CARGO_TARGET_{}_LINKER", t.to_uppercase().replace('-', "_")), "rust-lld");
+        }
+    }
+    run(&mut c)?;
+    let out = out_dir().join(target.map_or("orpheus-backup".into(), |t| format!("orpheus-backup-{t}")));
+    std::fs::copy(dir.join("release/orpheus-backup"), &out)?;
+    Ok(format!("ok, {} (reader {} bytes)", out.display(), p.size))
+}
 
 pub fn cmd_bringup(args: &mut Args) -> Result<String> {
     let release = !args.flag("debug");

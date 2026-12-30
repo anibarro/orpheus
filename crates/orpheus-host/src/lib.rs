@@ -8,6 +8,7 @@
 //! * [`bot`]: USB Bulk-Only Transport framing.
 //! * [`adfu`]: the boot ROM's ADFU mode and the `ymon` monitor.
 //! * [`nor`]: NOR read/program through RAM payloads, with the write guards.
+//! * [`rombackup`]: the whole chip through the boot ROM alone.
 //! * [`devchan`]: the firmware's developer channel, and the firmware update
 //!   through it (UPD-1).
 //! * [`flows`]: backup, first install, restore, recovery (the browser
@@ -23,6 +24,7 @@ pub mod flows;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 pub mod nor;
+pub mod rombackup;
 pub mod transport;
 
 #[cfg(feature = "native")]

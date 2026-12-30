@@ -25,6 +25,7 @@ pub mod layout;
 pub mod logring;
 pub mod mailbox;
 pub mod mem;
+pub mod norread;
 pub mod num;
 pub mod prof;
 pub mod result;

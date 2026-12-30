@@ -97,6 +97,38 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-30 — WEB-3 / T-6: a backup through the boot ROM alone; first install checks whose backup it has (worker, no hardware)
+
+For a player that still has its original firmware, on a Linux computer
+(arm64 included). **Nothing below has run on a player yet.**
+
+* **`payload-norread`** (`fw/payloads/norread`, 4.8 KB) and
+  `orpheus_host::rombackup`: the ROM loads the reader (0x13), jumps to it
+  (0x20) and reads the RAM it filled (0x93). No `ymon`, no `nordump`: those
+  two files of the companion repository are not needed for a backup. The
+  reader reads 64 KiB of NOR, leaves a CRC-32 and a report
+  (`orpheus_proto::norread`) and re-enters USB recovery the way stage 2
+  does, so the device re-enumerates after every piece (2 × 128 times for a
+  chip read twice). No erase or program function is linked in.
+* **`orpheus-backup`** (`crates/orpheus-backup`): the stand-alone Linux
+  program; `cargo xtask backup-tool [--target aarch64-unknown-linux-musl]`
+  builds it static with the reader inside. `--check` reads 4 KiB twice;
+  without it the whole chip twice, saved only if both agree. It refuses
+  while the player's disk is mounted and never overwrites a file.
+* **Bug fixed**: the first install accepted any backup of an original
+  firmware, also another player's. It now compares the chip with the backup
+  before the first write (a resumed install: the parts an install never
+  changes). `regress_first_install_refuses_another_players_backup`. The
+  restore is unchanged: it must still work after the vendor data moved on.
+* **Assumed, to be answered by the first `--check`**: SPI0 comes up from the
+  ROM's ADFU state with the HAL's `nor::init` (as `norprog` does under
+  ymon); the ROM entry points work when called from a ROM-started payload;
+  `0x122000–0x131FFF` survives the ROM's restart (a CRC mismatch would show
+  it).
+* **Open**: the Install page still needs `ymon.bin` and `nordump.bin`. The
+  reader's re-enumeration loses a WebUSB permission for a device without a
+  serial number, so the browser needs a reader that returns to the ROM.
+
 ### 2026-11-29 — AU-13b: FM recordings clipped; the FM front end follows the tuner's volume (worker, player)
 
 Brief (lead, main `006087c7`): FM recordings clip (the UI-5e tape: 59–70 %

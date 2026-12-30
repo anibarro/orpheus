@@ -121,6 +121,30 @@ fn first_install_refuses_a_player_that_is_not_stock() {
     assert_eq!(d.t.chip(), before);
 }
 
+/// Regression (found by reading, 2026-12-30): the first install took any
+/// backup of an original firmware, so one kept from another player, or from
+/// before the player was used again, was accepted and its boot sector
+/// written; the way back would then have been another player's flash.
+#[test]
+fn regress_first_install_refuses_another_players_backup() {
+    let b = blobs();
+    let p = payloads(&b);
+    let (fw, s2, s1) = release_files();
+    let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
+    let mine = MockPlayer::stock(5).chip();
+    let mut used = mine.clone();
+    used[0x7F_0000] ^= 0xFF;
+    let mut body = mine.clone();
+    body[0x30_0000] ^= 1;
+    for other in [MockPlayer::stock(6).chip(), used, body] {
+        let permit = Sector0Permit::new(&other, true).unwrap();
+        let mut d = Link::new(MockPlayer::stock(5));
+        let e = block_on(first_install(&mut d, &p, &other, &rel, &permit, &mut noop)).unwrap_err();
+        assert!(e.to_string().contains("does not match"), "{e}");
+        assert_eq!(d.t.chip(), mine, "nothing was written");
+    }
+}
+
 #[test]
 fn an_interrupted_first_install_resumes() {
     let (want, _, _) = installed();
@@ -132,7 +156,8 @@ fn an_interrupted_first_install_resumes() {
         let bk = block_on(backup(&mut d, &p, &mut noop)).unwrap();
         let permit = Sector0Permit::new(&bk, true).unwrap();
         let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
-        d.t.fail_call = Some(d.t.calls + cut);
+        // After the 256 reads that check the backup against the player.
+        d.t.fail_call = Some(d.t.calls + 256 + cut);
         let first = block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop));
         assert!(first.is_err(), "cut {cut} did not interrupt");
         // Whatever happened, the player boots Orpheus or stays in USB

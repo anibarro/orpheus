@@ -18,6 +18,7 @@ use anyhow::{Result, anyhow, bail};
 use orpheus_proto::devchan::{Info, REBOOT_ADFU, REQ_INFO, REQ_REBOOT, REQ_TEST, REQ_UPDATE, VERSION};
 use orpheus_proto::layout::{NOR_SIZE, SECTOR, full, full_writable};
 use orpheus_proto::mem::{YMON_ARGS, YMON_BASE, YMON_PAYLOAD};
+use orpheus_proto::norread;
 use orpheus_proto::slot::{HEADER_SIZE, SlotHeader};
 use orpheus_update::install::{Flash, Installer, Phase};
 use orpheus_update::sim::SimNor;
@@ -35,6 +36,8 @@ use crate::transport::{Control, Transport};
 pub const TAG_YMON: &[u8] = b"MOCK-YMON";
 pub const TAG_NORDUMP: &[u8] = b"MOCK-NORDUMP";
 pub const TAG_NORPROG: &[u8] = b"MOCK-NORPROG";
+/// The boot-ROM reader ([`crate::rombackup`]).
+pub const TAG_NORREAD: &[u8] = b"MOCK-NORREAD";
 pub const TAG_NORPROG0: &[u8] = b"MOCK-NORPROG0";
 
 /// Stand-ins for the payload images.
@@ -198,6 +201,10 @@ impl MockPlayer {
                 if addr & !1 == YMON_BASE && self.ram(YMON_BASE, TAG_YMON.len()).is_ok_and(|s| s == TAG_YMON)
                 {
                     self.ymon = true;
+                } else if addr & !1 == norread::LOAD
+                    && self.ram(norread::LOAD, TAG_NORREAD.len()).is_ok_and(|s| s == TAG_NORREAD)
+                {
+                    self.rom_reader();
                 }
                 (Vec::new(), 0)
             }
@@ -216,6 +223,39 @@ impl MockPlayer {
             self.replies.push_back(data);
         }
         self.replies.push_back(Self::csw(status));
+    }
+
+    /// What `fw/payloads/norread` does before it goes back to the ROM.
+    fn rom_reader(&mut self) {
+        let a = norread::Args {
+            addr: self.word(norread::ARGS),
+            len: self.word(norread::ARGS + 4),
+            dst: self.word(norread::ARGS + 8),
+        };
+        let mut r = norread::Report {
+            error: norread::REFUSED,
+            addr: a.addr,
+            len: a.len,
+            jedec: crate::flows::JEDEC,
+            crc: 0,
+            ipsr: 0,
+        };
+        if a.valid() {
+            let mut d = self.nor.data[a.addr as usize..(a.addr + a.len) as usize].to_vec();
+            r.error = norread::OK;
+            r.crc = orpheus_proto::hash::crc32(&d);
+            if self.flaky_read {
+                self.flaky_read = false;
+                d[a.len as usize / 2] ^= 0x10;
+            }
+            if let Ok(s) = self.ram(a.dst, d.len()) {
+                s.copy_from_slice(&d);
+            }
+        }
+        let w: Vec<u8> = r.words().iter().flat_map(|w| w.to_le_bytes()).collect();
+        if let Ok(s) = self.ram(norread::REPORT, w.len()) {
+            s.copy_from_slice(&w);
+        }
     }
 
     fn exec(&mut self, at: u32) {

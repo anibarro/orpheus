@@ -181,13 +181,52 @@ pub async fn write_slot<T: Transport>(
     nor::write_full(d, p, base, &image[..head], &mut |_, _, _| {}).await
 }
 
+/// Whether `backup` is this very player as it is now. Before the first
+/// write the whole chip must equal it; when an interrupted install
+/// continues (the boot record is ours already) only the parts an install
+/// never changes can: the bytes after the boot record and the vendor data.
+async fn backup_is_of_this_player<T: Transport>(
+    d: &mut Link<T>,
+    p: &Payloads<'_>,
+    backup: &[u8],
+    rel: &Release<'_>,
+    progress: Progress<'_>,
+) -> Result<()> {
+    let (cur, _) =
+        nor::read(d, p.nordump, 0, NOR_SIZE as usize, &mut |_, n, all| progress("check backup", n, all))
+            .await?;
+    let same = |r: std::ops::Range<usize>| cur[r.clone()] == backup[r];
+    let (s2, top) = (STAGE2_SECTOR as usize, full::FREE_END as usize);
+    let sector = SECTOR as usize;
+    // Stage 2 goes in first: its place may hold ours, whole or in part.
+    let ours = |at: usize, new: &[u8]| cur[at..at + new.len()] == *new;
+    let stage2 = ours(s2 + 0x400, rel.stage2);
+    let ok = same(top..NOR_SIZE as usize)
+        && if same(0..sector) {
+            same(sector..s2) && (same(s2..s2 + sector) || stage2 || erased_part(&cur[s2..s2 + sector]))
+        } else {
+            stage2 && (ours(0, rel.stage1) && same(STAGE1_LEN..sector) || erased_part(&cur[..sector]))
+        };
+    if !ok {
+        bail!(
+            "this backup does not match the connected player: it is from another player, or the player was used since. Make a new backup"
+        );
+    }
+    Ok(())
+}
+
+/// A sector whose rewriting was cut short: it ends erased.
+fn erased_part(sector: &[u8]) -> bool {
+    sector.iter().rev().take(256).all(|&b| b == 0xFF)
+}
+
 /// First install (from the original firmware, in ADFU): stage 2, then
 /// sector 0 (stage 1 + the vendor bytes after it), then Orpheus into slot
 /// A (header last), then the rest of the original firmware erased. From
 /// the boot-record step on, the player starts stage 2, which starts
 /// Orpheus once slot A is complete and USB recovery until then: the order
 /// keeps it reachable at every point. `backup`: [`backup`]'s result, taken
-/// first; it must show the original firmware.
+/// first; it must show the original firmware and match this player.
 pub async fn first_install<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
@@ -201,6 +240,7 @@ pub async fn first_install<T: Transport>(
     }
     check_release(rel)?;
     d.ensure_ymon(p.ymon).await?;
+    backup_is_of_this_player(d, p, backup, rel, progress).await?;
     // 1. Stage 2 beside the vendor record copy's sector.
     let s = STAGE2_SECTOR as usize;
     let mut sector = backup[s..s + SECTOR as usize].to_vec();

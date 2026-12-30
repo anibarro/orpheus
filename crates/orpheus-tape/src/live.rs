@@ -270,6 +270,13 @@ impl Live {
         self.stopping
     }
 
+    /// Nothing comes behind what the stage holds: the tape stopped, or the
+    /// stage overflowed and must be empty before it takes more. Then the
+    /// last part of a chunk is written too.
+    fn no_more(&self) -> bool {
+        self.stopping || self.overflow
+    }
+
     /// A write of the stage is due ([`Live::next_write`] would hand one
     /// out).
     #[must_use]
@@ -278,7 +285,7 @@ impl Live {
         self.in_flight.is_none()
             && self.ring_frames > 0
             && pending > 0
-            && (pending >= CHUNK as u64 || self.stopping)
+            && (pending >= CHUNK as u64 || self.no_more())
     }
 
     /// A finished piece waits ([`Live::pop`] would hand it out).
@@ -294,7 +301,7 @@ impl Live {
             return None;
         }
         let pending = self.stage_fill();
-        if pending == 0 || (pending < CHUNK as u64 && !self.stopping) {
+        if pending == 0 || (pending < CHUNK as u64 && !self.no_more()) {
             return None;
         }
         let fb = u64::from(self.cfg.frame_bytes());

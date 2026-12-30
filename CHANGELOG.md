@@ -228,6 +228,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **A skip showed the empty cover** between two covers, in Big art twice: the
+  last cover stays until the next one is there (by Bertrand Fan).
 - **Now Playing showed the file name** and no artist on the player: it shows
   the artist and title from the music library (by Bertrand Fan). The cover is
   not loaded again when they arrive, nor in Big art for each song of an album.

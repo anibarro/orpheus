@@ -598,6 +598,12 @@ point of the change. Swapping two UI elements."
   their line only, never the cover. Up next, the bookmarks and the resume
   point after a start show file names: a library search per row costs about
   2 × log₂(tracks) card reads.
+* **The cover stays** (FORK-1, after ac72d7ef and 5f247441 of
+  bertrandom/orpheus) on the panel until the next one is in the frame
+  buffer, its only copy (`Cover` in `player.rs`): at a skip, while the next
+  one is made, and when Big art's title band over it goes. The band of a new
+  track over a cover that is dimmed already is opaque. The placeholder is for
+  tracks without art and for a screen that shows no cover yet.
 * **The album** is not on the Standard view at normal text size any more
   (the owner's choice: the names line is artist and title). It stays in
   Large text's Standard view, the screen reader's description, Go to

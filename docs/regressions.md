@@ -312,6 +312,7 @@ then passed with it).
 | UI-ART (bertrandom/orpheus 7fa3b2cb): Big art's cover came late while playing (26 s) and emptied the DAC ring: 81 ms in one piece, and the UI took the request back after 3 s, before the starvation rule served it | 12-24 | FORK-1 | `orpheus_audio::chore::regress_a_waiting_cover_was_taken_back_before_its_turn`; `orpheus_img::thumb::regress_a_cover_is_read_in_short_parts`; the player's log | new |
 | UI-NP (bertrandom/orpheus 3d5123d2): Now Playing on the player showed the file name, never the artist and title | 12-24 | FORK-1 | `orpheus-library/tests/library.rs::regress_now_playing_names_from_the_library`, `orpheus_apps::screens::player::regress_now_playing_redraws_for_the_artist`; the player's screen | new |
 | UI-NP (bertrandom/orpheus 5acbc91e, 0547c6af): the names arriving, and in Big art each song of an album, loaded the same cover again | 12-24 | FORK-1 | `orpheus_apps::screens::player::regress_now_playing_names_keep_the_art` | new |
+| UI-ART (bertrandom/orpheus ac72d7ef, 5f247441): a skip in Big art showed the placeholder twice: before the new cover, and when the title band over it went | 12-24 | FORK-1 | `orpheus_apps::screens::player::regress_big_art_skip_shows_no_placeholder` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

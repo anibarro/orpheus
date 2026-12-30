@@ -58,7 +58,7 @@ pub(crate) const STRIDE: usize = 128;
 
 /// The current track's album art in the cache: the key of its small copy
 /// (the big copy has the same key at 128 × 128).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ArtRef {
     pub key: ThumbKey,
 }
@@ -754,10 +754,13 @@ pub(crate) fn file_key(serial: u32, e: &DirEntry) -> ThumbKey {
 /// the audio decoder takes the arena; gives up as soon as a player request
 /// arrives (the track is being skipped).
 pub async fn track_art(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &mut Server, l: Locator) {
-    srv.set_art(None);
+    // The previous track's art stays published until this one's is known,
+    // also while its cover is made (about 0.6 s for a 640 × 640 JPEG): the
+    // screen keeps that cover until the next is there.
     let serial = vol.serial();
     let mut e = DirEntry::new();
     if vol.open_locator(l, &mut e).await.is_err() {
+        srv.set_art(None);
         return;
     }
     let key = file_key(serial, &e);
@@ -776,6 +779,9 @@ pub async fn track_art(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &m
                 return;
             }
             if player_waiting() {
+                // (Not only a skip: a pause leaves this track without art,
+                // not with the last one's.)
+                srv.set_art(None);
                 return;
             }
             store_none(vol, arena, &key).await;
@@ -791,6 +797,7 @@ pub async fn track_art(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &m
         return;
     }
     if player_waiting() {
+        srv.set_art(None);
         return;
     }
     let art = folder_art(vol, ring, arena, l, &mut e, serial).await;

@@ -248,6 +248,11 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   Sequencer projects. They were cut to nothing before they were written, so
   that a power cut or a full card at that moment lost them. When bookmarks or
   a game cannot be saved, the player says so.
+- Books: a card that failed to give or take data for a moment could cut a book
+  short for good, or leave a hole in it; such a book is now prepared again.
+  The place in a book is saved whole or not at all, and turning the page
+  works after a page was open for a long time. Each book is prepared once more
+  when it is next opened; its place is kept.
 - **Files are not lost when the power goes during a rename**: the old name
   went before the new one was written. A song re-recorded from a tape over
   the one before and the IR remote's favourites could vanish that way.

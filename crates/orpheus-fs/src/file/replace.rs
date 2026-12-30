@@ -86,7 +86,8 @@ impl<D: BlockDevice> Volume<'_, D> {
     /// One step of [`Volume::save_range`], a card write or two (the entry of
     /// a file that is made may take more: its folder grows; a folder that is
     /// made is a cluster of zeros). `Ok(true)`: it
-    /// is on the card. `path` and `data` are the same in every step. An
+    /// is on the card. `path` and the length of `data` are the same in every
+    /// step; its bytes are read in the step from [`Save::Marked`] only. An
     /// error is the end of it.
     pub async fn save_step(
         &mut self,

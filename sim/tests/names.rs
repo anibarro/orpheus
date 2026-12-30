@@ -2,7 +2,7 @@
 //! card work itself is tested in `crates/orpheus-playlist` (every write cut
 //! by a power loss).
 
-use orpheus_apps::services::{BrowseService, PlayerService};
+use orpheus_apps::services::{BrowseService, LibraryService, PlayerService};
 use orpheus_sim::AppSim;
 use orpheus_sim::keyboard::type_text;
 use orpheus_ui::a11y::Desc;
@@ -140,6 +140,40 @@ fn typed_text_is_not_lost_without_a_question() {
     run(&mut s, "back*3 wait:100 ok wait:100 expect-screen:Names");
     run(&mut s, "back wait:100 down ok wait:100 expect-screen:Files");
     assert!(!s.sys.media.log.iter().any(|l| l.starts_with("made")));
+}
+
+/// Music › Playlists: a list gets another name and keeps the focus; a new
+/// one is named as it is made, or gets a number.
+#[test]
+fn playlists_get_names() {
+    let mut s = sim("goto:Music wait:50 down*6 ok wait:100 expect-screen:MusicLibrary down*2");
+    assert_eq!(said(&mut s), "Mix");
+    assert!(menu(&mut s, "Rename…"));
+    run(&mut s, "wait:100 expect-screen:Names");
+    assert_eq!((s.sys.media.naming.text(), s.sys.media.naming.ext()), ("Mix", ".m3u8"));
+    retype(&mut s, "tape");
+    // (No question: nothing finds a list by its name.)
+    run(&mut s, "hold:ok wait:100 expect-screen:MusicLibrary");
+    assert!(log(&s, "renamed /Music/Mix.m3u8 to /Music/tape.m3u8"), "{:?}", s.sys.media.log);
+    assert_eq!(said(&mut s), "tape");
+    // A song into a new list, then into one whose first name is taken.
+    run(&mut s, "ok wait:100");
+    assert!(menu(&mut s, "Add to playlist…"));
+    run(&mut s, "wait:100 ok wait:100 expect-screen:Names");
+    run(&mut s, &format!("{} hold:ok wait:100 expect-screen:MusicLibrary", type_text("mine")));
+    assert!(log(&s, "playlist event 1"));
+    assert!(menu(&mut s, "Add to playlist…"));
+    run(&mut s, "wait:100 ok wait:100");
+    run(&mut s, &format!("{} hold:ok wait:100 expect-screen:Names", type_text("Mine")));
+    assert!(log(&s, "playlist event 16"));
+    run(&mut s, &format!("{} hold:ok wait:100 expect-screen:MusicLibrary", type_text("s")));
+    // And one without a name.
+    assert!(menu(&mut s, "Add to playlist…"));
+    run(&mut s, "wait:100 ok wait:100 hold:ok wait:100 expect-screen:MusicLibrary back wait:100");
+    let names: Vec<_> =
+        (0..s.sys.lib_listing().count).map(|i| s.sys.lib_row(i).unwrap().name.to_string()).collect();
+    assert_eq!(names, ["mine", "Mines", "Playlist 1", "tape"]);
+    assert_eq!(said(&mut s), "tape");
 }
 
 /// The recorder writes into a folder it opened by name.

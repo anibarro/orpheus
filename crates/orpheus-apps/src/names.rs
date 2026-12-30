@@ -21,6 +21,11 @@ pub enum NameWhat {
     NewFolder,
     File,
     Folder,
+    /// A playlist by its number in Music (`Naming::at.index`).
+    List,
+    /// A new playlist, for what `PlayerCmd::Hold` was given; without a name
+    /// it gets a number.
+    NewList,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -75,14 +80,19 @@ impl Naming {
     pub fn begin(&mut self, what: NameWhat, at: FileRef) {
         (self.what, self.at, self.new) = (what, at, at);
         self.state = NameState::Reading;
-        (self.dirty, self.listed) = (false, what != NameWhat::NewFolder);
+        (self.dirty, self.listed) = (false, matches!(what, NameWhat::File | NameWhat::Folder));
         self.ext.clear();
         self.text.clear();
+        if what == NameWhat::NewList {
+            // Nothing to ask the card for.
+            self.state = NameState::Typing;
+            let _ = self.ext.set(".m3u8");
+        }
     }
 
     /// The present name; `false`: it is too long to be typed here.
     pub fn old(&mut self, name: &str) -> bool {
-        let (stem, ext) = split(name, self.what == NameWhat::File);
+        let (stem, ext) = split(name, matches!(self.what, NameWhat::File | NameWhat::List));
         name.len() <= MAX && self.ext.set(ext) && self.text.set(stem)
     }
 
@@ -118,6 +128,7 @@ impl Naming {
 
 /// The part of the services that names things on the card.
 pub trait NameService {
+    /// ([`NameWhat::NewList`]: typing begins at once, no event.)
     /// Ask the card for the name `at` has; `other::PLAYLIST` follows with
     /// `playlist_event::NAME_READY` or why it stays. `false`: not now.
     fn name_begin(&mut self, what: NameWhat, at: FileRef) -> bool;
@@ -126,8 +137,8 @@ pub trait NameService {
     /// `None` while the card has it.
     fn naming_mut(&mut self) -> Option<&mut Naming>;
     /// Give it the name typed; `other::PLAYLIST` follows with
-    /// `playlist_event::RENAMED`, `FOLDER_MADE`, `NAME_EXISTS` or
-    /// `NAME_FAILED`.
+    /// `playlist_event::RENAMED`, `FOLDER_MADE`, `ADDED`, `NOTHING`,
+    /// `NAME_EXISTS` or `NAME_FAILED`.
     fn name_go(&mut self) -> bool;
 }
 

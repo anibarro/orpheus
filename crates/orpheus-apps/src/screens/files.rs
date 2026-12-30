@@ -600,6 +600,8 @@ impl<S: Services + ?Sized> Screen<S> for FilesScreen {
                 if focused.is_some() {
                     out.action(M_PLAY, l.get(Str::PlayFolder));
                     out.action(M_PROPS, l.get(Str::Properties));
+                    #[cfg(feature = "names")]
+                    out.action(M_RENAME, l.get(Str::Rename));
                     out.action(M_DELETE, l.get(Str::DeleteMenu));
                 }
             }

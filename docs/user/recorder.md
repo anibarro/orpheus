@@ -72,7 +72,7 @@ without a gap. A sudden power loss costs at most the last 10 seconds.
 
 Recorder › Menu › **Recordings…** lists `/Recordings`, newest first, with
 the radio's tapes in `Radio`. OK plays one in [Now Playing](now-playing.md).
-Menu offers **Play folder**, **Properties** and **Delete…**, which asks
+Menu offers **Play folder**, **Properties**, **Rename…** and **Delete…**, which asks
 "Delete this file?" first (a deleted song of a tape may be taped again).
 
 ![Recordings](../shots/recorder_list_dark_latin.png)

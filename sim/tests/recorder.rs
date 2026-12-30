@@ -213,8 +213,18 @@ fn recordings_list_plays_and_deletes() {
     assert_eq!(s.sys.listing().count, 2);
     // Newest first.
     assert!(s.sys.entry(0).unwrap().name.contains("1245"), "{:?}", s.sys.entry(0).map(|e| e.name));
+    // It gets a name (playlists may have the old one: a question).
+    run(
+        &mut s,
+        &format!(
+            "menu down*2 ok wait:100 expect-screen:Names {} hold:ok wait:100 down ok wait:200 \
+             expect-screen:Recordings",
+            orpheus_sim::keyboard::type_text("x")
+        ),
+    );
+    assert!(s.sys.entry(0).unwrap().name.ends_with("x.wav"), "{:?}", s.sys.entry(0).map(|e| e.name));
     // Delete the focused one, with its question.
-    run(&mut s, "menu down*2 ok wait:100 next ok wait:200");
+    run(&mut s, "menu down*3 ok wait:100 next ok wait:200");
     assert_eq!(s.sys.listing().count, 1);
     // OK plays it; Back returns to the recorder, armed again.
     run(&mut s, "ok wait:300 expect-screen:NowPlaying");

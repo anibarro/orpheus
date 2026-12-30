@@ -837,7 +837,7 @@ run on the player).** Crate `orpheus-playlist` (`no_std`, no `unsafe`):
   others). CUE sheets are opened from Files only.
 * **Where the player's own lists live: `/Playlists/` in the card's root**,
   as UTF-8 `.m3u8` with paths relative to it: `Favourites.m3u8` (made with
-  its first entry) and `Playlist 1.m3u8`, … Not in `/.orpheus/`, which §6
+  its first entry) and `Playlist 1.m3u8`, … or the name typed. Not in `/.orpheus/`, which §6
   calls a cache that may be deleted at any time: these are the user's own
   data, and other programs can play them. Automated tests on the player
   switch to `/.orpheus/test/Playlists` first (`lists test on`), and then

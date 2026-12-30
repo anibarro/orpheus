@@ -137,7 +137,7 @@ pub enum From {
     In(u32),
     /// A folder's files, in the order they are stored; its own entry.
     Folder(Locator),
-    /// A list, from the top.
+    /// A list, from the top; for [`To::Look`] and [`To::Rename`] its file.
     List(u32),
     /// One entry of a list.
     Row(u32, u32),
@@ -155,6 +155,8 @@ pub enum To {
     /// To the driver, one [`Did::Track`] each, for the queue.
     Queue,
     /// Into a list ([`NEW`]: one that is made).
+    /// The name [`Shelf::name`] gives a new one may be taken:
+    /// [`Outcome::Exists`].
     List(u32),
     /// Off the list `From::Row` is of.
     Out,
@@ -236,8 +238,9 @@ pub trait Shelf {
     fn row(&mut self, i: u32, id: u32, name: &str, seconds: u32);
     /// Entry `i` names no track of the card.
     fn missing(&mut self, i: u32);
-    /// [`To::Rename`] and [`To::Make`]: the new name goes behind the folder
-    /// in `path`; `false`: it does not fit.
+    /// [`To::Rename`], [`To::Make`] and a list that is made: the new name
+    /// goes behind the folder in `path`; `false`: it does not fit, or there
+    /// is none (the list gets a number).
     fn name(&mut self, path: &mut Path) -> bool {
         let _ = path;
         false
@@ -705,7 +708,7 @@ impl Desk {
 
     fn end(&mut self, o: Outcome) -> Did {
         let naming = self.acts[0].is_some_and(|a| matches!(a.to, To::Look | To::Rename | To::Make));
-        let o = if naming && o == Outcome::Failed { Outcome::NotNamed } else { o };
+        let o = if naming && matches!(o, Outcome::Failed | Outcome::Nothing) { Outcome::NotNamed } else { o };
         self.acts.rotate_left(1);
         self.acts[ACTS - 1] = None;
         self.phase = Phase::Start;
@@ -1006,9 +1009,22 @@ impl Desk {
         {
             return Ok(false);
         }
-        let at = cx.e.locator();
         cx.w.b.clear();
         cx.w.b.push_str(cx.e.name());
+        self.place_list(cx, self.slots, false)?;
+        self.slots += 1;
+        Ok(true)
+    }
+
+    /// The list in `cx.e` gets the place `slot` (its number) and its row
+    /// among the names; its path (`new`) or name is in `Work::a` or `b`.
+    fn place_list<D: BlockDevice>(
+        &mut self,
+        cx: &mut Cx<'_, '_, D>,
+        slot: u8,
+        new: bool,
+    ) -> Result<(), Error<D::Error>> {
+        let at = cx.e.locator();
         let (mut lo, mut hi) = (0usize, usize::from(self.n));
         while lo < hi {
             let mid = (lo + hi) / 2;
@@ -1016,31 +1032,36 @@ impl Desk {
             let other = self.found.get(usize::from(slot)).copied().unwrap_or(NOWHERE);
             match cx.vol.open_locator(other, cx.e) {
                 Err(x @ Error::Io(_)) => return Err(x),
-                Ok(()) if (cx.cfg.order)(cx.w.b.as_str(), cx.e.name()) == Ordering::Less => hi = mid,
-                _ => lo = mid + 1,
+                Err(_) => lo = mid + 1,
+                Ok(()) => {
+                    let name = if new { cx.w.a.name() } else { cx.w.b.name() };
+                    match (cx.cfg.order)(name, cx.e.name()) {
+                        Ordering::Less => hi = mid,
+                        _ => lo = mid + 1,
+                    }
+                }
             }
         }
         let n = usize::from(self.n);
-        if let (Some(f), Some(o)) = (self.found.get_mut(usize::from(self.slots)), self.order.get_mut(lo..=n))
-        {
+        if let (Some(f), Some(o)) = (self.found.get_mut(usize::from(slot)), self.order.get_mut(lo..=n)) {
             *f = at;
             o.rotate_right(1);
-            o[0] = self.slots;
-            self.slots += 1;
+            o[0] = slot;
             self.n += 1;
         }
-        Ok(true)
+        Ok(())
     }
 
-    /// A list left the card.
-    fn forget(&mut self, at: Locator) {
-        let Some(slot) = self.found.iter().position(|l| *l == at) else { return };
+    /// A list left the card; the number it had.
+    fn forget(&mut self, at: Locator) -> Option<u8> {
+        let slot = self.found.iter().position(|l| *l == at)?;
         self.found[slot] = NOWHERE;
         let n = usize::from(self.n);
         if let Some(i) = self.order[..n].iter().position(|s| usize::from(*s) == slot) {
             self.order[i..n].rotate_left(1);
             self.n -= 1;
         }
+        u8::try_from(slot).ok()
     }
 
     // ------------------------------------------------------------- acting
@@ -1205,6 +1226,10 @@ impl Desk {
                 }
                 self.path_of(cx, l)
             }
+            From::List(id) if matches!(a.to, To::Look | To::Rename) => match self.locate(cx, id)? {
+                Some(l) => self.path_of(cx, l),
+                None => Ok(Next::End),
+            },
             From::In(dir) => {
                 let dir = if dir == 0 { cx.vol.root().dir_cluster() } else { dir };
                 self.path_of(cx, Locator { dir, index: u32::MAX })
@@ -1396,15 +1421,26 @@ impl Desk {
                 let why = names::own(cx.w.b.as_str()).then_some(Why::ByName);
                 return Ok(self.end(Outcome::Look(why)));
             }
-            To::Look => return Ok(self.end(Outcome::Look(names::stays(cx.w.b.as_str())))),
+            To::Look => return Ok(self.end(Outcome::Look(Self::stays(cx)))),
             To::Rename | To::Make => return self.step_name(cx, l, a.to == To::Make, shelf),
             _ => {}
         }
         // Into a list.
-        if self.write(cx, a).is_err() {
-            return Ok(self.end(Outcome::Failed));
+        match self.write(cx, a, shelf) {
+            Ok(()) => Ok(Did::More),
+            // (The name typed for a new one.)
+            Err(Error::AlreadyExists) => Ok(self.end(Outcome::Exists)),
+            Err(_) => Ok(self.end(Outcome::Failed)),
         }
-        Ok(Did::More)
+    }
+
+    /// Why the entry at `Work::b` keeps its name.
+    fn stays<D: BlockDevice>(cx: &Cx<'_, '_, D>) -> Option<Why> {
+        let (p, home, own) = (cx.w.b.as_str(), cx.cfg.home, cx.cfg.favourites);
+        let favourites = p.len() == home.len() + 1 + own.len()
+            && p.get(..home.len()).is_some_and(|h| h.eq_ignore_ascii_case(home))
+            && cx.w.b.name().eq_ignore_ascii_case(own);
+        if favourites { Some(Why::ByName) } else { names::stays(p) }
     }
 
     /// Rename the entry `l`, or make a folder (`make`); the path of it, or of
@@ -1421,7 +1457,7 @@ impl Desk {
         let list = !folder && Format::of(cx.w.b.name()).is_some();
         cx.w.a.clear();
         let fits = cx.w.a.push_str(cx.w.b.as_str()) && (make || cx.w.a.pop()) && shelf.name(&mut cx.w.a);
-        let stays = if make { names::own(cx.w.b.as_str()) } else { names::stays(cx.w.b.as_str()).is_some() };
+        let stays = if make { names::own(cx.w.b.as_str()) } else { Self::stays(cx).is_some() };
         if !fits || stays {
             return Ok(self.end(Outcome::Failed));
         }
@@ -1440,12 +1476,24 @@ impl Desk {
         let r = r.and_then(|()| cx.vol.flush());
         Self::guard(cx, true);
         r?;
-        if folder || list {
+        let slot = if list && self.looked { self.forget(l) } else { None };
+        if list && self.looked {
+            self.close();
+        } else if folder || list {
             // Ways that lead through it, and the lists found.
             self.forget_all();
         }
         cx.vol.stat(cx.w.a.as_str(), cx.e)?;
         let to = cx.e.locator();
+        if list && self.opened == l {
+            self.opened = to;
+        }
+        if let Some(slot) = slot
+            && !cx.e.name().starts_with('.')
+        {
+            // It keeps its number.
+            self.place_list(cx, slot, true)?;
+        }
         Ok(self.end(if make { Outcome::Made(to) } else { Outcome::Renamed { from: l, to, folder } }))
     }
 
@@ -1487,10 +1535,20 @@ impl Desk {
         &mut self,
         cx: &mut Cx<'_, '_, D>,
         id: u32,
+        shelf: &mut impl Shelf,
     ) -> Result<File, Error<D::Error>> {
         match id {
             NEW => {
-                edit::create(&mut cx.vol, cx.cfg.home, cx.cfg.new_name, cx.e, &mut cx.w.a)?;
+                cx.w.a.clear();
+                if cx.w.a.push_str(cx.cfg.home) && shelf.name(&mut cx.w.a) {
+                    edit::create_as(&mut cx.vol, cx.cfg.home, cx.w.a.as_str())?;
+                } else {
+                    match edit::create(&mut cx.vol, cx.cfg.home, cx.cfg.new_name, cx.e, &mut cx.w.a) {
+                        // (Every number is taken.)
+                        Err(Error::AlreadyExists) => return Err(Error::NoSpace),
+                        r => r?,
+                    }
+                }
                 cx.vol.stat(cx.w.a.as_str(), cx.e)?;
                 self.made = cx.e.locator();
             }
@@ -1509,7 +1567,12 @@ impl Desk {
 
     /// Append the track in `Work::b` to the target.
     #[inline(never)]
-    fn write<D: BlockDevice>(&mut self, cx: &mut Cx<'_, '_, D>, a: Act) -> Result<(), Error<D::Error>> {
+    fn write<D: BlockDevice>(
+        &mut self,
+        cx: &mut Cx<'_, '_, D>,
+        a: Act,
+        shelf: &mut impl Shelf,
+    ) -> Result<(), Error<D::Error>> {
         let To::List(id) = a.to else { return Ok(()) };
         // The title of a list's entry goes with it.
         let (mut title, mut seconds) = (Text::default(), 0);
@@ -1520,7 +1583,7 @@ impl Desk {
         }
         if self.target.is_none() {
             Self::guard(cx, false);
-            let f = self.open_target(cx, id);
+            let f = self.open_target(cx, id, shelf);
             Self::guard(cx, true);
             let f = f?;
             if self.home == 0 {

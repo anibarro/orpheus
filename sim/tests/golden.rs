@@ -110,6 +110,16 @@ fn names_cases(add: &mut dyn FnMut(String, String)) {
         ("names_taken", format!("{new} {} hold:ok wait:100 expect-screen:Names", type_text("music"))),
         ("names_rename", song.to_string()),
         ("names_playlists", format!("{song} {} hold:ok wait:100", type_text("x"))),
+        (
+            "names_list",
+            "goto:Music wait:50 down*6 ok wait:100 down*2 menu down*5 ok wait:100 expect-screen:Names".into(),
+        ),
+        (
+            "names_new_list",
+            "goto:Music wait:50 down*6 ok wait:100 down*2 menu down*4 ok wait:100 ok wait:100 \
+             expect-screen:Names"
+                .into(),
+        ),
         ("names_stays", "next ok wait:100 menu down*6 ok wait:200 expect-screen:Files".into()),
     ];
     for t in ["dark", "light"] {

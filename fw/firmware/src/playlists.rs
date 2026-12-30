@@ -296,7 +296,14 @@ pub fn ask(vol: &Vol, a: Ask) {
             return;
         }
         #[cfg(feature = "names")]
-        Ask::Look | Ask::Name => names::action(matches!(a, Ask::Name)),
+        Ask::Look | Ask::Name => match names::action(s, matches!(a, Ask::Name)) {
+            Some(x) => x,
+            None => {
+                names::done();
+                s.tell = playlist_event::NAME_FAILED as u8;
+                return;
+            }
+        },
         _ if s.desk.acting() => {
             s.tell = playlist_event::FAILED as u8;
             return;
@@ -530,6 +537,8 @@ async fn step_as(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], mine: bool) ->
         }
         Did::Done(o) => {
             s.tell = match o {
+                #[cfg(feature = "names")]
+                o if names::list_named() => names::listed(o),
                 Outcome::Taken { .. } => 0,
                 Outcome::Added { list: desk::FAVOURITES, .. } => playlist_event::FAVOURITE,
                 Outcome::Added { .. } => playlist_event::ADDED,
@@ -668,7 +677,7 @@ pub mod names {
     use orpheus_fs::Locator;
     use orpheus_player::TrackRef;
     use orpheus_playlist::Path;
-    use orpheus_playlist::desk::{From, Outcome, To, Work};
+    use orpheus_playlist::desk::{From, NEW as NEW_LIST, Outcome, To, Work};
     use orpheus_playlist::names::Why;
 
     use super::{Ask, State, loc};
@@ -728,6 +737,9 @@ pub mod names {
     pub fn begin(what: NameWhat, at: FileRef) -> bool {
         let Some(n) = naming_mut() else { return false };
         n.begin(what, at);
+        if what == NameWhat::NewList {
+            return true;
+        }
         ask(WRITE, Ask::Look, NameState::Idle)
     }
 
@@ -747,7 +759,7 @@ pub mod names {
         TURN.store(UI, Ordering::Release);
         let Some(n) = naming_mut() else { return false };
         n.state = match value {
-            ev::RENAMED | ev::FOLDER_MADE => NameState::Done,
+            ev::RENAMED | ev::FOLDER_MADE | ev::ADDED => NameState::Done,
             ev::NAME_READY | ev::NAME_EXISTS => NameState::Typing,
             ev::NAME_FAILED if n.state == NameState::Busy => NameState::Typing,
             _ => NameState::Idle,
@@ -773,14 +785,37 @@ pub mod names {
     }
 
     /// What the desk does for [`Ask::Look`] or [`Ask::Name`].
-    pub(super) fn action(go: bool) -> (From, To) {
+    /// `None`: nothing was given for the new list.
+    pub(super) fn action(s: &mut State, go: bool) -> Option<(From, To)> {
         let n = naming_read();
         let (what, at) = n.map_or((NameWhat::File, FileRef { dir: 0, index: 0 }), |n| (n.what, n.at));
-        match (what, go) {
+        Some(match (what, go) {
+            (NameWhat::NewList, _) => {
+                let p = s.held?;
+                (s.from(p), To::List(NEW_LIST))
+            }
+            (NameWhat::List, false) => (From::List(at.index), To::Look),
+            (NameWhat::List, true) => (From::List(at.index), To::Rename),
             (NameWhat::NewFolder, false) => (From::In(at.dir), To::Look),
             (NameWhat::NewFolder, true) => (From::In(at.dir), To::Make),
             (_, false) => (From::File(loc(at)), To::Look),
             (_, true) => (From::File(loc(at)), To::Rename),
+        })
+    }
+
+    /// A new list is being made under the name typed.
+    pub(super) fn list_named() -> bool {
+        naming_read().is_some_and(|n| n.what == NameWhat::NewList)
+    }
+
+    /// The desk is finished with it: the event for the UI.
+    pub(super) fn listed(o: Outcome) -> u32 {
+        done();
+        match o {
+            Outcome::Added { .. } => ev::ADDED,
+            Outcome::Nothing => ev::NOTHING,
+            Outcome::Exists => ev::NAME_EXISTS,
+            _ => ev::NAME_FAILED,
         }
     }
 
@@ -792,7 +827,7 @@ pub mod names {
 
     /// The name typed, behind the folder in `path`.
     pub(super) fn typed(path: &mut Path) -> bool {
-        naming_read().is_some_and(|n| path.push(n.text()) && path.push_str(n.ext()))
+        naming_read().is_some_and(|n| !n.text().is_empty() && path.push(n.text()) && path.push_str(n.ext()))
     }
 
     /// The desk is finished with a name: the event for the UI.

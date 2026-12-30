@@ -482,8 +482,12 @@ impl Fw {
             use services::playlist_event as ev;
             let value = u32::from(tag & 0xFF);
             #[cfg(feature = "names")]
-            if (ev::NAME_READY..=ev::NAME_FAILED).contains(&value) && !crate::playlists::names::heard(value) {
-                return;
+            {
+                // (Also a new list's "added", which is not a name's own.)
+                let named = crate::playlists::names::heard(value);
+                if (ev::NAME_READY..=ev::NAME_FAILED).contains(&value) && !named {
+                    return;
+                }
             }
             if matches!(
                 value,

@@ -615,8 +615,11 @@ point of the change. Swapping two UI elements."
   folder gives its own files, in the order they are stored). The queue takes
   256 tracks; what does not fit is left out.
 * **Add to playlist…** lists New playlist, Favourites and the M3U lists. A
-  new list is called "Playlist 1", … (there is no text entry on the
-  player). The Favourites take a track once. The toast comes when the card
+  new list gets the name typed (TXT-1; `NameWhat::NewList`: nothing is asked
+  of the card first; a name that is taken changes nothing), without one
+  "Playlist 1", …. **Rename…** on a list in Playlists: it keeps its number,
+  so the focus stays on it. `Favourites.m3u8` keeps its name (`Desk::stays`),
+  and `.m3u8`, `.m3u` or `.pls` is fixed. The Favourites take a track once. The toast comes when the card
   has it ("Added to …", "Already in Favourites", "Could not be changed").
 * **All songs** is the last row of an artist's albums, when they are more
   than one.
@@ -667,7 +670,7 @@ A browser over the card. Directories first, then files, natural sort
   index is ready, keeping the focused item in place.
 
 **Names, as built** (TXT-1, 2026-12-26; not run on a player). Rename… (a
-file or folder; also in Music › Folders and Pictures) and New folder… (Files):
+file or folder; also in Music › Folders, Pictures and Recordings) and New folder… (Files):
 
 * The card is asked first (`desk::To::Look`): the full name (a row holds 80
   bytes of it) or why it stays. Then the keyboard (§5.2, `Charset::FileName`),

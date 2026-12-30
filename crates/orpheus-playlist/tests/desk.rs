@@ -174,7 +174,7 @@ impl Shelf for Rows {
         self.rows.get_mut(&i).expect("a named row").3 = true;
     }
     fn name(&mut self, path: &mut Path) -> bool {
-        path.push(&self.typed)
+        !self.typed.is_empty() && path.push(&self.typed)
     }
 }
 
@@ -786,6 +786,68 @@ fn power_cut_while_deleting() {
             }
         }
     }
+}
+
+#[test]
+fn playlists_get_names() {
+    everywhere("list-names", |d| {
+        let name = |d: &mut Driver<'_, '_>, from: From, to: To, typed: &str| {
+            typed.clone_into(&mut d.rows.typed);
+            let o = d.act(from, to);
+            d.rows.typed.clear();
+            o
+        };
+        let names = |d: &mut Driver<'_, '_>| -> Vec<String> {
+            d.show(Show::Found, 0, 32).rows.values().map(|r| r.1.clone()).collect()
+        };
+        let (bob, zebra) = (found(d, "bob"), found(d, "zebra"));
+        assert_eq!(d.act(From::List(bob), To::Look), Outcome::Look(None));
+        assert_eq!(d.last.as_str(), "/Music/Bob/bob.m3u");
+        // It keeps its number (the screen's focus goes by it), not its row.
+        let o = name(d, From::List(bob), To::Rename, "zz top.m3u");
+        assert!(matches!(o, Outcome::Renamed { folder: false, .. }), "{o:?}");
+        assert_eq!(names(d), ["Alpha", "zebra", "zz top"]);
+        assert_eq!((found(d, "zz top"), found(d, "zebra")), (bob, zebra));
+        assert_eq!(d.show(Show::List(bob), 0, 8).rows[&0].1, "Bob - Coffee");
+        // A new one by its name; never over another.
+        let one = locate(d.vol, "/Music/Ann/First/1 One.mp3");
+        let two = locate(d.vol, "/Music/Ann/First/2 Two.mp3");
+        let o = name(d, From::File(one), To::List(NEW), "Party.m3u8");
+        assert_eq!(o, Outcome::Added { list: NEW, n: 1 });
+        let party = read(d.vol, "/Playlists/Party.m3u8").unwrap();
+        assert!(party.contains("1 One.mp3"), "{party}");
+        assert_eq!(name(d, From::File(two), To::List(NEW), "PARTY.m3u8"), Outcome::Exists);
+        assert_eq!(read(d.vol, "/Playlists/Party.m3u8").unwrap(), party);
+        // Without a name it gets a number.
+        assert_eq!(d.act(From::File(two), To::List(NEW)), Outcome::Added { list: NEW, n: 1 });
+        assert_eq!(names(d), ["Alpha", "Party", "Playlist 1", "zebra", "zz top"]);
+        // The Favourites are found by their name.
+        assert_eq!(d.act(From::File(one), To::List(FAVOURITES)), Outcome::Added { list: FAVOURITES, n: 1 });
+        let fav = locate(d.vol, FAV);
+        for from in [From::File(fav), From::List(FAVOURITES)] {
+            assert_eq!(d.act(from, To::Look), Outcome::Look(Some(Why::ByName)));
+            assert_eq!(name(d, from, To::Rename, "Other.m3u8"), Outcome::NotNamed);
+        }
+    });
+}
+
+/// Bug (TXT-1, 2026-12-30, found by reading): Rename… on an entry that was
+/// gone from the card ended with `Nothing`, which is no answer about a name:
+/// the player's name buffer stayed with the card task, and every later
+/// Rename… said "Could not be changed" until the card was mounted again.
+#[test]
+fn regress_a_gone_entry_kept_the_name_buffer() {
+    everywhere("gone-name", |d| {
+        let l = locate(d.vol, "/top.mp3");
+        d.vol.set_write_prefix(None);
+        block_on(d.vol.remove("/top.mp3")).unwrap();
+        d.vol.set_write_prefix(Some("/.orpheus"));
+        for (from, to) in [(From::File(l), To::Look), (From::File(l), To::Rename), (From::List(60), To::Look)]
+        {
+            "x.mp3".clone_into(&mut d.rows.typed);
+            assert_eq!(d.act(from, to), Outcome::NotNamed, "{from:?} {to:?}");
+        }
+    });
 }
 
 /// The power goes after any write of a rename or a new folder: the file is

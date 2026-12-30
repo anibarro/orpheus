@@ -1,7 +1,6 @@
 //! What the text formats make of files that are odd, damaged or cut:
 //! through the converter, as the shelf reads them.
 
-#[allow(dead_code)]
 #[path = "common/epubkit.rs"]
 mod kit;
 

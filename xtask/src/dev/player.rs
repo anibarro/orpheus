@@ -652,7 +652,8 @@ impl Player for SimPlayer {
             }
             "fm status" => {
                 let i = self.sim.sys.radio.radio.info();
-                format!("fm status: phase={:?} khz={} rssi={}", i.phase, i.khz, i.rssi)
+                let vol = self.sim.sys.volume;
+                format!("fm status: phase={:?} khz={} rssi={} vol={vol} pa=7", i.phase, i.khz, i.rssi)
             }
             // As the firmware (`audio::ls`): the simulated card's folder
             // (VER-13: the `storage_clear` journey looks for the caches).

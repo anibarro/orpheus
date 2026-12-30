@@ -57,7 +57,7 @@ pub const USAGES: &[Usage] = &[
     u(
         "soak",
         (0, 1),
-        &["list", "sim", "battery", "setup", "no-minimise"],
+        &["list", "sim", "battery", "setup", "with-sound", "no-minimise"],
         &["replay", "hours", "minutes", "seed", "max-replays", "report", "music"],
     ),
     Usage {

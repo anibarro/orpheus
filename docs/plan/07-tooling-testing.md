@@ -1143,7 +1143,14 @@ fuzzer's guard, `ddmin`, root listing and RNG, the player interface of
 
 **`cargo xtask dev soak <scenario> [--hours H | --minutes M] [--seed N]
 [--sim] [--report DIR] [--setup] [--battery] [--music DIR]…
-[--no-minimise] [--max-replays R]`**, `--replay FILE [--sim]`, `--list`.
+[--no-minimise] [--max-replays R] [--with-sound]`**, `--replay FILE [--sim]
+[--with-sound]`, `--list`.
+
+* On the player a run is **silent** unless `--with-sound` is given (the
+  headphones may be on somebody's ears, and the room is not to be recorded):
+  the player's volume goes to 0 by its keys and is read back before anything
+  plays, and `volume`, `radio-*` and `record` are left out, in replays too.
+  `radio` needs `--with-sound`.
 
 * Start: reboot, `ui test-look on`, `settings test-session on` (refused if
   the firmware lacks it), the store line, `stop`, the card's root listing,

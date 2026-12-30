@@ -1094,6 +1094,20 @@ pub struct Build {
     st: Option<Suspended>,
 }
 
+/// A step of an index's build ([`BUILD_BUDGET`]) over the folder at
+/// `start`, whose scan is at `cur`. `None`: it failed.
+#[inline(never)]
+pub fn build_step(
+    io: &Io<'_, '_>,
+    b: &mut Builder<'_>,
+    start: DirCursor,
+    cur: &mut DirCursor,
+    e: &mut DirEntry,
+) -> Option<Progress> {
+    let mut src = io.dir(start, cur, e);
+    b.step(&mut io.store(), &mut src, BUILD_BUDGET).ok()
+}
+
 /// Server state, owned by the card task.
 pub struct Server {
     dir: DirId,
@@ -1140,7 +1154,7 @@ pub struct Server {
     /// player state, `audio::save_store`).
     pub queue_dirty: bool,
     /// The listing waits for its index ([`Server::unshown`]).
-    unshown: bool,
+    unshown: Option<DirCursor>,
     /// Changes with the queue or its order.
     qgen: u32,
     /// A request for the idle loop (card hand-over).
@@ -1196,7 +1210,7 @@ impl Server {
             qlen: 0,
             queue_id: 0,
             queue_dirty: false,
-            unshown: false,
+            unshown: None,
             qgen: 0,
             pending: None,
             pending_play: None,
@@ -1550,9 +1564,8 @@ impl Server {
             }
             if n <= INLINE_MAX {
                 // Idle and small: the caller builds the index before the
-                // listing shows (`audio::build_slot`).
-                self.want_build(start, spec);
-                self.unshown = true;
+                // listing shows (`audio::build_small`).
+                self.unshown = Some(start);
                 return;
             }
         }
@@ -1564,7 +1577,7 @@ impl Server {
 
     /// The listing in on-disk order, its first window read already.
     fn show_unsorted(&mut self) {
-        self.unshown = false;
+        self.unshown = None;
         let (dir, lgen, n) = (self.dir, self.lgen, self.count);
         critical_section::with(|cs| {
             let mut w = BROWSE.borrow(cs).borrow_mut();
@@ -1581,21 +1594,39 @@ impl Server {
     /// built first ([`Server::browse`]).
     #[must_use]
     pub fn unshown(&self) -> bool {
-        self.unshown
+        self.unshown.is_some()
     }
 
-    /// The build is over or was cut short: a listing still waiting for it
-    /// shows as it is.
+    /// Its build failed or was cut short: the listing shows as it is, and
+    /// the index is built in the background.
     pub fn show_unshown(&mut self) {
-        if self.unshown {
+        if let Some(start) = self.unshown {
             self.show_unsorted();
+            self.want_build(start, Spec::from(self.filter));
         }
+    }
+
+    /// That build: its file, the folder's start and the builder.
+    pub fn small_build<'s>(&self, scratch: &'s mut [u8]) -> Option<(FileName, DirCursor, Builder<'s>)> {
+        let (start, spec) = (self.unshown?, Spec::from(self.filter));
+        Some((FileName::index(self.dircl, spec), start, Builder::new(scratch, self.dircl, spec, 0)?))
+    }
+
+    /// It is done.
+    pub async fn small_done(&mut self, vol: &mut Vol, ix: Index, e: &mut DirEntry) {
+        self.claim(ix.file());
+        let spec = Spec::from(self.filter);
+        if self.build.is_some_and(|b| b.dircl == self.dircl && b.spec == spec) {
+            self.build = None;
+        }
+        self.set_index(Some(ix));
+        self.show_index(vol, ix, e).await;
     }
 
     /// The listing just opened or sorted, from its index: around the
     /// focused file, which is looked for in pieces with rests between.
     async fn show_index(&mut self, vol: &mut Vol, ix: Index, e: &mut DirEntry) {
-        self.unshown = false;
+        self.unshown = None;
         let focus = critical_section::with(|cs| FOCUS.borrow(cs).get()).filter(|f| f.dir == self.dircl);
         let (mut at, mut first, mut from) = (None, None, 0);
         while let Some(f) = focus
@@ -2121,8 +2152,7 @@ impl Server {
     #[inline(never)]
     pub fn step_build(&mut self, io: &Io<'_, '_>, b: &mut Builder<'_>, e: &mut DirEntry) -> Option<Progress> {
         let bl = self.build.as_mut()?;
-        let mut src = io.dir(bl.start, &mut bl.cur, e);
-        b.step(&mut io.store(), &mut src, BUILD_BUDGET).ok()
+        build_step(io, b, bl.start, &mut bl.cur, e)
     }
 
     /// Stop the background build here (its state is kept for the next

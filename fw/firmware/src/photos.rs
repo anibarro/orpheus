@@ -35,10 +35,11 @@ use orpheus_apps::services::{FileRef, KEPT_TURNS, PicError, PicInfo, PicSource, 
 use orpheus_audio::SeekSource;
 use orpheus_fs::{DirEntry, Locator, OpenMode};
 use orpheus_img::marks::RowMarks;
-use orpheus_img::thumb::{THUMBS, TURNS, ThumbKey, ThumbMeta};
-use orpheus_img::{Fit, Orient, Placement, Scaler, Target, exif, wall};
+use orpheus_img::scale::Layout;
+use orpheus_img::thumb::{THUMBS, TURNS, ThumbKey, ThumbMeta, from_view};
+use orpheus_img::{Fit, Info, Orient, Placement, Scaler, Target, exif, wall};
 
-use crate::audio::{Ring, boost};
+use crate::audio::{Ring, boost, now32};
 use crate::media::{self, PicJob, Vol};
 use crate::pictures::{
     CardFile, STRIDE, Stop, cached_meta, carve_u16, carve_u32, decoder_in, file_key, frame_buffer, job_box,
@@ -63,9 +64,11 @@ pub fn status_command() -> bool {
     true
 }
 
-/// The longest one thumbnail may take; then the picture counts as having
-/// none, as a damaged one does.
-const THUMB_US: u64 = 20_000_000;
+/// The longest one thumbnail may take; then the cell keeps the plain picture
+/// sign ([`ThumbMeta::SLOW`]) until the picture was seen whole.
+const THUMB_US: u64 = 60_000_000;
+/// A picture that took this long to show leaves its thumbnail too.
+const SLOW_US: u32 = 3_000_000;
 
 fn wanted_set(v: (u32, u32, u16)) {
     critical_section::with(|cs| WANTED.borrow(cs).set(v));
@@ -139,6 +142,8 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
         };
         match show_cached(vol, &THUMBS, &sized(key, &THUMBS), fb, at).await {
             Some(m) if m.orig_w > 0 => shown |= 1 << i,
+            // Neither: the cell keeps the plain picture sign.
+            Some(ThumbMeta::SLOW) => {}
             Some(_) => none |= 1 << i,
             None => missing |= 1 << i,
         }
@@ -186,6 +191,7 @@ pub async fn build(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8]) {
         }
         // The card, not the picture: nothing is remembered.
         Err(Stop::Io) => return,
+        Err(Stop::Late) => ThumbMeta::SLOW,
         Err(Stop::Img(_)) => ThumbMeta::default(),
     };
     let n = usize::from(THUMBS.w) * usize::from(THUMBS.h);
@@ -298,6 +304,33 @@ async fn set_turns(vol: &mut Vol, key: &ThumbKey, turns: u8) {
     let _ = vol.flush().await;
 }
 
+/// The thumbnail of a picture just shown whole, if it has none: decoding it
+/// again for the grid would take as long again.
+async fn thumb_of_view(
+    vol: &mut Vol,
+    arena: &mut [u8],
+    key: &ThumbKey,
+    i: Info,
+    fb: &[u16],
+    (x, y): (usize, usize),
+    lay: Layout,
+) {
+    let key = sized(*key, &THUMBS);
+    if cached_meta(vol, &THUMBS, &key).await.is_some_and(|m| m.orig_w > 0) {
+        return;
+    }
+    let (w, h) = (u16::from(THUMBS.w), u16::from(THUMBS.h));
+    let Some((work, rest)) = carve_u32(arena, Scaler::need_words(usize::from(w))) else { return };
+    let Some((px, _)) = carve_u16(rest, usize::from(w) * usize::from(h)) else { return };
+    let Some(view) = fb.get(y * STRIDE + x..) else { return };
+    let Some(px) = from_view(view, STRIDE, &lay, work, px, (w, h)) else { return };
+    let sat = |v: u32| u16::try_from(v).unwrap_or(u16::MAX).max(1);
+    let meta = ThumbMeta { orig_w: sat(i.width), orig_h: sat(i.height), approximate: i.interlaced };
+    if store(vol, &THUMBS, &key, &meta, px).await {
+        let _ = vol.flush().await;
+    }
+}
+
 // ------------------------------------------------------------ the viewer
 
 /// A picture file into the job's box: whole, filling it, or a part at full
@@ -334,7 +367,10 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
     };
     let Some(dec) = decoder_in(rest) else { return large };
     dec.set_marks(marks);
+    let t0 = now32();
     let r = run(vol, ring, &mut file, dec, &mut sink, ui_cancelled, u64::MAX).await;
+    let took = now32().wrapping_sub(t0);
+    let lay = sink.layout();
     let info = dec.info();
     if let Some((_, marks)) = RowMarks::at_end(arena) {
         marks.close();
@@ -343,12 +379,16 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
     match r {
         Ok(()) => {}
         Err(Stop::Cancelled) => return PicState::Pending,
-        Err(Stop::Io) => return PicState::Failed(PicError::Io),
+        Err(Stop::Io | Stop::Late) => return PicState::Failed(PicError::Io),
         Err(Stop::Img(e)) => return PicState::Failed(pic_error(e)),
     }
     let Some(i) = info else { return PicState::Failed(PicError::Corrupt) };
     if quarter != kept {
         set_turns(vol, &key, quarter).await;
+    }
+    if took >= SLOW_US && p.fit == Fit::Contain {
+        thumb_of_view(vol, arena, &key, i, &*fb, (x, y), lay).await;
+        crate::audio::rest().await;
     }
     let stored = j.req.keep && keep(vol, fb).await;
     PicState::Shown(PicInfo { sideways: i.orient.swap, turns: quarter, stored, ..pic_info(i) })

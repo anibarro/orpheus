@@ -66,6 +66,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod alert;
 pub mod biquad;
 pub mod chain;
 pub mod click;

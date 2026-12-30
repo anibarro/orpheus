@@ -22,8 +22,8 @@
 //! | `32 + 48N` | `2wh × N` | pixel slots, RGB565 little-endian, rows top first |
 //!
 //! Index entry (48 bytes): the 36-byte [`ThumbKey`], original width and
-//! height (u16 each, saturated), flags (bit 7 used, bit 0 approximate
-//! decode), 3 reserved bytes, CRC-32 of the slot's pixel bytes. A slot is
+//! height (u16 each, saturated), flags (bit 7 used, bit 6 set with a width
+//! of 0: there is no picture, bit 0 approximate decode), 3 reserved bytes, CRC-32 of the slot's pixel bytes. A slot is
 //! written before its entry, so a write cut short leaves a CRC mismatch,
 //! which reads as a miss.
 //!
@@ -67,6 +67,10 @@ const HEADER: u32 = 32;
 const ENTRY: u32 = 48;
 const KEY_LEN: usize = 36;
 const USED: u8 = 0x80;
+/// The entry records that there is no picture (0 × 0), found out since
+/// 2026-12-26. Without it such an entry counts as not there: before, good
+/// pictures were given up (their file was not read from its start).
+const NONE: u8 = 0x40;
 
 /// A key's slot and index entry if present, and the first free slot.
 type Found = (Option<(u16, [u8; ENTRY as usize])>, Option<u16>);
@@ -255,6 +259,12 @@ impl CacheKind {
         Ok((None, free))
     }
 
+    /// Whether an entry counts: not a "no picture" from before [`NONE`].
+    /// A rotation ([`TURNS`]) has no size and always counts.
+    fn holds(&self, e: &[u8; ENTRY as usize]) -> bool {
+        meta_of(e).orig_w != 0 || e[40] & NONE != 0 || self.w == TURNS.w
+    }
+
     /// Look `key` up in a bucket file; on a hit `out` (`w × h` pixels)
     /// holds the thumbnail.
     pub fn lookup<F: CacheFile>(
@@ -287,7 +297,7 @@ impl CacheKind {
             return Ok(None);
         }
         let (hit, _) = self.find(f, &key.to_bytes())?;
-        let Some((slot, e)) = hit else { return Ok(None) };
+        let Some((slot, e)) = hit.filter(|(_, e)| self.holds(e)) else { return Ok(None) };
         let mut crc = 0;
         let mut buf = [0u8; 256];
         let mut off = self.slot_off(slot);
@@ -326,7 +336,7 @@ impl CacheKind {
             return Ok(None);
         }
         let (hit, _) = self.find(f, &key.to_bytes())?;
-        Ok(hit.map(|(_, e)| meta_of(&e)))
+        Ok(hit.filter(|(_, e)| self.holds(e)).map(|(_, e)| meta_of(&e)))
     }
 
     /// Forget `key`'s thumbnail (its picture is to be made anew). True if
@@ -396,7 +406,7 @@ impl CacheKind {
         e[..KEY_LEN].copy_from_slice(&kb);
         e[36..38].copy_from_slice(&meta.orig_w.to_le_bytes());
         e[38..40].copy_from_slice(&meta.orig_h.to_le_bytes());
-        e[40] = USED | u8::from(meta.approximate);
+        e[40] = USED | u8::from(meta.approximate) | if meta.orig_w == 0 { NONE } else { 0 };
         e[44..48].copy_from_slice(&crc.to_le_bytes());
         f.write_at(eoff, &e).map_err(CacheError::Io)?;
         f.write_at(0, &self.header(next)).map_err(CacheError::Io)?;
@@ -489,6 +499,44 @@ mod tests {
         k.mtime = 8;
         assert_eq!(kind.lookup(&mut f, &k, &mut out), Ok(None));
         assert_eq!(f.d.len(), (32 + 48 * 4 + 2400 * 4) as usize);
+    }
+
+    /// Bug (2026-12-26): good pictures were given up and "no picture" kept
+    /// for good in the caches of thumbnails and covers. Such an entry from
+    /// before the fix counts as not there and is written over; pictures and
+    /// remembered rotations from before still count, and so does a "no
+    /// picture" from now on.
+    #[test]
+    fn regress_old_no_picture_entries_were_kept_for_good() {
+        // As written before: without the mark.
+        fn age(f: &mut MemFile) {
+            f.d[(HEADER + 40) as usize] &= !NONE;
+        }
+        let some = ThumbMeta { orig_w: 640, orig_h: 480, approximate: false };
+        let none = ThumbMeta::default();
+        for kind in [THUMBS, ART, ART_BIG] {
+            let px = std::vec![7u16; usize::from(kind.w) * usize::from(kind.h)];
+            let mut out = px.clone();
+            let mut f = MemFile::default();
+            kind.store(&mut f, &key(1), &none, &px).unwrap();
+            assert_eq!(kind.meta(&mut f, &key(1)), Ok(Some(none)));
+            assert_eq!(kind.lookup(&mut f, &key(1), &mut out), Ok(Some(none)));
+            age(&mut f);
+            assert_eq!(kind.meta(&mut f, &key(1)), Ok(None));
+            assert_eq!(kind.lookup(&mut f, &key(1), &mut out), Ok(None));
+            // Made again: in its own place.
+            let len = f.d.len();
+            kind.store(&mut f, &key(1), &some, &px).unwrap();
+            assert_eq!(f.d.len(), len);
+            assert_eq!(kind.meta(&mut f, &key(1)), Ok(Some(some)));
+            age(&mut f);
+            assert_eq!(kind.lookup(&mut f, &key(1), &mut out), Ok(Some(some)));
+        }
+        let (mut f, mut out) = (MemFile::default(), [0u16]);
+        TURNS.store(&mut f, &key(1), &none, &[3]).unwrap();
+        age(&mut f);
+        assert_eq!(TURNS.lookup(&mut f, &key(1), &mut out), Ok(Some(none)));
+        assert_eq!(out, [3]);
     }
 
     #[test]

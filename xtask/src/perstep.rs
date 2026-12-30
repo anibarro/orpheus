@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead as _, Read as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
@@ -95,10 +95,8 @@ pub struct Run {
     pub example: String,
     #[serde(default)]
     pub args: Vec<String>,
-    /// An empty FAT32 card is the first argument.
-    #[serde(default)]
-    pub card: bool,
-    /// The first argument; `alac:NAME` and `aac:NAME` are generated.
+    /// The second argument (the first is the image of an empty FAT32 card);
+    /// `alac:NAME` and `aac:NAME` are generated.
     pub file: Option<String>,
     /// Checked only in an image with this feature.
     pub feature: Option<String>,
@@ -820,34 +818,32 @@ fn trace(
 }
 
 /// The first argument of a run: its card or its file.
-fn subject(r: &Run, exe: &Path, tmp: &Path) -> Result<Option<String>> {
-    let path = |p: PathBuf| Some(p.to_string_lossy().into_owned());
-    if r.card {
-        let p = tmp.join("card.img");
-        let _ = std::fs::remove_file(&p);
-        // Sparse.
-        std::fs::File::create(&p)?.set_len(1 << 30)?;
-        let o = Command::new("mkfs.fat")
-            .args(["-F", "32", "-s", "8"])
-            .arg(&p)
-            .output()
-            .context("run mkfs.fat (package `dosfstools`)")?;
-        if !o.status.success() {
-            bail!("mkfs.fat: {}", String::from_utf8_lossy(&o.stderr));
-        }
-        return Ok(path(p));
+fn subject(r: &Run, exe: &Path, tmp: &Path) -> Result<Vec<String>> {
+    let name = |p: &Path| p.to_string_lossy().into_owned();
+    let card = tmp.join("card.img");
+    let _ = std::fs::remove_file(&card);
+    // Sparse.
+    std::fs::File::create(&card)?.set_len(1 << 30)?;
+    let o = Command::new("mkfs.fat")
+        .args(["-F", "32", "-s", "8"])
+        .arg(&card)
+        .output()
+        .context("run mkfs.fat (package `dosfstools`)")?;
+    if !o.status.success() {
+        bail!("mkfs.fat: {}", String::from_utf8_lossy(&o.stderr));
     }
-    let Some(f) = &r.file else { return Ok(None) };
+    let Some(f) = &r.file else { return Ok(vec![name(&card)]) };
     if !f.starts_with("alac:") && !f.starts_with("aac:") {
-        return Ok(path(root().join(f)));
+        return Ok(vec![name(&card), name(&root().join(f))]);
     }
     let p = tmp.join(f.replace(':', "-"));
     crate::util::run(Command::new(exe).arg(f).arg(&p))?;
-    Ok(path(p))
+    Ok(vec![name(&card), name(&p)])
 }
 
-/// `cargo xtask per-step [--update] [--elf FILE] [--places FILE]`; the ELF's
-/// layout.json beside it.
+/// `cargo xtask per-step [--update [--only RUN]] [--elf FILE] [--places FILE]`;
+/// the ELF's layout.json beside it. `--trace RUN [--with FILE] [--each]`: every step of
+/// one run, a book of one's own in it, the loads of each step.
 pub fn cmd(args: &mut Args) -> Result<String> {
     let update = args.flag("update");
     let elf = match args.value("elf") {
@@ -859,10 +855,19 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     };
     let layout = Layout::load(&elf.with_file_name("layout.json"))?;
     let (rules, image) = (rules()?, Image::load(&elf)?);
-    if update {
-        make(&rules, &image)?;
-    }
-    let t = traces()?;
+    // One run, every step of it, perhaps with a file of one's own; nothing
+    // is written.
+    let run = args.value("trace");
+    let one = run.is_some();
+    let t = match run {
+        Some(run) => every(&rules, &run, args.value("with"))?,
+        None => {
+            if update {
+                make(&rules, &image, args.value("only"))?;
+            }
+            traces()?
+        }
+    };
     let (place, _, _) = places(&t, &rules, &image);
     let mut by: BTreeMap<(&str, &str), Vec<Loads>> = BTreeMap::new();
     for s in &t.step {
@@ -870,6 +875,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     }
     for ((run, kind), v) in by {
         let Some(w) = v.iter().max_by_key(|l| l.loads) else { continue };
+        if args.flag("each") {
+            log(&format!("    {}", v.iter().map(|l| l.loads.to_string()).collect::<Vec<_>>().join(" ")));
+        }
         log(&format!(
             "  {run:13} {kind:8} {:5} loads, {:3} lines, {:4} only mapped ({} steps)",
             w.loads,
@@ -898,6 +906,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             .collect();
         std::fs::write(&p, serde_json::to_string(&at)?)?;
     }
+    if one {
+        return Ok("one run traced, nothing written".into());
+    }
     let e = problems(&rules, &t, &image, &layout.features);
     if !e.is_empty() {
         bail!("{}", e.join("\n"));
@@ -905,14 +916,38 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     Ok("every step and join within its line loads".into())
 }
 
-/// Trace every run anew.
-fn make(rules: &Rules, image: &Image) -> Result<()> {
+/// All steps of one run; `with` is one more argument for its example.
+fn every(rules: &Rules, run: &str, with: Option<String>) -> Result<Traces> {
+    let tmp = root().join("target/per-step");
+    std::fs::create_dir_all(&tmp)?;
+    let r =
+        rules.run.iter().find(|r| r.name == run).with_context(|| format!("no run {run} in rules.toml"))?;
+    let exe = perblock::build_example(&r.package, &r.example)?;
+    let a: Vec<String> =
+        subject(r, &exe, &tmp)?.into_iter().chain(r.args.iter().cloned()).chain(with).collect();
+    let mut names = Vec::new();
+    let step = trace(&exe, &a, rules, &mut names, &tmp)?
+        .into_iter()
+        .map(|(n, kind, visits)| Step { run: run.into(), kind, n, visits })
+        .collect();
+    Ok(Traces { names, step, ..Traces::default() })
+}
+
+/// Trace every run anew, or only those `only` names (a pattern); the rest
+/// stays as it is.
+fn make(rules: &Rules, image: &Image, only: Option<String>) -> Result<()> {
     let tmp = root().join("target/per-step");
     std::fs::create_dir_all(&tmp)?;
     let mut t = Traces::default();
     let mut names = Vec::new();
     let mut kept = Vec::new();
-    for r in &rules.run {
+    let anew = |run: &str| only.as_ref().is_none_or(|p| glob(p, run));
+    if only.is_some() {
+        let old = traces()?;
+        kept.extend(old.step.into_iter().filter(|s| !anew(&s.run)));
+        names = old.names;
+    }
+    for r in rules.run.iter().filter(|r| anew(&r.name)) {
         let exe = perblock::build_example(&r.package, &r.example)?;
         let a: Vec<String> = subject(r, &exe, &tmp)?.into_iter().chain(r.args.iter().cloned()).collect();
         let raw = trace(&exe, &a, rules, &mut names, &tmp).with_context(|| r.name.clone())?;
@@ -1225,7 +1260,6 @@ mod tests {
         let (r, t) = (super::rules().unwrap(), traces().unwrap());
         for run in &r.run {
             assert!(t.step.iter().any(|s| s.run == run.name), "{}", run.name);
-            assert!(run.card != run.file.is_some(), "{}", run.name);
         }
         assert!(r.over.iter().all(|o| o.reason.len() > 20));
         assert!(t.step.iter().all(|s| s.visits.iter().all(|v| ((v / PARTS) as usize) < t.names.len())));

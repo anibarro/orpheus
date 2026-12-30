@@ -1537,6 +1537,7 @@ strings! {
     NothingToPlay = "Nothing to play in it",
     CouldNotChange = "Could not be changed",
     TrackMissing = "missing",
+    SongNotFound = "Song not found",
     MountOnUsb = "Mount on USB…",
     // M16 USB sound card (UAC-4): behind `sound-card`, last for the same
     // reason as the Sequencer's.
@@ -1825,6 +1826,9 @@ strings! {
     TapeStopLoses = "Finished songs are kept, this one is not.",
     // UI-7: a library list without a library.
     NoLibrary = "No library: Settings, Storage, Rebuild library",
+    // REC-FIX.
+    // (The gaps of a finished recording, their number after it.)
+    RecGaps = "Gaps:",
 }
 
 /// Number of strings.

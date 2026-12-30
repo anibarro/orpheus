@@ -1101,7 +1101,9 @@ pub struct RecInfo {
     pub auto_gain: bool,
     /// Recording time left on the card (seconds; `None` unknown).
     pub left_s: Option<u32>,
-    /// Blocks the card was too slow for (dropped, marked in the file).
+    /// Gaps: where the card or the processor was too slow (marked in the
+    /// file), in the whole recording with the files before a split; it
+    /// stays when the recording has ended.
     pub drops: u32,
     pub marks: u16,
     /// The station when recording the radio.
@@ -2078,6 +2080,8 @@ pub mod player_event {
     pub const APE_LEVEL: u32 = 1;
     /// A file was skipped: the player cannot decode its sample rate in time.
     pub const RATE: u32 = 2;
+    /// A file was skipped: it is not on the card any more.
+    pub const MISSING: u32 = 3;
     /// From here on: the speed (percent) this track goes on at, for the one
     /// asked for is too fast for it.
     pub const SPEED: u32 = 100;

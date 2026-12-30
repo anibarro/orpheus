@@ -827,6 +827,15 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
     }
 
+    /// Where the clusters of `f` begin, those of [`Volume::reserve`] too:
+    /// the first sector and the number of sectors in one piece there (for
+    /// measurements that write inside a file they made). `None`: no cluster.
+    pub async fn first_run(&mut self, f: &File) -> Result<Option<(u32, u32)>, D::Error> {
+        let mut it = self.extents(f);
+        it.size = u64::from(f.clusters) << self.g.cbits();
+        Ok(self.next_extent(&mut it).await?.map(|e| (e.lba, e.sectors)))
+    }
+
     /// Next contiguous run, or `None` after the last.
     pub async fn next_extent(&mut self, it: &mut ExtentIter) -> Result<Option<Extent>, D::Error> {
         if it.first == 0 || it.next_idx >= it.clusters {

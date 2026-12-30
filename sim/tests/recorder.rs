@@ -7,7 +7,7 @@
 
 use orpheus_apps::services::{
     BrowseService, PlaybackService, PlayerService, RadioPhase, RadioService, RecEnd, RecPhase,
-    RecorderService, SettingsService,
+    RecorderService, SettingsService, ToolsService,
 };
 use orpheus_apps::settings::id;
 use orpheus_audio::{ContainerInfo, Decoder, PcmBlock, SliceSource, Step};
@@ -116,6 +116,26 @@ fn record_pause_mark_stop_and_the_file_plays() {
     assert!(b.windows(4).any(|w| w == b"cue "));
 }
 
+/// REC-FIX (2026-12-26): the alarm rings over a recording; Next (snooze), OK
+/// and the minute that ends it are the alarm's keys, not the Recorder's.
+#[test]
+fn an_alarm_over_a_recording_leaves_it_running() {
+    let mut s = sim(&format!(
+        "set:0x0802=1 set:0x0803=0 {APP} ok wait:1000 set:0x0d32=1 set:clock=06:59:59 set:clockrun=1"
+    ));
+    run(&mut s, "wait:2000 expect-screen:Alert next wait:100 expect-screen:Recorder");
+    assert!(s.sys.tools().snoozed());
+    assert_eq!((phase(&s), s.sys.recorder().marks), (RecPhase::Recording, 0), "snoozed, no mark");
+    run(&mut s, "wait:541000 expect-screen:Alert ok wait:100 expect-screen:Recorder");
+    assert!(s.sys.tools().ringing().is_none() && !s.sys.tools().snoozed());
+    let r = s.sys.recorder();
+    assert_eq!(r.phase, RecPhase::Recording, "stopped the alarm, not paused: {:?} {}", r.ended, r.elapsed_ms);
+    let ms = s.sys.recorder().elapsed_ms;
+    assert!((543_000..546_000).contains(&ms), "all of it recorded: {ms}");
+    run(&mut s, "back wait:100 next ok wait:200");
+    assert_eq!(s.sys.recorder().ended, Some(RecEnd::Saved));
+}
+
 #[test]
 fn formats_quality_and_flac() {
     for (fmt, q, ext, rate) in [(2, 0, ".flac", 16_000), (1, 2, ".wav", 48_000), (0, 0, ".wav", 16_000)] {
@@ -151,6 +171,8 @@ fn a_card_stall_drops_blocks_and_says_so() {
     let i = s.sys.recorder();
     assert!(i.drops >= 1, "{i:?}");
     run(&mut s, "hold:ok next ok wait:200");
+    let e = s.sys.recorder();
+    assert!(e.ended == Some(RecEnd::Saved) && e.drops >= i.drops, "the note at the end tells them: {e:?}");
     let (path, b) = last_file(&mut s);
     assert!(b.windows(7).any(|w| w == b"dropout"), "the file says where");
     let (_, _, frames) = decode_file(&path, &b);

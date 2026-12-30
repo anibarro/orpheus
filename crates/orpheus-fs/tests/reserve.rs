@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use orpheus_fs::host::{RamDisk, block_on};
-use orpheus_fs::{CacheSlot, Error, MountOptions, OpenMode, Volume};
+use orpheus_fs::{BlockDevice, CacheSlot, Error, MountOptions, OpenMode, Volume};
 
 const FMTS: [Fmt; 3] = [Fmt::Fat(16, 4, 32), Fmt::Fat(32, 1, 64), Fmt::ExFat(32_768, 64)];
 
@@ -28,6 +28,28 @@ fn with(name: &str, run: impl AsyncFn(&mut Volume<'_, RamDisk>, u32)) {
         disk.save(&img).unwrap();
         assert_fsck(&img, fmt.is_exfat());
     }
+}
+
+/// The sectors of a reserved, still empty file: a measurement writes there
+/// past the file system (`card bench paced`), so they must be the file's own.
+#[test]
+fn first_run_is_where_the_reserved_file_lies() {
+    with("run", async |vol, cl| {
+        let mut e = vol.open("/e.bin", OpenMode::CreateNew).await.unwrap();
+        assert_eq!(vol.first_run(&e).await.unwrap(), None);
+        vol.reserve(&mut e, u64::from(cl) * 5).await.unwrap();
+        let (lba, n) = vol.first_run(&e).await.unwrap().unwrap();
+        assert_eq!(n, cl / 512 * 5);
+        let data: Vec<u8> = (0..cl * 5).map(|i| (i / 512) as u8).collect();
+        vol.write(&mut e, &data).await.unwrap();
+        vol.flush().await.unwrap();
+        let mut got = vec![[0u8; 512]; n as usize];
+        vol.device().read(lba, &mut got).await.unwrap();
+        assert_eq!(got.as_flattened(), data);
+        let [_, _, _, _, first, spc] = vol.layout();
+        assert!(lba >= first && (lba - first).is_multiple_of(spc) && spc * 512 == cl);
+        vol.close(e).await.unwrap();
+    });
 }
 
 /// A recording beside another writer: in one piece with the reservation;

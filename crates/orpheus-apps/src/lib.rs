@@ -356,6 +356,7 @@ mod tests {
             Str::TapeStarted,
             Str::TapeStopped,
             Str::TrackMissing,
+            Str::SongNotFound,
             Str::UpdBattery,
             Str::UpdKeepOn,
             Str::AddedToPlaylist,
@@ -373,6 +374,11 @@ mod tests {
             assert!(t.rect().y >= orpheus_ui::gfx::CONTENT.y);
         }
         assert!(two >= 3, "{two}");
+        // A recording that lost sound (the file's name after it may be cut).
+        for s in [Str::RecSaved, Str::RecCardFull] {
+            let text = std::format!("{} · {} 999", Lang::ENGLISH.get(s), Lang::ENGLISH.get(Str::RecGaps));
+            assert!(Toast::new(text.as_str().into(), Instant(0)).fits(&mut g), "{text}");
+        }
         assert!(
             !Toast::new("Three lines would be needed for all of this one".into(), Instant(0)).fits(&mut g)
         );

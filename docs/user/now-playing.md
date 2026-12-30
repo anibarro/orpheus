@@ -54,8 +54,7 @@ dropout at the start of a track (known issue).
 * **A–B repeat**: set A, set B, clear
 * **Equaliser…**, **Sleep timer…**
 * **Go to album / artist** (songs from the library), **Go to folder**
-* **Delete file…**: asks first, then deletes the song from the card (on the
-  player only a recording in `/Recordings`, for now)
+* **Delete file…**: asks first, then deletes the song from the card
 * **Details**: the file's format, size and place
 * On a track in Up next: **Remove from queue**, **Move up**, **Move down**
 * **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a
@@ -64,7 +63,8 @@ dropout at the start of a track (known issue).
   decoders); the menu shows that. A song that takes too much work to decode
   at the speed you chose goes on at the nearest one that works: the player
   says "Too fast, now 1.5×", and the menu shows it. The next song starts at
-  your speed again. New, not yet checked on the player
+  your speed again. New: measured on the player, not yet judged by ear (user
+  check 45)
 
 ## Sound
 

@@ -375,10 +375,13 @@ async fn run(
     vol: &mut Vol,
     arena: &mut [u8],
     srv: &mut crate::media::Server,
-    cfg: orpheus_tape::Config,
+    mut cfg: orpheus_tape::Config,
     khz0: u32,
     slots: Slots,
 ) {
+    // The songs are encoded while the capture goes on: at the clock the
+    // power mode allows.
+    cfg.format = crate::rec::fit(cfg.params(), &Default::default()).format;
     let Some(b) = carve(arena) else {
         crate::rec::tape_note(TapeNote::CardError, "");
         reply(|w| {
@@ -456,6 +459,8 @@ async fn run(
     let fail = card_slot.as_ref().and_then(|c| c.fail).map_or(ts!(b"-"), fail_name);
     log_end(end, frames, (b.stage_len, b.spare), &live.borrow(), saved, fail);
     log_times();
+    #[cfg(feature = "card-trace")]
+    crate::bench::slow_log();
     TIMES.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Release);
     if let Some(card) = card_slot.as_mut() {
         let _ = in_slot(slots.leaf, || card.shut(vol)).await;

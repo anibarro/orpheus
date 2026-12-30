@@ -99,6 +99,12 @@ impl BlockCache {
             let off = (at % BLOCK as u64) as usize;
             let have = usize::from(have);
             if off >= have {
+                if have == 0
+                    && let Some(tag) = self.tag.get_mut(s)
+                {
+                    // A failed read answers once: the next need tries again.
+                    *tag = 0;
+                }
                 break;
             }
             let k = (have - off).min(want - n);
@@ -275,6 +281,8 @@ mod tests {
         let _ = c.slot(block, &mut mem).unwrap();
         c.filled(block, 0);
         assert_eq!(c.answer(Need { offset: 1024, len: 64 }, &mem, &mut out), Ok(0));
+        // Once: the next need tries the card again.
+        assert_eq!(c.answer(Need { offset: 1024, len: 64 }, &mem, &mut out), Err(Miss { block: 2 }));
         // Block 0 is still answered (it was the other slot).
         assert!(c.answer(Need { offset: 10, len: 64 }, &mem, &mut out).is_ok_and(|n| n == 64));
     }

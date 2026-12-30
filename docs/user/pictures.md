@@ -84,5 +84,6 @@ shows the picture by itself once playback stops. Album covers on
 ## State
 
 The thumbnails, full size, remembered rotation, wallpaper, delete, and the
-slideshow's shuffle and repeat are new and **not yet checked on the
-player**. Animated GIFs show their first frame.
+slideshow's shuffle and repeat are new: they are in the player's firmware and
+have **not been tried on the player yet** (user check 47 in
+[USER-CHECKS.md](../USER-CHECKS.md)). Animated GIFs show their first frame.

@@ -49,6 +49,32 @@ fn epub(chapter: &str) -> Vec<u8> {
     )
 }
 
+/// A piece of a chapter: a plain paragraph, or one with a tag at every word
+/// (the player: a book like that loaded 76 lines in 250 faults for
+/// `xhtml::element` alone, 2026-12-26), a list, a table, a verse.
+fn markup(i: usize, text: &str) -> String {
+    let each = |(k, w): (usize, &str)| match k % 8 {
+        0 => format!("<em>{w}</em> "),
+        1 => format!("<strong class=\"x\">{w}</strong> "),
+        2 => format!("<a href=\"#p{k}\" id=\"w{i}-{k}\">{w}</a> "),
+        3 => format!("<span>{w}</span>&#8212;"),
+        4 => format!("<b><i>{w}</i></b>&nbsp;"),
+        5 => format!("<small>{w}</small><br/>"),
+        6 => format!("{w} &amp; "),
+        _ => format!("{w} "),
+    };
+    let tagged = || text.split(' ').enumerate().map(each).collect::<String>();
+    let list = |t: &str| text.split(' ').map(|w| format!("<{t}>{w}</{t}>\n")).collect::<String>();
+    match i % 8 {
+        0 => format!("<h2 id=\"p{i}\">{}</h2><hr/>", kit::sentence(i, 5)),
+        1 | 2 => format!("<p class=\"t\">{}</p>\n", tagged()),
+        3 => format!("<ul>{}</ul><ol start=\"3\">{}</ol>", list("li"), list("li")),
+        4 => format!("<table><tr>{}</tr></table><!-- {text} -->", list("td")),
+        5 => format!("<blockquote><div>{}</div></blockquote><pre>{text}\n {text}</pre>", tagged()),
+        _ => format!("<p>{text}</p>\n"),
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let (Some(img), Some(job)) = (args.next(), args.next()) else { panic!("steps IMAGE JOB") };
@@ -65,14 +91,42 @@ fn main() {
     };
     let words = |i: usize| kit::sentence(i, 40);
     let mut text = String::from("Title: A Book\r\nAuthor: Nobody\r\n\r\nCHAPTER I.\r\n\r\n");
-    (0..200).for_each(|i| text.push_str(&format!("{}\r\n\r\n", words(i))));
-    put("/Books/a1.txt", text.as_bytes());
+    (0..200).for_each(|i| {
+        text.push_str(&match i % 5 {
+            // Hard-wrapped, dialogue, and letters outside ASCII.
+            0 => format!("CHAPTER {}\r\n\r\n* * *\r\n\r\n", i + 2),
+            1 => words(i).split(' ').map(|w| format!("\u{ab}{w}\u{bb} caf\u{e9}\r\n")).collect(),
+            2 => words(i).split(' ').map(|w| format!("    {w}\r\n")).collect(),
+            _ => format!("{}\r\n\r\n", words(i)),
+        });
+    });
+    // One byte a letter: Windows-1252.
+    let text: Vec<u8> = text.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect();
+    put("/Books/a1.txt", &text);
     let mut x = String::from("<html><body><h1 id=\"s\">One</h1>");
-    (0..200).for_each(|i| x.push_str(&format!("<p>{}</p>", words(i))));
+    (0..200).for_each(|i| x.push_str(&markup(i, &words(i))));
     x.push_str("</body></html>");
-    put("/Books/a2.epub", &epub(&x));
+    // A file of one's own in its place.
+    let own = args.next().map(|f| std::fs::read(f).unwrap());
+    put("/Books/a2.epub", &own.unwrap_or_else(|| epub(&x)));
     let mut md = String::from("# Marks\n\n");
-    (0..200).for_each(|i| match i % 5 {
+    (0..200).for_each(|i| match i % 8 {
+        5 => {
+            for (k, w) in words(i).split(' ').enumerate() {
+                md.push_str(&match k % 5 {
+                    0 => format!("*{w}* "),
+                    1 => format!("**{w}** "),
+                    2 => format!("[{w}](a.html) "),
+                    3 => format!("\\*{w}\\_ `x` "),
+                    _ => format!("_{w}_ \u{2014} "),
+                });
+            }
+            md.push_str("\n\n---\n\n");
+        }
+        6 => words(i).split(' ').enumerate().for_each(|(k, w)| {
+            md.push_str(&format!("{} {w}\n", if k % 2 == 0 { "3." } else { ">" }));
+        }),
+        7 => md.push_str(&format!("```\n{}\n```\n\n", words(i).replace(' ', "\n"))),
         0 => md.push_str(&format!("## {}\n\n", kit::sentence(i, 5))),
         1 => md.push_str(&format!(
             "* {}\n* **{}** and `{}`\n\n",
@@ -99,7 +153,20 @@ fn main() {
                 kit::sentence(i, 4)
             ));
         }
-        fb.push_str(&format!("<p>{} <emphasis>{}</emphasis>.</p>", words(i), kit::sentence(i, 3)));
+        fb.push_str(&match i % 4 {
+            0 => {
+                let w = words(i);
+                let each = |(k, w): (usize, &str)| match k % 4 {
+                    0 => format!("<emphasis>{w}</emphasis> "),
+                    1 => format!("<strong>{w}</strong> &amp; "),
+                    2 => format!("<a l:href=\"#n{k}\">{w}</a> "),
+                    _ => format!("{w} "),
+                };
+                format!("<p>{}</p>", w.split(' ').enumerate().map(each).collect::<String>())
+            }
+            1 => format!("<poem><stanza><v>{}</v><v>{}</v></stanza></poem><empty-line/>", words(i), words(i)),
+            _ => format!("<p>{} <emphasis>{}</emphasis>.</p>", words(i), kit::sentence(i, 3)),
+        });
     });
     fb.push_str("</section></body></FictionBook>");
     put("/Books/a4.fb2", fb.as_bytes());
@@ -139,9 +206,15 @@ fn main() {
         "text" => "A Book",
         "markdown" => "Marks",
         "fb2" => "Fiction",
-        _ => "a2",
+        _ => "",
     };
-    let row = (0..sh.lib.count).find(|&i| sh.lib.row(i).is_some_and(|b| b.title.as_str() == title));
+    let others = ["A Book", "Marks", "Fiction", "Small"];
+    let row = (0..sh.lib.count).find(|&i| {
+        sh.lib.row(i).is_some_and(|b| {
+            let t = b.title.as_str();
+            if title.is_empty() { !others.contains(&t) } else { t == title }
+        })
+    });
     sh.request(Req::Open(row.expect("the book is listed")));
     idle(&mut sh, &mut vol, true, job == "epub");
 }

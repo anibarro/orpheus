@@ -1036,7 +1036,7 @@ impl Media {
                 lines.push((Some(t), s.trim_end().to_string()));
             }
         });
-        let Ok((info, _)) = r else {
+        let Ok(info) = r else {
             item.duration = 0;
             return;
         };
@@ -1079,15 +1079,12 @@ impl Media {
             item.duration = probe(&data, path).unwrap_or(0);
         }
         let tags = orpheus_library::FileFormat::of(path).tag_format().unwrap_or(Format::Mpeg);
-        if let Ok(t) =
-            orpheus_meta::read_all(&mut SliceSource::new(&data), tags, orpheus_meta::Opts::default())
-        {
-            if !t.title.is_empty() {
-                item.title = t.title.as_str().to_string();
-            }
-            item.artist = t.artist.as_str().to_string();
-            item.album = t.album.as_str().to_string();
+        let t = orpheus_meta::read_all(&mut SliceSource::new(&data), tags, orpheus_meta::Opts::default());
+        if !t.title.is_empty() {
+            item.title = t.title.as_str().to_string();
         }
+        item.artist = t.artist.as_str().to_string();
+        item.album = t.album.as_str().to_string();
         if !item.album.is_empty() {
             item.art = Some(fnv(&item.album));
         }

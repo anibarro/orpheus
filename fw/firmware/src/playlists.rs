@@ -22,7 +22,7 @@
 //! Behind the feature `playlists`.
 
 use core::future::poll_fn;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use core::task::{Context, Poll};
 
 use orpheus_apps::browse::{EntryKind, FileRef, is_audio_name, natural_cmp};
@@ -31,7 +31,7 @@ use orpheus_fs::{DirEntry, Locator};
 use orpheus_index::card::spin;
 use orpheus_library::List;
 use orpheus_meta::text::CodePage;
-use orpheus_player::queue::Edit;
+use orpheus_player::queue::{Edit, Item};
 use orpheus_playlist::desk::{self, Config, Desk, Did, From, Outcome, Shelf, Show, To, Work};
 
 use crate::library;
@@ -375,7 +375,41 @@ fn step_now(vol: &mut Vol, cx: &mut Context<'_>, s: &mut State, w: &mut Work, tr
     let mut rows = Rows { first: s.first, tracks };
     let cfg = config();
     SINCE.store(crate::audio::now32(), Ordering::Relaxed);
-    s.desk.step(vol, cx.waker(), &mut e, w, &cfg, &mut rows)
+    let did = s.desk.step(vol, cx.waker(), &mut e, w, &cfg, &mut rows);
+    if let Did::Track(l) = did {
+        NAME.store(name_at(vol, cx, l, &mut e), Ordering::Relaxed);
+    }
+    did
+}
+
+/// What the file at `l` is called ([`Item::name`]). The desk has just been at
+/// its entry: it is in the cache. A frame of its own: [`step_now`]'s is under
+/// the desk's deepest chain.
+#[inline(never)]
+fn name_at(vol: &mut Vol, cx: &mut Context<'_>, l: Locator, e: &mut DirEntry) -> u16 {
+    if spin(cx, vol.open_locator(l, e)).is_ok() {
+        Item::name(orpheus_player::name_hash(e.name()))
+    } else {
+        Item::UNNAMED
+    }
+}
+
+/// What the track the desk gave last is called ([`Item::name`]); it
+/// gives the next one when that one is in the queue.
+static NAME: AtomicU16 = AtomicU16::new(Item::UNNAMED);
+
+/// The track the desk gave last, for the queue.
+fn item(l: Locator) -> Item {
+    Item { name: NAME.load(Ordering::Relaxed), ..Item::unnamed(l) }
+}
+
+/// Where the track `q` is; nowhere if its entry is another file's by now
+/// (the desk passes over it).
+#[inline(never)]
+fn still(vol: &mut Vol, cx: &mut Context<'_>, q: Item) -> Locator {
+    let mut e = DirEntry::new();
+    let there = spin(cx, orpheus_player::card::open_item(vol, q, &mut e)).is_ok();
+    Locator { index: if there { q.index } else { u32::MAX }, ..q.locator() }
 }
 
 /// [`Work`] in lent memory.
@@ -394,19 +428,23 @@ async fn fed(vol: &mut Vol, srv: &Server, p: Pick, row: u32) -> Option<Locator> 
     let (list, row) = match p {
         Pick::Row(l, r) if row == 0 => (l, r),
         Pick::List(l) => (l, row),
-        Pick::Queue => return srv.queued(row),
+        Pick::Queue => {
+            let q = srv.queued(row)?;
+            return Some(poll_fn(|cx| Poll::Ready(still(vol, cx, q))).await);
+        }
         _ => return None,
     };
     let lib = srv.lib.lib.as_ref()?;
     let mut got = None;
     library::with_lib(vol, lib, |io| {
         let _ = lib.queue(&mut io.store(), List::from(list), row, 1, |t| {
-            got = Some(t.locator());
+            got = Some(Item::from(t));
             false
         });
     })
     .await;
-    got
+    let q = got?;
+    Some(poll_fn(|cx| Poll::Ready(still(vol, cx, q))).await)
 }
 
 /// One step; what it came to if the caller asked for it (`mine`: a list
@@ -468,8 +506,9 @@ async fn step_as(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], mine: bool) ->
                 Outcome::Already => playlist_event::ALREADY,
                 Outcome::Removed => playlist_event::REMOVED,
                 Outcome::Deleted(l) => {
-                    s.gone = Some((l, orpheus_player::name_hash(w.b.name())));
-                    srv.titles_stale();
+                    let hash = orpheus_player::name_hash(w.b.name());
+                    s.gone = Some((l, hash));
+                    srv.file_gone(l, hash);
                     playlist_event::DELETED
                 }
                 Outcome::Nothing => playlist_event::NOTHING,
@@ -492,9 +531,9 @@ fn enqueue(srv: &Server, s: &mut State, l: Locator) {
         // may move on meanwhile (`queue::edit` keeps it after the current).
         let at = s.at.map_or_else(|| srv.current_pos() + 1, |p| p + 1);
         s.at = Some(at);
-        Edit::Insert(at, l)
+        Edit::Insert(at, item(l))
     } else {
-        Edit::Add(l)
+        Edit::Add(item(l))
     };
     if !media::play(PlayReq::Edit(e)) {
         s.track = Some(l);
@@ -526,7 +565,7 @@ pub async fn queue(
         match step_as(vol, srv, mem, true).await {
             Did::Track(l) => match srv.queue.get_mut(n) {
                 Some(q) => {
-                    *q = l;
+                    *q = item(l);
                     n += 1;
                 }
                 None => {

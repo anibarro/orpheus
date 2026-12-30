@@ -319,7 +319,7 @@ the clock and may fall back to 1.5×.
 One parser crate (`orpheus-audio::meta`), bounded output (each field truncated
 to 127 bytes UTF-8): ID3v1, ID3v2.2/2.3/2.4 (Latin-1 with configurable code
 page, UTF-16, UTF-8, unsynchronisation, compressed frames skipped), APEv2,
-Vorbis comments, FLAC metadata blocks, MP4 `ilst`, WAV `LIST/INFO`. Fields:
+Vorbis comments, FLAC metadata blocks, MP4 `ilst`, WAV `LIST/INFO` (UTF-8 if it is valid, else the code page). Fields:
 title, artist, album, album artist, genre, year, track, disc, duration,
 ReplayGain (track/album gain and peak), R128 gains, embedded picture location
 (offset and length only), lyrics location. Parsers are fuzzed and never read
@@ -514,9 +514,8 @@ Should eight halves be lost all the same it goes one step lower, and only at
   15 % aimed at; Opus runs at 144 MHz or more). Keeping whole samples left
   9.9 ms (voices below 100 Hz up to 8 dB rougher), half the side again gained
   1 dB at 75 Hz for half the stereo bandwidth.
-* **Feature `speed`** of the firmware is **off by default** until PG-4 is
-  in (2026-12-25): with read aloud and RAM-1 the room for code falls below
-  its floor (sizes in docs/status-inbox/AU-6.md). Without it the menus do
+* **Feature `speed`** of the firmware is on by default since PG-4 (2026-12-25).
+  Without it the menus do
   not offer Speed; the simulator and the web player have it. The fades and
   the silence after an underrun do not depend on it. `cargo clippy -p
   firmware --features speed` keeps it building.
@@ -665,6 +664,34 @@ the vendor never uses it. While the recorder has the card task nothing else
 plays: no music (stopped at the start), no key clicks, no speech, so the monitor
 has the DAC to itself; it ends with the recorder.
 
+**Processor time (REC-FIX, 2026-12-26; host-tested and counted, not yet run on
+a player).** Cycles a frame of `Session::feed` on an emulated Cortex-M4 whose
+memory never waits (the method of DSP-96), 44.1 kHz, the dearest of music,
+hiss and noise; the chain is low-cut, automatic gain and voice activation:
+
+| | Mono before → now | with the chain | Stereo before → now |
+|---|---|---|---|
+| WAV | 66 → 38 | 131 | 120 → 76 |
+| WAV ADPCM | 207 → 112 | 205 | 398 → 221 |
+| FLAC level 1 | 1,012 → 195 | 268 | 3,109 → 440 |
+
+A player needs up to 2.4 times as many (DSP-96), so FLAC in stereo took about
+330 MHz and takes about 47. The files are as large as before (music within
+0.3 %). `orpheus_rec::load` holds the table and two rules: the clock *floor* of
+a recording is the lowest level of which it fills at most 60 % (raised at the
+start, given back at the end); and where the clock may not go that high
+(Battery saver: 24 MHz, 48 on the USB cable) another format is recorded
+instead: WAV, or WAV ADPCM for Speex. The tape's songs follow the second rule.
+
+The capture loop runs on the real-time executor and waits only for the next
+half of its ring. `orpheus_power::pace::Capture` keeps its account as `Share`
+does for playback: half a second without a wait raises the clock to the top
+at once (the governor could not run to do it), and a second without time for
+thread mode gives it a turn of 20 ms, again every 0.1 s. What the ring loses
+meanwhile is counted and marked as lost sound. A recording's gaps are also
+counted over all its files (`Status::gaps`) for the note at its end; the
+`rec saved` line, in the log and in the command's reply, has those of each file.
+
 ### 5.3 FM radio audio
 
 The tuner's audio path (analogue into the SoC mixer versus through the ADC)
@@ -756,6 +783,15 @@ and index rows store locators; exported playlists store paths.
   (an older library is rebuilt). Only `find_song` reads the journal; the
   other queries see a tape after the update the tape asks for when it
   ends.
+* **Damage** (VER-2, 2026-12-26; host): a card with faults still gets a
+  library. A music file that cannot be read is listed by its file name and
+  read again by the next update; of a folder with a broken cluster chain,
+  what comes before the break is listed. If the old library turns out to be
+  damaged or unreadable during an update, everything is read anew. A storage
+  error while a *folder* is read ends the build, and the old library stays.
+  The queue of folders ends at 2 MiB, so folders that contain each other
+  cannot fill the card. An update asked for while one runs is done after it
+  (`Wanted`).
 
 ### 6.5 Queue and shuffle
 
@@ -765,6 +801,18 @@ only a window is in RAM. Shuffle is a keyed permutation of the index range
 (a 4-round Feistel network with cycle walking), so any queue length shuffles
 with O(1) memory, "previous" works exactly, and the order survives a restart
 via the stored seed. "Play next" and "Add to queue" edit the file.
+
+As built, all 256 items are in RAM, 10 bytes each (`orpheus_player::queue::
+Item`): the locator and 16 bits of the file name's hash. The entry alone does
+not say which file it is: a deleted file's entry goes to the next new file.
+An item whose entry is free or has another name is passed over with the
+notice "Song not found", in Up next it is "?", and it does not go into a playlist
+made from the queue. Names come from where the item comes from (folder,
+library, playlist); an item added from a file's menu, and the rest of a
+folder with more than 256 songs, get theirs from the card in the next pause,
+before the card goes to a computer or the player goes off, or when the file
+is deleted on the player; not before the first song (up to 560 sectors). `queue.bin` (`YQU2`) holds the
+names; the older `YQU1` is read, its items without names.
 
 ### 6.6 Playlists
 

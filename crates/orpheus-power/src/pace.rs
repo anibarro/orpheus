@@ -185,6 +185,56 @@ impl Share {
     }
 }
 
+/// The recorder's capture loop, on the real-time executor as playback is:
+/// it waits only for the next half of the capture ring, and in that wait
+/// the card's writer and thread mode run. An encoder slower than its source
+/// finds the next half ready every time, and nothing else ever ran: not the
+/// writer, not the governor that would have raised the clock, not the
+/// watchdog's task (2026-12-26, FLAC from the radio in stereo). So the loop
+/// raises the clock itself ([`Capture::behind`]) and gives turns
+/// ([`Capture::due`]); the halves that the ring loses meanwhile are counted
+/// as lost sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capture {
+    share: Share,
+    /// When the loop last had to wait for a half.
+    waited: u32,
+}
+
+impl Capture {
+    #[must_use]
+    pub const fn new(now: u32) -> Self {
+        Self { share: Share::new(now), waited: now }
+    }
+
+    /// The loop asked for the next half at `from` and has it at `now`
+    /// (free-running µs); `asleep`: thread mode is.
+    pub fn took(&mut self, from: u32, now: u32, asleep: bool) {
+        let wait = now.wrapping_sub(from);
+        if wait >= SLEPT_US {
+            self.waited = now;
+        }
+        self.share.waited(from, now, slept(wait, asleep));
+    }
+
+    /// The clock level does not carry the recording: raise it now.
+    #[must_use]
+    pub fn behind(&self, now: u32) -> bool {
+        crate::governor::stuck(now.wrapping_sub(self.waited), true)
+    }
+
+    /// The loop owes thread mode a turn of [`TURN_US`] now.
+    #[must_use]
+    pub fn due(&self, now: u32) -> bool {
+        self.share.due(now)
+    }
+
+    /// The turn given from `from` until `now`.
+    pub fn turned(&mut self, from: u32, now: u32, asleep: bool) {
+        self.share.waited(from, now, slept(now.wrapping_sub(from), asleep));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,5 +446,73 @@ mod tests {
         assert!(!s.due(500_000 + TURN_US) && s.due(1_000_000 + TURN_US));
         s.waited(1_000_000, 1_000_050, true);
         assert!(!s.due(1_900_000) && s.due(2_000_050));
+    }
+
+    /// A recording of 20 s: a half of the capture ring every `half` µs, and
+    /// `work` µs to encode one at Mid (a third of that at Max). `rule`: with
+    /// [`Capture`]. The longest stretch without thread mode (µs), the
+    /// halves lost, the halves encoded, whether the clock went up.
+    fn record(half: u32, work: u32, can_raise: bool, rule: bool) -> (u32, u32, u32, bool) {
+        let (mut t, mut taken, mut lost, mut done) = (0u32, 0u32, 0u32, 0u32);
+        let (mut ran, mut held, mut raised) = (0u32, 0u32, false);
+        let mut c = Capture::new(0);
+        while t < 20_000_000 {
+            let ready = (taken + 1) * half;
+            let from = t;
+            if t < ready {
+                // Thread mode runs in the wait and has done what it had.
+                t = ready;
+                held = held.max(from - ran);
+                ran = t;
+            }
+            c.took(from, t, t != from);
+            // The ring is two halves: the reader is lapped (`Capture::next`).
+            let ended = t / half;
+            lost += ended - taken - 1;
+            taken = ended;
+            t += if raised { work / 3 } else { work };
+            done += 1;
+            if !rule {
+                continue;
+            }
+            if c.behind(t) && can_raise {
+                raised = true;
+            }
+            if c.due(t) {
+                held = held.max(t - ran);
+                c.turned(t, t + TURN_US, false);
+                t += TURN_US;
+                ran = t;
+            }
+        }
+        (held.max(t - ran), lost, done, raised)
+    }
+
+    /// Regression (2026-12-26): `rec start fm flac` reset the player at
+    /// once. FLAC in stereo took about 60 ms for a half of 46 ms at the
+    /// recorder's clock, so the capture loop never waited and thread mode
+    /// (the governor, the watchdog's task) never ran.
+    #[test]
+    fn regress_no_recording_holds_thread_mode() {
+        let watchdog = 5_600_000;
+        let (held, ..) = record(46_000, 60_000, true, false);
+        assert!(held > watchdog, "{held}");
+        // The clock goes up, and from then on nothing is lost.
+        let (held, lost, _, raised) = record(46_000, 60_000, true, true);
+        assert!(raised && held < 700_000 && lost < 12, "{held} {lost}");
+        // A clock that stays (Battery saver), and work that no clock
+        // carries: sound is lost and counted, thread mode has its turns.
+        for work in [47_000, 60_000, 200_000, 1_000_000] {
+            for can_raise in [false, true] {
+                let (held, lost, done, _) = record(46_000, work, can_raise, true);
+                assert!(held <= HOLD_US + work, "{work}: {held}");
+                // (But those of the last block's time.)
+                let all = (20_000_000 - work) / 46_000;
+                assert!(done + lost >= all - 1, "{work}: {done} and {lost} of {all}");
+            }
+        }
+        // One that keeps up gives no turn and leaves the clock alone.
+        let (held, lost, _, raised) = record(46_000, 30_000, true, true);
+        assert!(!raised && held <= 30_000 && lost == 0, "{held} {lost}");
     }
 }

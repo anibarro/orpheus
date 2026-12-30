@@ -717,6 +717,7 @@ pub const RU: &[(Str, &str)] = &[
     (RecStopFirst, "Сначала остановите запись"),
     (AutoGain, "Автоусиление"),
     (RecDropped, "пропущено"),
+    (RecGaps, "Пропуски:"),
     (ListRollAround, "По кругу"),
     (DriveImages, "Образы"),
     (DriveTestImages, "Тесты"),
@@ -763,6 +764,7 @@ pub const RU: &[(Str, &str)] = &[
     (NothingToPlay, "Здесь нечего играть"),
     (CouldNotChange, "Не удалось изменить"),
     (TrackMissing, "нет файла"),
+    (SongNotFound, "Песня не найдена"),
     (MountOnUsb, "Подключить по USB…"),
 ];
 
@@ -1394,6 +1396,7 @@ pub const JA: &[(Str, &str)] = &[
     (RecStopFirst, "先に録音を停止してください"),
     (AutoGain, "自動ゲイン"),
     (RecDropped, "欠落"),
+    (RecGaps, "欠落:"),
     (ListRollAround, "ループ"),
     (DriveImages, "イメージ"),
     (DriveTestImages, "テスト"),
@@ -1440,5 +1443,6 @@ pub const JA: &[(Str, &str)] = &[
     (NothingToPlay, "再生できる曲がありません"),
     (CouldNotChange, "変更できませんでした"),
     (TrackMissing, "なし"),
+    (SongNotFound, "曲が見つかりません"),
     (MountOnUsb, "USBでマウント…"),
 ];

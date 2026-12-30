@@ -21,13 +21,13 @@ player builds in the background.
 OK on a song plays it, and the list it is in becomes the **queue** (the
 rest of the album or folder, in list order). OK on an artist, album or
 folder opens it. **Menu** on any of them: Play, Shuffle, Play next, Add to
-queue (up to 256 songs).
+queue (up to 256 songs). A song no longer on the card is passed over.
 
 ## The library
 
 The first time the player sees a card (or after you add music) it reads
-the tags of every file while you use it; until it is done the library
-entries show "Building library…" and Folders and Shuffle all still work.
+every file's tags while you use it; until then the library entries show
+"Building library…", and Folders and Shuffle all work.
 On a card with about 5,700 files the first build took about 11 minutes;
 later builds only read what changed. Settings › Storage › Rebuild library
 starts over.
@@ -50,13 +50,13 @@ card is changed.
   Monkey's Audio and WavPack -hh at 96 kHz and most 192 kHz files are
   skipped with "Sample rate too high". Not yet checked on the player.
 * **Gapless**: consecutive tracks join without a gap. MP3 joins are clean;
-  the first FLAC join after a queue starts can tick (known issue).
+  the first FLAC join after a queue starts can tick (known).
 * **Resume**: the player remembers the queue and the position when it is
   switched off or restarted, and opens that track paused at the same
   place (Settings › Playback › Auto resume).
-* **Shuffle and repeat**: Settings › Playback, or Menu on Now Playing.
+* **Shuffle, repeat**: Settings › Playback, or Menu on Now Playing.
 * **A–B repeat** and the **sleep timer**: Menu on Now Playing.
-* Browsing while music plays does not interrupt it (measured: no dropouts
+* Browsing does not interrupt it (measured: no dropouts
   while scrolling a large folder during 48 kHz MP3 playback).
 
 What the player shows while playing is on [Now Playing](now-playing.md).
@@ -64,7 +64,7 @@ What the player shows while playing is on [Now Playing](now-playing.md).
 ## MIDI files
 
 `.mid`, `.midi`, `.kar` and `.rmi` files play from Music and Files like
-any other song, with pause and seek. The player's own synthesiser plays
+any song, with pause and seek. The player's own synthesiser plays
 them with the project's own General MIDI sound set (32 sounds shared by
 the 128 instruments), so they sound different from a computer.
 For a heavy file the processor runs faster (up to 288 MHz in

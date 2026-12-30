@@ -2,9 +2,9 @@
 
 ![Playlists](../shots/playlist_root_dark_latin.png)
 
-**New, not yet checked on the player.** Playlists also work in the simulator
-and on the website's
-[Try it](https://timschmidt.github.io/orpheus/try.html) page.
+New. Making lists, adding to them, playing them and `.cue` files were tried
+on the player with the project's tools; a person's check is open (user check
+44 in [USER-CHECKS.md](../USER-CHECKS.md)).
 
 Music › Playlists shows your **Favourites**, the play **Queue**, and the
 `.m3u`, `.m3u8` and `.pls` files in the card's folders (up to 64). OK opens

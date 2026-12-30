@@ -98,7 +98,10 @@ impl Chain {
         }
         // Voice activation listens before the AGC: it would lift room
         // noise over any threshold.
-        let peak_in = block.iter().map(|s| u32::from(s.unsigned_abs())).max().unwrap_or(0);
+        let peak_in = match self.vox {
+            Some(_) => block.iter().map(|s| u32::from(s.unsigned_abs())).max().unwrap_or(0),
+            None => 0,
+        };
         if self.cfg.agc {
             self.agc.process(block, frames, self.rate);
         }

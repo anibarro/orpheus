@@ -96,6 +96,15 @@ Could be reached and is not tested: the `?` on a flash error in
 `Vault::unlock` and `create` of the plain vault API, which the firmware does
 not use (it goes through `service`, which is swept).
 
+## Fuzz runs
+
+2026-12-26, 60 s each on copies of the corpora in `tests/fuzz-corpus`, no finding: otp_uri
+(1,600,071 runs), otp_vault (8,706), otp_journal (2,223), proto_records
+(2,335,195), mp3 (9,352), vorbis (12,237), ogg (120,294), meta (714,029). The
+vault, journal and decoder targets get few runs in a minute; a night would say
+more. All of them run as 64-bit programs and miss sums that only wrap in 32 bits
+(see VER-2-meta-library.md).
+
 ## Not run
 
 `cargo xtask gate`, anything on a player, the documentation site

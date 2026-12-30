@@ -122,10 +122,10 @@ async function releaseFile(name) {
   let data;
   if (DEMO) {
     const demo = {
-      'ymon.bin': () => w.mockPayload('ymon'),
-      'nordump.bin': () => w.mockPayload('nordump'),
-      'norprog.bin': () => w.mockPayload('norprog'),
-      'norprog0.bin': () => w.mockPayload('norprog0'),
+      'monitor.bin': () => w.mockPayload('monitor'),
+      'norread.bin': () => w.mockPayload('norread'),
+      'norwrite.bin': () => w.mockPayload('norwrite'),
+      'norwrite0.bin': () => w.mockPayload('norwrite0'),
       'firmware.ofw': () => w.mockOfw(2, '0.2.0-demo'),
       'stage1.bin': () => w.mockStage(1),
       'stage2.bin': () => w.mockStage(2),
@@ -147,10 +147,10 @@ async function releaseFile(name) {
 
 async function payloads(withProg = true, with0 = false) {
   return {
-    ymon: await releaseFile('ymon.bin'),
-    nordump: await releaseFile('nordump.bin'),
-    norprog: withProg ? await releaseFile('norprog.bin') : new Uint8Array(0),
-    norprog0: with0 ? await releaseFile('norprog0.bin') : new Uint8Array(0),
+    monitor: await releaseFile('monitor.bin'),
+    norread: await releaseFile('norread.bin'),
+    norwrite: withProg ? await releaseFile('norwrite.bin') : new Uint8Array(0),
+    norwrite0: with0 ? await releaseFile('norwrite0.bin') : new Uint8Array(0),
   };
 }
 
@@ -235,7 +235,7 @@ async function doBackup() {
   return busy('Reading the whole flash twice', async () => {
     const p = await payloads(false);
     const t = await open();
-    const bytes = await w.backup(t, p.ymon, p.nordump, progress('Backup'));
+    const bytes = await w.backup(t, p.monitor, p.norread, progress('Backup'));
     const rec = { bytes, sha: w.sha256Hex(bytes), kind: w.classifyChip(bytes), date: Date.now() };
     // The first backup of the original firmware is never replaced by a
     // later one of a half-installed chip.
@@ -269,7 +269,7 @@ async function doFirstInstall() {
     const s1 = await releaseFile('stage1.bin');
     await store.put('job', { flow: 'first', date: Date.now() });
     const t = await open();
-    await w.firstInstall(t, p.ymon, p.nordump, p.norprog, p.norprog0, b.bytes, ofw, s2, s1, true, progress('Install'));
+    await w.firstInstall(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, ofw, s2, s1, true, progress('Install'));
     await store.del('job');
     await w.resetPlayer(t);
     await t.close();
@@ -286,7 +286,7 @@ async function doRestore() {
     const p = await payloads(true, true);
     await store.put('job', { flow: 'restore', date: Date.now() });
     const t = await open();
-    const n = await w.restore(t, p.ymon, p.nordump, p.norprog, p.norprog0, b.bytes, true, progress('Restore'));
+    const n = await w.restore(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, true, progress('Restore'));
     await store.del('job');
     await w.resetPlayer(t);
     await t.close();
@@ -299,7 +299,7 @@ async function doSlots() {
   return busy('Reading the firmware slots', async () => {
     const p = await payloads(false);
     const t = await open();
-    const s = JSON.parse(await w.slots(t, p.ymon, p.nordump));
+    const s = JSON.parse(await w.slots(t, p.monitor, p.norread));
     const d = (x) => (x.state === 'empty' ? 'empty' : `${x.state}, build ${x.build.slice(0, 12)}`);
     $('inst-slots').textContent = `Slot A: ${d(s.a)}. Slot B: ${d(s.b)}.`;
     $('inst-switch').disabled = !s.can_switch;
@@ -312,7 +312,7 @@ async function doSwitch() {
   return busy('Switching to the other firmware', async () => {
     const p = await payloads(true);
     const t = await open();
-    await w.switchSlot(t, p.ymon, p.nordump, p.norprog);
+    await w.switchSlot(t, p.monitor, p.norread, p.norwrite);
     await w.resetPlayer(t);
     await t.close();
     say('Switched. The player restarts into the other firmware.', 'ok');
@@ -325,7 +325,7 @@ async function doReinstall() {
     const p = await payloads(true);
     const ofw = await releaseFile('firmware.ofw');
     const t = await open();
-    await w.reinstall(t, p.ymon, p.nordump, p.norprog, ofw, progress('Reinstall'));
+    await w.reinstall(t, p.monitor, p.norread, p.norwrite, ofw, progress('Reinstall'));
     await w.resetPlayer(t);
     await t.close();
     say('Reinstalled. The player restarts into Orpheus.', 'ok');

@@ -38,17 +38,19 @@ pub enum Payloads<'a> {
     /// Under the `ymon` monitor, which keeps the player on the bus (the
     /// reference repository's monitor, reader and sector-0 writer).
     Ymon { ymon: &'a [u8], nordump: &'a [u8], norprog: &'a [u8], norprog0: Option<&'a [u8]> },
-    /// Started by the boot ROM itself ([`crate::romflash`]): all from this
-    /// repository. The player leaves the bus after each run, so the
-    /// transport must know [`Transport::reattach`].
-    Rom { norread: &'a [u8], norwrite: &'a [u8], norwrite0: Option<&'a [u8]> },
+    /// All from this repository ([`crate::romflash`]). With `monitor` the
+    /// player stays on the bus (a web page needs that). Without, the boot
+    /// ROM starts each payload itself and the player leaves the bus after
+    /// each run: the transport must know [`Transport::reattach`].
+    Rom { monitor: Option<&'a [u8]>, norread: &'a [u8], norwrite: &'a [u8], norwrite0: Option<&'a [u8]> },
 }
 
 /// The recovery mode answers and the payloads can run.
 pub async fn ready<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>) -> Result<()> {
     match p {
         Payloads::Ymon { ymon, .. } => d.ensure_ymon(ymon).await,
-        Payloads::Rom { .. } => rombackup::rom_answers(d).await,
+        Payloads::Rom { monitor: Some(m), .. } => d.ensure_monitor(m).await,
+        Payloads::Rom { monitor: None, .. } => rombackup::rom_answers(d).await,
     }
 }
 

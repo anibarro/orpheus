@@ -97,12 +97,56 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-30 — WEB-3: a RAM monitor of our own, so that the web page keeps the player (worker, no hardware)
+
+* **`orpheus-ramtest --boot` ran on a stock player** (Raspberry Pi, the
+  owner of that player ran it). Test 1 passed: the packed boot record ran
+  from RAM, moved itself, read the erased stage 2 and ended in USB recovery.
+  Test 2: no; the ROM answers no more after a payload has returned to its
+  jump. So route 2 of the entry below was taken.
+* **`payload-monitor`** (`fw/payloads/monitor`, 2.0 KB at `0x118000`;
+  contract and all decisions in `orpheus_proto::monitor`): started by the
+  ROM's jump, takes over the USB controller as the ROM configured it, polled,
+  without a reset or a new address. Commands: write and read SRAM0 (never its
+  own memory; no peripherals), run the payload at `0x11E000`, ping, restart.
+  A payload's `leave()` finds the monitor's hook words and returns there; a
+  fault in a payload comes back as a status with CFSR and PC. It answers the
+  few control requests a host may send to a running connection. A bus reset
+  or a lasting suspend (cable out) leads to the ROM's USB recovery. It has no
+  flash code.
+* **Install page**: uses `monitor`, `norread`, `norwrite`, `norwrite0`,
+  `stage1`, `stage2` (all `cargo xtask install-files`); nothing of the
+  companion repository is needed any more. `nor::Payloads::Rom` has an
+  optional `monitor`; the simulated player now leaves the bus after a payload
+  the ROM started, which the page's transport cannot follow
+  (`regress_the_web_page_keeps_its_connection`). RAM commands are 16 KiB
+  under the monitor (the ROM: 512 B per write).
+* **Tests**: `cargo xtask boot-emu` 16 of 16, five new: the built monitor
+  behind a model of the controller's FIFOs, DMA channels and flags that fails
+  on any register that would disturb the link (commands and refusals, a host
+  that gives up in the middle, control requests, bus reset and suspend,
+  reader, writers and a boot-record write in one connection, a faulting
+  payload). The host's Rust code has not run against the built monitor, only
+  against the simulated player and the test's own host.
+* **`orpheus-ramtest`** without arguments is now the test of this on a
+  player, writing nothing: 4 × 64 KiB through RAM, the whole flash read in
+  one connection (compared with a backup if given), 20 s of rest, the
+  connection closed and opened again, then a restart. **Not yet run on a
+  player.**
+* **Not run**: `xtask gate` as a whole; nothing here has written a real
+  player.
+* **Open, each only with the player's owner's yes**: this test; the page's
+  own backup in Chromium; the writer on a blank sector (`0x763000`); a
+  restore rehearsal; stage 2 and sector 0. Also: a published release with its
+  manifest, and the switch from the original firmware to recovery mode, which
+  needs a program outside the page once.
+
 ### 2026-12-30 — WEB-3: two tests from the player's memory; keeping a web page connected (worker, no hardware)
 
 * **`orpheus-ramtest`** (`crates/orpheus-backup`, `orpheus_host::ramtest`,
   `fw/payloads/ramtest`; built by `cargo xtask backup-tool`), for a player
   with its original firmware. It writes nothing to the flash and refuses if
-  stage 2's place is not erased. **Not yet run on a player.** Test 1 starts
+  stage 2's place is not erased. (Run the same day: entry above.) Test 1 starts
   the packed boot record from RAM with the core as after a cold boot; it must
   end in USB recovery, and its copy at `0x102000` and the erased stage 2 at
   `0x102400` show that it ran. It cannot show that the ROM accepts the record

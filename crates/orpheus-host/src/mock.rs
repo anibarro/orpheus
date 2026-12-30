@@ -19,7 +19,7 @@ use orpheus_proto::devchan::{Info, REBOOT_ADFU, REQ_INFO, REQ_REBOOT, REQ_TEST, 
 use orpheus_proto::layout::{NOR_SIZE, SECTOR, full, full_writable};
 use orpheus_proto::mem::{YMON_ARGS, YMON_BASE, YMON_PAYLOAD};
 use orpheus_proto::slot::{HEADER_SIZE, SlotHeader};
-use orpheus_proto::{bootrec, norread, norwrite, ramtest};
+use orpheus_proto::{bootrec, monitor, norread, norwrite, ramtest};
 use orpheus_update::install::{Flash, Installer, Phase};
 use orpheus_update::sim::SimNor;
 use orpheus_update::wire::{self, State, Status};
@@ -34,6 +34,8 @@ use crate::nor::BUF;
 use crate::transport::{Control, Transport};
 
 pub const TAG_YMON: &[u8] = b"MOCK-YMON";
+/// This repository's monitor (`fw/payloads/monitor`).
+pub const TAG_MONITOR: &[u8] = b"MOCK-MONITOR";
 pub const TAG_NORDUMP: &[u8] = b"MOCK-NORDUMP";
 pub const TAG_NORPROG: &[u8] = b"MOCK-NORPROG";
 /// The boot-ROM reader ([`crate::rombackup`]).
@@ -82,6 +84,10 @@ pub struct MockPlayer {
     pub nor: SimNor,
     pub mode: Mode,
     pub ymon: bool,
+    /// This repository's monitor runs.
+    pub monitor: bool,
+    /// A payload went back to the ROM: off the bus until it is followed.
+    away: bool,
     ram: Vec<u8>,
     /// A bulk OUT CBW waiting for its data stage.
     pending: Option<([u8; 16], usize)>,
@@ -125,6 +131,8 @@ impl MockPlayer {
             nor: SimNor::new(),
             mode: Mode::Adfu,
             ymon: false,
+            monitor: false,
+            away: false,
             ram: vec![0; RAM_SIZE],
             pending: None,
             replies: VecDeque::new(),
@@ -173,6 +181,8 @@ impl MockPlayer {
             slots::stage2_pick(&mut r)
         };
         self.ymon = false;
+        self.monitor = false;
+        self.away = false;
         self.inst = None;
         self.commit = false;
         self.mode = if pick.is_some() { Mode::Firmware } else { Mode::Adfu };
@@ -215,7 +225,12 @@ impl MockPlayer {
                 d.resize(16, 0);
                 (d, 0)
             }
+            SUB_PING if self.monitor => {
+                let w = [monitor::PING_MAGIC, monitor::VERSION, 0, 0];
+                (w.iter().flat_map(|w| w.to_le_bytes()).collect(), 0)
+            }
             SUB_PING => (Vec::new(), 1),
+            SUB_WRITE if self.monitor && !monitor::writable(addr, out.len() as u32) => (Vec::new(), 1),
             SUB_WRITE => match self.ram(addr, out.len()) {
                 Ok(s) => {
                     s.copy_from_slice(out);
@@ -227,24 +242,29 @@ impl MockPlayer {
                 Ok(s) => (s.to_vec(), 0),
                 Err(_) => (Vec::new(), 1),
             },
+            monitor::SUB_RUN if self.monitor => {
+                self.calls += 1;
+                if self.fail_call == Some(self.calls) {
+                    (Vec::new(), monitor::FAILED)
+                } else {
+                    self.start_payload();
+                    // It came back to the monitor.
+                    self.away = false;
+                    (Vec::new(), monitor::OK)
+                }
+            }
+            SUB_JUMP if self.monitor => (Vec::new(), monitor::UNKNOWN),
             SUB_JUMP => {
-                if addr & !1 == YMON_BASE && self.ram(YMON_BASE, TAG_YMON.len()).is_ok_and(|s| s == TAG_YMON)
+                if addr & !1 == monitor::BASE
+                    && self.ram(monitor::BASE, TAG_MONITOR.len()).is_ok_and(|s| s == TAG_MONITOR)
+                {
+                    self.monitor = true;
+                } else if addr & !1 == YMON_BASE
+                    && self.ram(YMON_BASE, TAG_YMON.len()).is_ok_and(|s| s == TAG_YMON)
                 {
                     self.ymon = true;
-                } else if addr & !1 == norread::LOAD
-                    && self.ram(norread::LOAD, TAG_NORREAD.len()).is_ok_and(|s| s == TAG_NORREAD)
-                {
-                    self.rom_reader();
-                } else if addr & !1 == norwrite::LOAD
-                    && let Ok(tag) = self.ram(norwrite::LOAD, TAG_NORWRITE0.len()).map(|s| s.to_vec())
-                {
-                    if tag == TAG_NORWRITE {
-                        self.rom_writer(false);
-                    } else if tag == TAG_NORWRITE0 {
-                        self.rom_writer(true);
-                    } else if tag == TAG_RAMTEST {
-                        self.ram_test();
-                    }
+                } else if addr & !1 == norread::LOAD {
+                    self.start_payload();
                 }
                 (Vec::new(), 0)
             }
@@ -263,6 +283,21 @@ impl MockPlayer {
             self.replies.push_back(data);
         }
         self.replies.push_back(Self::csw(status));
+    }
+
+    /// Run what lies at the payloads' address.
+    fn start_payload(&mut self) {
+        let tag = self.ram(norwrite::LOAD, TAG_NORWRITE0.len()).map(|s| s.to_vec()).unwrap_or_default();
+        self.away = true;
+        if tag.starts_with(TAG_NORREAD) {
+            self.rom_reader();
+        } else if tag == TAG_NORWRITE {
+            self.rom_writer(false);
+        } else if tag == TAG_NORWRITE0 {
+            self.rom_writer(true);
+        } else if tag == TAG_RAMTEST {
+            self.ram_test();
+        }
     }
 
     /// What `fw/payloads/norread` does before it goes back to the ROM.
@@ -312,6 +347,7 @@ impl MockPlayer {
             let s2 = self.nor.data[s2..s2 + bootrec::STAGE2_LEN].to_vec();
             copy(self, orpheus_proto::layout::STAGE2_LOAD, &s2);
         } else if self.returns {
+            self.away = false;
             let d = self.nor.data[..ramtest::PIECE as usize].to_vec();
             copy(self, ramtest::DATA, &d);
             let r = [ramtest::DONE, 0, 0, 0, norwrite::JEDEC, orpheus_proto::hash::crc32(&d)];
@@ -587,6 +623,9 @@ impl Transport for MockPlayer {
         if self.mode != Mode::Adfu || self.nor.dead {
             bail!("bulk OUT: no ADFU device");
         }
+        if self.away {
+            bail!("bulk OUT: the player left the bus");
+        }
         if let Some((cdb, n)) = self.pending.take() {
             if data.len() != n {
                 bail!("data stage {} bytes, CBW said {n}", data.len());
@@ -674,6 +713,7 @@ impl Transport for MockPlayer {
                 if c.value == REBOOT_ADFU {
                     self.mode = Mode::Adfu;
                     self.ymon = false;
+                    self.monitor = false;
                 } else {
                     self.boot();
                 }
@@ -687,6 +727,8 @@ impl Transport for MockPlayer {
     async fn reattach(&mut self) -> Result<()> {
         self.replies.clear();
         self.pending = None;
+        self.away = false;
+        self.monitor = false;
         self.reattached += 1;
         if let Some((n, at)) = self.flip_after
             && n == self.reattached

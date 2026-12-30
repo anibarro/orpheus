@@ -3,7 +3,7 @@
 [workspace]
 resolver = "3"
 members = [
-    "payloads/norprog", "payloads/norread", "payloads/norwrite", "payloads/norwrite0", "payloads/ramtest", "payloads/rom", "firmware", "atj2157-hal", "yoton-bsp", "bringup/*", "boot/stage1", "boot/stage2"]
+    "payloads/monitor", "payloads/norprog", "payloads/norread", "payloads/norwrite", "payloads/norwrite0", "payloads/ramtest", "payloads/rom", "firmware", "atj2157-hal", "yoton-bsp", "bringup/*", "boot/stage1", "boot/stage2"]
 
 [workspace.package]
 version = "0.1.0"

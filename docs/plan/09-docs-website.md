@@ -121,7 +121,7 @@ it would mostly test a peripheral model the project would also have to write.
 Where supported (WebUSB: Chromium-based desktop browsers — Chrome, Edge,
 Opera, Brave — and Chrome on Android; not Firefox or Safari), the Install
 page installs, updates and restores firmware with the same code as `xtask`:
-the `orpheus-host` crate (ADFU, ymon, NOR payload protocol, developer
+the `orpheus-host` crate (ADFU, RAM monitor, NOR payload protocol, developer
 channel) compiled to WASM over a WebUSB transport trait. Elsewhere it shows
 the command-line path and offers the release files for download.
 

@@ -1126,6 +1126,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "payload-monitor"
+version = "0.1.0"
+dependencies = [
+ "atj2157-pac",
+ "orpheus-proto",
+ "payload-rom",
+]
+
+[[package]]
 name = "payload-norprog"
 version = "0.1.0"
 dependencies = [
@@ -1172,6 +1181,9 @@ dependencies = [
 [[package]]
 name = "payload-rom"
 version = "0.1.0"
+dependencies = [
+ "orpheus-proto",
+]
 
 [[package]]
 name = "pin-project-lite"

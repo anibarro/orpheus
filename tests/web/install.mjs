@@ -13,7 +13,7 @@
 //   the page's WebUSB transport (site/install/usb.js) against the
 //   simulated player in WebUSB's shape (site/install/mockusb.js): update
 //   through the developer channel, a damaged file refused, the backup read
-//   twice (and an unreliable read caught), first install (refused without
+//   twice (a damaged piece again), first install (refused without
 //   the confirmation; interrupted and resumed), restore, recovery slot
 //   switch; no forbidden write at any point.
 // * --page: install.html?demo&hil in headless Chromium: the page's own
@@ -55,7 +55,7 @@ async function suite() {
   await w.default({ module_or_path: readFileSync(join(pkg, 'orpheus_install_web_bg.wasm')) });
   const { WebUsbTransport } = await import(pathToFileURL(join(ROOT, 'site/install/usb.js')));
   const { MockUsb } = await import(pathToFileURL(join(ROOT, 'site/install/mockusb.js')));
-  const P = { ymon: w.mockPayload('ymon'), nordump: w.mockPayload('nordump'), norprog: w.mockPayload('norprog'), norprog0: w.mockPayload('norprog0') };
+  const P = { monitor: w.mockPayload('monitor'), norread: w.mockPayload('norread'), norwrite: w.mockPayload('norwrite'), norwrite0: w.mockPayload('norwrite0') };
   const quiet = () => {};
   const open = async (mock) => WebUsbTransport.open((await new MockUsb(mock).getDevices())[0]);
   const TOP = 0x7e0000;
@@ -83,10 +83,10 @@ async function suite() {
     // The new firmware keeps failing to start: recovery.
     mock.toRecovery();
     t = await open(mock);
-    const s = JSON.parse(await w.slots(t, P.ymon, P.nordump));
+    const s = JSON.parse(await w.slots(t, P.monitor, P.norread));
     assert.equal(s.a.state, 'superseded');
     assert.equal(s.b.state, 'valid');
-    await w.switchSlot(t, P.ymon, P.nordump, P.norprog);
+    await w.switchSlot(t, P.monitor, P.norread, P.norwrite);
     assert.equal(mock.booted(), 0);
     assert.equal(mock.violations(), 0);
   });
@@ -101,25 +101,25 @@ async function suite() {
     assert.equal(mock.booted(), 0);
   });
 
-  await test('backup reads the flash twice and catches a bad read', async () => {
+  await test('backup reads the flash twice; a piece damaged on the way is read again', async () => {
     const mock = w.MockDevice.stock(3);
     const t = await open(mock);
-    const b = await w.backup(t, P.ymon, P.nordump, quiet);
+    const b = await w.backup(t, P.monitor, P.norread, quiet);
     assert.equal(b.length, 8 << 20);
     assert.deepEqual(b, mock.chip());
     assert.equal(w.classifyChip(b), 'stock');
     mock.flakyRead();
-    await assert.rejects(w.backup(t, P.ymon, P.nordump, quiet), /differ/);
+    assert.deepEqual(await w.backup(t, P.monitor, P.norread, quiet), b, 'the damaged piece is read again');
   });
 
   const release = () => ({ ofw: w.mockOfw(4, '0.4.0'), s2: w.mockStage(2), s1: w.mockStage(1) });
   const install = (t, b, r, confirmed) =>
-    w.firstInstall(t, P.ymon, P.nordump, P.norprog, P.norprog0, b, r.ofw, r.s2, r.s1, confirmed, quiet);
+    w.firstInstall(t, P.monitor, P.norread, P.norwrite, P.norwrite0, b, r.ofw, r.s2, r.s1, confirmed, quiet);
 
   await test('first install: refused unconfirmed, then installed; sector 0 only in its step', async () => {
     const mock = w.MockDevice.stock(5);
     const t = await open(mock);
-    const b = await w.backup(t, P.ymon, P.nordump, quiet);
+    const b = await w.backup(t, P.monitor, P.norread, quiet);
     const r = release();
     await assert.rejects(install(t, b, r, false), /confirmation/);
     assert.deepEqual(mock.chip(), b, 'nothing written');
@@ -135,7 +135,7 @@ async function suite() {
     // A second first install on what is now Orpheus is refused.
     mock.toRecovery();
     const t2 = await open(mock);
-    const b2 = await w.backup(t2, P.ymon, P.nordump, quiet);
+    const b2 = await w.backup(t2, P.monitor, P.norread, quiet);
     assert.equal(w.classifyChip(b2), 'orpheus');
     await assert.rejects(install(t2, b2, r, true), /original firmware/);
   });
@@ -143,12 +143,12 @@ async function suite() {
   await test('an interrupted first install resumes where it stopped', async () => {
     const ref = w.MockDevice.stock(6);
     const tr = await open(ref);
-    const br = await w.backup(tr, P.ymon, P.nordump, quiet);
+    const br = await w.backup(tr, P.monitor, P.norread, quiet);
     await install(tr, br, release(), true);
-    for (const cut of [10, 90, 300]) {
+    for (const cut of [2, 9, 20]) {
       const mock = w.MockDevice.stock(6);
       const t = await open(mock);
-      const b = await w.backup(t, P.ymon, P.nordump, quiet);
+      const b = await w.backup(t, P.monitor, P.norread, quiet);
       mock.failCall(cut);
       await assert.rejects(install(t, b, release(), true));
       mock.failCall(0);
@@ -161,13 +161,13 @@ async function suite() {
   await test('restore puts the original firmware back below 0x7E0000', async () => {
     const mock = w.MockDevice.stock(8);
     const t = await open(mock);
-    const b = await w.backup(t, P.ymon, P.nordump, quiet);
+    const b = await w.backup(t, P.monitor, P.norread, quiet);
     await install(t, b, release(), true);
-    const n = await w.restore(t, P.ymon, P.nordump, P.norprog, P.norprog0, b, true, quiet);
+    const n = await w.restore(t, P.monitor, P.norread, P.norwrite, P.norwrite0, b, true, quiet);
     assert.ok(n > 2);
     assert.deepEqual(mock.chip().subarray(0, TOP), b.subarray(0, TOP));
     assert.equal(mock.violations(), 0);
-    await assert.rejects(w.restore(t, P.ymon, P.nordump, P.norprog, P.norprog0, b, false, quiet), /confirmation/);
+    await assert.rejects(w.restore(t, P.monitor, P.norread, P.norwrite, P.norwrite0, b, false, quiet), /confirmation/);
     mock.restart();
     assert.equal(mock.mode(), 'adfu', 'the original firmware is not Orpheus (no slot): the mock stays in recovery');
   });

@@ -313,6 +313,7 @@ fn update_refused_by_the_player_reports_why() {
 // ---------------------------------------------- through the boot ROM alone
 
 struct RomBlobs {
+    monitor: Vec<u8>,
     norread: Vec<u8>,
     norwrite: Vec<u8>,
     norwrite0: Vec<u8>,
@@ -320,6 +321,7 @@ struct RomBlobs {
 
 fn rom_blobs() -> RomBlobs {
     RomBlobs {
+        monitor: mock::payload(mock::TAG_MONITOR),
         norread: mock::payload(mock::TAG_NORREAD),
         norwrite: mock::payload(mock::TAG_NORWRITE),
         norwrite0: mock::payload(mock::TAG_NORWRITE0),
@@ -327,7 +329,14 @@ fn rom_blobs() -> RomBlobs {
 }
 
 fn rom(b: &RomBlobs) -> Payloads<'_> {
-    Payloads::Rom { norread: &b.norread, norwrite: &b.norwrite, norwrite0: Some(&b.norwrite0) }
+    let monitor = None;
+    Payloads::Rom { monitor, norread: &b.norread, norwrite: &b.norwrite, norwrite0: Some(&b.norwrite0) }
+}
+
+/// The same under this repository's monitor, as the web page does it.
+fn monitored(b: &RomBlobs) -> Payloads<'_> {
+    let monitor = Some(&b.monitor[..]);
+    Payloads::Rom { monitor, norread: &b.norread, norwrite: &b.norwrite, norwrite0: Some(&b.norwrite0) }
 }
 
 /// What the player does when it is switched on with this chip.
@@ -389,6 +398,44 @@ fn the_same_install_and_restore_through_the_boot_rom() {
     assert_eq!((d.t.booted(), d.t.violations), (Some(1), 0));
     block_on(reinstall(&mut d, &p, &image(3, 0x1800, 1), &mut noop)).unwrap();
     assert_eq!(d.t.booted(), Some(0));
+}
+
+/// Regression: a web page could not use the payloads of this repository:
+/// each ended in the boot ROM's recovery mode, the player left the bus, and
+/// the browser forgets a device without a serial number then (found
+/// 2026-12-30; a real player's ROM does not go on when a payload returns to
+/// it, either). Under the monitor every flow runs in one connection.
+#[test]
+fn regress_the_web_page_keeps_its_connection() {
+    let (want, bk, _) = installed();
+    let b = rom_blobs();
+    let p = monitored(&b);
+    let (fw, s2, s1) = release_files();
+    let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
+    let mut d = Link::new(MockPlayer::stock(5));
+    assert_eq!(block_on(backup(&mut d, &p, &mut noop)).unwrap(), bk);
+    let permit = Sector0Permit::new(&bk, true).unwrap();
+    // The page makes a new link for every step; the monitor is found again.
+    let mut d = Link::new(d.t);
+    d.t.flaky_write = true;
+    block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).unwrap();
+    assert_eq!(d.t.chip(), want.chip(), "the same chip as under ymon");
+    assert_eq!(power_on(&d.t.chip(), &bk), Start::Orpheus);
+    assert!(block_on(restore(&mut d, &p, &bk, &permit, &mut noop)).unwrap() > 2);
+    assert_eq!(d.t.chip(), bk);
+    assert_eq!((d.t.violations, d.t.sector0_writes, d.t.nor.unerased), (0, 2, 0));
+    assert!(d.t.monitor && !d.t.ymon && d.t.reattached == 0, "the player never left the bus");
+    // A payload that fails is reported, and the next try goes on from there.
+    d.t.fail_call = Some(d.t.calls + 60);
+    let e = block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).unwrap_err();
+    assert!(e.to_string().contains("failed"), "{e}");
+    d.t.fail_call = None;
+    block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).unwrap();
+    assert_eq!((d.t.chip() == want.chip(), d.t.reattached), (true, 0));
+    // Without the monitor the page's connection ends at the first payload.
+    let mut d = Link::new(MockPlayer::stock(5));
+    block_on(crate::nor::read(&mut d, &rom(&b), 0, 0x100, &mut noop)).unwrap();
+    assert_eq!(d.t.reattached, 1);
 }
 
 /// Cut the power in flash operation `cut` of `flow`; the chip then.

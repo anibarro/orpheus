@@ -1,5 +1,6 @@
 //! What the payloads that the boot ROM starts itself share: their start and
-//! the way back into the ROM's USB recovery.
+//! the way back: to the RAM monitor if it called them
+//! (`orpheus_proto::monitor`), else into the ROM's USB recovery.
 //!
 //! The ROM is re-entered as boot stage 2 does it (`fw/boot/stage2`,
 //! `adfu`): the USB device leaves the bus and comes back, SRAM0 stays. The
@@ -54,11 +55,21 @@ pub unsafe fn report(at: u32, words: &[u32]) {
     }
 }
 
-/// End the exception we may run in and continue in [`recovery`] on boot
-/// stage 2's stack.
+/// The payload's end. Under the monitor: back to it. Otherwise end the
+/// exception we may run in and continue in [`recovery`] on boot stage 2's
+/// stack.
 #[unsafe(naked)]
 pub extern "C" fn leave() -> ! {
     core::arch::naked_asm!(
+        "ldr r2, ={hook}",
+        "ldr r3, [r2]",
+        "ldr r1, ={magic}",
+        "cmp r3, r1",
+        "bne 2f",
+        "ldr r1, [r2, #4]",
+        "movs r0, #0",
+        "bx r1",
+        "2:",
         "cpsid i",
         "dsb",
         "ldr r0, =0x001017E0", // 0x101800 less one exception frame
@@ -84,6 +95,8 @@ pub extern "C" fn leave() -> ! {
         "ldr r1, ={next}",
         "bx r1",
         ".ltorg",
+        hook = const orpheus_proto::monitor::HOOK,
+        magic = const orpheus_proto::monitor::HOOK_MAGIC,
         next = sym recovery,
     )
 }

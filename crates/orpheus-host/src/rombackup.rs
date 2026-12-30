@@ -4,22 +4,20 @@
 //! The ROM loads `fw/payloads/norread` into RAM and jumps to it; the reader
 //! copies one piece of the NOR to RAM and re-enters the ROM's USB recovery,
 //! so the USB device leaves the bus and returns after every piece
-//! (`orpheus_proto::norread`, [`Transport::reattach`]).
+//! (`orpheus_proto::norread`, [`Transport::reattach`]). Under this
+//! repository's monitor (`orpheus_proto::monitor`) the same payloads run
+//! without that: a web page keeps its connection.
 
 use anyhow::{Result, bail};
 use orpheus_proto::hash::crc32;
 use orpheus_proto::layout::NOR_SIZE;
+use orpheus_proto::monitor::HOOK;
 use orpheus_proto::norread::{ARGS, Args, BUF_START, CHUNK, LOAD, OK, REPORT, REPORT_WORDS, Report};
 
 use crate::adfu::{Link, Mode};
 use crate::flows::JEDEC;
 use crate::transport::{Progress, Transport};
 
-/// The ROM's RAM writes take at most this much.
-const STEP: usize = 0x200;
-/// Bytes per RAM read command: a size the ROM is known to serve (the
-/// monitor's upload is read back through it).
-const READ_STEP: usize = 0x1000;
 /// Runs of one piece before giving up.
 const TRIES: usize = 3;
 /// A payload's image ends below this (`fw/payloads/rom/payload.ld`).
@@ -28,7 +26,7 @@ const PAYLOAD_END: u32 = orpheus_proto::norwrite::LOAD_END;
 pub(crate) async fn ram<T: Transport>(d: &mut Link<T>, addr: u32, len: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(len);
     while out.len() < len {
-        let n = (len - out.len()).min(READ_STEP);
+        let n = (len - out.len()).min(d.steps().1);
         out.extend_from_slice(&d.read(addr + out.len() as u32, n).await?);
     }
     Ok(out)
@@ -38,17 +36,17 @@ pub(crate) fn words(w: &[u32]) -> Vec<u8> {
     w.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-/// The boot ROM's recovery mode answers, and nothing else runs.
+/// The boot ROM's recovery mode or this repository's monitor answers.
 pub(crate) async fn rom_answers<T: Transport>(d: &mut Link<T>) -> Result<()> {
     match d.mode().await {
-        Some(Mode::Rom) => Ok(()),
+        Some(Mode::Rom | Mode::Monitor) => Ok(()),
         Some(Mode::Ymon) => bail!("another tool's monitor is running: unplug the player and start again"),
         None => bail!("the player's recovery mode does not answer"),
     }
 }
 
-/// Let the ROM run `image` with `args`, and fetch its report of `N` words
-/// once the player is back on the bus.
+/// Let the monitor or the ROM run `image` with `args`, and fetch its report
+/// of `N` words (after the ROM: once the player is back on the bus).
 pub(crate) async fn run<T: Transport, const N: usize>(
     d: &mut Link<T>,
     image: &[u8],
@@ -60,14 +58,21 @@ pub(crate) async fn run<T: Transport, const N: usize>(
     }
     // It is still there from the run before, unless the ROM or a restart
     // overwrote it: never jump to anything else.
+    let step = d.steps().0;
     if ram(d, LOAD, image.len()).await? != image {
-        d.write_verify(LOAD, image, STEP).await?;
+        d.write_verify(LOAD, image, step).await?;
     }
-    d.write_verify(report_at, &words(&[0; N]), STEP).await?;
-    d.write_verify(args_at, &words(args), STEP).await?;
-    // The device may leave the bus before the status arrives.
-    let _ = d.jump(LOAD).await;
-    d.t.reattach().await?;
+    d.write_verify(report_at, &words(&[0; N]), step).await?;
+    d.write_verify(args_at, &words(args), step).await?;
+    if d.monitor {
+        d.run_payload().await?;
+    } else {
+        // No monitor to go back to, whatever an earlier one left there.
+        d.write_verify(HOOK, &[0; 4], step).await?;
+        // The device may leave the bus before the status arrives.
+        let _ = d.jump(LOAD).await;
+        d.t.reattach().await?;
+    }
     let b = d.read(report_at, 4 * N).await?;
     let mut w = [0u32; N];
     for (w, b) in w.iter_mut().zip(b.chunks_exact(4)) {

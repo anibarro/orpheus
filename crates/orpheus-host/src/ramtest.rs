@@ -1,11 +1,13 @@
-//! Two tests on a player with its original firmware that write nothing to
-//! its flash (`fw/payloads/ramtest`): the new boot record run from RAM, and
-//! whether the boot ROM goes on when a payload returns to it.
+//! Tests on a player with its original firmware that write nothing to its
+//! flash: the new boot record run from RAM, and whether the boot ROM goes on
+//! when a payload returns to it (`fw/payloads/ramtest`; run on a player
+//! 2026-12-30: the record works, the ROM does not go on); and the monitor
+//! that keeps the USB connection for the web page (`fw/payloads/monitor`).
 
 use anyhow::{Result, bail};
 use orpheus_proto::bootrec;
 use orpheus_proto::hash::crc32;
-use orpheus_proto::layout::{SECTOR, STAGE2_LOAD, dual};
+use orpheus_proto::layout::{NOR_SIZE, SECTOR, STAGE2_LOAD, dual};
 use orpheus_proto::norwrite::JEDEC;
 use orpheus_proto::ramtest::{
     ARGS, ARM, DATA, DONE, LOAD, OP_RETURN, OP_START, PIECE, RECORD, REPORT, REPORT_WORDS,
@@ -13,7 +15,7 @@ use orpheus_proto::ramtest::{
 
 use crate::adfu::{Link, Mode};
 use crate::rombackup::{ram, read, words};
-use crate::transport::{Transport, quiet};
+use crate::transport::{Progress, Transport, quiet};
 
 const STEP: usize = 0x200;
 
@@ -104,11 +106,57 @@ pub async fn return_to_rom<T: Transport>(d: &mut Link<T>, i: &Images<'_>) -> Res
     Ok(Returned::Yes { ipsr })
 }
 
+/// Start the monitor, move data through the player's memory, and read the
+/// whole flash with the reader run by the monitor again and again, all in
+/// one connection. Returns the flash's content.
+pub async fn monitor_link<T: Transport>(
+    d: &mut Link<T>,
+    monitor: &[u8],
+    norread: &[u8],
+    progress: Progress<'_>,
+) -> Result<Vec<u8>> {
+    d.ensure_monitor(monitor).await?;
+    let mut x = 1u32;
+    for _ in 0..4 {
+        let data: Vec<u8> = (0..0x1_0000)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (x >> 16) as u8
+            })
+            .collect();
+        d.write(RECORD, &data).await?;
+        if ram(d, RECORD, data.len()).await? != data {
+            bail!("data written to the player's memory came back changed");
+        }
+    }
+    read(d, norread, 0, NOR_SIZE, progress).await
+}
+
+/// Whether the monitor still answers.
+pub async fn monitor_answers<T: Transport>(d: &mut Link<T>) -> bool {
+    d.mode().await == Some(Mode::Monitor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mock::{self, MockPlayer};
     use crate::transport::block_on;
+
+    #[test]
+    fn the_monitor_reads_everything_in_one_connection() {
+        let mut d = Link::new(MockPlayer::stock(4));
+        let before = d.t.chip();
+        let (m, r) = (mock::payload(mock::TAG_MONITOR), mock::payload(mock::TAG_NORREAD));
+        assert!(block_on(monitor_link(&mut d, &m, &r, &mut quiet)).unwrap() == before);
+        let mut d = Link::new(d.t);
+        assert!(block_on(monitor_answers(&mut d)));
+        assert!(d.t.chip() == before && (d.t.nor.ops, d.t.reattached) == (0, 0));
+        // Something else at the monitor's place: said, not waited for.
+        let mut d = Link::new(MockPlayer::stock(4));
+        let e = block_on(monitor_link(&mut d, &r, &r, &mut quiet)).unwrap_err();
+        assert!(e.to_string().contains("did not start"), "{e}");
+    }
 
     #[test]
     fn both_tests_leave_the_flash_alone() {

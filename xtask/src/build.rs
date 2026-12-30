@@ -123,15 +123,25 @@ pub fn cmd_build(args: &mut Args) -> Result<String> {
 
 /// The RAM payloads (`fw/payloads/`): the NOR programmer under ymon, and
 /// the reader and the two writers the boot ROM starts itself.
-pub const PAYLOADS: [&str; 5] =
-    ["payload-norprog", "payload-norread", "payload-norwrite", "payload-norwrite0", "payload-ramtest"];
+pub const PAYLOADS: [&str; 6] = [
+    "payload-monitor",
+    "payload-norprog",
+    "payload-norread",
+    "payload-norwrite",
+    "payload-norwrite0",
+    "payload-ramtest",
+];
 
 /// A payload the boot ROM starts, checked against its place in RAM.
 fn rom_payload(name: &str) -> Result<Vec<u8>> {
-    use orpheus_proto::{norread, norwrite};
+    use orpheus_proto::{monitor, norread, norwrite};
     let p = build_fw(name, name, true, None)?;
-    let end = if name == "payload-norread" { norread::ARGS } else { norwrite::LOAD_END };
-    if p.load_addr != norread::LOAD || p.load_addr as usize + p.size > end as usize {
+    let (at, end) = match name {
+        "payload-monitor" => (monitor::BASE, monitor::LOAD_END),
+        "payload-norread" => (norread::LOAD, norread::ARGS),
+        _ => (norwrite::LOAD, norwrite::LOAD_END),
+    };
+    if p.load_addr != at || p.load_addr as usize + p.size > end as usize {
         bail!("{name} lies at {:#x}+{:#x}", p.load_addr, p.size);
     }
     Ok(std::fs::read(&p.bin)?)
@@ -165,6 +175,7 @@ pub fn cmd_install_files(_args: &mut Args) -> Result<String> {
     std::fs::create_dir_all(&dir)?;
     let mut out = String::from("ok,");
     for (name, data) in [
+        ("monitor.bin", rom_payload("payload-monitor")?),
         ("norread.bin", rom_payload("payload-norread")?),
         ("norwrite.bin", rom_payload("payload-norwrite")?),
         ("norwrite0.bin", rom_payload("payload-norwrite0")?),
@@ -197,6 +208,7 @@ pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
     let mut c = cargo();
     c.current_dir(root()).args(["build", "--release", "--package", "orpheus-backup"]);
     c.args(["--config", "profile.release.strip=true"]).env("ORPHEUS_NORREAD", files.join("norread.bin"));
+    c.env("ORPHEUS_MONITOR", files.join("monitor.bin"));
     c.env("ORPHEUS_RAMTEST", files.join("ramtest.bin")).env("ORPHEUS_STAGE1", files.join("stage1.bin"));
     let target = args.value("target");
     let mut dir = root().join("target");

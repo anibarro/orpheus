@@ -6,6 +6,7 @@ use std::path::PathBuf;
 fn main() {
     let dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     for (var, name) in [
+        ("ORPHEUS_MONITOR", "monitor.bin"),
         ("ORPHEUS_NORREAD", "norread.bin"),
         ("ORPHEUS_RAMTEST", "ramtest.bin"),
         ("ORPHEUS_STAGE1", "stage1.bin"),

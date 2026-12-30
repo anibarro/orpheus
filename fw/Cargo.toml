@@ -105,6 +105,11 @@ opt-level = "s"
 [profile.release.package.orpheus-tts]
 opt-level = "s"
 
+# In a bank with room; at "z" a PNG of 2.3 megapixels took 26 s, 40 % of it
+# in closures called for every sample (profile of 2026-12-30).
+[profile.release.package.orpheus-img]
+opt-level = 2
+
 # "s": per accelerometer sample.
 [profile.release.package.orpheus-steps]
 opt-level = "s"

@@ -1046,7 +1046,7 @@ impl Turn {
         let _ = vol.flush().await;
         set_name(path.as_str());
         shared().seq.fetch_add(1, Relaxed);
-        saved_reply(old_path.as_str(), size, st, StopReason::Split);
+        saved_reply(old_path.as_str(), size, st, Late::default(), StopReason::Split);
         Some(vol.free_bytes().await.unwrap_or(0))
     }
 
@@ -1177,9 +1177,21 @@ fn end_of(why: StopReason) -> RecEnd {
     }
 }
 
+/// The longest the capture loop took from one half to the next, and what of
+/// it went where: more than two halves of the ring is sound lost.
+#[derive(Clone, Copy, Default)]
+struct Late {
+    /// In all, in the half's own work, in thread mode's turn (µs).
+    us: u32,
+    work: u32,
+    turn: u32,
+    /// Code lines loaded in it.
+    loads: u32,
+}
+
 /// `rec saved …` to the developer channel.
 #[inline(always)]
-fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: StopReason) {
+fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, late: Late, why: StopReason) {
     reply(|w| {
         w.s(t!(b"rec saved "))
             .s(path.as_bytes())
@@ -1195,6 +1207,14 @@ fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: St
             .u(st.lost_frames)
             .s(t!(b" ring_peak="))
             .u(u64::from(st.ring_peak))
+            .s(t!(b" late_ms="))
+            .u(u64::from(late.us / 1000))
+            .s(t!(b"/"))
+            .u(u64::from(late.work / 1000))
+            .s(t!(b"/"))
+            .u(u64::from(late.turn / 1000))
+            .s(t!(b" loads="))
+            .u(u64::from(late.loads))
             .s(t!(b" why="))
             .s(match why {
                 StopReason::User => t!(b"stop"),
@@ -1213,6 +1233,10 @@ fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: St
         (t!(b" dropped="), st.dropped_frames),
         (t!(b" lost="), st.lost_frames),
         (t!(b" ring_peak="), u64::from(st.ring_peak)),
+        (t!(b" late="), u64::from(late.us / 1000)),
+        (t!(b"/"), u64::from(late.work / 1000)),
+        (t!(b"/"), u64::from(late.turn / 1000)),
+        (t!(b" loads="), u64::from(late.loads)),
     ] {
         l.push_str(core::str::from_utf8(name).unwrap_or("")).push_u32(v.min(u64::from(u32::MAX)) as u32);
     }
@@ -1303,15 +1327,29 @@ async fn record(
     let cell = RefCell::new(ss);
     let mut pending: Option<Cmd> = None;
     let mut why = StopReason::User;
+    let late = core::cell::Cell::new(Late::default());
     let capture = async {
         let mut cap = Capture::start(&s, b.cap).await;
         let frames_per_half = cap.frames_per_half() as u64;
         let mut share = orpheus_power::pace::Capture::new(crate::audio::now32());
         let turn_us = cap.turn_us(s.params.rate);
+        let (mut had, mut worked) = (crate::audio::now32(), 0);
+        let mut loads = atj2157_hal::pager::stats().loads as u32;
         loop {
             let t0 = crate::audio::now32();
             let got = select(cap.next(), REQ.receive()).await;
-            share.took(t0, crate::audio::now32(), atj2157_hal::wake::thread_asleep());
+            let t1 = crate::audio::now32();
+            share.took(t0, t1, atj2157_hal::wake::thread_asleep());
+            let all = atj2157_hal::pager::stats().loads as u32;
+            if t1.wrapping_sub(had) > late.get().us {
+                late.set(Late {
+                    us: t1.wrapping_sub(had),
+                    work: worked,
+                    turn: t0.wrapping_sub(had).wrapping_sub(worked),
+                    loads: all.wrapping_sub(loads),
+                });
+            }
+            (had, loads) = (t1, all);
             match got {
                 Either::First((half, lost)) => {
                     let mut ss = cell.borrow_mut();
@@ -1358,6 +1396,7 @@ async fn record(
                 }
             }
             WRITER.signal(());
+            worked = crate::audio::now32().wrapping_sub(had);
             turn(&mut share, turn_us).await;
         }
         cap.stop();
@@ -1450,7 +1489,7 @@ async fn record(
     set_ended(end_of(why));
     #[cfg(feature = "card-trace")]
     crate::bench::slow_log();
-    saved_reply(path.as_str(), size, &st, why);
+    saved_reply(path.as_str(), size, &st, late.get(), why);
     pending
 }
 

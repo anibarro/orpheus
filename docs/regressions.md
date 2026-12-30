@@ -346,3 +346,4 @@ through the chore rule's starvation path), and a gapless MP3 join's
 preparation underran once (`ub=prep:23ms`).
 | Radio tape: stopped while a pause of the card had filled the stage, it never ended (the last song waited for sound that was never written) | 12-30 | TAPE-2 | `orpheus-tape/tests/ring.rs::regress_tape_stopped_in_a_hole_ends` | new, R |
 | Radio tape: after a fifth gap the songs held what the buffer file had there before instead of silence | 12-30 | TAPE-2 | `orpheus-tape/tests/ring.rs::regress_tape_forgot_all_but_four_holes` | new, R |
+| Recorder: one pause of the card counted as several gaps, each half that the capture lost meanwhile made two of one | 12-30 | TAPE-2 | `orpheus-rec/tests/roundtrip.rs::regress_one_pause_of_the_card_counted_as_several_gaps` | new, R |

@@ -500,7 +500,7 @@ impl Mode {
         let why = if failed || !closed { StopReason::CardError } else { why };
         shared().dropouts.store(st.gaps, Relaxed);
         set_ended(end_of(why));
-        saved_reply(path.as_str(), size, &st, why);
+        saved_reply(path.as_str(), size, &st, super::Late::default(), why);
         pending
     }
 }

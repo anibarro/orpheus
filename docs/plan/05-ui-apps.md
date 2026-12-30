@@ -1026,8 +1026,8 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   (the first version added 8.4 KB to the card task's `.bss` storage and
   a 14.7 KB stack frame); the capture ring is in SRAM3 (04 §5.2); the arena holds the
   stage (the rest with the stream ring's memory: 48 KiB, which
-  bridge a pause of the card of 240 ms at 44.1 kHz; 32 KiB and 135 ms with
-  `voice-rec`; 16 KiB and 30 ms before REC-FIX), `Live`, `Card`, the encoder's buffers. The
+  bridge a pause of the card of 240 ms at 44.1 kHz; less with `voice-rec`,
+  whose capture ring is in the pool; 16 KiB and 30 ms before REC-FIX), `Live`, `Card`, the encoder's buffers. The
   UI reads the tape through the recorder's SRAM3 block (flag `TAPE`;
   `name` the song or a note's song). Developer: `tape start [format]
   [rate] [buffer]`, `tape stop|pause|resume|status|steps`. Deletes in

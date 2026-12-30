@@ -330,7 +330,7 @@ const STAGE: usize = (crate::pool::BYTES
     / CHUNK
     * CHUNK;
 const _: () = assert!(
-    STAGE >= if cfg!(feature = "voice-rec") { 32 * 1024 } else { 48 * 1024 },
+    cfg!(feature = "voice-rec") || STAGE >= 48 * 1024,
     "say so in docs/plan/05-ui-apps.md §7.3.1 too"
 );
 

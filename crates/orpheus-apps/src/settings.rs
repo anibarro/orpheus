@@ -1551,6 +1551,10 @@ mod tests {
         }
         block_on(s.set(BT_LAST_KEY, &[1, 2, 3, 4, 5, 6])).unwrap();
         block_on(s.set(orpheus_fm::presets::STORE_KEY, &presets)).unwrap();
+        let mut kept = crate::kept::Kept::new();
+        for k in crate::kept::KEYS {
+            block_on(s.set(k, kept.raw(k))).unwrap();
+        }
         assert_eq!(s.indexed(), STORE_KEYS);
         assert!(MAX_KEYS - s.indexed() >= MIN_FREE_STORE_KEYS);
 

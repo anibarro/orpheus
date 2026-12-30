@@ -35,8 +35,8 @@ and Black/white.
 **List roll-around** (on at first): Down on a list's last row goes to
 the first, Up on the first to the last; a held key stops at the end.
 
-**Home screen** chooses which apps Home shows, all at first, and their order
-(Menu › **Move up**, **Move down**); Settings is always last.
+**Home screen** chooses the apps Home shows and their order (Menu ›
+**Move up**, **Move down**).
 
 **Key click**: a click for each press (or presses and holds). **Fade on
 pause**: the music fades out in 60 ms.

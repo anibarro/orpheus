@@ -76,7 +76,7 @@ tests are named below.
   `sim/tests/ui7.rs::regress_a_long_value_cut_the_label_to_a_letter`.
 
 Merged with next-image cff28da8 (TXT-1, VER-5): resident 60,332, `.bss`
-141,532, room for code 58,602, 7 common pages free, `lists` 55,644, stack
+141,532, room for code 58,548, 7 common pages free, `lists` 55,644, stack
 margin 10,628; all within budgets.
 
 **For the player**: start the stopwatch, `reboot`, look (± 1 s); move two apps,

@@ -613,7 +613,9 @@ impl ListView {
                     vover = vfull - vw;
                     let lover = tw - (avail - vw);
                     let off = if focused && vover > 0 {
-                        self.scroll.show(g, text_id(v), vover.max(lover), now)
+                        // (A counter in it does not begin the rounds anew.)
+                        let id = text_id(it.text) ^ (v.len() as u32) << 1;
+                        self.scroll.show(g, id, vover.max(lover), now)
                     } else {
                         0
                     };

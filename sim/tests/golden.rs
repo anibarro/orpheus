@@ -1941,6 +1941,10 @@ fn regress_texts_that_never_scroll_were_cut() {
     let mut scripts = std::collections::BTreeMap::<String, String>::new();
     for (name, script) in cases() {
         let Some(s) = script.strip_prefix("@apps ") else { continue };
+        // (Drawn to show a value too long for its row.)
+        if name.starts_with("app_value_long") {
+            continue;
+        }
         let own = ["theme:", "lang:", "accent:", "shot:"];
         let s: Vec<&str> = s.split_whitespace().filter(|w| !own.iter().any(|p| w.starts_with(p))).collect();
         scripts.entry(s.join(" ")).or_insert(name);

@@ -56,8 +56,9 @@ The device worker found the old 1.9 GB card standing still for 1.1 s inside a
 write about every 768 KB, whatever the size of the writes, and 205 ms for a
 single sector.
 
-* The write-behind ring is 50 KiB (was 37): the stream ring's unused rest and
-  the arena are one piece while recording.
+* The write-behind ring is 66 KiB (was 37): the stream ring's unused rest and
+  the arena are one piece while recording, and the capture ring is the PCM
+  ring's 12 KiB in SRAM3 (it was 16 KiB of the arena; `voice-rec` keeps that).
 * `orpheus_rec::keep` decides what is written beside the sound: header and
   directory entry in turn every 5 s, then the dirty sectors one at a time. The
   volume's "in use" mark is set once (SAFE-SAVE agreed), not at each checkpoint.
@@ -66,8 +67,8 @@ single sector.
 
 | | WAV | WAV ADPCM | FLAC |
 |---|---|---|---|
-| Mono | 460 / 420 | 1,940 / 1,790 | 740 / 680 |
-| Stereo | 220 / 210 | 970 / 890 | 320 / 290 |
+| Mono | 620 / 570 | 2,710 / 2,490 | 970 / 890 |
+| Stereo | 310 / 280 | 1,320 / 1,210 | 480 / 440 |
 
 * Every power cut of a recording on FAT12, FAT16, FAT32 and exFAT:
   `regress_every_cut_of_a_recording`. The file is there up to its last entry.
@@ -105,8 +106,7 @@ run: the full gate, fuzzing, coverage, anything on a player.
 ## Open
 
 * **The old card's 1.1 s** stay a gap in every WAV (it needs 98 KB in mono,
-  twice that in stereo) and in FLAC; WAV ADPCM bridges them in mono and, just
-  not, in stereo. Newer cards should not have them: none was measured.
+  twice that in stereo) and in FLAC; WAV ADPCM bridges them. Newer cards should not have them: none was measured.
 * With 250 ms for **every** single sector written (worse than the old card) WAV
   and FLAC in stereo have gaps: `orpheus-fs` writes both copies of the FAT in
   one step. Splitting that step would help; not done.
@@ -117,6 +117,10 @@ run: the full gate, fuzzing, coverage, anything on a player.
 
 ## For the player
 
+0. First of all: does the ADC's DMA write to SRAM3 (01 §9, U-DMA-3)?
+   `rec start mic wav 10`, then `rec raw`: `ring=` 0x304000, words that change; the
+   file is not silent. If it is, stop here: the commit that moves the ring is one
+   of its own and can be taken back.
 1. `rec start fm flac` for 3 minutes, FM playing: no reset, `rec status`, the
    clock level (`gov`), then the `rec saved:` line in the log.
 2. The same with `rec start mic flac`, and once in Battery saver: the reply

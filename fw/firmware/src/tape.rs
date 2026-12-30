@@ -3,7 +3,7 @@
 //! side over the ADC's FM capture.
 //!
 //! ```text
-//! ADC (FM, stereo) ─DMA ch6─► capture ring 16 KiB ─► Live (AGC, levels, splitter, RDS) ─► stage
+//! ADC (FM, stereo) ─DMA ch6─► capture ring 12 KiB ─► Live (AGC, levels, splitter, RDS) ─► stage
 //! stage ─► /.orpheus/radio/tape.ring (chunks of 8 KiB, one sequential stream)
 //! finished pieces ─► Deck (library: find_song) ─► extract + encode ─► /Recordings/Radio/<tape>/…
 //! ```
@@ -336,7 +336,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     let len = arena.len();
     let align = |o: usize, a: usize| (o + a - 1) & !(a - 1);
     let cap = align(base.align_offset(4), 4);
-    let enc = align(cap + crate::rec::CAP_BYTES, 4);
+    let enc = align(cap + crate::rec::CAP_IN_POOL, 4);
     let read = enc + BUF_SAMPLES * 2;
     let out = read + READ;
     let live = align(out + MAX_BLOCK_BYTES, core::mem::align_of::<Live>().max(8));
@@ -354,7 +354,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     // a static (the pieces are dropped before `run` returns).
     unsafe {
         Some(Bufs {
-            cap: base.add(cap),
+            cap: crate::rec::cap_ring(base.add(cap)),
             stage: base.add(stage),
             stage_len,
             spare: len - stage - stage_len,

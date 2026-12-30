@@ -2,7 +2,7 @@
 //! 05 §7.5).
 //!
 //! ```text
-//! ADC ─DMA ch6 (reload)─► capture ring 16 KiB ─► Session::feed ─► write-behind ring ─► card
+//! ADC ─DMA ch6 (reload)─► capture ring 12 KiB ─► Session::feed ─► write-behind ring ─► card
 //!                         (arena)                 (chain, encoder)  (arena, ~37 KiB)
 //! ```
 //!
@@ -94,8 +94,21 @@ type Vol = Volume<'static, Card>;
 
 /// The ADC's DMA channel (01-hardware §6 plan).
 const DMA_CH: usize = dma::RING_CH;
-/// Capture ring: two halves.
+/// Capture ring: two halves, in the PCM ring's place in SRAM3. Nothing plays
+/// while the ADC runs (the alert beside it has a buffer of its own,
+/// `audio::alarm`).
+#[cfg(not(feature = "voice-rec"))]
+pub(crate) const CAP_BYTES: usize = orpheus_proto::mem::SRAM3_PCM_RING_SIZE as usize;
+/// With the monitor, which plays from the PCM ring: in the pool.
+#[cfg(feature = "voice-rec")]
 pub(crate) const CAP_BYTES: usize = 16 * 1024;
+/// What of it lies in the pool.
+pub(crate) const CAP_IN_POOL: usize = if cfg!(feature = "voice-rec") { CAP_BYTES } else { 0 };
+
+/// The capture ring, `pool` being the place of the [`CAP_IN_POOL`] bytes.
+pub(crate) fn cap_ring(pool: *mut u8) -> *mut u8 {
+    if CAP_IN_POOL == 0 { orpheus_proto::mem::SRAM3_PCM_RING as *mut u8 } else { pool }
+}
 /// The latency bound of a card write.
 const MAX_WAIT_MS: u32 = 1000;
 /// The meters stop when the app has not looked for this long.
@@ -745,6 +758,11 @@ impl Capture {
         self.bytes() / 2 / if self.w32 { 4 } else { 2 } / self.channels
     }
 
+    /// How long thread mode's turn may be ([`turn`]).
+    fn turn_us(&self, rate: u32) -> u32 {
+        orpheus_power::pace::capture_turn_us(self.frames_per_half() as u32 * 1000 / (rate / 1000).max(1))
+    }
+
     /// [`Capture::next`] once the monitor has read past the half, which is
     /// processed in place. Nothing is taken before that: it may be dropped
     /// at any wait. (Apart: the tape's cluster has no room for it.)
@@ -795,6 +813,12 @@ impl Capture {
         self.ch.abort();
         self.ch.disable_irq();
         adc::stop();
+        // What was recorded must not reach the DAC.
+        #[cfg(not(feature = "voice-rec"))]
+        // SAFETY: the PCM ring, which this capture had; its DMA is stopped.
+        unsafe {
+            core::ptr::write_bytes(orpheus_proto::mem::SRAM3_PCM_RING as *mut u32, 0, CAP_BYTES / 4);
+        }
     }
 }
 
@@ -877,7 +901,7 @@ struct Bufs {
 #[cfg(not(feature = "voice-rec"))]
 const _: () = assert!(
     crate::pool::BYTES
-        >= CAP_BYTES
+        >= crate::audio::alarm::LAP_BYTES
             + BUF_SAMPLES * 2
             + MAX_BLOCK_BYTES
             + core::mem::size_of::<Session<&'static mut [i16], &'static mut [u8]>>()
@@ -894,8 +918,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     let base = arena.as_mut_ptr();
     let len = arena.len();
     let align = |o: usize, a: usize| (o + a - 1) & !(a - 1);
-    let cap = align(base.align_offset(4), 4);
-    let enc = align(cap + CAP_BYTES, 4);
+    let enc = align(base.align_offset(4), 4);
     let scratch = enc + BUF_SAMPLES * 2;
     let sess = align(scratch + MAX_BLOCK_BYTES, core::mem::align_of::<S>().max(8));
     let wb = align(sess + core::mem::size_of::<S>(), 4);
@@ -908,7 +931,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     // is a static (the pieces are dropped before `run` returns).
     unsafe {
         Some(Bufs {
-            cap: base.add(cap),
+            cap: cap_ring(base),
             enc: core::slice::from_raw_parts_mut(base.add(enc).cast::<i16>(), BUF_SAMPLES),
             scratch: core::slice::from_raw_parts_mut(base.add(scratch), MAX_BLOCK_BYTES),
             wb: base.add(wb),
@@ -1276,6 +1299,7 @@ async fn record(
         let mut cap = Capture::start(&s, b.cap).await;
         let frames_per_half = cap.frames_per_half() as u64;
         let mut share = orpheus_power::pace::Capture::new(crate::audio::now32());
+        let turn_us = cap.turn_us(s.params.rate);
         loop {
             let t0 = crate::audio::now32();
             let got = select(cap.next(), REQ.receive()).await;
@@ -1326,7 +1350,7 @@ async fn record(
                 }
             }
             WRITER.signal(());
-            turn(&mut share).await;
+            turn(&mut share, turn_us).await;
         }
         cap.stop();
         WRITER.signal(());
@@ -1463,7 +1487,7 @@ fn hold_clock(s: &RecSettings) {
 /// recording (the governor gets no time to do it), and thread mode's turn
 /// when the loop owes one (`pace::Capture`). The writer runs in it too.
 /// What the ring loses meanwhile is counted as lost sound.
-async fn turn(share: &mut orpheus_power::pace::Capture) {
+async fn turn(share: &mut orpheus_power::pace::Capture, us: u32) {
     let t0 = crate::audio::now32();
     if share.behind(t0) {
         crate::raise_to_floor(4);
@@ -1471,7 +1495,7 @@ async fn turn(share: &mut orpheus_power::pace::Capture) {
     if !share.due(t0) {
         return;
     }
-    let until = atj2157_hal::time::now_us() + u64::from(orpheus_power::pace::TURN_US);
+    let until = atj2157_hal::time::now_us() + u64::from(us);
     core::future::poll_fn(|cx| {
         if atj2157_hal::wake::rest_until(until, cx.waker()) {
             core::task::Poll::Ready(())
@@ -1863,8 +1887,8 @@ fn raw_reply() {
     let at = (pos / half).min(1) * half;
     let mut words = [0u32; 16];
     for (i, v) in words.iter_mut().enumerate() {
-        // SAFETY: `base` is the running capture's ring (the card task's
-        // arena, a static), 4-aligned, `CAP_BYTES` long; `at + 64 ≤
+        // SAFETY: `base` is the running capture's ring (`cap_ring`),
+        // 4-aligned, `CAP_BYTES` long; `at + 64 ≤
         // CAP_BYTES`. A read only; the DMA writes elsewhere in it.
         *v = unsafe { core::ptr::read_volatile((base + at + 4 * i) as *const u32) };
     }

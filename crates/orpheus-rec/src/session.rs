@@ -42,7 +42,7 @@ use crate::wav::{Cue, CueKind};
 pub const CHUNK: usize = 8 * 1024;
 /// The write-behind ring is at least this long on the player
 /// ([`Config::ring_bytes`]; `tests/slow_card.rs` says what it bridges).
-pub const RING_BYTES: usize = 50 * 1024;
+pub const RING_BYTES: usize = 66 * 1024;
 /// The recording stops with this much left on the card.
 pub const CARD_RESERVE: u64 = 1 << 20;
 /// Allowance for the last clusters and the closing chunks in the card-full

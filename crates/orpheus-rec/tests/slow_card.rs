@@ -13,7 +13,7 @@ use orpheus_rec::session::{CHUNK, Config, FILE_MAX, RING_BYTES, Session};
 use orpheus_rec::{Format, Params};
 
 /// The capture ring's half on the player.
-const HALF_BYTES: usize = 8 * 1024;
+const HALF_BYTES: usize = 6 * 1024;
 
 #[derive(Clone, Copy)]
 struct Card {
@@ -141,15 +141,15 @@ fn bridges(p: Params, sector: u64, ring: usize) -> u64 {
 /// table). At 16 kHz nothing is under 600 ms.
 fn floor(p: Params) -> u64 {
     match (p.format, p.channels, p.rate) {
-        (_, _, 16_000) => 600,
-        (Format::Wav, 1, 44_100) => 460,
-        (Format::Wav, 1, _) => 420,
-        (Format::Wav, _, 44_100) => 220,
-        (Format::Wav, ..) => 200,
-        (Format::Adpcm, 1, _) => 1_700,
-        (Format::Adpcm, ..) => 850,
-        (_, 1, _) => 650,
-        _ => 280,
+        (_, _, 16_000) => 800,
+        (Format::Wav, 1, 44_100) => 600,
+        (Format::Wav, 1, _) => 550,
+        (Format::Wav, _, 44_100) => 300,
+        (Format::Wav, ..) => 270,
+        (Format::Adpcm, 1, _) => 2_400,
+        (Format::Adpcm, ..) => 1_150,
+        (_, 1, _) => 850,
+        _ => 430,
     }
 }
 

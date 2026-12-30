@@ -574,9 +574,8 @@ attack straight to −12 dBFS, release 3 dB/s, +24 dB at most, holds below
 −50/−40/−30 dBFS with 2 s hang, listening before the AGC), file names, the
 write-behind ring and the recording session. Differences from the plan above:
 the memory is the card task's pool (stream ring and decoder arena, 80 KiB less
-the music library's state), cut into a 16 KiB capture ring (two halves, DMA
-channel 6 in reload mode), the encoder's block buffer, one encoded block and a
-write-behind ring of 50 KiB (writes of 8 to 16 KiB, 1 s latency bound;
+the music library's state), cut into the encoder's block buffer, one encoded block and a
+write-behind ring of 66 KiB (writes of 8 to 16 KiB, 1 s latency bound;
 "Slow cards" below has what it bridges). A block that does not fit is dropped **whole and newest first** (the
 oldest is the one the card is writing), counted and marked with a `dropout`
 cue point (WAV; FLAC frame numbers stay contiguous); audio the capture DMA
@@ -716,11 +715,18 @@ as long as the memory allows, and nothing is written that need not be
 
   | | WAV | WAV ADPCM | FLAC |
   |---|---|---|---|
-  | Mono 44.1 / 48 kHz | 460 / 420 | 1,940 / 1,790 | 740 / 680 |
-  | Stereo 44.1 / 48 kHz | 220 / 210 | 970 / 890 | 320 / 290 |
+  | Mono 44.1 / 48 kHz | 620 / 570 | 2,710 / 2,490 | 970 / 890 |
+  | Stereo 44.1 / 48 kHz | 310 / 280 | 1,320 / 1,210 | 480 / 440 |
 
-  So 250 ms leaves a gap only in stereo WAV, and 500 ms in WAV and in stereo
-  FLAC.
+  So 250 ms leaves no gap in any format, 500 ms only in stereo: in WAV, and in
+  FLAC where it packs no better than that. WAV ADPCM bridges the old card's
+  1.1 s.
+* The 16 KiB that the capture ring took from the pool went to the ring: the ADC's
+  DMA (channel 6, reload mode, two halves) writes to the PCM ring's 12 KiB in
+  SRAM3, which nothing plays from meanwhile. A half is 35 ms at 44.1 kHz stereo
+  (46 before). Not yet seen on the player: that this channel writes there
+  (01 §9, U-DMA-3). With `voice-rec` it stays in the pool, 16 KiB: the
+  monitor plays from the PCM ring.
 
 * Compressing into the ring what the file then holds uncompressed was not built:
   ADPCM and FLAC are encoded before the ring already, and WAV would have to

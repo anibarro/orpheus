@@ -4969,8 +4969,9 @@ async fn tape_mode(
     cfg: orpheus_tape::Config,
     khz: u32,
 ) {
-    let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(vol, arena, srv, cfg, khz)));
-    Apart(alarm::beside(tape)).await;
+    let (lap, mem) = arena.split_at_mut(alarm::LAP_BYTES);
+    let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(vol, mem, srv, cfg, khz)));
+    Apart(alarm::beside(tape, lap)).await;
 }
 
 /// The idle loop: requests, developer commands and background work until a
@@ -5153,8 +5154,9 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 // (empty: nothing plays) are the recorder's until it is done.
                 let mem = ring.s.take_buf();
                 if let Some(all) = pool::join(mem, arena) {
+                    let (lap, all) = all.split_at_mut(alarm::LAP_BYTES);
                     let rec = core::pin::pin!(Apart(crate::rec::run(vol, all, c)));
-                    Apart(alarm::beside(rec)).await;
+                    Apart(alarm::beside(rec, lap)).await;
                 }
                 ring.s = StreamRing::new(mem);
                 continue;

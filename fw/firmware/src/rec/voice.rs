@@ -349,6 +349,7 @@ impl Mode {
             follow(&cap, &s);
             let frames_per_half = cap.frames_per_half() as u64;
             let mut share = orpheus_power::pace::Capture::new(crate::audio::now32());
+            let turn_us = cap.turn_us(s.params.rate);
             loop {
                 let t0 = crate::audio::now32();
                 let got = select(cap.next_heard(), REQ.receive()).await;
@@ -402,7 +403,7 @@ impl Mode {
                     }
                 }
                 WRITER.signal(());
-                super::turn(&mut share).await;
+                super::turn(&mut share, turn_us).await;
             }
             WRITER.signal(());
             if !queued {

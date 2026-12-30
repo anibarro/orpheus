@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use orpheus_fs::host::{RamDisk, block_on};
-use orpheus_fs::{CacheSlot, MountOptions, OpenMode, Volume};
+use orpheus_fs::{CacheSlot, MountOptions, OpenMode, Removal, Volume};
 
 type RamVol<'c> = Volume<'c, RamDisk>;
 
@@ -117,6 +117,31 @@ fn writes_between_the_steps_are_counted() {
         let (free, said, clean) = on_card(&disk, clusters);
         assert_eq!(clean, whole);
         assert!(!whole || free == said, "{free} {said}");
+    }
+}
+
+/// A long file goes in steps while the count is under way: what is freed
+/// behind the count and before it counts once.
+#[test]
+fn a_removal_in_steps_during_the_count() {
+    for lead in [0, 1, 3, 6] {
+        let Some((disk, clusters)) = cut("steps") else { return };
+        let mut vol = mount(disk, 5);
+        block_on(async {
+            for _ in 0..lead {
+                vol.count_step(1).await.unwrap();
+            }
+            let mut r = Removal::START;
+            while !vol.remove_step(&mut r, "/rec.wav").await.unwrap() {
+                vol.count_step(1).await.unwrap();
+            }
+            while !vol.count_step(1).await.unwrap() {}
+            let n = vol.free_clusters().await.unwrap();
+            vol.flush().await.unwrap();
+            assert_eq!(n, on_card(vol.device(), clusters).0, "{lead} steps before");
+        });
+        let (free, said, clean) = on_card(vol.device(), clusters);
+        assert!(free == said && clean, "{free} {said}");
     }
 }
 

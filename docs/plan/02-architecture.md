@@ -316,7 +316,11 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
   magic `"YST2"`, entry at offset `0x11`) is all Orpheus needs, so sector 0 is
   not rewritten during development. A Rust rewrite of stage 1 (for a tree with
   no C at all) is the last, optional step of the release milestone because it
-  is the only work that needs a sector-0 write.
+  is the only work that needs a sector-0 write. *As built (WEB-3 / T-6):*
+  `fw/boot/stage1`, 512 bytes of assembly with the same contract, for first
+  installs from the Install page; it also checks stage 2's sum (header word 1;
+  zero means a stage 2 without one), and sets SPI0 up itself. The reference
+  player keeps the stage 1 it has.
 * **Stage 2 is rewritten in Rust** (`boot/stage2`, `#![no_std]`, `#![no_main]`,
   `opt-level = "z"`, no panics, no formatting, global-asm entry). It must fit
   1 KiB including the trampoline that survives being overwritten by the image

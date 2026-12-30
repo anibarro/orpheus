@@ -102,6 +102,9 @@ player would not start until its case was opened. The code is small, bounds
 every wait, and has started on a real player, but the risk is not zero, and
 the first install is the one step that takes it.
 
+Charge the player first and leave the cable in until the page says that it is
+done.
+
 Updates never touch the boot record. An update is written next to the
 running firmware and only takes over once it is complete and checked; a
 power cut at any moment leaves a player that starts one of the two. See

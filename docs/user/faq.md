@@ -30,12 +30,10 @@ settings in the browser, with a demo card and room for your own files
 ## Will it damage my player?
 
 Installing firmware always carries some risk, but the YM03's recovery mode
-lives in read-only memory and cannot be overwritten. The one step that
-could leave a player that needs its case opened is the first install, which
-writes the boot record: the chip has no key that forces recovery mode, so
-that small piece of code has to work. After it, Orpheus never
-writes the chip's boot record or the original firmware's data area during
-normal use. The tools refuse to write without a backup. See
+is in read-only memory. Only the first install could leave a player whose
+case must be opened: it writes the boot record, and no key forces recovery
+mode. After it, Orpheus never writes the boot record or the original
+firmware's data area. The tools refuse to write without a backup. See
 [troubleshooting](troubleshooting.md).
 
 ## Can I go back to the original firmware?

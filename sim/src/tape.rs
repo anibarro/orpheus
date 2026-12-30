@@ -36,7 +36,7 @@ use crate::media::Media;
 pub const STATION_KHZ: u32 = 101_900;
 /// RT+ lags the music by this much.
 const LAG_MS: u64 = 2_500;
-const STAGE: usize = 32 * 1024;
+const STAGE: usize = 48 * 1024;
 
 /// One part of the programme.
 #[derive(Clone, Copy, Debug)]

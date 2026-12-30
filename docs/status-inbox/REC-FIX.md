@@ -70,6 +70,11 @@ single sector.
 | Mono | 620 / 570 | 2,710 / 2,490 | 970 / 890 |
 | Stereo | 310 / 280 | 1,320 / 1,210 | 480 / 440 |
 
+* **The tape's stage** is 48 KiB (was 16): the stream ring's memory is the tape's
+  too, its futures' slots are 384 B smaller. It bridges 240 ms (30 before;
+  `what_the_stage_bridges`), so a card at the specification's 250 ms can still
+  leave a hole. ADPCM in the tape's ring file would bridge four times that; it
+  would be one more loss in every song: not done.
 * Every power cut of a recording on FAT12, FAT16, FAT32 and exFAT:
   `regress_every_cut_of_a_recording`. The file is there up to its last entry.
 * On FAT32 a cut leaves the count of free space too high until something counts
@@ -128,7 +133,8 @@ run: the full gate, fuzzing, coverage, anything on a player.
 3. `rec start fm wav 60`, `rec start mic wav 180` and the same with `adpcm`: gaps,
    lost frames and `ring_peak=` of the log line, against the pauses of the card.
    From the Recorder app the note at the end shows them.
-4. A tape of 20 minutes with FLAC: `tape steps`, "extract" was 37.9 ms a step.
+4. A tape of 20 minutes with FLAC (`stage=49152`; before, 17.4 s were lost in the
+   first 85 s): `tape steps`, "extract" was 37.9 ms a step.
 5. The timer at its shortest beside `rec start fm wav`, then beside a tape and
    beside the Recorder's meters: `rec status` shows `alarm=2` and `alarm=1` in
    turn and a changing `dac_left=`; the volume register in `dac=` as before;

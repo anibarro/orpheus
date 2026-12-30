@@ -15,8 +15,8 @@
 //!   being extracted, then the next finished piece). The capture never
 //!   waits for the card; a stage the card could not empty in time leaves a
 //!   hole (silence in the song, counted).
-//! * Everything large lives in the card task's arena (idle while the tape
-//!   runs: no playback): the capture ring, the stage, `Live` (≈ 5 KiB),
+//! * Everything large lives in the card task's pool (idle while the tape
+//!   runs: no playback; the capture ring in SRAM3, `rec::CAP_BYTES`): the stage, `Live` (≈ 5 KiB),
 //!   `Card` (≈ 2.5 KiB), the encoder's block buffer, the read and output
 //!   buffers. Nothing is added to `.bss`.
 //! * What the UI shows goes through the recorder's shared block in SRAM3
@@ -195,10 +195,11 @@ fn song_text(live: &Live, out: &mut orpheus_ui::text::StrBuf<40>) {
 /// `{async_fn_env#0}` types): `run` 648 B, capture 200 B, card loop
 /// 168 B; the largest leaf `finish_step` 3,672 B (then `open_step` 3,568,
 /// `look_step` 3,168, `start_in` 2,896). `in_slot` refuses to build a
-/// future larger than its slot.
-const RUN: usize = 1024;
-const CAPTURE: usize = 512;
-const LOOP: usize = 512;
+/// future larger than its slot. (The first three were 384 B longer; the
+/// sixth chunk of the stage needed them.)
+const RUN: usize = 896;
+const CAPTURE: usize = 384;
+const LOOP: usize = 384;
 const LEAF: usize = 4 * 1024;
 const FUTURES: usize = RUN + CAPTURE + LOOP + LEAF;
 const _: () = assert!(FUTURES % SLOT_ALIGN == 0 && RUN % SLOT_ALIGN == 0 && CAPTURE % SLOT_ALIGN == 0);
@@ -308,9 +309,30 @@ pub async fn run_in_arena(
 
 /// Read buffer of the extraction (PCM read from the ring at a time).
 const READ: usize = 4 * 1024;
-/// The stage: at least two chunks, the rest of the arena when there is
+/// The stage: at least two chunks, the rest of the memory when there is
 /// more.
 const STAGE_MIN: usize = 2 * CHUNK;
+/// What is left for it. 48 KiB bridge a pause of the card of 240 ms at
+/// 44.1 kHz stereo (`orpheus-tape/tests/ring.rs`).
+const STAGE: usize = (crate::pool::BYTES
+    - crate::audio::alarm::LAP_BYTES
+    - FUTURES
+    - crate::rec::CAP_IN_POOL
+    - BUF_SAMPLES * 2
+    - READ
+    - MAX_BLOCK_BYTES
+    - core::mem::size_of::<Live>()
+    - core::mem::size_of::<Option<TCard>>()
+    - core::mem::size_of::<crate::fm::TapeView>()
+    - core::mem::size_of::<Times>()
+    // (The alignments between them.)
+    - 48)
+    / CHUNK
+    * CHUNK;
+const _: () = assert!(
+    STAGE >= if cfg!(feature = "voice-rec") { 32 * 1024 } else { 48 * 1024 },
+    "say so in docs/plan/05-ui-apps.md §7.3.1 too"
+);
 
 type TCard = TapeCard<&'static mut [i16]>;
 

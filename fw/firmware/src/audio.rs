@@ -4848,7 +4848,7 @@ pub async fn audio() {
                 DropApart::new(r).await;
             }
             Idle::Tape(cfg, khz) => {
-                Apart(tape_mode(v, arena, srv, cfg, khz)).await;
+                Apart(tape_mode(v, &mut ring, arena, srv, cfg, khz)).await;
             }
             #[cfg(feature = "seq")]
             Idle::Seq => Apart(seq::run(v, srv, &mut ring, arena)).await,
@@ -4960,18 +4960,24 @@ async fn resume_at_start(srv: &mut Server) {
     }
 }
 
-/// The radio's tape. Not in the task's own poll: that runs at every half of
+/// The radio's tape, with the stream ring's memory (empty: nothing plays) as
+/// the recorder's. Not in the task's own poll: that runs at every half of
 /// playback (`play-pcm` of hot.toml).
 async fn tape_mode(
     vol: &mut Volume<'static, Card>,
+    ring: &mut Ring,
     arena: &mut [u8],
     srv: &mut Server,
     cfg: orpheus_tape::Config,
     khz: u32,
 ) {
-    let (lap, mem) = arena.split_at_mut(alarm::LAP_BYTES);
-    let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(vol, mem, srv, cfg, khz)));
-    Apart(alarm::beside(tape, lap)).await;
+    let mem = ring.s.take_buf();
+    if let Some(all) = pool::join(mem, arena) {
+        let (lap, all) = all.split_at_mut(alarm::LAP_BYTES);
+        let tape = core::pin::pin!(Apart(crate::tape::run_in_arena(vol, all, srv, cfg, khz)));
+        Apart(alarm::beside(tape, lap)).await;
+    }
+    ring.s = StreamRing::new(mem);
 }
 
 /// The idle loop: requests, developer commands and background work until a

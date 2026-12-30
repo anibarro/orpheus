@@ -42,6 +42,8 @@ static WORK: AtomicBool = AtomicBool::new(false);
 /// The work waits for the idle card task: an EPUB's scratch, or a folder
 /// to make.
 static IDLE_WORK: AtomicBool = AtomicBool::new(false);
+/// The work cannot go on without the scratch ([`wants_scratch`]).
+static SCRATCH_WANTED: AtomicBool = AtomicBool::new(false);
 /// The model changed since the UI last looked ([`take_changed`]); the
 /// wake-up ([`TAG`]) is out.
 static CHANGED: AtomicBool = AtomicBool::new(false);
@@ -236,6 +238,14 @@ pub fn wants_idle() -> bool {
     WORK.load(Ordering::Acquire) || IDLE_WORK.load(Ordering::Acquire)
 }
 
+/// An EPUB's work needs the scratch (all that can be done without it is
+/// done): a paused track's decoder is let go for it (`audio::lets_go`),
+/// music that plays keeps its memory.
+#[must_use]
+pub fn wants_scratch() -> bool {
+    SCRATCH_WANTED.load(Ordering::Acquire)
+}
+
 /// The kind of the next step (`0..orpheus_books::shelf::KINDS`, the chore's
 /// measured need; a read when not known).
 #[must_use]
@@ -286,6 +296,7 @@ async fn step_once(
     let (any, idle) = desk.left(sh, changed);
     WORK.store(any, Ordering::Release);
     IDLE_WORK.store(idle, Ordering::Release);
+    SCRATCH_WANTED.store(desk.wants_scratch_now(sh), Ordering::Release);
     if !changed {
         // The clock floor the work had while a track played.
         crate::audio::books_boost(false);
@@ -415,13 +426,27 @@ fn slow_step(kind: usize, took: u32, n: [u32; 6]) {
 /// Paused (`audio::pause`, the DAC stopped): steps until the work is done,
 /// a request waits, or about 150 ms have passed (the paused loop goes on);
 /// folders may be made, the scratch is not lent (the decoder is loaded).
+/// `lets_go`: the decoder can go, so nothing is tried without the scratch
+/// that needs it (such a step would say that the book waits for the music).
 /// After each step this task sleeps as long as it took (at least 2 ms), as
 /// the index build does: the card spins, and the UI keeps half the CPU.
-pub async fn run_paused(vol: &mut Volume<'static, Card>, spare: &mut [u8]) {
+pub async fn run_paused(vol: &mut Volume<'static, Card>, spare: &mut [u8], lets_go: bool) {
     let Some(t) = step_mem(spare) else { return };
     let t0 = time::now_us();
     while wants() && media::REQS.is_empty() && media::PLAY.is_empty() && time::now_us() - t0 < 150_000 {
         card_take().await;
+        // SAFETY: this task holds the model (`card_take`) until
+        // `card_release` below; the borrow ends with this statement.
+        let stuck = lets_go
+            && unsafe {
+                let (sh, desk) = card_parts();
+                desk.wants_scratch_now(sh)
+            };
+        if stuck {
+            SCRATCH_WANTED.store(true, Ordering::Release);
+            card_release();
+            break;
+        }
         let s0 = time::now_us();
         let more = step_once(vol, t, None, true).await;
         card_release();
@@ -499,6 +524,7 @@ pub async fn card_leaving(vol: &mut Volume<'static, Card>, scratch: &mut [u8]) {
     desk.suspend(sh, vol, t, 64).await;
     WORK.store(true, Ordering::Release);
     IDLE_WORK.store(false, Ordering::Release);
+    SCRATCH_WANTED.store(false, Ordering::Release);
     LENT_GEN.store(u32::MAX, Ordering::Relaxed);
     publish(sh, desk, false);
     card_release();

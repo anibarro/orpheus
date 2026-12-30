@@ -939,6 +939,9 @@ pub(super) async fn play_midi(
         }
         if b.paused && !pause_fades(&mut b, out, chain) {
             super::Apart(pause(&mut b, vol, srv, out, spare.bytes())).await;
+            if super::lets_go(&b, srv) {
+                break 'play Ok(End::LetGo);
+            }
             continue;
         }
         if b.held || b.fading && !b.paused {

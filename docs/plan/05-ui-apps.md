@@ -2547,14 +2547,25 @@ checked in a linked image (see STATUS), not run on the player.
   looked up, a missing one waits for the idle card task — making one zeroes
   a cluster, 256 sectors on the owner's card); no scratch. **Paused**: steps
   between the paused loop's requests (≤ 150 ms a pass), folders made, no
-  scratch (the decoder stays loaded). **No track loaded** (the idle loop):
+  scratch; when nothing is left that can be done without it
+  (`Desk::wants_scratch_now`), the paused track's decoder is let go and the
+  idle loop goes on (next point). **No track loaded** (the idle loop):
   steps until other work waits, paced (a rest as long as the step), with
   the decoder arena's first 35,072 B lent while `Desk::needs_scratch`; the
   idle loop counts every pass that may give the arena to something else,
   and a lent step after one is a step without the scratch first (an entry
   half decoded starts again, never from a window someone overwrote).
-* **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`;
-  pausing keeps the decoder in the arena, so it says Stop). `waiting` is set
+* **A paused track gives its memory to a book** (2026-12-30; before, the
+  song that comes back paused at start-up kept every new EPUB at 0 %):
+  `audio::lets_go` ends the file's playback, `Player::let_go` keeps the
+  player paused with its queue, position, A–B section and all that is shown;
+  a seek meanwhile only moves the position, and Play opens the file at its
+  place, as after a restart (the speed is a sound setting, applied at every
+  start of a track). Stop, Next, a new queue: as with the decoder loaded.
+  Music that plays keeps its memory. Host test: `orpheus-codec-conformance`
+  `tests/let_go.rs` (MP3, FLAC, Opus, MIDI beside a real EPUB).
+* **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`),
+  only while music plays. `waiting` is set
   by the second step in a row without the scratch (the idle loop takes one
   after it gave the arena away) and that step reports a change.
 * **USB hand-over** (`Desk::suspend`, `Shelf::card_back`): the reading state

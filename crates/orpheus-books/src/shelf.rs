@@ -1039,6 +1039,12 @@ impl Books {
     pub fn needs_scratch(&self) -> bool {
         self.desk.needs_scratch(&self.shelf)
     }
+
+    /// [`Desk::wants_scratch_now`].
+    #[must_use]
+    pub fn wants_scratch_now(&self) -> bool {
+        self.desk.wants_scratch_now(&self.shelf)
+    }
 }
 
 impl Shelf {
@@ -1301,6 +1307,14 @@ impl Desk {
             Work::Scan(j) => j.cand.is_some() && matches!(j.head, Head::Epub(_)),
             _ => false,
         }
+    }
+
+    /// The next step is one that needs the scratch: nothing else is left
+    /// to do first (a request, a file to close). A paused track's decoder is
+    /// let go for it (its memory is the scratch).
+    #[must_use]
+    pub fn wants_scratch_now(&self, sh: &Shelf) -> bool {
+        self.needs_scratch(sh) && matches!(self.next_kind(sh), Some(Kind::Convert | Kind::Scan))
     }
 
     /// What is left after a step that returned `changed`: work for any

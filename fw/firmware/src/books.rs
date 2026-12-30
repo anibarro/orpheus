@@ -23,7 +23,8 @@
 //! missing folder waits for the music to stop) and no scratch (an EPUB
 //! waits: "Stop the music to prepare this book"); paused, steps between
 //! the paused loop's requests (folders made, no scratch: the decoder is
-//! loaded); with no track loaded, in the idle loop, with the decoder
+//! loaded), and if an EPUB needs the scratch the decoder is let go
+//! (`audio::lets_go`; Play opens the track where it was); with no track loaded, in the idle loop, with the decoder
 //! arena's first 35,072 bytes lent as the EPUB's inflate window while
 //! `Desk::needs_scratch` (taken back whenever the idle loop gives the arena
 //! to anything else: [`arena_taken`], and the next lent step starts the
@@ -74,7 +75,11 @@ mod off {
     }
     pub fn arena_taken() {}
     pub async fn chore(_vol: &mut Volume<'static, Card>, _spare: &mut [u8]) {}
-    pub async fn run_paused(_vol: &mut Volume<'static, Card>, _spare: &mut [u8]) {}
+    pub async fn run_paused(_vol: &mut Volume<'static, Card>, _spare: &mut [u8], _lets_go: bool) {}
+    #[must_use]
+    pub fn wants_scratch() -> bool {
+        false
+    }
     pub async fn run_idle(_vol: &mut Volume<'static, Card>, _arena: &mut [u8]) {}
     pub async fn card_leaving(_vol: &mut Volume<'static, Card>, _scratch: &mut [u8]) {}
     /// `books …`: not in this build.

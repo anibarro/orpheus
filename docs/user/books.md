@@ -42,10 +42,11 @@ shows as a short note in the text, and reading goes on. Copy-protected
 
 Music keeps playing while you read.
 
-* **An EPUB needs the music stopped the first time it opens.** Preparing
-  it uses memory that a loaded track holds, so the reader shows "Stop the
-  music to prepare this book." Pausing is not enough. Once prepared, the book
-  opens while music plays.
+* **An EPUB cannot be prepared while music plays.** Preparing it, the first
+  time it opens, uses memory the music needs, so the reader shows "Stop the
+  music to prepare this book." Pausing is enough: the book is prepared, and
+  Play goes on where the music was. Once prepared, the book opens while music
+  plays.
 * Other books are prepared while music plays. On a slow memory card that can
   still cause a short dropout (known issue).
 

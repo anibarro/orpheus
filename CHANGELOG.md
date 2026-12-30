@@ -291,8 +291,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   underruns); MP3 joins are clean.
 - Making album art for a new track can cause a short dropout.
 - Pictures cannot be viewed while a track is loaded (shared memory).
-- An EPUB is prepared only while no track is loaded: it waits until the music
-  is stopped. Other books are prepared beside music, which can still cause a
+- An EPUB is prepared only while no music plays: it waits until the music
+  is paused or stopped. Other books are prepared beside music, which can still cause a
   short dropout on a slow memory card.
 - On a slow memory card a recording can lose moments of sound; the note at
   the end counts them ("Saved · Gaps: 2").

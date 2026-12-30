@@ -1003,6 +1003,7 @@ dependencies = [
  "bytemuck",
  "md-5",
  "orpheus-audio",
+ "orpheus-books",
  "orpheus-codecs",
  "orpheus-dsp",
  "orpheus-fs",
@@ -1010,6 +1011,7 @@ dependencies = [
  "orpheus-midi",
  "orpheus-mp4",
  "orpheus-ogg",
+ "orpheus-player",
  "proptest",
 ]
 

@@ -193,6 +193,14 @@ callers = [
     "*firmware::audio::Apart<firmware::audio::idle::*",
 ]
 
+# Code in lent RAM (02 §3.8, UAC-B): the USB sound card's packet handler and
+# what only it reaches, linked over the mode pool and copied there while the
+# sound card is on. It stays one of the roots above.
+[bin.firmware.overlay]
+entry = "?firmware::uac::on_packet"
+# 64-bit divisions, which paged code uses too.
+resident = ["__aeabi_uldivmod", "__aeabi_ldivmod", "compiler_builtins::*"]
+
 [bin.firmware.cold]
 # Cold code (PG-2, 02 §3.6): paged code that may run from the rodata window
 # (SRAM3's two slots, shared with the constants) instead of the code window,

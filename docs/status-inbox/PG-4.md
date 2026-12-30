@@ -317,6 +317,27 @@ loaded for thread mode (UI, USB, sensor), `irq` for interrupts; the rest of `pl`
 is the RT executor's, the step itself and the audio's pump. Counted only when a
 line is loaded, not in every fault. 48 B resident, two counters.
 
+## The link step for the overlay, and the same bytes everywhere (2026-12-30)
+
+On `b0169fb2`. Description: 02 §3.8 "The link step", 07 §2 `same-bytes`.
+
+* **Overlay**: with `--features usb-audio` the packet handler and what only
+  it reaches (4,316 B) lie in the mode pool's memory instead of the resident
+  image. Resident +304 B against the image without the feature, all budgets
+  kept. `run_uac` does not load it yet (UAC's), so the feature stays off and
+  such an image must not be installed. Stage 2 is unchanged.
+* `play-pcm` was 40 B over its five lines with `usb-audio`: every rare mode
+  (tape, Sequencer, Jack tools, sound card, hand-over of the card) was an arm
+  in the card task's own poll function, which runs per block. They are one
+  arm now, `audio::run_mode`, a future of its own: its poll went from
+  928 to 696 B (1,052 to 708 B with `usb-audio`), `play-pcm` from 5,048 to
+  4,816 B, 304 B free, whichever modes are on. Costs 170 B of room for code
+  and one small poll function more per wake-up of a rare mode.
+* **Same bytes**: cargo put the checkout's path into the symbol names of
+  `crates/*`. The firmware is now compiled through `xtask` as rustc's wrapper.
+  The first build after this compiles the device workspace anew.
+* Not run on a player.
+
 ## Per codec
 
 No decoder code is in a bank, cold parts included: MP3, FLAC, WAV, Vorbis,

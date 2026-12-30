@@ -167,6 +167,13 @@ impl Geo {
     }
 }
 
+/// FAT32's free clusters counted again in steps: `free` of those below `at`.
+#[derive(Clone, Copy)]
+struct Recount {
+    at: u32,
+    free: u32,
+}
+
 /// A mounted volume. Owns the block device and borrows the cache slots.
 pub struct Volume<'c, D: BlockDevice> {
     pub(crate) dev: D,
@@ -187,8 +194,10 @@ pub struct Volume<'c, D: BlockDevice> {
     pub(crate) marked_dirty: bool,
     /// exFAT: the volume's up-case table is the recommended one.
     pub(crate) upcase_std: bool,
-    pub(crate) upcase_cluster: u32,
-    pub(crate) upcase_len: u32,
+    /// What only one kind needs, in one place (every byte of this is in the
+    /// player's `.bss`). exFAT: the up-case table's first cluster (0: none) and
+    /// length. FAT32: the running [`Recount`], `at` (0: none runs) and `free`.
+    own: [u32; 2],
     /// Directories resolved lately, when lent (`Volume::set_walk_cache`).
     pub(crate) walks: Option<&'c mut crate::dir::WalkCache>,
     /// Host builds: directory slot steps taken so far ([`Volume::dir_steps`]).
@@ -324,8 +333,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             fsinfo_dirty: false,
             marked_dirty: false,
             upcase_std: false,
-            upcase_cluster: 0,
-            upcase_len: 0,
+            own: [0; 2],
             walks: None,
             #[cfg(feature = "std")]
             steps: 0,
@@ -435,6 +443,14 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
                     let nf = le32(s, 492);
                     if self.g.valid_cluster(nf) {
                         self.next_free = nf;
+                    }
+                }
+                // Not cleanly closed (FAT[1]'s mark): the count is from
+                // before what was written since.
+                if self.free != u32::MAX {
+                    let i = self.cache.load(&mut self.dev, fat_start, Kind::Alloc, false).await?;
+                    if self.cache.data(i)[7] & 0x08 == 0 {
+                        self.set_recount(Some(Recount { at: 2, free: 0 }));
                     }
                 }
             }
@@ -560,8 +576,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             self.upcase_std =
                 sum == crate::tables::STD_UPCASE_CHECKSUM && ulen == crate::tables::STD_UPCASE_LEN;
             if self.g.valid_cluster(uc) {
-                self.upcase_cluster = uc;
-                self.upcase_len = ulen.min(0x2_0000) as u32;
+                self.own = [uc, ulen.min(0x2_0000) as u32];
             }
         }
         Ok(())
@@ -658,10 +673,12 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         (self.dev, r)
     }
 
-    /// Number of free clusters (counted on first call unless FSINFO knows).
+    /// Number of free clusters (counted on first call unless FSINFO knows;
+    /// FSINFO's until [`Volume::count_step`] is through).
     pub async fn free_clusters(&mut self) -> Result<u32, D::Error> {
         if self.free == u32::MAX {
             self.free = self.count_free().await?;
+            self.set_recount(None);
         }
         Ok(self.free)
     }
@@ -936,6 +953,69 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         Ok(n)
     }
 
+    /// The count of `free` that runs ([`Volume::count_step`]).
+    fn recount(&self) -> Option<Recount> {
+        let [at, free] = self.own;
+        (self.g.kind == FsKind::Fat32 && at != 0).then_some(Recount { at, free })
+    }
+
+    /// (On exFAT there is none to end.)
+    fn set_recount(&mut self, r: Option<Recount>) {
+        if self.g.kind == FsKind::Fat32 {
+            self.own = r.map_or([0; 2], |r| [r.at, r.free]);
+        }
+    }
+
+    /// FAT32's count of free clusters is from before the volume was last left
+    /// without a flush: call [`Volume::count_step`] when there is time.
+    #[must_use]
+    pub fn count_due(&self) -> bool {
+        self.recount().is_some()
+    }
+
+    /// Count the free clusters of a FAT32 volume again over at most `sectors`
+    /// sectors of its FAT, if the mount found that it was not cleanly closed
+    /// (a power cut during a recording: FSINFO is written by a flush only).
+    /// `Ok(true)` when there is nothing (more) to count: the next flush then
+    /// writes the count and clears the mark. Until then the mark stays on the
+    /// card, whoever flushes, so that a cut meanwhile starts it again. Writes
+    /// between the steps are counted.
+    pub async fn count_step(&mut self, sectors: u32) -> Result<bool, D::Error> {
+        let end = self.g.cluster_count + 2;
+        for _ in 0..sectors.max(1) {
+            let Some(r) = self.recount() else { return Ok(true) };
+            if r.at >= end {
+                self.counted(r.free);
+                return Ok(true);
+            }
+            let i = self.cache.load(&mut self.dev, self.g.fat_start + r.at / 128, Kind::Alloc, false).await?;
+            let s = self.cache.data(i);
+            let stop = (r.at - r.at % 128 + 128).min(end);
+            let n = (r.at..stop).filter(|c| le32(s, (c % 128) as usize * 4) & 0x0FFF_FFFF == 0).count();
+            self.set_recount(Some(Recount { at: stop, free: r.free + n as u32 }));
+        }
+        Ok(false)
+    }
+
+    /// The count is right again: the next flush writes it and the clean mark
+    /// (also if nothing else was written).
+    fn counted(&mut self, free: u32) {
+        self.free = free;
+        self.set_recount(None);
+        if !self.read_only {
+            self.fsinfo_dirty = true;
+            self.marked_dirty = true;
+        }
+    }
+
+    /// `c` was free and is not, or the other way round (`free`).
+    fn recounted(&mut self, c: u32, free: bool) {
+        if let Some(r) = self.recount().filter(|r| c < r.at) {
+            let free = if free { r.free + 1 } else { r.free.saturating_sub(1) };
+            self.set_recount(Some(Recount { free, ..r }));
+        }
+    }
+
     /// Allocate one cluster, preferring `near` (then the next-free hint).
     /// FAT: the entry becomes end-of-chain. exFAT: the bitmap bit is set and,
     /// with `chain`, the FAT entry becomes end-of-chain.
@@ -953,6 +1033,10 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             }
         }
         let Some(c) = found else {
+            // (A whole scan found none.)
+            if self.recount().is_some() {
+                self.counted(0);
+            }
             self.free = 0;
             return Err(Error::NoSpace);
         };
@@ -967,6 +1051,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         if self.free != u32::MAX {
             self.free = self.free.saturating_sub(1);
         }
+        self.recounted(c, false);
         self.next_free = if c + 1 < end { c + 1 } else { 2 };
         self.fsinfo_dirty = true;
         Ok(c)
@@ -1019,6 +1104,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         if self.free != u32::MAX && !self.split_entry(c) {
             self.free = (self.free + 1).min(self.g.cluster_count);
         }
+        self.recounted(c, true);
         self.fsinfo_dirty = true;
         Ok(())
     }
@@ -1057,6 +1143,10 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         let mut steps = 0u32;
         loop {
             let next = self.fat_get(c).await?;
+            if next == Link::Free {
+                // A damaged chain: free already, and counted as such.
+                return Err(Error::Corrupt);
+            }
             self.release_cluster(c).await?;
             steps += 1;
             if steps > self.g.cluster_count {
@@ -1150,7 +1240,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
         self.fsinfo_dirty = false;
         self.cache.flush(&mut self.dev).await?;
         self.dev.sync().await.map_err(Error::Io)?;
-        if self.marked_dirty {
+        if self.marked_dirty && self.recount().is_none() {
             self.set_dirty_flag(false).await?;
             self.marked_dirty = false;
         }
@@ -1181,7 +1271,7 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             return Ok(false);
         }
         self.dev.sync().await.map_err(Error::Io)?;
-        if self.marked_dirty {
+        if self.marked_dirty && self.recount().is_none() {
             self.set_dirty_flag(false).await?;
             self.marked_dirty = false;
         }
@@ -1217,15 +1307,15 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
 
     /// Up-case one unit using the volume's table (exFAT name hash).
     pub(crate) async fn vol_upcase(&mut self, u: u16) -> Result<u16, D::Error> {
-        if self.upcase_std || u < 0x80 || self.upcase_cluster == 0 {
+        if self.upcase_std || u < 0x80 || self.own[0] == 0 {
             return Ok(crate::unicode::upcase16(u));
         }
         // Slow path for a non-standard table: decompress until `u`.
         let mut cp: u32 = 0;
         let mut pos: u32 = 0;
         let mut skip_next = false;
-        let n = self.upcase_len / 2;
-        let mut c = self.upcase_cluster;
+        let n = self.own[1] / 2;
+        let mut c = self.own[0];
         let cb = self.g.cluster_bytes();
         while pos < n {
             let byte = pos * 2;

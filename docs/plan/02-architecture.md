@@ -114,7 +114,8 @@ Notes:
 * **PCM ring in SRAM3.** The general DMA reaches SRAM3 through `0x18000000`
   (used for SD and NOR transfers by the Rockbox port). Confirm with the DAC
   channel in bring-up (01, U-DMA-1); if it fails the ring moves into the mode
-  pool.
+  pool. While the Recorder or the tape runs it is the ADC's capture ring
+  (REC-FIX, 2026-12-26).
 * **USB buffers** must be in SRAM0 until U-USB-6 shows the USB DMA can reach
   other blocks.
 

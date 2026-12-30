@@ -12,7 +12,7 @@ use orpheus_rec::Format;
 use orpheus_rec::encoder::BUF_SAMPLES;
 use orpheus_tape::deck::{Config, Deck};
 use orpheus_tape::io::{Card, Stage};
-use orpheus_tape::live::{CHUNK, Live};
+use orpheus_tape::live::{CHUNK, CHUNK_FRAMES, Live};
 
 struct VecStage(Vec<u8>);
 
@@ -89,4 +89,45 @@ fn regress_tape_hole_in_the_first_pass_is_filled_in_bounded_steps() {
     // The radio after the hole reached the card: the stage drained.
     assert_eq!(live.borrow().stage_fill() % CHUNK as u64, live.borrow().stage_fill());
     assert!(live.borrow().view().on_card > 13 * u64::from(rate), "{:?}", live.borrow().view());
+}
+
+/// The longest pause of the card (ms) without a hole: the card stands still
+/// inside a write of the ring that began right after one of the capture's
+/// halves (1,536 frames on the player), at the worst fill of the stage.
+fn bridged(stage_bytes: usize) -> u64 {
+    const HALF: usize = 1_536;
+    let cfg = Config { rate: 44_100, ..Config::default() };
+    (0..3_000)
+        .step_by(5)
+        .take_while(|ms| {
+            // Each of the fills that the halves come to.
+            (0..16).all(|warm| {
+                let mut live = Live::new(cfg, stage_bytes, CHUNK_FRAMES * 1024, 101_900);
+                let feed = |live: &mut Live| live.capture(&mut [0i16; HALF * 2], &mut |_, _| {});
+                for _ in 0..warm {
+                    feed(&mut live);
+                    while live.next_write().is_some() {
+                        live.written(true);
+                    }
+                }
+                while live.next_write().is_none() {
+                    feed(&mut live);
+                }
+                for _ in 0..ms * 44_100 / 1000 / HALF as u64 {
+                    feed(&mut live);
+                }
+                live.lost_frames() == 0
+            })
+        })
+        .last()
+        .unwrap_or(0)
+}
+
+/// The player's stage (05 §7.3.1), 48 KiB since REC-FIX (2026-12-26); before,
+/// 16 KiB.
+#[test]
+fn what_the_stage_bridges() {
+    let ms = [16, 32, 48].map(|k| bridged(k * 1024));
+    println!("{ms:?} ms with 16, 32 and 48 KiB");
+    assert!(ms[2] >= 240 && ms[2] > ms[1] && ms[1] > ms[0], "{ms:?}");
 }

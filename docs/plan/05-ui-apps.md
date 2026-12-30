@@ -1059,8 +1059,10 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   the tape's own, the capture's, the card loop's and each card step's —
   is built in place in an arena slot and polled in a frame of its own
   (the first version added 8.4 KB to the card task's `.bss` storage and
-  a 14.7 KB stack frame); the arena holds the 16 KiB capture ring, the
-  stage (the rest, ≥ 16 KiB), `Live`, `Card`, the encoder's buffers. The
+  a 14.7 KB stack frame); the capture ring is in SRAM3 (04 §5.2); the arena holds the
+  stage (the rest with the stream ring's memory: 48 KiB, which
+  bridge a pause of the card of 240 ms at 44.1 kHz; less with `voice-rec`,
+  whose capture ring is in the pool; 16 KiB and 30 ms before REC-FIX), `Live`, `Card`, the encoder's buffers. The
   UI reads the tape through the recorder's SRAM3 block (flag `TAPE`;
   `name` the song or a note's song). Developer: `tape start [format]
   [rate] [buffer]`, `tape stop|pause|resume|status|steps`. Deletes in
@@ -1142,7 +1144,8 @@ per role, defined in 06.
 * Files: `/Recordings/REC-YYYYMMDD-HHMMSS.ext` (`-2`… for a second file in
   the same second; `REC-0001.ext`… while the clock is not set). Radio tapes
   go to `/Recordings/Radio/` (§7.3.1); Recordings… lists both, newest first. The header is
-  rewritten every 10 s so a power loss costs at most 10 s.
+  rewritten every 10 s, the directory entry in between, so a power loss costs at
+  most 10 s and what waited for the card.
 * The key click is forced off while the microphone is live. Playback of other
   audio is stopped when recording starts.
 

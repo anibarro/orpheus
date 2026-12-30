@@ -6,11 +6,10 @@
 use orpheus_rec::chain::ChainConfig;
 use orpheus_rec::encoder::{BUF_SAMPLES, Format, MAX_BLOCK_BYTES, Params};
 use orpheus_rec::fake::{FakeAdc, Signal};
-use orpheus_rec::session::{Config, FILE_MAX, Session};
+use orpheus_rec::session::{CHUNK, Config, FILE_MAX, RING_BYTES, Session};
 
 /// Samples in half of `firmware::rec`'s capture ring.
-const HALF: usize = 4096;
-const RING: usize = 64 << 10;
+const HALF: usize = 3072;
 
 /// Between two steps.
 #[inline(never)]
@@ -31,19 +30,19 @@ fn main() {
         limit_ms: None,
         split_ms: None,
         file_max: FILE_MAX,
-        ring_bytes: RING,
-        chunk: 8192,
+        ring_bytes: RING_BYTES,
+        chunk: CHUNK,
         max_wait_ms: 500,
     };
-    let mut ring = vec![0u8; RING];
+    let mut ring = vec![0u8; RING_BYTES];
     // Borrowed, as in the firmware: other types are other functions.
     let (mut buf, mut scratch) = (vec![0i16; BUF_SAMPLES], vec![0u8; MAX_BLOCK_BYTES]);
-    let mut s = Session::new(cfg, 1 << 30, 0, &mut buf[..], &mut scratch[..]);
+    let mut s = Session::new(cfg, 1 << 30, &mut buf[..], &mut scratch[..]);
     s.begin(0, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
     let mut adc = FakeAdc::new(44_100, 2, Signal::Bursts { hz: 440, amp: 9000, on_ms: 150, off_ms: 90 }, 7);
     let mut half = vec![0i16; HALF];
     for n in 0..12u32 {
-        let now = u64::from(n) * 46;
+        let now = u64::from(n) * 35;
         adc.fill(&mut half);
         println!("{n} rec");
         orpheus_step_mark(n);

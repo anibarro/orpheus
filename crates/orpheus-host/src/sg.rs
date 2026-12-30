@@ -55,6 +55,32 @@ pub fn find_sg(vendors: &[&str]) -> Vec<PathBuf> {
     out
 }
 
+/// `/dev/sgN` nodes on a USB device with this vendor id, each with the
+/// block devices of the same unit (`sda`), whatever name they report.
+#[must_use]
+pub fn find_sg_usb(vid: u16) -> Vec<(PathBuf, Vec<String>)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/class/scsi_generic") else {
+        return out;
+    };
+    let want = format!("{vid:04x}");
+    for e in rd.flatten() {
+        let Ok(unit) = std::fs::canonicalize(e.path().join("device")) else { continue };
+        let ours = unit
+            .ancestors()
+            .find_map(|p| std::fs::read_to_string(p.join("idVendor")).ok())
+            .is_some_and(|v| v.trim() == want);
+        if ours {
+            let blocks = std::fs::read_dir(unit.join("block"))
+                .map(|d| d.flatten().map(|b| b.file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            out.push((Path::new("/dev").join(e.file_name()), blocks));
+        }
+    }
+    out.sort();
+    out
+}
+
 /// Send a CDB reading up to `data_in` bytes. Returns (SCSI status, data).
 pub fn command(dev: &Path, cdb: &[u8], data_in: usize) -> Result<(u8, Vec<u8>)> {
     let f = OpenOptions::new()

@@ -18,6 +18,7 @@
 extern crate std;
 
 pub mod boot;
+pub mod bootrec;
 pub mod devchan;
 pub mod fault;
 pub mod hash;
@@ -25,8 +26,12 @@ pub mod layout;
 pub mod logring;
 pub mod mailbox;
 pub mod mem;
+pub mod monitor;
+pub mod norread;
+pub mod norwrite;
 pub mod num;
 pub mod prof;
+pub mod ramtest;
 pub mod result;
 pub mod slot;
 

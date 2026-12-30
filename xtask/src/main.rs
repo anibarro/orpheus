@@ -27,6 +27,7 @@ mod pagelink;
 mod perblock;
 mod perstep;
 mod profile;
+mod release;
 mod resident;
 mod rules;
 mod sanitize;
@@ -66,6 +67,18 @@ usage: cargo xtask <command> [options]
                                    build a fixed-address ATS2851 ELF and flat RAM image
   bt-controller --xip-image --flash-base ADDRESS --flash-bytes BYTES --ram-base ADDRESS --ram-bytes BYTES
                                    build an ATS2851 flash image with a writable SRAM segment
+  backup-tool [--target TRIPLE]    the stand-alone Linux program that saves a
+                                   player's flash through the boot ROM
+                                   (crates/orpheus-backup; never writes the player),
+                                   and orpheus-ramtest: two tests from RAM
+  install-release                  the files the Install page loads, with their
+                                   manifest, into target/orpheus/site/release/
+                                   (after site, wasm and build)
+  install-files                    what an install needs besides the firmware
+                                   (reader, two writers, stage 1, stage 2)
+                                   in target/orpheus/install/; writes no player
+  boot-emu                         run those files on an emulated Cortex-M4 with
+                                   a simulated flash (needs `pip install unicorn`)
   size [--check] [--bin NAME] [--elf PATH]
                                    size report; --check enforces budgets.toml
   stack [--check] [--top N] [--root PATTERN] [--elf PATH]
@@ -194,6 +207,10 @@ fn main() -> ExitCode {
         "build" => build::cmd_build(&mut args),
         "bringup" => build::cmd_bringup(&mut args),
         "bt-controller" => bt_controller::cmd(&mut args),
+        "install-files" => build::cmd_install_files(&mut args),
+        "install-release" => release::cmd(&mut args),
+        "boot-emu" => build::cmd_boot_emu(&mut args),
+        "backup-tool" => build::cmd_backup_tool(&mut args),
         "pagelink" => pagelink::cmd(&mut args),
         "check-resident" => resident::cmd(&mut args),
         "size" => size::cmd(&mut args),

@@ -110,8 +110,8 @@ Rising volume by ear. With Bluetooth headphones connected: is it heard there
 ## Item 4: Steps' Month tab (2026-12-30)
 
 Thirty bars, Up/Down choose a day, its date, count and distance below. The
-history holds 30 days (120 B more on the card and in RAM: see the numbers at
-the end); the file is the old 68 bytes and 96 more behind them, so either
+history holds 30 days (96 B more on the card, 68 B more in SRAM3, taken from the
+trace ring); the file is the old 68 bytes and 96 more behind them, so either
 firmware reads the other's (`the_seven_day_file_reads_both_ways`, and the
 adversarial tests over both parts).
 
@@ -195,3 +195,23 @@ Russian (39 KB, no font work), then Japanese with its subset (about 60 KB);
 the whole font for names apart, in the resources region, as it needs a way to
 install it. Before any of it: 581 and 632 texts to translate, and a reader of
 each language to check them.
+
+## Figures of items 4 to 6 with next-image 2b1a9c12 merged (2026-12-30)
+
+| | Item 3 (before the merge) | Now, both together |
+|---|---|---|
+| Resident | 60,332 B | 60,420 B of 61,440 |
+| `.bss` | 141,540 B | 141,644 B |
+| Room for code | 57,628 B | 48,870 B |
+| Common pages free | 7 | 5 |
+| Rodata window free | 142 KB | 132,637 B |
+| Stack margin | 10,628 B | 10,012 B |
+| Banks `system`, `lists`, `pictures` | pictures 68,614 B | 54,990, 58,048, 70,054 B |
+
+The difference holds next-image's own work too; it was not measured apart.
+The move of the old settings at the start first landed in the UI task's poll
+(+1.2 KB, 312 B over `idle-home`'s lines, no build); it is polled in a
+function of its own now (556 B).
+
+`settings_mount` fuzzed for 60 s (68,735 runs, no finding); it uses 16 keys,
+so a full index is covered by `full_index_before_full_sector` only.

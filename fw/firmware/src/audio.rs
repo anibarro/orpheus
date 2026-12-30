@@ -4363,22 +4363,9 @@ pub(crate) async fn rest_or_work() {
 /// (its state stays in the server; playback may take the arena). Each step
 /// spins the card (the RT executor does not yield inside it), so a rest
 /// ([`rest`]) follows each: thread mode (UI, USB) keeps half of the CPU.
-///
-/// The index of a small folder that the screen waits for (`Server::unshown`)
-/// is built here too, right after the request: other requests stop it only
-/// after [`UNSHOWN_US`], and then the listing shows in on-disk order.
 async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &mut [u8]) {
     job(at::INDEX);
-    build_steps(vol, srv, arena).await;
-    srv.show_unshown();
-}
-
-/// So long may the index of a small folder keep other requests waiting.
-const UNSHOWN_US: u32 = 200_000;
-
-async fn build_steps(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &mut [u8]) {
     let mode = Mode::Write { alt: false };
-    let from = now32();
     for f in srv.orphans().into_iter().flatten() {
         media::with_io(vol, mode, |io| {
             let _ = orpheus_index::Storage::remove(&mut io.store(), f);
@@ -4395,7 +4382,7 @@ async fn build_steps(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
     let Some(b) = srv.resume_build(media::index_scratch(arena)) else { return };
     let mut b = Some(b);
     loop {
-        if work_waiting() && !(srv.unshown() && now32().wrapping_sub(from) < UNSHOWN_US) {
+        if work_waiting() {
             break;
         }
         let p = poll_fn(|cx| {
@@ -4445,6 +4432,51 @@ async fn build_steps(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
             break;
         }
         rest().await;
+    }
+}
+
+/// So long may the index of a small folder keep other requests waiting.
+const UNSHOWN_US: u32 = 200_000;
+
+/// The index of a small folder whose listing the screen waits for
+/// (`Server::unshown`), right after that request. On the second pair of
+/// scratch files: a background build may be suspended on the first. Other
+/// requests stop it only after [`UNSHOWN_US`]; then the listing shows in
+/// on-disk order.
+async fn build_small(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &mut [u8]) {
+    job(at::INDEX);
+    let mode = Mode::Write { alt: true };
+    let from = now32();
+    let mut h = Handles::new();
+    // In this future, not on the stack (840 bytes).
+    let mut e = DirEntry::new();
+    let mut done = None;
+    if let Some((f, start, mut b)) = srv.small_build(media::index_scratch(arena)) {
+        orpheus_index::card::make_dirs(vol, f, None).await;
+        let mut cur = start;
+        while !work_waiting() || now32().wrapping_sub(from) < UNSHOWN_US {
+            let p = poll_fn(|cx| {
+                let io = CardIo::new(vol, cx, &mut h, mode);
+                Poll::Ready(media::build_step(&io, &mut b, start, &mut cur, &mut e))
+            })
+            .await;
+            rest().await;
+            match p {
+                Some(Progress::Done(ix)) => done = Some(ix),
+                Some(_) => continue,
+                None => {}
+            }
+            break;
+        }
+    }
+    poll_fn(|cx| {
+        let _ = CardIo::new(vol, cx, &mut h, mode).close_all();
+        Poll::Ready(())
+    })
+    .await;
+    match done {
+        Some(ix) => srv.small_done(vol, ix, &mut e).await,
+        None => srv.show_unshown(),
     }
 }
 
@@ -5248,7 +5280,7 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 job(at::REQUEST);
                 if Apart(srv.serve(vol, r, arena, true)).await {
                     if srv.unshown() {
-                        Apart(build_slot(vol, srv, arena)).await;
+                        Apart(build_small(vol, srv, arena)).await;
                     }
                     continue;
                 }

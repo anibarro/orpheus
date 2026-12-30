@@ -39,7 +39,7 @@ use orpheus_img::scale::Layout;
 use orpheus_img::thumb::{THUMBS, TURNS, ThumbKey, ThumbMeta, from_view};
 use orpheus_img::{Fit, Info, Orient, Placement, Scaler, Target, exif, wall};
 
-use crate::audio::{Ring, boost};
+use crate::audio::{Ring, boost, now32};
 use crate::media::{self, PicJob, Vol};
 use crate::pictures::{
     CardFile, STRIDE, Stop, cached_meta, carve_u16, carve_u32, decoder_in, file_key, frame_buffer, job_box,
@@ -367,7 +367,7 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
     };
     let Some(dec) = decoder_in(rest) else { return large };
     dec.set_marks(marks);
-    let mut t0 = now32();
+    let t0 = now32();
     let r = run(vol, ring, &mut file, dec, &mut sink, ui_cancelled, u64::MAX).await;
     let took = now32().wrapping_sub(t0);
     let lay = sink.layout();
@@ -387,9 +387,8 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
         set_turns(vol, &key, quarter).await;
     }
     if took >= SLOW_US && p.fit == Fit::Contain {
-        t0 = now32();
         thumb_of_view(vol, arena, &key, i, &*fb, (x, y), lay).await;
-        self::rest(&mut t0).await;
+        crate::audio::rest().await;
     }
     let stored = j.req.keep && keep(vol, fb).await;
     PicState::Shown(PicInfo { sideways: i.orient.swap, turns: quarter, stored, ..pic_info(i) })

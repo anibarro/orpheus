@@ -3,8 +3,9 @@
 
 use anyhow::{Context, Result, bail};
 use orpheus_host::native::nor;
+use orpheus_proto::bootrec;
 use orpheus_proto::hash::{crc32, sum32};
-use orpheus_proto::layout::{NOR_SIZE, SECTOR, STAGE2_MAGIC, dual, full};
+use orpheus_proto::layout::{NOR_SIZE, SECTOR, dual, full};
 use orpheus_proto::slot::{LAYOUT_DUAL, LAYOUT_FULL, SlotHeader};
 
 use super::{backup_verify, to_ymon};
@@ -124,8 +125,7 @@ pub fn cmd_install_full(args: &mut Args) -> Result<String> {
         );
     }
     // Stage 2 must be the one that tries the full-layout slots.
-    let b = crate::build::build_fw("stage2", "stage2", true, None)?;
-    let (s2, _) = crate::build::flatten(&b.elf)?;
+    let s2 = crate::build::stage2()?;
     let payload = norprog_payload()?;
     let mut d = to_ymon()?;
     let (cur, _) = nor::read(&mut d, dual::STAGE2, s2.len())?;
@@ -324,7 +324,7 @@ pub fn describe_boot(mb: &orpheus_proto::mailbox::Mailbox) -> String {
 }
 
 fn nor_payloads<'a>(ymon: &'a [u8], nordump: &'a [u8], norprog: &'a [u8]) -> orpheus_host::nor::Payloads<'a> {
-    orpheus_host::nor::Payloads { ymon, nordump, norprog, norprog0: None }
+    orpheus_host::nor::Payloads::Ymon { ymon, nordump, norprog, norprog0: None }
 }
 
 /// `switch-slot`: make stage 2 start the other full-layout slot (at most
@@ -340,16 +340,7 @@ pub fn cmd_switch_slot() -> Result<String> {
 }
 
 pub fn cmd_install_stage2(_args: &mut Args) -> Result<String> {
-    let b = crate::build::build_fw("stage2", "stage2", true, None)?;
-    let (img, base) = crate::build::flatten(&b.elf)?;
-    if base != orpheus_proto::layout::STAGE2_LOAD {
-        bail!("stage 2 links at {base:#x}, expected 0x102400");
-    }
-    if img.len() > dual::STAGE2_MAX as usize
-        || u32::from_le_bytes([img[0], img[1], img[2], img[3]]) != STAGE2_MAGIC
-    {
-        bail!("stage 2 image invalid ({} bytes)", img.len());
-    }
+    let img = crate::build::stage2()?;
     backup_verify()?;
     let mut d = to_ymon()?;
     let (cur, _) = nor::read(&mut d, dual::BOOT_SECTOR, 0x1000)?;
@@ -370,20 +361,6 @@ pub fn cmd_install_stage2(_args: &mut Args) -> Result<String> {
         "stage 2 ({} bytes) installed at 0x7DF400; previous one saved in local/stage2-previous.bin",
         img.len()
     ))
-}
-
-/// Length of a type `0xA5` boot record (stage 1, NOR `0x000..0x200`).
-const BOOT_RECORD: usize = 512;
-
-/// The checksum the mask ROM wants in a boot record's first halfword.
-fn boot_record_sum(rec: &[u8]) -> u16 {
-    rec[2..BOOT_RECORD]
-        .chunks_exact(2)
-        .fold(0x1234u16, |s, h| s.wrapping_add(u16::from_le_bytes([h[0], h[1]])))
-}
-
-fn is_boot_record(rec: &[u8]) -> bool {
-    rec.len() >= BOOT_RECORD && rec[2] == 0xA5 && u16::from_le_bytes([rec[0], rec[1]]) == boot_record_sum(rec)
 }
 
 /// The two sectors `install-boot` writes.
@@ -411,13 +388,12 @@ fn plan_boot(
     if [cur, backup, descrambled].iter().any(|c| c.len() != NOR_SIZE as usize) {
         bail!("not a whole-chip image");
     }
-    if !is_boot_record(descrambled) {
+    if !bootrec::valid(descrambled) {
         bail!("the descrambled backup does not start with a valid boot record");
     }
-    if stage1.len() <= 16 || stage1.len() > BOOT_RECORD || stage1[..16].iter().any(|&b| b != 0) {
-        bail!("stage 1 image invalid ({} bytes)", stage1.len());
-    }
-    if stage2.len() > dual::STAGE2_MAX as usize || stage2.get(..4) != Some(&STAGE2_MAGIC.to_le_bytes()[..]) {
+    let record = bootrec::pack(stage1).filter(|_| stage1[..16].iter().all(|&b| b == 0));
+    let Some(record) = record else { bail!("stage 1 image invalid ({} bytes)", stage1.len()) };
+    if !bootrec::stage2_ok(stage2) {
         bail!("stage 2 image invalid ({} bytes)", stage2.len());
     }
     for a in (SECTOR..full::FREE_END).step_by(sector) {
@@ -430,11 +406,7 @@ fn plan_boot(
     boot[..0x400].copy_from_slice(&descrambled[..0x400]);
     boot[0x400..0x400 + stage2.len()].copy_from_slice(stage2);
     let mut sector0 = backup[..sector].to_vec();
-    sector0[..BOOT_RECORD].fill(0);
-    sector0[..stage1.len()].copy_from_slice(stage1);
-    sector0[2..4].copy_from_slice(&[0xA5, 0x01]);
-    let sum = boot_record_sum(&sector0);
-    sector0[..2].copy_from_slice(&sum.to_le_bytes());
+    sector0[..bootrec::LEN].copy_from_slice(&record);
     Ok(BootSectors { boot, sector0 })
 }
 
@@ -454,11 +426,7 @@ pub fn cmd_install_boot(args: &mut Args) -> Result<String> {
         .context("read stage 1 (`make ym03boot1.raw` in the companion repository's payloads/)")?;
     std::fs::metadata(orpheus_host::adfu::payload_path("norprog0.bin"))
         .context("the sector-0 payload is missing")?;
-    let b = crate::build::build_fw("stage2", "stage2", true, None)?;
-    let (stage2, base) = crate::build::flatten(&b.elf)?;
-    if base != orpheus_proto::layout::STAGE2_LOAD {
-        bail!("stage 2 links at {base:#x}, expected 0x102400");
-    }
+    let stage2 = crate::build::stage2()?;
     let payload = norprog_payload()?;
     let mut d = to_ymon()?;
     let (cur, jedec) = nor::read(&mut d, 0, NOR_SIZE as usize)?;
@@ -478,11 +446,8 @@ pub fn cmd_install_boot(args: &mut Args) -> Result<String> {
 /// `--adfu` sets the mailbox ADFU word first.
 pub fn cmd_stage2_ramtest(args: &mut Args) -> Result<String> {
     let adfu = args.flag("adfu");
-    let b = crate::build::build_fw("stage2", "stage2", true, None)?;
-    let (img, base) = crate::build::flatten(&b.elf)?;
-    if base != orpheus_proto::layout::STAGE2_LOAD || img.len() > 1024 {
-        bail!("stage 2 image invalid");
-    }
+    let img = crate::build::stage2()?;
+    let base = orpheus_proto::layout::STAGE2_LOAD;
     let mut d = to_ymon()?;
     let mut mb = orpheus_proto::mailbox::Mailbox::default();
     if adfu {
@@ -516,18 +481,16 @@ mod boot_tests {
         let mut raw: Vec<u8> = (0..NOR_SIZE).map(|i| (i ^ (i >> 9)) as u8).collect();
         raw[dual::BOOT_SECTOR as usize..full::FREE_END as usize].fill(0xFF);
         let mut plain = vec![0x5A; NOR_SIZE as usize];
-        plain[2] = 0xA5;
-        let sum = boot_record_sum(&plain);
-        plain[..2].copy_from_slice(&sum.to_le_bytes());
+        plain[..bootrec::LEN].copy_from_slice(&bootrec::pack(&[0x5A; bootrec::LEN]).unwrap());
         (raw, plain)
     }
 
     fn stages() -> (Vec<u8>, Vec<u8>) {
         let mut s1 = vec![0u8; 304];
         s1[16..].fill(0x47);
-        let mut s2 = STAGE2_MAGIC.to_le_bytes().to_vec();
+        let mut s2 = orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes().to_vec();
         s2.resize(900, 0x33);
-        (s1, s2)
+        (s1, bootrec::seal_stage2(&s2).unwrap().to_vec())
     }
 
     /// 2026-12-22: no command could install the boot stages on a player
@@ -538,7 +501,7 @@ mod boot_tests {
         let (raw, plain) = chip();
         let (s1, s2) = stages();
         let p = plan_boot(&raw, &raw, &plain, &s1, &s2).unwrap();
-        assert!(is_boot_record(&p.sector0));
+        assert!(bootrec::valid(&p.sector0));
         assert_eq!(p.sector0[4..16], [0; 12]);
         assert_eq!(p.sector0[16..304], s1[16..]);
         assert_eq!(p.sector0[304..512], [0; 208]);
@@ -547,7 +510,7 @@ mod boot_tests {
         // What `install-stage2` checks before it replaces stage 2 later.
         assert_eq!(p.boot[2], 0xA5);
         assert_eq!(p.boot[0x400..0x400 + s2.len()], s2);
-        assert!(p.boot[0x400 + s2.len()..].iter().all(|&b| b == 0xFF));
+        assert!(p.boot[0x400 + 900..].iter().all(|&b| b == 0xFF));
         assert_eq!((p.boot.len(), p.sector0.len()), (4096, 4096));
     }
 

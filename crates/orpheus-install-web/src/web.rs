@@ -118,19 +118,19 @@ fn reporter(f: &Function) -> impl FnMut(&str, u64, u64) + '_ {
 }
 
 struct Blobs {
-    ymon: Vec<u8>,
-    nordump: Vec<u8>,
-    norprog: Vec<u8>,
-    norprog0: Option<Vec<u8>>,
+    monitor: Vec<u8>,
+    norread: Vec<u8>,
+    norwrite: Vec<u8>,
+    norwrite0: Option<Vec<u8>>,
 }
 
 impl Blobs {
     fn payloads(&self) -> Payloads<'_> {
-        Payloads {
-            ymon: &self.ymon,
-            nordump: &self.nordump,
-            norprog: &self.norprog,
-            norprog0: self.norprog0.as_deref(),
+        Payloads::Rom {
+            monitor: Some(&self.monitor),
+            norread: &self.norread,
+            norwrite: &self.norwrite,
+            norwrite0: self.norwrite0.as_deref(),
         }
     }
 }
@@ -195,11 +195,11 @@ pub async fn reboot(usb: Usb, target: u16) {
 #[wasm_bindgen]
 pub async fn backup(
     usb: Usb,
-    ymon: Vec<u8>,
-    nordump: Vec<u8>,
+    monitor: Vec<u8>,
+    norread: Vec<u8>,
     progress: Function,
 ) -> Result<Vec<u8>, JsValue> {
-    let b = Blobs { ymon, nordump, norprog: Vec::new(), norprog0: None };
+    let b = Blobs { monitor, norread, norwrite: Vec::new(), norwrite0: None };
     let mut d = Link::new(Js(usb));
     flows::backup(&mut d, &b.payloads(), &mut reporter(&progress)).await.map_err(to_js)
 }
@@ -210,10 +210,10 @@ pub async fn backup(
 #[allow(clippy::too_many_arguments)]
 pub async fn first_install(
     usb: Usb,
-    ymon: Vec<u8>,
-    nordump: Vec<u8>,
-    norprog: Vec<u8>,
-    norprog0: Vec<u8>,
+    monitor: Vec<u8>,
+    norread: Vec<u8>,
+    norwrite: Vec<u8>,
+    norwrite0: Vec<u8>,
     backup: Vec<u8>,
     ofw_file: Vec<u8>,
     stage2: Vec<u8>,
@@ -221,7 +221,7 @@ pub async fn first_install(
     confirmed: bool,
     progress: Function,
 ) -> Result<(), JsValue> {
-    let b = Blobs { ymon, nordump, norprog, norprog0: Some(norprog0) };
+    let b = Blobs { monitor, norread, norwrite, norwrite0: Some(norwrite0) };
     let permit = Sector0Permit::new(&backup, confirmed)
         .ok_or_else(|| to_js(anyhow!("the boot-record step needs the backup and your confirmation")))?;
     devchan::check_file(&ofw_file).map_err(to_js)?;
@@ -237,15 +237,15 @@ pub async fn first_install(
 #[allow(clippy::too_many_arguments)]
 pub async fn restore(
     usb: Usb,
-    ymon: Vec<u8>,
-    nordump: Vec<u8>,
-    norprog: Vec<u8>,
-    norprog0: Vec<u8>,
+    monitor: Vec<u8>,
+    norread: Vec<u8>,
+    norwrite: Vec<u8>,
+    norwrite0: Vec<u8>,
     backup: Vec<u8>,
     confirmed: bool,
     progress: Function,
 ) -> Result<u32, JsValue> {
-    let b = Blobs { ymon, nordump, norprog, norprog0: Some(norprog0) };
+    let b = Blobs { monitor, norread, norwrite, norwrite0: Some(norwrite0) };
     let permit = Sector0Permit::new(&backup, confirmed)
         .ok_or_else(|| to_js(anyhow!("restoring the boot record needs the backup and your confirmation")))?;
     let mut d = Link::new(Js(usb));
@@ -254,16 +254,21 @@ pub async fn restore(
 
 /// Recovery: the two slots as JSON.
 #[wasm_bindgen]
-pub async fn slots(usb: Usb, ymon: Vec<u8>, nordump: Vec<u8>) -> Result<String, JsValue> {
-    let b = Blobs { ymon, nordump, norprog: Vec::new(), norprog0: None };
+pub async fn slots(usb: Usb, monitor: Vec<u8>, norread: Vec<u8>) -> Result<String, JsValue> {
+    let b = Blobs { monitor, norread, norwrite: Vec::new(), norwrite0: None };
     let mut d = Link::new(Js(usb));
     flows::slots(&mut d, &b.payloads()).await.map(|s| json::slots(&s)).map_err(to_js)
 }
 
 /// Recovery: start the other slot next.
 #[wasm_bindgen(js_name = switchSlot)]
-pub async fn switch_slot(usb: Usb, ymon: Vec<u8>, nordump: Vec<u8>, norprog: Vec<u8>) -> Result<(), JsValue> {
-    let b = Blobs { ymon, nordump, norprog, norprog0: None };
+pub async fn switch_slot(
+    usb: Usb,
+    monitor: Vec<u8>,
+    norread: Vec<u8>,
+    norwrite: Vec<u8>,
+) -> Result<(), JsValue> {
+    let b = Blobs { monitor, norread, norwrite, norwrite0: None };
     let mut d = Link::new(Js(usb));
     flows::switch_slot(&mut d, &b.payloads()).await.map_err(to_js)
 }
@@ -272,21 +277,21 @@ pub async fn switch_slot(usb: Usb, ymon: Vec<u8>, nordump: Vec<u8>, norprog: Vec
 #[wasm_bindgen]
 pub async fn reinstall(
     usb: Usb,
-    ymon: Vec<u8>,
-    nordump: Vec<u8>,
-    norprog: Vec<u8>,
+    monitor: Vec<u8>,
+    norread: Vec<u8>,
+    norwrite: Vec<u8>,
     ofw_file: Vec<u8>,
     progress: Function,
 ) -> Result<(), JsValue> {
     devchan::check_file(&ofw_file).map_err(to_js)?;
-    let b = Blobs { ymon, nordump, norprog, norprog0: None };
+    let b = Blobs { monitor, norread, norwrite, norwrite0: None };
     let mut d = Link::new(Js(usb));
     flows::reinstall(&mut d, &b.payloads(), &ofw_file[ofw::HEADER_SIZE..], &mut reporter(&progress))
         .await
         .map_err(to_js)
 }
 
-/// Leave USB recovery: reset through ymon or the ROM.
+/// Leave USB recovery: reset through the monitor or the ROM.
 #[wasm_bindgen(js_name = resetPlayer)]
 pub async fn reset_player(usb: Usb) {
     let mut d = Link::new(Js(usb));
@@ -387,19 +392,20 @@ impl MockDevice {
     pub fn to_recovery(&mut self) {
         self.m.mode = mock::Mode::Adfu;
         self.m.ymon = false;
+        self.m.monitor = false;
     }
 }
 
 /// Stand-ins for the payloads the simulated player accepts:
-/// "ymon", "nordump", "norprog", "norprog0".
+/// "monitor", "norread", "norwrite", "norwrite0".
 #[wasm_bindgen(js_name = mockPayload)]
 #[must_use]
 pub fn mock_payload(kind: &str) -> Vec<u8> {
     mock::payload(match kind {
-        "ymon" => mock::TAG_YMON,
-        "nordump" => mock::TAG_NORDUMP,
-        "norprog0" => mock::TAG_NORPROG0,
-        _ => mock::TAG_NORPROG,
+        "monitor" => mock::TAG_MONITOR,
+        "norread" => mock::TAG_NORREAD,
+        "norwrite0" => mock::TAG_NORWRITE0,
+        _ => mock::TAG_NORWRITE,
     })
 }
 
@@ -418,13 +424,5 @@ pub fn mock_ofw(seed: u8, version: &str) -> Vec<u8> {
 #[wasm_bindgen(js_name = mockStage)]
 #[must_use]
 pub fn mock_stage(which: u8) -> Vec<u8> {
-    if which == 1 {
-        let mut s = vec![0x11u8; flows::STAGE1_LEN];
-        s[2] = 0xA5;
-        s
-    } else {
-        let mut s = orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes().to_vec();
-        s.resize(700, 0x5A);
-        s
-    }
+    if which == 1 { mock::stage1() } else { mock::stage2() }
 }

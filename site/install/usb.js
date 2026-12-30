@@ -2,7 +2,7 @@
 // WebAssembly module (`orpheus-install-web`) calls for every transfer. It
 // wraps a WebUSB `USBDevice` — the player, or the simulated one in
 // mockusb.js — and implements `orpheus_host::transport::Transport`:
-// bulk transfers on interface 0 for the boot ROM's ADFU mode and ymon,
+// bulk transfers on interface 0 for the boot ROM's ADFU mode and the RAM monitor,
 // vendor control transfers for Orpheus's developer channel.
 
 export const ADFU = { vendorId: 0x10d6, productId: 0x10d6 };

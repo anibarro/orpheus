@@ -1,4 +1,5 @@
-//! Boot ROM ADFU mode and the `ymon` RAM monitor (port of `yoton.py`).
+//! Boot ROM ADFU mode and the `ymon` RAM monitor (port of `yoton.py`), and
+//! this repository's own monitor (`fw/payloads/monitor`).
 //!
 //! Both answer CBWs whose CDB is `cd` + `sub` (LE32) + `len` (LE32) +
 //! `addr` (LE32). The ROM implements `0x13` write RAM, `0x93` read RAM (not
@@ -13,6 +14,7 @@ use std::fmt;
 
 use anyhow::{Result, anyhow, bail};
 use orpheus_proto::mem::{YMON_ARGS, YMON_BASE, YMON_PAYLOAD};
+use orpheus_proto::monitor;
 
 use crate::bot;
 use crate::transport::Transport;
@@ -31,11 +33,16 @@ pub const SUB_PING: u32 = 0x7E;
 pub const CDB_RESET: u8 = 0xB0;
 
 const T_MS: u32 = 5000;
+/// The longest a payload may work under the monitor: 64 KiB erased and
+/// written takes a few seconds on a slow chip.
+const RUN_MS: u32 = 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Rom,
     Ymon,
+    /// This repository's monitor (`orpheus_proto::monitor`).
+    Monitor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,11 +91,19 @@ pub fn cdb(sub: u32, len: u32, addr: u32) -> [u8; 16] {
 /// The ROM/ymon protocol over a transport.
 pub struct Link<T: Transport> {
     pub t: T,
+    /// This repository's monitor answered last ([`Self::mode`]).
+    pub monitor: bool,
 }
 
 impl<T: Transport> Link<T> {
     pub fn new(t: T) -> Self {
-        Self { t }
+        Self { t, monitor: false }
+    }
+
+    /// Bytes per RAM write and read command. The ROM takes 0x200 per write;
+    /// 0x1000 per read is a size it is known to serve.
+    pub(crate) fn steps(&self) -> (usize, usize) {
+        if self.monitor { (0x4000, 0x4000) } else { (0x200, 0x1000) }
     }
 
     /// Raw command; returns (CSW status, data).
@@ -122,7 +137,10 @@ impl<T: Transport> Link<T> {
 
     /// Which program answers: the ROM or ymon. `None` if neither responds.
     pub async fn mode(&mut self) -> Option<Mode> {
-        match self.xfer(SUB_PING, 16, 0, None, 16, 800).await {
+        let r = self.xfer(SUB_PING, 16, 0, None, 16, 800).await;
+        self.monitor = matches!(&r, Ok((0, d)) if d.get(..4) == Some(&monitor::PING_MAGIC.to_le_bytes()));
+        match r {
+            Ok(_) if self.monitor => Some(Mode::Monitor),
             Ok((0, d)) if d.get(..4) == Some(b"YMON") => Some(Mode::Ymon),
             Ok((1 | 2, _)) => Some(Mode::Rom),
             Ok(_) | Err(_) => None,
@@ -154,7 +172,7 @@ impl<T: Transport> Link<T> {
     }
 
     pub async fn write(&mut self, addr: u32, data: &[u8]) -> Result<()> {
-        self.write_step(addr, data, 0x200).await
+        self.write_step(addr, data, self.steps().0).await
     }
 
     pub async fn write_u32(&mut self, addr: u32, v: u32) -> Result<()> {
@@ -187,6 +205,7 @@ impl<T: Transport> Link<T> {
         match self.mode().await {
             Some(Mode::Ymon) => return Ok(()),
             Some(Mode::Rom) => {}
+            Some(Mode::Monitor) => bail!("the installer's monitor runs, not ymon: reset the player"),
             None => bail!("ADFU device does not answer (neither ROM nor ymon)"),
         }
         self.write_verify(YMON_BASE, ymon, 0x200).await.map_err(|e| anyhow!("upload ymon: {e:#}"))?;
@@ -196,6 +215,41 @@ impl<T: Transport> Link<T> {
             bail!("ymon did not start");
         }
         Ok(())
+    }
+
+    /// Make sure this repository's monitor runs: upload `image` if the ROM
+    /// answers. From then on the player stays on the bus while payloads run.
+    pub async fn ensure_monitor(&mut self, image: &[u8]) -> Result<()> {
+        match self.mode().await {
+            Some(Mode::Monitor) => return Ok(()),
+            Some(Mode::Rom) => {}
+            Some(Mode::Ymon) => bail!("another tool's monitor is running: reset the player and start again"),
+            None => bail!("the player's recovery mode does not answer"),
+        }
+        if image.is_empty() || image.len() > (monitor::LOAD_END - monitor::BASE) as usize {
+            bail!("the monitor's image has {} bytes", image.len());
+        }
+        self.write_verify(monitor::BASE, image, 0x200)
+            .await
+            .map_err(|e| anyhow!("load the monitor: {e:#}"))?;
+        self.jump(monitor::BASE).await?;
+        self.t.sleep_ms(50).await;
+        if self.mode().await != Some(Mode::Monitor) {
+            bail!("the installer's monitor did not start; reset the player and try again");
+        }
+        Ok(())
+    }
+
+    /// Let the monitor run the payload at [`monitor::ENTRY`] to its end.
+    pub async fn run_payload(&mut self) -> Result<()> {
+        let (st, _) = self.xfer(monitor::SUB_RUN, 0, monitor::ENTRY, None, 0, RUN_MS).await?;
+        if st == monitor::OK {
+            return Ok(());
+        }
+        let (_, d) =
+            self.xfer(SUB_PING, monitor::PING_LEN, 0, None, monitor::PING_LEN as usize, T_MS).await?;
+        let w = |i: usize| d.get(i..i + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        bail!("the program in the player's memory failed (status {st}, cfsr {:#x}, pc {:#x})", w(8), w(12))
     }
 
     pub async fn exec_state(&mut self) -> Result<ExecState> {

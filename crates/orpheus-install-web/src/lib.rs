@@ -1,6 +1,6 @@
 //! The browser installer (WEB-3, docs/plan/09-docs-website.md §5).
 //!
-//! `orpheus-host`'s protocols and flows — ADFU, ymon, the NOR payloads,
+//! `orpheus-host`'s protocols and flows — ADFU, the RAM monitor, the NOR payloads,
 //! the developer channel, backup, first install, update, restore,
 //! recovery — compiled to WebAssembly and run over the page's WebUSB
 //! transport (`site/install/usb.js`, a [`orpheus_host::transport::Transport`]

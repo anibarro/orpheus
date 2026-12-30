@@ -46,6 +46,10 @@ pub const HALF_FRAMES: u64 = 1536;
 /// `budgets.toml [hil]` and `[soak]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Budget {
+    /// Volume 0, and [`Action::sounds`] left out: a run on a player with
+    /// headphones that may be on somebody's ears, in a room that is not to
+    /// be recorded. Not in the file: `--with-sound` clears it.
+    pub silent: bool,
     pub stack_free_min: u32,
     pub sample_every_s: u64,
     pub loads_per_s_max: f64,
@@ -83,6 +87,7 @@ impl Budget {
         };
         let u = |k: &str| -> Result<u64> { Ok(u64::try_from(int(s, k)?)?) };
         Ok(Budget {
+            silent: false,
             stack_free_min: u32::try_from(int(hil, "stack_free_min_bytes")?)?,
             sample_every_s: u("sample_every_s")?.max(1),
             loads_per_s_max: flt("loads_per_s_max")?,
@@ -417,6 +422,16 @@ impl Action {
             "personality" => Action::Personality(n(0)?),
             _ => bail!("unknown soak action `{line}`"),
         })
+    }
+
+    /// Left out of a silent run. The volume keys leave volume 0, the radio
+    /// has a level of its own, and without the radio Record takes the
+    /// microphone.
+    pub fn sounds(&self) -> bool {
+        matches!(
+            self.kind(),
+            "volume" | "radio-on" | "radio-off" | "radio-seek" | "radio-scan" | "radio-keys" | "record"
+        )
     }
 
     /// Underruns are allowed for a while after it (seeks, track and source
@@ -2016,8 +2031,31 @@ impl Ctx {
     }
 
     /// Run one action (sampling while it lasts).
+    /// The player's own volume to 0 with its keys (`vol 0` sets the DAC only,
+    /// until something sets the volume again); read back, or no run. In the
+    /// test session: the restart at the end brings the stored one back.
+    fn hush(&mut self, rig: &mut dyn Rig) -> Result<()> {
+        for _ in 0..40 {
+            match self.cmd(rig, "fm status", "^fm status", 2000)? {
+                Some(r) if r.contains(" vol=0 ") => {
+                    log("   silent: volume 0, no radio, no recording");
+                    return Ok(());
+                }
+                Some(_) => {
+                    self.keys(rig, &[Step::Tap(Key::VolDown, 1)])?;
+                }
+                None => {}
+            }
+        }
+        bail!("the volume did not go to 0: no silent run (--with-sound for the other)")
+    }
+
     pub fn run(&mut self, rig: &mut dyn Rig, a: &Action) -> Result<()> {
         self.kind = a.kind();
+        if self.b.silent && a.sounds() {
+            self.skip("a silent run");
+            return Ok(());
+        }
         let t0 = rig.wall_ms();
         let mut disrupted = a.disrupts();
         match a {
@@ -2459,6 +2497,9 @@ fn new_ctx(rig: &mut dyn Rig, b: &Budget, caps: Caps, homes: &[Vec<u16>], stress
     c.image = player::image(rig);
     c.stress = stress;
     c.next_sample = rig.wall_ms();
+    if b.silent {
+        c.hush(rig)?;
+    }
     Ok(c)
 }
 
@@ -3360,8 +3401,9 @@ fn history_row(r: &Report<'_>, stamp: &str) -> Result<Option<String>> {
 
 pub const HELP: &str = "\
 cargo xtask dev soak <scenario> [--hours H | --minutes M] [--seed N] [--sim] [--report DIR]
-                     [--setup] [--battery] [--music DIR]... [--no-minimise] [--max-replays R]
-cargo xtask dev soak --replay FILE [--sim]
+                     [--setup] [--battery] [--music DIR]... [--no-minimise] [--max-replays R] [--with-sound]
+cargo xtask dev soak --replay FILE [--sim] [--with-sound]
+On the player at volume 0, without the radio and recordings, unless --with-sound.
 cargo xtask dev soak --list
   scenarios: music, radio, browse-while-playing, settings-churn, mixed, stress";
 
@@ -3491,8 +3533,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         print!("{t}");
         return Ok(format!("{} scenarios", Scenario::ALL.len()));
     }
-    let b = Budget::load()?;
     let sim = args.flag("sim");
+    // The simulator's sound is nobody's.
+    let b = Budget { silent: !args.flag("with-sound") && !sim, ..Budget::load()? };
     let homes = super::suite::home_frames("")?;
     let mut usb;
     let mut simr;
@@ -3575,6 +3618,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             log(&format!("   upload {remote} ({} bytes)", data.len()));
             rig.put(&remote, &data)?;
         }
+    }
+    if b.silent && scenario == Scenario::Radio {
+        bail!("`radio` is heard: --with-sound, with nobody's ears on the headphones");
     }
     let c = Config {
         scenario,
@@ -3731,6 +3777,28 @@ mod tests {
 
     fn budget() -> Budget {
         Budget::load().unwrap()
+    }
+
+    /// A silent run (the player's default) neither sounds nor listens, also
+    /// when a file is replayed.
+    #[test]
+    fn a_silent_run_leaves_out_what_sounds_or_listens() {
+        let b = Budget { silent: true, ..budget() };
+        let (mut rig, homes) = sim_rig();
+        let caps = prologue(&mut rig).unwrap();
+        let mut ctx = new_ctx(&mut rig, &b, caps, &homes, false).unwrap();
+        for a in ["volume 3", "radio-on", "record 5"] {
+            ctx.run(&mut rig, &Action::parse(a).unwrap()).unwrap();
+        }
+        assert_eq!(ctx.skipped.values().sum::<u32>(), 3);
+        assert!(!ctx.radio_on && ctx.recordings == 0);
+        let fm = ctx.cmd(&mut rig, "fm status", "^fm status", 2000).unwrap().unwrap();
+        assert!(fm.contains(" vol=0 "), "{fm}");
+        // What the scenarios pick is either left out or known not to sound.
+        let mut p = Plan::new(Scenario::Mixed, 9, folders());
+        let left: std::collections::BTreeSet<_> =
+            (0..3000).map(|_| p.next()).filter(|a| a.sounds()).map(|a| a.kind()).collect();
+        assert_eq!(left.len(), 7, "{left:?}");
     }
 
     #[test]

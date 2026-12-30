@@ -97,11 +97,13 @@ cargo xtask dev <subcommand>
                                 random key sequences (ui_keys grammar, no Power) with the
                                 07 §5.7 oracles; failures minimised into tests/regress/ui-device/
   soak SCENARIO [--hours H | --minutes M] [--seed N] [--sim] [--report DIR] [--setup]
-       [--battery] [--music DIR]... [--no-minimise] [--max-replays R] | --replay FILE | --list
+       [--battery] [--music DIR]... [--no-minimise] [--max-replays R] [--with-sound]
+       | --replay FILE | --list
                                 long soaks (VER-12, 07 §5.10): music, radio, browse-while-playing,
                                 settings-churn, mixed, stress; oracles every 10 s, time series in
                                 metrics/soak/, findings minimised into tests/regress/soak/;
-                                starts and ends with a reboot
+                                starts and ends with a reboot; volume 0, no radio, no recording
+                                unless --with-sound
   prof --pc S | --faults S [--burst] [--period-us N] [--during 'SUBCOMMAND …'] [--only TEXT]
        [--update-hot NAME [--lines N] [--ro-lines N]] [--window-ms N] [--top N] [--any-build]
                                 profilers (T-8, 07 §5.6): PC sampler or fault log while

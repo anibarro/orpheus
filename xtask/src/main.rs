@@ -77,8 +77,9 @@ usage: cargo xtask <command> [options]
   install-files                    what an install needs besides the firmware
                                    (reader, two writers, stage 1, stage 2)
                                    in target/orpheus/install/; writes no player
-  boot-emu                         run those files on an emulated Cortex-M4 with
-                                   a simulated flash (needs `pip install unicorn`)
+  boot-emu [--compare FILE]        run those files on an emulated Cortex-M4 with
+                                   a simulated flash (needs `pip install unicorn`);
+                                   --compare: another stage 1 beside ours
   size [--check] [--bin NAME] [--elf PATH]
                                    size report; --check enforces budgets.toml
   stack [--check] [--top N] [--root PATTERN] [--elf PATH]

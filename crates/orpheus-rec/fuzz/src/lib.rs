@@ -144,13 +144,13 @@ pub fn rec_session(data: &[u8]) {
         chunk: 4096,
         max_wait_ms: 500,
     };
-    let session = |now| S::new(cfg, 1 << 30, now, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]);
+    let session = || S::new(cfg, 1 << 30, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]);
     let ch = usize::from(p.channels);
     let mut seed = u32::from(seed);
     let mut now = 0;
     // The meters first, then the start.
     let mut heard = 0u64;
-    let mut s = session(now);
+    let mut s = session();
     if queued {
         let mut pre = PreRoll::new(vec![0; bytes_for(p.rate)]);
         let mut chain = Chain::new(chain, p.rate, 1);
@@ -217,13 +217,13 @@ pub fn rec_session(data: &[u8]) {
             17 => s.mark(),
             18 => {
                 let mut h = [0u8; MAX_HEADER];
-                assert!(s.header(&mut h, now) <= MAX_HEADER);
+                assert!(s.header(&mut h) <= MAX_HEADER);
             }
             _ => {
                 // Stopped and started again: the queue goes on.
                 let Some(n) = close(&mut s, &mut card, StopReason::User, &mut now) else { return };
                 filed += n;
-                let next = session(now);
+                let next = session();
                 s = match s.take_pre() {
                     Some((pre, chain)) => next.with_pre(pre, chain),
                     None => next,

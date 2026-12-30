@@ -38,8 +38,11 @@ use crate::preroll::{PreRoll, keep_samples};
 use crate::ring::{SECTOR, Write, WriteBehind};
 use crate::wav::{Cue, CueKind};
 
-/// Header rewrite period.
-pub const HEADER_EVERY_MS: u64 = 10_000;
+/// The player's preferred card write ([`Config::chunk`]).
+pub const CHUNK: usize = 8 * 1024;
+/// The write-behind ring is at least this long on the player
+/// ([`Config::ring_bytes`]; `tests/slow_card.rs` says what it bridges).
+pub const RING_BYTES: usize = 66 * 1024;
 /// The recording stops with this much left on the card.
 pub const CARD_RESERVE: u64 = 1 << 20;
 /// Allowance for the last clusters and the closing chunks in the card-full
@@ -166,7 +169,6 @@ pub struct Session<B, S> {
     dropped_blocks: u32,
     dropped_frames: u64,
     lost_frames: u64,
-    header_ms: u64,
     write_errors: u32,
     /// Free bytes on the card when the file was opened.
     card_free: u64,
@@ -204,7 +206,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
     /// A new recording; `card_free` is the free space when the file is
     /// created. Call [`Session::begin`] next.
     #[must_use]
-    pub fn new(cfg: Config, card_free: u64, now_ms: u64, enc_buf: B, scratch: S) -> Self {
+    pub fn new(cfg: Config, card_free: u64, enc_buf: B, scratch: S) -> Self {
         Session {
             cfg,
             enc: Encoder::new(cfg.params, enc_buf),
@@ -224,7 +226,6 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
             dropped_blocks: 0,
             dropped_frames: 0,
             lost_frames: 0,
-            header_ms: now_ms,
             write_errors: 0,
             card_free,
             ended: None,
@@ -400,7 +401,6 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
             d.copy_from_slice(&h[..n]);
         }
         self.emit(n, now_ms, sink);
-        self.header_ms = now_ms;
     }
 
     fn cue(&mut self, kind: CueKind) {
@@ -687,13 +687,12 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
         }
     }
 
-    /// The periodic header rewrite is due (only while recording).
+    /// The header may be rewritten ([`crate::keep`] says when): while
+    /// recording only, and once the placeholder's sector is on the card: a
+    /// later ring write would put the placeholder back over it.
     #[must_use]
-    pub fn header_due(&self, now_ms: u64) -> bool {
-        // Not before the placeholder's sector is on the card: a later ring
-        // write would put the placeholder back over the rewrite.
+    pub fn header_ready(&self) -> bool {
         matches!(self.state, State::Recording | State::Paused)
-            && now_ms.saturating_sub(self.header_ms) >= HEADER_EVERY_MS
             // (At a seam the file on the card is the one before.)
             && !self.ring.seam()
             && self.ring.written() >= self.enc.header_len() as u64
@@ -701,8 +700,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
 
     /// The header for a rewrite now (counts of what is on the card); write
     /// it at file offset 0.
-    pub fn header(&mut self, out: &mut [u8; MAX_HEADER], now_ms: u64) -> usize {
-        self.header_ms = now_ms;
+    pub fn header(&self, out: &mut [u8; MAX_HEADER]) -> usize {
         self.enc.header_on_card(out, self.ring.written())
     }
 

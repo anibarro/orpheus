@@ -359,11 +359,6 @@ impl<const N: usize, C: BiquadCascade> Equalizer<N, C> {
         }
         self.cascade.reset();
     }
-
-    /// The cascade (for engines that report their own statistics).
-    pub fn cascade(&self) -> &C {
-        &self.cascade
-    }
 }
 
 fn current(st: &BandState) -> Params {

@@ -27,20 +27,13 @@ pub trait MidiSource {
 #[derive(Clone, Copy, Debug)]
 pub struct SliceSource<'a> {
     data: &'a [u8],
-    reads: u32,
 }
 
 impl<'a> SliceSource<'a> {
     /// The source over `data` (files over 4 GiB are cut).
     #[must_use]
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data: &data[..data.len().min(u32::MAX as usize)], reads: 0 }
-    }
-
-    /// Reads served so far.
-    #[must_use]
-    pub fn reads(&self) -> u32 {
-        self.reads
+        Self { data: &data[..data.len().min(u32::MAX as usize)] }
     }
 }
 
@@ -50,7 +43,6 @@ impl MidiSource for SliceSource<'_> {
     }
 
     fn read_at(&mut self, offset: u32, buf: &mut [u8]) -> Result<usize, MidiError> {
-        self.reads += 1;
         let at = (offset as usize).min(self.data.len());
         let n = buf.len().min(self.data.len() - at);
         buf[..n].copy_from_slice(&self.data[at..at + n]);

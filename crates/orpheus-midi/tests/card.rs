@@ -4,10 +4,10 @@
 
 mod common;
 
-use common::{demo, hash, player, render};
+use common::{demo, file, hash, player, render, rms_db};
 use orpheus_midi::cache::{BLOCK, BlockCache, Miss};
 use orpheus_midi::demo as songs;
-use orpheus_midi::{MidiPlayer, Need, Options, Pull};
+use orpheus_midi::{Division, MidiPlayer, Need, Options, Pull};
 
 /// A file behind a block cache of `slots` blocks; counts the block reads.
 struct Card<'d> {
@@ -15,13 +15,15 @@ struct Card<'d> {
     cache: BlockCache,
     mem: Vec<u8>,
     reads: u32,
+    /// The read (counted from 1) that fails.
+    fail: Option<u32>,
 }
 
 impl<'d> Card<'d> {
     fn new(data: &'d [u8], slots: usize) -> Self {
         let mut cache = <BlockCache as bytemuck::Zeroable>::zeroed();
         cache.reset(slots);
-        Self { data, cache, mem: vec![0; slots * BLOCK], reads: 0 }
+        Self { data, cache, mem: vec![0; slots * BLOCK], reads: 0, fail: None }
     }
 
     /// What the firmware does for a `Need`.
@@ -35,6 +37,7 @@ impl<'d> Card<'d> {
                     let s = self.cache.slot(block, &mut self.mem).unwrap();
                     let at = block as usize * BLOCK;
                     let n = self.data.len().saturating_sub(at).min(BLOCK);
+                    let n = if self.fail == Some(self.reads) { 0 } else { n };
                     s[..n].copy_from_slice(&self.data[at..at + n]);
                     self.cache.filled(block, n);
                 }
@@ -186,4 +189,59 @@ fn demo_songs_are_small() {
     for f in [songs::etude, songs::karaoke, songs::tour] {
         assert!(demo(f).len() <= 6 * 1024, "{}", demo(f).len());
     }
+}
+
+/// VER-2, 2026-12-26: one failed read of the card while a song played, and
+/// the instruments of that track were silent for the rest of the song, also
+/// after going back.
+#[test]
+fn regress_a_track_stayed_silent_after_one_failed_read() {
+    // Largest difference in level of any 0.2 s, dB (samples of a replay
+    // differ: the voices' LFOs go on).
+    let differ = |a: &[i16], b: &[i16]| {
+        let w = 2 * 8820;
+        let d = a.chunks_exact(w).zip(b.chunks_exact(w)).map(|(a, b)| (rms_db(a) - rms_db(b)).abs());
+        d.take(90 * 24 * 220 / 8820).fold(0.0, f64::max)
+    };
+    let d = file(1, Division::Metrical(96), |w| {
+        for t in 0..2u8 {
+            w.track();
+            for i in 0..90u64 {
+                w.channel(i * 24, 0x90 | t, 50 + 7 * t + (i % 12) as u8, 90);
+                w.channel(i * 24 + 20, 0x80 | t, 50 + 7 * t + (i % 12) as u8, 0);
+            }
+            w.end_track(90 * 24);
+        }
+    });
+    let opened = |fail| {
+        let mut p = Box::new(MidiPlayer::new(Options::new(44_100)));
+        let mut card = Card::new(&d, 2);
+        card.open(&mut p, false);
+        card.fail = fail;
+        (p, card)
+    };
+    let (mut p, mut card) = opened(None);
+    let frames = p.duration() as usize;
+    let start = card.reads;
+    let want = card.render(&mut p, frames, 256);
+    let end = card.reads;
+    assert!(end > start + 2, "the song is read while it plays");
+    let mut heard = 0;
+    for fail in (start + 1..=end).step_by(3) {
+        let (mut p, mut card) = opened(Some(fail));
+        let hurt = card.render(&mut p, frames, 256);
+        assert_eq!(hurt.len(), want.len(), "read {fail}");
+        heard += u32::from(differ(&hurt, &want) > 2.0);
+        p.seek(0).unwrap();
+        loop {
+            match p.step(64).unwrap() {
+                Pull::Need(n) => card.supply(&mut p, n),
+                Pull::Ready(true) => break,
+                _ => {}
+            }
+        }
+        let again = card.render(&mut p, frames, 256);
+        assert!(differ(&again, &want) < 1.0, "played again after read {fail} failed");
+    }
+    assert!(heard > 1);
 }

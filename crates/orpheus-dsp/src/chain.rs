@@ -390,11 +390,6 @@ impl<E: BiquadCascade> Chain<E> {
         self.dither.set(m, self.out_rate);
     }
 
-    /// Restart the dither generator with `seed` (tests).
-    pub fn seed_dither(&mut self, seed: u32) {
-        self.dither.seed(seed);
-    }
-
     pub fn set_meter(&mut self, m: MeterMode) {
         self.settled = None;
         self.meter.set_mode(m);
@@ -460,12 +455,6 @@ impl<E: BiquadCascade> Chain<E> {
     #[must_use]
     pub fn gain_mb(&self) -> i32 {
         self.gain.mb()
-    }
-
-    /// The equaliser (for its response curve in the UI).
-    #[must_use]
-    pub fn equalizer(&self) -> &Equalizer<MAX_BANDS, E> {
-        &self.eq
     }
 
     /// Largest boost of EQ and tone together, mB.
@@ -609,11 +598,6 @@ impl<E: BiquadCascade> Chain<E> {
 
     /// [`Chain::process`] for an `i16` slice.
     pub fn process_i16(&mut self, s: &mut [i16]) -> usize {
-        self.run(s)
-    }
-
-    /// [`Chain::process`] for a left-justified `i32` slice.
-    pub fn process_i32(&mut self, s: &mut [i32]) -> usize {
         self.run(s)
     }
 

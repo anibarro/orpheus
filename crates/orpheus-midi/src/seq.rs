@@ -417,12 +417,6 @@ impl Sequencer {
         }
     }
 
-    /// Notes held (from a silent scan), oldest first: (channel, note,
-    /// velocity).
-    pub fn held(&self) -> impl Iterator<Item = (u8, u8, u8)> + '_ {
-        self.held[..usize::from(self.n_held)].iter().map(|h| (h.ch, h.note, h.vel))
-    }
-
     /// Emit the whole state: every part's sound and controllers, the kit,
     /// then (with `chase`) the held melodic notes of audible channels.
     pub fn restore(&mut self, chase: bool, emit: &mut impl FnMut(Action)) {

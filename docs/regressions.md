@@ -281,6 +281,20 @@ then passed with it).
 | A WAV's or AIFF's own texts (`INFO`, `NAME`), written in UTF-8 as most programs do, shown in the code page: "GymnopÃ©die" in the song list | 12-26 | META | `orpheus-meta` `tests::regress_utf8_in_a_wavs_info_was_read_as_latin1` | new |
 | Every thumbnail in Pictures was the broken-picture sign: after the search for the camera's own thumbnail the picture was read on from there, not from its start. The second try at a folder's cover (without the big copy) had the same fault | 12-26 | AU-14b | `orpheus-audio` `ring::tests::regress_reset_read_on_from_where_the_file_was` | new |
 | "No picture" stayed in the caches of thumbnails and covers for good pictures that the fault above had given up | 12-26 | AU-14b | `orpheus-img` `thumb::tests::regress_old_no_picture_entries_were_kept_for_good` | new |
+| Tags of a file shorter than its directory entry says: the read position came to lie behind the bytes read; the next look took a length below zero (a panic, or old bytes) | 12-26 | VER-2 | `orpheus-meta` `window::tests::regress_a_file_shorter_than_its_entry` | new |
+| Lyric lines over 512 bytes were cut inside a character and then shown in the 8-bit code page | 12-26 | VER-2 | `orpheus-meta` `lrc::tests::regress_a_long_line_lost_its_encoding` | new |
+| Track and disc totals, gains and gapless values of an APE tag went over those of the ID3v2 tag | 12-26 | VER-2 | `orpheus-meta` `tests::regress_the_lower_tag_went_over_the_higher` | new |
+| The year of the first release (`TDOR`) went over that of the album if it stood behind it | 12-26 | VER-2 | `orpheus-meta` `tests::regress_the_year_depended_on_the_order_of_the_frames` | new |
+| An MP4 cover whose length reached up to 8 bytes past its item was taken | 12-26 | VER-2 | `orpheus-meta` `tests/mp4.rs::regress_a_picture_longer_than_its_item` | new |
+| One damaged or unreadable sector in the old library and no scan ended well any more, "Rebuild library" too: only deleting the files on a computer helped | 12-26 | VER-2 | `orpheus-library` `tests/faults.rs::regress_a_damaged_library_was_never_renewed` | new |
+| One music file with an unreadable sector and the player had no library | 12-26 | VER-2 | `orpheus-library` `tests/faults.rs::regress_one_unreadable_file_and_no_library` | new |
+| One folder with a broken cluster chain and the player had no library | 12-26 | VER-2 | `orpheus-library` `tests/card.rs::regress_one_broken_folder_and_no_library` | new |
+| A recording saved during a scan was not listed until the next start: the end of the scan took the request for its own | 12-26 | VER-2 | `orpheus-library` `wanted::tests::regress_a_scan_asked_for_during_a_scan_was_forgotten` | new |
+| A song recorded and deleted four times since the last scan was not found and would be taped twice | 12-26 | VER-2 | `orpheus-library` `tests/questions.rs::regress_a_song_taped_a_fifth_time_was_not_found` | new |
+| A damaged length in the folder listing's merge file: the merge read 0 bytes for ever and the card task never came back | 12-26 | VER-2 | `orpheus-index` `tests/index.rs::regress_a_damaged_merge_file_never_ended` | new |
+| The same in the library's sort files: the scan held the card for good | 12-26 | VER-2 | `orpheus-index` `tests/extsort.rs::regress_a_damaged_sort_file_never_ended` | new |
+| Wrong data in the library's sort files restarted the player | 12-26 | VER-2 | `orpheus-library` `tests/faults.rs::regress_a_damaged_sort_file_reset_the_player` | new |
+| One failed read while a MIDI song played and that track's instruments stayed silent, also after going back | 12-26 | VER-2 | `orpheus-midi` `tests/card.rs::regress_a_track_stayed_silent_after_one_failed_read` | new |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

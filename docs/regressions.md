@@ -342,3 +342,5 @@ BOOK-1/2b (2026-11-27): a book opens slowly while music plays (6–9 s on
 the player with a 48 kHz MP3: its steps, 4–37 ms each, wait for headroom
 through the chore rule's starvation path), and a gapless MP3 join's
 preparation underran once (`ub=prep:23ms`).
+| Radio tape: stopped while a pause of the card had filled the stage, it never ended (the last song waited for sound that was never written) | 12-30 | TAPE-2 | `orpheus-tape/tests/ring.rs::regress_tape_stopped_in_a_hole_ends` | new, R |
+| Radio tape: after a fifth gap the songs held what the buffer file had there before instead of silence | 12-30 | TAPE-2 | `orpheus-tape/tests/ring.rs::regress_tape_forgot_all_but_four_holes` | new, R |

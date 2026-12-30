@@ -302,18 +302,31 @@ pub const NAME_ENTRY: ScreenId = ScreenId(99);
 
 /// What stopping the tape keeps: a song cut off is dropped unless Partial
 /// songs is on (05 §7.3.1).
-pub(crate) fn tape_stop_text<S: Services + ?Sized>(svc: &S) -> Str {
+fn tape_stop_text<S: Services + ?Sized>(svc: &S) -> Str {
     if svc.setting(crate::settings::id::TAPE_PARTIAL) != 0 { Str::TapeStopText } else { Str::TapeStopLoses }
 }
 
-/// What is being recorded: the text of the question before it ends.
-fn captures<S: Services + ?Sized>(svc: &S) -> Option<Str> {
-    use crate::services::{RecPhase, TapePhase};
+/// The question before a tape ends, its text, and what ends it.
+pub(crate) fn tape_stop<S: Services + ?Sized>(svc: &S) -> (Str, Str, crate::services::TapeRequest) {
+    use crate::services::TapeRequest;
+    if svc.tape().phase == crate::services::TapePhase::Stopping {
+        // (A slow card's songs are saved after the tape: minutes.)
+        (Str::StopSavingQ, Str::StopSavingText, TapeRequest::GiveUp)
+    } else {
+        (Str::StopRecQ, tape_stop_text(svc), TapeRequest::Stop)
+    }
+}
+
+/// What is being recorded: the question before it ends, its text, and what
+/// ends a tape (`None`: the Recorder).
+fn captures<S: Services + ?Sized>(svc: &S) -> Option<(Str, Str, Option<crate::services::TapeRequest>)> {
+    use crate::services::RecPhase;
     let r = svc.recorder().phase;
-    if matches!(svc.tape().phase, TapePhase::Starting | TapePhase::Recording | TapePhase::Paused) {
-        Some(tape_stop_text(svc))
+    if svc.tape().phase.is_on() {
+        let (q, text, end) = tape_stop(svc);
+        Some((q, text, Some(end)))
     } else if r.is_recording() && r != RecPhase::Saving {
-        Some(Str::StopRecText)
+        Some((Str::StopRecQ, Str::StopRecText, None))
     } else {
         None
     }
@@ -328,11 +341,11 @@ fn captures<S: Services + ?Sized>(svc: &S) -> Option<Str> {
 // screens' frames.
 #[inline(never)]
 pub(crate) fn end_capture<S: Services + ?Sized>(cx: &mut Cx<'_, S>) -> bool {
-    let Some(text) = captures(cx.svc) else { return true };
+    let Some((question, text, tape)) = captures(cx.svc) else { return true };
     let l = cx.svc.lang();
     let d = orpheus_ui::widgets::dialog::DialogSpec::confirm(
         0,
-        l.get(Str::StopRecQ),
+        l.get(question),
         l.get(text),
         l.get(Str::Cancel),
         l.get(Str::StopBtn),
@@ -340,8 +353,8 @@ pub(crate) fn end_capture<S: Services + ?Sized>(cx: &mut Cx<'_, S>) -> bool {
     if !cx.ui.ask(d) {
         return false;
     }
-    if text != Str::StopRecText {
-        cx.svc.tape_request(crate::services::TapeRequest::Stop);
+    if let Some(end) = tape {
+        cx.svc.tape_request(end);
     } else {
         cx.svc.rec_request(crate::services::RecRequest::Stop);
     }

@@ -418,6 +418,7 @@ pub fn tape_note(n: TapeNote, song: &str) {
             TapeNote::CardFull => 7,
             TapeNote::CardError => 8,
             TapeNote::NoCard => 9,
+            TapeNote::Gaps => 10,
         };
     set_name(song);
     s.ended.store(c, Relaxed);
@@ -451,6 +452,7 @@ pub fn tape_view() -> TapeInfo {
         0x17 => Some(TapeNote::CardFull),
         0x18 => Some(TapeNote::CardError),
         0x19 => Some(TapeNote::NoCard),
+        0x1A => Some(TapeNote::Gaps),
         _ => None,
     };
     TapeInfo {
@@ -579,6 +581,9 @@ pub enum Cmd {
 }
 
 pub static REQ: Channel<CriticalSectionRawMutex, Cmd, 2> = Channel::new();
+/// The tape ends now, whatever it has not saved yet (`crate::tape`'s card loop
+/// looks; not a [`Cmd`]: nobody takes those once the capture has ended).
+pub static TAPE_GIVE_UP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Wakes the writer: bytes arrived or the capture ended.
 static WRITER: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -613,6 +618,9 @@ pub async fn stop_for_power_off() {
         return;
     }
     let _ = REQ.try_send(Cmd::Stop);
+    // (A tape's songs: 3 s are no time for them, and a file half written would
+    // stay.)
+    TAPE_GIVE_UP.store(true, Relaxed);
     let _ = REQ.try_send(Cmd::Disarm);
     for _ in 0..300 {
         if phase_of(shared().phase.load(Relaxed)) == RecPhase::Off {

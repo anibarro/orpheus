@@ -462,7 +462,9 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                 Nav::Stay
             }
             Event::Service(ServiceEvent::Other { kind: other::RECORDER, value: rec_event::ENDED }) => {
-                let t = ended_text(&info, cx.svc.rec_name(), l);
+                let adpcm = orpheus_rec::Format::from_index(cx.svc.setting(id::REC_FORMAT))
+                    == orpheus_rec::Format::Adpcm;
+                let t = ended_text(&info, adpcm, cx.svc.rec_name(), l);
                 cx.ui.toast(t.as_str());
                 Nav::Stay
             }
@@ -651,8 +653,9 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
 }
 
 /// What the note at the end of a recording says: a recording that lost sound
-/// does not only say "Saved" (REC-FIX, 2026-12-26).
-fn ended_text(info: &RecInfo, name: &str, l: crate::strings::Lang) -> StrBuf<64> {
+/// does not only say "Saved" (REC-FIX, 2026-12-26), and names the format that
+/// a slow card keeps up with best unless it was that one (TAPE-2).
+fn ended_text(info: &RecInfo, adpcm: bool, name: &str, l: crate::strings::Lang) -> StrBuf<64> {
     let s = match info.ended {
         Some(RecEnd::CardFull) => Str::RecCardFull,
         Some(RecEnd::CardError) => Str::RecCardError,
@@ -668,7 +671,10 @@ fn ended_text(info: &RecInfo, name: &str, l: crate::strings::Lang) -> StrBuf<64>
         t.push(' ');
         t.push_u32(info.drops);
     }
-    if s == Str::RecSaved && !name.is_empty() {
+    if s == Str::RecSaved && info.drops > 0 && !adpcm {
+        t.push_str(" · ");
+        t.push_str(l.get(Str::RecTryAdpcm));
+    } else if s == Str::RecSaved && !name.is_empty() {
         t.push_str(" · ");
         t.push_str_or_ellipsis(name);
     }
@@ -682,12 +688,14 @@ mod tests {
 
     #[test]
     fn a_recording_with_gaps_says_so_at_its_end() {
-        let text = |ended, drops| {
+        let as_format = |ended, drops, adpcm| {
             let i = RecInfo { ended: Some(ended), drops, ..RecInfo::default() };
-            ended_text(&i, "REC-0001.wav", Lang::ENGLISH)
+            ended_text(&i, adpcm, "REC-0001.wav", Lang::ENGLISH)
         };
+        let text = |ended, drops| as_format(ended, drops, false);
         assert_eq!(text(RecEnd::Saved, 0).as_str(), "Saved · REC-0001.wav");
-        assert_eq!(text(RecEnd::Saved, 2).as_str(), "Saved · Gaps: 2 · REC-0001.wav");
+        assert_eq!(text(RecEnd::Saved, 2).as_str(), "Saved · Gaps: 2 · try ADPCM");
+        assert_eq!(as_format(RecEnd::Saved, 2, true).as_str(), "Saved · Gaps: 2 · REC-0001.wav");
         assert_eq!(text(RecEnd::CardFull, 1).as_str(), "Card full · recording saved · Gaps: 1");
         assert_eq!(text(RecEnd::NoCard, 1).as_str(), Lang::ENGLISH.get(Str::NoCard));
     }

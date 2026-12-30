@@ -32,6 +32,7 @@
 extern crate std;
 
 pub mod deck;
+pub mod gate;
 pub mod io;
 pub mod level;
 pub mod live;

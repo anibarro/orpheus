@@ -110,6 +110,7 @@ fn note_text<const N: usize, const M: usize>(
         TapeNote::CardFull => (Str::TapeCardFullShort, Str::TapeCardFull),
         TapeNote::CardError => (Str::TapeCardErrorShort, Str::TapeCardError),
         TapeNote::NoCard => (Str::NoCard, Str::TapeNoCard),
+        TapeNote::Gaps => (Str::TapeGapsShort, Str::TapeGaps),
     };
     toast.push_str(l.get(s));
     line.push_str(l.get(long));
@@ -392,15 +393,17 @@ impl RadioScreen {
 
     fn ask_stop<S: Services + ?Sized>(&self, cx: &mut Cx<'_, S>) {
         let l = self.lang;
+        let (question, text, end) = super::tape_stop(cx.svc);
         let mut d = DialogSpec::confirm(
             DLG_TAPE_STOP,
-            l.get(Str::StopRecQ),
-            l.get(super::tape_stop_text(cx.svc)),
+            l.get(question),
+            l.get(text),
             l.get(Str::Cancel),
             l.get(Str::StopBtn),
         );
-        // Stop focused (a confirm's default): everything finished is kept.
-        d.focus = 1;
+        // Stop focused (a confirm's default): everything finished is kept. Not
+        // when songs would be lost.
+        d.focus = u8::from(end == TapeRequest::Stop).into();
         cx.ui.dialog(d);
     }
 
@@ -415,6 +418,8 @@ impl RadioScreen {
             self.tape_line.push_str(n.as_str());
         } else if t.phase == TapePhase::Paused {
             self.tape_line.push_str(l.get(Str::TapePaused));
+        } else if t.phase == TapePhase::Stopping {
+            self.tape_line.push_str(l.get(Str::TapeSaving));
         } else if song.is_empty() {
             self.tape_line.push_str(l.get(Str::TapeRecording));
         } else {
@@ -518,7 +523,8 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
                 Nav::Stay
             }
             Event::Ui(UiEvent::Dialog { id: DLG_TAPE_STOP, button: 1 }) => {
-                cx.svc.tape_request(TapeRequest::Stop);
+                let (_, _, end) = super::tape_stop(cx.svc);
+                cx.svc.tape_request(end);
                 cx.ui.toast(self.lang.get(Str::TapeStopped));
                 Nav::Stay
             }
@@ -613,7 +619,12 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
                 if tape.is_on() {
                     out.action(M_TAPE_STOP, l.get(Str::TapeStop));
                     let paused = tape == TapePhase::Paused;
-                    out.action(M_TAPE_PAUSE, l.get(if paused { Str::TapeResume } else { Str::TapePause }));
+                    if tape != TapePhase::Stopping {
+                        out.action(
+                            M_TAPE_PAUSE,
+                            l.get(if paused { Str::TapeResume } else { Str::TapePause }),
+                        );
+                    }
                 } else if info.phase == RadioPhase::Playing {
                     out.action(M_TAPE_REC, l.get(Str::TapeRecord));
                 }

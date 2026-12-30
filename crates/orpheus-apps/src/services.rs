@@ -630,6 +630,8 @@ pub enum TapeNote {
     CardError,
     /// "No card: the tape cannot start".
     NoCard,
+    /// "This card is slow: the tape has gaps" (at the tape's end).
+    Gaps,
 }
 
 /// The tape's state, by value.
@@ -656,6 +658,9 @@ pub enum TapeRequest {
     Start,
     /// Stop: everything finished is kept.
     Stop,
+    /// While it saves its last songs ([`TapePhase::Stopping`]): end now, what
+    /// is not saved yet is lost.
+    GiveUp,
     /// The deck's pause button (on/off).
     Pause(bool),
 }

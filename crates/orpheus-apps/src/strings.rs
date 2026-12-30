@@ -1856,6 +1856,12 @@ strings! {
     // REC-FIX.
     // (The gaps of a finished recording, their number after it.)
     RecGaps = "Gaps:",
+    RecTryAdpcm = "try ADPCM",
+    TapeGaps = "This card is slow: the tape has gaps",
+    TapeGapsShort = "Slow card: the tape has gaps",
+    TapeSaving = "saving songs",
+    StopSavingQ = "Stop saving?",
+    StopSavingText = "The tape's songs are still being saved. The rest would be lost.",
 }
 
 /// Number of strings.

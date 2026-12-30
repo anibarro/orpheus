@@ -1925,6 +1925,10 @@ impl RadioService for Fw {
                 Cmd::Tape(orpheus_tape::Config::from_settings(self), self.radio.khz)
             }
             TapeRequest::Stop => Cmd::Stop,
+            TapeRequest::GiveUp => {
+                crate::rec::TAPE_GIVE_UP.store(true, core::sync::atomic::Ordering::Relaxed);
+                return;
+            }
             TapeRequest::Pause(true) => Cmd::Pause,
             TapeRequest::Pause(false) => Cmd::Resume,
         };

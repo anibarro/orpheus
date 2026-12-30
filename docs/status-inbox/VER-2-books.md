@@ -42,7 +42,8 @@ ignored.
 
 ## Removed, no caller
 
-`Epub::offset`, `Inflate::total`, `Xml::in_text`, `Name::folder`; UTF-16 as a declared encoding.
+`Epub::offset`, `Inflate::total`, `Xml::in_text`, `Name::folder`;
+UTF-16 as a declared encoding.
 
 ## Not covered, and why (no exclusion entered; pending owner)
 
@@ -55,3 +56,19 @@ ignored.
   are made with `new`.
 * `BOOK_CAP`, `MAX_ITEMS`, `MAX_TOC` reached: books of 64 MB of text, 8,192
   files, 4,096 entries; the comparisons are there, no test makes such a book.
+
+## Coverage and checks
+
+Lines / regions / branches of the 14 files: 95.5 / 95.8 / 84.7 % before,
+96.9 / 97.3 / 89.6 % after; of the whole crate 94.8 / 95.1 / 82.0 → 95.8 /
+96.3 / 85.5 %.
+
+On ef0a0e8e (next-image 6a5384e1 merged): host, golden, settings-matrix,
+site, codecs, xtask tests, both clippies, fmt, firmware build, size,
+check-resident and stack pass (resident 60,320 B, margin 10,628 B, slot
+1,875,968 B). Fuzzed for 60 s each on dfcfa1c2, no finding: books_convert,
+books_epub, books_layout, books_say, books_zip.
+
+Not run: anything on the player. There: an EPUB with a long contents list
+opened anew, music started while it is prepared, then stopped; its text is
+whole and without "[damaged]".

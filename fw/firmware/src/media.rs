@@ -837,10 +837,12 @@ pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
             2 => tags.album = Name::new(text),
             3 => {
                 tags.genre = Name::new(text);
+                let sent = !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
                 // (A file without tags has its name for a title: nothing new.)
-                tags.ready = tags.title.as_str() != p.title.as_str()
-                    || !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
-                if tags.ready {
+                tags.ready = sent || tags.title.as_str() != p.title.as_str();
+                // The sink gets the file name as the title: no update for
+                // a title alone.
+                if sent {
                     p.track_gen = p.track_gen.wrapping_add(1);
                 }
             }

@@ -675,9 +675,10 @@ const SEED_US: [u32; KINDS] = [
     // the sync and the clean flag)
     15_000,
     // album art (`crate::pictures::art_piece`): a stretch of the path walk
-    // or the open with the cache's index; 1 KiB of pixels
+    // or the open with the cache's index; the file opened again with 1 KiB
+    // of pixels
     12_000,
-    5_000,
+    8_000,
     // Books (`crate::books::chore`, one step of `orpheus_books::shelf::Desk`
     // at a time, ≤ 16 sectors read and ≤ 12 written; never a folder made
     // while playing): writes (a sector written back, a job's entry, the

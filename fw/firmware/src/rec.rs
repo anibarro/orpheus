@@ -1016,10 +1016,10 @@ impl Turn {
 
 /// Developer (`card-trace`): a step of the writer of 50 ms and more in the
 /// log: `rec: KIND MS ms ops=N at=OFFSET @END`.
-#[cfg(feature = "card-trace")]
+#[cfg(all(feature = "card-trace", not(feature = "voice-rec")))]
 struct Step(u64, u32);
 
-#[cfg(feature = "card-trace")]
+#[cfg(all(feature = "card-trace", not(feature = "voice-rec")))]
 impl Step {
     fn now() -> Step {
         Step(now_ms(), yoton_bsp::card::io_count())

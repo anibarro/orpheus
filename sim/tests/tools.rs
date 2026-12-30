@@ -3,10 +3,11 @@
 //! indicators, the timer's alert and presets, alarms on their days, once,
 //! snooze, the alert lighting a dark screen.
 
-use orpheus_apps::services::{ClockService, ToolsService};
+use orpheus_apps::services::{ClockService, PlayerService, RadioService, ToolsService};
 use orpheus_apps::settings::{SettingId, id};
-use orpheus_apps::tools::{self, Alert, RING_MS, SNOOZE_MS};
+use orpheus_apps::tools::{self, Alert, RING_MS, SNOOZE_MS, Sound};
 use orpheus_sim::AppSim;
+use orpheus_ui::event::Source;
 use orpheus_ui::shell::System;
 
 fn run(s: &mut AppSim, script: &str) {
@@ -222,4 +223,72 @@ fn the_note_says_alarms_need_the_player_on() {
     let s2 = sim(&format!("set:alarmwake=1 {APP} prev down*4"));
     assert!(s2.sys.alarm_wakes_from_off());
     drop(s);
+}
+
+const ALARM2: &str = "set:0x0d35=1 set:clock=07:29:58 set:clockrun=1";
+
+/// The alert's level (GAPS-1): heard at volume 0, the setting's, never above
+/// the volume limit, rising; the timer's follows the same settings; the
+/// player's own volume is not changed.
+#[test]
+fn an_alert_has_its_own_volume() {
+    for (set, want) in [
+        ("set:volume=0", 15),
+        ("set:volume=22", 22),
+        ("set:volume=22 set:0x0d45=1", 10),
+        ("set:volume=0 set:0x0d45=5", 30),
+        ("set:volume=0 set:0x0d45=5 set:0x0107=18", 18),
+    ] {
+        let mut s = sim(&format!("{set} {ALARM2} wait:3000 expect-screen:Alert"));
+        assert_eq!(s.sys.alert, Sound::Beep(want), "{set}");
+        let own = s.sys.volume;
+        run(&mut s, "ok");
+        assert_eq!((s.sys.alert, s.sys.volume), (Sound::None, own), "{set}");
+    }
+    let mut s = sim(&format!("set:volume=20 set:0x0d46=1 {ALARM2} wait:3000"));
+    let Sound::Beep(first) = s.sys.alert else { panic!("{:?}", s.sys.alert) };
+    assert!(first <= 6, "begins low: {first}");
+    run(&mut s, "wait:15000");
+    assert!(matches!(s.sys.alert, Sound::Beep(11..=14)), "{:?}", s.sys.alert);
+    run(&mut s, "wait:15000");
+    assert_eq!(s.sys.alert, Sound::Beep(20));
+}
+
+/// An alarm that plays the radio: it starts, OK stops it, Next stops it until
+/// the snooze is over; left alone it plays on after the minute.
+#[test]
+fn an_alarm_starts_the_radio() {
+    let start = format!("set:0x0d49=2 set:volume=0 {ALARM2} wait:3000 expect-screen:Alert");
+    let mut s = sim(&start);
+    assert_eq!(s.sys.alert, Sound::Play(15));
+    run(&mut s, "wait:2000");
+    assert!(s.sys.radio().phase.is_on());
+    run(&mut s, "ok wait:1000");
+    assert!(!s.sys.radio().phase.is_on());
+    assert_eq!((s.sys.alert, s.sys.volume), (Sound::None, 0));
+    let mut s = sim(&start);
+    run(&mut s, "wait:2000 next wait:1000");
+    assert!(!s.sys.radio().phase.is_on());
+    run(&mut s, &format!("wait:{SNOOZE_MS}"));
+    assert!(s.sys.radio().phase.is_on());
+    let mut s = sim(&start);
+    run(&mut s, &format!("wait:{RING_MS}"));
+    assert_eq!(s.sys.tools().ringing(), None);
+    assert!(s.sys.radio().phase.is_on(), "nobody stopped it");
+    assert_eq!(s.sys.volume, 15, "and it is heard");
+}
+
+/// An alarm that plays music goes on where it stopped; with nothing to go on
+/// with, or while something plays already, it beeps.
+#[test]
+fn an_alarm_resumes_the_music() {
+    let mut s =
+        sim(&format!("set:0x0204=0 set:resume=1 set:0x0d49=1 {ALARM2} wait:3000 expect-screen:Alert"));
+    assert!(matches!(s.sys.alert, Sound::Play(_)), "{:?}", s.sys.alert);
+    run(&mut s, "wait:2000");
+    assert_eq!(s.sys.player().source, Source::Playing);
+    run(&mut s, "ok wait:200");
+    assert_eq!(s.sys.player().source, Source::Paused);
+    let s = sim(&format!("set:0x0d49=1 {ALARM2} wait:3000 expect-screen:Alert"));
+    assert!(matches!(s.sys.alert, Sound::Beep(_)), "{:?}", s.sys.alert);
 }

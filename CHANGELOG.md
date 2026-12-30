@@ -16,6 +16,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Alarms play the music or the radio** (not yet checked on the player):
+  Menu › Sound on the Alarm tab; a volume of their own that is heard when the
+  player's is 0, and one that rises over 30 seconds. The timer has it too.
 - **Lyrics** on the player (not yet checked there): Now Playing's Lyrics view
   reads an `.lrc` file beside the song or the words in its tags (ID3, FLAC,
   APE, MP4), of any length; words without times move with the song.

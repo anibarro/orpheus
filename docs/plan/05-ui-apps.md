@@ -1376,8 +1376,7 @@ card task, the same beeps come from a loop of 88 or 96 frames that the DAC's
 DMA repeats by itself (`audio::alarm`, `orpheus_dsp::alert`, REC-FIX
 2026-12-26; silent there before); the recording goes on, and `rec status` says
 `alarm=` 0 off, 1 pause, 2 beep (4 more: through the Monitor).
-Not built: the alarm actions resume music / radio preset and the volume
-ramp (beep only), the alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
+Not built: the alarm wake from off (03 §11, PWR-3c: the Alarm tab says "Rings only while
 on").
 
 *GAPS-1 (2026-12-30):* the stopwatch goes on over a restart: each start, stop
@@ -1385,6 +1384,24 @@ and reset writes the clock and the time shown (8 bytes, `orpheus_apps::kept`),
 and a running one is set forward by the clock, right to a second (the clock
 counts whole ones). Its laps are not kept. Setting the clock does not move
 it; without a valid clock it stands at the time of the last key.
+
+*GAPS-1, the alert's sound (2026-12-30):* `tools::ring`, once a UI loop,
+says what sounds and how loud, for the firmware and the simulator. Menu on the
+Alarm tab: Sound (beep, music where it stopped, the radio's last station; one
+each alarm), Alarm volume and Rising volume (also on the Timer tab: they are
+its too). The settings `0x0D45–0x0D4B` are packed into `0x0D3C`.
+
+* Level (`tools::loudness`): "As player" is the player's volume, at least 15 of
+  30; or a step 10 to 30. The volume limit bounds it. Rising begins at 5 and is
+  there after 30 s.
+* `Fw::alert_volume` alone sets it, for both loops that beep and for the music
+  or the radio: the DAC, the tuner's pair, and while it beeps the music's
+  amplifier gain (`orpheus_fm::Req::Alert`; the radio's is 1 of 7 at volume
+  1). After it everything is the user's again.
+* Music or the radio that does not sound within 6 s, or that plays or is being
+  recorded already: it beeps. OK, Back and Next stop what the alarm started.
+  Nobody there: after the minute it plays on, at the alarm's volume, which is
+  then the player's.
 
 ### 7.9 Authenticator
 

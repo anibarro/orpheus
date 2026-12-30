@@ -561,6 +561,11 @@ pub const RU: &[(Str, &str)] = &[
     (Weekdays, "Пн–Пт"),
     (Weekend, "Сб–Вс"),
     (AlarmOnlyOn, "Звонит, только если включён"),
+    (AlarmVolume, "Громк. звонка"),
+    (AlarmRising, "Нарастание"),
+    (AlarmBeep, "Сигнал"),
+    (AlarmAsPlayer, "Как у плеера"),
+    (AlarmJack, "Только наушники"),
     (SecondsField, "Секунды"),
     (Duration, "Длительность"),
     // USB keyboard and Authenticator (USB-5, OTP-2).
@@ -1269,6 +1274,11 @@ pub const JA: &[(Str, &str)] = &[
     (Once, "1回"),
     (EveryDay, "全日"),
     (AlarmOnlyOn, "電源オン中のみ"),
+    (AlarmVolume, "アラーム音量"),
+    (AlarmRising, "だんだん"),
+    (AlarmBeep, "ビープ音"),
+    (AlarmAsPlayer, "本体の音量"),
+    (AlarmJack, "イヤホンのみ"),
     (SecondsField, "秒"),
     (Duration, "時間"),
     // USB keyboard and Authenticator (USB-5, OTP-2).

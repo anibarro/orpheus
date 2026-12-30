@@ -139,6 +139,7 @@
 "bt-module" = "the Bluetooth module's state (power, reconnect)"
 "steps-counter" = "steps counted while walking"
 "alarms" = "an alarm ringing at its time"
+"alert" = "what an alarm or the timer plays, and how loud, from its beginning"
 "sleep" = "the sleep timer (minutes left, the stop)"
 "volume" = "the volume the keys reach"
 "key-click" = "the key clicks the sound output gets for a few key presses on Home and in Music (05 §3)"
@@ -180,7 +181,7 @@ screens = [
 ]
 services = [
     "playback", "radio-tuner", "recording", "usb-keyboard", "usb-host", "bt-module", "steps-counter",
-    "alarms", "sleep", "volume", "key-click", "game-sound", "seq-play", "ir-remote", "speech", "speech-music",
+    "alarms", "alert", "sleep", "volume", "key-click", "game-sound", "seq-play", "ir-remote", "speech", "speech-music",
     "jack-out", "read-aloud", "sound-card", "remote-keys", "remote-custom", "speech-sound-card",
 ]
 host = ["audio", "governor", "radio-tape"]
@@ -331,7 +332,7 @@ name = "Settings › Sound › Volume limit"
 scope = "global"
 values = [10, 20, 30]
 default = 30
-contexts = ["Volume", "volume", "jack-out", "ir-remote"]
+contexts = ["Volume", "volume", "alert", "jack-out", "ir-remote"]
 unaffected = ["@screens", "@services", "audio"]
 na = { "radio-tape" = "review: the tape takes only Config::from_settings (0x0704–0x070B, crates/orpheus-tape deck.rs)", "governor" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE → orpheus-power Governor::step)", "audio-player" = "review: the audio task takes only media::Sound, built from 0x0101–0x0106 and the custom bands (fw ui.rs)", "governor-player" = "review: the governor's only setting input is Power mode 0x0401 (fw ui.rs POWER_MODE)", "library" = "review: the library builder reads only Tag code page 0x0208 (fw services setting_to_library)", "recording-player" = "review: the recorder takes only rec_settings() (0x0802–0x080B)", "steps-player" = "review: the step counter takes only 0x0D24 and 0x0D25 (fw services)", "backlight" = "review: the backlight level follows the screen state only (fw ui.rs: 12 on, 0 off); no setting reads into it", "power" = "review: the player switches itself off only for Auto-off 0x0403 (fw ui.rs) and the sleep timer 0x0402", "clock" = "review: the RTC is set only by Set time / Set date; no setting reads into the time keeping", "keys" = "review: the locked-keys rule is fixed (orpheus-ui KeyGate::new: volume keys); no setting reads into it" }
 oracle = "Volume (service): Vol+ stops at the limit; the volume overlay's scale ends there. The firmware's volume_step clamps the same way (fw services). jack-out (JACK-1): the Jack tools refuse a level above it, 1.5 dB a step below 30, unless Line level 0x121C is on. ir-remote (JACK-2): codes go out at that level; at step 10 the simulated receiver gets none."
@@ -1464,7 +1465,7 @@ name = "Stopwatch › Alarm › alarm 2 › time"
 scope = "local"
 values = [0, 719, 1439]
 default = 450
-contexts = ["Alarms", "alarms"]
+contexts = ["Alarms", "alarms", "alert"]
 unaffected = ["@screens", "@services", "audio"]
 oracle = "Alarm tab: the time shown; with alarm 2 on, it rings at that time (pairwise with 0x0D35)."
 tests = ["sim/tests/settings_matrix.rs::matrix::s0d33", "sim/tests/settings_matrix.rs::effects::alarms_ring_at_their_time_on_their_days", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
@@ -1625,6 +1626,89 @@ unaffected = ["@screens", "@services", "audio"]
 oracle = "Timer tab: the preset's duration shown and started."
 tests = ["sim/tests/settings_matrix.rs::matrix::s0d44", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d44"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d44"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x0D45"
+name = "Stopwatch › Alarm › Alarm volume"
+scope = "local"
+values = ["As player", "10", "15", "20", "25", "30"]
+default = 0
+contexts = ["alert"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "The level of an alert, the timer's too: the player's volume but at least 15, or the step; never above the volume limit."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0d45", "sim/tests/tools.rs::an_alert_has_its_own_volume", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d45"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d45"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"], "alert" = ["sim/tests/settings_matrix.rs::matrix::s0d45", "sim/tests/tools.rs::an_alert_has_its_own_volume"] }
+
+[[setting]]
+id = "0x0D46"
+name = "Stopwatch › Alarm › Rising volume"
+scope = "local"
+values = ["off", "on"]
+default = 0
+contexts = ["alert"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "An alert begins at 5 and has its level after 30 s."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0d46", "sim/tests/tools.rs::an_alert_has_its_own_volume", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d46"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d46"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"], "alert" = ["sim/tests/settings_matrix.rs::matrix::s0d46", "sim/tests/tools.rs::an_alert_has_its_own_volume"] }
+
+[[setting]]
+id = "0x0D48"
+name = "Stopwatch › Alarm › alarm 1 › Sound"
+scope = "local"
+values = ["Beep", "Music", "Radio"]
+default = 0
+contexts = ["Alarms", "Alert"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "Alarm tab: the row's sign; the alert's status bar while the radio plays; when it rings the music goes on or the radio starts, else it beeps."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0d48", "sim/tests/tools.rs::an_alarm_starts_the_radio", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d48"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d48"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x0D49"
+name = "Stopwatch › Alarm › alarm 2 › Sound"
+scope = "local"
+values = ["Beep", "Music", "Radio"]
+default = 0
+contexts = ["Alarms", "alert"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "Alarm tab: the row's sign; when it rings the music goes on or the radio starts, else it beeps."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0d49", "sim/tests/tools.rs::an_alarm_starts_the_radio", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d49"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d49"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"], "alert" = ["sim/tests/settings_matrix.rs::matrix::s0d49", "sim/tests/tools.rs::an_alarm_starts_the_radio"] }
+
+[[setting]]
+id = "0x0D4A"
+name = "Stopwatch › Alarm › alarm 3 › Sound"
+scope = "local"
+values = ["Beep", "Music", "Radio"]
+default = 0
+contexts = ["Alarms"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "Alarm tab: the row's sign; when it rings the music goes on or the radio starts, else it beeps."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0d4a", "sim/tests/tools.rs::an_alarm_starts_the_radio", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d4a"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d4a"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x0D4B"
+name = "Stopwatch › Alarm › alarm 4 › Sound"
+scope = "local"
+values = ["Beep", "Music", "Radio"]
+default = 0
+contexts = ["Alarms"]
+unaffected = ["@screens", "@services", "audio"]
+oracle = "Alarm tab: the row's sign; when it rings the music goes on or the radio starts, else it beeps."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0d4b", "sim/tests/tools.rs::an_alarm_starts_the_radio", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0d4b"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0d4b"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
+
+[[setting]]
+id = "0x0D3C"
+name = "(storage) the alarms' sound, packed"
+scope = "local"
+values = ["bit fields of the six settings above"]
+default = 0
+contexts = ["Alarms"]
+oracle = "Not shown: holds the bits of Alarm volume, Rising volume and each alarm's Sound; each of those has its own entry and tests."
+tests = ["crates/orpheus-apps/src/settings.rs::tests::alarm_sound_packed"]
+cover = { "Alarms" = ["crates/orpheus-apps/src/settings.rs::tests::alarm_sound_packed"] }
 
 [[setting]]
 id = "0x0D50"

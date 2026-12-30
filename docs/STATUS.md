@@ -158,9 +158,8 @@ of every session. Newest entries first in §3.
   real images. **Risk of every such write (`CLAUDE.md` rule 8)**: the ROM has
   no recovery key, so a record that it starts and that hangs needs the case
   opened. A record it refuses, or a torn one, ends in USB recovery.
-* **Still untested on a stock player**: a start with our record from
-  power-off (this one was a watchdog restart), Orpheus itself, erasing the
-  original firmware and restoring it, and any write from the web page.
+* **Still untested on that player**: a start with our record from power-off
+  (so far watchdog restarts), and restoring the erased original firmware.
 * **A complete release for the Install page**: `cargo xtask install-release`
   (after `site`, `wasm`, `build`) writes `site/release/` with the manifest.
   Tried in Chromium at `8bf8dc88` with the real firmware, stage 1 and stage 2
@@ -170,9 +169,17 @@ of every session. Newest entries first in §3.
   restore to the very bytes of the original. That chip image then booted in
   the emulator: stage 1, stage 2, the firmware's resident image loaded and
   entered. Resident 61,324 B, stack margin 4,256 B: unchanged, in budget.
-  **Not installed on a player; not published.** The next write of a boot
-  record on the stock player is to be the real install (its owner's wish:
-  no more swaps for tests).
+  **Not published.**
+* **First install from the web page on a stock player passed** (release
+  `0.1.0+8bf8dc88`, Chromium 156 on the Raspberry Pi, with the yes of its
+  owner, who was told the risk): fresh backup equal to the first below
+  `0x7E0000`, the page's own steps, then the owner saw Orpheus on the screen
+  and the player enumerated as `1209:0001` "YM03" at high speed 3 s after it
+  left recovery mode.
+* **Open: USB drops after that start.** From 33 s after the start the player
+  left and rejoined the bus 9 times in 34 s, with two "device not accepting
+  address, error -71"; quiet afterwards. Cause not known: cable, a choice on
+  the player (each changes the USB personality) or the firmware.
 * **Said wrongly before**: the page and the manual called recovery mode
   always reachable. It is not if the chip starts a boot record that hangs;
   both now say so.

@@ -158,8 +158,10 @@ of every session. Newest entries first in §3.
   real images. **Risk of every such write (`CLAUDE.md` rule 8)**: the ROM has
   no recovery key, so a record that it starts and that hangs needs the case
   opened. A record it refuses, or a torn one, ends in USB recovery.
-* **Still untested on that player**: a start with our record from power-off
-  (so far watchdog restarts), and restoring the erased original firmware.
+* **Used by its owner the same evening**: keys, music and sound work, and it
+  starts from power-off (the first start of our record that is no watchdog
+  restart). **Still untested on that player**: restoring the erased original
+  firmware, an update from the page.
 * **A complete release for the Install page**: `cargo xtask install-release`
   (after `site`, `wasm`, `build`) writes `site/release/` with the manifest.
   Tried in Chromium at `8bf8dc88` with the real firmware, stage 1 and stage 2
@@ -178,8 +180,9 @@ of every session. Newest entries first in §3.
   left recovery mode.
 * **Open: USB drops after that start.** From 33 s after the start the player
   left and rejoined the bus 9 times in 34 s, with two "device not accepting
-  address, error -71"; quiet afterwards. Cause not known: cable, a choice on
-  the player (each changes the USB personality) or the firmware.
+  address, error -71"; quiet afterwards. Cause not known: a choice on the
+  player (each changes the USB personality), the port or the firmware; the
+  owner says that the cable is new and good.
 * **Said wrongly before**: the page and the manual called recovery mode
   always reachable. It is not if the chip starts a boot record that hangs;
   both now say so.

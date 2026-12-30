@@ -39,6 +39,13 @@ pub trait Transport {
     /// Vendor control OUT.
     async fn control_out(&mut self, c: Control, data: &[u8], timeout_ms: u32) -> Result<()>;
     async fn sleep_ms(&mut self, ms: u32);
+    /// Follow the device after it restarted its USB: wait until it left the
+    /// bus and came back, and open it again. The payloads the boot ROM
+    /// starts itself end that way. A page cannot do it: the browser forgets
+    /// a device without a serial number when it leaves.
+    async fn reattach(&mut self) -> Result<()> {
+        anyhow::bail!("this connection cannot follow the player when it restarts its USB")
+    }
     /// Milliseconds on a monotonic clock.
     fn now_ms(&self) -> u64;
 }

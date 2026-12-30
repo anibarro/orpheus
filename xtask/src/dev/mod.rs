@@ -133,6 +133,9 @@ cargo xtask dev <subcommand>
   restore rockbox [--verify]    write the saved Rockbox region back (--verify: compare only)
   restore vendor [--verify | --i-have-a-backup]
                                 compare with / write back the stock NOR backup (whole chip)
+  install-boot --i-have-a-backup
+                                stock player: stage 2 and the boot record (sector 0), only
+                                if the rest of the NOR equals its backup; install-full next
   install-full --i-have-a-backup [IMAGE.yfw]
                                 switch to the full layout (D-2): erases the stock firmware
   reset                         reset through ymon (the installed firmware boots)
@@ -476,6 +479,7 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
         "slots" => stage::cmd_slots(),
         "switch-slot" => stage::cmd_switch_slot(),
         "install-stage2" => stage::cmd_install_stage2(args),
+        "install-boot" => stage::cmd_install_boot(args),
         "install-full" => stage::cmd_install_full(args),
         "stage2-ramtest" => stage::cmd_stage2_ramtest(args),
         "results" => {
@@ -612,6 +616,36 @@ fn guard_poke(addr: u32) -> Result<()> {
 pub(crate) static DUMPS: std::sync::LazyLock<std::path::PathBuf> =
     std::sync::LazyLock::new(|| yoton_dir().join("dumps"));
 
+/// How the reference player's stock backup's SHA-256 starts.
+const REFERENCE_BACKUP: &str = "ad45687e";
+
+/// Is a backup with SHA-256 `hex` the trusted one? `recorded` is the text of
+/// `dumps/nor_backup_8m.sha256` (`shasum -a 256` output), written once for a
+/// player other than the reference one after its backup was checked: then
+/// the whole hash must match. Without the file, only the reference
+/// player's backup passes. A file that holds no hash is an error, never a
+/// reason to fall back.
+fn check_backup_hash(hex: &str, recorded: Option<&str>) -> Result<()> {
+    let Some(text) = recorded else {
+        if !hex.starts_with(REFERENCE_BACKUP) {
+            bail!(
+                "sha256 {hex}, expected {REFERENCE_BACKUP}… (the reference player's); for another player record its own backup's hash in nor_backup_8m.sha256"
+            );
+        }
+        return Ok(());
+    };
+    let want = text.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    if want.len() != 64 || !want.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("nor_backup_8m.sha256 does not start with a SHA-256 (64 hex digits)");
+    }
+    if hex != want {
+        bail!("sha256 {hex}, but nor_backup_8m.sha256 records {want}");
+    }
+    Ok(())
+}
+
+/// The stock NOR backup is present and is the trusted one
+/// ([`check_backup_hash`]); every NOR write needs this first.
 pub(crate) fn backup_verify() -> Result<String> {
     let dumps = yoton_dir().join("dumps");
     let raw = dumps.join("nor_backup_8m.bin");
@@ -620,11 +654,14 @@ pub(crate) fn backup_verify() -> Result<String> {
     if data.len() != 8 * 1024 * 1024 {
         bail!("{} has {} bytes, expected 8 MiB", raw.display(), data.len());
     }
-    let h = Sha256::digest(&data);
-    let hex: String = h.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    if hex != "ad45687e" {
-        bail!("{} sha256 starts {hex}, expected ad45687e", raw.display());
-    }
+    let sum = dumps.join("nor_backup_8m.sha256");
+    let recorded = match std::fs::read_to_string(&sum) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("read {}", sum.display())),
+    };
+    let hex: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    check_backup_hash(&hex, recorded.as_deref()).with_context(|| raw.display().to_string())?;
     let dl = std::fs::metadata(&desc).with_context(|| format!("missing {}", desc.display()))?.len();
     if dl != 8 * 1024 * 1024 {
         bail!("{} has {dl} bytes", desc.display());
@@ -832,6 +869,38 @@ pub(crate) fn civil(secs: u64) -> (i64, u8, u8, u8, u8, u8) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     (y, m as u8, d as u8, (rem / 3600) as u8, (rem / 60 % 60) as u8, (rem % 60) as u8)
+}
+
+#[cfg(test)]
+mod backup_hash_tests {
+    use super::check_backup_hash;
+
+    const REF: &str = "ad45687e00000000000000000000000000000000000000000000000000000000";
+    const OWN: &str = "921385f500000000000000000000000000000000000000000000000000000000";
+
+    /// 2026-12-22: only the reference player's backup passed, so nobody
+    /// else could restore (or compare with) their own.
+    #[test]
+    fn regress_backup_of_another_player_refused() {
+        assert!(check_backup_hash(OWN, Some(OWN)).is_ok());
+        assert!(
+            check_backup_hash(OWN, Some(&format!("{}  nor_backup_8m.bin\n", OWN.to_uppercase()))).is_ok()
+        );
+    }
+
+    #[test]
+    fn unrecorded_or_other_backups_are_refused() {
+        assert!(check_backup_hash(REF, None).is_ok());
+        assert!(check_backup_hash(OWN, None).is_err());
+        // A recorded hash replaces the reference player's.
+        assert!(check_backup_hash(REF, Some(OWN)).is_err());
+        // The whole hash counts, not its start.
+        assert!(check_backup_hash(&OWN.replace("00", "01"), Some(OWN)).is_err());
+        for bad in ["", "\n", "921385f5", &"g".repeat(64)] {
+            assert!(check_backup_hash(REF, Some(bad)).is_err(), "{bad:?}");
+            assert!(check_backup_hash(OWN, Some(bad)).is_err(), "{bad:?}");
+        }
+    }
 }
 
 #[cfg(test)]

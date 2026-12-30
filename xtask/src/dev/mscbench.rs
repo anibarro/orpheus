@@ -171,7 +171,12 @@ fn unmount(part: &str) {
         .output();
 }
 
+#[cfg(target_os = "linux")]
 const O_DIRECT: i32 = libc::O_DIRECT;
+/// Only Linux has the flag; [`cmd`] refuses to run elsewhere. Defined so
+/// that the rest of `xtask` builds there (macOS).
+#[cfg(not(target_os = "linux"))]
+const O_DIRECT: i32 = 0;
 
 /// Read `path` with direct I/O in [`CHUNK`] pieces; `check(k, piece)` per
 /// MiB on a thread of its own (the next read is not held up by the check:
@@ -319,6 +324,9 @@ fn phase<T>(i: usize, name: &str, f: impl FnOnce() -> Result<T>) -> Result<(T, O
 }
 
 pub fn cmd(args: &mut Args) -> Result<String> {
+    if cfg!(not(target_os = "linux")) {
+        bail!("msc-bench needs Linux (O_DIRECT, /sys/block, udisksctl)");
+    }
     let mib = u64::from(args.value("mib").map(|s| num(&s)).transpose()?.unwrap_or(64));
     if mib == 0 || mib > 4096 {
         bail!("--mib: 1 to 4096");

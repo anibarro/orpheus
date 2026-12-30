@@ -19,6 +19,7 @@ use orpheus_proto::devchan::{Info, REBOOT_ADFU, REQ_INFO, REQ_REBOOT, REQ_TEST, 
 use orpheus_proto::layout::{NOR_SIZE, SECTOR, full, full_writable};
 use orpheus_proto::mem::{YMON_ARGS, YMON_BASE, YMON_PAYLOAD};
 use orpheus_proto::slot::{HEADER_SIZE, SlotHeader};
+use orpheus_proto::{bootrec, monitor, norread, norwrite, ramtest};
 use orpheus_update::install::{Flash, Installer, Phase};
 use orpheus_update::sim::SimNor;
 use orpheus_update::wire::{self, State, Status};
@@ -33,8 +34,17 @@ use crate::nor::BUF;
 use crate::transport::{Control, Transport};
 
 pub const TAG_YMON: &[u8] = b"MOCK-YMON";
+/// This repository's monitor (`fw/payloads/monitor`).
+pub const TAG_MONITOR: &[u8] = b"MOCK-MONITOR";
 pub const TAG_NORDUMP: &[u8] = b"MOCK-NORDUMP";
 pub const TAG_NORPROG: &[u8] = b"MOCK-NORPROG";
+/// The boot-ROM reader ([`crate::rombackup`]).
+pub const TAG_NORREAD: &[u8] = b"MOCK-NORREAD";
+/// The boot-ROM writers ([`crate::romflash`]).
+pub const TAG_NORWRITE: &[u8] = b"MOCK-NORWRITE.";
+pub const TAG_NORWRITE0: &[u8] = b"MOCK-NORWRITE0";
+/// The RAM tests ([`crate::ramtest`]).
+pub const TAG_RAMTEST: &[u8] = b"MOCK-RAMTEST..";
 pub const TAG_NORPROG0: &[u8] = b"MOCK-NORPROG0";
 
 /// Stand-ins for the payload images.
@@ -43,6 +53,18 @@ pub fn payload(tag: &[u8]) -> Vec<u8> {
     let mut v = tag.to_vec();
     v.resize(64, 0);
     v
+}
+
+/// A stage 1 and a stage 2 that pass every check, for the simulated chip.
+#[must_use]
+pub fn stage1() -> Vec<u8> {
+    bootrec::pack(&[0x11; 300]).map(|r| r.to_vec()).unwrap_or_default()
+}
+#[must_use]
+pub fn stage2() -> Vec<u8> {
+    let mut s = orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes().to_vec();
+    s.resize(700, 0x5A);
+    bootrec::seal_stage2(&s).map(|r| r.to_vec()).unwrap_or_default()
 }
 
 const RAM_BASE: u32 = 0x0010_0000;
@@ -62,6 +84,10 @@ pub struct MockPlayer {
     pub nor: SimNor,
     pub mode: Mode,
     pub ymon: bool,
+    /// This repository's monitor runs.
+    pub monitor: bool,
+    /// A payload went back to the ROM: off the bus until it is followed.
+    away: bool,
     ram: Vec<u8>,
     /// A bulk OUT CBW waiting for its data stage.
     pending: Option<([u8; 16], usize)>,
@@ -73,6 +99,16 @@ pub struct MockPlayer {
     pub fail_call: Option<usize>,
     /// Flip a bit in the next `nordump` result (an unreliable read).
     pub flaky_read: bool,
+    /// The ROM goes on when a payload returns to it.
+    pub returns: bool,
+    /// The flash chip's status registers, as the reader reports them.
+    pub status: u32,
+    /// Damage the next piece of data a boot-ROM writer gets.
+    pub flaky_write: bool,
+    /// Times the player left the bus and came back.
+    pub reattached: usize,
+    /// After this many returns one bit at the address changes.
+    pub flip_after: Option<(usize, usize)>,
     /// Forbidden writes attempted (see the module documentation).
     pub violations: usize,
     /// Sector-0 writes by the sector-0 payload.
@@ -97,6 +133,8 @@ impl MockPlayer {
             nor: SimNor::new(),
             mode: Mode::Adfu,
             ymon: false,
+            monitor: false,
+            away: false,
             ram: vec![0; RAM_SIZE],
             pending: None,
             replies: VecDeque::new(),
@@ -105,6 +143,11 @@ impl MockPlayer {
             calls: 0,
             fail_call: None,
             flaky_read: false,
+            returns: true,
+            status: 0x0002, // as a stock player's (2026-12-30)
+            flaky_write: false,
+            reattached: 0,
+            flip_after: None,
             violations: 0,
             sector0_writes: 0,
             inst: None,
@@ -114,8 +157,9 @@ impl MockPlayer {
         }
     }
 
-    /// A player with the original firmware: a vendor boot record and data
-    /// everywhere (`seed`), vendor data at the top.
+    /// A player with the original firmware: scrambled data everywhere
+    /// (`seed`), the boot record included, stage 2's sector erased, vendor
+    /// data at the top (as a real one reads, 2026-12-30).
     #[must_use]
     pub fn stock(seed: u8) -> Self {
         let mut m = Self::new();
@@ -127,9 +171,9 @@ impl MockPlayer {
             *b = x as u8;
         }
         // Erased stretches, as a real chip has.
-        m.nor.data[0x76_2000..0x7D_F000].fill(0xFF);
-        m.nor.data[2] = 0xA5;
-        m.nor.data[orpheus_proto::layout::dual::STAGE2 as usize] = 0;
+        m.nor.data[0x76_2000..0x7E_0000].fill(0xFF);
+        m.nor.data[..4].copy_from_slice(&[0x76, 0x22, 0x6F, 0x23]);
+        m.nor.data[0x7E_0000..0x7E_0002].copy_from_slice(&[0xAA, 0x55]);
         m
     }
 
@@ -140,9 +184,15 @@ impl MockPlayer {
             slots::stage2_pick(&mut r)
         };
         self.ymon = false;
+        self.monitor = false;
+        self.away = false;
         self.inst = None;
         self.commit = false;
         self.mode = if pick.is_some() { Mode::Firmware } else { Mode::Adfu };
+        if bootrec::valid(&self.nor.data) {
+            let rec = self.nor.data[..bootrec::LEN].to_vec();
+            self.stage1_ran(&rec);
+        }
     }
 
     /// The slot stage 2 starts (index in `layout::SLOTS`).
@@ -182,7 +232,12 @@ impl MockPlayer {
                 d.resize(16, 0);
                 (d, 0)
             }
+            SUB_PING if self.monitor => {
+                let w = [monitor::PING_MAGIC, monitor::VERSION, 0, 0];
+                (w.iter().flat_map(|w| w.to_le_bytes()).collect(), 0)
+            }
             SUB_PING => (Vec::new(), 1),
+            SUB_WRITE if self.monitor && !monitor::writable(addr, out.len() as u32) => (Vec::new(), 1),
             SUB_WRITE => match self.ram(addr, out.len()) {
                 Ok(s) => {
                     s.copy_from_slice(out);
@@ -194,10 +249,29 @@ impl MockPlayer {
                 Ok(s) => (s.to_vec(), 0),
                 Err(_) => (Vec::new(), 1),
             },
+            monitor::SUB_RUN if self.monitor => {
+                self.calls += 1;
+                if self.fail_call == Some(self.calls) {
+                    (Vec::new(), monitor::FAILED)
+                } else {
+                    self.start_payload();
+                    // It came back to the monitor.
+                    self.away = false;
+                    (Vec::new(), monitor::OK)
+                }
+            }
+            SUB_JUMP if self.monitor => (Vec::new(), monitor::UNKNOWN),
             SUB_JUMP => {
-                if addr & !1 == YMON_BASE && self.ram(YMON_BASE, TAG_YMON.len()).is_ok_and(|s| s == TAG_YMON)
+                if addr & !1 == monitor::BASE
+                    && self.ram(monitor::BASE, TAG_MONITOR.len()).is_ok_and(|s| s == TAG_MONITOR)
+                {
+                    self.monitor = true;
+                } else if addr & !1 == YMON_BASE
+                    && self.ram(YMON_BASE, TAG_YMON.len()).is_ok_and(|s| s == TAG_YMON)
                 {
                     self.ymon = true;
+                } else if addr & !1 == norread::LOAD {
+                    self.start_payload();
                 }
                 (Vec::new(), 0)
             }
@@ -216,6 +290,193 @@ impl MockPlayer {
             self.replies.push_back(data);
         }
         self.replies.push_back(Self::csw(status));
+    }
+
+    /// Run what lies at the payloads' address.
+    fn start_payload(&mut self) {
+        let tag = self.ram(norwrite::LOAD, TAG_NORWRITE0.len()).map(|s| s.to_vec()).unwrap_or_default();
+        self.away = true;
+        if tag.starts_with(TAG_NORREAD) {
+            self.rom_reader();
+        } else if tag == TAG_NORWRITE {
+            self.rom_writer(false);
+        } else if tag == TAG_NORWRITE0 {
+            self.rom_writer(true);
+        } else if tag == TAG_RAMTEST {
+            self.ram_test();
+        }
+    }
+
+    /// What `fw/payloads/norread` does before it goes back to the ROM.
+    fn rom_reader(&mut self) {
+        let a = norread::Args {
+            addr: self.word(norread::ARGS),
+            len: self.word(norread::ARGS + 4),
+            dst: self.word(norread::ARGS + 8),
+        };
+        let mut r = norread::Report {
+            error: norread::REFUSED,
+            addr: a.addr,
+            len: a.len,
+            jedec: crate::flows::JEDEC,
+            crc: 0,
+            ipsr: 0,
+            status: self.status,
+        };
+        if a.valid() {
+            let mut d = self.nor.data[a.addr as usize..(a.addr + a.len) as usize].to_vec();
+            r.error = norread::OK;
+            r.crc = orpheus_proto::hash::crc32(&d);
+            if self.flaky_read {
+                self.flaky_read = false;
+                d[a.len as usize / 2] ^= 0x10;
+            }
+            if let Ok(s) = self.ram(a.dst, d.len()) {
+                s.copy_from_slice(&d);
+            }
+        }
+        let w: Vec<u8> = r.words().iter().flat_map(|w| w.to_le_bytes()).collect();
+        if let Ok(s) = self.ram(norread::REPORT, w.len()) {
+            s.copy_from_slice(&w);
+        }
+    }
+
+    /// What the boot record `rec` leaves in RAM: its copy, stage 2, and
+    /// stage 2's answer where there is one and no slot.
+    fn stage1_ran(&mut self, rec: &[u8]) {
+        let at = orpheus_proto::layout::dual::STAGE2 as usize;
+        let s2 = self.nor.data[at..at + bootrec::STAGE2_LEN].to_vec();
+        let mut copy = |at: u32, d: &[u8]| {
+            if let Ok(s) = self.ram(at, d.len()) {
+                s.copy_from_slice(d);
+            }
+        };
+        copy(bootrec::RUN, rec);
+        copy(orpheus_proto::layout::STAGE2_LOAD, &s2);
+        if bootrec::stage2_ok(&s2) {
+            copy(bootrec::RUN, &[0xFF; 128]);
+            let d = orpheus_proto::boot::decide(0, |_, _| false);
+            copy(0x13_7FF8, &[d.count, d.info].map(u32::to_le_bytes).concat());
+        }
+    }
+
+    /// What `fw/payloads/ramtest` does on a player without a stage 2.
+    fn ram_test(&mut self) {
+        let copy = |m: &mut Self, at: u32, d: &[u8]| {
+            if let Ok(s) = m.ram(at, d.len()) {
+                s.copy_from_slice(d);
+            }
+        };
+        if self.word(ramtest::ARGS + 4) == ramtest::OP_START {
+            let rec = self.ram(ramtest::RECORD, bootrec::LEN).map(|s| s.to_vec()).unwrap_or_default();
+            self.stage1_ran(&rec);
+        } else if self.returns {
+            self.away = false;
+            let d = self.nor.data[..ramtest::PIECE as usize].to_vec();
+            copy(self, ramtest::DATA, &d);
+            let r = [ramtest::DONE, 0, 0, 0, norwrite::JEDEC, orpheus_proto::hash::crc32(&d)];
+            let r: Vec<u8> = r.iter().flat_map(|w| w.to_le_bytes()).collect();
+            copy(self, ramtest::REPORT, &r);
+        } else {
+            self.nor.dead = true; // the ROM hangs: nothing answers
+        }
+    }
+
+    /// What `fw/payloads/norwrite` and `norwrite0` do before they go back to
+    /// the ROM; the chip can lose power in every step (`nor.cut_after`).
+    fn rom_writer(&mut self, zero: bool) {
+        let mut words = [0u32; norwrite::ARG_WORDS];
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = self.word(norwrite::ARGS + 4 * i as u32);
+        }
+        if let Ok(s) = self.ram(norwrite::ARGS, 4) {
+            s.fill(0);
+        }
+        let mut r = norwrite::Report {
+            error: norwrite::REFUSED,
+            addr: 0,
+            len: 0,
+            jedec: norwrite::JEDEC,
+            crc: 0,
+            erased: 0,
+            programmed: 0,
+        };
+        if let Some(a) = norwrite::Args::from_words(&words) {
+            (r.addr, r.len) = (a.addr, a.len);
+            r.error = self.rom_write(&a, zero, &mut r).err().unwrap_or(norwrite::OK);
+        }
+        if self.nor.dead {
+            return; // no power: no report
+        }
+        let w: Vec<u8> = r.words().iter().flat_map(|w| w.to_le_bytes()).collect();
+        if let Ok(s) = self.ram(norwrite::REPORT, w.len()) {
+            s.copy_from_slice(&w);
+        }
+    }
+
+    fn rom_write(
+        &mut self,
+        a: &norwrite::Args,
+        zero: bool,
+        r: &mut norwrite::Report,
+    ) -> std::result::Result<(), u32> {
+        if !(if zero { a.valid0() } else { a.valid() }) {
+            return Err(norwrite::REFUSED);
+        }
+        let len = if a.op == norwrite::OP_ERASE { 0 } else { a.len as usize };
+        let mut data = self.ram(norwrite::BUF, len).map_err(|_| norwrite::REFUSED)?.to_vec();
+        if self.flaky_write && !data.is_empty() {
+            self.flaky_write = false;
+            data[len / 2] ^= 0x10;
+        }
+        if len > 0 && !a.data_ok(&data) || zero && !norwrite::sector0_data_ok(a.op, &data) {
+            return Err(norwrite::BAD_DATA);
+        }
+        let s2 = orpheus_proto::layout::dual::STAGE2 as usize;
+        if zero
+            && a.op == norwrite::OP_WRITE
+            && !bootrec::stage2_ok(&self.nor.data[s2..s2 + bootrec::STAGE2_LEN])
+        {
+            return Err(norwrite::NO_STAGE2);
+        }
+        let failed = |_| norwrite::FAILED;
+        self.nor.sector0 = zero;
+        let at = a.addr as usize;
+        let done = if a.op == norwrite::OP_BITS {
+            r.programmed += 1;
+            self.nor.program(a.addr, &data).map_err(failed)
+        } else {
+            (0..a.len / SECTOR).try_for_each(|i| {
+                let (sa, o) = (a.addr + i * SECTOR, (i * SECTOR) as usize);
+                let blank = vec![0xFF; SECTOR as usize];
+                let want = if len > 0 { &data[o..o + SECTOR as usize] } else { &blank[..] };
+                let cur = &self.nor.data[sa as usize..(sa + SECTOR) as usize];
+                if cur == want {
+                    return Ok(());
+                }
+                if cur != blank {
+                    self.nor.erase_sector(sa).map_err(failed)?;
+                    r.erased += 1;
+                }
+                let mut pages: Vec<_> = want.chunks(256).enumerate().collect();
+                if zero {
+                    pages.reverse(); // the record's own page last
+                }
+                for (p, page) in pages {
+                    if page.iter().any(|b| *b != 0xFF) {
+                        self.nor.program(sa + p as u32 * 256, page).map_err(failed)?;
+                        r.programmed += 1;
+                    }
+                }
+                Ok(())
+            })
+        };
+        self.nor.sector0 = false;
+        self.violations += std::mem::take(&mut self.nor.forbidden);
+        self.sector0_writes += usize::from(zero);
+        done?;
+        r.crc = orpheus_proto::hash::crc32(&self.nor.data[at..at + a.len as usize]);
+        Ok(())
     }
 
     fn exec(&mut self, at: u32) {
@@ -383,8 +644,11 @@ impl MockPlayer {
 
 impl Transport for MockPlayer {
     async fn bulk_out(&mut self, data: &[u8], _timeout_ms: u32) -> Result<()> {
-        if self.mode != Mode::Adfu {
+        if self.mode != Mode::Adfu || self.nor.dead {
             bail!("bulk OUT: no ADFU device");
+        }
+        if self.away {
+            bail!("bulk OUT: the player left the bus");
         }
         if let Some((cdb, n)) = self.pending.take() {
             if data.len() != n {
@@ -473,6 +737,7 @@ impl Transport for MockPlayer {
                 if c.value == REBOOT_ADFU {
                     self.mode = Mode::Adfu;
                     self.ymon = false;
+                    self.monitor = false;
                 } else {
                     self.boot();
                 }
@@ -481,6 +746,23 @@ impl Transport for MockPlayer {
             REQ_TEST => Ok(()),
             r => bail!("control OUT {r:#x}: stalled"),
         }
+    }
+
+    async fn reattach(&mut self) -> Result<()> {
+        self.replies.clear();
+        self.pending = None;
+        self.away = false;
+        self.monitor = false;
+        self.reattached += 1;
+        if let Some((n, at)) = self.flip_after
+            && n == self.reattached
+        {
+            self.nor.data[at] ^= 1;
+        }
+        if self.nor.dead {
+            bail!("the player did not come back on USB");
+        }
+        Ok(())
     }
 
     async fn sleep_ms(&mut self, ms: u32) {
@@ -502,11 +784,12 @@ impl MockPlayer {
         self.nor.data[..NOR_SIZE as usize].to_vec()
     }
 
-    /// Install a slot image directly (test set-up), stage 2 present.
+    /// Install a slot image directly (test set-up), with both boot stages.
     pub fn with_orpheus(mut self, image: &[u8]) -> Self {
         self.nor.load(full::SLOT_A, image);
         let s2 = orpheus_proto::layout::dual::STAGE2 as usize;
-        self.nor.data[s2..s2 + 4].copy_from_slice(&orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes());
+        self.nor.data[s2..s2 + bootrec::STAGE2_LEN].copy_from_slice(&stage2());
+        self.nor.data[..bootrec::LEN].copy_from_slice(&stage1());
         self.boot();
         self
     }

@@ -88,11 +88,13 @@ fn reboot_as(r: mailbox::Reboot) -> ! {
 }
 
 fn reboot_keep_count(target: Target) -> ! {
+    // SAFETY: masking everything below level 0 before writing the ADFU
+    // mailbox word and entering the final watchdog spin.
+    unsafe { cortex_m::register::basepri::write(crate::interrupt::CS_BASEPRI) };
     if target == Target::Adfu {
         write_word(mailbox::ADDR_ADFU, mailbox::ADFU_MAGIC);
+        cortex_m::asm::dsb();
     }
-    // SAFETY: masking everything below level 0 before the final spin.
-    unsafe { cortex_m::register::basepri::write(crate::interrupt::CS_BASEPRI) };
     rtc::WD_CTL.write(wd::CLKSEL.val(0) | wd::EN | wd::CLR);
     loop {
         core::hint::spin_loop();

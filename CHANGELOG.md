@@ -16,6 +16,16 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Diagnostics checks** (not yet checked on the player): keys, display, left
+  and right sound, the motion sensor and the card's speed, in Settings ›
+  System › Diagnostics.
+- **Pictures over music** (not yet checked on the player): while music plays,
+  the viewer and its slideshow show the pictures you have looked at before.
+- **Steps: a Month tab** with the last thirty days (not yet checked on the
+  player). Days before this version are there as far as the old seven reach.
+- **Alarms play the music or the radio** (not yet checked on the player):
+  Menu › Sound on the Alarm tab; a volume of their own that is heard when the
+  player's is 0, and one that rises over 30 seconds. The timer has it too.
 - **Lyrics** on the player (not yet checked there): Now Playing's Lyrics view
   reads an `.lrc` file beside the song or the words in its tags (ID3, FLAC,
   APE, MP4), of any length; words without times move with the song.
@@ -268,6 +278,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - **Files are not lost when the power goes during a rename**: the old name
   went before the new one was written. A song re-recorded from a tape over
   the one before and the IR remote's favourites could vanish that way.
+- Bluetooth: music no longer goes silent as soon as it starts (the command
+  sent to the module at every start silenced it), and headphones that
+  reconnect while Bluetooth starts are shown as connected.
 - The screen reader's speech was choppy on the player (its code paged in
   faster than it played); it is continuous alone, and over music the words
   are (TTS-3b). FLAC clicked many times a second: the clock governor took

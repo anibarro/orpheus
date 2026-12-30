@@ -115,3 +115,21 @@ fn week_selection_stays_in_the_week() {
     // Leaving and coming back keeps the tab.
     run(&mut s, "menu ok wait:100 back expect-screen:Steps");
 }
+
+/// GAPS-1: thirty days, each with its date; Week keeps its seven.
+#[test]
+fn month_shows_thirty_days() {
+    let days: Vec<String> = (0..30).map(|k| (100 + k).to_string()).collect();
+    let mut s = sim(&format!("set:week={} {APP} prev down*40", days.join("/")));
+    assert_eq!((s.sys.steps_day(29), s.sys.steps_day(30)), (129, 0));
+    let last = s.panel();
+    run(&mut s, "up");
+    assert_ne!(s.panel(), last, "another day");
+    run(&mut s, "down");
+    assert_eq!(s.panel(), last, "the thirtieth is the last");
+    // To Week: its last day is chosen.
+    run(&mut s, "prev");
+    let week = s.panel();
+    run(&mut s, "down");
+    assert_eq!(s.panel(), week);
+}

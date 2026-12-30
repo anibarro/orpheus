@@ -68,6 +68,8 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
 | Books: opening, conversion | `books::run_idle`, `run_paused` | as long as the step | helper | 2 writes: 2 / 400 ms |
 | Deleting a file | `desk` (`To::Bin`), `remove_step` | a quarter; the first piece wrote all that waited in the cache (0.96 s measured on 4aa149d8) | what waits goes first, a sector a piece; helper | 6 writes: 4 ms / 1.2 s |
 | Clear caches | `care::clear` | as long as a file (f0659125) | helper | — |
+| Settings' speed test, `card bench` | `bench::pass` | 2 ms a piece, 0.7 ms of it of use | helper | one piece (32 KiB) |
+| A slideshow's kept view | `photos::keep_view` | 1.5 ms after 8 ms | as the thumbnails | as the thumbnails |
 | Card check, Format | `care::check`, `format_card` | the card's | the card's | — |
 | Update from the card | `update::install_file` | 1 ms after 4 KiB | helper | one 4 KiB step of the flash |
 | Free space after a power cut | `idle` (`count_step`) | the card's | and the helper | — |

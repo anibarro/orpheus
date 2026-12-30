@@ -60,7 +60,7 @@ pub const RATE: u16 = 25;
 /// Samples per detector batch (one second).
 const BATCH: usize = RATE as usize;
 /// Trace ring (samples) and the fill that makes a write due.
-const TRACE_RING: usize = 64;
+const TRACE_RING: usize = 58;
 const TRACE_DUE: usize = 32;
 /// The steps file is written this long after the first unsaved step.
 const SAVE_AFTER_MS: u64 = 10 * 60_000;
@@ -446,6 +446,13 @@ pub fn take_changed() -> bool {
 #[inline(never)]
 pub fn info() -> orpheus_apps::services::StepsInfo {
     with(|s| orpheus_apps::services::StepsInfo { sensor: s.present, counting: s.counting, dated: s.dated })
+}
+
+/// The last sample, while the sensor is there (Diagnostics › Motion).
+#[must_use]
+#[inline(never)]
+pub fn motion() -> Option<[i16; 3]> {
+    with(|s| s.present.then_some(s.last))
 }
 
 /// Steps `ago` days before today.

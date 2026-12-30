@@ -107,8 +107,12 @@ pub struct HostServices {
     /// The fake accelerometer and the step history (`set:walk=on`,
     /// `set:steps=N`, `set:week=…`, `set:sensor=off`).
     pub steps: FakeSteps,
+    /// Diagnostics › Sound: the sides that sound, until when.
+    tone: (u8, u64),
     /// Stopwatch, timer, alarms (UI-5d).
     pub tools: Tools,
+    /// What sounds for the alert, and how loud.
+    pub alert: tools::Sound,
     /// `set:alarmwake=1`: alarms can wake the player from off (PWR-3c).
     pub alarm_wake: bool,
     /// `set:clockvalid=0`: the RTC lost its time (U-RTC).
@@ -206,6 +210,12 @@ impl Default for HostServices {
 }
 
 impl HostServices {
+    /// The sides Diagnostics › Sound sounds on now (0 = silent).
+    #[must_use]
+    pub fn test_tone_now(&self) -> u8 {
+        if self.now_ms < self.tone.1 { self.tone.0 } else { 0 }
+    }
+
     /// The services over another card (the browser build's).
     #[must_use]
     pub fn with_media(media: Media) -> Self {
@@ -243,7 +253,9 @@ impl HostServices {
             drain: DrainLog::default(),
             drain_files: 0,
             steps: FakeSteps::default(),
+            tone: (0, 0),
             tools: Tools::default(),
+            alert: tools::Sound::None,
             alarm_wake: false,
             clock_valid: true,
             clock_run: false,
@@ -819,6 +831,8 @@ impl StorageService for HostServices {
                 }
                 None => o.ok = false,
             },
+            // The firmware measures its card; here the card's word is known.
+            StorageRequest::Speed => (o.dirs, o.files) = (12_340, 20_560),
             StorageRequest::Format => {
                 o.ok = self.media.format_card();
                 self.card = if o.ok { CardState::Ready } else { CardState::Unreadable };
@@ -893,7 +907,15 @@ impl PlaybackService for HostServices {
             return self.sound_card.volume_step(delta);
         }
         let max = u8::try_from(self.settings.get(id::VOLUME_LIMIT)).unwrap_or(30);
-        let v = i16::from(self.volume) + i16::from(delta);
+        // On from an alarm's volume, as the firmware.
+        let heard = match std::mem::replace(&mut self.alert, tools::Sound::None) {
+            tools::Sound::Play(l) if self.tools.leave() => l,
+            was => {
+                self.alert = was;
+                self.volume
+            }
+        };
+        let v = i16::from(heard) + i16::from(delta);
         self.volume = u8::try_from(v.clamp(0, i16::from(max))).unwrap_or(0);
         self.radio.volume(self.volume);
         (self.volume, max)
@@ -972,6 +994,9 @@ impl RadioService for HostServices {
     fn radio_request(&mut self, r: RadioRequest) {
         // Starting the radio stops the music (05 §7.3).
         let starts = matches!(r, RadioRequest::Start | RadioRequest::Tune(_));
+        if starts || matches!(r, RadioRequest::Step { .. } | RadioRequest::Seek { .. }) {
+            self.tools.leave();
+        }
         if starts && self.media.state().source == Source::Playing {
             PlayerService::command(self, PlayerCmd::Stop);
         }
@@ -1235,6 +1260,19 @@ impl SystemService for HostServices {
 
     fn boot_slot(&self) -> Option<BootSlot> {
         self.boot_slot
+    }
+
+    /// As the ladders read with nothing pressed.
+    fn key_ladders(&self) -> [u16; 2] {
+        [1023, 1023]
+    }
+
+    fn motion(&self) -> Option<[i16; 3]> {
+        self.steps.sensor.then_some([-210, 96, 1002])
+    }
+
+    fn test_tone(&mut self, sides: u8) {
+        self.tone = (sides, self.now_ms + services::TONE_MS);
     }
 
     /// Fixed values but the time running (the simulator has no pager,
@@ -2124,6 +2162,7 @@ impl Host for HostServices {
             }
             self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::TOOLS, value: e }));
         }
+        self.alert = tools::ring(self, self.now_ms, self.volume);
     }
 }
 
@@ -2308,6 +2347,9 @@ impl PlayerService for HostServices {
         self.media.library
     }
     fn command(&mut self, c: PlayerCmd) {
+        if tools::starts_other(&c) {
+            self.tools.leave();
+        }
         let repeat = self.settings.get(id::REPEAT);
         self.media_options();
         // As the firmware (`Fw::command`): a queue made from a folder or

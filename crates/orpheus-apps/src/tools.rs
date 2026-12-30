@@ -368,17 +368,29 @@ enum By {
     Radio,
 }
 
+/// Whether the user starts something else with it ([`Tools::leave`]).
+#[must_use]
+pub const fn starts_other(c: &PlayerCmd) -> bool {
+    matches!(
+        c,
+        PlayerCmd::Jump(_)
+            | PlayerCmd::PlayDir { .. }
+            | PlayerCmd::ShuffleAll
+            | PlayerCmd::PlayLib { .. }
+            | PlayerCmd::PlayBookmark(_)
+            | PlayerCmd::Resume
+    )
+}
+
 /// What the services do for the alert ([`ring`]); the numbers are volumes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
     /// Nothing rings: the player's own volume.
     None,
     Beep(u8),
-    /// The music or the radio plays for it.
+    /// The music or the radio plays for it, or still plays because nobody
+    /// stopped it.
     Play(u8),
-    /// Once: nobody stopped it, so it goes on as music, at this volume of
-    /// the player.
-    GoOn(u8),
 }
 
 /// The three tools and the alert state.
@@ -392,7 +404,8 @@ pub struct Tools {
     snooze: Option<(u8, u64)>,
     /// Minute (minutes since 2000) an alarm last rang, so it rings once.
     rang_minute: u32,
-    /// What sounds for the alert; `None` until [`ring`] has chosen.
+    /// What sounds for the alert, also after the minute until that playing
+    /// ends; `None` until [`ring`] has chosen.
     by: Option<By>,
     /// A key ended the alert.
     stopped: bool,
@@ -494,11 +507,19 @@ impl Tools {
             self.ringing = Some(a);
             self.ring_since = now;
             self.stopped = false;
+            self.by = None;
         }
         new
     }
 
     /// OK on the alert: stop it.
+    /// The user starts something else or sets the volume while what an alarm
+    /// started still plays, the alert long over: the alarm's volume ends.
+    /// True if there was one.
+    pub fn leave(&mut self) -> bool {
+        self.ringing.is_none() && self.by.take().is_some()
+    }
+
     pub fn dismiss(&mut self) {
         self.ringing = None;
         self.stopped = true;
@@ -550,13 +571,18 @@ where
     let source = s.player().source;
     let radio = s.radio().phase;
     let Some(alert) = s.tools().ringing else {
-        let by = s.tools_mut().by.take();
-        if !s.tools().stopped && matches!(by, Some(By::Music | By::Radio)) {
-            return Sound::GoOn(level);
+        let plays = match s.tools().by {
+            Some(By::Music) => source == Source::Playing,
+            Some(By::Radio) => radio.is_on(),
+            _ => false,
+        };
+        if plays && !s.tools().stopped {
+            // Nobody there: it plays on at the alarm's volume, until it ends.
+            return Sound::Play(level);
         }
-        match by {
-            Some(By::Music) if source == Source::Playing => s.command(PlayerCmd::PlayPause),
-            Some(By::Radio) => s.radio_request(RadioRequest::Stop),
+        match s.tools_mut().by.take() {
+            Some(By::Music) if plays => s.command(PlayerCmd::PlayPause),
+            Some(By::Radio) if plays => s.radio_request(RadioRequest::Stop),
             _ => {}
         }
         return Sound::None;

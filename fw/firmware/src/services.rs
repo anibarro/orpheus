@@ -1211,7 +1211,10 @@ impl PlaybackService for Fw {
             return crate::uac::volume_key(delta);
         }
         let max = u8::try_from(self.settings.get(id::VOLUME_LIMIT)).unwrap_or(30);
-        let v = i16::from(self.volume) + i16::from(delta);
+        // What an alarm started still plays at its volume: on from there, and
+        // this is the user's.
+        let heard = if self.tools.leave() { core::mem::take(&mut self.alert_level).0 } else { 0 };
+        let v = i16::from(if heard > 0 { heard } else { self.volume }) + i16::from(delta);
         self.set_volume(u8::try_from(v.clamp(0, i16::from(max))).unwrap_or(0));
         // The radio's volume: tuner volume and amplifier gain pairs. (Under
         // an alert it stands, as the DAC's.)
@@ -1502,6 +1505,9 @@ impl PlayerService for Fw {
         use orpheus_fs::Locator;
         use orpheus_player::Command;
         use orpheus_player::queue::{Edit, Item};
+        if orpheus_apps::tools::starts_other(&c) {
+            self.tools.leave();
+        }
         let item = |f: FileRef| Item::unnamed(Locator { dir: f.dir, index: f.index });
         let r = match c {
             PlayerCmd::PlayPause => PlayReq::Cmd(Command::Toggle),
@@ -1889,6 +1895,9 @@ impl RadioService for Fw {
     fn radio_request(&mut self, r: RadioRequest) {
         use orpheus_fm::Req;
         let starts = matches!(r, RadioRequest::Start | RadioRequest::Tune(_));
+        if starts || matches!(r, RadioRequest::Step { .. } | RadioRequest::Seek { .. }) {
+            self.tools.leave();
+        }
         // Starting the radio stops the music (the fm task waits for the
         // DAC to stop before it switches the bypass on).
         if starts && matches!(self.player.source, Source::Playing | Source::Paused) {
@@ -2283,10 +2292,6 @@ impl Fw {
     fn alert_volume(&mut self, sound: Sound) {
         let level = match sound {
             Sound::Beep(v) | Sound::Play(v) => v,
-            Sound::GoOn(v) => {
-                self.volume = v;
-                0
-            }
             Sound::None => 0,
         };
         let beeps = matches!(sound, Sound::Beep(_));

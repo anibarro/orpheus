@@ -896,7 +896,15 @@ impl PlaybackService for HostServices {
             return self.sound_card.volume_step(delta);
         }
         let max = u8::try_from(self.settings.get(id::VOLUME_LIMIT)).unwrap_or(30);
-        let v = i16::from(self.volume) + i16::from(delta);
+        // On from an alarm's volume, as the firmware.
+        let heard = match std::mem::replace(&mut self.alert, tools::Sound::None) {
+            tools::Sound::Play(l) if self.tools.leave() => l,
+            was => {
+                self.alert = was;
+                self.volume
+            }
+        };
+        let v = i16::from(heard) + i16::from(delta);
         self.volume = u8::try_from(v.clamp(0, i16::from(max))).unwrap_or(0);
         self.radio.volume(self.volume);
         (self.volume, max)
@@ -975,6 +983,9 @@ impl RadioService for HostServices {
     fn radio_request(&mut self, r: RadioRequest) {
         // Starting the radio stops the music (05 §7.3).
         let starts = matches!(r, RadioRequest::Start | RadioRequest::Tune(_));
+        if starts || matches!(r, RadioRequest::Step { .. } | RadioRequest::Seek { .. }) {
+            self.tools.leave();
+        }
         if starts && self.media.state().source == Source::Playing {
             PlayerService::command(self, PlayerCmd::Stop);
         }
@@ -2128,10 +2139,6 @@ impl Host for HostServices {
             self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::TOOLS, value: e }));
         }
         self.alert = tools::ring(self, self.now_ms, self.volume);
-        if let tools::Sound::GoOn(v) = self.alert {
-            self.volume = v;
-            self.radio.volume(v);
-        }
     }
 }
 
@@ -2316,6 +2323,9 @@ impl PlayerService for HostServices {
         self.media.library
     }
     fn command(&mut self, c: PlayerCmd) {
+        if tools::starts_other(&c) {
+            self.tools.leave();
+        }
         let repeat = self.settings.get(id::REPEAT);
         self.media_options();
         // As the firmware (`Fw::command`): a queue made from a folder or

@@ -1398,8 +1398,10 @@ its too). The settings `0x0D45–0x0D4B` are packed into `0x0D3C`.
   1). After it everything is the user's again.
 * Music or the radio that does not sound within 6 s, or that plays or is being
   recorded already: it beeps. OK, Back and Next stop what the alarm started.
-  Nobody there: after the minute it plays on, at the alarm's volume, which is
-  then the player's.
+  Nobody there: after the minute it plays on, at the alarm's volume, until
+  that playing ends or something else is started; the player's own volume is
+  not changed. A volume key goes on from what is heard, and that is the
+  user's.
 
 ### 7.9 Authenticator
 

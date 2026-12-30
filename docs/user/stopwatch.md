@@ -65,7 +65,7 @@ screen lights, the backlight flashes and a beep pattern plays through the
 headphones; music pauses and resumes afterwards. A
 recording or a tape goes on under it (the microphone may hear the beeps). It
 rings for a minute unless you stop it. Music or radio that an alarm started
-plays on after the minute.
+plays on after the minute; your own volume returns when it ends.
 
 | Key | Does |
 |---|---|

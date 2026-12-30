@@ -61,6 +61,9 @@ symbols = [
     # roots: the RT executor's entry reaches every task body, which may
     # fault by design.
     "atj2157_hal::executor::on_rt",
+    # The end of a card command (REST-1, 68 B): on every path of the card,
+    # also the games' pieces beside music, whose paged lines are counted.
+    "yoton_bsp::card::ended",
     "atj2157_hal::usb::on_irq",
     "atj2157_hal::dma::*",
     # Executor core, wakers, run and timer queues (not the task bodies:

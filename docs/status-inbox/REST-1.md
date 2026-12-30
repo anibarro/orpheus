@@ -31,8 +31,8 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
   most owed outside and in loops of sound, the longest single command of the
   card in it, and what the card task did. `rest clear` starts it again. The
   card's one command is taken off before the limit is applied: the card in the
-  player takes 1.1 s for a single write now and then, which no rest shortens. After a watchdog reset the log's second line
-  has `mark=… job=…`. `dev suite` fails a journey, `dev soak` (every scenario,
+  player takes 1.1 s for a single write now and then, which no rest shortens. After a
+  watchdog reset the log's second line has `mark=… job=…`. `dev suite` fails a journey, `dev soak` (every scenario,
   `mixed` too) reports `held`, above 500 ms; beside sound above 1,100 ms, as
   the playback loop's own rule (`HOLD_US`) gives a turn at 1 s owed.
 * **The check** `xtask/src/waits.rs::regress_a_loop_of_card_work_without_a_rest`:
@@ -54,9 +54,9 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
 | Thumbnail or cover into the cache | `pictures::store` | none, all at once | steps of 1 KiB, helper | 3 sectors: 2 / 600 ms; a new bucket's index (≤ 3 KiB) 7 sectors: 5 ms / 1.4 s |
 | Keeping the wallpaper | `photos::keep` | none, 32 KiB at once | steps of 1 KiB, helper | 3 sectors: 2 / 600 ms |
 | Wallpaper shown, thumbnails of a page | `photos::wallpaper`, `thumbs`, `build` | as long as worked | helper | reads only |
-| Library update, "Rebuild" | `library::slot` | as long as the step | helper, steps of two writes | @LIB@ |
-| Folder index in the background | `audio::build_slot` | as long as the step | the same | @IDX@ |
-| Folder index of up to 128 entries | `Server::browse` | none: 56 ms / 11.2 s | the same steps, before the listing shows | @IDX@ |
+| Library update, "Rebuild" | `library::slot` | as long as the step | helper, steps of two writes | 33 ms / 3.4 s |
+| Folder index in the background | `audio::build_slot` | as long as the step | the same | 19 ms / 2.2 s |
+| Folder index of up to 128 entries | `Server::browse` | none: 56 ms / 11.2 s | the same steps, before the listing shows | 10 ms / 1.8 s |
 | Pausing either build | `suspend`, `pause_in` | none | in steps, helper | as above |
 | Abandoned build's files | `clean_orphan` | none, three removals at once | one each, helper | 3 writes: 2 / 600 ms |
 | Listing: focused row of a long folder | `publish_index` | none, all rows | 128 rows a time, helper | reads only |
@@ -78,7 +78,7 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
 
 ## What is left
 
-* On the slow card a library or index step is still up to @SLOW@: one scratch
+* On the slow card a library or index step is still up to 3.4 s (library) and 2.2 s (index): one scratch
   file closed and another created (up to 17 single sectors, each a write
   command). The watchdog waits 5.6 s. Less would need the file system to
   leave a session in the middle of an operation.

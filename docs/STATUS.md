@@ -4618,6 +4618,50 @@ smoke`, `xtask wasm`, cargo-fuzz.
 **Open:** user checks 14 and 17 as written (headset keys, volume, wired
 output while streaming); speech and key clicks after a pause, by ear.
 
+### 2026-12-22: `xtask` on macOS; first install on a second, stock player (no package)
+
+`dev msc-bench` used `libc::O_DIRECT`, which only Linux has, so `cargo xtask`
+did not compile on macOS. The flag is now Linux-only and `msc-bench` refuses
+to run elsewhere, before it talks to the player; Linux behaviour (and card
+throughput) unchanged. No regression test: a compile error on another host.
+Run: `test -p xtask -p orpheus-host` (macOS), clippy for `xtask` (macOS and
+Linux), `cargo xtask build` (Linux container before this change; macOS with an
+equivalent patch). The full gate was not run. Afterwards, on a
+second YM03 with the stock firmware (not the reference player; its owner's
+OK): the companion repository's `actions_probe.py --usb adfu-reboot` (pyusb,
+`sudo`) put it into ADFU from macOS, and two whole-chip `dev nordump` reads
+(9 s each) were identical, JEDEC `17405e`. No NOR write. **Open:** `dev adfu`
+itself still needs Linux (`/dev/sg`) for the stock firmware;
+`flows::classify` wants a raw byte 2 of `0xA5` for a stock chip, this one has
+`0x6f` (the vendor data is scrambled), so the browser installer would
+probably not accept this backup as stock.
+Descrambled read of the same player (`yoton.py nordump --descramble`, ROM DMA
+path, twice, identical): boot record sum right with `0xA5` at byte 2, LFI
+`1.101.56` at `0xF400`, directory sum and all 97 file sums right (32-bit word
+sums; file offsets are 512-byte sectors from `0xF400`), files end at `0x760E00`.
+`backup-verify` (and so every ADFU NOR write command) now also accepts another
+player's own backup: its full SHA-256 recorded in `dumps/nor_backup_8m.sha256`;
+without that file only the reference player's passes, as before
+(`regress_backup_of_another_player_refused`; `test -p xtask` 174 ok, clippy ok).
+`restore vendor --verify` on that player, after it had run the stock firmware
+again: 6 sectors differ, all in the vendor data (`0x7E7000`, `0x7E9000`,
+`0x7EA000`, `0x7EC000`, `0x7EE000`, `0x7EF000`), none below `0x7E0000`.
+New `dev install-boot --i-have-a-backup`: stage 2 (with the descrambled vendor
+record copy `install-stage2` wants), then sector 0, on a player whose NOR
+below `0x7E0000` equals its backup (`regress_boot_stages_on_a_stock_player`;
+`test -p xtask` 176 ok, clippy ok). `install-stage2` cannot do a first install
+(no record copy there). On that player, from macOS (its owner's OK): `install-boot` ok; `dev ram lcd
+--test lcd` PASS (panel id `0xf0897c00`, 64/64 pixels, back in ADFU by itself
+through the new stages); `restore vendor --i-have-a-backup` wrote both sectors
+back (sector 0 through `norprog0`), then `0x000000-0x7DFFFF` equal to the
+backup. On a stock boot record a RAM test's result is lost: "return to ADFU"
+needs stage 2. Then `install-boot` and `install-full` (`162afc97`, built in a
+Linux container, 1,613,824 B): slot A read back equal, `0x18B000-0x7DEFFF`
+erased, vendor data unchanged; Orpheus answered about 8 s after the reset and
+logged `healthy start`; still up at 40 s, battery 4144 mV, stack free 5,152 B.
+**Open:** keys, sound, card, radio, Bluetooth and SD/USB throughput not checked
+on that player; a whole-firmware restore untried; full gate not run.
+
 ### 2026-11-29 — AU-13b: FM recordings clipped; the FM front end follows the tuner's volume (worker, player)
 
 Brief (lead, main `006087c7`): FM recordings clip (the UI-5e tape: 59–70 %

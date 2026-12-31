@@ -170,12 +170,17 @@ by itself after some seconds.
 - On an old, slow memory card recordings and tapes lose moments of sound. The
   note at the end counts them ("Saved · Gaps: 2 · try ADPCM"). Measured with a
   2 GB card that stops for up to 1.1 seconds. Recordings in stereo WAV: 0.8 to
-  2.5 seconds missing in 10 seconds, 3.8 seconds in 100. In WAV ADPCM: 0.4
-  seconds in 100, in one test.
+  2.5 seconds missing in 10 seconds, 0.9 to 3.8 in 100. In WAV ADPCM: at most
+  one gap of 0.4 seconds, in five tests.
 - Radio tapes on that card: 22 to 36 seconds missing in 5 minutes, 51 seconds
   in 20 minutes. Most of it is lost in the first two minutes, and more again
   later at the same places of the tape. Another format does not help there;
   another card may.
+- On such a card the songs of a tape are saved only after you stop it. If the
+  tape ran longer than the time under Buffer, only its last songs are kept.
+- While a tape saves its songs without a cable in the headphone jack, the
+  screen says "Plug in earphones" instead of "saving songs". "Stop saving"
+  leaves an empty folder behind.
 - An older version restarted once during a tape of more than 20 minutes. That
   is changed, and a tape of 20 minutes ran through.
 - A power cut costs about the last 10 seconds of a recording.

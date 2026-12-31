@@ -67,8 +67,8 @@ while the clock is not set; FLAC files end in `.flac`, Speex files in `.spx`.
 Before 2 GB (6 hours of WAV at High) the recording goes on in a new file,
 without a gap. A sudden power loss costs about the last 10 seconds.
 
-Slow cards can cause gaps. **WAV ADPCM** bridges pauses of 1.2 seconds
-(calculated, not yet tried), WAV in stereo 0.3.
+Slow cards can cause gaps. **WAV ADPCM** bridges pauses of 1.2 seconds,
+WAV in stereo 0.3 (tested).
 
 ## Recordings
 

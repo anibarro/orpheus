@@ -119,6 +119,13 @@ pub fn events(n: usize) -> u32 {
     if n == RING_CH { RING_EVENTS.load(Ordering::Acquire) } else { 0 }
 }
 
+/// Whether a capture has the ring's interrupts on.
+#[inline(always)]
+#[must_use]
+pub fn ring_runs() -> bool {
+    DMAIE.read() & (1 << RING_CH) != 0
+}
+
 macro_rules! handlers {
     ($($n:literal),*) => {
         const HANDLERS: [fn(); CHANNELS] = [$(|| on_irq($n)),*];

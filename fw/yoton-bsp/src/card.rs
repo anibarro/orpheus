@@ -376,6 +376,12 @@ pub async fn rest() {
     turn(owed().and_then(orpheus_power::pace::turn_us)).await;
 }
 
+/// [`rest`] in a loop beside a capture, `due`: sound waits for the card
+/// (`pace::turn_beside`).
+pub async fn rest_beside(due: bool) {
+    turn(owed().and_then(|o| orpheus_power::pace::turn_beside(o, due))).await;
+}
+
 /// What is owed to thread mode, if this task may rest at all: thread mode
 /// itself needs no pacing; inside a synchronous poller a timer would never
 /// fire (`orpheus_fs::SyncPoll`).

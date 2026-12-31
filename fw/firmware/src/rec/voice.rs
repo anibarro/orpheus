@@ -420,7 +420,7 @@ impl Mode {
         let writer = async {
             let mut put = put;
             let mut h = [0u8; MAX_HEADER];
-            let mut keep = Keep::new(bps, card_free, now_ms());
+            let mut keep = Keep::new(bps, card_free, vol.cluster_size(), now_ms());
             loop {
                 let t = now_ms();
                 let w = cell.borrow_mut().next_write(t);
@@ -441,7 +441,7 @@ impl Mode {
                 if let Some((n, st)) = ended {
                     let free = turn.over(vol, &mut file, &mut path, &h[..n], &st).await;
                     cell.borrow_mut().next_file(free);
-                    keep = Keep::new(bps, free.unwrap_or(0), now_ms());
+                    keep = Keep::new(bps, free.unwrap_or(0), vol.cluster_size(), now_ms());
                     continue;
                 }
                 let (state, drained, soon) = {
@@ -466,6 +466,8 @@ impl Mode {
                 let job = due(&cell.borrow(), &mut keep, t, &mut h);
                 if let Some((job, n)) = job {
                     small_job(vol, &mut file, &mut keep, job, h.get(..n).unwrap_or(&[])).await;
+                    // Finding room waits for nothing: the capture's turn.
+                    embassy_futures::yield_now().await;
                     continue;
                 }
                 let _ = select(WRITER.wait(), Timer::after_millis(100)).await;

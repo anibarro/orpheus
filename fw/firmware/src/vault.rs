@@ -86,6 +86,7 @@ impl Storage for NorVault {
     }
 
     fn erase(&mut self) -> Result<(), nor::Error> {
+        yoton_bsp::settings::beside_a_capture();
         nor::erase_sector(dual::VAULT)
     }
 
@@ -94,7 +95,9 @@ impl Storage for NorVault {
     }
 
     fn erase_journal(&mut self) -> Result<(), nor::Error> {
-        nor::erase_sector(place(dual::VAULT_SIZE, 1)?)
+        let at = place(dual::VAULT_SIZE, 1)?;
+        yoton_bsp::settings::beside_a_capture();
+        nor::erase_sector(at)
     }
 
     fn journal_refused(&mut self) {

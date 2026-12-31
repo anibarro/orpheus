@@ -867,12 +867,11 @@ async fn card_loop(
         }
         // Thread mode's turn (REST-1): a song's steps come one after another
         // for minutes, and a yield is none (the watchdog reset the player in
-        // a song of 525 s, 2026-12-30). A chunk that is due goes first.
-        if live.borrow().write_due() {
-            embassy_futures::yield_now().await;
-        } else {
-            crate::audio::rest().await;
-        }
+        // a song of 525 s, 2026-12-30). A chunk that is due goes first, but
+        // not for ever: on a card slower than the capture one always is.
+        let due = live.borrow().write_due();
+        yoton_bsp::card::rest_beside(due).await;
+        embassy_futures::yield_now().await;
     }
 }
 

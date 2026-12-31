@@ -13,6 +13,7 @@ use common::card::{image, stamp};
 use orpheus_fs::host::{RamDisk, block_on};
 use orpheus_fs::{BlockDevice, CacheSlot, FsKind, MountOptions, OpenMode, Volume};
 use orpheus_library::Song;
+use orpheus_power::pace;
 use orpheus_rec::Format;
 use orpheus_rec::encoder::BUF_SAMPLES;
 use orpheus_tape::deck::{Config, Deck, Length};
@@ -31,10 +32,12 @@ struct Costs {
     stretch_kb: Option<u64>,
     /// A write of a single sector (ms).
     sector: u64,
+    /// Kilobytes a second otherwise.
+    speed: u64,
 }
 
-const GOOD: Costs = Costs { pause: 0, stretch_kb: None, sector: 6 };
-const OLD: Costs = Costs { pause: 1_100, stretch_kb: None, sector: 200 };
+const GOOD: Costs = Costs { pause: 0, stretch_kb: None, sector: 6, speed: 900 };
+const OLD: Costs = Costs { pause: 1_100, stretch_kb: None, sector: 200, speed: 900 };
 const STRETCHES: Costs = Costs { stretch_kb: Some(8 * 1024), ..OLD };
 
 const RATE: u32 = 44_100;
@@ -51,6 +54,11 @@ struct World {
     next_half: Cell<u64>,
     live: RefCell<Live>,
     capturing: Cell<bool>,
+    /// What the card's loop owes thread mode, which is busy all the time (µs),
+    /// and the most of it (`pace::owed_after`).
+    owed: Cell<u32>,
+    strict: Cell<bool>,
+    most_owed: Cell<u32>,
     /// Frames of a song.
     song: u64,
     songs_on_air: Cell<u64>,
@@ -65,6 +73,21 @@ struct World {
 }
 
 impl World {
+    /// The card's loop runs: its waits of 50 µs give thread mode nothing.
+    fn work(&self, us: u64) {
+        self.spend(us);
+        self.owed.set(self.owed.get().saturating_add(us as u32));
+        self.most_owed.set(self.most_owed.get().max(self.owed.get()));
+    }
+
+    /// Thread mode's turn.
+    fn rest(&self, us: Option<u32>) {
+        if let Some(us) = us {
+            self.spend(us.into());
+            self.owed.set(pace::owed_after(self.owed.get(), us, false));
+        }
+    }
+
     fn spend(&self, us: u64) {
         let end = self.now.get() + us;
         while self.capturing.get() && self.next_half.get() <= end {
@@ -113,14 +136,14 @@ impl BlockDevice for SlowCard {
     type Error = <RamDisk as BlockDevice>::Error;
 
     async fn read(&mut self, lba: u32, buf: &mut [[u8; 512]]) -> Result<(), Self::Error> {
-        self.w.spend(500 + buf.len() as u64 * 100);
+        self.w.work(500 + buf.len() as u64 * 100);
         self.d.read(lba, buf).await
     }
 
     async fn write(&mut self, lba: u32, buf: &[[u8; 512]]) -> Result<(), Self::Error> {
         let (w, c) = (&self.w, self.w.costs);
         let len = buf.len() as u64 * 512;
-        let mut us = 1_000 + len * 1_000 / 900;
+        let mut us = 1_000 + len * 1_000 / c.speed;
         if buf.len() == 1 {
             us = c.sector * 1_000;
             w.singles.borrow_mut().push((w.now.get() / 1_000_000, lba));
@@ -139,7 +162,11 @@ impl BlockDevice for SlowCard {
             w.bytes.set(before + len);
             us += ((before + len) / 786_432 - before / 786_432) * c.pause * 1_000;
         }
-        w.spend(us);
+        // (The card driver's own rest before a transfer.)
+        if w.strict.get() {
+            w.rest(pace::card_rest(w.owed.get()));
+        }
+        w.work(us);
         self.d.write(lba, buf).await
     }
 
@@ -186,7 +213,13 @@ struct Run {
     ring_there: bool,
     /// The songs that wait are given up so many seconds after the stop.
     give_up: Option<u64>,
+    /// The loop's rest after a step, for what is owed and whether a chunk is
+    /// due, beside a thread mode that is busy all the time. (None: one with
+    /// little to do.)
+    rule: Option<Rule>,
 }
+
+type Rule = fn(u32, bool) -> Option<u32>;
 
 fn tape(r: &Run) -> Tape {
     let cfg = Config {
@@ -203,6 +236,9 @@ fn tape(r: &Run) -> Tape {
         next_half: Cell::new(0),
         live: RefCell::new(Live::new(cfg, STAGE, 0, 101_900)),
         capturing: Cell::new(false),
+        owed: Cell::new(0),
+        strict: Cell::new(r.rule.is_some()),
+        most_owed: Cell::new(0),
         song: r.song_s * u64::from(RATE),
         songs_on_air: Cell::new(0),
         bytes: Cell::new(0),
@@ -239,6 +275,8 @@ fn tape(r: &Run) -> Tape {
     // What the capture's time starts with; the singles from here on.
     w.now.set(0);
     w.singles.borrow_mut().clear();
+    w.owed.set(0);
+    w.most_owed.set(0);
     w.next_half.set(HALF as u64 * 1_000_000 / u64::from(RATE));
     w.capturing.set(true);
     // Quiet noise: FLAC makes about 60 % of it.
@@ -269,10 +307,13 @@ fn tape(r: &Run) -> Tape {
                 let t0 = w.now.get();
                 block_on(card.step(&mut vol, &w.live, &stage, &mut NoLibrary, &mut read, &mut out));
                 if work == Work::Extract {
-                    w.spend(ENCODE_US);
+                    w.work(ENCODE_US);
                 }
                 // The turn of thread mode (REST-1), about.
-                if work != Work::Ring {
+                if let Some(rule) = r.rule {
+                    let due = w.live.borrow().write_due();
+                    w.rest(rule(w.owed.get(), due));
+                } else if work != Work::Ring {
                     w.spend((w.now.get() - t0) / 4);
                 }
             }
@@ -319,6 +360,7 @@ fn a_tape_on_an_old_card() {
         buffer_min: 10,
         ring_there,
         give_up: None,
+        rule: None,
     };
     let t = told("good, ring there", &r(GOOD, true));
     assert_eq!((t.w.lost_in(0, 721), t.saved, t.songs_lost), (0.0, 5, 0));
@@ -351,9 +393,46 @@ fn the_rest_of_a_tape_can_be_given_up() {
         buffer_min: 10,
         ring_there: true,
         give_up: Some(300),
+        rule: None,
     };
     let t = tape(&r);
     assert!((1..3).contains(&t.saved), "{}", t.saved);
     // The song under way is removed first, a write at a time.
     assert!(t.saving < 320, "{}", t.saving);
+}
+
+/// Found in review (2026-12-30): while a chunk is due the tape's loop only
+/// yielded, which is no turn for thread mode; after 5.6 s the watchdog resets
+/// the player. An overflow ends it (the stage empties, and nothing is due), but
+/// a card that is just slower than the capture fills the stage for a long time
+/// first, a chunk due after every step. Here for a minute.
+#[test]
+fn regress_a_card_slower_than_the_tape_gave_thread_mode_no_turn() {
+    let most = |speed, rule: Rule| {
+        let r = Run {
+            costs: Costs { pause: 0, stretch_kb: None, sector: 50, speed },
+            format: Format::Flac,
+            minutes: 1,
+            song_s: 100,
+            buffer_min: 2,
+            ring_there: true,
+            give_up: Some(0),
+            rule: Some(rule),
+        };
+        let t = tape(&r);
+        (t.w.most_owed.get(), t.w.lost_in(0, 61))
+    };
+    let before: Rule = |owed, due| if due { None } else { pace::turn_us(owed) };
+    let mut longest = 0;
+    // (With the driver's own rests 197 is just below what the capture makes.)
+    for speed in [20, 100, 180, 190, 194, 197, 200, 900] {
+        let (was, lost_before) = most(speed, before);
+        let (now, lost) = most(speed, pace::turn_beside);
+        println!("{speed} KB/s: owed {was} us, now {now}; lost {lost_before:.1} s, now {lost:.1}");
+        longest = longest.max(was);
+        // The limit, and one write.
+        assert!(now < pace::DUE_OWED_US + 2_000 + 8_192_000 / speed as u32, "{speed}: {now}");
+        assert!(lost < lost_before + 12.0, "{speed}: {lost_before} then {lost}");
+    }
+    assert!(longest > 5_600_000, "{longest}");
 }

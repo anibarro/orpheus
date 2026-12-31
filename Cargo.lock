@@ -1336,6 +1336,7 @@ dependencies = [
  "orpheus-codec-flac",
  "orpheus-codec-speex",
  "orpheus-codec-wav",
+ "orpheus-fs",
  "orpheus-ogg",
 ]
 
@@ -1433,6 +1434,7 @@ dependencies = [
 name = "orpheus-tape"
 version = "0.1.0"
 dependencies = [
+ "embassy-futures",
  "orpheus-apps",
  "orpheus-audio",
  "orpheus-codec-flac",
@@ -1442,6 +1444,7 @@ dependencies = [
  "orpheus-library",
  "orpheus-meta",
  "orpheus-player",
+ "orpheus-power",
  "orpheus-rec",
 ]
 

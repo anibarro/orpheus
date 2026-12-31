@@ -146,3 +146,35 @@ anything on a player.
    recording has no gap at that moment and its level is unchanged. Not known
    before that: whether the DAC's start disturbs the running ADC, and how loud
    the beeps are beside the radio at a low volume.
+
+## The lost halves of a recording (2026-12-30)
+
+* **Seen on the player** (1a2c24e8, four FM recordings in WAV): one half of the
+  capture ring, 35 ms, lost near the beginning of each, the ring to the card
+  far from full. `rec: late 59 lost=1536 turn=0 loads=308 erases=0
+  writer=52/room`. b0169fb2 lost none.
+* **Cause**: 70492a91 brought room found ahead into the recorder. The writer
+  went from one step of it to the next, and as the card's table is in the
+  cache nothing in it waits: up to 256 clusters in one stretch on FAT16
+  (`tests/room.rs`). The capture runs on the same executor. The shorter halves
+  (46 to 35 ms, same merge) made less of that bearable.
+* **Fix**: at most 8 clusters a step, the capture's turn after each; the tape's
+  ring and its songs too.
+* **The places matter as much**: by the per-step check 8 clusters loaded 24
+  code lines in 1a2c24e8 and 142 in the link after merging 5ef07040, where the
+  allocation's functions evict each other. New run `rec-room`, budget 60.
+  **Over it until PG-4's cluster `make-entry` holds these functions**; a trial
+  with all of them on four lines gave 8.
+* The 5 to 7 halves in 10 s of 4aa149d8: the same loop with the same places (147
+  loads for 64 clusters in both images), so the same cause is likely; that image
+  had no `rec: late` line, so it is not proven for each of them.
+* **An erase of the NOR** (settings, Authenticator) had no part in it
+  (`erases=0`). It could have cost a half too: it now waits until one was just
+  taken. Erases happen in a recording only when a changed setting finds its
+  sector full, or in the Authenticator.
+* **A slow card**: the recorder's writer and the tape's loop give thread mode
+  its turn although a write is always due (a watchdog reset was possible).
+* `tape status` has ` dir=`: where the songs go (`card-trace` builds: `/.orpheus/test/radio`).
+
+For the player: `rec start fm wav 10` three times and `100` once: `lost_frames`
+0 where `dropped_frames` is 0, no `rec: late` with `writer=…/room`.

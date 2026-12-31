@@ -318,6 +318,9 @@ impl ExtSort {
             return Ok(true);
         }
         if self.writing().is_none() {
+            if !store.create(self.tmp(self.inp))? {
+                return Ok(false);
+            }
             self.sort_collected(scratch, cmp);
         }
         self.write_run(store, scratch, 0)
@@ -359,6 +362,7 @@ impl ExtSort {
         self.ob = 0;
         if self.runs > u32::from(self.k) {
             store.truncate(self.tmp(1 - self.inp), 0)?;
+            store.create(self.tmp(1 - self.inp))?;
         }
         Ok(())
     }
@@ -425,6 +429,24 @@ impl ExtSort {
             s.bs = 0;
             s.be = (avail + want) as u16;
         }
+    }
+
+    /// Load what [`ExtSort::next`] and [`ExtSort::merge`] compare, up to
+    /// twelve reads at the start. `false`: the store is tired, call it again.
+    pub fn load<S: Storage>(&mut self, store: &mut S, scratch: &mut [u8]) -> Result<bool, Error<S::Error>> {
+        if !matches!(self.phase, Phase::Merge | Phase::Drain) {
+            return Ok(true);
+        }
+        for i in 0..usize::from(self.kg) {
+            let from = self.slots[i].fpos;
+            if self.slots[i].live {
+                self.load_head(store, scratch, i)?;
+            }
+            if self.slots[i].fpos != from && store.tired() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The slot whose head item is smallest, after loading every head.
@@ -500,12 +522,18 @@ impl ExtSort {
             if !self.group {
                 if self.runs_left == 0 {
                     self.end_pass(store)?;
+                    if store.tired() {
+                        return Ok(false);
+                    }
                     continue;
                 }
                 self.start_group(store, false)?;
                 self.run_start = self.out_pos + u32::from(self.ob);
                 self.run_items = 0;
                 self.out_write(store, scratch, &[0u8; RUN_HDR])?;
+            }
+            if !self.load(store, scratch)? {
+                return Ok(false);
             }
             let Some(i) = self.pick(store, scratch, cmp)? else {
                 self.end_group(store, scratch)?;
@@ -626,6 +654,9 @@ impl ExtSort {
                     // Sorted already: the rest becomes the only run, read
                     // back by `next` as a one-input final pass.
                     let start = self.in_len;
+                    if self.writing().is_none() && !store.create(self.tmp(self.inp))? {
+                        return Ok(false);
+                    }
                     if !self.write_run(store, scratch, from)? {
                         return Ok(false);
                     }

@@ -1023,7 +1023,7 @@ use core::task::Poll;
 
 use orpheus_fs::{DirCursor, DirEntry, Locator, PathWalk, Volume};
 use orpheus_index::card::{CardIo, Handles, Lookup, Mode, Place, is_dot, spin, src_entry};
-use orpheus_index::{Builder, FileName, Index, Progress, Signature, Spec, Storage, Suspended};
+use orpheus_index::{Builder, FileName, Index, Progress, Signature, Spec, Suspended};
 use yoton_bsp::card::Card;
 
 pub type Vol = Volume<'static, Card>;
@@ -2283,11 +2283,7 @@ impl Server {
         }
         self.build = None;
         for f in self.orphans().into_iter().flatten() {
-            with_io(vol, Mode::Write { alt: false }, |io| {
-                let _ = Storage::remove(&mut io.store(), f);
-            })
-            .await;
-            crate::audio::rest().await;
+            let _ = orpheus_index::card::remove(vol, f).await;
         }
     }
 

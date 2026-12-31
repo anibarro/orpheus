@@ -474,7 +474,8 @@ pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
         // (Any name: the folder counts.)
         orpheus_index::card::make_dirs(vol, f, Some(LIBRARY_DIR)).await;
     }
-    let mut h = Handles::new();
+    let mut h = Handles::settled();
+    let mode = Mode::Write { alt: false };
     // In this future, not on the stack.
     let mut e = DirEntry::new();
     let mut tags = TagState::new();
@@ -484,16 +485,13 @@ pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
         let st = &mut srv.lib;
         let r = poll_fn(|cx| {
             crate::audio::mark(70);
-            let io = CardIo::new_in(vol, cx, &mut h, Mode::Write { alt: false }, LIBRARY_DIR);
+            let io = CardIo::new_in(vol, cx, &mut h, mode, LIBRARY_DIR);
             let r = step(&io, scratch, &mut tags, &mut e, st);
-            if r != Step::Going {
-                let _ = io.close_all();
-            }
             crate::audio::mark(0);
             Poll::Ready(r)
         })
         .await;
-        if r != Step::Going {
+        if !settled(vol, &mut h).await || r != Step::Going {
             ended = true;
             break;
         }
@@ -505,17 +503,25 @@ pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
     }
     while !ended {
         ended = poll_fn(|cx| {
-            let io = CardIo::new_in(vol, cx, &mut h, Mode::Write { alt: false }, LIBRARY_DIR);
-            let ready = pause(&io, scratch);
-            if ready {
-                let _ = io.close_all();
-            }
-            Poll::Ready(ready)
+            let io = CardIo::new_in(vol, cx, &mut h, mode, LIBRARY_DIR);
+            Poll::Ready(pause(&io, scratch))
         })
         .await;
+        ended |= !settled(vol, &mut h).await;
         crate::audio::rest().await;
     }
+    let _ = orpheus_index::card::close(vol, &mut h, mode, Some(LIBRARY_DIR)).await;
     srv.lib.publish();
+}
+
+/// What a step left to be done between two sessions, done. `false`: it
+/// failed, the build is given up.
+async fn settled(vol: &mut Vol, h: &mut Handles) -> bool {
+    let ok = orpheus_index::card::settle(vol, h, Mode::Write { alt: false }, Some(LIBRARY_DIR)).await.is_ok();
+    if !ok && let Some(s) = slot_ref() {
+        *s = None;
+    }
+    ok
 }
 
 // ------------------------------------------------------------- queries

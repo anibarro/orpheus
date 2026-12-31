@@ -75,7 +75,7 @@ use orpheus_audio::{
 };
 use orpheus_fs::{CacheSlot, DirEntry, File, MountOptions, OpenMode, Volume};
 use orpheus_index::Progress;
-use orpheus_index::card::{CardIo, Handles, Mode};
+use orpheus_index::card::{self as card_files, CardIo, Handles, Mode};
 use orpheus_player::card;
 use orpheus_player::image::{IMAGE_LEN, decode_queue, queue_file_len};
 use orpheus_player::queue::Item;
@@ -4455,16 +4455,12 @@ async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &m
     job(at::INDEX);
     let mode = Mode::Write { alt: false };
     for f in srv.orphans().into_iter().flatten() {
-        media::with_io(vol, mode, |io| {
-            let _ = orpheus_index::Storage::remove(&mut io.store(), f);
-        })
-        .await;
-        rest().await;
+        let _ = card_files::remove(vol, f).await;
     }
     if let Some(f) = srv.build_file() {
         orpheus_index::card::make_dirs(vol, f, None).await;
     }
-    let mut h = Handles::new();
+    let mut h = Handles::settled();
     // In this future, not on the stack (840 bytes).
     let mut e = DirEntry::new();
     let Some(b) = srv.resume_build(media::index_scratch(arena)) else { return };
@@ -4478,25 +4474,15 @@ async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &m
             Poll::Ready(b.as_mut().and_then(|b| srv.step_build(&io, b, &mut e)))
         })
         .await;
-        match p {
-            Some(Progress::Done(ix)) => {
-                poll_fn(|cx| {
-                    let _ = CardIo::new(vol, cx, &mut h, mode).close_all();
-                    Poll::Ready(())
-                })
-                .await;
-                rest().await;
-                srv.build_done(vol, ix, &mut e).await;
-                return;
-            }
-            Some(_) => {}
-            None => {
-                poll_fn(|cx| {
-                    let _ = CardIo::new(vol, cx, &mut h, mode).close_all();
-                    Poll::Ready(())
-                })
-                .await;
-                srv.abandon_build();
+        let settled = card_files::settle(vol, &mut h, mode, None).await.is_ok();
+        match p.filter(|_| settled) {
+            Some(Progress::Scanning { .. } | Progress::Merging { .. } | Progress::Finishing) => {}
+            end => {
+                let _ = card_files::close(vol, &mut h, mode, None).await;
+                match end {
+                    Some(Progress::Done(ix)) => srv.build_done(vol, ix, &mut e).await,
+                    _ => srv.abandon_build(),
+                }
                 return;
             }
         }
@@ -4507,20 +4493,22 @@ async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &m
         let more = poll_fn(|cx| {
             let io = CardIo::new(vol, cx, &mut h, mode);
             let more = b.as_mut().is_some_and(|b| b.pause(&mut io.store()) == Ok(false));
-            if !more {
-                if let Some(b) = b.take() {
-                    srv.suspend_build(&io, b);
-                }
-                let _ = io.close_all();
+            if !more && let Some(b) = b.take() {
+                srv.suspend_build(&io, b);
             }
             Poll::Ready(more)
         })
         .await;
-        if !more {
+        let settled = card_files::settle(vol, &mut h, mode, None).await.is_ok();
+        if !settled {
+            srv.abandon_build();
+        }
+        if !more || !settled {
             break;
         }
         rest().await;
     }
+    let _ = card_files::close(vol, &mut h, mode, None).await;
 }
 
 /// So long may the index of a small folder keep other requests waiting.
@@ -4535,7 +4523,7 @@ async fn build_small(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
     job(at::INDEX);
     let mode = Mode::Write { alt: true };
     let from = now32();
-    let mut h = Handles::new();
+    let mut h = Handles::settled();
     // In this future, not on the stack (840 bytes).
     let mut e = DirEntry::new();
     let mut done = None;
@@ -4551,8 +4539,9 @@ async fn build_small(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
                 Poll::Ready(media::build_step(&io, &mut b, start, &mut cur, &mut e))
             })
             .await;
+            let settled = card_files::settle(vol, &mut h, mode, None).await.is_ok();
             rest().await;
-            match p {
+            match p.filter(|_| settled) {
                 Some(Progress::Done(ix)) => done = Some(ix),
                 Some(_) => continue,
                 None => {}
@@ -4560,11 +4549,7 @@ async fn build_small(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
             break;
         }
     }
-    poll_fn(|cx| {
-        let _ = CardIo::new(vol, cx, &mut h, mode).close_all();
-        Poll::Ready(())
-    })
-    .await;
+    let _ = card_files::close(vol, &mut h, mode, None).await;
     match done {
         Some(ix) => srv.small_done(vol, ix, &mut e).await,
         None => srv.show_unshown(start),

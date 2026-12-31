@@ -143,7 +143,7 @@ pub const PAYLOADS: [&str; 6] = [
 ];
 
 /// A payload the boot ROM starts, checked against its place in RAM.
-fn rom_payload(name: &str) -> Result<Vec<u8>> {
+pub(crate) fn rom_payload(name: &str) -> Result<Vec<u8>> {
     use orpheus_proto::{monitor, norread, norwrite};
     let p = build_fw(name, name, true, None)?;
     let (at, end) = match name {

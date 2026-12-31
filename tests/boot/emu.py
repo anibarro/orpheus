@@ -779,6 +779,9 @@ def t_hang_guard():
     # What is left: moving the record, and the instructions up to the mark.
     i = [at.index(a) for a in unguarded]
     assert i == list(range(len(i))) and len(i) < 30, [hex(a) for a in unguarded]
+    # Where `xtask dev stage1-ramtest --hang` puts its loop: after the mark.
+    loop = [o for o in range(16, 512, 2) if FILES["stage1"][o : o + 2] == b"\x03\x27"]
+    assert len(loop) == 1 and at.index(0x102000 + loop[0]) >= len(i), loop
     print(f"    {len(at)} instructions, {len(i)} before the mark, {skipped} in IT blocks not tried")
 
 

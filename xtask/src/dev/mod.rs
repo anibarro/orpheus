@@ -6,6 +6,7 @@
 //! * no command powers the player off;
 //! * one process at a time: a lock file in `target/orpheus/`.
 
+mod boot;
 mod fuzz;
 mod hil;
 mod mask;
@@ -135,9 +136,15 @@ cargo xtask dev <subcommand>
   restore rockbox [--verify]    write the saved Rockbox region back (--verify: compare only)
   restore vendor [--verify | --i-have-a-backup]
                                 compare with / write back the stock NOR backup (whole chip)
-  install-boot --i-have-a-backup
+  install-boot --i-have-a-backup --stage1 orpheus|ym03boot1 [--check]
                                 stock player: stage 2 and the boot record (sector 0), only
-                                if the rest of the NOR equals its backup; install-full next
+                                if the rest of the NOR equals its backup; install-full next.
+                                Player with Orpheus: only the boot record is exchanged
+                                (--check: every check, no write)
+  stage1-ramtest [--marked | --hang]
+                                run our stage 1 from RAM (writes no flash): a start; a start
+                                after one that hung; one that hangs (the watchdog ends it)
+  boot-restarts N               N restarts of each kind: normal, watchdog, through recovery
   install-full --i-have-a-backup [IMAGE.yfw]
                                 switch to the full layout (D-2): erases the stock firmware
   reset                         reset through ymon (the installed firmware boots)
@@ -482,6 +489,8 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
         "switch-slot" => stage::cmd_switch_slot(),
         "install-stage2" => stage::cmd_install_stage2(args),
         "install-boot" => stage::cmd_install_boot(args),
+        "stage1-ramtest" => boot::cmd_stage1_ramtest(args),
+        "boot-restarts" => boot::cmd_restarts(args),
         "install-full" => stage::cmd_install_full(args),
         "stage2-ramtest" => stage::cmd_stage2_ramtest(args),
         "results" => {

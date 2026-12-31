@@ -59,11 +59,24 @@ async fn load<T: Transport>(d: &mut Link<T>, i: &Images<'_>, op: u32) -> Result<
     d.write_verify(ARGS, &words(&[ARM, op]), STEP).await
 }
 
-/// Jump into the record in RAM and wait for recovery mode to come back.
-pub(crate) async fn start_from_ram<T: Transport>(d: &mut Link<T>, i: &Images<'_>) -> Result<()> {
+/// Jump into the record in RAM, on the ROM's own link; the player leaves the
+/// bus and does what the record does. Writes no flash.
+pub async fn launch<T: Transport>(d: &mut Link<T>, i: &Images<'_>) -> Result<()> {
+    if d.mode().await != Some(Mode::Rom) {
+        bail!("the player is not in its boot ROM's recovery mode");
+    }
+    if !bootrec::valid(i.stage1) || i.stage1.len() != bootrec::LEN {
+        bail!("the boot record in this program is not valid");
+    }
     d.write_verify(RECORD, i.stage1, STEP).await?;
     load(d, i, OP_START).await?;
     let _ = d.jump(LOAD).await;
+    Ok(())
+}
+
+/// [`launch`], and wait for recovery mode to come back.
+pub(crate) async fn start_from_ram<T: Transport>(d: &mut Link<T>, i: &Images<'_>) -> Result<()> {
+    launch(d, i).await?;
     d.t.reattach().await
 }
 

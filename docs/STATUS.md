@@ -97,6 +97,39 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-31 — USB-W2: large writes over the card reader failed on a player (worker; the player's owner ran the tests)
+
+* **Seen on a player** (`0d42d088`, before DEP-1; MacBook Pro, macOS, direct
+  port): 100 MiB written and read back, 2 of 4 runs failed. (1) 17:48:11: two
+  "transaction errors" on EP 0x02, two bus resets, writes retried. (2)
+  17:50:22: a WRITE got no CSW; after the Mac's 30 s time-out EP0 did not
+  answer either; the liveness check re-initialised the controller
+  (`usb: recovery (recover-setup)`), the Mac lost the mounted card. The good
+  runs: 7.9–8.3 MB/s written, 14.8–15.1 MB/s read, copies equal. The card's
+  file system was clean in the read-only checks after them. (3) 18:04:09: the
+  cable was out for 2.6 s with the card mounted; after it came back the main
+  executor made no progress and the watchdog reset the player.
+* **Found in the code**: after a failed bulk transfer the transport sent
+  neither a CSW nor a stall, and took the rest of the data for commands
+  (the 30 s of (2)). Such an error coming back at once would also loop
+  without returning to the executor, which fits (3); **not proven**.
+* **Likely trigger, not proven**: the governor changed the core's level
+  between commands, and every switch passes through 24 MHz, where USB does
+  not work (U-PWR-5). The `--levels` test had found no drop, but on an idle
+  link.
+* **Changes**: the level is pinned (`CARD_HS_CAP`, 144 MHz) for the whole card
+  reader and USB Drive session (`regress_no_clock_switch_while_the_card_
+  reader_runs`); a transport error stalls both endpoints until the reset
+  recovery (`Bot::fault`, `recovered`; `regress_a_failed_write_stalls_until_
+  the_reset_recovery`) and always sleeps first; data where a CBW belongs is
+  such an error.
+* **For the next time**: the log says `usb: transfer failed <word>` (FIFO,
+  kind, `DMA_STAT`; `usb::bulk_fault`) and `fw: main stuck at <pc>` when the UI
+  has not moved for 3 s; `0x137C00` keeps thread mode's last PC over a reset.
+* Resident 61,424 B, `.bss` 146,704 B, stack margin 4,264 B, room for code
+  35,757 B. **Not yet run on a player**: throughput, and whether the errors
+  are gone.
+
 ### 2026-12-31 — DEP-1: Embassy releases of 2026-12-07 (worker, no hardware)
 
 `embassy-time` 0.5.1 → 0.5.2, `embassy-time-driver` 0.2.2 → 0.2.3,

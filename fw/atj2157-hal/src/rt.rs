@@ -398,6 +398,10 @@ pub fn in_handler_mode() -> bool {
 pub const SAMPLE_PC: u32 = 0x0013_7FE8;
 pub const SAMPLE_EXC: u32 = 0x0013_7FE4;
 
+/// Where thread mode (the main executor) was at the last interrupt: logged
+/// when it makes no progress (`firmware::rt_beat`).
+pub const THREAD_PC: u32 = orpheus_proto::mem::DIAG_THREAD_PC;
+
 /// Common entry for all NVIC vectors; `frame` is the stacked exception
 /// frame (PC at word 6, xPSR at word 7 for basic and extended frames).
 unsafe extern "C" fn irq_dispatch(frame: *const u32) {
@@ -409,6 +413,9 @@ unsafe extern "C" fn irq_dispatch(frame: *const u32) {
             (SAMPLE_PC as *mut u32).write_volatile(pc);
             (SAMPLE_EXC as *mut u32).write_volatile(xpsr & 0x1FF);
         }
+    } else {
+        // SAFETY: a persistent-area word owned by this sampler.
+        unsafe { (THREAD_PC as *mut u32).write_volatile(pc) };
     }
     let ipsr: u32;
     // SAFETY: reading IPSR has no side effects.

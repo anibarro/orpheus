@@ -319,8 +319,8 @@ pub struct Input {
     /// The peripherals in use ([`periph`] bits).
     pub active: u8,
     /// Highest level allowed, whatever the mode or the demand ([`Level::Max`]
-    /// for none): the USB card reader with the card at 48 MHz asks
-    /// [`CARD_HS_CAP`].
+    /// for none): the USB card reader asks [`CARD_HS_CAP`]. The level then
+    /// stays there: no switch while the computer moves data.
     pub cap: Level,
 }
 
@@ -332,12 +332,6 @@ pub struct Input {
 /// each, integrity checked), Mid as fast as any (reads 14.3 MB/s, writes
 /// 6.7 MB/s). Mid also spends the least on the transport's spinning waits.
 pub const CARD_HS_CAP: Level = Level::Mid;
-
-/// `want` limited to `cap`.
-#[must_use]
-pub fn capped(want: Level, cap: Level) -> Level {
-    want.min(cap)
-}
 
 /// The governor's memory between steps: the run of steps asking for a
 /// lower level, and the highest level asked in it.
@@ -366,7 +360,9 @@ impl Governor {
             PowerMode::High => Level::Max,
             PowerMode::Auto => self.auto(i),
         };
-        let want = capped(want, i.cap);
+        // A ceiling below Max pins the level: the card reader's session
+        // (every switch passes through 24 MHz, where USB does not work).
+        let want = if i.cap < Level::Max { i.cap } else { want };
         if mode != PowerMode::Auto {
             self.calm = 0;
         }
@@ -426,6 +422,24 @@ mod tests {
                     cur = l;
                 }
                 assert!(cur <= CARD_HS_CAP, "{mode:?}: {cur:?}");
+            }
+        }
+    }
+
+    /// 2026-12-31, a player on a Mac: 2 of 4 copies of 100 MB over the card
+    /// reader failed (USB transaction errors, then a CSW that never came).
+    /// A likely cause: the governor went up and down with the copy's pauses,
+    /// and every switch passes through 24 MHz, where USB does not work.
+    #[test]
+    fn regress_no_clock_switch_while_the_card_reader_runs() {
+        for mode in [PowerMode::Auto, PowerMode::High, PowerMode::Saver] {
+            let mut g = Governor::new();
+            for demand in [0, 1_000, 0, 0, 0, 0, 0, 0, 40, 100, 1_000, 0, 0, 0, 0, 0, 0] {
+                let i = Input {
+                    cap: CARD_HS_CAP,
+                    ..input(demand, CARD_HS_CAP, Low, periph::ALWAYS | periph::USB)
+                };
+                assert_eq!(g.step(i, mode), None, "{mode:?} at {demand} MHz");
             }
         }
     }

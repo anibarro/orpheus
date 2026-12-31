@@ -466,6 +466,7 @@ that keeps the connection when the player is moved.
    answer after unplugging and plugging in again five times?
 2. Card reader: copy a large file (a few hundred MB) to the card and back.
    Is it as fast as before, and is the copy identical?
+   Then copy it four more times (USB-W2: before, 2 of 4 copies failed).
 3. Let the computer sleep and wake with the player plugged in: does the
    card reader still work?
 4. USB keyboard (Authenticator › type a code): is every digit typed once?

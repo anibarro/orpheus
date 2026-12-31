@@ -309,11 +309,31 @@ impl Governor {
     }
 }
 
+#[inline(never)]
+fn log_stuck() {
+    let mut l = log::LineBuf::new();
+    l.push_str("fw: main stuck at ");
+    // SAFETY: an aligned word of the persistent area.
+    l.push_hex(unsafe { core::ptr::read_volatile(hal::rt::THREAD_PC as *const u32) });
+    l.emit();
+}
+
 /// RT executor heartbeat (the audio task may sleep for long periods).
 #[embassy_executor::task]
 async fn rt_beat() {
+    use core::sync::atomic::Ordering::Relaxed;
+    // The UI loop's last beat, and how many of ours ago it was. The main
+    // executor stuck for 3 s: where, into the log, which the watchdog's
+    // reset keeps (2026-12-31: a restart after a USB replug left no trace).
+    let (mut ui, mut still) = (0, 0u8);
     loop {
         wdt::beat(&wdt::RT_BEAT);
+        let now = wdt::UI_BEAT.load(Relaxed);
+        still = if now == ui { still.saturating_add(1) } else { 0 };
+        ui = now;
+        if still == 12 || still == 16 {
+            log_stuck();
+        }
         Timer::after_millis(250).await;
     }
 }

@@ -307,7 +307,13 @@ impl<'a> StreamRing<'a> {
         let room = self.buf.len() as u64 - self.used();
         let n = (n as u64).min(room);
         match t {
-            Target::Current => self.cur.wr += n,
+            Target::Current => {
+                self.cur.wr += n;
+                // The end is known with the last byte, not with the next
+                // read: there may be no room for one, and a decoder that
+                // waits for more is told so now.
+                self.cur.eof = self.stop().is_some_and(|l| self.cur.wr >= l);
+            }
             Target::Next => {
                 if let Some(p) = &mut self.next {
                     p.wr += n;
@@ -458,6 +464,35 @@ mod tests {
 
     fn data(n: usize, salt: u8) -> Vec<u8> {
         (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(salt ^ (i >> 8) as u8)).collect()
+    }
+
+    /// 2026-12-31 (by a test of FLAC-8192): the last bytes of a file filled
+    /// the ring but for less than a sector. The end was seen only by the next
+    /// read, which found no room; when the decoder had used most of the ring
+    /// at once and asked for more, that read brought nothing, and the
+    /// firmware ended the song some KB early: "stream needs a larger ring".
+    #[test]
+    fn regress_the_end_of_a_file_was_not_known_with_its_last_byte() {
+        for (len, limit) in [(1000, None), (5000, Some(1000))] {
+            let mut buf = [0u8; 1024];
+            let mut r = StreamRing::new(&mut buf);
+            r.reset(Some(len));
+            r.limit(limit);
+            for n in [600, 400] {
+                assert!(!r.eof());
+                assert!(r.space(1, 600).is_some_and(|s| s.buf.len() >= n));
+                r.wrote(Target::Current, n);
+            }
+            assert!(r.eof() && r.space(512, 1024).is_none(), "{limit:?}");
+            r.consume(900);
+            assert!(r.at_end() && r.available() == 100);
+        }
+        // Without a length only a read that finds nothing tells.
+        let mut buf = [0u8; 1024];
+        let mut r = StreamRing::new(&mut buf);
+        r.reset(None);
+        r.wrote(Target::Current, 1000);
+        assert!(!r.eof());
     }
 
     /// Bug (2026-12-26): every thumbnail in Pictures was the broken-picture

@@ -441,7 +441,7 @@ impl<'a> Decoder<'a> for AlacDecoder<'a> {
         let mut ar = Arena::new(arena);
         let planar = ar.slice::<i32>(cfg.channels * cfg.frame as usize)?;
         let out = ar.slice::<i32>(OUT_WORDS)?;
-        let track = Track::new(t, &mut ar)?;
+        let track = Track::new(t, hint.mp4_start, &mut ar)?;
         let from = u64::from(info.delay);
         let d = AlacDecoder {
             cfg,

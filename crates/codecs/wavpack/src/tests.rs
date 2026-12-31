@@ -16,8 +16,13 @@ const HYBRID: &[u8] = include_bytes!("../tests/data/hybrid_44100_2.wv");
 /// MD5 of what `wvunpack -r` (5.8.1) makes of [`HYBRID`].
 const HYBRID_MD5: [u8; 16] = 0xed546da3c9762642ae5cfbe2043f7c92u128.to_be_bytes();
 
-const HINT: ContainerInfo =
-    ContainerInfo { format: orpheus_audio::Format::WavPack, gapless: None, stream_len: None, mp4: None };
+const HINT: ContainerInfo = ContainerInfo {
+    format: orpheus_audio::Format::WavPack,
+    gapless: None,
+    stream_len: None,
+    mp4: None,
+    mp4_start: None,
+};
 
 fn decode(file: &[u8], ring: usize, chunk: usize) -> (StreamInfo, Vec<i32>, u32) {
     let mut src = if ring == 0 { SliceSource::new(file) } else { SliceSource::ring(file, ring) };

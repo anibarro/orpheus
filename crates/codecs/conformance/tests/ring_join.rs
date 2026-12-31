@@ -171,6 +171,40 @@ fn regress_m4a_prepared_in_one_piece() {
     }
 }
 
+/// Bug (suite on `ac26c5d4`, 2026-12-30): every join into an M4A had a gap
+/// (3 of 3, 67 to 71 ms to open with 30 ms of sound left). The decoder went
+/// to the tables at the file's end first and back to the sound, a card read
+/// and the ring filled anew for each, though the preparation had been there.
+/// Now the front of the tables is read ahead: the first call gives sound,
+/// from what the ring holds, wherever `moov` is; ALAC is read the same way.
+#[test]
+fn regress_m4a_join_went_to_the_tables_first() {
+    let t = Tools { rate_index: 4, channels: 2, noise: false, long_only: false };
+    let samples = aacgen::blocks(t, 300, &mut Rng::new(16));
+    for moov_first in [true, false] {
+        let m = Mp4 { config: aacgen::config(t), samples: samples.clone(), moov_first, ..Mp4::default() };
+        let file = m.write();
+        let a = join::prepared(&file, Some("m4a"));
+        let (p, start) = (a.ready().unwrap(), a.start().expect("the tables' front"));
+        // What the ring has from the sound's start on, and nothing else.
+        let at = p.start as usize;
+        let head = &file[at..file.len().min(at + 16 * 1024)];
+        let mut src = orpheus_audio::WindowSource::new(head, p.start, Some(file.len() as u64));
+        let hint = orpheus_audio::ContainerInfo {
+            format: p.format,
+            mp4: a.track(),
+            mp4_start: Some(start),
+            ..Default::default()
+        };
+        let mut arena = vec![0u8; ARENA];
+        let (mut d, _) = orpheus_codecs::open(p.format, &mut src, &mut arena, &hint).unwrap();
+        for call in 0..8 {
+            let step = d.decode(&mut src).unwrap();
+            assert!(matches!(step, orpheus_audio::Step::Pcm(_)), "call {call}: {step:?}");
+        }
+    }
+}
+
 /// Damaged and cut files: the preparation ends, and never says that a file
 /// is ready whose container the hand-over would not find.
 #[test]

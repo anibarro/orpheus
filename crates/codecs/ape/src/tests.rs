@@ -14,7 +14,8 @@ const HIGH: &[u8] = include_bytes!("../tests/data/high_48000_1_24.ape");
 /// Sample frames in an APE frame of [`FAST`].
 const FRAME: usize = 73_728;
 
-const HINT: ContainerInfo = ContainerInfo { format: Format::Ape, gapless: None, stream_len: None, mp4: None };
+const HINT: ContainerInfo =
+    ContainerInfo { format: Format::Ape, gapless: None, stream_len: None, mp4: None, mp4_start: None };
 
 fn decode(file: &[u8], ring: usize, chunk: usize) -> (StreamInfo, Vec<i32>, u32) {
     let mut src = if ring == 0 { SliceSource::new(file) } else { SliceSource::ring(file, ring) };

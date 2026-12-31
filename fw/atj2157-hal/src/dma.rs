@@ -81,6 +81,9 @@ pub const fn dma_addr(cpu: u32) -> u32 {
 /// firmware's `audio::PCM_WAKER`.)
 static WAKERS: [CriticalSectionWaker; CHANNELS] = [const { CriticalSectionWaker::new() }; CHANNELS];
 
+// One copy for all channels: inlined, the ten handlers of [`HANDLERS`] each
+// held it, about 200 B of resident code (SYNC-1).
+#[inline(never)]
 fn on_irq(n: usize) {
     let ip = DMAIP.read();
     let mine = (1 << n) | (1 << (n + 16));

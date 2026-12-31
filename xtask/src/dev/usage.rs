@@ -39,7 +39,7 @@ pub const USAGES: &[Usage] = &[
     u("hil", (1, 1), &[], &[]),
     u("usbtest", (0, 0), &[], &["cycles"]),
     u("usb-cancel", (0, 0), &[], &["rounds"]),
-    u("msc-bench", (0, 0), &["check"], &["mib", "file"]),
+    u("msc-bench", (0, 0), &["check", "same"], &["mib", "file", "runs"]),
     u("log", (0, 0), &[], &[]),
     u("keys", (1, MANY), &[], &[]),
     u("cmd", (1, 1), &[], &["wait"]),

@@ -107,6 +107,14 @@ pub const PATH_ADFU_MAILBOX: u8 = 4;
 pub const PATH_ADFU_COUNTER: u8 = 5;
 pub const PATH_ADFU_NOIMAGE: u8 = 6;
 pub const PATH_ADFU_PANIC: u8 = 7;
+/// Stage 1 runs, or the stage 2 it started has not decided yet: every stage
+/// 2 replaces it. A start that finds it there follows one that hung
+/// ([`crate::bootrec::SEEN`]).
+pub const PATH_STAGE1: u8 = 8;
+/// Stage 1 went to USB recovery because the start before it hung.
+pub const PATH_ADFU_HUNG: u8 = 9;
+/// Stage 1 went to USB recovery because it could read no whole stage 2.
+pub const PATH_ADFU_NOSTAGE2: u8 = 10;
 
 impl BootInfo {
     #[must_use]

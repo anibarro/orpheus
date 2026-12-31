@@ -236,6 +236,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **Ogg Vorbis, Opus and Speex songs had no length**: Now Playing showed
+  `-0:00` and an empty bar. Automatic bookmarks work in long ones too. (Not
+  yet checked on the player.)
 - **Connected to a computer nothing happened**: the player asks what to do, or
   does what Settings › USB › When connected says. Unplugged while the computer
   had the card, it takes the card back (by Bertrand Fan; not yet checked on

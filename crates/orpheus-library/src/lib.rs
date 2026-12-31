@@ -194,11 +194,12 @@ impl FileFormat {
     }
 
     /// The tag parser's format, `None` where `orpheus-meta` reads nothing
-    /// useful (Ogg carries its tags inside the container): such
-    /// files are listed under their file and folder names without a read.
+    /// useful: such files are listed under their file and folder names
+    /// without a read. (Of an Ogg file it reads the length; its tags are
+    /// inside the container.)
     #[must_use]
     pub fn tag_format(self) -> Option<orpheus_audio::Format> {
-        use orpheus_audio::Format as F;
+        use orpheus_audio::{Format as F, OggCodec};
         Some(match self {
             FileFormat::Mp3 | FileFormat::Mp2 => F::Mpeg,
             FileFormat::Flac => F::Flac,
@@ -206,6 +207,9 @@ impl FileFormat {
             FileFormat::Aiff => F::Aiff,
             FileFormat::Ape => F::Ape,
             FileFormat::WavPack => F::WavPack,
+            FileFormat::Ogg => F::Ogg(OggCodec::Vorbis),
+            FileFormat::Opus => F::Ogg(OggCodec::Opus),
+            FileFormat::Speex => F::Ogg(OggCodec::Speex),
             FileFormat::Mp4 if orpheus_meta::MP4 => F::Mp4,
             _ => return None,
         })

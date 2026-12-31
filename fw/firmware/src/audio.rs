@@ -2087,16 +2087,38 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
     };
     let (ext, ext_len) = (n.ext, usize::from(n.ext_len));
     let ext = ext.get(..ext_len).filter(|e| !e.is_empty());
+    look(vol, &mut ring.ahead, &mut f, buf, ext).await;
+}
+
+/// The windows `ahead` asks for, in `f`, as far as the piece's budget goes.
+async fn look(
+    vol: &mut Volume<'static, Card>,
+    ahead: &mut orpheus_codecs::ahead::Ahead,
+    f: &mut File,
+    buf: &mut [u8],
+    ext: Option<&[u8]>,
+) {
     let len = f.size();
     let n = buf.len().min(8192);
     let Some(buf) = buf.get_mut(..n) else { return };
-    while let Some(at) = ring.ahead.next_read() {
+    while let Some(at) = ahead.next_read() {
         if !piece_left() {
             break;
         }
         f.set_position(at);
-        let got = vol.read_exact_or_eof(&mut f, buf).await.unwrap_or(0);
-        inspect_head(&mut ring.ahead, buf.get(..got).unwrap_or_default(), len, ext);
+        let got = vol.read_exact_or_eof(f, buf).await.unwrap_or(0);
+        inspect_head(ahead, buf.get(..got).unwrap_or_default(), len, ext);
+    }
+}
+
+/// The length of the Ogg file about to play (`Ahead::frames`): the decoder
+/// does not know it. Two reads, before any output; read ahead, a file has
+/// it from [`prepare`].
+async fn ogg_length(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8], ext: &[u8]) {
+    ring.ahead.begin_length();
+    match ring.file.clone().filter(|_| matches!(codec_name(Some(ext)), "Vorbis" | "Opus" | "Speex")) {
+        Some(mut f) => look(vol, &mut ring.ahead, &mut f, buf, None).await,
+        None => ring.ahead.clear(),
     }
 }
 
@@ -2481,15 +2503,18 @@ fn track_speed(b: &Blk<'_>, out: &PcmOut) -> u16 {
 }
 
 /// A track's clock, and its codec's name: measured from the first block on
-/// at the full clock, or what its codec needs.
+/// at the full clock, or what its codec needs. An Ogg file's length, which
+/// its decoder does not know, goes into `info`.
 #[cold]
 #[inline(never)]
 fn track_starts(
     out: &mut PcmOut,
-    info: &orpheus_audio::StreamInfo,
+    info: &mut orpheus_audio::StreamInfo,
     ext: Option<&[u8]>,
     room: bool,
+    ahead: &orpheus_codecs::ahead::Ahead,
 ) -> &'static str {
+    info.frames = info.frames.or(ahead.frames());
     // Vorbis and Opus need High at the moment (paged decoders), and so do
     // the sources the chain decimates (TTS-3b: a 96 kHz FLAC was given up
     // at Base); FLAC needs Mid (AQ-0: it underran at Base). WavPack and
@@ -3454,7 +3479,6 @@ async fn play_file(
     // loop's deepest chains (VER-10).
     let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint());
     let Ok((dec, info)) = &mut opened else { return Err(b"open decoder failed") };
-    let info: &orpheus_audio::StreamInfo = info;
     if info.channels == 0 || info.channels > 2 {
         return Err(b"channels not supported");
     }
@@ -3471,7 +3495,8 @@ async fn play_file(
         })
         .map_err(|_| &b"rate not supported"[..])?;
     let sound_gen = media::SOUND_GEN.load(Ordering::Acquire);
-    let codec = track_starts(out, info, ext, room);
+    let codec = track_starts(out, info, ext, room, &ring.ahead);
+    let info: &orpheus_audio::StreamInfo = info;
     // Start inside the track (resume, bookmark): before any output.
     let mut pos = 0u64;
     if st.frame > 0 {
@@ -3969,6 +3994,8 @@ async fn play_item(
                 Apart(crate::library::find_now(vol, srv, h.0)).await;
                 // Album art while the arena is still free (AU-14).
                 Apart(crate::pictures::track_art(vol, ring, arena, srv, h.0.locator())).await;
+                let ext = h.1.get(..usize::from(h.2)).unwrap_or_default();
+                Apart(ogg_length(vol, ring, arena, ext)).await;
                 h
             }
         };

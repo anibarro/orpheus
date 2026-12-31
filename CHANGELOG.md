@@ -182,6 +182,10 @@ by itself after some seconds.
 - While a song is loaded, Pictures shows only pictures that it has shown
   before.
 - A very large picture can take half a minute.
+- Read aloud, started where only text without words is left in the book (a last
+  line of "♪", or Japanese), stays on silently and does not say that the book
+  has ended. Until you press OK or Back the player does not switch itself off,
+  and the music stays lowered or paused.
 - A deleted book stays in the list until you choose "Search again".
 
 #### Files and card

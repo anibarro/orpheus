@@ -2,7 +2,10 @@
 //! what a full repaint draws (05 §5.1; the oracle of the `ui_keys` fuzz
 //! target, here for the journeys that once failed it).
 
+use orpheus_apps::services::PlayerService;
+use orpheus_apps::settings::id;
 use orpheus_sim::AppSim;
+use orpheus_sim::media::Opened;
 
 /// Run `script` (drawing after each command, as the player does) and compare
 /// the frame with a full repaint.
@@ -129,4 +132,74 @@ fn regress_tall_dialog_left_in_the_status_bar() {
 #[test]
 fn regress_slideshow_under_its_open_menu() {
     same_at_the_end("next down ok ok menu ok wait:9436");
+}
+
+const OPUS: Opened = Opened { codec: "Opus", sample_rate: 48_000, bits: 16, kbps: 93, duration_ms: 200_000 };
+const VORBIS: Opened =
+    Opened { codec: "Vorbis", sample_rate: 44_100, bits: 16, kbps: 128, duration_ms: 200_000 };
+
+/// The frame is what a full repaint draws.
+fn is_whole(s: &mut AppSim, what: &str) {
+    let before = s.fb.clone();
+    s.shell.invalidate();
+    s.draw();
+    let at = (0..before.len()).find(|&i| s.fb[i] != before[i]).map(|i| (i % 128, i / 128));
+    assert_eq!(at, None, "{what}");
+}
+
+/// 2026-12-31, on the player (fe7c767f): after a join from an Opus file into
+/// a Vorbis one of another rate Now Playing went on saying "Opus, 48 kHz,
+/// 93 kbit/s" beside the new title. The song's format comes once its decoder
+/// is open, after the title, and nothing drew it then.
+#[test]
+fn regress_now_playing_kept_the_last_songs_format() {
+    // The views (Levels is drawn whole 15 times a second); Standard in the
+    // three sizes of text.
+    for (view, text) in [(0, 0), (0, 1), (0, 2), (1, 0), (2, 0), (3, 0), (4, 0)] {
+        for join in [false, true] {
+            let what = format!("view {view}, text {text}, a join: {join}");
+            let mut s = AppSim::new();
+            s.sys.settings.set(id::NP_VIEW, view);
+            s.sys.settings.set(id::TEXT_SIZE, text);
+            s.sys.media.opened = Some(OPUS);
+            s.run_script("set:queue=takk goto:NowPlaying").unwrap();
+            s.run_script("wait:4000").unwrap();
+            s.draw();
+            is_whole(&mut s, &format!("{what}, before"));
+            if join {
+                let left = s.sys.player().duration_ms - s.sys.player().position_ms;
+                s.run_script(&format!("wait:{left}")).unwrap();
+            } else {
+                s.run_script("next").unwrap();
+            }
+            assert_eq!(s.sys.player().queue_pos, 1, "{what}");
+            // Its title is drawn beside the last song's format.
+            s.run_script("wait:250").unwrap();
+            s.draw();
+            s.sys.media.opened = Some(VORBIS);
+            // (Big art: once its band over the cover is gone, which a repaint
+            // draws another way; it shows no format.)
+            s.run_script(if view == 1 { "wait:3500" } else { "wait:33" }).unwrap();
+            s.draw();
+            is_whole(&mut s, &what);
+        }
+    }
+}
+
+/// The same for the length of a song that is opened paused: its time left
+/// stayed that of the song before (found with the format).
+#[test]
+fn regress_now_playing_kept_the_last_songs_length() {
+    for view in 0..6 {
+        let mut s = AppSim::new();
+        s.sys.settings.set(id::NP_VIEW, view);
+        s.sys.media.opened = Some(OPUS);
+        s.run_script("set:queue=takk goto:NowPlaying ok").unwrap();
+        s.run_script("wait:4000").unwrap();
+        s.draw();
+        s.sys.media.opened = Some(Opened { duration_ms: 321_000, ..OPUS });
+        s.run_script("wait:33").unwrap();
+        s.draw();
+        is_whole(&mut s, &format!("view {view}"));
+    }
 }

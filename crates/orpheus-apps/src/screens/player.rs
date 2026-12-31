@@ -43,8 +43,9 @@ const OVERLAY_MS: u64 = 3000;
 /// Levels redraw at most this often (≤ 15 fps).
 const LEVELS_MS: u64 = 66;
 const LIST_ROWS: u32 = 6;
-/// Standard view (UI-NP): the baseline of the first line right of the art
-/// and the pitch of the lines below it (four in the art's 52 px).
+/// Standard view (UI-NP): the column right of the art, the baseline of its
+/// first line and the pitch of the lines below it (four in the art's 52 px).
+const NP_COL_X: i16 = 62;
 const NP_COL_Y: i16 = 15;
 const NP_COL_PITCH: i16 = 13;
 /// Standard view: the baseline of the names line above the progress bar.
@@ -86,11 +87,18 @@ fn names_key(title: &str, artist: &str) -> u32 {
     hash(title) ^ hash(artist).rotate_left(11)
 }
 
+/// The format shown of a track. Apart from the file as well: it is known
+/// once the decoder is open, after the title was drawn.
+fn format_key(t: &TrackInfo<'_>) -> u32 {
+    let small = u32::from(t.bitrate_kbps) << 16 | u32::from(t.channels) << 8 | u32::from(t.bits);
+    hash(t.codec) ^ t.sample_rate.rotate_left(13) ^ small
+}
+
 impl Snap {
     /// Same track, art and view as `was`: only the clock, the bar, the play
-    /// state, Big art's overlay or the names changed, and the art in the
-    /// frame buffer is still valid (it is not asked for again: a card read
-    /// of up to 80 ms while playing). New names need everything drawn again
+    /// state, the format, Big art's overlay or the names changed, and the art
+    /// in the frame buffer is still valid (it is not asked for again: a card
+    /// read of up to 80 ms while playing). New names need everything drawn again
     /// under Big art's overlay (it dims the art) and in `large` text (they
     /// are the whole view). Big art without its overlay shows the art and
     /// nothing else: another track with the same `art` (an album's next)
@@ -105,6 +113,8 @@ impl Snap {
         let art_only = self.view == V_BIG_ART && names_apart && self.track != 0 && was.track != 0;
         Snap {
             second: self.second,
+            length: self.length,
+            format: self.format,
             bar: self.bar,
             source: self.source,
             overlay: self.overlay,
@@ -241,8 +251,13 @@ struct Snap {
     track: u32,
     /// Its title and artist ([`names_key`]).
     names: u32,
+    /// Its format ([`format_key`]); 0 in a view that does not show it.
+    format: u32,
     source: Source,
     second: u32,
+    /// The track's length (s): an estimate changes, and that of a track
+    /// opened paused comes after its title.
+    length: u32,
     bar: i16,
     overlay: bool,
     lyric: u32,
@@ -341,7 +356,10 @@ impl NowPlayingScreen {
 
     fn snap<S: Services + ?Sized>(&self, svc: &S) -> Snap {
         let p = svc.player();
-        let (track, names) = svc.track().map_or((0, 0), |t| (file_key(&t), names_key(t.title, t.artist)));
+        let (track, names, format) = svc.track().map_or((0, 0, 0), |t| {
+            let shown = matches!(self.view, V_STANDARD | V_DETAILS);
+            (file_key(&t), names_key(t.title, t.artist), if shown { format_key(&t) } else { 0 })
+        });
         // The bar's length in pixels exactly as it is drawn (F-UI-4: rounded
         // another way here, a longer bar was not redrawn until the second
         // changed).
@@ -351,8 +369,10 @@ impl NowPlayingScreen {
             view: self.view,
             track,
             names,
+            format,
             source: p.source,
             second: p.position_ms / 1000,
+            length: p.duration_ms / 1000,
             bar,
             overlay: self.now < self.overlay_until,
             lyric: if self.view == V_LYRICS { Self::lyric_index(svc, &p) } else { 0 },
@@ -596,11 +616,46 @@ impl NowPlayingScreen {
             self.draw_standard_large(svc, g);
             return;
         }
+        self.draw_art(svc, g, ArtSize::Small, Rect::new(4, 4, 52, 52), 6);
+        self.draw_format(svc, g);
+        self.show_names(svc, g, snap, now);
+        self.draw_progress_rows(svc, g);
+    }
+
+    /// Only what differs from `was` (Standard view). Not part of `draw`: each
+    /// step of the names line and each second come here, and this lies beside
+    /// what it calls.
+    #[inline(never)]
+    fn draw_minor<S: Services + ?Sized>(
+        &mut self,
+        svc: &S,
+        g: &mut Gfx<'_>,
+        snap: &mut Snap,
+        was: &Snap,
+        now: Instant,
+    ) {
+        if snap.format != was.format {
+            self.draw_format(svc, g);
+        }
+        if snap.names != was.names {
+            self.show_names(svc, g, snap, now);
+        } else if snap.scroll != was.scroll {
+            Self::draw_names(svc, g, snap.scroll);
+        }
+        if (snap.second, snap.length, snap.bar, snap.source) != (was.second, was.length, was.bar, was.source)
+        {
+            self.draw_progress_rows(svc, g);
+        }
+    }
+
+    /// The column right of the art (Standard view): the codec, the queue
+    /// place, the rate, the bits, the bit rate. Down to the names line.
+    fn draw_format<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>) {
         let (w, _) = g.size();
         let Some(t) = svc.track() else { return };
         let p = svc.player();
-        self.draw_art(svc, g, ArtSize::Small, Rect::new(4, 4, 52, 52), 6);
-        let tx = 62;
+        let tx = NP_COL_X;
+        g.fill_role(Rect::new(tx, 0, w - tx, NP_NAMES_Y - 15), Role::Bg);
         let tw = w - tx - 4;
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
@@ -645,8 +700,6 @@ impl NowPlayingScreen {
             y += NP_COL_PITCH;
             g.text_in(tx, y, tw, v.as_str(), FontId::Ui, dim, Align::Left);
         }
-        self.show_names(svc, g, snap, now);
-        self.draw_progress_rows(svc, g);
     }
 
     /// The names line of a new track, or a track's new names: from its start.
@@ -1136,10 +1189,9 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         }
         if self.list_view() && !idle {
             // Lists track their own changes; redraw fully on track change.
-            let d = if self
-                .drawn
-                .is_some_and(|s| (s.track, s.names, s.qpos) == (snap.track, snap.names, snap.qpos))
-            {
+            let d = if self.drawn.is_some_and(|s| {
+                (s.track, s.names, s.format, s.qpos) == (snap.track, snap.names, snap.format, snap.qpos)
+            }) {
                 dirty
             } else {
                 self.list.invalidate();
@@ -1176,8 +1228,12 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
                 return;
             }
         }
-        let same = self.drawn == Some(snap);
         let large = g.text != TextSize::Normal;
+        if large {
+            // Its Standard view has no format.
+            snap.format = 0;
+        }
+        let same = self.drawn == Some(snap);
         let minor = !idle && self.drawn.is_some_and(|d| snap.minor(&d, large));
         if dirty == Dirty::Changed && same {
             return;
@@ -1185,14 +1241,7 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
         if dirty == Dirty::Changed && minor {
             let was = self.drawn.unwrap_or(snap);
             if self.view == V_STANDARD {
-                if snap.names != was.names {
-                    self.show_names(svc, g, &mut snap, cx.now);
-                } else if snap.scroll != was.scroll {
-                    Self::draw_names(svc, g, snap.scroll);
-                }
-                if (snap.second, snap.bar, snap.source) != (was.second, was.bar, was.source) {
-                    self.draw_progress_rows(svc, g);
-                }
+                self.draw_minor(svc, g, &mut snap, &was, cx.now);
             } else if snap.overlay && !was.overlay {
                 Self::draw_overlay(svc, g, false);
             } else if snap.overlay {
@@ -1646,8 +1695,10 @@ mod tests {
             view,
             track: 1,
             names: names_key("01 - Song", ""),
+            format: 5,
             source: Source::Playing,
             second: 1,
+            length: 200,
             bar: 0,
             overlay,
             lyric: 0,

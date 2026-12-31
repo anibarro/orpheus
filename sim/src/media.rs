@@ -189,6 +189,16 @@ fn test_sound(ms: u32) -> Vec<i16> {
         .collect()
 }
 
+/// A song's format and length, as its decoder gives them.
+#[derive(Clone, Copy, Debug)]
+pub struct Opened {
+    pub codec: &'static str,
+    pub sample_rate: u32,
+    pub bits: u8,
+    pub kbps: u16,
+    pub duration_ms: u32,
+}
+
 pub struct Media {
     /// `None` only while dropping.
     vol: Option<Volume<'static, OverlayDisk<'static>>>,
@@ -207,6 +217,10 @@ pub struct Media {
     indexed: HashSet<u32>,
     win0: u32,
     pending_win: Option<(u32, u64)>,
+    /// Set: what the player says of the song's file, whatever song it is. On
+    /// the player it comes once the decoder is open, after the title: until
+    /// then the last song's stands beside it.
+    pub opened: Option<Opened>,
     /// Set: every folder and library list opened from now on is empty, and
     /// the card needs this many ms to say so. (Elsewhere the simulator
     /// answers at once; the player never does.)
@@ -366,6 +380,7 @@ impl Media {
             indexed: HashSet::new(),
             win0: 0,
             pending_win: None,
+            opened: None,
             empty_after_ms: None,
             list_piece: None,
             text_lost: false,
@@ -1546,7 +1561,7 @@ impl Media {
         if self.playing
             && let Some(q) = self.current()
         {
-            let dur = q.duration;
+            let dur = self.opened.map_or(q.duration, |o| o.duration_ms);
             // Gapless off: the silence between two tracks first.
             let gap = self.gap_left.min(u32::try_from(ms).unwrap_or(u32::MAX));
             self.gap_left -= gap;
@@ -1647,7 +1662,7 @@ impl Media {
         PlayerState {
             source: if self.playing { Source::Playing } else { Source::Paused },
             position_ms: self.position,
-            duration_ms: q.duration,
+            duration_ms: self.opened.map_or(q.duration, |o| o.duration_ms),
             queue_pos: u32::try_from(self.pos).unwrap_or(0),
             queue_len: u32::try_from(self.queue.len()).unwrap_or(0),
             a_ms: self.a,
@@ -1679,6 +1694,8 @@ impl Media {
                 gain_cdb: None,
             });
         }
+        let mp3 = Opened { codec: "MP3", sample_rate: 44_100, bits: 16, kbps: 320, duration_ms: 0 };
+        let o = self.opened.unwrap_or(mp3);
         Some(TrackInfo {
             title: &q.title,
             artist: &q.artist,
@@ -1686,11 +1703,11 @@ impl Media {
             file: q.file,
             path: &q.path,
             size: q.size,
-            codec: "MP3",
-            sample_rate: 44_100,
-            bits: 16,
+            codec: o.codec,
+            sample_rate: o.sample_rate,
+            bits: o.bits,
             channels: 2,
-            bitrate_kbps: 320,
+            bitrate_kbps: o.kbps,
             gain_cdb: (self.pos == 0).then_some(-620),
         })
     }

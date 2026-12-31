@@ -142,6 +142,32 @@ fn regress_ogg_files_had_no_length() {
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
 }
 
+/// Bug found on the player, 2026-12-31: after a join an Opus song had no
+/// length (`-0:00`, an empty bar), after a fresh start it had. Beside its
+/// decoder only a small buffer is left for the file read ahead; the search
+/// began as far before the end as the largest one is long, read a piece of
+/// that, and never saw the last page.
+#[test]
+fn regress_opus_had_no_length_after_a_join() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/suite/joins");
+    for (name, ext) in [("join.opus", "opus"), ("join.ogg", "ogg")] {
+        let f = std::fs::read(dir.join(name)).unwrap();
+        for w in [2048, 3000, 4096, 6144, 8192] {
+            let mut a = orpheus_codecs::ahead::Ahead::new();
+            a.begin();
+            while let Some(at) = a.next_read() {
+                let at = at as usize;
+                a.window(&f[at..f.len().min(at + w)], f.len() as u64, Some(ext.as_bytes()));
+            }
+            // (A Vorbis file's setup header is longer than the small ones.)
+            if a.ready().is_some() {
+                assert_eq!(a.frames(), frames(&f), "{name}, {w}");
+            }
+            assert!(a.ready().is_some() || ext == "ogg" && w < 8192, "{name}, {w}");
+        }
+    }
+}
+
 /// Known lengths, for files with small and large pages.
 #[test]
 fn known_lengths() {

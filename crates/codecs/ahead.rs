@@ -216,7 +216,9 @@ impl Ahead {
     #[cfg(feature = "ogg")]
     #[inline(never)]
     fn tail(&mut self, p: Option<Prepared>, head: View<'_>, len: u64) {
-        self.state = match (Length::new(head, len, WINDOW), p) {
+        // The window at the end is no longer than this one was: the player
+        // lends what the decoder leaves of its memory, 2 KiB beside Opus.
+        self.state = match (Length::new(head, len, head.len().clamp(1024, WINDOW)), p) {
             (Some(l), p) => {
                 self.at = l.at();
                 State::Tail(p, l)

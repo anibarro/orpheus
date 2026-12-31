@@ -492,11 +492,7 @@ async fn step_as(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], mine: bool) ->
         return Did::More;
     }
     if let Some((l, hash)) = s.gone.take() {
-        poll_fn(|cx| {
-            journal(vol, cx, l, hash);
-            Poll::Ready(())
-        })
-        .await;
+        crate::frame::Own(journal(vol, l, hash)).await;
         return Did::More;
     }
     if let Some(l) = s.track.take() {
@@ -651,14 +647,15 @@ pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], free: bool)
 }
 
 /// The library's journal (04 §6.4): the file is gone before any rescan.
-#[inline(never)]
-fn journal(vol: &mut Vol, cx: &mut Context<'_>, l: Locator, hash: u32) {
+/// Awaited, not in a session: up to nine writes, and the card rests before
+/// each.
+async fn journal(vol: &mut Vol, l: Locator, hash: u32) {
     use orpheus_library::journal;
     let mut b = [0u8; journal::FIXED];
     let n = journal::Row::remove(l, hash).encode(&mut b);
-    if let Ok(mut j) = spin(cx, vol.open_append(journal::PATH)) {
-        let _ = spin(cx, vol.write(&mut j, &b[..n]));
-        let _ = spin(cx, vol.close(j));
+    if let Ok(mut j) = vol.open_append(journal::PATH).await {
+        let _ = vol.write(&mut j, &b[..n]).await;
+        let _ = vol.close(j).await;
     }
 }
 

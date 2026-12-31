@@ -692,7 +692,8 @@ exactly, with host tests replaying recorded traces, 07 §3.1).
    session ends after one write command or once 60 ms are owed
    (`Storage::tired`), and files are made, synced and deleted between the
    sessions (`orpheus_index::card::settle`): a card may take 0.2 s for each
-   command. A cached picture is stored in steps too
+   command. An awaited command rests before it for as long as pays for what
+   is owed, in a loop of sound 5 ms (`pace::card_us`). A cached picture is stored in steps too
    (`CacheKind::store_step`). The same file checks it: a loop with such a step needs the
    rest or `// RESTS: <who rests>`. `rest` on the developer channel shows the
    most that was ever owed and what the card task did then

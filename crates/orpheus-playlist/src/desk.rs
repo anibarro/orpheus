@@ -1433,18 +1433,25 @@ impl Desk {
             self.again(a, l);
             return Ok(Did::More);
         }
+        let mut r = Removal::START;
+        if a.to == To::Bin {
+            Self::guard(cx, false);
+            let gone = cx.vol.remove_step(&mut r, cx.w.b.as_str());
+            Self::guard(cx, true);
+            if gone.is_err() {
+                return Ok(self.end(Outcome::Failed));
+            }
+            if r == Removal::START {
+                // The volume is marked: the file in the next piece.
+                self.again(a, l);
+                return Ok(Did::More);
+            }
+        }
         self.done += 1;
         match a.to {
             To::Queue => return Ok(Did::Track(l)),
             To::Bin => {
                 let list = Format::of(cx.w.b.name()).is_some();
-                Self::guard(cx, false);
-                let mut r = Removal::START;
-                let gone = cx.vol.remove_step(&mut r, cx.w.b.as_str());
-                Self::guard(cx, true);
-                if gone.is_err() {
-                    return Ok(self.end(Outcome::Failed));
-                }
                 self.freeing = r;
                 if list {
                     self.forget(l);

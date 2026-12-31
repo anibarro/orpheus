@@ -4106,13 +4106,17 @@ async fn save_store(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: 
     }
     let Some(img) = scratch.first_chunk_mut::<IMAGE_LEN>() else { return };
     let Some(pl) = srv.player.as_ref() else { return };
+    // The DAC stands wherever this is called: the card rests as it does
+    // outside sound (`pace::card_turn`), not the 5 ms of playback's chores.
+    let was = executor::now_doing();
+    begins(at::PAUSED);
     mark(11);
     let saved = card::save_store(vol, &mut srv.store, pl.bookmarks(), pl.auto_marks(), img).await;
     if saved == card::Saved::Tell {
         use orpheus_apps::services::playlist_event as ev;
         media::ready(media::tag::LISTS | ev::BOOKMARKS_NOT_SAVED as u16);
     }
-    mark(0);
+    does(was & 0xFF00);
 }
 
 // ------------------------------------------------------------ authenticator

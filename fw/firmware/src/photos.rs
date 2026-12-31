@@ -472,6 +472,9 @@ async fn keep(vol: &mut Vol, fb: &[u16]) -> bool {
         poll_fn(|cx| Poll::Ready(wall::start(&mut CardFile { vol: &mut *vol, cx, f: &mut f }).ok())).await;
     let (mut ok, mut at) = (false, 0);
     while let Some(p) = p {
+        if vol.ready_to_write(1).await.is_err() {
+            break; // (As in `pictures::store`.)
+        }
         let r = poll_fn(|cx| {
             Poll::Ready(wall::fill(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, p, fb, &mut at))
         })

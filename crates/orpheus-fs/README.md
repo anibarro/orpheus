@@ -118,7 +118,10 @@ read-only. Raw-LBA writes through `device()` are outside this check.
   over (`rewrite`): one sector write is old or new, or, on a card that damages
   a sector when the power goes, neither: files the player reads back keep
   their CRC or magic. The function decides by offset and length; a caller
-  cannot ask for it wrongly. (Until 2026-12-26 `rewrite` also took longer
+  cannot ask for it wrongly. `save_range` with a part of the content that lies
+  in one sector, while nothing else waits to be written, is that one write
+  alone: the volume is not marked as in use for it and the entry keeps its
+  time, as nothing of the file system changes. (Until 2026-12-26 `rewrite` also took longer
   files, and a cut left new data in the old file.)
 * A save that fails (card full, a write refused) frees its new clusters and
   leaves the old file; `tests/replace.rs` refuses every single write, once and

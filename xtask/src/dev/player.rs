@@ -202,7 +202,50 @@ pub fn top(p: &mut dyn Player) -> Result<Top> {
     Top::parse(&r).ok_or_else(|| anyhow!("no `ui top` reply (got `{r}`): firmware older than VER-7?"))
 }
 
+/// OK was not sent: the Authenticator is up. The vault behind it is the
+/// owner's, and OK there enters a digit of a PIN or changes the vault. A run
+/// that gets this error ends at once, without another key.
+#[derive(Debug)]
+pub struct VaultUp;
+
+/// How [`VaultUp`] reads in a report (and how the suite knows it there).
+pub const VAULT_UP: &str = "the Authenticator is up: OK not sent, no further key";
+
+impl std::fmt::Display for VaultUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(VAULT_UP)
+    }
+}
+
+impl std::error::Error for VaultUp {}
+
+/// Before every OK a script sends: `ask` sends `ui top` and returns the
+/// reply. [`VaultUp`] on the Authenticator; an error too when the player
+/// does not say what is up. A key it has not handled yet does not show, so a
+/// script still waits for the screen it wants (`expect-screen`).
+pub fn before_ok(ask: &mut dyn FnMut() -> Result<String>) -> Result<()> {
+    let mut last = String::new();
+    for _ in 0..5 {
+        last = ask()?;
+        if let Some(t) = Top::parse(&last) {
+            return if t.name == "Authenticator" { Err(VaultUp.into()) } else { Ok(()) };
+        }
+    }
+    bail!("OK not sent: `ui top` does not say which screen is up (got `{last}`)")
+}
+
+fn guard_key(p: &mut dyn Player, k: Key) -> Result<()> {
+    if k != Key::Ok {
+        return Ok(());
+    }
+    before_ok(&mut || {
+        p.send("ui top")?;
+        p.reply()
+    })
+}
+
 pub fn tap(p: &mut dyn Player, k: Key) -> Result<()> {
+    guard_key(p, k)?;
     p.key(k, true)?;
     p.sleep(TAP_DOWN_MS);
     p.key(k, false)?;
@@ -229,6 +272,7 @@ pub fn hush(p: &mut dyn Player) -> Result<()> {
 }
 
 pub fn hold(p: &mut dyn Player, k: Key, ms: u64) -> Result<()> {
+    guard_key(p, k)?;
     p.key(k, true)?;
     p.sleep(ms);
     p.key(k, false)?;
@@ -276,7 +320,10 @@ pub fn key_step(p: &mut dyn Player, s: &Step) -> Result<()> {
             }
         }
         Step::Hold(k, ms) => hold(p, *k, *ms)?,
-        Step::Press(k) => p.key(*k, true)?,
+        Step::Press(k) => {
+            guard_key(p, *k)?;
+            p.key(*k, true)?;
+        }
         Step::Release(k) => p.key(*k, false)?,
         Step::Wait(ms) => p.sleep(*ms),
         Step::Shot(_) | Step::Expect(_) => {}

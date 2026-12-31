@@ -597,6 +597,11 @@ pub fn run_journey(
     })();
     if let Err(e) = body {
         r.error = Some(format!("{e:#}"));
+        if e.is::<player::VaultUp>() {
+            // Not even Back: the run ends here (`ends_the_run`).
+            r.seconds = t0.elapsed().as_secs_f32();
+            return r;
+        }
         // The player's log as it is now: a fault that comes once in ten
         // runs is not there to be looked at later.
         if let Ok(l) = p.log_lines() {
@@ -634,6 +639,16 @@ pub fn run_journey(
     }
     r.seconds = t0.elapsed().as_secs_f32();
     r
+}
+
+/// Why no journey may follow one that ended with `error`.
+fn ends_the_run(j: &str, error: &str) -> Option<String> {
+    if error.contains(player::VAULT_UP) {
+        Some(format!("FAIL: suite stopped in journey {j}: {}", player::VAULT_UP))
+    } else {
+        (error.contains("could not return to Home") || error.contains("locked"))
+            .then(|| "suite stopped: the player is not at Home".into())
+    }
 }
 
 /// Length of each `--setup` tone (s): the queue must still play when the
@@ -1081,13 +1096,10 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             r.seconds,
             r.error.as_deref().map(|e| format!(": {e}")).unwrap_or_default()
         ));
-        let fatal = r
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("could not return to Home") || e.contains("locked"));
+        let end = r.error.as_deref().and_then(|e| ends_the_run(&j.name, e));
         results.push(r);
-        if fatal {
-            notes.push("suite stopped: the player is not at Home".into());
+        if let Some(why) = end {
+            notes.push(why);
             break;
         }
     }
@@ -1308,6 +1320,30 @@ mod tests {
             })
             .collect();
         assert!(sets_back(&items, &all).is_empty());
+    }
+
+    /// 2026-12-31: keys sent blind went into the Authenticator, whose vault
+    /// is the owner's. A journey that gets there and would press OK stops:
+    /// the screen is still up (not even Back was sent), and the suite ends
+    /// with the journey's name.
+    #[test]
+    fn regress_a_stray_journey_pressed_ok_in_the_authenticator() {
+        let mut f = load().unwrap();
+        let j = f.journey.iter_mut().find(|j| j.name == "authenticator").unwrap();
+        j.script = "next*8 ok wait:200 ok down ok".into();
+        let j = &f.journey[f.journey.iter().position(|j| j.name == "authenticator").unwrap()];
+        let exp = expected(&load().unwrap(), &[]).unwrap();
+        let masks = MaskFile::load(&suite_dir().join("masks.toml")).unwrap();
+        let homes = home_frames(&f.appearance).unwrap();
+        let out = std::env::temp_dir().join(format!("orpheus-suite-vault-{}", std::process::id()));
+        let mut p = SimPlayer::one_session();
+        let r = run_journey(&mut p, &f, j, &exp, &masks, &homes, &out);
+        let _ = std::fs::remove_dir_all(&out);
+        let e = r.error.unwrap();
+        assert_eq!(e, player::VAULT_UP);
+        assert_eq!(player::top(&mut p).unwrap().name, "Authenticator");
+        assert!(ends_the_run("authenticator", &e).unwrap().contains("in journey authenticator"));
+        assert!(ends_the_run("x", "expected screen Files, top is Home").is_none());
     }
 
     /// A journey whose `requires` the player does not answer as asked

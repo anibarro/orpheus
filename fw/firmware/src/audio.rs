@@ -3384,7 +3384,7 @@ async fn play_block(
             // (`orpheus_audio::refill`).
             if after_block(b, ring, srv, samples, out.lag)
                 && let head = out.headroom()
-                && refill::now(dec.ready(), head, HALF as i32)
+                && refill::now(dec.ready(), b.info.rate, head, HALF as i32)
             {
                 let a = now32();
                 mark(1);

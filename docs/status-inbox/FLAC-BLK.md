@@ -95,11 +95,36 @@ No change to the floors. The 57 ms per block at 48 MHz in `governor.rs` are of
 2026-11-28. With 11 ms at 144 MHz a call takes about 17 ms at 96 MHz
 (calculated), and up to 31 ms fit. Open until measured there.
 
+## Second commit: a card that stops
+
+Measured on 8a4c4e5b, 48 kHz/24 bit at 1.9 Mbit/s, 144 MHz: two losses in 150 s,
+both at the same place, in one refill of 36 ms (`head -800 ub=fill:36ms f=128`).
+Its cause is the walk of the file's FAT chain, cured elsewhere. A card that stops
+for as long would do the same, and with 32 ms ahead such a refill still breaks
+the sound. So while 42 ms or more are left of a block, the refill waits for
+48 ms ahead.
+
+In the model, one refill in 5 to 10 being long: blocks of 4,096 and 4,608 at
+44.1 and 48 kHz carry 45 ms at every place in the ring (before, 36 ms broke 21 to
+72 % of them); frames that do not fit the stream ring are helped, not cured.
+Shorter blocks and 96 kHz: as before. No loss anywhere that the first
+rule of all (at once) did not have.
+
+Two more songs lost sound only at such a break (device agent, same image): FLAC
+44.1/16 at 1,072 kbit/s (refill 23 ms, longest decoder call 12.2 ms) and ALAC
+48/16 at 1,178 kbit/s (25 ms, 22.8 ms).
+
+The same song needs only about 7 ms of decoding a block (mean call 196 us, 36
+calls), so no higher clock floor for dense files: a draft stays on wp/flacdense,
+not merged. The 9 to 13 ms that other work takes in the same window are mostly
+loads of code lines (1,576 a second, 2,016 with fast polling, about 175 us each:
+reckoned, not measured directly). What pushes the lines out is open.
+
 ## Image (budgets unchanged)
 
 | | |
 |---|---|
-| `play-block` | 11,200 of 11,264 B (11,212 before) |
+| `play-block` | 11,260 of 11,264 B with both commits on e97c8dfe (11,200 after the first on its base) |
 | resident / bss | 60,888 B / 142,132 B |
 | common code pages | 108 of 112, 4 free |
 | stack margin | 8,212 B |

@@ -11,7 +11,7 @@
 //! 48 kHz).
 //!
 //! So while the decoder holds decoded frames ([`Decoder::ready`]) the refill
-//! waits until the DAC has a half ahead of it again ([`now`]); the steps
+//! waits until the DAC has a half or more ahead of it ([`now`]); the steps
 //! that are left bring that within a few ms of work. They take no bytes: the
 //! refill comes later by some steps of the same block, never after the
 //! decoder's next call, and the stream ring is never nearer to empty for it.
@@ -22,11 +22,18 @@
 //! [`Decoder::ready`]: crate::Decoder::ready
 
 /// Whether a stream ring that wants a refill gets it now, with `ready`
-/// frames in the decoder and `head` ahead of the DAC (`i32::MAX`: not
-/// running), whose ring has halves of `half` frames.
+/// frames of `rate` in the decoder and `head` ahead of the DAC (`i32::MAX`:
+/// not running), whose ring has halves of `half` frames.
+///
+/// While 42 ms or more are left of a long block (4,096 frames of 48 kHz) it
+/// waits for a half and a half (48 ms): a card may stop for a while in a
+/// refill. Shorter blocks, and those of 96 kHz, seldom get there; their
+/// refill would come after the last step, where least is ahead.
 #[must_use]
-pub const fn now(ready: usize, head: i32, half: i32) -> bool {
-    ready == 0 || head >= half
+pub const fn now(ready: usize, rate: u32, head: i32, half: i32) -> bool {
+    // A 24th of a second.
+    let much = ready * 24 >= rate as usize;
+    ready == 0 || head >= if much { half + half / 2 } else { half }
 }
 
 #[cfg(test)]
@@ -107,15 +114,15 @@ mod tests {
         low: u32,
     }
 
-    type Rule = fn(u32, u32, i32) -> bool;
+    type Rule = fn(&Song, u32, u32, i32) -> bool;
 
     /// The rule before 2026-12-31: at once.
-    fn at_once(available: u32, _: u32, _: i32) -> bool {
+    fn at_once(_: &Song, available: u32, _: u32, _: i32) -> bool {
         available < RING / 2
     }
 
-    fn cured(available: u32, ready: u32, head: i32) -> bool {
-        available < RING / 2 && now(ready as usize, head, HALF as i32)
+    fn cured(s: &Song, available: u32, ready: u32, head: i32) -> bool {
+        available < RING / 2 && now(ready as usize, s.rate, head, HALF as i32)
     }
 
     struct Loop {
@@ -221,7 +228,7 @@ mod tests {
                 l.put(n);
                 left -= n;
                 let head = l.head();
-                if rule(l.have, if s.whole { left } else { 0 }, head) {
+                if rule(&s, l.have, if s.whole { left } else { 0 }, head) {
                     l.refill();
                 }
                 // The chore, where `chore::decide` lets it run.
@@ -358,14 +365,47 @@ mod tests {
         }
     }
 
+    /// A card that stops for 36 or 45 ms in a refill now and then breaks
+    /// nothing in a long block; with a half (32 ms) ahead it did.
+    #[test]
+    fn a_card_that_stops_for_45_ms_breaks_no_long_block() {
+        fn a_half(_: &Song, available: u32, ready: u32, head: i32) -> bool {
+            available < RING / 2 && (ready == 0 || head >= HALF as i32)
+        }
+        // One refill in 5 to 10 takes so long, the others 8 ms.
+        let lost = |s: Song, long: u32, rule: Rule| {
+            let all = (5..11).flat_map(|k| phases().map(move |phase| (k, phase)));
+            all.filter(|&(k, phase)| {
+                let s = Song { dec: 11_000, fill: 8_000, stall: (k, long), phase, blocks: 200, ..s };
+                play(s, rule).lost > 0
+            })
+            .count()
+        };
+        for (name, s) in SONGS.iter().filter(|(_, s)| s.whole && s.block >= 4_096) {
+            let (half, is) = (lost(*s, 36_000, a_half), lost(*s, 36_000, cured));
+            assert!(half > 0, "{name}");
+            if s.parts == 1 {
+                assert_eq!((is, lost(*s, 45_000, cured)), (0, 0), "{name}");
+            } else {
+                // The refill in the middle of a frame that does not fit the
+                // ring cannot wait.
+                assert!(is * 2 < half, "{name}: {is} of {half}");
+            }
+        }
+    }
+
     #[test]
     fn at_a_songs_tail_and_with_the_dac_stopped_it_does_not_wait() {
-        assert!(now(4_352, i32::MAX, 1536));
+        assert!(now(4_352, 48_000, i32::MAX, 1536));
         // The writer is in the half being played (`Book::early`).
         let mut b = Book::new(HALF);
         (b.written, b.fill) = (5, 300);
-        assert!(now(4_352, b.headroom(Reading { played: 3, at: 400 }), HALF as i32));
+        assert!(now(4_352, 48_000, b.headroom(Reading { played: 3, at: 400 }), HALF as i32));
         // Short of a half: only with nothing decoded.
-        assert!(!now(1, 1535, 1536) && now(1, 1536, 1536) && now(0, -5, 1536));
+        let at = |ready, rate, head| now(ready, rate, head, 1536);
+        assert!(!at(1, 48_000, 1535) && at(1, 48_000, 1536) && at(0, 48_000, -5));
+        // Much is left: a half and a half.
+        assert!(at(1_999, 48_000, 1536) && !at(2_000, 48_000, 2303) && at(2_000, 48_000, 2304));
+        assert!(at(3_840, 96_000, 1536) && !at(3_840, 44_100, 1536));
     }
 }

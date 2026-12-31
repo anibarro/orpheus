@@ -452,6 +452,33 @@ fn missing_feature(p: &mut dyn Player, req: &str) -> Option<String> {
     }
 }
 
+/// The setting a `settings test-set ID VALUE` changes.
+fn set_id(text: &str) -> Option<&str> {
+    text.strip_prefix("settings test-set ")?.split_whitespace().next()
+}
+
+/// What puts back the settings a stopped journey had changed: the last
+/// `test-set` of each in its script (a journey sets back what it set), if
+/// that is not what it sent last. `sent`: the commands it came to.
+fn sets_back(items: &[Item], sent: &[(String, Result<String, String>)]) -> Vec<String> {
+    let mut back: Vec<String> = Vec::new();
+    for (text, _) in sent {
+        let Some(id) = set_id(text) else { continue };
+        let end = items.iter().rev().find_map(|i| match i {
+            Item::Cmd { text, .. } if set_id(text) == Some(id) => Some(text),
+            _ => None,
+        });
+        let last = sent.iter().rev().map(|(t, _)| t).find(|t| set_id(t) == Some(id));
+        if let Some(end) = end
+            && last != Some(end)
+            && !back.contains(end)
+        {
+            back.push(end.clone());
+        }
+    }
+    back
+}
+
 /// Run one journey on a player; frames go to `out/<journey>/`.
 pub fn run_journey(
     p: &mut dyn Player,
@@ -570,11 +597,24 @@ pub fn run_journey(
     })();
     if let Err(e) = body {
         r.error = Some(format!("{e:#}"));
+        // The player's log as it is now: a fault that comes once in ten
+        // runs is not there to be looked at later.
+        if let Ok(l) = p.log_lines() {
+            let _ = std::fs::write(dir.join("log.txt"), l.join("\n") + "\n");
+        }
         // A journey cut short may leave something playing (`playdir`):
         // the next one would find the mini-player on Home.
         let _ = player::command(p, "stop", None, 0);
         // And may leave the radio on (`fm_level`, AU-13b).
         let _ = player::command(p, "fm off", None, 0);
+        // And the settings it changed: the next one would run with them.
+        if let Ok(ok) = regex::Regex::new(" ok$") {
+            for text in sets_back(&items, &r.cmds) {
+                if let Err(e) = player::command(p, &text, Some(&ok), 5000) {
+                    r.error = r.error.take().map(|m| format!("{m}; and `{text}` did not put it back: {e:#}"));
+                }
+            }
+        }
     }
     // Back to Home whatever happened (a dialog takes a short Back first).
     let back = (|| -> Result<()> {
@@ -1123,6 +1163,43 @@ mod tests {
         assert_eq!(p.frame().unwrap(), homes[0]);
         p.sim.run_script("theme:light").unwrap();
         assert!(to_home(&mut p, &homes, &masks).unwrap_err().to_string().contains("appearance"));
+    }
+
+    /// 2026-12-31: `screen_reader` stopped at a failed command and left the
+    /// reader on; five journeys after it failed for that alone. A stopped
+    /// journey's settings go back to what its script ends with, and only
+    /// those it had changed.
+    #[test]
+    fn regress_a_stopped_journey_left_its_settings() {
+        let f = load().unwrap();
+        let j = f.journey.iter().find(|j| j.name == "screen_reader").unwrap();
+        let mut g = load().unwrap();
+        let cut = g.journey.iter_mut().find(|j| j.name == "screen_reader").unwrap();
+        let says = "ui speech ~ said=Files, button, 2 of";
+        assert!(cut.script.contains(says));
+        cut.script = cut.script.replace(says, "ui speech ~ said=never said");
+        let exp = expected(&f, &[j]).unwrap();
+        let masks = MaskFile::load(&suite_dir().join("masks.toml")).unwrap();
+        let homes = home_frames(&f.appearance).unwrap();
+        let out = std::env::temp_dir().join(format!("orpheus-suite-back-{}", std::process::id()));
+        let mut p = SimPlayer::one_session();
+        let r = run_journey(&mut p, &f, cut, &exp, &masks, &homes, &out);
+        assert!(r.error.as_deref().is_some_and(|e| e.ends_with("failed")), "{r:?}");
+        let off = regex::Regex::new("said=Screen reader off").unwrap();
+        player::command(&mut p, "ui speech", Some(&off), 2000).unwrap();
+        let _ = std::fs::remove_dir_all(&out);
+
+        let items = script::parse_journey(&cut.script).unwrap();
+        assert_eq!(sets_back(&items, &r.cmds), ["settings test-set 0x1004 0"]);
+        // Through to its end: nothing to put back.
+        let all: Vec<_> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Cmd { text, .. } => Some((text.clone(), Ok(String::new()))),
+                _ => None,
+            })
+            .collect();
+        assert!(sets_back(&items, &all).is_empty());
     }
 
     /// A journey whose `requires` the player does not answer as asked

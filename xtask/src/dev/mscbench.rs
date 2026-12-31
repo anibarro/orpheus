@@ -2,7 +2,7 @@
 //! throughput and integrity on the player, through files only.
 //!
 //! ```text
-//! cargo xtask dev msc-bench [--mib N] [--file PATH] [--check] [--keep-dev]
+//! cargo xtask dev msc-bench [--mib N] [--file PATH] [--check] [--same] [--runs N]
 //! ```
 //!
 //! Switches the player to the card reader (`stop`, `usb msc`), waits for
@@ -19,6 +19,13 @@
 //!    pattern: the read-back rate and the integrity verdict;
 //! 4. deletes the file and the folder, unmounts, switches back (`usb
 //!    dev`) and checks the player answers `status` again.
+//!
+//! `--runs N` does 2. and 3. N times. With `--same` they go over one file
+//! in place, `/.orpheus/test/perf/same.bin`, which is made at the first use
+//! (that pass is not a result) and stays on the card: a card's blocks
+//! differ, so two images are compared on the same ones. `rest` is cleared
+//! before each write and read after it; the clock level is read every
+//! second of a phase, the card's clock from the log at the end.
 //!
 //! Rates are MB/s = 10^6 B/s (as `dd` prints them). `--check` compares
 //! them with `budgets.toml [msc]` and fails below a floor (or on any
@@ -141,6 +148,11 @@ fn counters() -> Option<(u32, u32)> {
     Some((*w.get(4)?, *w.get(8)?))
 }
 
+/// The core clock's level (STATS group 0).
+fn clock_level() -> Option<u32> {
+    DevChannel::open(Duration::from_secs(3)).ok()?.stats(0).ok()?.get(19).copied()
+}
+
 /// Mount `part` (the desktop may already have): its mount point.
 fn mount(part: &str) -> Result<PathBuf> {
     let dev = format!("/dev/{part}");
@@ -231,19 +243,20 @@ fn read_direct(path: &Path, mut check: impl FnMut(u64, &[u8]) + Send) -> Result<
     })
 }
 
-/// Write `mib` MiB of the pattern with direct I/O, then `fsync`.
-fn write_direct(path: &Path, mib: u64) -> Result<Duration> {
+/// Write `mib` MiB of the pattern from its MiB `first` on with direct I/O,
+/// then `fsync`: a new file, or over the one there.
+fn write_direct(path: &Path, mib: u64, first: u64, over: bool) -> Result<Duration> {
     let mut f = std::fs::OpenOptions::new()
         .write(true)
-        .create_new(true)
+        .create_new(!over)
         .custom_flags(O_DIRECT)
         .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
+        .with_context(|| format!("open {} to write", path.display()))?;
     let mut a = Aligned::new(CHUNK);
     // The pattern is made outside the timed part: 1 GiB takes ≈ 1 s.
     let mut spent = Duration::ZERO;
     for k in 0..mib {
-        fill(a.buf(), k);
+        fill(a.buf(), first + k);
         let t0 = Instant::now();
         f.write_all(a.buf())?;
         spent += t0.elapsed();
@@ -313,8 +326,27 @@ fn phase<T>(i: usize, name: &str, f: impl FnOnce() -> Result<T>) -> Result<(T, O
     let c0 = counters();
     let _ = stages(true);
     prof::hook(false, Phase::Before(i, name));
-    let r = f();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (r, levels) = std::thread::scope(|s| {
+        let look = s.spawn(|| {
+            let (mut seen, mut n) = (std::collections::BTreeMap::new(), 0);
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                n += 1;
+                if n % 10 == 0
+                    && let Some(l) = clock_level()
+                {
+                    *seen.entry(l).or_insert(0) += 1;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            seen
+        });
+        let r = f();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        (r, look.join().unwrap_or_default())
+    });
     prof::hook(false, Phase::After(i, name));
+    log(&format!("   {name} clock level (times seen): {levels:?}"));
     if let Some(s) = stages(false) {
         log(&format!("   {name} stages: {s}"));
     }
@@ -333,6 +365,8 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     }
     let file = args.value("file").unwrap_or_else(|| DEFAULT_FILE.to_string());
     let check = args.flag("check");
+    let same = args.flag("same");
+    let runs = u64::from(args.value("runs").map(|s| num(&s)).transpose()?.unwrap_or(1)).clamp(1, 20);
     let floors = if check { floors()? } else { Floors::default() };
     if find_block().is_some() {
         bail!("a card reader block device is already present: switch back first (`usb dev`)");
@@ -384,25 +418,47 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         }
         let dir = mnt.join(TEST_DIR);
         std::fs::create_dir_all(&dir)?;
-        let path = dir.join("perf.bin");
-        let _ = std::fs::remove_file(&path);
-        let (t, l) = phase(1, "write", || write_direct(&path, mib))?;
-        note("write", mib << 20, t, l, floors.write_mbps);
-        let mut want = Aligned::new(CHUNK);
+        let path = dir.join(if same { "same.bin" } else { "perf.bin" });
+        if !same {
+            let _ = std::fs::remove_file(&path);
+        } else if std::fs::metadata(&path).map_or(0, |m| m.len()) != mib << 20 {
+            let _ = std::fs::remove_file(&path);
+            let t = write_direct(&path, mib, 0, false)?;
+            log(&format!("   {} made in {:.1} s (not a result)", path.display(), t.as_secs_f64()));
+        }
         let mut bad = Vec::new();
-        let ((n, t), l) = phase(2, "read back", || {
-            read_direct(&path, |k, got| {
-                let w = want.buf();
-                fill(w, k);
-                if got != &w[..got.len()] {
-                    bad.push(k);
-                }
-            })
-        })?;
-        note("read back", n, t, l, floors.readback_mbps);
+        let mut n = 0;
+        for run in 0..runs {
+            // Another pattern than what is there: a write that did not
+            // reach the file would read as the one before.
+            let first = (run + u64::from(std::process::id()) % 1000 + 1) * 4096;
+            let _ = test_cmd("rest clear");
+            let (t, l) = phase(1, "write", || write_direct(&path, mib, first, same || run > 0))?;
+            if let Ok(r) = test_cmd("rest") {
+                log(&format!("   write {r}"));
+            }
+            note("write", mib << 20, t, l, floors.write_mbps);
+            let mut want = Aligned::new(CHUNK);
+            let ((got, t), l) = phase(2, "read back", || {
+                read_direct(&path, |k, got| {
+                    let w = want.buf();
+                    fill(w, first + k);
+                    if got != &w[..got.len()] {
+                        bad.push(k);
+                    }
+                })
+            })?;
+            note("read back", got, t, l, floors.readback_mbps);
+            n = got;
+            if n != mib << 20 || !bad.is_empty() {
+                break;
+            }
+        }
         prof::hook(false, Phase::End);
-        std::fs::remove_file(&path)?;
-        let _ = std::fs::remove_dir(&dir);
+        if !same {
+            std::fs::remove_file(&path)?;
+            let _ = std::fs::remove_dir(&dir);
+        }
         unmount(&part);
         let integrity = if n != mib << 20 {
             format!("INTEGRITY: read back {n} of {} B", mib << 20)
@@ -425,6 +481,13 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     switch("usb dev")?;
     wait_for("the block device to go", Duration::from_secs(20), || find_block().is_none().then_some(()))?;
     std::thread::sleep(Duration::from_secs(2));
+    if let Some(l) = DevChannel::open(Duration::from_secs(10))
+        .and_then(|d| prof::log_lines(&d))
+        .ok()
+        .and_then(|v| v.into_iter().rev().find(|l| l.contains("usb: card clock")))
+    {
+        log(&format!("   {l}"));
+    }
     let s = test_cmd("status")?;
     let state = s.split_whitespace().next().unwrap_or("").to_string();
     let r = result?;

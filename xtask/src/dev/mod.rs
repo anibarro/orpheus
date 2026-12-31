@@ -55,11 +55,12 @@ cargo xtask dev <subcommand>
   usb-cancel [--rounds N]       USB-W1: provoke abandoned control transfers (firmware held
                                 2.5 s, host cuts after 1 ms); the player must answer again
   log                           the firmware's log ring (developer channel), oldest first
-  msc-bench [--mib N] [--file PATH] [--check]
+  msc-bench [--mib N] [--file PATH] [--check] [--same] [--runs N]
                                 PERF-SD: card reader throughput through files (direct I/O):
                                 read a card file, write N MiB (default 64) to
                                 /.orpheus/test/perf/, read it back and compare, delete;
-                                --check against budgets.toml [msc]
+                                --check against budgets.toml [msc]; --same: over one
+                                kept file in place, to compare images on the same blocks
   usbimage-test [--img F] [--iso F] [--rw] [--qemu]
                                 USB-6: put images into /.orpheus/images/, present each,
                                 read the whole block device, compare hashes, detach

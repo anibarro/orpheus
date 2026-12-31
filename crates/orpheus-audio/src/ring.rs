@@ -141,6 +141,15 @@ impl<'a> StreamRing<'a> {
         self.cur.eof
     }
 
+    /// The join is near: the current stream is read to its end and a next
+    /// one follows it. What is left plays from the ring (its capacity at
+    /// most), so this needs no length; a seek back or
+    /// [`StreamRing::cancel_next`] ends it.
+    #[must_use]
+    pub fn tail(&self) -> bool {
+        self.eof() && self.has_next()
+    }
+
     /// Bytes of the current stream's file the reader has not read yet.
     #[must_use]
     pub fn file_left(&self) -> Option<u64> {
@@ -521,6 +530,50 @@ mod tests {
             drain(&mut r, &mut f, step, &mut out);
             assert_eq!(out, b);
         }
+    }
+
+    /// Bug (measured 2026-12-30 on `ac26c5d4`): the clock rose before a
+    /// join only for songs whose length is known, not for Vorbis
+    /// (`orpheus_power::governor::tail_floor`). The tail needs none: it is
+    /// there for what the ring holds before the end, and gone after a seek
+    /// back, without a next song, and after the hand-over.
+    #[test]
+    fn regress_join_tail_needs_no_length() {
+        let (a, b) = (data(5000, 1), data(7000, 2));
+        let mut buf = std::vec![0u8; 1024];
+        let mut r = StreamRing::new(&mut buf);
+        r.reset(Some(5000));
+        let mut f = Files { cur: &a, next: Some(&b), pos: [0, 0], chunk: 512 };
+        // The next song is announced long before the end (256 KiB).
+        r.begin_next(Some(7000));
+        let mut from = None;
+        while !r.at_end() {
+            f.fill(&mut r);
+            if r.tail() && from.is_none() {
+                from = Some(r.position());
+            }
+            assert_eq!(r.tail(), from.is_some(), "once there, it stays to the end");
+            r.consume(r.available().min(100));
+        }
+        assert!(from.is_some_and(|p| (5000 - 1024..5000).contains(&p)), "{from:?}");
+        // The next song cancelled, then another one; the last of the list.
+        r.cancel_next();
+        assert!(!r.tail());
+        r.begin_next(Some(7000));
+        assert!(r.tail());
+        // A seek back, and to the end again.
+        r.seek(1000).unwrap();
+        assert!(!r.tail());
+        f.fill(&mut r);
+        assert!(!r.tail());
+        r.seek(4900).unwrap();
+        f.fill(&mut r);
+        assert!(r.tail());
+        // The next song's own start is no tail.
+        f.hand_over(&mut r);
+        assert!(!r.tail());
+        r.begin_next(Some(10));
+        assert!(!r.tail());
     }
 
     /// The memory lent to the synthesiser is the whole ring; afterwards

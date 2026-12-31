@@ -461,13 +461,22 @@ pub const JOIN_LEAD_MS: u32 = 3_000;
 /// And so long into the next one: its queue is full again by then.
 pub const JOIN_HOLD_MS: u32 = 1_000;
 
+/// The track's floor (`track`) while its last bytes play and the next file
+/// is there (`tail`, `orpheus_audio`'s `StreamRing::tail`): [`JOIN_FLOOR`],
+/// for [`audio_floor`] (which releases it in a pause). It needs no length,
+/// so it is what raises the clock before a Vorbis song's end.
+#[must_use]
+pub const fn tail_floor(track: u8, tail: bool) -> u8 {
+    if tail && track < JOIN_FLOOR { JOIN_FLOOR } else { track }
+}
+
 /// The floor `f` with a track's change near: a track plays at `pos_ms` of
-/// `len_ms` (0: not known, then only its start counts; the hand-over itself
-/// raises the clock in any case). Not known are Vorbis, Opus and Speex, an
-/// MP3 without Xing or VBRI, ADTS: these are at the level they had until the
-/// hand-over (measured 2026-12-30, Vorbis: 20 of 20 joins without a gap, 2
-/// to 3 ms of sound left in every second one). From the position alone, so a
-/// seek, a skip and a pause need nothing of their own.
+/// `len_ms` (0: not known, then only its start counts; [`tail_floor`] and
+/// the hand-over itself raise the clock in any case). Not known are Vorbis,
+/// Opus and Speex, an MP3 without Xing or VBRI, ADTS: with the hand-over's
+/// rise alone 20 of 20 Vorbis joins had no gap, but only 2 to 3 ms of sound
+/// left in every second one (measured 2026-12-30). From the position alone,
+/// so a seek, a skip and a pause need nothing of their own.
 #[must_use]
 pub const fn with_join(f: u8, pos_ms: u32, len_ms: u32) -> u8 {
     let near_end = len_ms != 0 && len_ms.saturating_sub(pos_ms) <= JOIN_LEAD_MS;
@@ -608,6 +617,32 @@ mod tests {
         // Battery saver stays pinned.
         let i = input(20, Base, Level::from_floor(JOIN_FLOOR), periph::ALWAYS);
         assert_ne!(Governor::new().step(i, PowerMode::Saver), Some(Max));
+    }
+
+    /// Bug (measured 2026-12-30 on `ac26c5d4`): the rise before a join
+    /// needed the song's length, which Vorbis does not tell: at High until
+    /// the hand-over in 19 of 20 joins, 2 to 3 ms of sound left in every
+    /// second one. The file's tail raises it, whatever the length.
+    #[test]
+    fn regress_join_of_a_song_without_a_length() {
+        let at = |cur, tail, paused, mode| {
+            let f = with_join(audio_floor(tail_floor(2, tail), false, paused, false), 20_000, 0);
+            let floor = floor_level(f, true, paused);
+            let now = raise_for_floor(mode, cur, Level::from_floor(f));
+            (f, now, Governor::new().step(input(60, cur, floor, periph::ALWAYS | periph::AUDIO), mode))
+        };
+        // At once, not at the governor's next second; and it stays there.
+        assert_eq!(at(High, true, false, PowerMode::Auto), (JOIN_FLOOR, Some(Max), Some(Max)));
+        assert_eq!(at(Max, true, false, PowerMode::Auto), (JOIN_FLOOR, None, None));
+        // No next song, a seek back, the next one cancelled: the track's own.
+        assert_eq!(at(High, false, false, PowerMode::Auto).0, 2);
+        // A pause in the tail does not hold the full clock.
+        assert_eq!(at(Max, true, true, PowerMode::Auto).0, 0);
+        // Battery saver stays pinned.
+        let (_, now, step) = at(Base, true, false, PowerMode::Saver);
+        assert_eq!(now, None);
+        assert_ne!(step, Some(Max));
+        assert_eq!([tail_floor(0, true), tail_floor(4, false)], [JOIN_FLOOR, 4]);
     }
 
     /// The idle share a steady `demand` (MHz) leaves at `l`.

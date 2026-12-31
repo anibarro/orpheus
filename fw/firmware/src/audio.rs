@@ -2662,7 +2662,8 @@ fn track_starts(
     info.frames = info.frames.or(ahead.frames());
     // Vorbis and Opus need High at the moment (paged decoders), and so do
     // the sources the chain decimates (TTS-3b: a 96 kHz FLAC was given up
-    // at Base); FLAC needs Mid (AQ-0: it underran at Base). WavPack and
+    // at Base); FLAC needs Mid (AQ-0: it underran at Base), ALAC Turbo for
+    // its long calls (2026-12-31). WavPack and
     // Monkey's Audio by estimate (AU-11, 04 §4.3): up to about 1,000 and
     // 1,700 cycles per frame.
     use orpheus_power::governor::{Decoding, track_floor};
@@ -2673,7 +2674,8 @@ fn track_starts(
     };
     let d = match codec {
         "Vorbis" | "Opus" | "AAC" | "APE" => Decoding::Paged,
-        "FLAC" | "ALAC" | "WavPack" => Decoding::Blocky,
+        "FLAC" | "WavPack" => Decoding::Blocky,
+        "ALAC" => Decoding::Long,
         _ => Decoding::Light,
     };
     // A new track, any speed again.

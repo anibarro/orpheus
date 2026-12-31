@@ -50,8 +50,9 @@ versions. [OPEN: the released files themselves were tried on … (date).]
   judged; which do not play is under the known issues). Other formats at 96
   kHz are not yet tried. What is too much for the player is skipped with a
   message.
-- Songs that belong together follow each other without a gap. [OPEN: joins per
-  format, on the released files.]
+- Songs that belong together follow each other without a gap: measured between
+  Apple Lossless songs and from FLAC, MP3 and `.m4a` into `.m4a`. [OPEN: the
+  other formats, on the released files.]
 - A music library by artist, album, song and genre, made by the player itself.
   Folders work without it.
 - A queue that you can change, shuffle, repeat, A–B repeat, bookmarks, a sleep
@@ -137,15 +138,19 @@ by itself after some seconds.
   folder. A cover inside the file is not shown; a `cover.jpg` or `folder.jpg`
   beside it is.
 - Some MP3 files (without a length tag) and `.aac` files show no total time.
-  Ogg Vorbis, Opus and Speex should show it now (not yet tried).
+  Ogg Vorbis and Opus show it now, Speex should (not yet tried).
 - FLAC files in stereo with blocks of 8,192 samples do not play: they need more
   memory than the player gives. The program `ffmpeg` writes such files at 88.2
   and 96 kHz. The program `flac` makes a file that fits, without loss:
   `flac -o new.flac old.flac`. [OPEN: what the player shows for such a file.]
-- Between songs: [OPEN: joins per format; the joins into `.m4a` and `.aac`
-  files had short gaps in the last measurement].
+- Between songs: [OPEN: `.aac` files, Vorbis and Opus on the released files.]
+- After a change to a song of another format, Now Playing can go on showing
+  the format of the song before ("Opus, 48 kHz" beside a Vorbis song). The
+  title, the times and the sound are right. [OPEN: what corrects it.]
+- Browsing a large folder beside a 24-bit Apple Lossless song leaves little in
+  reserve. Nothing was lost in 6 minutes of testing, but a very short gap is
+  possible.
 - Battery saver: a short gap can be heard where one song runs into the next.
-  [OPEN: whether Battery saver may go faster there: the owner's decision.]
 - Making a cover for a song that is new to the player can cause a short
   dropout.
 - Once in a long test the sound stopped for a moment (0.065 seconds) just after

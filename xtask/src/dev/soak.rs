@@ -1083,6 +1083,8 @@ pub struct Stats {
     pub head_min: Option<i32>,
     pub underruns_total: u64,
     pub underruns_in_disruptions: u64,
+    /// Those, told: each group may be a gap that is heard.
+    pub allowed: Vec<String>,
     pub idle_pct_sum: f64,
     pub card_errors: u32,
     /// Longest DAC segment: (seconds, ppm against the host clock).
@@ -1289,6 +1291,14 @@ impl Oracles {
                     if disrupted && d <= self.window_left {
                         self.window_left -= d;
                         self.stats.underruns_in_disruptions += d;
+                        self.stats.allowed.push(format!(
+                            "{d} underruns allowed after a disruption ({}) on `{}` q={}/{} at {} ms{since}",
+                            causes.join(" "),
+                            b.title,
+                            b.q_pos,
+                            b.q_len,
+                            b.pos_ms.unwrap_or(0)
+                        ));
                     } else {
                         f(
                             Kind::Underrun,
@@ -1840,7 +1850,19 @@ impl Ctx {
         let s = take_sample(rig, self)?;
         self.last_usb = s.c.usb;
         self.last_uptime = s.uptime_ms;
+        let told = self.oracles.stats.allowed.len();
         let found = self.oracles.check(&s, self.action_no);
+        // Allowed, and yet perhaps heard: with the log's lines, which are
+        // gone at the end (soak seed 2, 2026-12-30: a gap of 65 ms by "a
+        // request", nobody knows which).
+        for a in &self.oracles.stats.allowed[told..] {
+            log(&format!("   {a}"));
+            if self.keep && self.notes.len() < 50 {
+                self.notes.push(format!("{a} (#{})", self.action_no));
+                let l = finding_log(rig);
+                self.notes.extend(l.iter().map(|l| format!("player log: {l}")));
+            }
+        }
         for f in &found {
             log(&format!("   FOUND ({}): {}", f.kind.name(), f.detail));
         }
@@ -3698,7 +3720,10 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     if !rep.pass() {
         bail!("{} finding(s); report in {}", findings.len(), report_dir.display());
     }
-    Ok(format!("soak {} passed; report in {}", scenario.name(), report_dir.display()))
+    let n = ctx.oracles.stats.underruns_in_disruptions;
+    let gaps =
+        if n == 0 { "without a gap".into() } else { format!("NOT free of gaps: {n} allowed underruns") };
+    Ok(format!("soak {} passed, {gaps}; report in {}", scenario.name(), report_dir.display()))
 }
 
 #[cfg(test)]
@@ -4092,6 +4117,8 @@ mod tests {
         s.st.as_mut().unwrap().underruns = b.underruns_per_disruption_max;
         assert!(o.check(&s, 1).is_empty());
         assert_eq!(o.stats.underruns_in_disruptions, b.underruns_per_disruption_max);
+        // Told all the same: "passed" was read as free of gaps (2026-12-30).
+        assert_eq!(o.stats.allowed.len(), 1);
         let mut s2 = good(100 + b.seek_window_s * 10);
         s2.st.as_mut().unwrap().underruns = b.underruns_per_disruption_max + 1;
         assert_eq!(o.check(&s2, 2).len(), 1);

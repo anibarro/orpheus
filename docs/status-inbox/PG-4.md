@@ -521,6 +521,12 @@ targets, ASan, coverage, the browser build. Nothing ran on a player.
 
 ## Open questions
 
+* After the release image, a package of its own (lead, 2026-12-30): the four
+  `.data` statics of the list above out of the image. `.bss` is at 141,980 of
+  147,456 B, so 13.8 KB more there breaks its budget although the RAM taken
+  stays the same: `budgets.toml` then gets one figure, `.data` + `.bss` +
+  resident code (the RAM taken before the stack), with the measured numbers
+  in the same commit, not a higher limit for `.bss`.
 * What makes room for `jack` and `ir`: the remote's parsers and screens into a
   bank (32 KB of common code), then one more common page and about 100 B of
   resident memory. Photos and the authenticator's text entry come first.

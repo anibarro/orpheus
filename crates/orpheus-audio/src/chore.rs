@@ -1208,6 +1208,20 @@ mod tests {
         assert!(!lost(5, 10) && !lost(3, u32::MAX - 3));
     }
 
+    /// Regression (FORK-1, 2026-12-30, from a log of the player: `chore:
+    /// starved serve:picture 2/26 ms`): the request for a cover, which
+    /// takes no card work, was asked for at the need of a page of
+    /// thumbnails. Beside MP3 at 48 kHz that never fits: the cover began
+    /// after 4 s. At the need of the cover job's first piece (the seed of
+    /// `job:artfind`, 12 ms) it goes after [`WAIT_US`].
+    #[test]
+    fn regress_a_cover_began_at_the_need_of_thumbnails() {
+        for need_us in [26_000, 30_000] {
+            assert_eq!(decide(&ask(2_283, need_us, 2 * STARVE_US - 1)), Verdict::Wait);
+        }
+        assert!(matches!(decide(&ask(2_283, 12_000, WAIT_US)), Verdict::Run { .. }));
+    }
+
     /// Regression (AU-PERF, 2026-11-25): a request kind with a variant that
     /// reads no card (`want` while a folder plays only starts a listing
     /// job; in a music-library list it reads the library's window) learnt

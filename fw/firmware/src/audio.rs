@@ -752,6 +752,18 @@ fn need_of(kind: usize) -> u32 {
     critical_section::with(|cs| COSTS.borrow(cs).borrow().need(kind, seed_of(kind)))
 }
 
+/// A waiting request's kind as a chore. An album cover's only begins the
+/// job that loads it, without card work: it goes as that job's first
+/// piece, not at the need of thumbnails (which MP3 at 48 kHz never has
+/// room for: 4 s, `chore::regress_a_cover_began_at_the_need_of_thumbnails`).
+fn req_kind(r: &media::Req) -> usize {
+    use orpheus_apps::services::PicSource;
+    match r {
+        media::Req::Picture(j) if matches!(j.req.src, PicSource::Art(_)) => K_JOB + media::JOB_ART,
+        r => K_SERVE + r.kind(),
+    }
+}
+
 /// The chore piece running (its budget; [`piece_left`]); `None` outside
 /// chores (idle, paused: nothing plays, no budget).
 static PIECE: critical_section::Mutex<core::cell::Cell<Option<Piece>>> =
@@ -2614,7 +2626,7 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
     // play (≤ 0.7 s: the hand-over comes first).
     let tail = ring.eof() && ring.next.is_some();
     // A request may be waiting (looked at, not taken: its kind decides).
-    let req = if b.serve_due && !tail { media::REQS.try_peek().ok().map(|r| r.kind()) } else { None };
+    let req = if b.serve_due && !tail { media::REQS.try_peek().ok().map(|r| req_kind(&r)) } else { None };
     if b.serve_due && !tail && req.is_none() {
         b.serve_due = false;
     }
@@ -2624,7 +2636,7 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
         // The file read ahead, probed and inspected before the end.
         (Chore::Prepare, K_PREP)
     } else if let Some(r) = req {
-        (Chore::Serve, K_SERVE + r)
+        (Chore::Serve, r)
     } else if !tail && chore::books_first(books_due(), srv.has_job(), srv.long_job(), b.job_ran) {
         books_boost(true);
         (Chore::Books, K_JOB + media::JOB_BOOKS + crate::books::kind())

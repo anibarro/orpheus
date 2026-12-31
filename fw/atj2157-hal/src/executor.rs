@@ -76,6 +76,21 @@ pub fn owed_us() -> u32 {
     ACCOUNT.owed.load(Ordering::Relaxed).saturating_add(run)
 }
 
+/// How long the card rests before its next command (µs), 0: not at all.
+/// Outside loops of sound as long as pays for what is owed. (Resident, a
+/// function of its own: `card::pace` is on the path of the games' card
+/// pieces beside music, whose lines are full.)
+#[must_use]
+#[inline(never)]
+pub fn card_rest_us() -> u32 {
+    let owed = owed_us();
+    let beside = ACCOUNT.doing.load(Ordering::Relaxed) & PLAYING != 0;
+    match owed {
+        0..orpheus_power::pace::RUN_US => 0,
+        _ => orpheus_power::pace::card_us(if beside { 0 } else { owed }),
+    }
+}
+
 /// The card answered one command, begun at `from` (low 32 bits of the µs).
 pub fn card_took(from: u32) {
     let us = crate::time::now_us_raw().wrapping_sub(from);

@@ -12,7 +12,9 @@
 //! file, they are written over the old ones: old or new too, and nothing is
 //! allocated. The volume decides this from the offsets, not the caller. (A
 //! card may still damage the sector it writes when the power goes: a file's
-//! own check, a CRC, is not made needless.)
+//! own check, a CRC, is not made needless.) If nothing else waits to be
+//! written, a part goes over the old bytes with that one write: nothing of
+//! the file system changes, not even the file's time.
 //!
 //! * [`Volume::save`], [`Volume::save_range`]: all at once.
 //! * [`Volume::save_step`]: the same in steps of a write or two, for a save
@@ -23,6 +25,7 @@ use core::ops::Range;
 
 use super::{CONTIG, DIRTY, File, MODIFIED, TWIN};
 use crate::block::BlockDevice;
+use crate::cache::Kind;
 use crate::dir::{ATTR_ARCHIVE, ATTR_RO, DirEntry, EntryInfo, EntryLoc, NewEntry};
 use crate::volume::Volume;
 use crate::{Error, Result, SECTOR_SIZE};
@@ -78,6 +81,9 @@ impl<D: BlockDevice> Volume<'_, D> {
         data: &[u8],
         changed: Range<usize>,
     ) -> Result<(), D::Error> {
+        if self.overwrite(path, data, changed.clone()).await? {
+            return Ok(());
+        }
         let mut s = Save::Start;
         while !self.save_step(&mut s, path, data, changed.clone()).await? {}
         Ok(())
@@ -155,6 +161,47 @@ impl<D: BlockDevice> Volume<'_, D> {
             return self.create_dir(folder).await;
         }
         Err(Error::NotFound)
+    }
+
+    /// The bytes `changed`, a part of `data`, over those of the file `path`
+    /// if they lie in one sector and nothing waits to be written: that sector
+    /// is all that is written. (The volume is as much in order with the new
+    /// bytes as with the old, so it is not marked as in use: that and the
+    /// file's time took five writes more.) False: nothing is done.
+    async fn overwrite(&mut self, path: &str, data: &[u8], changed: Range<usize>) -> Result<bool, D::Error> {
+        let waits = self.marked_dirty || self.fsinfo_dirty || self.cache.dirty_count() > 0;
+        if waits || self.read_only || changed.len() >= data.len() {
+            return Ok(false);
+        }
+        self.check_prefix(path)?;
+        // (No such file, or no folder for it: `save_step` makes them.)
+        let info = match self.walk(path).await {
+            Ok(w) => w.info,
+            Err(Error::NotFound) => None,
+            Err(e) => return Err(e),
+        };
+        let Some(info) = info.filter(|i| !i.is_dir() && i.attr & ATTR_RO == 0) else {
+            return Ok(false);
+        };
+        let mut f = File::from_info(&info, self.g.cbits(), self.g.is_exfat(), true, self.replaced.stamp);
+        let whole = f.size == data.len() as u64 && f.valid == f.size && f.flags & TWIN == 0;
+        let (at, n) = (changed.start, changed.len());
+        let Some(part) = data.get(changed).filter(|p| !p.is_empty()) else {
+            return Ok(false);
+        };
+        if !whole || at / SECTOR_SIZE != (at + n - 1) / SECTOR_SIZE {
+            return Ok(false);
+        }
+        let Some(c) = self.cluster_at(&mut f, (at >> self.g.cbits()) as u32).await? else {
+            return Ok(false);
+        };
+        let lba = self.g.cluster_lba(c) + (at / SECTOR_SIZE) as u32 % self.g.spc();
+        let i = self.cache.load(&mut self.dev, lba, Kind::Data, false).await?;
+        let o = at % SECTOR_SIZE;
+        self.cache.data_mut(i)[o..o + n].copy_from_slice(part);
+        self.cache.flush_range(&mut self.dev, lba, 1).await?;
+        self.dev.sync().await.map_err(Error::Io)?;
+        Ok(true)
     }
 
     /// The bytes `changed` of `data` over those of `path`, into the sector

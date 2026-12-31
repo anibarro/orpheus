@@ -14,6 +14,7 @@ bytemuck = { version = "1.25", default-features = false, features = ["derive", "
 
 [dev-dependencies]
 bytemuck = "1.25"
+orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
 orpheus-meta = { path = "../orpheus-meta", default-features = false }
 proptest.workspace = true
 

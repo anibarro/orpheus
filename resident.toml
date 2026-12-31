@@ -61,6 +61,9 @@ symbols = [
     # roots: the RT executor's entry reaches every task body, which may
     # fault by design.
     "atj2157_hal::executor::on_rt",
+    # What the card's rest pays for (REST-1): asked before every card command,
+    # beside music too, where the lines of `games-io` have no room for it.
+    "atj2157_hal::executor::card_rest_us",
     # The end of a card command (REST-1, 68 B): on every path of the card,
     # also the games' pieces beside music, whose paged lines are counted.
     "yoton_bsp::card::ended",

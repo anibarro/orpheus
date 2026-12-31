@@ -2214,8 +2214,9 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     }
 
     /// One step of [`Volume::remove`] and the [`Volume::flush`] after it:
-    /// `Ok(true)` when all is on the card. The first step takes the entry
-    /// away (`path` is not looked at after it); each of the others frees
+    /// `Ok(true)` when all is on the card. The first step marks the volume
+    /// as in use if it is not (`r` stays [`Removal::START`]), the next takes
+    /// the entry away (`path` is not looked at after it); each of the others frees
     /// the clusters of one sector of the FAT (or bitmap) and writes it, or
     /// writes what else waits in the cache. A card may take 0.2 s for one
     /// such sector, and a file of 100 MB has dozens.
@@ -2225,6 +2226,13 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     /// without a file, as after a power cut (`care` finds it).
     pub async fn remove_step(&mut self, r: &mut Removal, path: &str) -> Result<bool, D::Error> {
         match r.c {
+            0 if !self.read_only && !self.marked_dirty => {
+                self.check_prefix(path)?;
+                // (A file that is not there: nothing is written.)
+                self.walk(path).await?.info.ok_or(Error::NotFound)?;
+                self.begin_write().await?;
+                Ok(false)
+            }
             0 => {
                 let info = self.unname(path).await?;
                 *r = match self.clusters_of(&info) {

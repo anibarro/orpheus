@@ -353,13 +353,15 @@ fn no_sleep() -> bool {
     orpheus_fs::SyncPoll::active() || SPIN.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// On the real-time executor, a rest (`pace::card_rest`) when thread mode
+/// On the real-time executor, a rest (`pace::card_turn`, in a loop of sound
+/// `card_rest`) when thread mode
 /// is owed [`orpheus_power::pace::RUN_US`]: the SD driver spins for its
 /// transfers, so card loops never yield otherwise and starve thread mode
 /// into the watchdog. Thread-mode users (the USB card reader) keep full
 /// speed.
 async fn pace() {
-    if let Some(us) = owed().and_then(orpheus_power::pace::card_rest) {
+    let us = if may_rest() { atj2157_hal::executor::card_rest_us() } else { 0 };
+    if us > 0 {
         // (A plain timer: this is on the path of the games' card pieces
         // beside music, whose code is counted, `games-io` in hot.toml.)
         // WAITS: rest
@@ -387,12 +389,16 @@ pub async fn rest_beside(due: bool) {
 /// fire (`orpheus_fs::SyncPoll`).
 #[inline(always)]
 fn owed() -> Option<u32> {
+    may_rest().then(atj2157_hal::executor::owed_us)
+}
+
+#[inline(always)]
+fn may_rest() -> bool {
     orpheus_power::pace::may_rest(
         atj2157_hal::rt::in_handler_mode(),
         orpheus_fs::SyncPoll::active(),
         URGENT.load(core::sync::atomic::Ordering::Relaxed) != 0,
     )
-    .then(atj2157_hal::executor::owed_us)
 }
 
 /// Gives thread mode `us`, or less: it ends when thread mode sleeps.

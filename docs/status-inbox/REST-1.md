@@ -80,10 +80,8 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
 
 ## What is left
 
-* Other sessions with several writes in one stretch, not changed (count of
-  writes, time at 0.2 s each): the library's journal after a list was saved
-  4 (0.8 s), a deletion 6 (1.2 s), a cached picture 3 to 7 (0.6 to 1.4 s), a
-  book's step 2 (0.4 s).
+* A session of two writes: a book's step (0.4 s at 0.2 s a write), and each
+  step of a deletion.
 * `LATER` in `xtask/src/waits.rs` leaves out `tape.rs` until TAPE-2 is merged.
 * The measured worst case of the recorder and of playback is allowed 1.1 s,
   not 500 ms: their rule gives the first turn at 1 s.
@@ -158,3 +156,50 @@ owed. Not changed.
 To check on the player: `rest clear`, then a folder never opened before,
 "Rebuild", and the suite's `music` and `storage`; `held` less its one command
 below 500.
+
+## Deletions, cached pictures, the journal, the resume point (2026-12-31, on b7fdfd0a)
+
+Not tried on the player.
+
+**A correction.** Above it says that the card rests before each awaited
+command. It did, but always for 5 ms, which pays for 9 ms: after a command of
+0.2 s a busy thread mode stayed owed nearly all of it, and awaited commands
+added up like those in a session (`pace` shows it: beyond 5.6 s with 30 s of
+writes of 0.2 s). A thread mode with nothing left to do was served all the
+same. Now the rest is as long as pays for what is owed (`pace::card_us`: 5 ms
+as before up to 9 ms owed, 38 ms after 0.2 s, 0.1 s at most); in loops of
+sound it stays 5 ms. So `settle` above does what is said there only from here
+on.
+
+Counted on the host, FAT32 (exFAT writes less: no second table):
+
+| Work | Sectors written, before | Now |
+|---|---|---|
+| Deleting a file, first step | 3, or 4 (mark, entry) | 2, then 1 or 2: the mark is a step of its own |
+| Cached picture, a step | up to 9 (an eviction takes along what must be before it) | none: written before the step, awaited, a rest before each |
+| Library's journal after a deletion | 9 at the first row, then 6, in one session | as many, awaited, a rest before each |
+| Resume point (`audio::save_store`) | 6, 5 ms before each | 1 |
+| Resume point and a long file's place | 12, a new copy of the file | 2 |
+| Bookmarks (across two sectors) | 12, a new copy of the file | the same, with the longer rests |
+
+* **Resume point**: `Volume::save_range` writes a part that lies in one sector
+  over the old bytes with that one write, if nothing else waits to be written.
+  No record is appended: the two slots of `player.bin` are that already. The
+  volume is not marked as in use for it, and the file keeps its time: nothing
+  of the file system changes. (`powercut_every` asked for the mark at every
+  first write; a single write is now let off, with everything else checked.)
+* **Order**: a long file's place goes before the resume point; a cut between
+  them leaves the new place with the resume point of the save before.
+  Bookmarks still go with the resume point in one new copy.
+* `audio::save_store` is only called while the DAC stands, so it counts as
+  *paused* in `rest`, with the 500 ms limit, no longer as *playing*.
+
+Power cuts after every write: `regress_a_resume_point_took_six_writes`,
+`regress_bookmarks_lost_by_a_power_cut`, `powercut_every` (deletions in steps,
+saves of a part), `a_cut_after_any_write_leaves_a_whole_picture_or_none`.
+
+To check on the player: `rest clear`, then delete a long file; open a folder of
+pictures not seen before; pause and go on a few times, also in a file over
+20 min; skip a track. Each time `held` less its one command below 500; the
+position is there after a restart. Then the speed of `fput` (the rest before a
+command is longer after a slow one).

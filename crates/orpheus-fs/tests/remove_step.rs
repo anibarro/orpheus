@@ -1,6 +1,6 @@
 //! `Volume::remove_step`: a file removed in steps leaves what
-//! `Volume::remove` and `flush` leave, and no step but the first writes more
-//! than one sector of the FAT with its copies, or of the bitmap.
+//! `Volume::remove` and `flush` leave, and no step writes more than one
+//! sector of the FAT with its copies, or of the bitmap, or the entry.
 
 mod common;
 
@@ -44,9 +44,7 @@ fn scenario(fmt: Fmt, split: bool) {
             loop {
                 let w0 = vol.device().writes;
                 let done = block_on(vol.remove_step(&mut r, "/big.bin")).unwrap();
-                if n > 0 {
-                    most = most.max(vol.device().writes - w0);
-                }
+                most = most.max(vol.device().writes - w0);
                 n += 1;
                 if done {
                     break;
@@ -90,6 +88,32 @@ fn regress_deleting_a_long_file_was_one_piece() {
         for split in [false, true] {
             scenario(fmt, split);
         }
+    }
+}
+
+/// Bug (2026-12-30, by counting): the first step of a deletion marked the
+/// volume and wrote the entry: three writes at once on FAT, four where the
+/// entry lies across two sectors, 0.6 to 0.8 s on a card of 0.2 s a write.
+/// Each step two at most now (`scenario` too).
+#[test]
+fn regress_a_deletion_marked_the_volume_and_wrote_the_entry_at_once() {
+    let img = scratch("remove-step-first").join("a.img");
+    for fmt in matrix() {
+        make_image(&img, fmt);
+        let mut c = cache();
+        let mut vol =
+            block_on(Volume::mount(RamDisk::load(&img).unwrap(), &mut c, MountOptions::default())).unwrap();
+        fill(&mut vol, 64 * 1024, false);
+        let (mut r, mut writes) = (Removal::START, Vec::new());
+        loop {
+            let w0 = vol.device().writes;
+            let done = block_on(vol.remove_step(&mut r, "/big.bin")).unwrap();
+            writes.push(vol.device().writes - w0);
+            if done {
+                break;
+            }
+        }
+        assert!(writes.iter().all(|w| *w <= 2), "{}: {writes:?}", fmt.label());
     }
 }
 

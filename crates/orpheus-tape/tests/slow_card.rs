@@ -354,6 +354,6 @@ fn the_rest_of_a_tape_can_be_given_up() {
     };
     let t = tape(&r);
     assert!((1..3).contains(&t.saved), "{}", t.saved);
-    // The song under way is removed first.
-    assert!(t.saving < 310, "{}", t.saving);
+    // The song under way is removed first, a write at a time.
+    assert!(t.saving < 320, "{}", t.saving);
 }

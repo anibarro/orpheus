@@ -1861,7 +1861,7 @@ strings! {
     TapeGapsShort = "Slow card: the tape has gaps",
     TapeSaving = "saving songs",
     StopSavingQ = "Stop saving?",
-    StopSavingText = "The tape's songs are still being saved. The rest would be lost.",
+    StopSavingText = "Songs not saved yet are lost.",
 }
 
 /// Number of strings.

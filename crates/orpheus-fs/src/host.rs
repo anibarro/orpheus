@@ -165,7 +165,13 @@ impl<D> TimedDisk<D> {
 impl<D: BlockDevice> BlockDevice for TimedDisk<D> {
     type Error = D::Error;
     async fn read(&mut self, lba: u32, buf: &mut [Sector]) -> Result<(), D::Error> {
-        self.took(self.read_us + 25 * buf.len() as u64);
+        // As the player's card: its DMA wants words, to any other place each
+        // sector is read by itself (`yoton_bsp::card::dma_ok`).
+        let whole = buf.as_ptr().addr().is_multiple_of(4);
+        let (cmds, sectors) = if whole { (1, buf.len()) } else { (buf.len(), 1) };
+        for _ in 0..cmds {
+            self.took(self.read_us + 25 * sectors as u64);
+        }
         self.inner.read(lba, buf).await
     }
     async fn write(&mut self, lba: u32, buf: &[Sector]) -> Result<(), D::Error> {

@@ -44,9 +44,9 @@ enum Way {
 /// tables (15 to 39 ms).
 const SHORT: (u32, u32) = (6_000, 16_000);
 const LONG: (u32, u32) = (13_000, 37_000);
-/// And the one that comes to the boxes of a 31 MB file: 30 to 42 ms with
-/// four card commands and two rests of the card (50c96709), less those.
-const BOXES: (u32, u32) = (20_000, 32_000);
+/// And those into the tables of a 31 MB file: 26 ms (e715d4ed) less their 17
+/// card commands (1.1 to 1.4 ms each, by the steps through the FAT).
+const BOXES: (u32, u32) = (2_000, 6_000);
 /// The one before it, at the file's start: at most 11 ms with its command.
 const START_US: u32 = 8_000;
 
@@ -171,7 +171,9 @@ fn line(file: &[u8], before: Before, way: Way, later: (u32, u32), seed: u64) -> 
             } else {
                 Some(block_on(vol.read_exact_or_eof(&mut f, &mut window)).unwrap())
             };
-            for _ in c..vol.device().commands {
+            // Before windows began with a sector: a command for each.
+            let parts = got.filter(|_| way != Way::Is && at > 0).map_or(0, |n| n as u32 / 512);
+            for _ in c..vol.device().commands + parts {
                 t += if before.stops > 0 && rng.below(before.stops.into()) == 0 { 25_000 } else { 2_000 };
             }
             let Some(n) = got else {
@@ -289,4 +291,59 @@ fn regress_the_look_into_the_boxes_ran_behind_the_way_there() {
     }
     assert!(was < 10_000, "the old way left {was} us at the least");
     assert!(is > 15_000, "{is} us left");
+}
+
+/// Bug (the player, 4a418d32, 2026-12-31): a look into the boxes of an M4A
+/// was one stretch of 26 ms. It was read from the byte a box starts at: its
+/// first and last sector went through the cache, and the 15 between them to
+/// a place in memory the card's DMA does not take, so they were read one by
+/// one. 17 card commands for 8 KiB. Now a window starts with a sector: one.
+#[test]
+fn regress_a_window_began_in_the_middle_of_a_sector() {
+    let file = song(10_300);
+    let mut d = RamDisk::new(100 * 2048);
+    block_on(orpheus_fs::format::format(&mut d, Some(FsKind::Fat32), 7, &mut vec![[0; 512]; 64])).unwrap();
+    let mut cache = vec![CacheSlot::EMPTY; 8];
+    let disk = TimedDisk::new(d, TimedDisk::<RamDisk>::FAST_US);
+    let mut vol = block_on(Volume::mount(disk, &mut cache, MountOptions::default())).unwrap();
+    let mut f = block_on(vol.open("/a.m4a", OpenMode::Create)).unwrap();
+    block_on(vol.write(&mut f, &file)).unwrap();
+    block_on(vol.close(f)).unwrap();
+    let mut f = block_on(vol.open("/a.m4a", OpenMode::Read)).unwrap();
+    // (Words: as the memory the player lends is aligned.)
+    let mut words = vec![0u32; 2048];
+    let mut commands = |at: u64| {
+        let window: &mut [u8] = bytemuck::cast_slice_mut(&mut words);
+        f.set_position(at);
+        while vol.far(&f) {
+            assert_eq!(block_on(vol.read_near(&mut f, window, 1)).unwrap(), None);
+        }
+        let c = vol.device().commands;
+        block_on(vol.read_near(&mut f, window, 1)).unwrap().unwrap();
+        vol.device().commands - c
+    };
+    // As it was, in the middle of the file.
+    assert!(commands(200_001) >= 17);
+    let (mut a, mut mid) = (Ahead::new(), 0);
+    a.begin();
+    while let Some(at) = a.next_read() {
+        assert_eq!(at % 512, 0);
+        // Two where the window ends with the file or a run of clusters.
+        assert!(commands(at) <= 2, "{} commands at {at}", commands(at));
+        // A read that fails there: given up at once, not asked for again.
+        let mut b = Ahead::new();
+        b.begin();
+        while b.next_read().is_some_and(|x| x != at) {
+            let x = b.next_read().unwrap() as usize;
+            b.window(&file[x..file.len().min(x + 8192)], file.len() as u64, Some(b"m4a"));
+        }
+        for _ in 0..2 {
+            b.window(&[], file.len() as u64, Some(b"m4a"));
+        }
+        assert!(b.next_read().is_none(), "asked again at {at}");
+        let at = at as usize;
+        a.window(&file[at..file.len().min(at + 8192)], file.len() as u64, Some(b"m4a"));
+        mid += 1;
+    }
+    assert!(mid > 5 && a.ready().is_some() && a.start().is_some());
 }

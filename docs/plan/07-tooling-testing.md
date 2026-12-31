@@ -42,6 +42,7 @@ talk to the player.
 | Command | Purpose |
 |---|---|
 | `xtask build [--release] [--layout dual\|full] [--features …]` | Build the firmware ELF, then run `pagelink`; outputs `target/orpheus/firmware.yfw` (partition image), `resident.bin`, `pages.bin`, `firmware.map`, `layout.json`. The image always has the features asked for (`xtask/src/buildstate.rs`); they are in `layout.json` and in the last line. `size`, `stack`, `check-resident`, `hot` and `metrics` refuse when the last build failed or a source is newer than it |
+| `xtask same-bytes [--features F]` | The same image from every checkout: HEAD unpacked at another path and built there gives the slot image in `target/orpheus`, byte for byte. Cargo hashes the absolute path of the crates outside `fw/` into their symbol names, and rustc and pagelink order by names: the firmware build runs rustc through `xtask` (`xtask/src/samebytes.rs`), which gives the repository's crates a hash of name, version, target and features instead; `--remap-path-prefix` does the same for the panic texts. Run it on a release's commit |
 | `xtask pagelink` | The two-pass link and page packing (02 §"Demand paging") |
 | `xtask size [--check]` | Size report: resident text/rodata/data/bss per crate, paged code/rodata per crate, RAM map by region and by mode pool; `--check` fails when a budget in `budgets.toml` is exceeded |
 | `xtask check-resident` | Static proof that nothing reachable from an interrupt or fault handler lives in a paged section; every pattern of `resident.toml` and `hot.toml` must match something or start with `?` (with the reason), and none of `hot.toml` may name an anonymous constant (`constants_of` names what refers to it); the resident per-block code has no unlisted paged neighbour (§4.3) |
@@ -65,7 +66,10 @@ talk to the player.
 | `xtask dev adfu` *(dev)* | Bring the player to ADFU + ymon from whatever is running (vendor SCSI reboot command for Rockbox/stock, EP0 request for Orpheus, nothing if already there) |
 | `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot; with `--expect-fault ADDR` the test passes when the image ends in a MemManage fault whose record names `ADDR` (PG-4) |
 | `xtask dev stage [--layout …]` *(dev)* | Write the firmware partition (and page store) to NOR with verify; refuses without verified backups; never touches sector 0 |
-| `xtask dev install-boot --i-have-a-backup` *(dev)* | Install or update the boot stages; the only command that writes sector 0 |
+| `xtask dev install-boot --i-have-a-backup` *(dev)* | Install or update the boot stages over ymon; with `restore vendor` the only `dev` command that writes sector 0 |
+| `xtask install-files`, `xtask install-release` | What a first install needs besides the firmware (RAM monitor, NOR reader, two writers, stage 1, stage 2) into `target/orpheus/install/`; the same with the `.ofw` and a SHA-256 manifest into `site/release/` for the Install page. Neither touches a player nor publishes anything |
+| `xtask boot-emu` | Those files on an emulated Cortex-M4 with a simulated flash and USB controller (`tests/boot/emu.py`; Python package `unicorn`, for example in a venv under `target/`) |
+| `xtask backup-tool [--target T]` | Stand-alone Linux programs for a stock player (`crates/orpheus-backup`): `orpheus-backup` and `orpheus-ramtest` write nothing; `orpheus-recovery` switches to recovery mode; **`orpheus-writetest` and `orpheus-boottest` write the NOR**, the latter sector 0: only with the yes of that player's owner |
 | `xtask dev install-full --i-have-a-backup` *(dev)* | Switch to the full-flash layout (02 §2.4); user decision D-2 only |
 | `xtask dev log [--follow]` *(dev)* | Fetch and decode the defmt ring (running firmware via EP0, or post-mortem via ADFU) |
 | `xtask dev shot out.png` *(dev)* | Screenshot: EP0 frame-buffer read when Orpheus runs, RAM read at `0x158000` in ADFU |
@@ -1672,7 +1676,9 @@ These are repeated in `CLAUDE.md`; they are here with their reasons.
    to brick, but a half-written vendor area cannot be re-created without the
    backup.
 2. **Verify the backups before the first NOR write of a session** (`sha256sum`
-   of `dumps/nor_backup_8m.bin` begins `ad45687e`). If the files are missing,
+   of `dumps/nor_backup_8m.bin` begins `ad45687e`; for a player other than
+   the reference one, equals the hash recorded for its own backup in
+   `dumps/nor_backup_8m.sha256`). If the files are missing,
    stop and tell the user.
 3. **Program-and-verify always**; a failed verify stops the command.
 4. **Do not change regulator voltages, charger current or charger voltage

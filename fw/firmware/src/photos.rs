@@ -25,7 +25,7 @@
 
 use core::cell::Cell;
 use core::future::poll_fn;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Poll;
 
 use critical_section::Mutex;
@@ -36,7 +36,7 @@ use orpheus_apps::services::{FileRef, KEPT_TURNS, PicError, PicInfo, PicSource, 
 use orpheus_audio::{SeekSource, chore};
 use orpheus_fs::{DirEntry, Locator, OpenMode};
 use orpheus_img::marks::RowMarks;
-use orpheus_img::thumb::{THUMBS, TURNS, ThumbKey, ThumbMeta};
+use orpheus_img::thumb::{THUMBS, TURNS, ThumbKey, ThumbMeta, VIEWS};
 use orpheus_img::{Fit, Orient, Placement, Scaler, Target, exif, wall};
 
 use crate::audio::{Ring, boost, now32};
@@ -49,6 +49,20 @@ use crate::pictures::{
 /// Rows of the listing (generation, first row, cells) that wait for a
 /// thumbnail.
 static WANTED: Mutex<Cell<(u32, u32, u16)>> = Mutex::new(Cell::new((0, 0, 0)));
+
+/// The page's cells with a picture in them (low half) and with the broken
+/// sign (high half): `pics status`, the suite's look at the grid it masks.
+static GRID: AtomicU32 = AtomicU32::new(0);
+
+/// `pics status` (RAM only).
+pub fn status_command() -> bool {
+    let (g, (_, _, w)) = (GRID.load(Ordering::Relaxed), critical_section::with(|cs| WANTED.borrow(cs).get()));
+    crate::audio::reply(|r| {
+        r.s(b"pics: shown=").u(u64::from((g & 0xFFFF).count_ones()));
+        r.s(b" none=").u(u64::from((g >> 16).count_ones())).s(b" waiting=").u(u64::from(w.count_ones()));
+    });
+    true
+}
 
 /// The longest one thumbnail may take; then the picture counts as having
 /// none, as a damaged one does.
@@ -146,12 +160,32 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
             None => missing |= 1 << i,
         }
     }
+    let page = critical_section::with(|cs| WANTED.borrow(cs).get());
+    let was = if (page.0, page.1) == (lgen, first) { GRID.load(Ordering::Relaxed) } else { 0 };
+    GRID.store(was | u32::from(none) << 16 | u32::from(shown), Ordering::Relaxed);
     wanted_set((lgen, first, missing));
     if later {
         // The screen asks for the others with its next job.
         media::ready(media::tag::THUMBS);
     }
     PicState::Thumbs { shown, none }
+}
+
+/// While a track is loaded: `j`, if it asks for thumbnails or for a picture
+/// (as the viewer showed it before).
+pub async fn cached_job(vol: &mut Vol, j: &PicJob) -> bool {
+    if !matches!(j.req.src, PicSource::Thumbs { .. } | PicSource::File(_)) {
+        return false;
+    }
+    if media::picture_start(j) {
+        let st = match j.req.src {
+            PicSource::Thumbs { first, need } => thumbs(vol, j, first, need).await,
+            PicSource::File(f) => view(vol, j, f).await,
+            _ => PicState::Nothing,
+        };
+        media::picture_done(j, st);
+    }
+    true
 }
 
 /// Make the next thumbnail (the idle loop).
@@ -280,7 +314,7 @@ async fn turns(vol: &mut Vol, key: &ThumbKey) -> u8 {
     if hit.is_some() { (px[0] & 3) as u8 } else { 0 }
 }
 
-/// Remember it; the thumbnail is made anew.
+/// Remember it; the thumbnail and the view are made anew.
 async fn set_turns(vol: &mut Vol, key: &ThumbKey, turns: u8) {
     let k = sized(*key, &TURNS);
     let mut t0 = now32();
@@ -288,15 +322,17 @@ async fn set_turns(vol: &mut Vol, key: &ThumbKey, turns: u8) {
         return;
     }
     rest(&mut t0).await;
-    let k = sized(*key, &THUMBS);
-    if cached_meta(vol, &THUMBS, &k).await.is_some()
-        && let Some(mut f) = open_bucket(vol, &THUMBS, &k, true).await
-    {
-        let _ = poll_fn(|cx| {
-            Poll::Ready(THUMBS.forget(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, &k).is_ok())
-        })
-        .await;
-        let _ = vol.close(f).await;
+    for kind in [&THUMBS, &VIEWS] {
+        let k = sized(*key, kind);
+        if cached_meta(vol, kind, &k).await.is_some()
+            && let Some(mut f) = open_bucket(vol, kind, &k, true).await
+        {
+            let _ = poll_fn(|cx| {
+                Poll::Ready(kind.forget(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, &k).is_ok())
+            })
+            .await;
+            let _ = vol.close(f).await;
+        }
     }
     let _ = vol.flush().await;
 }
@@ -353,8 +389,56 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
     if quarter != kept {
         set_turns(vol, &key, quarter).await;
     }
+    if whole(j) {
+        keep_view(vol, &key, i, fb).await;
+    }
     let stored = j.req.keep && keep(vol, fb).await;
     PicState::Shown(PicInfo { sideways: i.orient.swap, turns: quarter, stored, ..pic_info(i) })
+}
+
+/// The whole picture on the whole panel: what the cache of views holds.
+fn whole(j: &PicJob) -> bool {
+    j.req.at.is_none() && !j.req.fill && usize::from(j.w) == STRIDE && usize::from(j.h) == STRIDE
+}
+
+/// Keep what the panel shows for the time when music plays, once.
+async fn keep_view(vol: &mut Vol, key: &ThumbKey, i: orpheus_img::Info, fb: &[u16]) {
+    let k = sized(*key, &VIEWS);
+    if cached_meta(vol, &VIEWS, &k).await.is_some() {
+        return;
+    }
+    // (The size as it is seen, without the user's rotation.)
+    let (w, h) = if i.orient.swap { (i.height, i.width) } else { (i.width, i.height) };
+    let sat = |v: u32| u16::try_from(v).unwrap_or(u16::MAX).max(1);
+    let meta = ThumbMeta { orig_w: sat(w), orig_h: sat(h), approximate: i.interlaced };
+    let mut t0 = now32();
+    if store(vol, &VIEWS, &k, &meta, fb).await {
+        let _ = vol.flush().await;
+    }
+    rest(&mut t0).await;
+}
+
+/// While a track is loaded: the picture as the viewer showed it before, or
+/// `Busy`.
+pub async fn view(vol: &mut Vol, j: &PicJob, f: FileRef) -> PicState {
+    if !whole(j) || j.req.keep {
+        return PicState::Busy;
+    }
+    let Some(key) = key_of(vol, f).await else { return PicState::Failed(PicError::Io) };
+    let turns = turns(vol, &key).await;
+    if j.req.turns < KEPT_TURNS && j.req.turns != turns {
+        return PicState::Busy;
+    }
+    match show_cached(vol, &VIEWS, &sized(key, &VIEWS), frame_buffer(j), 0).await {
+        Some(m) if m.orig_w > 0 => PicState::Shown(PicInfo {
+            width: u32::from(m.orig_w),
+            height: u32::from(m.orig_h),
+            reduced: m.approximate,
+            turns,
+            ..PicInfo::default()
+        }),
+        _ => PicState::Busy,
+    }
 }
 
 // ------------------------------------------------------------ wallpaper

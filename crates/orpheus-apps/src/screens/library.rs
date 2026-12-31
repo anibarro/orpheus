@@ -42,6 +42,8 @@ const M_QUEUE: u16 = 6;
 const M_FAV: u16 = 7;
 const M_PLAYLIST: u16 = 8;
 const M_REMOVE: u16 = 9;
+#[cfg(feature = "names")]
+const M_RENAME: u16 = 10;
 
 /// Rows of the screen's own, above the service's.
 const PLAYLISTS_HEAD: [Str; 2] = [Str::Favourites, Str::PlayQueue];
@@ -296,6 +298,9 @@ impl LibraryScreen {
         let a = self.around();
         if let Some(s) = a.head.get(i as usize) {
             return match (*s, self.choose) {
+                #[cfg(feature = "names")]
+                (Str::NewPlaylist, _) => super::names::new_list(cx),
+                #[cfg(not(feature = "names"))]
                 (Str::NewPlaylist, _) => Self::add_to(cx, playlist::NEW),
                 (Str::Favourites, true) => Self::add_to(cx, playlist::FAVOURITES),
                 (Str::Favourites, false) => {
@@ -382,6 +387,15 @@ impl LibraryScreen {
                 }
                 Nav::Stay
             }
+            #[cfg(feature = "names")]
+            M_RENAME => {
+                if let Some(r) = self.inner(self.view.focus).and_then(|i| cx.svc.lib_row(i)) {
+                    let at = crate::browse::FileRef { dir: 0, index: r.id };
+                    self.focus_id = Some(r.id);
+                    super::names::begin(cx, crate::names::NameWhat::List, at);
+                }
+                Nav::Stay
+            }
             M_PLAY | M_SHUFFLE => {
                 let shuffle = mid == M_SHUFFLE;
                 match self.container(cx.svc) {
@@ -438,7 +452,11 @@ impl<S: Services + ?Sized> Screen<S> for LibraryScreen {
                 ServiceEvent::Other { kind: other::LIBRARY, .. }
                 | ServiceEvent::Other {
                     kind: other::PLAYLIST,
-                    value: playlist_event::ADDED | playlist_event::REMOVED | playlist_event::DELETED,
+                    value:
+                        playlist_event::ADDED
+                        | playlist_event::REMOVED
+                        | playlist_event::DELETED
+                        | playlist_event::RENAMED,
                 },
             ) => {
                 // A new library, a changed playlist: rows may have moved.
@@ -449,6 +467,10 @@ impl<S: Services + ?Sized> Screen<S> for LibraryScreen {
                 self.focus_on(cx.svc, row, cx.now);
                 self.want(cx.svc);
                 return Nav::Stay;
+            }
+            #[cfg(feature = "names")]
+            Event::Service(ServiceEvent::Other { kind: other::PLAYLIST, value }) => {
+                return super::names::answer(cx, value);
             }
             Event::Ui(UiEvent::Menu { id, .. }) => return self.menu_pick(cx, id),
             Event::Service(ServiceEvent::CardRemoved) => return Nav::Home,
@@ -517,6 +539,10 @@ impl<S: Services + ?Sized> Screen<S> for LibraryScreen {
         }
         if matches!(self.list, LibList::Playlist(_)) && self.inner(self.view.focus).is_some() {
             out.action(M_REMOVE, l.get(Str::RemoveFromPlaylist));
+        }
+        #[cfg(feature = "names")]
+        if self.list == LibList::Playlists && self.inner(self.view.focus).is_some() {
+            out.action(M_RENAME, l.get(Str::Rename));
         }
         if !self.list.is_tracks() && self.list.all_tracks().is_some() {
             out.action(M_PLAY_ALL, l.get(Str::PlayAll));

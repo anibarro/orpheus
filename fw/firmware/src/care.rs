@@ -24,7 +24,8 @@ use crate::frame::Own;
 use crate::media::Req;
 use critical_section::Mutex;
 use embassy_futures::select::{Either3, select3};
-use orpheus_apps::services::{CACHE_DIRS, CHECK_DEPTH, StorageOutcome, StorageRequest};
+use embassy_time::Timer;
+use orpheus_apps::services::{CACHE_DIRS, CHECK_DEPTH, SPEED_MIB, StorageOutcome, StorageRequest};
 use orpheus_fs::{DirEntry, Volume};
 use yoton_bsp::card::Card;
 
@@ -70,12 +71,20 @@ pub fn request(r: StorageRequest) -> bool {
 /// separate arms (`audio::release`): each future is polled in a frame of
 /// its own, so the static stack's worst chain is the larger of them, not
 /// their sum (`xtask stack`).
-pub async fn run(slot: &mut Option<Volume<'static, Card>>, r: StorageRequest) {
+pub async fn run(slot: &mut Option<Volume<'static, Card>>, r: StorageRequest, arena: &mut [u8]) {
     let mut o = StorageOutcome { req: Some(r), ok: false, ..IDLE };
     if let Some(v) = slot.as_mut() {
         match r {
             StorageRequest::ClearCaches => o.ok = Own(clear(v)).await,
             StorageRequest::CheckCard => Own(check(v, &mut o)).await,
+            StorageRequest::Speed => {
+                let pieces = SPEED_MIB * crate::bench::PIECES_A_MIB;
+                if let Some(buf) = arena.get_mut(..crate::bench::PIECE) {
+                    let r = Own(crate::bench::pass(v, buf, pieces)).await;
+                    (o.ok, o.dirs, o.files, o.problems) =
+                        (r.failed.is_none(), r.rate(pieces, 0), r.rate(pieces, 1), r.bad);
+                }
+            }
             _ => {}
         }
     }
@@ -97,7 +106,23 @@ async fn clear(v: &mut Volume<'static, Card>) -> bool {
     let mut e = DirEntry::new();
     let mut ok = true;
     for d in CACHE_DIRS {
-        ok &= v.remove_tree(d, &mut path, &mut e).await.is_ok();
+        // A file at a time, then a rest as long: the card spins on the RT
+        // executor, a slow one 0.2 s a sector, and thread mode (the screen,
+        // the watchdog's task) must run (2026-12-30).
+        loop {
+            let t0 = crate::audio::now32();
+            let r = v.remove_tree_step(d, &mut path, &mut e).await;
+            // WAITS: rest
+            Timer::after_micros(u64::from(crate::audio::now32().wrapping_sub(t0).max(200))).await;
+            match r {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
     }
     ok & v.flush().await.is_ok()
 }
@@ -191,6 +216,7 @@ fn log(o: &StorageOutcome) {
             Some(StorageRequest::ClearCaches) => "clear",
             Some(StorageRequest::CheckCard) => "check",
             Some(StorageRequest::Format) => "format",
+            Some(StorageRequest::Speed) => "speed",
             _ => "?",
         })
         .push_str(if o.ok { " ok" } else { " failed" })

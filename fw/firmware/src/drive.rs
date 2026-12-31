@@ -222,6 +222,12 @@ pub async fn map(vol: &mut Vol, storage: &mut [Extent]) -> Result<Mapped, DriveR
             vol.open_locator(Locator { dir: f.dir, index: f.index }, &mut e)
                 .await
                 .map_err(|_| DriveRefusal::NotFound)?;
+            // (One of the last images, of a card changed since.)
+            let (b, n) = critical_section::with(|cs| NAME.borrow(cs).get());
+            let name = core::str::from_utf8(&b[..usize::from(n)]).unwrap_or("");
+            if !orpheus_apps::kept::same_name(name, e.name()) {
+                return Err(DriveRefusal::NotFound);
+            }
             // In the test folder (found again now: the app may be older
             // than the last remount).
             let mut d = DirEntry::new();

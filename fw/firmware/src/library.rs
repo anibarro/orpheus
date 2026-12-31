@@ -71,6 +71,15 @@ const LIST_TAG: u32 = 0xF000_0000;
 /// by the UI; read when a build starts.
 pub static CODE_PAGE: AtomicU8 = AtomicU8::new(0);
 
+/// That setting for the tag and playlist readers.
+pub fn code_page() -> orpheus_meta::text::CodePage {
+    use orpheus_meta::text::CodePage;
+    match CODE_PAGE.load(Ordering::Relaxed) {
+        2 => CodePage::Windows1251,
+        _ => CodePage::Windows1252,
+    }
+}
+
 /// The listing directory of a library list.
 #[must_use]
 pub const fn list_dir(l: LibList) -> DirId {
@@ -320,6 +329,7 @@ fn open_into(io: &Io<'_, '_>, st: &mut LibState) -> bool {
 
 /// After a mount: open the library; without one, build it soon.
 pub async fn mounted(vol: &mut Vol, srv: &mut Server) {
+    srv.lyrics.forget();
     let st = &mut srv.lib;
     #[cfg(feature = "playlists")]
     crate::playlists::mounted(vol);
@@ -344,6 +354,7 @@ pub fn card_leaving(srv: &mut Server) {
 /// The card is back from the USB host: open the library again and update
 /// it soon (the host may have changed the music).
 pub async fn card_back(vol: &mut Vol, srv: &mut Server) {
+    srv.lyrics.forget();
     #[cfg(feature = "playlists")]
     crate::playlists::mounted(vol);
     let st = &mut srv.lib;
@@ -368,11 +379,7 @@ pub fn wait_ms(srv: &Server) -> Option<u64> {
 // ------------------------------------------------------------ building
 
 fn config(vol: &Vol) -> Config {
-    use orpheus_meta::text::CodePage;
-    let code_page = match CODE_PAGE.load(Ordering::Relaxed) {
-        2 => CodePage::Windows1251,
-        _ => CodePage::Windows1252,
-    };
+    let code_page = code_page();
     let t = atj2157_hal::rtc_clock::now();
     let now = if atj2157_hal::rtc_clock::running() && t.year >= 2026 {
         orpheus_index::mtime_of(&orpheus_fs::DateTime {
@@ -720,7 +727,7 @@ pub async fn sample(vol: &mut Vol, srv: &mut Server, seed: u32) -> bool {
 
 enum NowLookup {
     Locate(FindStep),
-    Tags { strings: [StrRef; 3], next: usize },
+    Tags { strings: [StrRef; 4], next: usize },
 }
 
 pub(crate) struct FindNow {
@@ -744,8 +751,8 @@ fn find(io: &Io<'_, '_>, lib: &Library, st: &mut FindNow) -> Option<bool> {
             let row = r.and_then(|id| lib.track(&mut s, id).ok());
             let now = row.map(|t| LibNow { track: t.id, album: t.album_id, artist: t.artist_id });
             media::player_update(|p| p.lib_now = now);
-            if let Some(t) = row.filter(|t| t.r == st.track) {
-                st.lookup = NowLookup::Tags { strings: [t.artist, t.album, t.genre], next: 0 };
+            if let Some(strings) = row.and_then(|t| Library::names_of(&t, &st.track)) {
+                st.lookup = NowLookup::Tags { strings, next: 0 };
                 None
             } else {
                 Some(now.is_some())

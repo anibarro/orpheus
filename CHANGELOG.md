@@ -16,6 +16,27 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Added
 
+- **Diagnostics checks** (not yet checked on the player): keys, display, left
+  and right sound, the motion sensor and the card's speed, in Settings ›
+  System › Diagnostics.
+- **Pictures over music** (not yet checked on the player): while music plays,
+  the viewer and its slideshow show the pictures you have looked at before.
+- **Steps: a Month tab** with the last thirty days (not yet checked on the
+  player). Days before this version are there as far as the old seven reach.
+- **Alarms play the music or the radio** (not yet checked on the player):
+  Menu › Sound on the Alarm tab; a volume of their own that is heard when the
+  player's is 0, and one that rises over 30 seconds. The timer has it too.
+- **Lyrics** on the player (not yet checked there): Now Playing's Lyrics view
+  reads an `.lrc` file beside the song or the words in its tags (ID3, FLAC,
+  APE, MP4), of any length; words without times move with the song.
+- **Home's order**: Settings › Display › Home screen › Menu › Move up, Move
+  down. **USB Drive** lists the last three images. **Stopwatch** goes on over
+  a restart. **Up next** › Menu › Properties shows a track's file. (Not yet
+  checked on the player.)
+- **Names typed on the player** (Files, not yet checked on the player):
+  Rename… for files, folders, recordings and playlists, New folder… and a name
+  for a new playlist, with the on-screen keyboard.
+  A song that plays goes on playing, and the queue and bookmarks keep it.
 - **Remote** (UI-6b, a row in the Bluetooth app, simulator only): presentation
   remote with a timer or countdown and a slide counter, keys for PowerPoint,
   Keynote, Google Slides, Impress, browsers and media players, or your own;
@@ -214,6 +235,20 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **Connected to a computer nothing happened**: the player asks what to do, or
+  does what Settings › USB › When connected says. Unplugged while the computer
+  had the card, it takes the card back (by Bertrand Fan; not yet checked on
+  this player).
+- **A skip showed the empty cover** between two covers, in Big art twice: the
+  last cover stays until the next one is there (by Bertrand Fan).
+- **Now Playing showed the file name** and no artist on the player: it shows
+  the artist and title from the music library (by Bertrand Fan). The cover is
+  not loaded again when they arrive, nor in Big art for each song of an album.
+- **The cover on Now Playing came late and the music skipped** while it was
+  loaded (up to half a minute in Big art): it is read in short pieces between
+  the music now. Found and first fixed by Bertrand Fan.
+- **A setting's name shrank to a letter** beside a long value in the focused
+  row (Radio › Region); the value is cut now, and moves.
 - **An alarm or the timer made no sound** while the Recorder or a radio tape
   ran; only the screen showed it.
 - **The queue plays only the songs that were put into it**: when a queued song
@@ -256,6 +291,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - **Files are not lost when the power goes during a rename**: the old name
   went before the new one was written. A song re-recorded from a tape over
   the one before and the IR remote's favourites could vanish that way.
+- Bluetooth: music no longer goes silent as soon as it starts (the command
+  sent to the module at every start silenced it), and headphones that
+  reconnect while Bluetooth starts are shown as connected.
 - The screen reader's speech was choppy on the player (its code paged in
   faster than it played); it is continuous alone, and over music the words
   are (TTS-3b). FLAC clicked many times a second: the clock governor took
@@ -311,7 +349,7 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - The clock has stopped after some restarts (set it again).
 - Menus are English only on the player; Russian and Japanese run in the
   simulator. CJK file names need the font pack (in progress).
-- Now Playing's Lyrics view is empty on the player.
+- The lyrics of `.kar` files show in the simulator only.
 - Hybrid-mode Opus still causes more flash reads than other codecs.
 
 [Unreleased]: https://github.com/timschmidt/orpheus/commits/main

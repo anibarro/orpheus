@@ -41,6 +41,8 @@ usb-iso = []
 # UAC-B (02 §3.8): the packet handler as an overlay in lent RAM
 # (`overlay`), on the pager's last MPU region. The firmware's `usb-audio` only.
 overlay = ["paging", "usb-iso"]
+# Writing NOR sector 0 (`nor::sector0`): only `payloads/norwrite0`.
+sector0 = []
 
 [dependencies]
 atj2157-pac = { path = "../../crates/atj2157-pac" }

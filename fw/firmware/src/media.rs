@@ -112,13 +112,17 @@ pub const FIND_SETS: u32 = 16;
 /// card work's kinds from [`JOB_BOOKS`] on (`crate::books::kind`,
 /// `orpheus_books::shelf::Kind`: writes, the library search, reads, a
 /// conversion piece, a layout piece, the layout's index written).
-pub const JOB_KINDS: usize = JOB_LISTS + 3;
+pub const JOB_KINDS: usize = JOB_LYRICS + 1;
 /// Playlists (`crate::playlists::kind`): reads, writes, their folder made.
 pub const JOB_LISTS: usize = JOB_BOOKS + orpheus_books::shelf::KINDS;
-pub const JOB_BOOKS: usize = 7;
+/// Lyrics (`crate::lyrics`): a few folder entries, a file's tags, a page.
+pub const JOB_LYRICS: usize = JOB_LISTS + 3;
+/// Album art (`crate::pictures`): its file looked for, its pixels.
+pub const JOB_ART: usize = 7;
+pub const JOB_BOOKS: usize = JOB_ART + 2;
 pub const JOB_NAMES: [&str; JOB_KINDS] = [
-    "count", "index", "focus", "rows", "win", "qtitle", "games", "bwrite", "bscan", "bread", "bconv", "blay",
-    "bindex", "lread", "lwrite", "lfolder",
+    "count", "index", "focus", "rows", "win", "qtitle", "games", "artfind", "art", "bwrite", "bscan",
+    "bread", "bconv", "blay", "bindex", "lread", "lwrite", "lfolder", "lyrics",
 ];
 const _: () = {
     let n = orpheus_books::shelf::KIND_NAMES;
@@ -155,7 +159,7 @@ pub const LETTER_RUNS: usize = 80;
 pub mod tag {
     #[cfg(feature = "photos")]
     pub use orpheus_apps::services::data::THUMBS;
-    pub use orpheus_apps::services::data::{BROWSE, LIBRARY, PICTURE, QUEUE, TEXT};
+    pub use orpheus_apps::services::data::{BROWSE, LIBRARY, LYRICS, PICTURE, QUEUE, TEXT};
     /// The Authenticator's import file was read or deleted (`OtpJob`).
     pub const OTP: u16 = 0x100;
     /// Playlists: `playlist_event` in the low byte.
@@ -173,7 +177,8 @@ pub enum Req {
     Want { first: u32 },
     /// Text window of `file` from `offset`.
     Text { file: FileRef, offset: u32 },
-    /// Titles of queue positions `first..first + QWIN` (Up next).
+    /// Titles of queue positions `first..first + QWIN` (Up next); with
+    /// [`QFILE`], the file of the position in the other bits.
     QueueWin { first: u32 },
     /// Hand the card to the USB task (stops playback first).
     Release,
@@ -221,6 +226,9 @@ pub enum Req {
     /// Playlists (`crate::playlists`).
     #[cfg_attr(not(feature = "playlists"), allow(dead_code))]
     Lists(ListAsk),
+    /// The Lyrics view wants a page (`crate::lyrics`): noted, the work is a
+    /// job ([`JOB_LYRICS`]).
+    Lyrics(orpheus_library::lyrics::Ask),
     /// The Sequencer's project list and deletions (`crate::audio::seq`).
     #[cfg(feature = "seq")]
     Seq(orpheus_apps::seq::desk::Op),
@@ -232,7 +240,7 @@ pub type ListAsk = crate::playlists::Ask;
 pub type ListAsk = core::convert::Infallible;
 
 /// Request kinds ([`Req::kind`]) and their names for the log.
-pub const REQ_KINDS: usize = 19 + cfg!(feature = "seq") as usize;
+pub const REQ_KINDS: usize = 20 + cfg!(feature = "seq") as usize;
 pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "browse",
     "want",
@@ -253,6 +261,7 @@ pub const REQ_NAMES: [&str; REQ_KINDS] = [
     "books",
     "care",
     "lists",
+    "lyrics",
     #[cfg(feature = "seq")]
     "seq",
 ];
@@ -282,8 +291,9 @@ impl Req {
             Req::Books => 16,
             Req::Care(_) => 17,
             Req::Lists(_) => 18,
+            Req::Lyrics(_) => 19,
             #[cfg(feature = "seq")]
-            Req::Seq(_) => 19,
+            Req::Seq(_) => 20,
         }
     }
 
@@ -354,6 +364,9 @@ pub struct PicJob {
 /// replaced) is never started.
 pub static PIC_SLOT: AtomicU32 = AtomicU32::new(0);
 pub const PIC_RUNNING: u32 = 0x8000_0000;
+/// When the job was sent or last made progress (ms, wrapping): the UI
+/// takes back one that made none for `chore::LOST_MS`.
+pub static PIC_AT: AtomicU32 = AtomicU32::new(0);
 /// Set by the UI (a key): the running job ends early with `Pending`.
 pub static PIC_CANCEL: AtomicBool = AtomicBool::new(false);
 /// The last job's number and outcome.
@@ -363,6 +376,14 @@ pub static PIC_RESULT: Mutex<core::cell::Cell<(u32, PicState)>> =
 /// The card task: start job `j` unless the UI took it back.
 pub fn picture_start(j: &PicJob) -> bool {
     PIC_SLOT.compare_exchange(j.seq, j.seq | PIC_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
+/// The card task: a piece of job `j` is done, more are left. Until the next
+/// one starts ([`picture_start`]) the UI may take the job back, so a key is
+/// answered at once; the card task does not touch the frame buffer.
+pub fn picture_wait(j: &PicJob) {
+    PIC_AT.store((atj2157_hal::time::now_us() / 1000) as u32, Ordering::Relaxed);
+    PIC_SLOT.store(j.seq, Ordering::Release);
 }
 
 /// The card task: job `j` is done (the frame buffer goes back to the UI).
@@ -425,17 +446,21 @@ pub static READY: Channel<CriticalSectionRawMutex, u16, 4> = Channel::new();
 /// Send a request; when the queue is full the oldest kind of request is
 /// simply retried by the screen (it asks again on its next draw).
 pub fn request(r: Req) {
-    // A measurement run's key script may get anywhere in the menus: nothing
-    // on the card changes by it.
-    #[cfg(feature = "meas")]
-    if crate::meas::holds() && matches!(r, Req::Delete(_) | Req::Update(_) | Req::Rebuild | Req::Care(_)) {
-        return;
-    }
-    let _ = REQS.try_send(r);
+    let _ = try_request(r);
 }
 
 /// Send a request; false if the queue is full.
 pub fn try_request(r: Req) -> bool {
+    // A measurement run's key script may get anywhere in the menus: nothing
+    // on the card changes by it.
+    #[cfg(feature = "meas")]
+    if crate::meas::holds() && matches!(r, Req::Delete(_) | Req::Update(_) | Req::Rebuild | Req::Care(_)) {
+        return false;
+    }
+    #[cfg(all(feature = "meas", feature = "names"))]
+    if crate::meas::holds() && matches!(r, Req::Lists(crate::playlists::Ask::Look)) {
+        return false;
+    }
     REQS.try_send(r).is_ok()
 }
 
@@ -743,10 +768,14 @@ pub static BROWSE: Mutex<RefCell<BrowseWin>> = Mutex::new(RefCell::new(BrowseWin
 const _: () = assert!(TEXT_WIN <= orpheus_proto::prof::PARCEL_MAX);
 pub static PLAYER: Mutex<RefCell<PlayerSnap>> = Mutex::new(RefCell::new(PlayerSnap::IDLE));
 
+/// An artist as the Bluetooth sink and the screen get it.
+pub(crate) type Artist = Name<{ TrackInfo::FIELD_BYTES[1] }>;
+
 /// Indexed tags for the open track. Keep these separate from the UI snapshot.
 #[derive(Clone, Copy)]
 pub(crate) struct TrackTags {
-    artist: Name<{ TrackInfo::FIELD_BYTES[1] }>,
+    title: Name,
+    artist: Artist,
     album: Name<{ TrackInfo::FIELD_BYTES[2] }>,
     genre: Name<{ TrackInfo::FIELD_BYTES[3] }>,
     ready: bool,
@@ -759,6 +788,7 @@ impl TrackTags {
 }
 
 static TRACK_TAGS: Mutex<RefCell<TrackTags>> = Mutex::new(RefCell::new(TrackTags {
+    title: Name::EMPTY,
     artist: Name::EMPTY,
     album: Name::EMPTY,
     genre: Name::EMPTY,
@@ -767,6 +797,20 @@ static TRACK_TAGS: Mutex<RefCell<TrackTags>> = Mutex::new(RefCell::new(TrackTags
 
 pub(crate) fn track_tags(cs: CriticalSection<'_>) -> TrackTags {
     *TRACK_TAGS.borrow(cs).borrow()
+}
+
+/// The player's state for the UI, with the library's title in place of the
+/// file name once it is known, and the artist.
+pub(crate) fn player_named(cs: CriticalSection<'_>, artist: &mut Artist) -> PlayerSnap {
+    let mut p = *PLAYER.borrow(cs).borrow();
+    let tags = TRACK_TAGS.borrow(cs).borrow();
+    if tags.ready {
+        p.title = tags.title;
+        *artist = tags.artist;
+    } else {
+        *artist = Name::EMPTY;
+    }
+    p
 }
 
 pub(crate) fn open_track(track: TrackRef, title: Name) {
@@ -788,12 +832,17 @@ pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
         }
         let mut tags = TRACK_TAGS.borrow(cs).borrow_mut();
         match index {
-            0 => tags.artist = Name::new(text),
-            1 => tags.album = Name::new(text),
-            2 => {
+            0 => tags.title = Name::new(text),
+            1 => tags.artist = Name::new(text),
+            2 => tags.album = Name::new(text),
+            3 => {
                 tags.genre = Name::new(text);
-                tags.ready = !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
-                if tags.ready {
+                let sent = !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
+                // (A file without tags has its name for a title: nothing new.)
+                tags.ready = sent || tags.title.as_str() != p.title.as_str();
+                // The sink gets the file name as the title: no update for
+                // a title alone.
+                if sent {
                     p.track_gen = p.track_gen.wrapping_add(1);
                 }
             }
@@ -802,6 +851,10 @@ pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
     });
 }
 
+/// [`Req::QueueWin`] for [`QFILE_ROW`].
+pub const QFILE: u32 = 1 << 31;
+/// The file of a queue position (`u32::MAX`: none), as a listing's row.
+pub static QFILE_ROW: Mutex<RefCell<(u32, Row)>> = Mutex::new(RefCell::new((u32::MAX, Row::EMPTY)));
 pub static QWINDOW: Mutex<RefCell<QueueWin>> = Mutex::new(RefCell::new(QueueWin::EMPTY));
 pub static BMS: Mutex<RefCell<BmWin>> = Mutex::new(RefCell::new(BmWin::EMPTY));
 /// The letter runs of the current sorted listing (listing generation,
@@ -1111,6 +1164,11 @@ pub struct Server {
     /// A games card operation left in pieces while a track plays
     /// (`crate::games::piece`); before anything else when idle.
     games: Option<(crate::games::GamesJob, orpheus_apps::games::CardRun)>,
+    /// Album art being read into the frame buffer in pieces while a track
+    /// plays: in one piece the big cover took 80 ms and emptied the DAC
+    /// ring (2026-12-24). Set once at the start (`pictures::slot`): this
+    /// struct is initialised RAM, which the resident image pays for.
+    pub pic: Option<&'static mut Option<crate::pictures::ArtRun>>,
     /// The index file of an abandoned build, removed (with the scratch
     /// files) before the next build starts.
     orphan: Option<FileName>,
@@ -1146,6 +1204,8 @@ pub struct Server {
     pub folder_art: Option<(u32, Option<crate::pictures::ArtRef>)>,
     /// The music library.
     pub lib: crate::library::LibState,
+    /// Now Playing's lyrics.
+    pub lyrics: orpheus_library::lyrics::Desk,
 }
 
 impl Server {
@@ -1169,6 +1229,7 @@ impl Server {
             job: None,
             qjob: None,
             games: None,
+            pic: None,
             orphan: None,
             queue: [Item::EMPTY; QUEUE],
             qlen: 0,
@@ -1188,6 +1249,7 @@ impl Server {
             art_gen: 0,
             folder_art: None,
             lib: crate::library::LibState::new(),
+            lyrics: orpheus_library::lyrics::Desk::new(),
         }
     }
 
@@ -1259,6 +1321,10 @@ impl Server {
             }
             #[cfg(not(feature = "playlists"))]
             Req::Lists(a) => match a {},
+            Req::Lyrics(a) => {
+                self.lyrics.ask(a);
+                true
+            }
             Req::Browse { dir, entry, filter } => {
                 #[cfg(feature = "playlists")]
                 crate::playlists::hide();
@@ -1363,6 +1429,14 @@ impl Server {
                 Own(crate::audio::seq::serve(vol, op, scratch)).await;
                 true
             }
+            Req::QueueWin { first } if first & QFILE != 0 => {
+                self.qjob = Some((self.qgen, first, 0));
+                if idle {
+                    Own(self.queue_file(vol, first & !QFILE)).await;
+                    self.qjob = None;
+                }
+                true
+            }
             Req::QueueWin { first } if idle => {
                 Own(self.queue_win(vol, first)).await;
                 true
@@ -1382,10 +1456,12 @@ impl Server {
             // the whole arena itself): album art from the cache only.
             Req::Picture(j) => {
                 #[cfg(feature = "photos")]
-                if Own(crate::photos::wallpaper_job(vol, &j)).await {
+                if Own(crate::photos::wallpaper_job(vol, &j)).await
+                    || Own(crate::photos::cached_job(vol, &j)).await
+                {
                     return true;
                 }
-                Own(crate::pictures::serve_playing(vol, self, &j)).await;
+                crate::pictures::begin_playing(self.art.is_some(), self.art_gen, &j, self.pic.as_deref_mut());
                 true
             }
         }
@@ -1424,10 +1500,12 @@ impl Server {
         self.queue_id = orpheus_player::image::queue_id(serial, &self.queue[..self.qlen as usize]);
     }
 
-    /// Set the current track's album art and publish it.
+    /// Set the current track's album art and publish it (the same art again
+    /// keeps its number: the screen has that cover already).
     pub fn set_art(&mut self, art: Option<crate::pictures::ArtRef>) {
+        let same = self.art == art;
         self.art = art;
-        if art.is_some() {
+        if art.is_some() && !same {
             self.art_gen = self.art_gen.wrapping_add(1).max(1);
         }
         let g = if art.is_some() { self.art_gen } else { 0 };
@@ -1537,12 +1615,22 @@ impl Server {
 
     /// A listing piece is waiting (while a track plays).
     #[must_use]
+    #[inline(always)] // in every pass of the playback loop
     pub fn has_job(&self) -> bool {
         #[cfg(feature = "playlists")]
         if crate::playlists::busy() {
             return true;
         }
-        self.job.is_some() || self.qjob.is_some() || self.games.is_some()
+        self.job.is_some()
+            || self.qjob.is_some()
+            || self.games.is_some()
+            || self.lyrics.busy()
+            || self.art_run().is_some()
+    }
+
+    /// The album art being read in pieces.
+    fn art_run(&self) -> Option<&crate::pictures::ArtRun> {
+        self.pic.as_deref()?.as_ref()
     }
 
     /// The next job is a playlist's work, which may take minutes (a big
@@ -1550,7 +1638,7 @@ impl Server {
     /// aloud and an alert do not wait for its end.
     #[must_use]
     pub fn long_job(&self) -> bool {
-        cfg!(feature = "playlists") && self.job_kind() >= JOB_LISTS
+        cfg!(feature = "playlists") && (JOB_LISTS..JOB_LYRICS).contains(&self.job_kind())
     }
 
     /// The current track's play position.
@@ -1604,10 +1692,14 @@ impl Server {
         if self.games.is_some() {
             return 6;
         }
+        if let Some(p) = self.art_run() {
+            return JOB_ART + usize::from(!p.finding());
+        }
         if self.qjob.is_some() {
             return 5;
         }
         match self.job {
+            None if self.lyrics.busy() => JOB_LYRICS,
             #[cfg(feature = "playlists")]
             None if crate::playlists::busy() => JOB_LISTS + crate::playlists::kind(),
             Some(Job::Count { .. }) | None => 0,
@@ -1629,8 +1721,14 @@ impl Server {
             Own(self.games_step(vol)).await;
             return;
         }
+        if let Some(p) = self.pic.as_deref_mut().filter(|p| p.is_some()) {
+            Own(crate::pictures::art_piece(vol, p, self.art, self.art_gen)).await;
+            return;
+        }
         if let Some((qgen, first, mut mask)) = self.qjob.take() {
-            if qgen == self.qgen {
+            if first & QFILE != 0 {
+                Own(self.queue_file(vol, first & !QFILE)).await;
+            } else if qgen == self.qgen {
                 let mut more = true;
                 while more && crate::audio::piece_left() {
                     (mask, more) = Own(self.queue_title(vol, first, mask)).await;
@@ -1643,6 +1741,7 @@ impl Server {
             return;
         }
         match self.job.take() {
+            None if self.lyrics.busy() => Own(crate::lyrics::step(vol, &mut self.lyrics, mem)).await,
             #[cfg(feature = "playlists")]
             None => Own(crate::playlists::step(vol, self, mem)).await,
             #[cfg(not(feature = "playlists"))]
@@ -2101,6 +2200,10 @@ impl Server {
         // kept across the hand-over.
         self.titles_stale();
         self.job = None;
+        // Its frame buffer is the UI's between the pieces: it takes it back.
+        if let Some(p) = self.pic.as_deref_mut() {
+            *p = None;
+        }
         self.set_index(None);
         // The host may change the folder's pictures.
         self.folder_art = None;
@@ -2198,6 +2301,28 @@ impl Server {
         self.titles_stale();
     }
 
+    /// The file `old` is `new` now: the queue, the player and what the UI is
+    /// told of the track that plays follow.
+    #[cfg(feature = "names")]
+    #[inline(never)]
+    pub(crate) fn file_renamed(&mut self, old: TrackRef, new: TrackRef) {
+        let was = self.queue_id;
+        let q = &mut self.queue[..self.qlen as usize];
+        if orpheus_player::queue::renamed(q, old.into(), new.into()) {
+            self.queue_id = orpheus_player::image::queue_id(new.serial, q);
+            self.queue_dirty = true;
+        }
+        if let Some(pl) = self.player.as_mut() {
+            pl.renamed(old, new, (was, self.queue_id), &mut self.store);
+        }
+        player_changed(|p| {
+            if p.file == (FileRef { dir: old.dir, index: old.index }) {
+                p.file = FileRef { dir: new.dir, index: new.index };
+            }
+        });
+        self.titles_stale();
+    }
+
     /// Slots of the Up next window at `first` that are queue positions
     /// (at most [`QWIN`]), as a mask.
     fn qwin_slots(&self, first: u32) -> u32 {
@@ -2283,6 +2408,19 @@ impl Server {
         });
         let mask = mask | 1 << i;
         (mask, todo & !(1 << i) != 0)
+    }
+
+    /// The file of queue position `pos` (Up next › Properties).
+    async fn queue_file(&mut self, vol: &mut Vol, pos: u32) {
+        let item = self.player.as_ref().filter(|p| pos < p.len()).map(|p| p.item_at(pos));
+        if let Some(&q) = item.and_then(|i| self.queue.get(i as usize)) {
+            let mut e = DirEntry::new();
+            if card::open_item(vol, q, &mut e).await.is_ok() {
+                let row = Self::row(&e);
+                critical_section::with(|cs| *QFILE_ROW.borrow(cs).borrow_mut() = (pos, row));
+                ready(tag::QUEUE);
+            }
+        }
     }
 
     /// The Up next window at `first`, whole (idle: nothing plays).
@@ -2746,6 +2884,8 @@ impl Server {
             {
                 let title = Name::title(e.name());
                 self.can_resume = true;
+                // (After a card change: not the names of the last track.)
+                critical_section::with(|cs| TRACK_TAGS.borrow(cs).borrow_mut().ready = false);
                 player_changed(|p| p.title = title);
             }
         }

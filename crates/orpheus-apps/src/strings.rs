@@ -461,7 +461,7 @@ strings! {
     // Pictures (05 §7.6).
     PicLoading = "Loading…",
     PicBusy = "Stop playback to view pictures",
-    PicBusyAction = "The picture decoder shares its memory with the music.",
+    PicBusyAction = "While music plays, only pictures seen before show.",
     PicFailed = "Cannot show this picture",
     PicUnsupported = "This kind of picture is not supported.",
     PicCorrupt = "The file is damaged or incomplete.",
@@ -1733,11 +1733,40 @@ strings! {
     DiscardText = "What you typed is not saved.",
     #[cfg(feature = "text-entry")]
     DiscardBtn = "Discard",
+    #[cfg(feature = "text-entry")]
+    Rename = "Rename…",
+    #[cfg(feature = "text-entry")]
+    Renamed = "Renamed",
+    // Names on the card (TXT-1, §7.2).
+    #[cfg(feature = "names")]
+    NewFolder = "New folder…",
+    #[cfg(feature = "names")]
+    NameNew = "New name",
+    #[cfg(feature = "names")]
+    NameNewFolder = "New folder",
+    #[cfg(feature = "names")]
+    NameStays = "This name stays",
+    #[cfg(feature = "names")]
+    NameBook = "Your place in a book goes by its name and folder.",
+    #[cfg(feature = "names")]
+    NameFolder = "The player finds this by its name.",
+    #[cfg(feature = "names")]
+    NameLong = "It is too long to be typed here.",
+    #[cfg(feature = "names")]
+    NameListsQ = "Change the name?",
+    #[cfg(feature = "names")]
+    NameLists = "Playlists find songs by name. They will show it as missing.",
+    #[cfg(feature = "names")]
+    NameBtn = "Rename",
+    #[cfg(feature = "names")]
+    FolderMade = "Folder made",
+    #[cfg(feature = "names")]
+    NameNumber = "Hold OK: numbered",
+    #[cfg(feature = "names")]
+    NameExists = "This name is taken",
     // The Authenticator's typed accounts and passphrases (OTP-2b, §7.9).
     #[cfg(feature = "otp-entry")]
     AuthAddByHand = "Add by hand…",
-    #[cfg(feature = "otp-entry")]
-    AuthRename = "Rename…",
     #[cfg(feature = "otp-entry")]
     AuthIssuer = "Issuer (the site)",
     #[cfg(feature = "otp-entry")]
@@ -1785,8 +1814,6 @@ strings! {
     #[cfg(feature = "otp-entry")]
     AuthNoRoom = "The vault is full",
     #[cfg(feature = "otp-entry")]
-    AuthRenamed = "Renamed",
-    #[cfg(feature = "otp-entry")]
     AuthSetupTitle = "PIN or passphrase?",
     #[cfg(feature = "otp-entry")]
     AuthSetupText = "Only a long phrase stops someone with a cable.",
@@ -1829,6 +1856,25 @@ strings! {
     // REC-FIX.
     // (The gaps of a finished recording, their number after it.)
     RecGaps = "Gaps:",
+    // GAPS-1: the alarm's sound.
+    AlarmVolume = "Alarm volume",
+    AlarmRising = "Rising volume",
+    AlarmBeep = "Beep",
+    AlarmAsPlayer = "As player",
+    // (The jack is the only way out: no speaker, and not over Bluetooth.)
+    AlarmJack = "Headphones only",
+    TabMonth = "Month",
+    CheckKeys = "Keys",
+    CheckMotion = "Motion",
+    CheckLeft = "Left",
+    CheckBoth = "Left and right",
+    CheckRight = "Right",
+    CheckHoldBack = "Hold Back to leave",
+    CheckOkTone = "OK tone on/off",
+    CardSpeed = "Card speed",
+    CardWrites = "Write",
+    CardReads = "Read",
+    CardDiffers = "The data came back wrong",
 }
 
 /// Number of strings.

@@ -18,7 +18,6 @@ pub struct RowData {
     pub icon: Option<&'static Icon>,
     pub header: bool,
     pub dim: bool,
-    pub wide_value: bool,
     /// What the row is (a setting key, an action code …), for activation.
     pub tag: u16,
 }
@@ -31,7 +30,6 @@ impl RowData {
         icon: None,
         header: false,
         dim: false,
-        wide_value: false,
         tag: 0,
     };
 }
@@ -114,9 +112,6 @@ impl ListSource for Rows {
         }
         if r.dim {
             it = it.dim();
-        }
-        if r.wide_value {
-            it = it.wide_value();
         }
         Row::Item(it)
     }

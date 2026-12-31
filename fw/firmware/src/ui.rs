@@ -436,6 +436,14 @@ impl Ui {
                     let _ = store.set(orpheus_fm::presets::STORE_KEY, self.fw.presets.bytes()).await;
                 }
             }
+            // The stopwatch, Home's order, USB Drive's last images.
+            while let Some(key) = self.fw.kept.take_dirty() {
+                if session {
+                    SESSION_HELD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                } else {
+                    let _ = store.set(key, self.fw.kept.raw(key)).await;
+                }
+            }
         }
         #[cfg(feature = "meas")]
         self.measuring();
@@ -774,6 +782,27 @@ pub static DEV_CHANNEL: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 /// can never take it away (VER-13).
 fn dev_channel_held() -> bool {
     session_on() || test_look_on() || atj2157_hal::persist::test_request().is_some()
+}
+
+/// The last `orpheus_usb::host::Link` + 1 for the UI task, 0 none.
+pub static HOST_LINK: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// A computer connected (Settings › USB › When connected: ask, or do what
+/// was chosen), or the cable is out. Not asked while a host test or a
+/// measurement runs: its keys expect the screens it opened.
+#[inline(never)]
+fn host_link(ui: &mut Ui) {
+    let l = HOST_LINK.swap(0, core::sync::atomic::Ordering::Relaxed);
+    if l == 0 {
+        return;
+    }
+    let host = l == orpheus_usb::host::Link::Host as u8 + 1;
+    let held = dev_channel_held();
+    #[cfg(feature = "meas")]
+    let held = held || crate::meas::holds();
+    if !(host && held) {
+        ui.fw.pending.push(Event::Service(ServiceEvent::Usb { host }));
+    }
 }
 
 /// UI loop counters for STATS: iterations, microseconds of work, rows
@@ -1221,6 +1250,28 @@ const _: () = assert!(
     orpheus_apps::settings::STORE_KEYS + orpheus_apps::settings::MIN_FREE_STORE_KEYS
         <= orpheus_settings::MAX_KEYS
 );
+
+/// Records an older firmware left under keys this one no longer uses
+/// (`settings::MOVED`, `RETIRED`): read once, their words written, then
+/// removed. Cut in between, the next start does it again.
+#[inline(never)]
+async fn moved_settings(s: &mut Store<NorRegion, 4>, c: &mut orpheus_apps::settings::SettingsCache) {
+    use orpheus_apps::settings::{MOVED, RETIRED};
+    let mut b = [0u8; 8];
+    for &k in MOVED {
+        if let Ok(Some(len)) = s.get(k, &mut b).await {
+            c.load_moved(k, &b[..len.min(8)]);
+        }
+    }
+    for (k, v) in c.take_dirty() {
+        if s.set(k, &v).await.is_err() {
+            return;
+        }
+    }
+    for &k in MOVED.iter().chain(RETIRED) {
+        let _ = s.remove(k).await;
+    }
+}
 static mut UI_CELL: core::mem::MaybeUninit<Ui> = core::mem::MaybeUninit::uninit();
 
 /// Once, from the UI task.
@@ -1407,7 +1458,10 @@ pub async fn ui() {
                 }
             }
         }
-        STORE_KEYS.store(n as u16, core::sync::atomic::Ordering::Relaxed);
+        // In a frame and function of its own: once a start, and the task's
+        // poll is `idle-home`'s lines (hot.toml).
+        crate::frame::Own(moved_settings(s, &mut fw.settings)).await;
+        STORE_KEYS.store(s.keys().count() as u16, core::sync::atomic::Ordering::Relaxed);
         STORE_CRC.store(crc, core::sync::atomic::Ordering::Relaxed);
     }
     // The radio presets: straight into their static (332 bytes).
@@ -1423,7 +1477,15 @@ pub async fn ui() {
             }
             _ => *fw.presets = orpheus_fm::Presets::new(),
         }
+        for key in orpheus_apps::kept::KEYS {
+            if let Ok(Some(_)) = s.get(key, fw.kept.raw(key)).await {
+                let crc = STORE_CRC.load(core::sync::atomic::Ordering::Relaxed);
+                let crc = orpheus_proto::hash::crc32_update(crc, fw.kept.raw(key));
+                STORE_CRC.store(crc, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
+    orpheus_apps::tools::restore_watch(fw, now().0);
     fw.init_player();
     fw.bt_boot(bt_last);
     fw.radio_boot();
@@ -1436,7 +1498,6 @@ pub async fn ui() {
     let fb = fb.as_mut_slice();
     ui.draw(fb).await;
     publish_top(ui);
-    let mut last_cable = state::snapshot().cable;
     // Auto-off / low-battery timers (ms since boot).
     let mut last_key_ms = now().0;
     let mut low_since = 0u64;
@@ -1496,12 +1557,6 @@ pub async fn ui() {
                     Event::Service(ServiceEvent::Battery { percent: s.percent, charging: s.charge_active() });
                 let r = ui.shell.event(&mut *ui.fw, ev, now());
                 ui.handle(r);
-                if s.cable != last_cable {
-                    last_cable = s.cable;
-                    let r =
-                        ui.shell.event(&mut *ui.fw, Event::Service(ServiceEvent::Usb { host: false }), now());
-                    ui.handle(r);
-                }
             }
             Either4::Third(()) => {}
         }
@@ -1513,6 +1568,7 @@ pub async fn ui() {
             )));
             ui.shell.invalidate();
         }
+        host_link(ui);
         // VER-12: `settings test-set`, `ui screen-off`.
         soak_hooks(ui);
         // VER-13: rotation, keys when locked, the screen timers, the clock's
@@ -1534,8 +1590,9 @@ pub async fn ui() {
         ui.fw.sync_sound_card();
         #[cfg(feature = "remote")]
         ui.fw.sync_remote();
-        // SENS-1 / UI-5c: the Steps app counts while it is open.
-        let steps_open = ui.shell.top_id() == screens::STEPS;
+        // SENS-1 / UI-5c: the Steps app counts while it is open; the motion
+        // check needs the sensor too.
+        let steps_open = matches!(ui.shell.top_id(), screens::STEPS | screens::CHECKS);
         ui.fw.sync_steps(steps_open);
         // UI-5d: an alert lights the screen (keys stay as they were).
         if ui.fw.sync_tools(now().0) == Some(orpheus_apps::services::tools_event::ALERT) {

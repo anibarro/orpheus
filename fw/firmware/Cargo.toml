@@ -59,7 +59,7 @@ critical-section = "1.2"
 # rodata pages; `.bss` +9.9 KB, stack margin 17 KB.
 # Playlists, WavPack, Monkey's Audio, ALAC and AAC (2026-12-25, PG-4): on with
 # the code banks (02 §3.7); room for code 77,970 B with all of them.
-default = ["speech", "books", "read-aloud", "playlists", "wavpack", "ape", "alac", "aac", "speed", "photos"]
+default = ["speech", "books", "read-aloud", "playlists", "wavpack", "ape", "alac", "aac", "speed", "photos", "names"]
 speech = ["orpheus-ui/screen-reader", "orpheus-apps/screen-reader", "dep:orpheus-tts"]
 # Books on the player (M15, 05 §7.15; the BOOK-1/2 wiring): the Books app,
 # its card work in the card task (`src/books.rs`). On by default since
@@ -100,6 +100,8 @@ ir = ["jack", "orpheus-apps/ir"]
 # (OTP-2b, 05 §7.9; the vault's journal sector is always there). Off
 # until the room plan is done; it fits (docs/STATUS.md, 2026-12-25, OTP-2b).
 otp-entry = ["orpheus-apps/otp-entry"]
+# TXT-1 (05 §7.2): names typed on the player: Rename… and New folder….
+names = ["playlists", "orpheus-apps/names"]
 # Read aloud (M15, 05 §7.15; BOOK-3): the open book's text through the
 # speech voice (`src/speech.rs`, `read`), the reader stepped by the UI task.
 read-aloud = ["books", "speech", "orpheus-apps/read-aloud"]

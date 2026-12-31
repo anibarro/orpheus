@@ -193,6 +193,14 @@ callers = [
     "*firmware::audio::Apart<firmware::audio::idle::*",
 ]
 
+# Code in lent RAM (02 §3.8, UAC-B): the USB sound card's packet handler and
+# what only it reaches, linked over the mode pool and copied there while the
+# sound card is on. It stays one of the roots above.
+[bin.firmware.overlay]
+entry = "?firmware::uac::on_packet"
+# 64-bit divisions, which paged code uses too.
+resident = ["__aeabi_uldivmod", "__aeabi_ldivmod", "compiler_builtins::*"]
+
 [bin.firmware.cold]
 # Cold code (PG-2, 02 §3.6): paged code that may run from the rodata window
 # (SRAM3's two slots, shared with the constants) instead of the code window,
@@ -271,6 +279,7 @@ symbols = [
     "firmware::library::*",
     # Settings-like screens entered rarely.
     "orpheus_apps::screens::bluetooth::*",
+    "orpheus_apps::screens::checks::*",
     "orpheus_apps::screens::clocks::*",
     "orpheus_apps::screens::drive::*",
     "orpheus_apps::screens::steps::*",
@@ -282,6 +291,7 @@ symbols = [
     # `orpheus_apps::screens::` and the screens' own patterns missed them.
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::auth::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::bluetooth::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::checks::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::clocks::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::drive::*",
     "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::steps::*",
@@ -595,6 +605,7 @@ symbols = [
     "firmware::services::Fw>::finish_change",
     "firmware::services::Fw>::import_read",
     "*orpheus_apps::screens::auth::*",
+    "*orpheus_apps::screens::names::*",
     "*orpheus_hid::*",
     "*firmware::usbdev::run_kbd*",
     "*firmware::audio::otp_file*",
@@ -612,6 +623,7 @@ symbols = [
     "*firmware::update::*",
     "*orpheus_apps::screens::update::*",
     "*orpheus_apps::screens::bluetooth::*",
+    "*orpheus_apps::screens::checks::*",
     "*orpheus_apps::screens::clocks::*",
     "*orpheus_apps::screens::drive::*",
     "*orpheus_apps::screens::steps::*",
@@ -645,6 +657,8 @@ symbols = [
     "*orpheus_playlist::*",
     "*firmware::playlists::*",
     "*orpheus_library::build::*",
+    "*orpheus_library::lyrics::*",
+    "*firmware::lyrics::step*",
 ]
 
 # The screens of the radio, its presets and the recorder. What tunes, plays

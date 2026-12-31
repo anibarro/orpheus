@@ -11,7 +11,7 @@ use orpheus_fs::BlockDevice;
 use orpheus_fs::host::block_on;
 use orpheus_fs::{DirEntry, OpenMode, Volume};
 use orpheus_img::marks::RowMarks;
-use orpheus_img::thumb::{CacheFile, CacheKind, THUMBS, TURNS, ThumbKey, ThumbMeta};
+use orpheus_img::thumb::{CacheFile, CacheKind, THUMBS, TURNS, ThumbKey, ThumbMeta, VIEWS};
 use orpheus_img::{Fit, Placement, exif, wall};
 
 use crate::pictures::{self, Show};
@@ -157,13 +157,33 @@ impl Photos {
             &[u16::from(turns)],
         );
         self.changed.insert(n);
-        let k = sized(key, &THUMBS);
-        let n = Self::bucket(&THUMBS, &k);
-        if let Some(f) = self.files.get_mut(&n)
-            && THUMBS.forget(f, &k) == Ok(true)
-        {
+        for kind in [&THUMBS, &VIEWS] {
+            let k = sized(key, kind);
+            let n = Self::bucket(kind, &k);
+            if let Some(f) = self.files.get_mut(&n)
+                && kind.forget(f, &k) == Ok(true)
+            {
+                self.changed.insert(n);
+            }
+        }
+    }
+
+    /// Keep what the viewer shows for the time when music plays.
+    pub fn keep_view(&mut self, key: ThumbKey, meta: &ThumbMeta, px: &[u16]) {
+        if self.view(key).is_none() {
+            let k = sized(key, &VIEWS);
+            let n = Self::bucket(&VIEWS, &k);
+            let _ = VIEWS.store(self.files.entry(n.clone()).or_default(), &k, meta, px);
             self.changed.insert(n);
         }
+    }
+
+    pub fn view(&mut self, key: ThumbKey) -> Option<(Vec<u16>, ThumbMeta)> {
+        let k = sized(key, &VIEWS);
+        let f = self.files.get_mut(&Self::bucket(&VIEWS, &k))?;
+        let mut px = vec![0; 128 * 128];
+        let m = VIEWS.lookup(f, &k, &mut px).ok()??;
+        Some((px, m))
     }
 
     pub fn set_wallpaper(&mut self, px: &[u16]) -> bool {

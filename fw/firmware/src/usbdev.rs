@@ -454,6 +454,10 @@ impl Target for Fw {
             crate::playlists::set_test(on == b"on");
             return true;
         }
+        #[cfg(feature = "photos")]
+        if data == b"pics status" {
+            return crate::photos::status_command();
+        }
         // Books (BOOK-1/2 wiring): `books status` (RAM), `books test on|off`.
         if let Some(rest) = data.strip_prefix(b"books ") {
             return crate::books::test_command(rest);
@@ -648,30 +652,37 @@ pub async fn supervisor() {
         // A firmware update over the channel: read-back and slot switch.
         crate::update::poll();
         let r = REBOOT.swap(0xFFFF, Ordering::AcqRel);
-        match r {
-            0xFFFF => {}
-            REATTACH => {
-                // Let the status stage of the request finish first.
-                Timer::after_millis(50).await;
-                usb::set_attached(false);
-                Timer::after_millis(300).await;
-                usb::set_attached(true);
+        if r != 0xFFFF {
+            crate::audio::Apart(reattach_or_reboot(r)).await;
+        }
+    }
+}
+
+/// What a computer asked for (`REBOOT`). Not in the supervisor's own poll,
+/// which runs once a second on Home (cluster `idle-home`).
+async fn reattach_or_reboot(r: u16) {
+    match r {
+        REATTACH => {
+            // Let the status stage of the request finish first.
+            Timer::after_millis(50).await;
+            usb::set_attached(false);
+            Timer::after_millis(300).await;
+            usb::set_attached(true);
+        }
+        t => {
+            Timer::after_millis(50).await;
+            log::line(b"usb: reboot requested");
+            if t == dc::REBOOT_NORMAL {
+                // Through the UI's restart (saves the place, the game,
+                // the recording); rebooted below if it has not happened
+                // within 3 s.
+                crate::ui::request_restart();
+                Timer::after_millis(3000).await;
             }
-            t => {
-                Timer::after_millis(50).await;
-                log::line(b"usb: reboot requested");
-                if t == dc::REBOOT_NORMAL {
-                    // Through the UI's restart (saves the place, the game,
-                    // the recording); rebooted below if it has not happened
-                    // within 3 s.
-                    crate::ui::request_restart();
-                    Timer::after_millis(3000).await;
-                }
-                // RAM survives a reboot into the ROM's USB mode: no
-                // authenticator key may be left in it (06 §5.2).
-                crate::vault::wipe_secrets();
-                wdt::reboot(if t == dc::REBOOT_ADFU { wdt::Target::Adfu } else { wdt::Target::Normal });
-            }
+            // RAM survives a reboot into the ROM's USB mode: no
+            // authenticator key may be left in it (06 §5.2).
+            crate::vault::wipe_secrets();
+            wdt::reboot(if t == dc::REBOOT_ADFU { wdt::Target::Adfu } else { wdt::Target::Normal });
         }
     }
 }
@@ -736,7 +747,9 @@ pub fn request_recovery(code: u8) {
 /// runs whatever the USB task does): asks the USB task for a recovery when
 /// the host goes unanswered, and holds the watchdog (`wdt::USB_WEDGED`)
 /// when recoveries cannot help (`orpheus_usb::liveness`).
-pub fn liveness_tick(l: &mut orpheus_usb::liveness::Liveness) {
+/// Also notices a computer at the cable, and the cable out
+/// (`orpheus_usb::host`).
+pub fn liveness_tick(l: &mut orpheus_usb::liveness::Liveness, host: &mut orpheus_usb::host::HostWatch) {
     use orpheus_usb::liveness::{Sample, Verdict};
     let s = Sample {
         now_ms: (time::now_us() / 1000) as u32,
@@ -746,6 +759,16 @@ pub fn liveness_tick(l: &mut orpheus_usb::liveness::Liveness) {
         setup_waiting: usb::setup_waiting(),
         inits: usb::INITS.load(Ordering::Relaxed),
     };
+    if let Some(link) = host.step(s.vbus, s.setups) {
+        // Unplugged without an eject: the card comes back to the player
+        // (USB Drive's image stays up until Back: the cable may follow).
+        if link == orpheus_usb::host::Link::Unplugged
+            && CURRENT.load(Ordering::Relaxed) == CURRENT_CARD_READER
+        {
+            MODE.signal(Personality::Dev);
+        }
+        crate::ui::HOST_LINK.store(link as u8 + 1, Ordering::Relaxed);
+    }
     let was = wdt::USB_WEDGED.load(Ordering::Relaxed);
     let v = l.step(s);
     match v {

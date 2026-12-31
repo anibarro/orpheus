@@ -952,6 +952,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-backup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "orpheus-host",
+ "orpheus-proto",
+]
+
+[[package]]
 name = "orpheus-books"
 version = "0.1.0"
 dependencies = [

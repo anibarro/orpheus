@@ -242,7 +242,6 @@ pub fn create<D: BlockDevice>(
     e: &mut DirEntry,
     out: &mut Path,
 ) -> Result<(), Error<D::Error>> {
-    make_dir(vol, folder)?;
     for n in 1..=999 {
         out.clear();
         let mut d = [0u8; 10];
@@ -260,9 +259,19 @@ pub fn create<D: BlockDevice>(
             Ok(()) => continue,
             Err(x) => return Err(x),
         }
-        let mut f = vol.open(out.as_str(), OpenMode::CreateNew)?;
-        vol.write(&mut f, HEADER)?;
-        return vol.flush_file(&mut f);
+        return create_as(vol, folder, out.as_str());
     }
     Err(Error::AlreadyExists)
+}
+
+/// Make the list `path` in `folder`; never over another file.
+pub fn create_as<D: BlockDevice>(
+    vol: &mut Card<'_, '_, '_, D>,
+    folder: &str,
+    path: &str,
+) -> Result<(), Error<D::Error>> {
+    make_dir(vol, folder)?;
+    let mut f = vol.open(path, OpenMode::CreateNew)?;
+    vol.write(&mut f, HEADER)?;
+    vol.flush_file(&mut f)
 }

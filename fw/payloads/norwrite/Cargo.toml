@@ -1,0 +1,21 @@
+[package]
+name = "payload-norwrite"
+description = "Boot-ROM RAM payload: writes NOR 0x1000..0x7E0000 after checking what arrived (install without ymon)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "payload-norwrite"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+atj2157-hal = { path = "../../atj2157-hal" }
+orpheus-proto.workspace = true
+payload-rom = { path = "../rom" }
+
+[lints]
+workspace = true

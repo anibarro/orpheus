@@ -132,6 +132,8 @@ struct More {
     shuffle: Option<(u32, u32)>,
     waits: bool,
     once: bool,
+    /// Music plays: pictures passed over since the last one that showed.
+    passed: u32,
 }
 
 impl PictureScreen {
@@ -267,6 +269,7 @@ impl PictureScreen {
             self.more = More {
                 shuffle: self.more.shuffle,
                 once: self.more.once,
+                passed: self.more.passed,
                 asked: self.more.asked,
                 asked_row: self.more.asked_row,
                 deleting: self.more.deleting,
@@ -379,6 +382,12 @@ impl PictureScreen {
 
 #[cfg(feature = "photos")]
 impl PictureScreen {
+    /// The slideshow passes over the picture: music plays and there is no
+    /// view of it, and not every picture was tried.
+    fn passes<S: Services + ?Sized>(&self, svc: &S) -> bool {
+        self.slideshow && self.result == Some(PicState::Busy) && self.more.passed < svc.listing().count
+    }
+
     /// The picture's size as it is shown (EXIF orientation and rotation).
     fn shown_size(&self) -> Option<(u32, u32)> {
         let i = self.info?;
@@ -658,13 +667,34 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
             Event::Tick(now) => {
                 if self.result == Some(PicState::Busy) && cx.svc.player().source == Source::Idle {
                     // The music stopped: the decoder memory is free again.
+                    #[cfg(feature = "photos")]
+                    {
+                        self.more.passed = 0;
+                    }
                     self.again(cx);
+                    return Nav::Stay;
+                }
+                // Music plays and this one was never shown: the slideshow
+                // goes on with the next, once around.
+                #[cfg(feature = "photos")]
+                if self.passes(cx.svc) && self.seek.is_none() && !self.more.waits {
+                    self.more.passed += 1;
+                    self.step(cx, true);
                     return Nav::Stay;
                 }
                 let due = now.since(self.shown_at) >= u64::from(self.interval_s()) * 1000;
                 #[cfg(feature = "photos")]
-                let due = due && !self.more.waits && !self.more.moved && !self.more.wallpaper;
+                let due = due
+                    && !self.more.waits
+                    && !self.more.moved
+                    && !self.more.wallpaper
+                    // Nothing can be shown until the music stops.
+                    && self.result != Some(PicState::Busy);
                 if self.slideshow && self.file.is_some() && !self.pending && self.seek.is_none() && due {
+                    #[cfg(feature = "photos")]
+                    {
+                        self.more.passed = 0;
+                    }
                     self.step(cx, true);
                     // Nothing else to show: try again after another interval.
                     self.shown_at = now;
@@ -728,6 +758,8 @@ impl<S: Services + ?Sized> Screen<S> for PictureScreen {
             return;
         };
         if let Some(st) = self.result {
+            #[cfg(feature = "photos")]
+            let st = if self.passes(cx.svc) { PicState::Pending } else { st };
             self.draw_state(g, st);
             return;
         }

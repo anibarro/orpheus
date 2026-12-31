@@ -13,16 +13,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use orpheus_apps::browse::{DirId, EntryKind, FileRef, is_hidden_name, kind_of, letter_of, natural_cmp};
+use orpheus_apps::lyrics;
+use orpheus_apps::names::{NameState, NameWhat, Naming};
 use orpheus_apps::services::{
     ArtSize, Bookmark, BrowseFilter, DateTime, Entry, KEPT_TURNS, Levels, LibList, LibListing, LibNow,
-    LibRow, LibraryState, Listing, LyricLine, PicError, PicInfo, PicReq, PicSource, PicState, Pick,
-    PlayerCmd, PlayerState, QueueEntry, SortBy, TrackInfo, data, other, playlist_event,
+    LibRow, LibraryState, Listing, PicError, PicInfo, PicReq, PicSource, PicState, Pick, PlayerCmd,
+    PlayerState, QueueEntry, SortBy, TrackInfo, data, other, playlist_event,
 };
 use orpheus_audio::{Format, SliceSource};
 use orpheus_fs::host::{Base, OverlayDisk, block_on};
 use orpheus_fs::{CacheSlot, DirEntry, MountOptions, OpenMode, Volume};
-use orpheus_img::thumb::ThumbKey;
-use orpheus_playlist::desk::{From, To};
+use orpheus_img::thumb::{ThumbKey, ThumbMeta};
+use orpheus_playlist::desk::{From, Outcome, To};
+use orpheus_playlist::names::Why;
 use orpheus_ui::event::{DataReady, Event, ServiceEvent, Source};
 use orpheus_ui::geom::Rect;
 use orpheus_ui::gfx::Gfx;
@@ -84,7 +87,8 @@ pub struct QItem {
     pub album: String,
     pub duration: u32,
     pub size: u64,
-    pub lyrics: Vec<(Option<u32>, String)>,
+    /// A karaoke file's lines (other files' are read by [`Media::want_lyrics`]).
+    pub lyrics: Vec<(u32, String)>,
     pub art: Option<u32>,
 }
 
@@ -224,6 +228,10 @@ pub struct Media {
     positions: HashMap<FileRef, u32>,
     // Player.
     queue: Vec<QItem>,
+    /// The file of a queue position, as asked for last.
+    queue_file: Option<(u32, HostEntry)>,
+    lyrics_desk: orpheus_library::lyrics::Desk,
+    lyrics_page: Option<(lyrics::Head, Vec<u8>)>,
     pos: usize,
     position: u32,
     playing: bool,
@@ -238,6 +246,8 @@ pub struct Media {
     lists: SimPlaylists,
     /// What "Add to playlist…" adds (`PlayerCmd::Hold`).
     held: Option<Pick>,
+    /// The name being typed (TXT-1).
+    pub naming: Naming,
     /// Every folder has been read (paths of the library's tracks).
     learnt_all: bool,
     art_small: Vec<u16>,
@@ -342,6 +352,7 @@ impl Media {
         Media {
             lists: SimPlaylists::new(&vol),
             held: None,
+            naming: Naming::NEW,
             vol: Some(vol),
             base,
             duration_probe: None,
@@ -366,6 +377,9 @@ impl Media {
             text_pending: None,
             positions: HashMap::new(),
             queue: Vec::new(),
+            queue_file: None,
+            lyrics_desk: orpheus_library::lyrics::Desk::new(),
+            lyrics_page: None,
             pos: 0,
             position: 0,
             playing: false,
@@ -606,6 +620,8 @@ impl Media {
     /// reads the folder again.
     pub fn refresh(&mut self) {
         self.rows.clear();
+        self.lyrics_desk.forget();
+        self.lyrics_page = None;
     }
 
     pub fn take_events(&mut self) -> Vec<Event> {
@@ -795,6 +811,115 @@ impl Media {
         })
     }
 
+    /// `NameService::name_begin`; the card answers at once.
+    pub fn name_begin(&mut self, what: NameWhat, at: FileRef) -> bool {
+        self.naming.begin(what, at);
+        let from = match what {
+            NameWhat::NewList => return true,
+            NameWhat::List => From::List(at.index),
+            NameWhat::NewFolder => From::In(at.dir),
+            _ => From::File(orpheus_fs::Locator { dir: at.dir, index: at.index }),
+        };
+        let got =
+            self.lists.name(self.vol.as_mut().expect("mounted"), from, To::Look, Vec::new(), String::new());
+        let event = match got.named {
+            Some((Outcome::Look(None), path, _)) => {
+                if what == NameWhat::NewFolder || self.naming.old(path.rsplit('/').next().unwrap_or("")) {
+                    self.naming.state = NameState::Typing;
+                    let songs = what == NameWhat::Folder
+                        || what == NameWhat::File && orpheus_apps::browse::is_audio_name(&path);
+                    self.naming.listed = songs && self.lists.may_be_listed();
+                    playlist_event::NAME_READY
+                } else {
+                    playlist_event::NAME_LONG
+                }
+            }
+            Some((Outcome::Look(Some(Why::Book)), ..)) => playlist_event::NAME_BOOK,
+            Some((Outcome::Look(Some(Why::ByName)), ..)) => playlist_event::NAME_FOLDER,
+            _ => playlist_event::NAME_FAILED,
+        };
+        self.list_event(Some(event));
+        true
+    }
+
+    /// `NameService::name_go`.
+    pub fn name_go(&mut self) -> bool {
+        let at = self.naming.at;
+        let text = self.naming.text();
+        let typed = if text.is_empty() { String::new() } else { format!("{text}{}", self.naming.ext()) };
+        let mut feed = Vec::new();
+        let (from, to) = match self.naming.what {
+            NameWhat::NewList => {
+                let Some((from, tracks)) = self.held.and_then(|p| self.pick(p)) else { return false };
+                feed = tracks;
+                (from, To::List(orpheus_playlist::desk::NEW))
+            }
+            NameWhat::List => (From::List(at.index), To::Rename),
+            NameWhat::NewFolder => (From::In(at.dir), To::Make),
+            _ => (From::File(orpheus_fs::Locator { dir: at.dir, index: at.index }), To::Rename),
+        };
+        let got = self.lists.name(self.vol.as_mut().expect("mounted"), from, to, feed, typed);
+        let place = |l: orpheus_fs::Locator| FileRef { dir: l.dir, index: l.index };
+        self.naming.state = NameState::Typing;
+        let event = match got.named {
+            Some((Outcome::Renamed { to, folder, .. }, old, new)) => {
+                (self.naming.state, self.naming.new) = (NameState::Done, place(to));
+                self.log.push(format!("renamed {old} to {new}"));
+                self.follow(&old, &new, at, place(to), folder);
+                playlist_event::RENAMED
+            }
+            Some((Outcome::Made(l), _, new)) => {
+                (self.naming.state, self.naming.new) = (NameState::Done, place(l));
+                self.log.push(format!("made {new}"));
+                playlist_event::FOLDER_MADE
+            }
+            Some((Outcome::Exists, ..)) => playlist_event::NAME_EXISTS,
+            None if got.event == Some(playlist_event::ADDED) => {
+                self.naming.state = NameState::Done;
+                playlist_event::ADDED
+            }
+            None if got.event == Some(playlist_event::NOTHING) => {
+                self.naming.state = NameState::Idle;
+                playlist_event::NOTHING
+            }
+            _ => playlist_event::NAME_FAILED,
+        };
+        if self.naming.state == NameState::Done {
+            // The folder is read again by the screen that shows it.
+            self.rows.clear();
+        }
+        self.list_event(Some(event));
+        true
+    }
+
+    /// All that goes by the path or the entry of what was renamed.
+    fn follow(&mut self, old: &str, new: &str, was: FileRef, is: FileRef, folder: bool) {
+        // (A song's words go by its name.)
+        self.lyrics_desk.forget();
+        self.lyrics_page = None;
+        let moved = |p: &mut String| {
+            if let Some(rest) = p.strip_prefix(old).filter(|r| r.is_empty() || r.starts_with('/')) {
+                *p = format!("{new}{rest}");
+            }
+        };
+        self.file_paths.remove(&was);
+        self.file_paths.insert(is, old.to_string());
+        self.file_paths.values_mut().for_each(moved);
+        if folder {
+            self.dir_paths.values_mut().for_each(moved);
+        }
+        for q in self.queue.iter_mut().chain(&mut self.resume) {
+            moved(&mut q.path);
+            if q.file == was {
+                q.file = is;
+            }
+        }
+        self.bookmarks.iter_mut().chain(&mut self.marks).for_each(|b| moved(&mut b.0));
+        if let Some(ms) = self.positions.remove(&was) {
+            self.positions.insert(is, ms);
+        }
+    }
+
     pub fn delete(&mut self, f: FileRef) -> bool {
         let Some(path) = self.file_paths.get(&f).cloned() else { return false };
         let ok = block_on(self.vol.as_mut().expect("mounted").remove(&path)).is_ok();
@@ -946,6 +1071,27 @@ impl Media {
         DIR
     }
 
+    /// Write two songs with other lyrics than the card's to `/Music/Lyrics`
+    /// (once; `set:queue=lyrics`): text without times, and more lines than
+    /// one page or one reading holds.
+    pub fn add_lyrics_demo(&mut self) -> &'static str {
+        const DIR: &str = "/Music/Lyrics";
+        if !block_on(self.volume().exists(DIR)).unwrap_or(false) {
+            let words = "Of the wide world I'm not a part,\nmy home is in the quiet hills\n\n\
+                         Where every morning finds the river\nand every evening leaves it there\n";
+            let mut long = String::new();
+            for i in 0..400u32 {
+                long += &format!("[{:02}:{:02}.00]Verse {} of a long story\n", i * 2 / 60, i * 2 % 60, i + 1);
+            }
+            for (n, title, text) in [(1, "Quiet hills", words.repeat(6)), (2, "Long story", long)] {
+                let mp3 = crate::card::mp3_with_tags(title, "Orpheus", "Lyrics", n);
+                self.put_file(&format!("{DIR}/{n:02} {title}.mp3"), &mp3);
+                self.put_file(&format!("{DIR}/{n:02} {title}.lrc"), text.as_bytes());
+            }
+        }
+        DIR
+    }
+
     /// Lists as other programs write them (`set:playlists=demo`, UI-4b): an
     /// extended M3U with missing entries and an address, an old one in
     /// Windows-1252 with backslashes, a PLS, a CUE sheet.
@@ -1018,7 +1164,7 @@ impl Media {
             Ok(s) => s.to_string(),
             Err(_) => b.iter().map(|&c| char::from(c)).collect(), // Latin-1
         };
-        let mut lines: Vec<(Option<u32>, String)> = Vec::new();
+        let mut lines: Vec<(u32, String)> = Vec::new();
         let mut cur: Option<(u32, String)> = None;
         let r = orpheus_midi::summary(&mut orpheus_midi::SliceSource::new(data), 8000, kar, |l| {
             let ms = u32::try_from(l.frame * 1000 / 8000).unwrap_or(u32::MAX);
@@ -1026,14 +1172,14 @@ impl Media {
                 && let Some((t, s)) = cur.take()
                 && !s.trim().is_empty()
             {
-                lines.push((Some(t), s.trim_end().to_string()));
+                lines.push((t, s.trim_end().to_string()));
             }
             let (_, s) = cur.get_or_insert_with(|| (ms, String::new()));
             s.push_str(&text(l.text()));
             if l.after != orpheus_midi::kar::Break::None
                 && let Some((t, s)) = cur.take()
             {
-                lines.push((Some(t), s.trim_end().to_string()));
+                lines.push((t, s.trim_end().to_string()));
             }
         });
         let Ok(info) = r else {
@@ -1043,7 +1189,7 @@ impl Media {
         if let Some((t, s)) = cur.take()
             && !s.trim().is_empty()
         {
-            lines.push((Some(t), s.trim_end().to_string()));
+            lines.push((t, s.trim_end().to_string()));
         }
         item.duration = u32::try_from(info.duration_ms()).unwrap_or(u32::MAX);
         if !info.title().is_empty() {
@@ -1088,17 +1234,6 @@ impl Media {
         if !item.album.is_empty() {
             item.art = Some(fnv(&item.album));
         }
-        let lrc_path = format!("{}.lrc", path.rsplit_once('.').map_or(path, |(s, _)| s));
-        let lrc = self.read_file(&lrc_path);
-        let mut r = orpheus_meta::lrc::LrcReader::new(orpheus_meta::CodePage::default());
-        for line in lrc.split(|&b| b == b'\n') {
-            if let Some(l) = r.parse_line(line) {
-                for t in &l.times[..usize::from(l.n)] {
-                    item.lyrics.push((Some(*t), l.text.as_str().to_string()));
-                }
-            }
-        }
-        item.lyrics.sort_by_key(|l| l.0);
         item
     }
 
@@ -1558,6 +1693,39 @@ impl Media {
         })
     }
 
+    pub fn want_queue_file(&mut self, i: u32) {
+        let mut e = DirEntry::new();
+        self.queue_file = self.queue.get(i as usize).and_then(|q| {
+            block_on(self.vol.as_mut()?.stat(&q.path, &mut e)).ok()?;
+            let name = e.name().to_string();
+            let kind = kind_of(&name, false);
+            let modified = conv_time(e.modified());
+            Some((
+                i,
+                HostEntry {
+                    name,
+                    kind,
+                    size: e.size(),
+                    modified,
+                    file: q.file,
+                    child: DirId::ROOT,
+                    hidden: false,
+                },
+            ))
+        });
+    }
+
+    pub fn queue_file(&self, i: u32) -> Option<Entry<'_>> {
+        self.queue_file.as_ref().filter(|(at, _)| *at == i).map(|(_, e)| Entry {
+            name: &e.name,
+            kind: e.kind,
+            size: e.size,
+            modified: e.modified,
+            file: e.file,
+            child: e.child,
+        })
+    }
+
     pub fn queue_entry(&self, i: u32) -> Option<QueueEntry<'_>> {
         if self.queue_pending.is_some() {
             return None;
@@ -1584,9 +1752,6 @@ impl Media {
             return PicState::Nothing;
         }
         match req.src {
-            // The decoder memory is the audio decoder's while a track is
-            // loaded (as on the player).
-            PicSource::File(_) if self.current().is_some() => return PicState::Busy,
             PicSource::Art(size) if self.art(size).is_none() => return PicState::Nothing,
             _ if self.picio || req.keep => {
                 self.waiting.set(Some((s, req)));
@@ -1698,6 +1863,27 @@ impl Media {
                 None => PicState::Nothing,
             },
             PicSource::File(f) => {
+                let whole = req.at.is_none() && !req.fill && (w, h) == (128, 128);
+                // The decoder memory is the audio decoder's while a track is
+                // loaded (as on the player): what was shown before.
+                if self.current().is_some() {
+                    let Some(key) = self.photo_key(f) else { return PicState::Failed(PicError::Io) };
+                    let turns = photos.turns(key);
+                    let same = req.turns >= KEPT_TURNS || req.turns == turns;
+                    return match photos.view(key).filter(|_| whole && !req.keep && same) {
+                        Some((px, m)) => {
+                            out(r, &px);
+                            PicState::Shown(PicInfo {
+                                width: m.orig_w.into(),
+                                height: m.orig_h.into(),
+                                reduced: m.approximate,
+                                turns,
+                                ..PicInfo::default()
+                            })
+                        }
+                        None => PicState::Busy,
+                    };
+                }
                 let Some(data) = self.file_paths.get(&f).and_then(|p| read_card_file(&self.base, p)) else {
                     return PicState::Failed(PicError::Io);
                 };
@@ -1717,6 +1903,17 @@ impl Media {
                         out(r, &px);
                         if let Some(k) = key {
                             photos.set_turns(k, turns);
+                            if whole {
+                                let (w, h) = if info.sideways {
+                                    (info.height, info.width)
+                                } else {
+                                    (info.width, info.height)
+                                };
+                                let sat = |v: u32| u16::try_from(v).unwrap_or(u16::MAX).max(1);
+                                let m =
+                                    ThumbMeta { orig_w: sat(w), orig_h: sat(h), approximate: info.reduced };
+                                photos.keep_view(k, &m, &px);
+                            }
                         }
                         info.stored = req.keep && photos.set_wallpaper(&px);
                         PicState::Shown(info)
@@ -1727,13 +1924,47 @@ impl Media {
         }
     }
 
-    pub fn lyrics_count(&self) -> u32 {
-        self.current().map_or(0, |q| u32::try_from(q.lyrics.len()).unwrap_or(0))
+    /// The page of lyrics in memory, if it is the current track's.
+    pub fn lyrics(&self) -> Option<lyrics::View<'_>> {
+        let file = self.current()?.file;
+        self.lyrics_page.as_ref().filter(|p| p.0.file == file).map(|(h, b)| lyrics::View::new(*h, b))
     }
 
-    pub fn lyric(&self, i: u32) -> Option<LyricLine<'_>> {
-        let (t, s) = self.current()?.lyrics.get(i as usize)?;
-        Some(LyricLine { time_ms: *t, text: s })
+    /// Get the page around the position unless there is one that covers it;
+    /// true: there is a new one. By the firmware's own code
+    /// (`orpheus_library::lyrics`), all its steps at once.
+    pub fn want_lyrics(&mut self) -> bool {
+        use orpheus_library::lyrics::{Ask, Did, MEM};
+        let Some(q) = self.current() else { return false };
+        let (file, ms, duration_ms) = (q.file, self.position, q.duration);
+        if self.lyrics().is_some_and(|v| v.covers(ms, duration_ms)) {
+            return false;
+        }
+        let mut mem = vec![0u8; MEM];
+        if orpheus_midi::extension(&q.path).is_some() {
+            let mut b = lyrics::Builder::new(&mut mem, ms);
+            for (t, s) in &q.lyrics {
+                b.timed(*t, s);
+            }
+            let h = b.head(file);
+            self.lyrics_page = Some((h, mem));
+            return true;
+        }
+        let mut desk = std::mem::take(&mut self.lyrics_desk);
+        desk.ask(Ask { track: orpheus_fs::Locator { dir: file.dir, index: file.index }, ms, duration_ms });
+        let mut e = orpheus_fs::DirEntry::new();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let head = loop {
+            let cp = orpheus_meta::CodePage::default();
+            match desk.step(self.volume(), &mut cx, &mut e, &mut mem, cp, || true) {
+                Did::Page(h) => break h,
+                Did::More => {}
+                Did::Idle => return false,
+            }
+        };
+        self.lyrics_desk = desk;
+        self.lyrics_page = Some((head, mem));
+        true
     }
 
     /// The Levels view, by the firmware's own arithmetic

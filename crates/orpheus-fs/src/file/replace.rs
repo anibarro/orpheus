@@ -23,7 +23,7 @@ use core::ops::Range;
 
 use super::{CONTIG, DIRTY, File, MODIFIED, TWIN};
 use crate::block::BlockDevice;
-use crate::dir::{ATTR_ARCHIVE, ATTR_RO, EntryInfo, EntryLoc, NewEntry};
+use crate::dir::{ATTR_ARCHIVE, ATTR_RO, DirEntry, EntryInfo, EntryLoc, NewEntry};
 use crate::volume::Volume;
 use crate::{Error, Result, SECTOR_SIZE};
 
@@ -334,6 +334,37 @@ impl<D: BlockDevice> Volume<'_, D> {
     /// reading it: its own file was replaced.
     pub fn keep(&self, f: &mut File) -> Result<(), D::Error> {
         self.still_there(f)
+    }
+}
+
+/// Where the entry of a renamed file is now ([`Volume::follow`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Moved {
+    first: u32,
+    loc: EntryLoc,
+}
+
+impl Moved {
+    /// No file (all zero): [`Volume::follow`] does nothing with it.
+    pub const NONE: Moved = Moved { first: 0, loc: EntryLoc { cluster: 0, off: 0, contig: false } };
+}
+
+impl<D: BlockDevice> Volume<'_, D> {
+    /// The file `e` was renamed (`e`: its new entry).
+    #[must_use]
+    pub fn moved(&self, e: &DirEntry) -> Moved {
+        let i = &e.info;
+        Moved { first: i.first_cluster, loc: if self.g.is_exfat() { i.start } else { i.main } }
+    }
+
+    /// A handle from before a rename, if it is of the renamed file, goes to
+    /// its new entry, position and all. Without this it reads on, but as
+    /// the file of an entry that the next new file may take: that one's
+    /// first save would refuse it. No card access.
+    pub fn follow(&self, f: &mut File, m: &Moved) {
+        if f.first != 0 && f.first == m.first && self.still_there(f).is_ok() {
+            f.loc = m.loc;
+        }
     }
 }
 

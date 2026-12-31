@@ -1,11 +1,10 @@
 //! Steps (05 §7.7, WP UI-5c): today's count against the daily goal with
-//! distance and energy, and the last seven days as bars. Counting runs in
-//! the firmware's sensor task, not here (SENS-1).
+//! distance and energy, and the last seven or thirty days as bars. Counting
+//! runs in the firmware's sensor task, not here (SENS-1).
 //!
-//! Tabs Today · Week (Prev/Next). Week: Up/Down choose a day, its numbers
-//! show under the bars. Menu: Daily goal, Stride length, Weight, Units,
-//! Count in background, Sensitivity, Reset today. The 30-day Month tab of
-//! 05 §7.7 waits for a longer history (the file keeps seven days).
+//! Tabs Today · Week · Month (Prev/Next). Week and Month: Up/Down choose a
+//! day, its numbers show under the bars. Menu: Daily goal, Stride length, Weight, Units,
+//! Count in background, Sensitivity, Reset today.
 
 use orpheus_ui::event::{Event, Key, KeyPhase, UiEvent};
 use orpheus_ui::font::FontId;
@@ -18,8 +17,9 @@ use orpheus_ui::theme::Role;
 use orpheus_ui::widgets::dialog::DialogSpec;
 use orpheus_ui::widgets::misc::{draw_progress, draw_tabs};
 
+use super::system::push_date;
 use super::{CHOICE, SLIDER};
-use crate::services::{Services, StepsInfo};
+use crate::services::{Services, StepsInfo, date_of, unix_of};
 use crate::settings::{self, id};
 use crate::strings::{Lang, Str};
 
@@ -32,8 +32,11 @@ const M_SENSITIVITY: u16 = 6;
 const M_RESET: u16 = 7;
 const DLG_RESET: u16 = 0x300;
 
-/// Days shown (today and six before).
-const DAYS: u8 = 7;
+/// Days shown on each tab (today and those before it).
+const DAYS: [u8; 3] = [1, 7, 30];
+const WEEK: u8 = 1;
+const MONTH: u8 = 2;
+const TABS: [Str; 3] = [Str::TabToday, Str::TabWeek, Str::TabMonth];
 /// Tab row height.
 const TABS_H: i16 = 16;
 
@@ -101,7 +104,10 @@ pub fn push_energy<S: Services + ?Sized, const N: usize>(b: &mut StrBuf<N>, svc:
 struct Shown {
     tab: u8,
     sel: u8,
-    days: [u32; DAYS as usize],
+    /// The chosen day's steps, today's, and a sum over all days shown.
+    chosen: u32,
+    today: u32,
+    all: u32,
     info: StepsInfo,
     goal: i16,
     stride: i16,
@@ -112,9 +118,9 @@ struct Shown {
 
 #[derive(Default)]
 pub struct StepsScreen {
-    /// 0 Today, 1 Week.
+    /// 0 Today, 1 Week, 2 Month.
     tab: u8,
-    /// Week: the day chosen, days ago.
+    /// Week, Month: the day chosen, days ago.
     sel: u8,
     lang: Lang,
     /// The strip hint (counting off in the background, no history).
@@ -123,11 +129,29 @@ pub struct StepsScreen {
 }
 
 impl StepsScreen {
+    /// Days on this tab.
+    fn days(&self) -> u8 {
+        DAYS.get(usize::from(self.tab)).copied().unwrap_or(1)
+    }
+
+    /// The chosen day's name: its weekday, on Month its date too.
+    fn day_name<S: Services + ?Sized>(&self, svc: &S, weekday: u8, b: &mut StrBuf<24>) {
+        let wd = (usize::from(weekday) + 35 - usize::from(self.sel)) % 7;
+        b.push_str(self.lang.get(DAY_SHORT.get(wd).copied().unwrap_or(Str::DayMo)));
+        if self.tab == MONTH && svc.clock_valid() {
+            b.push(' ');
+            let day = unix_of(&svc.now()).saturating_sub(u64::from(self.sel) * 86_400);
+            push_date(b, &date_of(day), svc.setting(id::DATE_FORMAT));
+        }
+    }
+
     fn shown<S: Services + ?Sized>(&self, svc: &S) -> Shown {
         Shown {
             tab: self.tab,
             sel: self.sel,
-            days: core::array::from_fn(|k| svc.steps_day(u8::try_from(k).unwrap_or(0))),
+            chosen: svc.steps_day(self.sel),
+            today: svc.steps_day(0),
+            all: (0..self.days()).fold(0, |a: u32, k| a.wrapping_mul(31).wrapping_add(svc.steps_day(k))),
             info: svc.steps_info(),
             goal: svc.setting(id::STEP_GOAL),
             stride: svc.setting(id::STRIDE),
@@ -142,7 +166,7 @@ impl StepsScreen {
         let l = self.lang;
         let text = g.c(Role::Text);
         let dim = g.c(Role::TextDim);
-        let today = s.days[0];
+        let today = s.today;
         if !s.info.sensor {
             g.text_in(4, 46, w - 8, l.get(Str::NoSensor), FontId::UiBold, dim, Align::Center);
             return;
@@ -169,14 +193,17 @@ impl StepsScreen {
         g.text_in(4, 89, w - 8, line.as_str(), FontId::Ui, text, Align::Center);
     }
 
-    fn draw_week<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>, s: &Shown) {
+    fn draw_days<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>, s: &Shown) {
         let (w, _) = g.size();
         let l = self.lang;
         let goal = u32::try_from(s.goal).unwrap_or(10_000).max(1);
-        let top = s.days.iter().copied().max().unwrap_or(0).max(goal);
+        let days = self.days();
+        let week = self.tab == WEEK;
+        let top = (0..days).map(|k| svc.steps_day(k)).max().unwrap_or(0).max(goal);
         let (base, max_h) = (63i16, 40i16);
-        let slot = 18;
-        let x0 = (w - slot * 7) / 2;
+        let (slot, gap) = if week { (18, 4) } else { (4, 0) };
+        let wide = slot * i16::from(days);
+        let x0 = (w - wide) / 2;
         let acc = g.c(Role::Accent);
         let bar = g.pal.mix(Role::Bg, Role::TextDim, 150);
         let rule = g.pal.mix(Role::Bg, Role::TextDim, 70);
@@ -185,27 +212,38 @@ impl StepsScreen {
         // The goal as a dotted line, the baseline.
         let gy = base - i16::try_from(u64::from(goal) * 40 / u64::from(top)).unwrap_or(max_h);
         let mut x = x0;
-        while x < x0 + slot * 7 {
+        while x < x0 + wide {
             g.hline(x, gy, 2, rule);
             x += 4;
         }
-        g.hline(x0, base, slot * 7, rule);
-        for i in 0..DAYS {
+        g.hline(x0, base, wide, rule);
+        for i in 0..days {
             // Oldest on the left.
-            let ago = DAYS - 1 - i;
-            let v = s.days.get(usize::from(ago)).copied().unwrap_or(0);
+            let ago = days - 1 - i;
+            let v = svc.steps_day(ago);
             let h = i16::try_from(u64::from(v) * 40 / u64::from(top)).unwrap_or(max_h);
             let x = x0 + slot * i16::from(i);
             let c = if ago == s.sel { acc } else { bar };
             if h > 0 {
-                g.fill(Rect::new(x + 4, base - h, slot - 8, h), c);
+                g.fill(Rect::new(x + gap, base - h, if week { slot - 8 } else { slot - 1 }, h), c);
+            }
+            if !week {
+                if ago == s.sel {
+                    g.hline(x, base + 1, slot - 1, acc);
+                }
+                continue;
             }
             let wd = (usize::from(s.weekday) + 7 - usize::from(ago)) % 7;
             let name = l.get(DAY_SHORT.get(wd).copied().unwrap_or(Str::DayMo));
             let (font, tc) = if ago == s.sel { (FontId::UiBold, text) } else { (FontId::Ui, dim) };
             g.text_in(x, 77, slot, name, font, tc, Align::Center);
         }
-        let v = s.days.get(usize::from(s.sel)).copied().unwrap_or(0);
+        if !week {
+            let mut name = StrBuf::<24>::new();
+            self.day_name(svc, s.weekday, &mut name);
+            g.text_in(4, 77, w - 8, name.as_str(), FontId::UiBold, text, Align::Center);
+        }
+        let v = s.chosen;
         let mut line = StrBuf::<48>::new();
         push_grouped(&mut line, v);
         line.push_str(" · ");
@@ -234,7 +272,7 @@ impl StepsScreen {
 impl<S: Services + ?Sized> Screen<S> for StepsScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, arg: Arg) {
         self.refresh(cx.svc);
-        self.tab = u8::from(arg.0 == 1);
+        self.tab = if arg.0 <= u32::from(MONTH) { arg.0 as u8 } else { 0 };
         self.sel = 0;
         self.drawn = None;
     }
@@ -242,13 +280,17 @@ impl<S: Services + ?Sized> Screen<S> for StepsScreen {
     fn event(&mut self, cx: &mut Cx<'_, S>, ev: &Event) -> Nav {
         match *ev {
             Event::Key(Key::Back, KeyPhase::Up { held: false }) => Nav::Pop,
-            Event::Key(Key::Prev | Key::Next, KeyPhase::Down | KeyPhase::Repeat) => {
-                self.tab ^= 1;
+            Event::Key(k @ (Key::Prev | Key::Next), KeyPhase::Down | KeyPhase::Repeat) => {
+                self.tab = (self.tab + if k == Key::Next { 1 } else { 2 }) % 3;
+                self.sel = self.sel.min(self.days() - 1);
                 Nav::Stay
             }
-            Event::Key(k @ (Key::Up | Key::Down), KeyPhase::Down | KeyPhase::Repeat) if self.tab == 1 => {
-                self.sel =
-                    if k == Key::Up { self.sel.saturating_sub(1) } else { (self.sel + 1).min(DAYS - 1) };
+            Event::Key(k @ (Key::Up | Key::Down), KeyPhase::Down | KeyPhase::Repeat) if self.tab != 0 => {
+                self.sel = if k == Key::Up {
+                    self.sel.saturating_sub(1)
+                } else {
+                    (self.sel + 1).min(self.days() - 1)
+                };
                 Nav::Stay
             }
             Event::Ui(UiEvent::Menu { id: M_RESET, .. }) => {
@@ -284,17 +326,11 @@ impl<S: Services + ?Sized> Screen<S> for StepsScreen {
         let (w, _) = g.size();
         g.clear(Role::Bg);
         let l = self.lang;
-        draw_tabs(
-            g,
-            Rect::new(0, 0, w, TABS_H),
-            &[l.get(Str::TabToday), l.get(Str::TabWeek)],
-            usize::from(self.tab),
-            Role::Bg,
-        );
+        draw_tabs(g, Rect::new(0, 0, w, TABS_H), &TABS.map(|t| l.get(t)), usize::from(self.tab), Role::Bg);
         if self.tab == 0 {
             self.draw_today(cx.svc, g, &s);
         } else {
-            self.draw_week(cx.svc, g, &s);
+            self.draw_days(cx.svc, g, &s);
         }
         self.drawn = Some(s);
     }
@@ -330,12 +366,12 @@ impl<S: Services + ?Sized> Screen<S> for StepsScreen {
     }
 
     fn restore(&mut self, _cx: &mut Cx<'_, S>, r: &Resume) {
-        self.tab = u8::from(r.focus == 1);
-        self.sel = u8::try_from(r.top).unwrap_or(0).min(DAYS - 1);
+        self.tab = u8::try_from(r.focus).unwrap_or(0).min(MONTH);
+        self.sel = u8::try_from(r.top).unwrap_or(0).min(self.days() - 1);
     }
 
-    /// Today: the count, the goal, distance and energy. Week: the day
-    /// chosen and its count.
+    /// Today: the count, the goal, distance and energy. Week, Month: the
+    /// day chosen and its count.
     #[cfg(feature = "screen-reader")]
     fn describe(&self, cx: &Cx<'_, S>, d: &mut orpheus_ui::a11y::Desc) {
         let l = self.lang;
@@ -343,11 +379,11 @@ impl<S: Services + ?Sized> Screen<S> for StepsScreen {
         let mut t = StrBuf::<48>::new();
         t.push_str(l.get(Str::AppSteps));
         t.push_str(", ");
-        t.push_str(l.get(if self.tab == 0 { Str::TabToday } else { Str::TabWeek }));
+        t.push_str(l.get(TABS.get(usize::from(self.tab)).copied().unwrap_or(Str::TabToday)));
         d.title(t.as_str());
         let mut line = StrBuf::<48>::new();
         if self.tab == 0 {
-            let today = s.days[0];
+            let today = s.today;
             d.say_u32("", today);
             d.say_u32("goal", u32::try_from(s.goal).unwrap_or(0));
             push_distance(&mut line, cx.svc, today, l);
@@ -356,15 +392,15 @@ impl<S: Services + ?Sized> Screen<S> for StepsScreen {
             push_energy(&mut line, cx.svc, today, l);
             d.say(line.as_str());
         } else {
-            let v = s.days.get(usize::from(s.sel)).copied().unwrap_or(0);
-            let wd = (usize::from(s.weekday) + 7 - usize::from(self.sel)) % 7;
-            let name = l.get(DAY_SHORT.get(wd).copied().unwrap_or(Str::DayMo));
+            let v = s.chosen;
+            let mut name = StrBuf::<24>::new();
+            self.day_name(cx.svc, s.weekday, &mut name);
             line.push_u32(v);
             line.push_str(" · ");
             push_distance(&mut line, cx.svc, v, l);
-            d.focus(orpheus_ui::a11y::Role::Cell, name)
+            d.focus(orpheus_ui::a11y::Role::Cell, name.as_str())
                 .value(line.as_str())
-                .at(u32::from(self.sel), u32::from(DAYS));
+                .at(u32::from(self.sel), u32::from(self.days()));
         }
     }
 }

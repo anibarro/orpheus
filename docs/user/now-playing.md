@@ -11,6 +11,10 @@ album in big letters instead of the cover.
 
 ![Now Playing](../shots/media_np_dark_latin.png)
 
+The artist and title come from the music library. A song that is not in it
+yet shows its file name, and so does the next song for its first seconds
+when tracks play without a gap.
+
 ## Keys
 
 | Key | Press | Hold |
@@ -32,7 +36,7 @@ Up and Down cycle through the views; the player remembers your choice.
 | Big art | The cover over the whole screen; the text appears for 3 s after a key |
 | Up next | The queue. OK jumps to a track; Menu removes or moves it |
 | Details | Codec, bit rate, sample rate, channels, file |
-| Lyrics | The words in time, from an `.lrc` file beside the song or a `.kar` file: in the simulator and the browser; **in progress** on the player (empty there) |
+| Lyrics | The words, from an `.lrc` file beside the song (same name) or from its tags. Without times they move evenly with the song. **Not tried on the player yet**; `.kar` files show theirs in the simulator only |
 | Levels | How loud the left and right sound is, and its bass to treble in 16 bars |
 
 ![Big art](../shots/media_np_bigart_dark_latin.png)
@@ -56,7 +60,7 @@ dropout at the start of a track (known issue).
 * **Go to album / artist** (songs from the library), **Go to folder**
 * **Delete file…**: asks first, then deletes the song from the card
 * **Details**: the file's format, size and place
-* On a track in Up next: **Remove from queue**, **Move up**, **Move down**
+* On a track in Up next: **Properties** (its file), **Remove from queue**, **Move up**, **Move down**
 * **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a
   piece. Very low notes can warble. MIDI files, stereo Opus files and a few
   very large FLAC files always play at 1.0× (no memory is left beside their

@@ -486,6 +486,44 @@ impl Player {
         (self.sleep_ms, self.sleep_after_track)
     }
 
+    /// The file `old` is `new` now, and the queue's identity (its locators
+    /// follow) `queue.0` is `queue.1`: the current track, the bookmarks, the
+    /// place of a long file and the one to resume at stay with it.
+    #[inline(never)]
+    pub fn renamed(&mut self, old: TrackRef, new: TrackRef, queue: (u32, u32), store: &mut dyn PlayerStore) {
+        let track = |t: &mut Option<TrackRef>| {
+            if *t == Some(old) {
+                *t = Some(new);
+            }
+        };
+        let id = |i: &mut u32| {
+            if *i == queue.0 {
+                *i = queue.1;
+            }
+        };
+        if let Some(c) = &mut self.cur {
+            track(&mut c.track);
+        }
+        id(&mut self.queue_id);
+        let mut left = None;
+        if let Some(r) = &mut self.loaded {
+            track(&mut r.track);
+            id(&mut r.queue_id);
+            left = Some(*r);
+        }
+        if self.cur.is_some() {
+            self.save(store);
+        } else if let Some(r) = left {
+            self.save_record(&r, store);
+        }
+        if self.bookmarks.renamed(old, new) {
+            self.save_bookmarks(store);
+        }
+        if self.auto.renamed(old, new) {
+            store.write(Key::AutoMarks, &self.auto.encode());
+        }
+    }
+
     /// The record loaded at start-up, if any.
     #[must_use]
     pub fn saved(&self) -> Option<ResumeRecord> {
@@ -570,10 +608,14 @@ impl Player {
     }
 
     fn save(&mut self, store: &mut dyn PlayerStore) {
+        self.save_record(&self.record(), store);
+        self.since_save = 0;
+    }
+
+    fn save_record(&mut self, r: &ResumeRecord, store: &mut dyn PlayerStore) {
         self.seq = self.seq.wrapping_add(1);
         let key = if self.seq & 1 == 1 { Key::ResumeA } else { Key::ResumeB };
-        store.write(key, &self.record().encode(self.seq));
-        self.since_save = 0;
+        store.write(key, &r.encode(self.seq));
     }
 
     fn save_bookmarks(&self, store: &mut dyn PlayerStore) {

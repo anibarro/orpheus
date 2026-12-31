@@ -119,6 +119,13 @@ pub fn unix_of(t: &DateTime) -> u64 {
     u64::try_from(s).unwrap_or(0)
 }
 
+/// What apps keep over a restart (`crate::kept`); a change is written soon
+/// after, as a setting is.
+pub trait KeptService {
+    fn kept(&self) -> &crate::kept::Kept;
+    fn kept_mut(&mut self) -> &mut crate::kept::Kept;
+}
+
 pub trait ClockService {
     fn now(&self) -> DateTime;
     /// Set the RTC (local time; the UTC offset setting converts).
@@ -163,7 +170,13 @@ pub enum StorageRequest {
     /// `orpheus_fs::format`: FAT32 to 32 GiB, exFAT above, in the card's
     /// own partition).
     Format,
+    /// Write, read back and remove [`SPEED_MIB`] MiB inside `/.orpheus`
+    /// (Diagnostics › Card speed).
+    Speed,
 }
+
+/// The test file of [`StorageRequest::Speed`], in MiB.
+pub const SPEED_MIB: u32 = 8;
 
 /// What Settings › Storage › Clear caches removes: what the player makes
 /// again from the card's files when it needs it (thumbnails and album art,
@@ -187,12 +200,16 @@ pub struct StorageOutcome {
     /// Ended without a card error.
     pub ok: bool,
     /// Check card: folders and files read, problems found, and whether it
-    /// was stopped before its end (a request for the card came).
+    /// was stopped before its end (a request for the card came). Speed:
+    /// KB/s written and read, and the words that came back different.
     pub dirs: u32,
     pub files: u32,
     pub problems: u32,
     pub stopped: bool,
 }
+
+/// How long [`SystemService::test_tone`] sounds without another call.
+pub const TONE_MS: u64 = 700;
 
 pub trait StorageService {
     fn card(&self) -> CardState;
@@ -728,6 +745,15 @@ pub trait SystemService {
     }
     /// System › Diagnostics.
     fn diagnostics(&self) -> Diagnostics;
+    /// Diagnostics › Keys: the two key ladders as measured (10 bit).
+    fn key_ladders(&self) -> [u16; 2];
+    /// Diagnostics › Motion: the last sample, 1,024 a g; `None` without a
+    /// sensor.
+    fn motion(&self) -> Option<[i16; 3]>;
+    /// Diagnostics › Sound: a tone on the left (bit 0) and right (bit 1) at
+    /// the player's volume, 0 = off. It ends by itself [`TONE_MS`] after the
+    /// last call, so that nothing has to be told when the screen goes.
+    fn test_tone(&mut self, sides: u8);
 }
 
 /// Which firmware slot runs, and which ones stage 2 gave up on first
@@ -1468,6 +1494,14 @@ pub trait RemotePart {}
 #[cfg(not(feature = "remote"))]
 impl<T: ?Sized> RemotePart for T {}
 
+#[cfg(feature = "names")]
+pub use crate::names::NameService as NamePart;
+/// (Without the feature `names`.)
+#[cfg(not(feature = "names"))]
+pub trait NamePart {}
+#[cfg(not(feature = "names"))]
+impl<T: ?Sized> NamePart for T {}
+
 /// Everything the apps need. Implemented automatically for any type with
 /// all the parts; the toolkit's `System` (status bar, volume, mini-player)
 /// can be implemented with [`status`], [`mini_player`] and
@@ -1481,6 +1515,7 @@ pub trait Services:
     + PictureService
     + SettingsService
     + PowerService
+    + KeptService
     + ClockService
     + StorageService
     + PlaybackService
@@ -1501,6 +1536,7 @@ pub trait Services:
     + IrPart
     + SoundCardPart
     + RemotePart
+    + NamePart
 {
 }
 
@@ -1513,6 +1549,7 @@ impl<T> Services for T where
         + PictureService
         + SettingsService
         + PowerService
+        + KeptService
         + ClockService
         + StorageService
         + PlaybackService
@@ -1533,6 +1570,7 @@ impl<T> Services for T where
         + IrPart
         + SoundCardPart
         + RemotePart
+        + NamePart
 {
 }
 
@@ -2016,7 +2054,7 @@ pub mod data {
     pub const QUEUE: u16 = 2;
     /// The text window moved.
     pub const TEXT: u16 = 3;
-    /// Lyrics of the current track were loaded.
+    /// A page of the current track's lyrics (or that it has none).
     pub const LYRICS: u16 = 4;
     /// The picture asked for with `PictureService::show_picture` is in the
     /// frame buffer (or could not be shown): see `picture_state`.
@@ -2104,6 +2142,26 @@ pub mod playlist_event {
     pub const BOOKMARKS_NOT_SAVED: u32 = 8;
     /// A game or the scores could not be written.
     pub const GAME_NOT_SAVED: u32 = 9;
+    // Names (TXT-1, `crate::names`).
+    /// The present name is there to be typed over.
+    pub const NAME_READY: u32 = 10;
+    /// It stays: a book's (its reading place goes by its path).
+    pub const NAME_BOOK: u32 = 11;
+    /// It stays: a folder the player looks for, or its own files.
+    pub const NAME_FOLDER: u32 = 12;
+    /// It is too long to be typed.
+    pub const NAME_LONG: u32 = 13;
+    pub const RENAMED: u32 = 14;
+    pub const FOLDER_MADE: u32 = 15;
+    /// Another entry has the name; nothing was changed.
+    pub const NAME_EXISTS: u32 = 16;
+    pub const NAME_FAILED: u32 = 17;
+
+    /// For the screen that asked; the others are said by the shell.
+    #[must_use]
+    pub const fn quiet(value: u32) -> bool {
+        matches!(value, NAME_READY..=NAME_LONG)
+    }
 }
 
 /// Numbers of playlists in [`LibList::Playlist`] and [`PlayerCmd::AddTo`]
@@ -2312,13 +2370,6 @@ pub struct QueueEntry<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct LyricLine<'a> {
-    /// `None` for unsynchronised lyrics.
-    pub time_ms: Option<u32>,
-    pub text: &'a str,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Bookmark<'a> {
     pub title: &'a str,
     pub position_ms: u32,
@@ -2430,10 +2481,18 @@ pub trait PlayerService {
     fn queue_entry(&self, i: u32) -> Option<QueueEntry<'_>>;
     /// Answer with `Event::Data(QUEUE)`.
     fn want_queue(&mut self, first: u32, count: u32);
-    /// Lines of the current track's lyrics (`.lrc` beside the file or
-    /// embedded); 0 if none.
-    fn lyrics_count(&self) -> u32;
-    fn lyric(&self, i: u32) -> Option<LyricLine<'_>>;
+    /// The file of queue position `i`, once [`PlayerService::want_queue_file`]
+    /// has brought it.
+    fn queue_file(&self, i: u32) -> Option<Entry<'_>>;
+    /// Its answer is `Event::Data(QUEUE)`.
+    fn want_queue_file(&mut self, i: u32);
+    /// The current track's lyrics around the position (`.lrc` beside the
+    /// file, or embedded); `None` until they have been looked for.
+    fn lyrics(&self) -> Option<crate::lyrics::View<'_>>;
+    /// The lyrics are on the screen: get the page around the position unless
+    /// [`PlayerService::lyrics`] covers it. Answer with
+    /// `Event::Data(LYRICS)`. Cheap: called with every tick.
+    fn want_lyrics(&mut self);
     fn levels(&self) -> Levels;
     /// Title of the resume point when stopped ("Resume ‹title›").
     fn resume_title(&self) -> Option<&str>;

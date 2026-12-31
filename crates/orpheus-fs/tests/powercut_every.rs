@@ -29,7 +29,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use check::{Found, Node, check};
 use common::*;
 use orpheus_fs::host::{HostError, OverlayDisk, block_on};
-use orpheus_fs::{BlockDevice, CacheSlot, DirEntry, Error, MountOptions, OpenMode, Save, Sector, Volume};
+use orpheus_fs::{
+    BlockDevice, CacheSlot, DirEntry, Error, FsKind, MountOptions, OpenMode, Removal, Save, Sector, Volume,
+};
 
 /// A card that remembers its writes.
 struct Log {
@@ -584,6 +586,21 @@ fn everything(s: &mut Script<'_, '_>) {
         v.remove("/keep/after.bin").await?;
         add(v, "/successor.bin", 16, 100 * cl).await
     });
+    s.step("two more, in many pieces", async |v| braid(v, "/long a.bin", "/long b.bin", 40, 40).await);
+    s.step("remove in steps, other work between them", async |v| {
+        // The space given back is taken again before the rest is free, and
+        // the second removal starts while that file is new.
+        for (path, new) in [("/long a.bin", "/between 1.bin"), ("/long b.bin", "/between 2.bin")] {
+            let (mut r, mut n) = (Removal::START, 0);
+            while !v.remove_step(&mut r, path).await? {
+                n += 1;
+                if n == 2 {
+                    add(v, new, 41, 30 * cl).await?;
+                }
+            }
+        }
+        Ok(())
+    });
     s.step("remove a tree", async |v| {
         let (mut buf, mut e) = ([0; 256], DirEntry::new());
         v.remove_tree("/a folder with a long name", &mut buf, &mut e).await.map(|_| ())
@@ -621,6 +638,21 @@ fn renames(s: &mut Script<'_, '_>) {
         v.close(f).await
     });
     s.rename("an empty file over a file", "/nothing", "/d/moved.bin");
+    // As many entries as its one cluster holds (exFAT: a set of three does
+    // not cross a sector): a longer name needs another.
+    let exfat = s.vol.kind() == FsKind::ExFat;
+    let files = if exfat { cl / 512 * 5 } else { cl / 32 - 2 };
+    s.step("furnish: a full folder", async |v| {
+        v.create_dir("/full").await?;
+        for i in 1..files {
+            let f = v.open(&format!("/full/F{i}"), OpenMode::CreateNew).await?;
+            v.close(f).await?;
+        }
+        add(v, "/full/SONG", 33, 2 * cl + 9).await
+    });
+    let free = block_on(s.vol.free_clusters()).unwrap();
+    s.rename("in a full folder", "/full/SONG", "/full/a name for which the folder gets another cluster.mp3");
+    assert_eq!(block_on(s.vol.free_clusters()).unwrap(), free - 1, "the folder did not grow");
     s.rename("a folder", "/a folder with a long name", "/folder");
     s.rename("a folder's case", "/folder", "/Folder");
     s.rename("a folder into another", "/Folder", "/keep/a folder with a long name");
@@ -792,6 +824,90 @@ each_script! {
     every_cut_of_a_save_exfat: 3, saves;
     every_cut_of_a_rename_exfat_4k: 4, renames;
     every_cut_of_a_save_exfat_4k: 4, saves;
+}
+
+/// A recording as `orpheus_rec::keep` has it written (REC-FIX): room ahead in
+/// small steps, the header again and the entry in turn, each followed by
+/// `write_back_one` until nothing is dirty, and no flush before the close.
+/// `known`: from which write on the entry on the card promises how much.
+fn recording(s: &mut Script<'_, '_>, known: &mut Vec<(usize, usize)>) {
+    s.step("furnish: others", async |v| {
+        v.create_dir("/Recordings").await?;
+        for i in 0..9 {
+            add(v, &format!("/Recordings/REC-{i}.wav"), i, 3_000).await?;
+        }
+        Ok(())
+    });
+    s.step("a recording", async |v| {
+        let cl = v.cluster_size() as usize;
+        let data = text(77, 90 * cl + 137);
+        let mut f = v.open("/Recordings/REC-20261226-120000.wav", OpenMode::CreateNew).await?;
+        let (mut at, mut room) = (0, 0);
+        for turn in 0..30 {
+            // Pieces of whole sectors, and the rest.
+            let n = if turn == 29 { data.len() - at } else { (3 * cl + 1024).min(data.len() - at) };
+            f.set_position(at as u64);
+            v.write(&mut f, &data[at..at + n]).await?;
+            at += n;
+            if at + 8 * cl > room {
+                room += 16 * cl;
+                v.reserve(&mut f, room as u64).await?;
+            }
+            if turn % 2 == 0 {
+                f.set_position(0);
+                v.write(&mut f, &data[..44]).await?;
+            } else {
+                v.write_entry(&mut f).await?;
+            }
+            while v.write_back_one().await? {}
+            if turn % 2 == 1 {
+                known.push((v.device().log.len(), at));
+            }
+        }
+        v.set_len(&mut f, data.len() as u64).await?;
+        v.close(f).await
+    });
+}
+
+/// Cut after every write: the card mounts, nothing else is harmed, and the
+/// recording is there up to its last entry write.
+///
+/// Regression (2026-12-26, device worker's trace, REC-FIX): each checkpoint of
+/// a recording flushed the volume, which wrote its "in use" mark off and on
+/// again: four single sectors, 205 ms each on an old card, every 10 s. The mark
+/// is written once now.
+#[test]
+fn regress_every_cut_of_a_recording() {
+    for fmt in FMTS {
+        let base = image(fmt, "recording");
+        for slots in [3, 8] {
+            let mut known = vec![];
+            let run = record(fmt, &base, slots, |s| recording(s, &mut known));
+            let f = run.cut(3, 60);
+            report(&format!("{}, {slots} slots", fmt.label()), &f);
+            assert!(f.0.is_empty(), "{slots} slots: {} kinds of fault", f.0.len());
+            let mut img = base.clone();
+            let (from, to) = (run.steps[1].from, run.steps[1].to);
+            for (n, (lba, d)) in run.log[..to].iter().enumerate() {
+                img[*lba as usize * 512..][..512].copy_from_slice(d);
+                let cut = n + 1;
+                if cut <= from {
+                    continue;
+                }
+                // The volume's mark: set at the start, cleared by the close as
+                // its last write (on FAT one in each copy of the table).
+                let copies = if fmt.label().starts_with("fat") { 2 } else { 1 };
+                assert!(
+                    cut + copies > to || clean(&img) != Some(true),
+                    "{} cut {cut} of {to}: marked clean",
+                    fmt.label()
+                );
+                let Some(&(_, least)) = known.iter().rev().find(|(w, _)| *w <= cut) else { continue };
+                let have = ours(&img)["/Recordings/REC-20261226-120000.wav"].data.len();
+                assert!(have >= least, "{} cut {cut}: {have} of {least} bytes", fmt.label());
+            }
+        }
+    }
 }
 
 /// Random operations on a few files, several open at once.

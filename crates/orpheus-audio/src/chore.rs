@@ -99,6 +99,21 @@ pub const HOG_US: u32 = 500_000;
 /// at (the stream may never be roomy when it is decided).
 pub const NEARLY_ROOMY: i32 = 7;
 
+/// A picture request that made no progress for this long (ms) is taken
+/// back by the UI (the card task is busy elsewhere, e.g. the card is with
+/// USB). Longer than any wait [`decide`] imposes (twice [`STARVE_US`]):
+/// taken back and sent again earlier, the wait began anew each time.
+pub const LOST_MS: u32 = 2 * (STARVE_US / 1000) + 1_000;
+
+/// Whether a request last heard of at `since` is lost at `now` (ms,
+/// wrapping; [`LOST_MS`]).
+#[must_use]
+pub fn lost(now: u32, since: u32) -> bool {
+    // `since` may be just ahead (written by the task that preempts).
+    let d = now.wrapping_sub(since);
+    d > LOST_MS && d <= u32::MAX / 2
+}
+
 /// The margin kept for the decoder call after a chore: [`MARGIN_US`], or
 /// the longest recent call (`dec_us`) and a quarter more if that is longer
 /// (code pages evicted by the UI make calls slower).
@@ -179,6 +194,43 @@ pub fn books_first(books: bool, job: bool, long: bool, job_ran: bool) -> bool {
 #[must_use]
 pub fn rest_us(took_us: u32) -> u32 {
     took_us.clamp(2_000, 100_000)
+}
+
+/// When a long decode rests (a picture): everything since the last rest
+/// counts, its card reads too. They spin on the card and give the CPU to
+/// nobody below their executor.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    rested: u64,
+}
+
+impl Pace {
+    /// This long without a rest at most, and the piece under way.
+    pub const EVERY_US: u64 = 8_000;
+
+    #[must_use]
+    pub fn new(now_us: u64) -> Pace {
+        Pace { rested: now_us }
+    }
+
+    /// How long it has not rested.
+    #[must_use]
+    pub fn since(&self, now_us: u64) -> u64 {
+        now_us.saturating_sub(self.rested)
+    }
+
+    /// After a piece: how long to rest now, if at all; then call
+    /// [`Pace::rested`]. A quarter of the time worked: thread mode (the
+    /// screen, USB, the watchdog's feeding) keeps a fifth of the CPU.
+    #[must_use]
+    pub fn rest_us(&self, now_us: u64) -> Option<u64> {
+        let el = self.since(now_us);
+        (el >= Self::EVERY_US).then(|| (el / 4).clamp(1_500, 50_000))
+    }
+
+    pub fn rested(&mut self, now_us: u64) {
+        self.rested = now_us;
+    }
 }
 
 /// What [`decide`] found.
@@ -465,6 +517,28 @@ impl<const N: usize> Costs<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bug (2026-12-30, on the player): the folder with a picture of 9 MB
+    /// ended in a watchdog reset. The decode counted its 8 ms anew after
+    /// every card read, and never got there: 3 ms of decoding, 5 ms of
+    /// reading, for eight seconds.
+    #[test]
+    fn regress_a_decode_that_reads_all_the_time_never_rested() {
+        for (decode, read) in [(3_000, 5_000), (100, 700), (7_900, 0), (1_000, 40_000)] {
+            let (mut now, mut pace, mut rested, mut longest) = (77u64, Pace::new(77), 0, 0);
+            while now < 8_000_000 {
+                now += decode + read;
+                longest = longest.max(pace.since(now));
+                if let Some(us) = pace.rest_us(now) {
+                    now += us;
+                    rested += us;
+                    pace.rested(now);
+                }
+            }
+            assert!(longest <= Pace::EVERY_US + decode + read, "{longest} us without a rest");
+            assert!(rested > 8_000_000 / 7, "{rested} us of 8 s for the rest");
+        }
+    }
 
     const RATE: u32 = 48_000;
     const HALF: i32 = 1536;
@@ -1112,6 +1186,26 @@ mod tests {
         assert_eq!(decide(&ask(HALF, 34_000, 10 * STARVE_US)), Verdict::Wait);
         // A roomy moment still serves it after the first wait.
         assert!(matches!(decide(&ask(ROOMY, 34_000, STARVE_US)), Verdict::Starved { .. }));
+    }
+
+    /// Regression (2026-12-24, on the player): Big art's cover needed 81 ms
+    /// at 2,427 frames (44.1 kHz), so it waited for [`STARVE_US`] or twice
+    /// that; the UI took the request back after 3 s and sent it again, and
+    /// the wait began anew: 11 times, the cover came after 26 s. A request
+    /// is not taken back before `decide` has let it run; and a piece of a
+    /// cover (its open is the longest) does not starve at all.
+    #[test]
+    fn regress_a_waiting_cover_was_taken_back_before_its_turn() {
+        for (head, rate) in [(2_427, 44_100), (2_283, 48_000)] {
+            let a = |need_us, waited_us| Ask { rate, ..ask(head, need_us, waited_us) };
+            let runs =
+                |need_us| (0..).step_by(10).find(|&ms| decide(&a(need_us, ms * 1000)) != Verdict::Wait);
+            let whole = runs(81_000).unwrap();
+            assert!(whole <= 4_000 && !lost(whole, 0), "{whole} ms");
+            assert!(matches!(decide(&a(20_000, WAIT_US)), Verdict::Run { .. }));
+        }
+        assert!(lost(LOST_MS + 1, 0));
+        assert!(!lost(5, 10) && !lost(3, u32::MAX - 3));
     }
 
     /// Regression (AU-PERF, 2026-11-25): a request kind with a variant that

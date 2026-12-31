@@ -578,7 +578,7 @@ cmd: settings test-set 0x0202 0 ~ ^test-set 514=0 ok
 
 [[journey]]
 name = "long_blocks"
-about = "A FLAC of 132 s at 48 kHz in blocks of 4,608 frames, three halves of the DAC's ring (what ffmpeg writes at that rate), beside a library being built anew (Settings › Storage › Rebuild library): underruns=0 all through. On 48b5ca9e such songs lost up to 4 ms of sound now and then, in the middle, where no journey looked"
+about = "A FLAC of 132 s at 48 kHz, 24 bits and 2 Mbit/s in blocks of 4,608 frames, three halves of the DAC's ring (what ffmpeg writes at that rate), beside a library being built anew (Settings › Storage › Rebuild library): underruns=0 all through. On 48b5ca9e such songs lost up to 4 ms of sound now and then, in the middle, where no journey looked"
 setup = true
 script = """
 expect-screen:Home shot:home

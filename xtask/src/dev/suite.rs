@@ -676,13 +676,16 @@ pub fn fixtures() -> Vec<(String, Vec<u8>)> {
     for (ext, data) in made {
         v.push((format!("{FIXTURES}/joins/join.{ext}"), data.to_vec()));
     }
-    // The `long_blocks` journey: the same FLAC sound eleven times over in
-    // one file, 132 s.
-    if let Some(long) = flac_repeated(made[1].1, 11) {
+    // The `long_blocks` journey: 0.77 s of dense sound (48 kHz, 24 bits,
+    // 2 Mbit/s, made by `tests/suite/long/README.md`) over and over, 132 s.
+    if let Some(long) = flac_repeated(LONG, 172) {
         v.push((format!("{FIXTURES}/long/blocks.flac"), long));
     }
     v
 }
+
+/// The `long_blocks` journey's sound: eight blocks of 4,608 frames.
+const LONG: &[u8] = include_bytes!("../../../tests/suite/long/dense.flac");
 
 /// The frames of the FLAC file `src` (blocks of one size, fewer than 128 in
 /// it or numbered on) `times` over in one file: the frames numbered on, with
@@ -1257,17 +1260,17 @@ mod tests {
     /// our decoder's own checks of every frame (its numbers and checksums).
     #[test]
     fn the_long_flac_is_a_flac() {
-        let src = include_bytes!("../../../tests/suite/joins/join.flac");
-        assert_eq!(src[8..12], [0x12, 0, 0x12, 0], "blocks of 4,608 frames");
-        let long = flac_repeated(src, 11).unwrap();
-        assert!(long.len() > 10 * (src.len() - 9_000), "{} B", long.len());
+        assert_eq!(LONG[8..12], [0x12, 0, 0x12, 0], "blocks of 4,608 frames");
+        let long = flac_repeated(LONG, 172).unwrap();
+        // Dense, as real music is: an easy file is read too seldom to show
+        // what its reading costs.
+        assert!(long.len() / 132 > 1_500_000 / 8, "{} B", long.len());
         if let Ok(p) = std::env::var("ORPHEUS_DUMP") {
             std::fs::write(p, &long).unwrap();
         }
         // Its own frames are found again, all of them.
-        let again = flac_repeated(&long, 1).unwrap();
-        assert_eq!(again, long);
-        assert_eq!(flac_repeated(&src[..100], 2), None);
+        assert_eq!(flac_repeated(&long, 1).unwrap(), long);
+        assert_eq!(flac_repeated(&LONG[..100], 2), None);
     }
 
     /// 2026-12-31: `screen_reader` stopped at a failed command and left the

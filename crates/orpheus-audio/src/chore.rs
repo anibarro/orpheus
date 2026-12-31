@@ -469,6 +469,15 @@ impl<const N: usize> Costs<N> {
         }
     }
 
+    /// Keep the need of `kind` at `us` or above: for a kind whose pieces are
+    /// not alike, so that a short one does not let in a longer one that was
+    /// never measured.
+    pub fn at_least(&mut self, kind: usize, us: u32) {
+        if let Some(n) = self.need.get_mut(kind) {
+            *n = (*n).max(us.div_ceil(COST_UNIT_US).min(u32::from(u16::MAX)) as u16);
+        }
+    }
+
     /// A piece of `kind` that may have done no card work (`worked`): one
     /// that did is [`Costs::observe`]d; one that did not only raises the
     /// need, never lowers it. A request kind with a variant that touches no
@@ -1198,6 +1207,25 @@ mod tests {
             assert_eq!(decide(&ask(2_283, need_us, 2 * STARVE_US - 1)), Verdict::Wait);
         }
         assert!(matches!(decide(&ask(2_283, 12_000, WAIT_US)), Verdict::Run { .. }));
+    }
+
+    /// Bug (the player, 50c96709, 2026-12-31): the first look into a song's
+    /// boxes (30 to 42 ms) was let in on the need the look before it had
+    /// taught (11 ms). The need of such a kind has a floor.
+    #[test]
+    fn regress_a_look_was_let_in_on_the_cost_of_another() {
+        let mut k = Costs::<2>::new();
+        for unit in [8_000, 11_000, 3_000] {
+            k.observe_piece(1, unit, 20_000, true);
+            k.at_least(1, 20_000);
+            assert_eq!(k.need(1, 20_000), 20_000);
+        }
+        // A longer one counts as ever.
+        k.observe_piece(1, 32_000, 20_000, true);
+        k.at_least(1, 20_000);
+        assert_eq!(k.need(1, 20_000), 32_000);
+        assert_eq!(k.need(0, 5_000), 5_000);
+        k.at_least(7, 1);
     }
 
     /// Regression (AU-PERF, 2026-11-25): a request kind with a variant that

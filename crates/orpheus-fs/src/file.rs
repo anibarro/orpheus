@@ -475,8 +475,10 @@ impl<D: BlockDevice> Volume<'_, D> {
 
     /// Read `buf` full (or to the file's end) from the position of `f`, but
     /// look at `sectors` sectors of the FAT at most to find the place, for
-    /// a caller who must give way. `None`: not there yet; the handle knows
-    /// how far it came, ask again with it (or with a copy of it).
+    /// a caller who must give way. `None`: not there yet, or only just: the
+    /// way there and the data are never one step ([`Volume::far`] says which
+    /// is next). The handle knows how far it came, ask again with it (or
+    /// with a copy of it).
     ///
     /// [`Volume::read`] finds out first how far the clusters lie together
     /// behind the position, for the sake of long reads; here the run in the
@@ -495,13 +497,14 @@ impl<D: BlockDevice> Volume<'_, D> {
         }
         let n = (buf.len() as u64).min(f.size.saturating_sub(f.pos)) as usize;
         let cbits = self.g.cbits();
+        let far = self.far(f);
         let mut done = 0;
         while done < n {
             let want = (n - done) as u64;
             // The first piece takes what steps it needs; the next cluster
             // after a run that is known is one look away.
             let max = if done == 0 { sectors } else { u32::MAX };
-            if !self.approach(f, want, max).await? {
+            if !self.approach(f, want, max).await? || (far && done == 0) {
                 return Ok(None);
             }
             let idx = u32::try_from(f.pos >> cbits).map_err(|_| Error::Corrupt)?;
@@ -514,6 +517,13 @@ impl<D: BlockDevice> Volume<'_, D> {
             done += got;
         }
         Ok(Some(done))
+    }
+
+    /// Whether the FAT must be read to find the position of `f`: the next
+    /// [`Volume::read_near`] reads no data. No card access.
+    #[must_use]
+    pub fn far(&self, f: &File) -> bool {
+        f.pos >> self.g.cbits() != 0 && self.known(f, 1) == 0
     }
 
     /// How many of the next `n` bytes of `f` lie in the run its handle

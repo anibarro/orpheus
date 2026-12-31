@@ -21,6 +21,8 @@ struct Before {
     bytes_s: u64,
     s: u64,
     stretched: bool,
+    /// One card command in so many takes 25 ms (0: none).
+    stops: u32,
 }
 
 /// How the firmware goes about it.
@@ -29,6 +31,10 @@ enum Way {
     /// Image 8a4c4e5b: asked for 256 KiB before the end, one kind of chore,
     /// a new handle for each look.
     Was,
+    /// Image 50c96709: the last step of the way through the FAT reads the
+    /// data as well, in the same chore as the steps before it, and one need
+    /// stands for all looks and steps.
+    Joined,
     /// Today's.
     Is,
 }
@@ -38,6 +44,11 @@ enum Way {
 /// tables (15 to 39 ms).
 const SHORT: (u32, u32) = (6_000, 16_000);
 const LONG: (u32, u32) = (13_000, 37_000);
+/// And the one that comes to the boxes of a 31 MB file: 30 to 42 ms with
+/// four card commands and two rests of the card (50c96709), less those.
+const BOXES: (u32, u32) = (20_000, 32_000);
+/// The one before it, at the file's start: at most 11 ms with its command.
+const START_US: u32 = 8_000;
 
 #[derive(Debug, Default)]
 struct Went {
@@ -50,6 +61,8 @@ struct Went {
     /// one card command in 40 takes 25 ms here), and any other.
     lost_first: u32,
     lost: u32,
+    /// The least it had left after one of the others (µs).
+    least: i64,
 }
 
 fn song(packets: usize) -> Vec<u8> {
@@ -78,8 +91,8 @@ fn line(file: &[u8], before: Before, way: Way, later: (u32, u32), seed: u64) -> 
     let mut rng = Rng::new(seed);
     let mut ahead = Ahead::new();
     ahead.begin();
-    let (mut run, mut costs) = (Run::NONE, Costs::<2>::new());
-    let mut went = Went::default();
+    let (mut run, mut costs) = (Run::NONE, Costs::<3>::new());
+    let mut went = Went { least: i64::MAX, ..Went::default() };
     let end = before.s * 1_000_000;
     let speed = if before.stretched { 2 } else { 1 };
     let (mut now, mut since, mut asked) = (0u64, None, false);
@@ -89,7 +102,7 @@ fn line(file: &[u8], before: Before, way: Way, later: (u32, u32), seed: u64) -> 
         now += 23_220 / speed;
         let left_bytes = (end - now.min(end)) * before.bytes_s / 1_000_000;
         asked |= left_bytes <= chore::AHEAD_BYTES
-            || way == Way::Is
+            || way != Way::Was
                 && chore::ahead_by_time(
                     RATE.into(),
                     Some(end * u64::from(RATE) / 1_000_000),
@@ -99,8 +112,19 @@ fn line(file: &[u8], before: Before, way: Way, later: (u32, u32), seed: u64) -> 
         if !asked || ahead.next_read().is_none() {
             continue;
         }
-        let kind = usize::from(way == Way::Is && ahead.finding());
-        let seed_us = [10_000, 30_000][kind];
+        let far = |vol: &Volume<'_, _>, ahead: &Ahead, run| {
+            let mut f = next.clone();
+            f.go_on(run);
+            f.set_position(ahead.next_read().unwrap_or(0));
+            vol.far(&f)
+        };
+        let kind = match way {
+            Way::Was => 0,
+            _ if ahead.finding() => 1,
+            Way::Is if far(&vol, &ahead, run) => 2,
+            _ => 0,
+        };
+        let seed_us = if way == Way::Is { [20_000, 30_000, 10_000] } else { [10_000, 30_000, 0] }[kind];
         let since_us = *since.get_or_insert(now);
         // What the DAC has after a block: 48 to 57 ms (the budgets in the
         // player's log are 26 to 33 ms and more).
@@ -135,31 +159,47 @@ fn line(file: &[u8], before: Before, way: Way, later: (u32, u32), seed: u64) -> 
             let mut f = next.clone();
             f.set_position(at);
             let c = vol.device().commands;
-            let got = if way == Way::Is {
+            let got = if way != Way::Was {
                 f.go_on(run);
                 f.set_position(at);
-                let got = block_on(vol.read_near(&mut f, &mut window, 1)).unwrap();
+                let mut got = block_on(vol.read_near(&mut f, &mut window, 1)).unwrap();
+                if way == Way::Joined && got.is_none() && !vol.far(&f) {
+                    got = block_on(vol.read_near(&mut f, &mut window, 1)).unwrap();
+                }
                 run = f.run();
                 got
             } else {
                 Some(block_on(vol.read_exact_or_eof(&mut f, &mut window)).unwrap())
             };
             for _ in c..vol.device().commands {
-                t += if rng.below(40) == 0 { 25_000 } else { 2_000 };
+                t += if before.stops > 0 && rng.below(before.stops.into()) == 0 { 25_000 } else { 2_000 };
             }
-            let Some(n) = got else { continue };
+            let Some(n) = got else {
+                // There: the data is a chore of its own.
+                if far(&vol, &ahead, run) { continue } else { break }
+            };
             // (The first look: 36 ms in all. Those after it: `later`.)
-            t += if finding { 34_000 } else { later.0 + rng.below((later.1 - later.0).into()) as u32 };
+            t += match at {
+                _ if finding => 34_000,
+                0 if later == BOXES => START_US,
+                _ => later.0 + rng.below((later.1 - later.0).into()) as u32,
+            };
             went.looks += 1;
             ahead.window(&window[..n], file.len() as u64, Some(b"m4a"));
-            if way == Way::Is {
+            if way != Way::Was {
                 break;
             }
         }
         costs.observe_piece(kind, piece.end(t).unit, seed_us, true);
+        if way == Way::Is && kind == 0 {
+            costs.at_least(kind, seed_us);
+        }
         let rest = head_us - i64::from(t);
         went.pressed += u32::from(rest < 10_000);
         *(if first { &mut went.lost_first } else { &mut went.lost }) += u32::from(rest < 0);
+        if !first {
+            went.least = went.least.min(rest);
+        }
         now += u64::from(t);
         if ahead.next_read().is_none() && now < end {
             assert!(ahead.ready().is_some() && ahead.start().is_some());
@@ -179,12 +219,12 @@ fn line(file: &[u8], before: Before, way: Way, later: (u32, u32), seed: u64) -> 
 fn regress_an_m4a_was_half_prepared_at_the_join() {
     // 13 s, 4 minutes, 90 minutes (as many packets as the player's file).
     let songs = [("short", song(600)), ("4 minutes", song(10_300)), ("90 minutes", song(63_282))];
-    let flac = Before { bytes_s: 110_000, s: 240, stretched: false };
+    let flac = Before { bytes_s: 110_000, s: 240, stretched: false, stops: 40 };
     let cases = [
-        ("the player's test", Before { bytes_s: 30_750, s: 12, stretched: false }),
+        ("the player's test", Before { bytes_s: 30_750, s: 12, stretched: false, stops: 40 }),
         ("after a FLAC", flac),
         ("after a FLAC, at 2x", Before { stretched: true, ..flac }),
-        ("after an MP3", Before { bytes_s: 40_000, s: 200, stretched: false }),
+        ("after an MP3", Before { bytes_s: 40_000, s: 200, stretched: false, stops: 40 }),
     ];
     let mut first = 0;
     for (what, file) in &songs {
@@ -215,11 +255,38 @@ fn regress_an_m4a_was_half_prepared_at_the_join() {
 fn long_looks_are_through_before_the_join() {
     let file = song(63_282);
     for stretched in [false, true] {
-        let before = Before { bytes_s: 110_000, s: 240, stretched };
+        let before = Before { bytes_s: 110_000, s: 240, stretched, stops: 40 };
         for seed in 1..=20 {
             assert!(line(&file, before, Way::Was, LONG, seed).ready.is_none());
             let ready = line(&file, before, Way::Is, LONG, seed).ready.expect("prepared at the join");
             assert!(ready > 10.0, "ready only {ready:.1} s before the join");
         }
     }
+}
+
+/// Bug (the player, 50c96709, 2026-12-31): two of five joins into a 31 MB
+/// M4A lost 76 and 588 frames some 78 s before the join. The look into its
+/// boxes was let in on what the look before it had cost (11 ms), behind the
+/// steps through the FAT, whose last one read the data as well: 45 and
+/// 52 ms at budgets of 26 and 29.
+#[test]
+fn regress_the_look_into_the_boxes_ran_behind_the_way_there() {
+    // As many clusters of 16 KiB as in the player's file, and more.
+    let song = |n: usize| {
+        let samples = (0..n).map(|i| vec![0x21; 5_000 + i % 60]).collect();
+        Mp4 { samples, moov_first: false, ..Mp4::default() }.write()
+    };
+    let before = Before { bytes_s: 110_000, s: 240, stretched: false, stops: 0 };
+    let (mut was, mut is) = (i64::MAX, i64::MAX);
+    for file in [song(6_000), song(12_000)] {
+        for seed in (1..80).step_by(2) {
+            was = was.min(line(&file, before, Way::Joined, BOXES, seed).least);
+            let i = line(&file, before, Way::Is, BOXES, seed);
+            is = is.min(i.least);
+            let ready = i.ready.expect("prepared at the join");
+            assert!(ready > 25.0, "ready only {ready:.1} s before the join");
+        }
+    }
+    assert!(was < 10_000, "the old way left {was} us at the least");
+    assert!(is > 15_000, "{is} us left");
 }

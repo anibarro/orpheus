@@ -711,16 +711,19 @@ const K_SERVE: usize = K_JOB + media::JOB_KINDS;
 /// (`Ahead::finding`), with a need of its own: 30 to 42 ms on the player,
 /// where those after it take 8 to 18.
 const K_FIND: usize = K_SERVE + media::REQ_KINDS;
-const KINDS: usize = K_FIND + 1;
+/// The way to the next look's place through the FAT (`Ring::far`): steps of
+/// one card command, which say nothing about a look.
+const K_WAY: usize = K_FIND + 1;
+const KINDS: usize = K_WAY + 1;
 
 /// Needs (µs) until measured: guesses on the high side (a kind runs only
 /// at a headroom that covers its need, so too low a guess costs an
 /// underrun, too high one a later answer; the first pieces measure it).
 const SEED_US: [u32; KINDS] = [
-    // read-ahead open, head (one 2-KiB read), library step, art, battery
-    // log, step log
+    // read-ahead open, head (one 8-KiB read and what is made of it; never
+    // less, `piece_end`), library step, art, battery log, step log
     12_000,
-    10_000,
+    20_000,
     6_000,
     15_000,
     20_000,
@@ -795,8 +798,9 @@ const SEED_US: [u32; KINDS] = [
     // the Sequencer's list and deletions: a folder read, a file's head
     #[cfg(feature = "seq")]
     25_000,
-    // the first look into the file read ahead
+    // the first look into the file read ahead, and the way to the others
     30_000,
+    10_000,
 ];
 
 /// The chore kinds' measured needs (zeros: the seeds stand until measured;
@@ -894,7 +898,13 @@ fn piece_end(kind: usize, starved: bool) {
     let s = critical_section::with(|cs| {
         let p = PIECE.borrow(cs).take()?;
         let s = p.end(now);
-        COSTS.borrow(cs).borrow_mut().observe_piece(kind, s.unit, seed, p.worked(io));
+        let mut costs = COSTS.borrow(cs).borrow_mut();
+        costs.observe_piece(kind, s.unit, seed, p.worked(io));
+        if kind == K_PREP {
+            // The looks of a song are not alike: the first into its boxes
+            // took 11 ms, the next one 42, let in on that (2026-12-31).
+            costs.at_least(kind, seed);
+        }
         if kind == K_BINDEX {
             let mut a = ASIDE.borrow(cs).get();
             a.ran(now_ms(), s.unit);
@@ -920,6 +930,7 @@ fn kind_name(kind: usize) -> (&'static str, &'static str) {
         K_PF => ("pf", ""),
         K_PREP => ("prep", ""),
         K_FIND => ("prep:", "find"),
+        K_WAY => ("prep:", "way"),
         K_LIB => ("lib", ""),
         K_ART => ("art", ""),
         K_DRAIN => ("drain", ""),
@@ -1106,6 +1117,8 @@ pub(crate) struct Ring {
     /// What `prepare` has found out of `next_file`'s clusters: its handle is
     /// a copy each time.
     run: orpheus_fs::Run,
+    /// The next look's place is still to be found in the FAT.
+    far: bool,
     /// The queue's generation when it was opened (`Server::queue_gen`).
     queue_gen: u32,
 }
@@ -2127,6 +2140,7 @@ async fn prefetch(vol: &mut Volume<'static, Card>, ring: &mut Ring, srv: &Server
         ring.next = Some(Next { item, track, ext, ext_len, title });
         ring.ahead.begin();
         ring.run = orpheus_fs::Run::NONE;
+        ring.far = false;
         ring.queue_gen = srv.queue_gen();
     }
 }
@@ -2140,7 +2154,7 @@ fn inspect_head(ahead: &mut orpheus_codecs::ahead::Ahead, buf: &[u8], len: u64, 
 /// Probe and inspect the file read ahead from its own head (read into
 /// `buf`, free arena memory; a copy of its handle, so the ring's reading is
 /// untouched), while the current file plays: at the hand-over only the
-/// decoder opens. One look of up to 8 KiB a chore, and as many steps of the
+/// decoder opens. One look of up to 8 KiB a chore, or as many steps of the
 /// way there as its budget allows (`piece_left`); a stream that needs too
 /// many looks is left to the hand-over (`Ahead`).
 async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8]) {
@@ -2154,6 +2168,10 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
     f.go_on(ring.run);
     look(vol, &mut ring.ahead, &mut f, buf, ext, false).await;
     ring.run = f.run();
+    ring.far = ring.ahead.next_read().is_some_and(|at| {
+        f.set_position(at);
+        vol.far(&f)
+    });
     // An MP4's sound may start far behind its tables: read on from there.
     if let Some(p) = ring.ahead.ready()
         && let Some(mut next) = ring.s.next_source()
@@ -2184,6 +2202,8 @@ async fn look(
         // One sector of the FAT a step: the tables of a long MP4 lie at its
         // end, and the way there was up to 29 card commands in one.
         let got = match vol.read_near(f, buf, 1).await {
+            // There: the data is a chore of its own, with all of its budget.
+            Ok(None) if !all && !vol.far(f) => break,
             Ok(None) => continue,
             Ok(Some(n)) => n,
             Err(_) => 0,
@@ -2831,7 +2851,13 @@ fn to_prepare(ring: &Ring, request: bool) -> Option<usize> {
     if request && ring.s.file_left().is_some_and(|l| l > chore::AHEAD_BYTES) {
         return None;
     }
-    Some(if ring.ahead.finding() { K_FIND } else { K_PREP })
+    Some(if ring.ahead.finding() {
+        K_FIND
+    } else if ring.far {
+        K_WAY
+    } else {
+        K_PREP
+    })
 }
 
 /// The first chore due, if `chore::decide` lets it run now (`ROOMY`); the
@@ -5308,6 +5334,7 @@ pub async fn audio() {
         shown: None,
         ahead: orpheus_codecs::ahead::Ahead::new(),
         run: orpheus_fs::Run::NONE,
+        far: false,
         queue_gen: 0,
     };
     loop {

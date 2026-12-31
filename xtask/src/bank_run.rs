@@ -36,7 +36,7 @@ const PYTHON: &str = "ORPHEUS_UNICORN_PYTHON";
 /// of the host's own versions (`bankrun.py`, `functions`).
 const REAL: [(&str, &str); 5] = [
     ("games_crc32", "orpheus_games::save::crc32"),
-    ("pictures_ycc", "orpheus_img::jpeg::ycc"),
+    ("pictures_probe", "orpheus_img::probe"),
     ("books_name_hash", "orpheus_books::zip::name_hash"),
     ("auth_sha1_update", "sha1::Sha1 as digest::Update>::update"),
     ("system_sha256_update", "sha2::Sha256 as digest::Update>::update"),

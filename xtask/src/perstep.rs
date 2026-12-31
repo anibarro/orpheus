@@ -53,7 +53,7 @@ const NEAR: usize = 8;
 const LOST: usize = 3;
 
 /// Constants are told apart in pieces of this many bytes, each known by the
-/// first bytes read from it.
+/// bytes most often read from it ([`Piece`]).
 const PIECE: u64 = 128;
 const KNOWN_BY: usize = 16;
 
@@ -63,6 +63,8 @@ pub struct Rules {
     pub budget: Vec<Budget>,
     #[serde(default)]
     pub over: Vec<Over>,
+    #[serde(default)]
+    pub chance: Vec<Chance>,
     pub run: Vec<Run>,
     #[serde(default)]
     pub rename: Vec<Rename>,
@@ -76,6 +78,17 @@ pub struct Budget {
     /// Patterns (`*`).
     pub kinds: Vec<String>,
     pub loads: u32,
+}
+
+/// A function called often that has no place yet, known: only for as long as
+/// it stays on these lines.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chance {
+    pub function: String,
+    /// First and last physical line.
+    pub lines: [u32; 2],
+    pub reason: String,
 }
 
 /// A kind that cannot keep its budget.
@@ -571,7 +584,7 @@ pub fn check(elf: &Path, layout: &Layout) -> Result<Vec<String>> {
     let (rules, traces, image) = (rules()?, traces()?, Image::load(elf)?);
     let mut out = problems(&rules, &traces, &image, &layout.features);
     let fixed: Vec<(u32, u32)> = layout.clusters.iter().map(|c| (c.va, c.va + c.bytes)).collect();
-    out.extend(unplaced(&traces, &places(&traces, &rules, &image).0, &fixed));
+    out.extend(unplaced(&traces, &places(&traces, &rules, &image).0, &fixed, &rules.chance));
     Ok(out)
 }
 
@@ -579,8 +592,12 @@ pub fn check(elf: &Path, layout: &Layout) -> Result<Vec<String>> {
 /// without one, any link may put it on the line of its caller.
 const CALLED_OFTEN: u32 = 100;
 
-/// The functions called often that lie in no cluster and no bank.
-fn unplaced(t: &Traces, place: &[Place], fixed: &[(u32, u32)]) -> Vec<String> {
+/// The functions called often that lie in no cluster and no bank, but for
+/// those of `chance` on the lines it names. An entry whose function has a
+/// place is an error.
+fn unplaced(t: &Traces, place: &[Place], fixed: &[(u32, u32)], chance: &[Chance]) -> Vec<String> {
+    let placed = |a: u32| fixed.iter().any(|&(from, to)| (from..to).contains(&a));
+    let on = |a: u32, size: u32| [a / 1024 % 32, (a + size.max(1) - 1) / 1024 % 32];
     let mut most: BTreeMap<usize, (u32, &Step)> = BTreeMap::new();
     for s in &t.step {
         let mut calls: BTreeMap<usize, u32> = BTreeMap::new();
@@ -599,20 +616,33 @@ fn unplaced(t: &Traces, place: &[Place], fixed: &[(u32, u32)]) -> Vec<String> {
         }
     }
     let window = orpheus_pager::CODE_WIN_END - 0x10_0000..orpheus_pager::FAR;
-    most.into_iter()
+    let mut out: Vec<String> = most
+        .into_iter()
         .filter(|(f, (n, _))| *n > CALLED_OFTEN && !t.names[*f].starts_with('='))
         .filter_map(|(f, (n, s))| match &place[f] {
-            Place::At(a, size, _)
-                if window.contains(a) && !fixed.iter().any(|&(from, to)| (from..to).contains(a)) =>
-            {
+            Place::At(a, size, _) if window.contains(a) && !placed(*a) => {
+                let known = chance.iter().find(|c| c.function == t.names[f]);
+                if known.is_some_and(|c| c.lines == on(*a, *size)) {
+                    return None;
+                }
+                let moved = known.map_or(String::new(), |c| {
+                    format!(" (moved from lines {:?} of its [[chance]] to {:?})", c.lines, on(*a, *size))
+                });
                 Some(format!(
-                    "per step ({}, {}): {} ({size} B) runs {n} times and has no place: into a cluster of hot.toml, clear of what calls it",
+                    "per step ({}, {}): {} ({size} B) runs {n} times and has no place: into a cluster of hot.toml, clear of what calls it{moved}",
                     s.run, s.kind, t.names[f]
                 ))
             }
             _ => None,
         })
-        .collect()
+        .collect();
+    for c in chance {
+        let f = t.names.iter().position(|n| *n == c.function);
+        if f.is_some_and(|f| matches!(&place[f], Place::At(a, ..) if placed(*a))) {
+            out.push(format!("per step: [[chance]] {} has a place: the entry is not needed", c.function));
+        }
+    }
+    out
 }
 
 /// Visits of one step, and of a run: (number, kind, visits).
@@ -674,6 +704,24 @@ fn alternating(visits: &[u32]) -> HashMap<(u32, u32), u32> {
     out
 }
 
+/// What was read of a piece of the constants: how often at which offset. The
+/// host's linker has other neighbours in a piece than the player's: known by
+/// what is read most, a table is not taken for the text it follows.
+#[derive(Default)]
+struct Piece(BTreeMap<u64, u32>);
+
+impl Piece {
+    fn read(&mut self, at: u64) {
+        *self.0.entry(at).or_default() += 1;
+    }
+
+    fn name(&self, ro: &[u8]) -> String {
+        let most = self.0.iter().max_by_key(|&(at, n)| (n, std::cmp::Reverse(at)));
+        let o = most.map_or(0, |x| *x.0 as usize);
+        constant(ro.get(o..o + KNOWN_BY).unwrap_or_default())
+    }
+}
+
 /// A host binary.
 struct Host {
     /// Address, size, name.
@@ -729,7 +777,7 @@ fn trace(
         .context("run valgrind (package `valgrind`)")?;
     let pid = child.id();
     // Of a function by its number, of a piece of the constants by its own.
-    let (mut index, mut pieces) = (HashMap::<usize, u32>::new(), HashMap::<u64, u32>::new());
+    let (mut index, mut pieces) = (HashMap::<usize, u32>::new(), BTreeMap::<u64, (u32, Piece)>::new());
     let mut number: HashMap<String, u32> = names.iter().cloned().zip(0..).collect();
     let mut name = |n: String| {
         *number.entry(n).or_insert_with_key(|n| {
@@ -780,10 +828,12 @@ fn trace(
         let Some(c) = &mut cur else { continue };
         if read {
             let Some(o) = a.checked_sub(ro.0).filter(|&o| o < ro.1.len() as u64) else { continue };
-            let n = *pieces.entry(o / PIECE).or_insert_with(|| {
-                let o = o as usize;
-                name(constant(ro.1.get(o..o + KNOWN_BY).unwrap_or_default()))
-            });
+            // Its name when all its reads are known.
+            let (n, piece) = pieces
+                .entry(o / PIECE)
+                .or_insert_with(|| (name(format!("piece {}", o / PIECE)), Piece::default()));
+            piece.read(o);
+            let n = *n;
             if last != n * PARTS {
                 c.push(n * PARTS);
                 last = n * PARTS;
@@ -804,6 +854,12 @@ fn trace(
     }
     if !child.wait()?.success() {
         bail!("{} {args:?}: {text}", exe.display());
+    }
+    let named: HashMap<u32, u32> = pieces.values().map(|(n, p)| (*n, name(p.name(&ro.1)))).collect();
+    for v in steps.iter_mut().flatten() {
+        if let Some(n) = named.get(&(*v / PARTS)) {
+            *v = n * PARTS + *v % PARTS;
+        }
     }
     let said = std::fs::read_to_string(&said)?;
     let said: Vec<(u32, &str)> = said
@@ -891,6 +947,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     }
     for o in &rules.over {
         log(&format!("  over: {}, {} loads: {}", o.kind, o.loads, o.reason));
+    }
+    for c in &rules.chance {
+        log(&format!("  by chance: {} on lines {:?}: {}", c.function, c.lines, c.reason));
     }
     if let Some(p) = args.value("places") {
         // For trying out an order without a link.
@@ -997,6 +1056,25 @@ mod tests {
     use super::*;
 
     type F = (&'static str, u32, u32);
+
+    /// 2026-12-31: a piece of the constants was known by what was read from
+    /// it first. The host had a table of the inflater behind the end of a
+    /// file name, the player has them apart: an image with `remote`,
+    /// `otp-entry` and `usb-audio` failed with 369 loads because the name
+    /// lay on the line of another table.
+    #[test]
+    fn regress_a_table_was_taken_for_the_text_before_it() {
+        let mut ro = b"library.bin/.orpheus/tmp".to_vec();
+        ro.extend(100..160);
+        let mut p = Piece::default();
+        for at in 0..24 {
+            p.read(at);
+        }
+        for i in 0..90 {
+            p.read(24 + 8 * (i % 3));
+        }
+        assert_eq!(p.name(&ro), constant(&ro[24..40]));
+    }
 
     fn image(f: &[F]) -> Image {
         let func = |x: &F| Func { addr: x.1, size: x.2, ..Func::default() };
@@ -1128,13 +1206,27 @@ mod tests {
     fn regress_a_function_called_often_had_no_place() {
         let t = one(&["a", "b", "=00"], (0..303).map(|i| (i % 3) * PARTS).collect());
         let p = [at(0x20_0000, 64), at(0x20_8000, 64), at(0x30_0000, 1)];
-        let e = unplaced(&t, &p, &[(0x20_0000, 0x20_0400)]);
+        let e = unplaced(&t, &p, &[(0x20_0000, 0x20_0400)], &[]);
         assert!(e.len() == 1 && e[0].contains("b (64 B) runs 101 times"), "{e:?}");
-        assert!(unplaced(&t, &p, &[(0x20_0000, 0x20_9000)]).is_empty());
+        assert!(unplaced(&t, &p, &[(0x20_0000, 0x20_9000)], &[]).is_empty());
         // In a bank, or resident.
-        assert!(unplaced(&t, &[at(0x40_0000, 64), at(0x10_0000, 64), at(0x30_0000, 1)], &[]).is_empty());
+        assert!(unplaced(&t, &[at(0x40_0000, 64), at(0x10_0000, 64), at(0x30_0000, 1)], &[], &[]).is_empty());
         let few = one(&["a", "b"], (0..200).map(|i| (i % 2) * PARTS).collect());
-        assert!(unplaced(&few, &p, &[]).is_empty());
+        assert!(unplaced(&few, &p, &[], &[]).is_empty());
+    }
+
+    /// Known without a place: on its lines only, and no longer than needed.
+    #[test]
+    fn a_place_by_chance_holds_while_it_does_not_move() {
+        let t = one(&["a", "b", "=00"], (0..303).map(|i| (i % 3) * PARTS).collect());
+        let known = |lines| [Chance { function: "b".into(), lines, reason: "test".into() }];
+        let p = [at(0x20_0000, 64), at(0x20_8400, 1016), at(0x30_0000, 1)];
+        let a = [(0x20_0000, 0x20_0400)];
+        assert!(unplaced(&t, &p, &a, &known([1, 1])).is_empty());
+        let e = unplaced(&t, &p, &a, &known([2, 2]));
+        assert!(e.len() == 1 && e[0].contains("moved from lines [2, 2]"), "{e:?}");
+        let e = unplaced(&t, &p, &[(0x20_0000, 0x20_9000)], &known([1, 1]));
+        assert!(e.len() == 1 && e[0].contains("the entry is not needed"), "{e:?}");
     }
 
     #[test]

@@ -650,13 +650,13 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     pub fn dirty_sectors(&self) -> usize {
         self.cache.dirty_count()
     }
-    /// Access the device (for raw-LBA work through [`Volume::extents`]).
-    /// Call [`Volume::flush`] before and [`Volume::invalidate_cached`] after
-    /// writing sectors the cache may hold.
+    /// The device has held others up for long ([`BlockDevice::waited_for`]).
     pub fn waited_for(&self) -> bool {
         self.dev.waited_for()
     }
-    /// The device.
+    /// Access the device (for raw-LBA work through [`Volume::extents`]).
+    /// Call [`Volume::flush`] before and [`Volume::invalidate_cached`] after
+    /// writing sectors the cache may hold.
     pub fn device(&mut self) -> &mut D {
         &mut self.dev
     }

@@ -83,6 +83,10 @@ pub struct ExtSort {
     run_start: u32,
     run_items: u32,
     group: bool,
+    /// Suspended since the last item: the heads read before are gone, and
+    /// [`ExtSort::load`] reads them all in one step (a sort suspended after
+    /// every step gets on too).
+    whole: bool,
     kg: u8,
     slots: [Slot; SORT_MAX_K],
 }
@@ -138,6 +142,7 @@ impl ExtSort {
             run_start: 0,
             run_items: 0,
             group: false,
+            whole: false,
             kg: 0,
             slots: [Slot { fpos: 0, fend: 0, bs: 0, be: 0, live: false }; SORT_MAX_K],
         }
@@ -442,7 +447,7 @@ impl ExtSort {
             if self.slots[i].live {
                 self.load_head(store, scratch, i)?;
             }
-            if self.slots[i].fpos != from && store.tired() {
+            if !self.whole && self.slots[i].fpos != from && store.tired() {
                 return Ok(false);
             }
         }
@@ -466,6 +471,7 @@ impl ExtSort {
                 self.load_head(store, scratch, i)?;
             }
         }
+        self.whole = false;
         let b = slot_size(usable(scratch), kg);
         let ins = &scratch[OUT..];
         let mut best: Option<usize> = None;
@@ -674,6 +680,7 @@ impl ExtSort {
                 }
             }
             Phase::Merge | Phase::Drain => {
+                self.whole = true;
                 if self.phase == Phase::Merge && self.group {
                     self.flush_out(store, scratch)?;
                 }

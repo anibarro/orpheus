@@ -116,6 +116,10 @@ pub struct Suspended {
     run_items: u32,
     // Merge group.
     group: bool,
+    /// Suspended since the last item: the heads read before are gone, and
+    /// all are read in one step (a build suspended after every step gets on
+    /// too).
+    whole: bool,
     kg: u8,
     slots: [Slot; MAX_K],
     // Final output.
@@ -328,6 +332,7 @@ impl<'s> Builder<'s> {
             run_start: 0,
             run_items: 0,
             group: false,
+            whole: false,
             kg: 0,
             slots: [Slot::default(); MAX_K],
             written: 0,
@@ -424,6 +429,7 @@ impl<'s> Builder<'s> {
                 self.end_final(store)?;
             }
             Phase::Merge => {
+                self.st.whole = true;
                 self.flush_out(store)?;
                 self.flush_letters(store)?;
                 for s in &mut self.st.slots[..usize::from(self.st.kg)] {
@@ -815,11 +821,12 @@ impl<'s> Builder<'s> {
                 if self.st.slots[i].live {
                     self.load_head(store, i)?;
                 }
-                if self.st.slots[i].fpos != from && store.tired() {
+                if !self.st.whole && self.st.slots[i].fpos != from && store.tired() {
                     // (Up to twelve reads at the start of a pass.)
                     return Ok(Progress::Merging { pass: self.st.pass, runs_left: self.st.runs_left });
                 }
             }
+            self.st.whole = false;
             let len = usable(self.scratch);
             let b = slot_size(len, kg);
             let ins = &self.scratch[OUT..];

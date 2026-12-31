@@ -51,8 +51,8 @@ versions. [OPEN: the released files themselves were tried on … (date).]
   kHz are not yet tried. What is too much for the player is skipped with a
   message.
 - Songs that belong together follow each other without a gap: measured between
-  Apple Lossless songs and from FLAC, MP3 and `.m4a` into `.m4a`. [OPEN: the
-  other formats, on the released files.]
+  Apple Lossless songs, from FLAC, MP3 and `.m4a` into `.m4a`, and between
+  songs of the same format for FLAC, MP3, AAC, Ogg Vorbis and Opus.
 - A music library by artist, album, song and genre, made by the player itself.
   Folders work without it.
 - A queue that you can change, shuffle, repeat, A–B repeat, bookmarks, a sleep
@@ -143,7 +143,6 @@ by itself after some seconds.
   memory than the player gives. The program `ffmpeg` writes such files at 88.2
   and 96 kHz. The program `flac` makes a file that fits, without loss:
   `flac -o new.flac old.flac`. [OPEN: what the player shows for such a file.]
-- Between songs: [OPEN: `.aac` files, Vorbis and Opus on the released files.]
 - After a change to a song of another format, Now Playing can go on showing
   the format of the song before ("Opus, 48 kHz" beside a Vorbis song). The
   title, the times and the sound are right. [OPEN: what corrects it.]

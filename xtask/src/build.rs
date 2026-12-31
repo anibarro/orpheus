@@ -121,8 +121,120 @@ pub fn cmd_build(args: &mut Args) -> Result<String> {
     Ok(format!("{out}; payloads {} ok", PAYLOADS.len()))
 }
 
-/// The ymon RAM payloads (`fw/payloads/`).
-pub const PAYLOADS: [&str; 1] = ["payload-norprog"];
+/// The RAM payloads (`fw/payloads/`): the NOR programmer under ymon, and
+/// the reader and the two writers the boot ROM starts itself.
+pub const PAYLOADS: [&str; 6] = [
+    "payload-monitor",
+    "payload-norprog",
+    "payload-norread",
+    "payload-norwrite",
+    "payload-norwrite0",
+    "payload-ramtest",
+];
+
+/// A payload the boot ROM starts, checked against its place in RAM.
+fn rom_payload(name: &str) -> Result<Vec<u8>> {
+    use orpheus_proto::{monitor, norread, norwrite};
+    let p = build_fw(name, name, true, None)?;
+    let (at, end) = match name {
+        "payload-monitor" => (monitor::BASE, monitor::LOAD_END),
+        "payload-norread" => (norread::LOAD, norread::ARGS),
+        _ => (norwrite::LOAD, norwrite::LOAD_END),
+    };
+    if p.load_addr != at || p.load_addr as usize + p.size > end as usize {
+        bail!("{name} lies at {:#x}+{:#x}", p.load_addr, p.size);
+    }
+    Ok(std::fs::read(&p.bin)?)
+}
+
+/// Stage 1 as the boot record sector 0 gets.
+pub fn stage1() -> Result<Vec<u8>> {
+    let b = build_fw("stage1", "stage1", true, None)?;
+    if b.load_addr != orpheus_proto::bootrec::RUN {
+        bail!("stage 1 links at {:#x}", b.load_addr);
+    }
+    let rec = orpheus_proto::bootrec::pack(&std::fs::read(&b.bin)?).context("stage 1 does not fit")?;
+    Ok(rec.to_vec())
+}
+
+/// Stage 2's whole 1 KiB record with its sum.
+pub fn stage2() -> Result<Vec<u8>> {
+    let b = build_fw("stage2", "stage2", true, None)?;
+    if b.load_addr != orpheus_proto::layout::STAGE2_LOAD {
+        bail!("stage 2 links at {:#x}, expected 0x102400", b.load_addr);
+    }
+    let rec = orpheus_proto::bootrec::seal_stage2(&std::fs::read(&b.bin)?)
+        .with_context(|| format!("stage 2 image invalid ({} bytes)", b.size))?;
+    Ok(rec.to_vec())
+}
+
+/// `install-files`: everything an install needs besides the firmware, all
+/// built from this repository, in `target/orpheus/install/`.
+pub fn cmd_install_files(_args: &mut Args) -> Result<String> {
+    let dir = out_dir().join("install");
+    std::fs::create_dir_all(&dir)?;
+    let mut out = String::from("ok,");
+    for (name, data) in [
+        ("monitor.bin", rom_payload("payload-monitor")?),
+        ("norread.bin", rom_payload("payload-norread")?),
+        ("norwrite.bin", rom_payload("payload-norwrite")?),
+        ("norwrite0.bin", rom_payload("payload-norwrite0")?),
+        ("ramtest.bin", rom_payload("payload-ramtest")?),
+        ("stage1.bin", stage1()?),
+        ("stage2.bin", stage2()?),
+    ] {
+        std::fs::write(dir.join(name), &data)?;
+        out += &format!(" {name} {} B", data.len());
+    }
+    Ok(format!("{out} in {}", dir.display()))
+}
+
+/// `boot-emu`: run those very files on an emulated Cortex-M4 with a
+/// simulated flash chip (`tests/boot/emu.py`; needs `pip install unicorn`).
+pub fn cmd_boot_emu(args: &mut Args) -> Result<String> {
+    cmd_install_files(args)?;
+    let mut c = std::process::Command::new("python3");
+    run(c.arg(root().join("tests/boot/emu.py")).arg(out_dir().join("install")))?;
+    Ok("ok".into())
+}
+
+/// The backup program and the memory test (`orpheus-ramtest`), each with the
+/// code it loads inside, static for a musl target
+/// (`--target aarch64-unknown-linux-musl`: a Raspberry Pi).
+pub fn cmd_backup_tool(args: &mut Args) -> Result<String> {
+    let size = rom_payload("payload-norread")?.len();
+    cmd_install_files(args)?;
+    let files = out_dir().join("install");
+    let mut c = cargo();
+    c.current_dir(root()).args(["build", "--release", "--package", "orpheus-backup"]);
+    c.args(["--config", "profile.release.strip=true"]).env("ORPHEUS_NORREAD", files.join("norread.bin"));
+    c.env("ORPHEUS_MONITOR", files.join("monitor.bin")).env("ORPHEUS_NORWRITE", files.join("norwrite.bin"));
+    c.env("ORPHEUS_RAMTEST", files.join("ramtest.bin")).env("ORPHEUS_STAGE1", files.join("stage1.bin"));
+    c.env("ORPHEUS_STAGE2", files.join("stage2.bin")).env("ORPHEUS_NORWRITE0", files.join("norwrite0.bin"));
+    let target = args.value("target");
+    let mut dir = root().join("target");
+    if let Some(t) = &target {
+        c.args(["--target", t]);
+        dir.push(t);
+        if t.ends_with("-musl") {
+            c.env(format!("CARGO_TARGET_{}_LINKER", t.to_uppercase().replace('-', "_")), "rust-lld");
+        }
+    }
+    run(&mut c)?;
+    let suffix = target.map_or(String::new(), |t| format!("-{t}"));
+    let out = out_dir().join(format!("orpheus-backup{suffix}"));
+    for name in [
+        "orpheus-backup",
+        "orpheus-ramtest",
+        "orpheus-recovery",
+        "orpheus-writetest",
+        "orpheus-boottest",
+        "orpheus-usbinfo",
+    ] {
+        std::fs::copy(dir.join("release").join(name), out_dir().join(format!("{name}{suffix}")))?;
+    }
+    Ok(format!("ok, {} (reader {size} bytes)", out.display()))
+}
 
 pub fn cmd_bringup(args: &mut Args) -> Result<String> {
     let release = !args.flag("debug");

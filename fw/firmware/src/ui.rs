@@ -378,7 +378,13 @@ impl Ui {
                 // Settings › USB › Read-only card (VER-13).
                 crate::usbdev::MSC_READ_ONLY
                     .store(services::usb_card_read_only(&*self.fw), core::sync::atomic::Ordering::Relaxed);
-                crate::usbdev::MODE.signal(p);
+                // Charge only when nothing else is presented changes nothing:
+                // the link is not dropped for it.
+                if p != crate::usbdev::Personality::Dev
+                    || crate::usbdev::CURRENT.load(core::sync::atomic::Ordering::Relaxed) != 0
+                {
+                    crate::usbdev::MODE.signal(p);
+                }
             }
             match a {
                 Action::Storage(orpheus_apps::services::StorageRequest::RebuildLibrary) => {
@@ -636,6 +642,31 @@ pub static DEV_CHANNEL: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 /// can never take it away (VER-13).
 fn dev_channel_held() -> bool {
     session_on() || test_look_on() || atj2157_hal::persist::test_request().is_some()
+}
+
+/// A computer came or went (05 §6.5, `orpheus_usb::connect`): the question
+/// or the setting's choice; the card back when the cable was pulled.
+#[inline(never)]
+fn usb_connection(ui: &mut Ui, c: &mut orpheus_usb::connect::Connect) {
+    use orpheus_usb::connect::{Event as Link, Presents, Sample};
+    let s = Sample {
+        now_ms: now().0 as u32,
+        cable: state::snapshot().cable,
+        setups: atj2157_hal::usb::SETUPS.load(core::sync::atomic::Ordering::Relaxed),
+        presents: match crate::usbdev::CURRENT.load(core::sync::atomic::Ordering::Relaxed) {
+            0 => Presents::Nothing,
+            crate::usbdev::CURRENT_CARD_READER => Presents::Card,
+            _ => Presents::Other,
+        },
+        test: dev_channel_held(),
+    };
+    let Some(e) = c.step(s) else { return };
+    if e == (Link::Gone { take_card: true }) {
+        crate::usbdev::MODE.signal(crate::usbdev::Personality::Dev);
+    }
+    let host = e == Link::Computer;
+    let r = ui.shell.event(&mut *ui.fw, Event::Service(ServiceEvent::Usb { host }), now());
+    ui.handle(r);
 }
 
 /// UI loop counters for STATS: iterations, microseconds of work, rows
@@ -1264,7 +1295,7 @@ pub async fn ui() {
     let fb = fb.as_mut_slice();
     ui.draw(fb).await;
     publish_top(ui);
-    let mut last_cable = state::snapshot().cable;
+    let mut connect = orpheus_usb::connect::Connect::new();
     // Auto-off / low-battery timers (ms since boot).
     let mut last_key_ms = now().0;
     let mut low_since = 0u64;
@@ -1322,15 +1353,10 @@ pub async fn ui() {
                     Event::Service(ServiceEvent::Battery { percent: s.percent, charging: s.charge_active() });
                 let r = ui.shell.event(&mut *ui.fw, ev, now());
                 ui.handle(r);
-                if s.cable != last_cable {
-                    last_cable = s.cable;
-                    let r =
-                        ui.shell.event(&mut *ui.fw, Event::Service(ServiceEvent::Usb { host: false }), now());
-                    ui.handle(r);
-                }
             }
             Either4::Third(()) => {}
         }
+        usb_connection(ui, &mut connect);
         // VER-7: the test look switched: every screen reloads and redraws.
         if test_look_on() != seen_look {
             seen_look = !seen_look;

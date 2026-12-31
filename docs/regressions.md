@@ -16,6 +16,17 @@ then passed with it).
 
 | Bug | Date | Fix | Test or check | Status |
 |---|---|---|---|---|
+| A rebuild of the site deleted a prepared release (it kept another folder) | 12-30 | WEB-3 | `xtask::release::regress_a_site_rebuild_keeps_the_release_the_page_loads` | new |
+| A real stock chip was not recognised as stock (scrambled boot record) | 12-30 | WEB-3 | `orpheus_host::flows::regress_a_real_stock_chip_is_recognised` | new |
+| A backup was refused once the original firmware had started again (it writes above 0x7E0000) | 12-30 | WEB-3 | `orpheus_host::flows::regress_a_backup_is_good_after_the_original_firmware_ran` | new |
+| The RAM monitor's restart did nothing (SYSRESETREQ is ignored) | 12-30 | WEB-3 | `xtask boot-emu` `monitor_restart` | new |
+| The web page lost the player after the first payload of our own (it left the bus) | 12-30 | WEB-3 | `orpheus_host::flows::regress_the_web_page_keeps_its_connection`; `xtask boot-emu` `monitor_*`; `orpheus-ramtest` on a player | new |
+| An install cut inside a boot sector's last page could not be resumed | 12-30 | WEB-3 | `orpheus_host::flows::regress_an_install_cut_inside_the_boot_sector_resumes` | new |
+| The "computer connected" question never came and "When connected" did nothing (File transfer out of reach) | 12-30 | USB-W1 | `orpheus_usb::connect::regress_a_computer_was_never_announced`; on the player: plug into a computer | new |
+| A cable pulled during File transfer would have kept the card from the player | 12-31 | USB-W1 | `orpheus_usb::connect::regress_a_pulled_cable_kept_the_card` | new |
+| The Install page called a good update failed: it asked for the build before the player had restarted | 12-31 | WEB-3 | `tests/web/install.mjs` "regress: the old build before the restart is no failure" | new |
+| The question stayed open after the cable was pulled | 12-31 | USB-W1 | `sim/tests/apps.rs::regress_the_usb_question_outlived_the_cable` | new |
+| First install accepted another player's backup | 12-30 | WEB-3 | `orpheus_host::flows::regress_first_install_refuses_another_players_backup` | new |
 | USB-W1: SETUP read not drop-safe, EP0 deaf until a restart | 11-24 | `c7b46d7c` | `orpheus-usb/tests/ep0_model.rs::regress_usb_w1_setup_read_is_drop_safe`; `dev usb-cancel` | covered (the model's `Before` flavour is the unfixed driver) |
 | USB-W1: an overtaken transfer's status landed on the next one (PEEK stall) | 11-24 | `c7b46d7c` | `ep0_model.rs::regress_usb_w1_overtaken_transfer_is_given_up` | covered (`Before`) |
 | USB-W1: a bus reset did not re-arm EP0 | 11-24 | `c7b46d7c` | `ep0_model.rs::regress_usb_w1_bus_reset_re_arms_ep0` | covered |

@@ -187,6 +187,11 @@ by itself after some seconds.
 #### Files and card
 
 - A folder that is new to the player is not sorted while a song is loaded.
+- "Play folder" in the menu plays the folder that is open, not the one under
+  the cursor. If the open one has no songs of its own, nothing plays and the
+  queue is empty. Open the folder first.
+- Right after much was written to an old, slow card, a song can take up to 3
+  seconds to start, and the screen stands still for up to 2 of them.
 - Deleting a long file frees its space over some seconds, beside music over a
   minute or more. Switched off before that, the space stays taken until a computer checks the card.
 

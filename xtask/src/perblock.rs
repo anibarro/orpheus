@@ -59,6 +59,11 @@ pub struct Rules {
     /// Runs per block, but may share its lines.
     #[serde(default)]
     pub share: Vec<Rare>,
+    /// What the loops of the sound's code call ([`crate::loops`]).
+    #[serde(default)]
+    pub loops: crate::loops::Loops,
+    #[serde(default)]
+    pub once: Vec<crate::loops::Once>,
 }
 
 /// A run on the host.
@@ -273,9 +278,18 @@ fn read<T: for<'a> Deserialize<'a>>(name: &str) -> Result<T> {
     toml::from_str(&t).with_context(|| format!("parse {}", p.display()))
 }
 
+/// What the loops call has a place ([`crate::loops`]).
+fn loops(rules: &Rules, elf: &Path, layout: &Layout) -> Result<Vec<String>> {
+    let rare: Vec<&str> = rules.rare.iter().map(|r| r.function.as_str()).collect();
+    crate::loops::check(elf, layout, &rules.loops, &rules.once, &rare)
+}
+
 /// For `xtask stack --check`.
-pub fn check(an: &Analysis, layout: &Layout) -> Result<Vec<String>> {
-    Ok(problems(&read("rules.toml")?, &read("counted.toml")?, &functions(an), &layout.clusters))
+pub fn check(an: &Analysis, elf: &Path, layout: &Layout) -> Result<Vec<String>> {
+    let rules: Rules = read("rules.toml")?;
+    let mut out = problems(&rules, &read("counted.toml")?, &functions(an), &layout.clusters);
+    out.extend(loops(&rules, elf, layout)?);
+    Ok(out)
 }
 
 /// Calls and own instructions of each function.
@@ -389,11 +403,22 @@ pub(crate) fn build_example(package: &str, example: &str) -> Result<std::path::P
 /// `cargo xtask per-block [--update] [--bin NAME | --elf FILE]`.
 pub fn cmd(args: &mut Args) -> Result<String> {
     let update = args.flag("update");
+    let only_loops = args.flag("loops");
     let (elf, map) = stack::artefact_paths(args)?;
+    if only_loops {
+        // Of any image: it needs no map.
+        let (r, layout): (Rules, _) =
+            (read("rules.toml")?, Layout::load(&elf.with_file_name("layout.json"))?);
+        let e = loops(&r, &elf, &layout)?;
+        if !e.is_empty() {
+            bail!("{}", e.join("; "));
+        }
+        return Ok("what the loops of the sound's code call has a place".into());
+    }
     let an = stack::load(&elf, &map)?;
     let layout = Layout::load(&elf.with_file_name("layout.json"))?;
     if !update {
-        let e = check(&an, &layout)?;
+        let e = check(&an, &elf, &layout)?;
         if !e.is_empty() {
             bail!("{}", e.join("; "));
         }
@@ -403,6 +428,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             if let Some(why) = why {
                 log(&format!("  anywhere: {n}: {why}"));
             }
+        }
+        for x in &r.once {
+            log(&format!("  once: {}: {}", x.function, x.reason));
         }
         for (what, list) in [("rare", &r.rare), ("shares", &r.share)] {
             for x in list {

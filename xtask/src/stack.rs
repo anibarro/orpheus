@@ -1256,7 +1256,7 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     if layout.exists() {
         let layout = crate::pagelink::Layout::load(&layout)?;
         errors.extend(crate::pagelink::decoder_overlaps(&layout));
-        errors.extend(crate::perblock::check(&an, &layout)?);
+        errors.extend(crate::perblock::check(&an, &elf, &layout)?);
         errors.extend(crate::perstep::check(&elf, &layout)?);
     }
     if check {

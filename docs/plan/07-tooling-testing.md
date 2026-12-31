@@ -822,6 +822,16 @@ driver exists because it is much faster than reboot cycles.
   in `fits_with` may take none of their lines; a test compares the
   `at_lines` of hot.toml
   (`hot_toml_lines_beside_the_playback_are_clear`).
+* **Loop check** (part of the per-block check, `xtask/src/loops.rs`; PG-4,
+  2026-12-31). It needs no list of what runs: from the image's own code it
+  reads the loops of every function in a cluster, and of the other functions
+  of the sound's modules, and asks that what they call, also through
+  functions that have a place, is in a cluster. Outside the clusters it is
+  enough that nothing in the loop shares a line. What is called there but
+  runs rarely is a `[[once]]` in `tests/per-block/rules.toml`, with the
+  reason. Not in it: calls through pointers, and the loops of futures but
+  for those that `[loops] futures` names. `cargo xtask per-block --loops
+  --elf FILE` checks any image that has its `layout.json` beside it.
 * **Per-block check** (`xtask per-block`, part of `xtask stack --check`;
   PG-4). `tests/per-block/counted.toml` lists the functions each of 30 cases
   runs per block: every codec and mode, the DSP chain, two speeds, two

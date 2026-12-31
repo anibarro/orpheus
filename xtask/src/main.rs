@@ -20,6 +20,7 @@ mod hot;
 mod jackmeas;
 mod linkgraph;
 mod linkmap;
+mod loops;
 mod meas;
 mod metrics;
 mod ofw;

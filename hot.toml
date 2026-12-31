@@ -263,6 +263,9 @@ symbols = [
     "firmware::audio::note_as",
     # The chores' decision: every codec block, every synth outer loop.
     "orpheus_audio::chore::decide",
+    # Every frame while a sound fades in (`Feeder::run`). In no cluster until
+    # 2026-12-31 (`per-block`, its loops).
+    "orpheus_audio::pcm::Edge>::risen",
 ]
 
 # Every codec block (the rest of the block path; `play-pcm` above): the
@@ -1066,6 +1069,8 @@ symbols = [
     "orpheus_codec_aac::math::dct4",
     "<orpheus_codec_aac::Adts>::*",
     "<core::iter::adapters::zip::Zip<core::slice::iter::ChunksExactMut<f32>, core::slice::iter::ChunksExactMut<f32>> as core::iter::adapters::zip::ZipImpl<core::slice::iter::ChunksExactMut<f32>, core::slice::iter::ChunksExactMut<f32>>>::new",
+    # A window backwards, from `channel::shape` (2026-12-31).
+    "<core::iter::adapters::rev::Rev<core::slice::iter::IterMut<f32>> as *>::fold::<*orpheus_codec_aac::channel::shape*",
 ]
 
 # The small functions of every block and every wake-up, whatever the codec

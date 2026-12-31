@@ -415,6 +415,37 @@ the faster JPEG code took `ycc` into its caller, so the emulator now runs
 opened and a folder added beside music, no underrun (`lread` is about 20 ms
 of line loads at 180 us each).
 
+### The last round, with the books and the recorder (next-image 4b3aed64)
+
+All runs traced anew (the books' steps are cut differently now, `rec-room` is
+new). One search moved four sets at once: `dir-read`, `make-entry`, the
+`first` lists of the banks `lists` and `books`; it started from the books
+worker's order. `make-entry` also holds `memrchr` and what makes room ahead
+of a recording. Literals are in the search's model now, so it is within a few
+loads of the check for most kinds.
+
+| Kind | Before | Now | Lines of code | Limit |
+|---|---|---|---|---|
+| `bconv`, an EPUB | 120 | 82 | 62 | 92 (was 110) |
+| `bconv`, a text | 141 | 48 | 44 | the same |
+| `bscan` | 218 | 65 | 56 | 75 (was 88) |
+| `bindex` | 59 | 56 | 52 | 60 (was 70) |
+| `bwrite` | 60 | 57 | 53 | 60 |
+| `room` | 23 | 9 | 9 | 60 |
+| `lread` | 123 | 100 | 56 | 120 |
+| `lfolder` | 114 | 88 | 51 | 100 |
+
+("Before": the new traces on 4b3aed64 with the books worker's order.) Joins:
+58 at most. Room for code 46,572 B, 5 common pages free, resident 60,744 B,
+slot 1,925,120 B, all as before the round to 30 B.
+
+After the merge of dcd80ea6 and c44e07bd the same limits hold (the figures of
+the table to one load). The Vorbis decoder no longer has a `header_packets`,
+so `check-resident` failed there: `open-tables` holds `load_setup` in its
+place, and the run `vorbis` is traced anew. Room 46,230 B, 5 pages free, slot
+1,933,312 B (one page of constants more, not from the places), stack margin
+9,172 B.
+
 ### The ten largest resident items that no interrupt or fault reaches
 
 From the relocations of the image (`needed` is what the vectors, the RT
@@ -521,6 +552,12 @@ targets, ASan, coverage, the browser build. Nothing ran on a player.
 
 ## Open questions
 
+* After the release image, a package of its own (lead, 2026-12-30): the four
+  `.data` statics of the list above out of the image. `.bss` is at 141,980 of
+  147,456 B, so 13.8 KB more there breaks its budget although the RAM taken
+  stays the same: `budgets.toml` then gets one figure, `.data` + `.bss` +
+  resident code (the RAM taken before the stack), with the measured numbers
+  in the same commit, not a higher limit for `.bss`.
 * What makes room for `jack` and `ir`: the remote's parsers and screens into a
   bank (32 KB of common code), then one more common page and about 100 B of
   resident memory. Photos and the authenticator's text entry come first.

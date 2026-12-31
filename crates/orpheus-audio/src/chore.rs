@@ -176,6 +176,30 @@ pub struct Ask {
     pub busy_us: u32,
 }
 
+/// The player is asked for the next track when this much of the current
+/// file is still to be read: ≈ 2 s of FLAC, 6 s of MP3 at 320 kbit/s; a
+/// shorter file at once, which for a queue's first track is before the DAC
+/// starts. Behind this mark nothing goes before its preparation.
+pub const AHEAD_BYTES: u64 = 256 * 1024;
+/// And when this much of its sound is left (ms, at the usual speed), if its
+/// length is known ([`ahead_by_time`]). An M4A is prepared in 6 to 10
+/// looks, and a kind of chore that starves gets one in [`STARVE_US`]: 20 s
+/// (2026-12-31: at 256 KiB three of three joins into a long M4A found it
+/// half prepared, opened it in 150 ms and lost sound).
+pub const AHEAD_MS: u64 = 40_000;
+/// But not in a track's first seconds (ms): they stay free of card work,
+/// and a short song's first sound does not wait for it.
+pub const AHEAD_AFTER_MS: u64 = 3_000;
+
+/// Whether the next track is asked for by the time that is left: frame
+/// `pos` of `frames` at `rate` plays; `stretched`: at another speed, up to
+/// twice the usual.
+#[must_use]
+pub fn ahead_by_time(rate: u64, frames: Option<u64>, pos: u64, stretched: bool) -> bool {
+    let left = if stretched { 2 * AHEAD_MS } else { AHEAD_MS };
+    frames.is_some_and(|n| n.saturating_sub(pos) <= left * rate / 1000 && pos >= AHEAD_AFTER_MS * rate / 1000)
+}
+
 /// Whether books card work goes before the piece of a job (a listing, an
 /// Up next title, a playlist's step) when both may wait. A listing is short
 /// and goes first. A playlist's work (`long`: a folder of thousands of
@@ -570,6 +594,19 @@ mod tests {
         // Unlimited: always.
         let mut p = Piece::UNLIMITED;
         assert!(p.left(5) && p.left(1 << 31) && !p.end(7).over);
+    }
+
+    #[test]
+    fn the_next_track_is_asked_for_by_the_time_left() {
+        let at = |s: u64, x2| ahead_by_time(44_100, Some(200 * 44_100), s * 44_100, x2);
+        assert!(!at(159, false) && at(160, false) && at(200, false) && at(300, false));
+        // Twice as fast: 40 s of the listener's time.
+        assert!(!at(119, true) && at(120, true));
+        // Not in the first seconds, however short; not without a length.
+        let short = |s: u64| ahead_by_time(44_100, Some(20 * 44_100), s * 44_100, false);
+        assert!(!short(0) && !short(2) && short(3));
+        assert!(!ahead_by_time(44_100, None, u64::MAX, false));
+        assert!(!ahead_by_time(0, None, 0, true));
     }
 
     /// The soak's `job:rows 37/36 ms u31`: 31 ms of work before the first

@@ -1,0 +1,201 @@
+//! Is the song read ahead prepared when the join comes? The whole time
+//! line: when the next track is asked for, the chores' rule with the needs
+//! they learn, the looks into the file (`Ahead`) on a card as the player's,
+//! and what each takes. The times are the player's (2026-12-31, 48b5ca9e);
+//! the code's own cost is a figure here, not measured.
+
+use orpheus_audio::chore::{self, Ask, Costs, Piece, Verdict};
+use orpheus_codec_conformance::mp4gen::Mp4;
+use orpheus_codec_conformance::rng::Rng;
+use orpheus_codecs::ahead::Ahead;
+use orpheus_fs::host::{RamDisk, TimedDisk, block_on};
+use orpheus_fs::{CacheSlot, File, FsKind, MountOptions, OpenMode, Run, Volume};
+
+const RATE: u32 = 44_100;
+/// Frames of 1.5 halves of the PCM ring (`ROOMY` in the firmware).
+const ROOMY: i32 = 2_304;
+
+/// What is played before the join: bytes per second and seconds.
+#[derive(Clone, Copy, Debug)]
+struct Before {
+    bytes_s: u64,
+    s: u64,
+    stretched: bool,
+}
+
+/// How the firmware goes about it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// Image 8a4c4e5b: asked for 256 KiB before the end, one kind of chore,
+    /// a new handle for each look.
+    Was,
+    /// Today's.
+    Is,
+}
+
+#[derive(Debug, Default)]
+struct Went {
+    /// Seconds before the join at which it was ready (`None`: it was not).
+    ready: Option<f64>,
+    looks: u32,
+    /// Chores after which the DAC had less than 10 ms.
+    pressed: u32,
+    /// Chores that outlasted what the DAC had: the first look (36 ms, and
+    /// one card command in 40 takes 25 ms here), and any other.
+    lost_first: u32,
+    lost: u32,
+}
+
+fn song(packets: usize) -> Vec<u8> {
+    let samples = (0..packets).map(|i| vec![0x21; 180 + i % 60]).collect();
+    Mp4 { samples, moov_first: false, ..Mp4::default() }.write()
+}
+
+/// The time line of the last seconds of `before`, block by block.
+fn line(file: &[u8], before: Before, way: Way, seed: u64) -> Went {
+    // The player's card: 1.9 GB, FAT32, clusters of 16 KiB.
+    let mut d = RamDisk::new(1_200 * 2048);
+    let mut buf = vec![[0u8; 512]; 64];
+    let made = block_on(orpheus_fs::format::format(&mut d, Some(FsKind::Fat32), 7, &mut buf)).unwrap();
+    assert_eq!(made.cluster_bytes, 16_384);
+    let mut cache = vec![CacheSlot::EMPTY; 8];
+    let disk = TimedDisk::new(d, TimedDisk::<RamDisk>::FAST_US);
+    let mut vol = block_on(Volume::mount(disk, &mut cache, MountOptions::default())).unwrap();
+    for (name, data) in [("/a.m4a", file), ("/b", &[1; 65_536][..])] {
+        let mut f = block_on(vol.open(name, OpenMode::Create)).unwrap();
+        block_on(vol.write(&mut f, data)).unwrap();
+        block_on(vol.close(f)).unwrap();
+    }
+    let next: File = block_on(vol.open("/a.m4a", OpenMode::Read)).unwrap();
+    let mut other = block_on(vol.open("/b", OpenMode::Read)).unwrap();
+
+    let mut rng = Rng::new(seed);
+    let mut ahead = Ahead::new();
+    ahead.begin();
+    let (mut run, mut costs) = (Run::NONE, Costs::<2>::new());
+    let mut went = Went::default();
+    let end = before.s * 1_000_000;
+    let speed = if before.stretched { 2 } else { 1 };
+    let (mut now, mut since, mut asked) = (0u64, None, false);
+    let mut window = vec![0u8; 8192];
+    while now < end {
+        // A block of 1,024 frames.
+        now += 23_220 / speed;
+        let left_bytes = (end - now.min(end)) * before.bytes_s / 1_000_000;
+        asked |= left_bytes <= chore::AHEAD_BYTES
+            || way == Way::Is
+                && chore::ahead_by_time(
+                    RATE.into(),
+                    Some(end * u64::from(RATE) / 1_000_000),
+                    now * u64::from(RATE) / 1_000_000,
+                    before.stretched,
+                );
+        if !asked || ahead.next_read().is_none() {
+            continue;
+        }
+        let kind = usize::from(way == Way::Is && ahead.finding());
+        let seed_us = [10_000, 30_000][kind];
+        let since_us = *since.get_or_insert(now);
+        // What the DAC has after a block: 48 to 57 ms (the budgets in the
+        // player's log are 26 to 33 ms and more).
+        let head_us = 48_000 + rng.below(9_000) as i64;
+        let verdict = chore::decide(&Ask {
+            head: (head_us * i64::from(RATE) / 1_000_000) as i32,
+            rate: RATE,
+            roomy: ROOMY,
+            need_us: costs.need(kind, seed_us),
+            waited_us: ((now - since_us) / speed) as u32,
+            dec_us: 3_500,
+            busy_us: 0,
+        });
+        let budget = match verdict {
+            Verdict::Wait => continue,
+            Verdict::Run { budget_us } | Verdict::Starved { budget_us } => budget_us,
+        };
+        since = None;
+        // The music's own reads had the volume's cache since the last one.
+        for i in 0..8 {
+            other.set_position(i * 1_024);
+            block_on(vol.read(&mut other, &mut [0; 32])).unwrap();
+        }
+        let mut t = 0u32;
+        let first = ahead.finding();
+        let mut piece = Piece::new(0, budget, costs.need(kind, seed_us));
+        while let Some(at) = ahead.next_read() {
+            if !piece.left(t) {
+                break;
+            }
+            let finding = ahead.finding();
+            let mut f = next.clone();
+            f.set_position(at);
+            let c = vol.device().commands;
+            let got = if way == Way::Is {
+                f.go_on(run);
+                f.set_position(at);
+                let got = block_on(vol.read_near(&mut f, &mut window, 1)).unwrap();
+                run = f.run();
+                got
+            } else {
+                Some(block_on(vol.read_exact_or_eof(&mut f, &mut window)).unwrap())
+            };
+            for _ in c..vol.device().commands {
+                t += if rng.below(40) == 0 { 25_000 } else { 2_000 };
+            }
+            let Some(n) = got else { continue };
+            // (The first look: 36 ms in all. Those after it: 8 to 18.)
+            t += if finding { 34_000 } else { 6_000 + rng.below(10_000) as u32 };
+            went.looks += 1;
+            ahead.window(&window[..n], file.len() as u64, Some(b"m4a"));
+            if way == Way::Is {
+                break;
+            }
+        }
+        costs.observe_piece(kind, piece.end(t).unit, seed_us, true);
+        let rest = head_us - i64::from(t);
+        went.pressed += u32::from(rest < 10_000);
+        *(if first { &mut went.lost_first } else { &mut went.lost }) += u32::from(rest < 0);
+        now += u64::from(t);
+        if ahead.next_read().is_none() && now < end {
+            assert!(ahead.ready().is_some() && ahead.start().is_some());
+            went.ready = Some((end - now) as f64 / 1e6);
+        }
+    }
+    went
+}
+
+/// Bug (the player, 48b5ca9e, 2026-12-31): 3 of 3 joins into a 90-minute
+/// M4A opened it in 144 to 154 ms and lost sound, and so did the chores
+/// that prepared it. The next song was asked for 256 KiB before the end, 2
+/// to 8 s of FLAC; its first look (36 ms) set the need of all others above
+/// what the PCM ring can hide, so each of them waited 2 s; and an M4A needs
+/// 7 to 10. An ordinary song of 4 minutes was no better off.
+#[test]
+fn regress_an_m4a_was_half_prepared_at_the_join() {
+    // 13 s, 4 minutes, 90 minutes (as many packets as the player's file).
+    let songs = [("short", song(600)), ("4 minutes", song(10_300)), ("90 minutes", song(63_282))];
+    let flac = Before { bytes_s: 110_000, s: 240, stretched: false };
+    let cases = [
+        ("the player's test", Before { bytes_s: 30_750, s: 12, stretched: false }),
+        ("after a FLAC", flac),
+        ("after a FLAC, at 2x", Before { stretched: true, ..flac }),
+        ("after an MP3", Before { bytes_s: 40_000, s: 200, stretched: false }),
+    ];
+    let mut first = 0;
+    for (what, file) in &songs {
+        for (name, before) in cases {
+            for seed in 1..=10 {
+                let (was, is) = (line(file, before, Way::Was, seed), line(file, before, Way::Is, seed));
+                assert_eq!(is.lost, 0, "{what}, {name}: a look took longer than the DAC had");
+                assert!(is.pressed <= 1, "{what}, {name}: {is:?}");
+                first += is.lost_first;
+                if before.s > 60 {
+                    assert!(was.ready.is_none(), "{what}, {name}: the old way was in time: {was:?}");
+                    let ready = is.ready.expect("prepared at the join");
+                    assert!(ready > 20.0, "{what}, {name}: ready only {ready:.1} s before the join");
+                }
+            }
+        }
+    }
+    // The first look is one piece still: a card that stops in it is heard.
+    assert!(first <= 12, "{first} of 120");
+}

@@ -107,6 +107,14 @@ impl Ahead {
         self.frames
     }
 
+    /// The format is still looked for: what the next window costs has little
+    /// to do with what those after it cost (code used once a song, a whole
+    /// header taken apart).
+    #[must_use]
+    pub fn finding(&self) -> bool {
+        matches!(self.state, State::Probe)
+    }
+
     /// Offset of the next window to read; `None`: ready, or given up.
     #[must_use]
     pub fn next_read(&self) -> Option<u64> {

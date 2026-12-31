@@ -2361,6 +2361,12 @@ impl Server {
         self.publish();
     }
 
+    /// The queue's generation: another one after an edit, and after files on
+    /// the card changed.
+    pub(crate) fn queue_gen(&self) -> u32 {
+        self.qgen
+    }
+
     /// A file is deleted: what the queue calls by its entry alone (added
     /// since the last save) gets its name, or a new file in its place would
     /// play for it.

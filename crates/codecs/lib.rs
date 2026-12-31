@@ -277,6 +277,13 @@ impl AnyDecoder<'_> {
         each!(self, d => d.decode(src))
     }
 
+    /// Frames decoded and not handed out yet ([`Decoder::ready`]).
+    #[inline(always)]
+    #[must_use]
+    pub fn ready(&self) -> usize {
+        each!(self, d => d.ready())
+    }
+
     /// Reposition to sample frame `frame` ([`Decoder::seek`]).
     pub fn seek(&mut self, src: &mut dyn SeekSource, frame: u64) -> Result<SeekStep, DecodeError> {
         each!(self, d => d.seek(src, frame))

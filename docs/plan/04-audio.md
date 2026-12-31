@@ -33,6 +33,11 @@ card ─► stream ring ─► demux ─► decoder ─► [DSP stages] ─► P
   the wrap). It refills when the ring is below half, in bursts, and reads
   ahead across the track boundary into the next file of the queue (a boundary
   record in a side queue tells the decoder where one stream ends).
+  FLAC and ALAC decode a whole block in one call and hand it out 256 frames
+  at a time; while such frames are left (`Decoder::ready`) the refill waits
+  until the DAC has a half (32 ms at 48 kHz) ahead of it, so that it never
+  follows the decoder's long call directly (`orpheus_audio::refill`,
+  FLAC-BLK).
 * **`audio::decode`** (RT executor) loop: wait for PCM-ring space; ask the
   decoder for one frame; run enabled DSP stages; push. If the decoder answers
   `NeedData(n)`, wait until the ring holds `n` bytes (or end of stream) and

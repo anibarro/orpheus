@@ -621,6 +621,11 @@ impl<'a> Decoder<'a> for FlacDecoder<'a> {
         }
     }
 
+    #[inline(always)]
+    fn ready(&self) -> usize {
+        self.block - self.cursor
+    }
+
     fn seek(&mut self, src: &mut dyn SeekSource, frame: u64) -> Result<SeekStep, DecodeError> {
         if let Some(n) = self.metadata(src) {
             return Ok(SeekStep::NeedData(n));

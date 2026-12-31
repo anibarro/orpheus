@@ -49,14 +49,19 @@ player's own data: keep it, and never post or send it.</p>
 <section id="inst-first-way" aria-labelledby="inst-h-first">
 <h2 id="inst-h-first">First install</h2>
 <p class="inst-when" data-needs="adfu">Needs the player in <a href="#recovery-mode">recovery mode</a>, and the backup above.</p>
-<p>Replaces the original firmware with Orpheus. <b>Read this first:</b></p>
+<p>Replaces the original firmware with Orpheus. Your music on the card stays.
+The way back is <i>Restore</i> below, with your backup. <b>Read this first:</b></p>
 <ul>
-<li><b>Orpheus is experimental.</b> State on 2026-12-30: it runs every day
+<!-- OPEN (0.1.0): the sentence on tested players. Fill in after our boot stages have run: which players, first install, start from switched off, update, restore. -->
+<li><b>Orpheus is experimental</b>, and there is no warranty: you use it at
+your own risk. State on 2026-12-31: it runs every day
 on one player, the project's own, installed with other tools. On a second
 player the steps of this page were tried one by one and undone again. A
 complete first install from this page has not been done on a real player.</li>
 <li><b>In the worst case the player stays dark until its case is opened</b>
 and it is repaired inside (<a href="#is-it-safe">why</a>).</li>
+<li><b>Not every part has been tried on a player.</b> The
+<a href="changelog.html">release notes</a> say which, and list the known issues.</li>
 <li><b>Charge the battery fully</b>, use a cable that sits firmly, and keep
 the computer from sleeping.</li>
 <li><b>Do not unplug</b> before the page says that it is done. If it

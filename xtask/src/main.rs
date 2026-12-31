@@ -44,6 +44,7 @@ mod test;
 mod thumb;
 mod tts;
 mod util;
+mod verreport;
 #[cfg(test)]
 mod waits;
 mod wasm;
@@ -198,6 +199,9 @@ usage: cargo xtask <command> [options]
                                    ignored, device checks); --check fails on an error,
                                    --strict also on a reviewed exclusion (alias:
                                    `settings coverage`)
+  verify-report [FILE]             the inventory tables of the verification report
+                                   (docs/verification/, VER-11) made anew from the
+                                   files in the tree
   tts-lexicon [--check] [--budget BYTES]
                                    the speech engine's exception lexicon from CMUdict
                                    and Gutenberg word counts (TTS-1): src/lexicon.bin,
@@ -254,6 +258,7 @@ fn main() -> ExitCode {
         "jack-measure" => jackmeas::cmd(&mut args),
         "meas" => meas::cmd(&mut args),
         "settings-matrix" => settings_matrix::cmd(&mut args),
+        "verify-report" => verreport::cmd(&mut args),
         // `settings coverage` is the same report (VER-13).
         "settings" if args.next_positional().as_deref() == Some("coverage") => {
             settings_matrix::cmd(&mut args)

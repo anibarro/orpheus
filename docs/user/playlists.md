@@ -17,7 +17,7 @@ the card is shown dimmed and passed over.
 * **Add to playlist…** offers your lists and *New playlist*: type its name
   and hold OK, or only hold OK for "Playlist 1" and so on.
 * **Rename…** (menu on a list) gives it another name. The Favourites keep
-  theirs. New, not yet checked on the player.
+  theirs. Tested on the player with the project's tools; a list made on a computer is not yet tried.
 * **Remove from list** takes a song off a playlist. The song stays on the
   card.
 * The player keeps its lists in the folder **`/Playlists`** on the card.

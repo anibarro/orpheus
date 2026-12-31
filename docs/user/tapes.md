@@ -56,6 +56,7 @@ search** (how far around the station's announcement a gap is looked for).
 ## What has been tested
 
 Taping has been tested on the computer (synthetic programmes with gaps,
-crossfades, talk and jingles; a scripted station in the simulator) but
-not yet on the player (user check 42 in
-[USER-CHECKS.md](../USER-CHECKS.md)).
+crossfades, talk and jingles; a scripted station in the simulator) and
+runs on the player. Nobody has listened to whether the songs are cut in the
+right places (user check 42 in [USER-CHECKS.md](../USER-CHECKS.md)). On an old,
+slow memory card a tape loses sound.

@@ -975,7 +975,13 @@ bins = ["firmware"]
 symbols = [
     "firmware::audio::speech::wait::*",
     "firmware::audio::speech::alone",
+    # Called for every frame, also when it counts nothing. In no cluster
+    # until 2026-12-31: 344 B more before it put it from line 2 onto line 3,
+    # the mixer's (`speech_frame`, `input`), and every frame loaded both
+    # lines: 5,460 lines/s at 288 MHz, the voice at a sixth of its speed.
+    "firmware::speech::tap",
     "firmware::audio::speech::clear_ahead",
+    "firmware::audio::speech::tap_played",
     "<firmware::audio::PcmOut>::start",
     # Once a phone, an utterance, a stop.
     "<orpheus_tts::speak::Synth>::finalize",

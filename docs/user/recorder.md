@@ -26,7 +26,7 @@ not keep up, "N dropped" appears instead; WAV files mark the gaps.
 
 Recordings are always saved, also when the card fills up ("Card full ·
 recording saved"); a note names the file and counts the gaps, if the card was
-too slow and sound is missing ("Saved · Gaps: 2"). Starting a recording stops
+too slow and sound is missing ("Saved · Gaps: 2 · try ADPCM"). Starting a recording stops
 the music; music or a USB function started meanwhile asks "Stop recording?"
 first. See also [keys](keys.md).
 
@@ -67,8 +67,8 @@ while the clock is not set; FLAC files end in `.flac`, Speex files in `.spx`.
 Before 2 GB (6 hours of WAV at High) the recording goes on in a new file,
 without a gap. A sudden power loss costs about the last 10 seconds.
 
-Old or slow cards can cause gaps; the player says so. WAV ADPCM bridges the
-longest pauses.
+Slow cards can cause gaps. **WAV ADPCM** bridges pauses of 1.2 seconds, WAV in
+stereo 0.3.
 
 ## Recordings
 

@@ -10,7 +10,9 @@ Install page says so.
    `[0.1.0] - YYYY-MM-DD`. It must start with a paragraph of at most 256
    bytes: the player shows it before an update. The version stands in the
    manifests of the workspace and of `fw`. On the Install page, bring *State
-   on …* and the list under *First install* up to date. Commit.
+   on …* and the list under *First install* up to date. No open place
+   may be left: `grep -rn "OPEN" CHANGELOG.md site/pages docs/user/install.md`
+   finds nothing. Commit.
 2. **Build.** On that clean commit:
 
    ```sh

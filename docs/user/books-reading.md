@@ -42,8 +42,8 @@ are counted.
 ## Read aloud
 
 The player reads the book to you in its English voice, from the top of
-the page on, or from where it stopped if that is on the page. New: in the
-player's firmware, **not yet tried on the player** (user check 48 in
+the page on, or from where it stopped if that is on the page. Tested
+on the player; nobody has listened to a chapter yet (user check 48 in
 [USER-CHECKS.md](../USER-CHECKS.md)).
 
 Start it with **Read aloud** in the reader menu or at the end of the Menu

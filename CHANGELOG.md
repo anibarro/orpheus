@@ -143,9 +143,6 @@ by itself after some seconds.
   memory than the player gives. The program `ffmpeg` writes such files at 88.2
   and 96 kHz. The program `flac` makes a file that fits, without loss:
   `flac -o new.flac old.flac`. [OPEN: what the player shows for such a file.]
-- After a change to a song of another format, Now Playing can go on showing
-  the format of the song before ("Opus, 48 kHz" beside a Vorbis song). The
-  title, the times and the sound are right. [OPEN: what corrects it.]
 - Browsing a large folder beside a 24-bit Apple Lossless song leaves little in
   reserve. Nothing was lost in 6 minutes of testing, but a very short gap is
   possible.

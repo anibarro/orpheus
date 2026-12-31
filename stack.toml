@@ -242,7 +242,15 @@ callers = [
     # from the arena (`tape::poll_at`), with their signals, select and
     # timer inlined.
     "firmware::tape::poll_at::<*",
+    # The capture's turn after a piece of room on the card.
+    "<orpheus_tape::io::Extract<*>>::put_sectors::<*",
 ]
+targets = ["embassy_executor::raw::waker::*"]
+
+# The same in the recorder's writer (without `voice-rec`).
+[[indirect]]
+callers = ["firmware::rec::record::{closure#0}"]
+optional = true
 targets = ["embassy_executor::raw::waker::*"]
 
 # The Sequencer's two halves wake each other (feature `seq`).

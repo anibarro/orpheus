@@ -522,6 +522,8 @@ pub fn tape_status() {
             .u(u64::from(s.lost_frames.load(Relaxed)))
             .s(t!(b" song_bytes="))
             .u(u64::from(s.written.load(Relaxed)))
+            .s(t!(b" dir="))
+            .s(orpheus_tape::name::RADIO_DIR.as_bytes())
             .s(t!(b" song="))
             .s(name.as_str().as_bytes());
     });
@@ -1475,7 +1477,7 @@ async fn record(
     let mut turn = Turn::new(s, fm_khz);
     let writer = async {
         let mut h = [0u8; MAX_HEADER];
-        let mut keep = Keep::new(bps, card_free, now_ms());
+        let mut keep = Keep::new(bps, card_free, vol.cluster_size(), now_ms());
         loop {
             let t = now_ms();
             #[cfg(feature = "card-trace")]
@@ -1505,7 +1507,7 @@ async fn record(
                 cell.borrow_mut().next_file(free);
                 #[cfg(feature = "card-trace")]
                 m.end("over", 0);
-                keep = Keep::new(bps, free.unwrap_or(0), now_ms());
+                keep = Keep::new(bps, free.unwrap_or(0), vol.cluster_size(), now_ms());
                 continue;
             }
             let (state, drained, soon) = {
@@ -1541,6 +1543,8 @@ async fn record(
                     0,
                 );
                 yoton_bsp::card::rest_beside(true).await;
+                // Finding room waits for nothing: the capture's turn.
+                embassy_futures::yield_now().await;
                 continue;
             }
             beside.now.set(ts!(b"wait"));

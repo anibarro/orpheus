@@ -14,6 +14,8 @@ use orpheus_rec::{Format, Params};
 
 /// The capture ring's half on the player.
 const HALF_BYTES: usize = 6 * 1024;
+/// Bytes of a cluster of an old 2 GB card.
+const CLUSTER: u32 = 16 << 10;
 
 #[derive(Clone, Copy)]
 struct Card {
@@ -38,7 +40,7 @@ fn gaps(p: Params, signal: Signal, card: Card, ring_bytes: usize) -> (u32, u32) 
     let mut ring = vec![0u8; ring_bytes];
     let mut s = Session::new(cfg, 1 << 30, vec![0i16; BUF_SAMPLES], vec![0u8; MAX_BLOCK_BYTES]);
     s.begin(0, &mut |at, b| ring[at..at + b.len()].copy_from_slice(b));
-    let mut keep = Keep::new(p.bytes_per_second(), 1 << 30, 0);
+    let mut keep = Keep::new(p.bytes_per_second(), 1 << 30, CLUSTER, 0);
     let ch = usize::from(p.channels);
     let mut half = vec![0i16; HALF_BYTES / 2];
     let half_us = (half.len() / ch) as u64 * 1_000_000 / u64::from(p.rate);

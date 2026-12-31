@@ -12,6 +12,7 @@ publish = false
 test-folder = []
 
 [dependencies]
+embassy-futures = "0.1"
 orpheus-apps = { path = "../orpheus-apps" }
 orpheus-fs = { path = "../orpheus-fs" }
 orpheus-library = { path = "../orpheus-library", default-features = false }

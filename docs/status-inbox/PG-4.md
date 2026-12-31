@@ -612,3 +612,40 @@ targets, ASan, coverage, the browser build. Nothing ran on a player.
 * **Next for the tracer**: an M4A with a cover; what the playing decoder
   evicts between two steps of a preparation (the player counted 334 to 502
   loads for ALAC over all steps, the trace of it alone has 69).
+
+### PG-4, 2026-12-31: one way round the playback loop, by hand, and traces of one look
+
+* **Traces made anew** on e97c8dfe: a step is one look at the next song
+  (`find`, `prepare`), with the calls the firmware makes for it
+  (`Volume::read_near` on a copy of the handle, `File::go_on`, `File::run`).
+* **`log_due`, asked after every block, had no place**: on line 31 with
+  `play_file`'s loop, two line loads a block in every format, in 48b5ca9e and
+  8a4c4e5b too. Now in `play-pcm`, and in the per-block check's list (the loop
+  check does not look into `play_file`, a future). Calculated, not measured:
+  FLAC hands out 256 frames a block, so up to 375 loads/s at 48 kHz.
+* **Open, after the release: `playlists::busy`** (through
+  `Server::has_job`) is asked after every block too, is `[cold]` and lies on
+  line 5. There it meets, two loads each time: `Decimator::process` above
+  48 kHz (every block, up to 750/s for FLAC at 96 kHz), the time stretch at
+  another speed, and once a packet or so Vorbis' `Reader::next`, ALAC's
+  `Track::next` and Speex. FLAC and MP3 up to 48 kHz at 1x: nothing. The cure
+  is a flag asked instead. A place on line 4 (`play-bits`) was built and
+  dropped: it cures all but Vorbis and Speex, which run line 4 as well, needs
+  two exceptions in the check and moves 352 functions instead of 197. The
+  per-block check does not list it yet.
+* **Read by hand for FLAC, the ordinary way round** (no chore, refill or
+  change): the audio task's poll and the futures down to `play_block`, the
+  half's wait and `Room`, the decoder's hand-out, `Feeder::run`, `after_block`,
+  `chore_due`, `reader_check`. Up to 48 kHz no other two
+  share a line. `on_dac_dma`,
+  `irq_dispatch`, `on_rt` and the wakers are resident.
+* **Not cured, small**: once per FLAC frame (12/s) the CRC tables `T8` and
+  `T16` take lines 0 and 1, of which `play_file`'s loop uses 0; once a second
+  `Server::feed` (19), `next_check` (29) and, when an A-B repeat jumps,
+  `Flow::of` (7); four times a second the `rt_beat` task (29); once a second
+  the turn's `rest_until` (14-15, FLAC's lines).
+* **Checks** (e97c8dfe with this): resident 60,896 B, bss 142,156 B, margin
+  8,212 B; size, check-resident, stack, per-step, per-block, bank-run static
+  and emulated, 327 xtask tests, fmt, clippy (xtask, conformance) pass. 197
+  functions lie on other lines, no cluster moved. Not run: the other workspace
+  tests, same-bytes, the site, anything on the player.

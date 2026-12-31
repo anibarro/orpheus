@@ -266,6 +266,9 @@ symbols = [
     # Every frame while a sound fades in (`Feeder::run`). In no cluster until
     # 2026-12-31 (`per-block`, its loops).
     "orpheus_audio::pcm::Edge>::risen",
+    # Asked after every block without a chore. In no cluster until 2026-12-31:
+    # on line 31 with `play_file`'s loop, two loads a block.
+    "firmware::audio::log_due",
 ]
 
 # Every codec block (the rest of the block path; `play-pcm` above): the

@@ -1,10 +1,15 @@
 //! The next file taken apart while the current one plays (04 §2.2): its
 //! format, the decoder's plan and, for an MP4, the walk over its boxes to
 //! the audio track. The file is read beside the stream ring, a window at a
-//! time; at the hand-over only the decoder opens.
+//! time; at the hand-over only the decoder opens. An Ogg file says its
+//! length at its end only: one more window there ([`orpheus_ogg::length`]).
 
+#[cfg(feature = "ogg")]
+use orpheus_audio::View;
 use orpheus_audio::mp4::Mp4Track;
 use orpheus_audio::{ByteSource, ContainerInfo, Format, Plan, Probe, WindowSource, probe};
+#[cfg(feature = "ogg")]
+use orpheus_ogg::length::{Found, Length, WINDOW};
 
 /// Windows read for the format (leading tags are skipped by offset), then
 /// for the boxes of an MP4.
@@ -43,6 +48,12 @@ enum State {
     /// The track is known, not the decoder's plan.
     #[cfg(feature = "mp4")]
     Track(Mp4Track, u64),
+    /// Ready but for an Ogg file's length (`None`: only that is wanted).
+    #[cfg(feature = "ogg")]
+    Tail(Option<Prepared>, Length),
+    /// Only the length of an Ogg file is wanted ([`Ahead::begin_length`]).
+    #[cfg(feature = "ogg")]
+    Head,
     Ready(Prepared, Option<Mp4Track>),
 }
 
@@ -55,16 +66,17 @@ pub struct Ahead {
     at: u64,
     reads: u8,
     state: State,
+    frames: Option<u64>,
 }
 
 impl Ahead {
     /// No file read ahead.
     #[must_use]
     pub const fn new() -> Self {
-        Self { at: 0, reads: 0, state: State::Idle }
+        Self { at: 0, reads: 0, state: State::Idle, frames: None }
     }
 
-    /// Forget what is known.
+    /// Forget what is known, but the length: the file may play already.
     pub fn clear(&mut self) {
         self.state = State::Idle;
     }
@@ -74,6 +86,21 @@ impl Ahead {
         self.at = 0;
         self.reads = 0;
         self.state = State::Probe;
+        self.frames = None;
+    }
+
+    /// Only the length of an Ogg file is wanted: the file is about to play.
+    #[cfg(feature = "ogg")]
+    pub fn begin_length(&mut self) {
+        self.begin();
+        self.state = State::Head;
+    }
+
+    /// The length found at an Ogg file's end, in samples per channel, until
+    /// the next file is begun (the decoder's `StreamInfo` does not have it).
+    #[must_use]
+    pub fn frames(&self) -> Option<u64> {
+        self.frames
     }
 
     /// Offset of the next window to read; `None`: ready, or given up.
@@ -90,6 +117,9 @@ impl Ahead {
     pub fn ready(&self) -> Option<Prepared> {
         match self.state {
             State::Ready(p, _) => Some(p),
+            // The length has come too late.
+            #[cfg(feature = "ogg")]
+            State::Tail(p, _) => p,
             _ => None,
         }
     }
@@ -116,6 +146,8 @@ impl Ahead {
             State::Boxes(..) => self.boxes(&src),
             #[cfg(feature = "mp4")]
             State::Track(t, start) => self.plan(&src, t, start),
+            #[cfg(feature = "ogg")]
+            State::Head | State::Tail(..) => return self.length(buf, len),
             _ => {}
         }
         // Too many reads, or a jump past the end: left to the hand-over.
@@ -140,6 +172,11 @@ impl Ahead {
                     let start = src.position();
                     let hint = ContainerInfo { format, ..ContainerInfo::default() };
                     self.state = match crate::inspect(format, &*src, &hint) {
+                        #[cfg(feature = "ogg")]
+                        Ok(plan) if matches!(format, Format::Ogg(_)) => {
+                            let p = Prepared { format, plan, start };
+                            return self.tail(Some(p), View::of(src), src.len().unwrap_or(0));
+                        }
                         Ok(plan) => State::Ready(Prepared { format, plan, start }, None),
                         Err(_) => State::Idle,
                     };
@@ -154,6 +191,35 @@ impl Ahead {
             }
         }
         self.state = State::Idle;
+    }
+
+    /// Look for the length of the Ogg file that starts with `head`.
+    #[cfg(feature = "ogg")]
+    #[inline(never)]
+    fn tail(&mut self, p: Option<Prepared>, head: View<'_>, len: u64) {
+        self.state = match (Length::new(head, len, WINDOW), p) {
+            (Some(l), p) => {
+                self.at = l.at();
+                State::Tail(p, l)
+            }
+            (None, Some(p)) => State::Ready(p, None),
+            (None, None) => State::Idle,
+        };
+    }
+
+    /// The first window of [`Ahead::begin_length`], or one at the end.
+    #[cfg(feature = "ogg")]
+    #[inline(never)]
+    fn length(&mut self, buf: &[u8], len: u64) {
+        let State::Tail(p, l) = &mut self.state else {
+            return self.tail(None, View::new(buf, &[]), len);
+        };
+        if let Found::Frames(n) = l.window(buf, len) {
+            self.frames = n;
+            self.state = p.map_or(State::Idle, |p| State::Ready(p, None));
+        } else {
+            self.at = l.at();
+        }
     }
 
     /// Walk on over the boxes in this window.

@@ -14,6 +14,7 @@ mp4 = []
 
 [dependencies]
 orpheus-audio = { path = "../orpheus-audio" }
+orpheus-ogg = { path = "../codecs/ogg" }
 
 [lints]
 workspace = true

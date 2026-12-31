@@ -2,7 +2,8 @@
 //! there: FLAC `STREAMINFO`, the MPEG Xing/Info/VBRI header (or the
 //! bitrate of a constant-rate stream), WAV `fmt `/`data`, AIFF `COMM`, the
 //! first WavPack block header, the Monkey's Audio header; for raw AAC (which
-//! says nowhere) an estimate from its first frames' size.
+//! says nowhere) an estimate from its first frames' size. (Ogg files say it
+//! at their end: [`crate::window`].)
 
 #[cfg(feature = "mp4")]
 use orpheus_audio::probe::AdtsHeader;
@@ -16,7 +17,7 @@ fn le32(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
-fn ms(frames: u64, rate: u32) -> Option<u32> {
+pub(crate) fn ms(frames: u64, rate: u32) -> Option<u32> {
     (rate != 0).then(|| (frames.saturating_mul(1000) / u64::from(rate)).min(u64::from(u32::MAX)) as u32)
 }
 

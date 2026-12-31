@@ -20,6 +20,7 @@
 //!   ones truncated and flagged), with stream selection by serial, chained
 //!   stream hand-over and gap detection; after a [`Bisect`] it resumes
 //!   exactly at the found page's granule position.
+//! * [`length::Length`]: the length of a file, from its last page.
 //!
 //! Pages up to [`CHECKED_PAGE`] bytes are CRC-checked before any of their
 //! bytes are used. Larger pages (up to 64 KiB; ffmpeg and opusenc write
@@ -40,6 +41,7 @@ extern crate std;
 use orpheus_audio::{ByteSource, View};
 
 pub mod assembled;
+pub mod length;
 pub mod ranges;
 mod seek;
 

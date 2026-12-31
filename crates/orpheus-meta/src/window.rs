@@ -9,10 +9,12 @@
 //! window holds, the file is treated as ending there: the parsers finish
 //! with what they have. The stream length (duration) is taken from the
 //! bytes after the leading tags when the format makes that cheap
-//! ([`crate::length::duration_ms`]).
+//! ([`crate::length::duration_ms`]); of an Ogg file only this is read, from its
+//! last page ([`orpheus_ogg::length`]).
 
 use orpheus_audio::probe::id3v2_len;
 use orpheus_audio::{ByteSource, Format, SeekSource, SourceError, View};
+use orpheus_ogg::length::{Found, Length, WINDOW};
 
 use crate::{MetaStep, Opts, TagReader, Tags};
 
@@ -192,6 +194,26 @@ impl Win<'_> {
     }
 }
 
+/// The playing time of an Ogg file: its start and its last page. The budget is for
+/// tags, of which none are read here: one read each for nearly every file,
+/// more only for a last page of up to 64 KiB (one second at 500 kbit/s).
+#[inline(never)]
+fn ogg_ms<R: ReadAt>(r: &mut Reader<'_, R>, len: u64, buf: &mut [u8]) -> Result<Option<u32>, R::Error> {
+    r.budget.bytes = r.budget.bytes.saturating_mul(6);
+    r.budget.reads = r.budget.reads.saturating_mul(2);
+    let window = buf.len().min(WINDOW);
+    let first = window.min(r.budget.first as usize).min(usize::try_from(len).unwrap_or(WINDOW));
+    let Some(got) = r.read(0, &mut buf[..first])? else { return Ok(None) };
+    let Some(mut l) = Length::new(View::new(&buf[..got], &[]), len, window) else { return Ok(None) };
+    loop {
+        let n = window.min(usize::try_from(len.saturating_sub(l.at())).unwrap_or(window));
+        let Some(got) = r.read(l.at(), &mut buf[..n])? else { return Ok(None) };
+        if let Found::Frames(f) = l.window(&buf[..got], len) {
+            return Ok(f.and_then(|f| crate::length::ms(f, l.rate())));
+        }
+    }
+}
+
 /// Read the tags of a file of `len` bytes into `tags` through `window`
 /// (≥ 4.5 KiB reads every unit the parsers may ask for at once; less
 /// cuts large picture headers short). Errors of `file` abort the read.
@@ -205,6 +227,11 @@ pub fn read_budgeted<R: ReadAt>(
     tags: &mut Tags,
 ) -> Result<ReadInfo, R::Error> {
     let mut r = Reader { file, budget, info: ReadInfo::default() };
+    if matches!(format, Format::Ogg(_)) {
+        // (Its tags are not read yet: nothing of them is cut.)
+        let duration_ms = ogg_ms(&mut r, len, window)?;
+        return Ok(ReadInfo { duration_ms, truncated: false, ..r.info });
+    }
     let mut w = Win { buf: window, start: 0, lo: 0, hi: 0, len, cut: false };
     let first = (budget.first as usize).min(w.buf.len());
     if !w.fill(&mut r, 1.min(len as usize), first)? && len > 0 {

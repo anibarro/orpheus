@@ -246,7 +246,7 @@ fn formats() {
         for ext in exts {
             let f = FileFormat::of(&format!("A.song.{ext}"));
             assert_eq!((f as u8, FileFormat::from_code(code)), (code, f), "{ext}");
-            let tags = matches!(code, 1..=5 | 9 | 10) || code == 8 && orpheus_meta::MP4;
+            let tags = matches!(code, 1..=7 | 9 | 10 | 13) || code == 8 && orpheus_meta::MP4;
             assert_eq!(f.tag_format().is_some(), tags, "{ext}");
         }
     }

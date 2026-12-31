@@ -85,6 +85,25 @@ pub trait Decoder {
 * Errors: a corrupt frame is skipped with a resync and counted; ten in a row
   end the track with a toast (05 §6.6).
 
+### 2.1b The length of an Ogg file (as built, OGG-LEN, 2026-12-30)
+
+Vorbis, Opus and Speex do not say their length at the start of the file, so
+the decoders' `StreamInfo::frames` stays `None`. `orpheus_ogg::length` takes it
+from the granule position of the file's last page, less the start (Opus'
+pre-skip; Speex: the first audio page's position less its packets). One 8 KiB
+window at the end finds it, more only for a last page longer than that (at
+most ten). It is read where nothing waits: beside the song before, as one more
+window of the preparation (`Ahead::frames`; if the join comes first, there is
+no length), and before a fresh start's first block (`ogg_length`: two reads).
+The library's scan reads the same two places and keeps the length.
+
+No length rather than a wrong one: the file must end with a whole page
+(checksum right, when it lies in one window) of the stream it starts with, on
+which a packet ends. Cut, damaged and chained files, files with something
+behind the last page and recordings that start late (cut out of a broadcast)
+have none. Behind a large cover the first audio page is not looked for: then a
+length that means less than 6 kbit/s is taken for such a late start.
+
 ### 2.2 Gapless, seek, resume
 
 * **Gapless**: `delay`/`padding` from the LAME/Xing tag, iTunSMPB, Vorbis and

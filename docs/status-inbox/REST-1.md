@@ -25,7 +25,7 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
   below 8 ms owed; then as long as owed, 0.1 s at most, ended as soon as
   thread mode sleeps. Not in a chore of playback (it has a budget).
   `audio::rest_or_work()`: the same, cut short by a request.
-* **Steps end after two write commands** (`Storage::tired`): nothing can rest
+* **Steps end after one write command** (`Storage::tired`; two until 2026-12-31, see the end): nothing can rest
   inside a synchronous card session, so its length is the longest stretch.
 * **The count**: `rest` answers `rest: held=<ms>/<card ms>/<job> sound=…`: the
   most owed outside and in loops of sound, the longest single command of the
@@ -54,9 +54,9 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
 | Thumbnail or cover into the cache | `pictures::store` | none, all at once | steps of 1 KiB, helper | 3 sectors: 2 / 600 ms; a new bucket's index (≤ 3 KiB) 7 sectors: 5 ms / 1.4 s |
 | Keeping the wallpaper | `photos::keep` | none, 32 KiB at once | steps of 1 KiB, helper | 3 sectors: 2 / 600 ms |
 | Wallpaper shown, thumbnails of a page | `photos::wallpaper`, `thumbs`, `build` | as long as worked | helper | reads only |
-| Library update, "Rebuild" | `library::slot` | as long as the step | helper, steps of two writes | 33 ms / 3.4 s |
-| Folder index in the background | `audio::build_slot` | as long as the step | the same | 19 ms / 2.2 s |
-| Folder index of up to 128 entries | `Server::browse` | none: 56 ms / 11.2 s | the same steps, before the listing shows | 10 ms / 1.8 s |
+| Library update, "Rebuild" | `library::slot` | as long as the step | helper, steps of a write | 19 ms / 0.6 s |
+| Folder index in the background | `audio::build_slot` | as long as the step | the same | 17 ms / 0.22 s |
+| Folder index of up to 128 entries | `Server::browse` | none: 56 ms / 11.2 s | the same steps, before the listing shows | 8 ms / 0.2 s |
 | Pausing either build | `suspend`, `pause_in` | none | in steps, helper | as above |
 | Abandoned build's files | `clean_orphan` | none, three removals at once | one each, helper | 3 writes: 2 / 600 ms |
 | Listing: focused row of a long folder | `publish_index` | none, all rows | 128 rows a time, helper | reads only |
@@ -80,12 +80,10 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
 
 ## What is left
 
-* On the slow card a library or index step is still up to 3.4 s (library) and 2.2 s (index): one scratch
-  file closed and another created (up to 17 single sectors, each a write
-  command). The watchdog waits 5.6 s. Less would need the file system to
-  leave a session in the middle of an operation.
-* The suite's 500 ms are for the card in the player; the slow one of
-  2026-12-30 would fail them in those steps.
+* Other sessions with several writes in one stretch, not changed (count of
+  writes, time at 0.2 s each): the library's journal after a list was saved
+  4 (0.8 s), a deletion 6 (1.2 s), a cached picture 3 to 7 (0.6 to 1.4 s), a
+  book's step 2 (0.4 s).
 * `LATER` in `xtask/src/waits.rs` leaves out `tape.rs` until TAPE-2 is merged.
 * The measured worst case of the recorder and of playback is allowed 1.1 s,
   not 500 ms: their rule gives the first turn at 1 s.
@@ -111,3 +109,52 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
    shorter steps; the rests are shorter too).
 4. Throughput of `fput` and the card reader against b0169fb2 (the card's own
    rest now comes only when thread mode is owed one).
+
+## After the first run on the player (2026-12-31, on d1afbbdd)
+
+The suite on ac26c5d4 failed twice at the limit of 500 ms: `music` 839 ms ("a
+folder's index"), `storage` 1,051 ms ("the library's update"), each with one
+card command of 206 or 207 ms in it. **The changes below were not tried on the
+player.**
+
+**Cause.** No loop without a rest, but single steps with many card commands:
+nothing can rest inside a synchronous session. Closing, making, emptying,
+syncing and deleting the build's files, the volume's mark and FSINFO are each
+a write command or several, and `tired` was asked only after them. Counted on
+the host: up to 11 writes in a step of the folder index, 17 in one of the
+library's update. A card that stops for 0.2 s now and then can stop several
+times in such a step; 633 and 844 ms are three and four stops. That the stops
+on the player fell there is concluded from these counts, not measured: the
+player's log names the job, not the commands.
+
+The source check could not see it: the loops do call the helper.
+
+**Now.**
+
+* A build in steps (`Handles::settled`) leaves those operations to its owner,
+  who does them between the sessions with awaited commands
+  (`orpheus_index::card::settle`, `close`, `remove`): the card rests before
+  each.
+* A step ends after one write command, or once thread mode is owed 60 ms
+  (`BlockDevice::waited_for`), also between the up to twelve reads that begin a
+  merge.
+* A build suspended meanwhile reads those heads again in one step, or it would
+  never get on (`regress_a_merge_suspended_after_every_step_never_ended`). That
+  step is not shortened: up to twelve reads.
+
+| Longest stretch, host model | Before | Now |
+|---|---|---|
+| Folder index, every write 0.2 s | 1.8 s (small folder), 2.2 s | 0.20, 0.22 s |
+| Library, every write 0.2 s | 3.4 s | 0.60 s (3 writes: a new cluster's FAT sector, twice, and the data) |
+| Either, 0.21 s at every 20th command | not measured | 0.22 s: one stop |
+| Either, 0.21 s at every 8th command | not measured | 0.43 s: two stops |
+| Either, 0.21 s at every 5th command | not measured | 0.64 s: three stops |
+
+**Playing, mark 11** (855 ms beside sound, limit 1,100): `audio::save_store`,
+the place in the song and the bookmarks written to the card. Its commands are
+awaited one by one; beside sound playback's own rule gives the turn, at 1 s
+owed. Not changed.
+
+To check on the player: `rest clear`, then a folder never opened before,
+"Rebuild", and the suite's `music` and `storage`; `held` less its one command
+below 500.

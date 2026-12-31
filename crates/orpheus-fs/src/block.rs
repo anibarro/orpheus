@@ -65,6 +65,12 @@ pub trait BlockDevice {
         Ok(())
     }
 
+    /// Others wait for the task that uses the card: a job in steps ends its
+    /// step at the next place it can. The default: never.
+    fn waited_for(&self) -> bool {
+        false
+    }
+
     /// Number of sectors on the device.
     fn sector_count(&self) -> u32;
 }

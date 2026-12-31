@@ -120,6 +120,22 @@ fn suspend_and_resume_with_other_scratch() {
     }
 }
 
+/// Bug (2026-12-31, found on the host before it was on a player): the merge
+/// gave way to a slow card between its heads' reads, and a suspension threw
+/// the heads away: a build suspended after every step stood still for good.
+/// (The library's sort had the same: `extsort.rs::suspended_while_reading`.)
+#[test]
+fn regress_a_merge_suspended_after_every_step_never_ended() {
+    let mut r = Rng(0x2A5);
+    let entries = random_dir(&mut r, 1000);
+    let spec = ALL_SPECS[0];
+    let mut store = MemStore { tired: true, ..MemStore::new() };
+    let mut src = MockDir::new(entries.clone());
+    // (`build_with` gives up after ten million steps.)
+    let (ix, _) = build_with(&mut store, &mut src, spec, 4096, 64, 1).unwrap();
+    check_listing(&mut store, &ix, &entries, spec);
+}
+
 #[test]
 fn resume_with_too_small_scratch_is_refused() {
     let mut r = Rng(78);

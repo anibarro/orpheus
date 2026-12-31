@@ -688,9 +688,12 @@ exactly, with host tests replaying recorded traces, 07 §3.1).
    owed, then a rest as long as that, 0.1 s at most, ended when thread mode
    sleeps. Never a clock of the loop's own: a decode that counted from its
    last card read never rested and reset the player. Inside a synchronous
-   card session (`SyncPoll`) nothing can rest, so a session ends after two
-   write commands (`Storage::tired`, `CacheKind::store_step`): a card may take
-   0.2 s for each. The same file checks it: a loop with such a step needs the
+   card session (`SyncPoll`) nothing can rest, so an index's or the library's
+   session ends after one write command or once 60 ms are owed
+   (`Storage::tired`), and files are made, synced and deleted between the
+   sessions (`orpheus_index::card::settle`): a card may take 0.2 s for each
+   command. A cached picture is stored in steps too
+   (`CacheKind::store_step`). The same file checks it: a loop with such a step needs the
    rest or `// RESTS: <who rests>`. `rest` on the developer channel shows the
    most that was ever owed and what the card task did then
    (`pace::job`); `dev suite` and `dev soak` fail above 500 ms, beside sound

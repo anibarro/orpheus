@@ -121,6 +121,10 @@ pub struct TimedDisk<D> {
     pub write_us: u64,
     /// What a read command takes, without its sectors (µs).
     pub read_us: u64,
+    /// Every so many commands the card stops for so long (µs), 0: never.
+    pub stops: (u32, u64),
+    /// Commands so far.
+    pub commands: u32,
     /// The stretch so far (µs).
     pub held: u64,
     /// The longest stretch (µs).
@@ -136,7 +140,7 @@ impl<D> TimedDisk<D> {
     /// `inner` with a clock; a read command takes 0.4 ms.
     #[must_use]
     pub fn new(inner: D, write_us: u64) -> Self {
-        TimedDisk { inner, write_us, read_us: 400, held: 0, longest: 0 }
+        TimedDisk { inner, write_us, read_us: 400, stops: (0, 0), commands: 0, held: 0, longest: 0 }
     }
 
     /// The caller rested: the stretch it ends.
@@ -144,7 +148,11 @@ impl<D> TimedDisk<D> {
         core::mem::take(&mut self.held)
     }
 
-    fn took(&mut self, us: u64) {
+    fn took(&mut self, mut us: u64) {
+        self.commands += 1;
+        if self.stops.0 > 0 && self.commands.is_multiple_of(self.stops.0) {
+            us += self.stops.1;
+        }
         if crate::SyncPoll::active() {
             self.held += us;
             self.longest = self.longest.max(self.held);
@@ -163,6 +171,9 @@ impl<D: BlockDevice> BlockDevice for TimedDisk<D> {
     async fn write(&mut self, lba: u32, buf: &[Sector]) -> Result<(), D::Error> {
         self.took(self.write_us + 25 * buf.len() as u64);
         self.inner.write(lba, buf).await
+    }
+    fn waited_for(&self) -> bool {
+        self.held >= 60_000
     }
     fn sector_count(&self) -> u32 {
         self.inner.sector_count()

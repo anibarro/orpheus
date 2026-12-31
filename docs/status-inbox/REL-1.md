@@ -43,8 +43,7 @@ tagged or uploaded.**
   it was found in the Rockbox tree except the same SPI read sequence in the
   owner's own port (`pager-atj2157.c`), which upstream Rockbox does not have.
 * **Version**: 0.1.0, as the workspace says, marked as a pre-release on GitHub.
-* The changelog's `[Unreleased]` needs its heading and a first paragraph of at
-  most 256 bytes; the player shows it before an update.
+* The changelog's section for 0.1.0 is a draft (below).
 * The musl targets for the Linux programs are not installed here.
 * A first install from the original firmware needs a Linux computer once.
 
@@ -62,3 +61,29 @@ files, eight times in a row on a busy machine (a screenshot of a tab in the
 background had made it hang; fixed); xtask tests 294; fmt; clippy for xtask;
 `release --draft`, its files on the site, and one spoiled file refused.
 Nothing in `fw/` or `crates/` was changed.
+
+## Release notes for 0.1.0: the draft (2026-12-31, branch `wp/notes`)
+
+`CHANGELOG.md` has `[0.1.0]` for readers who do not know the project; its first
+paragraph has 231 bytes. The list kept until now stands unchanged below it,
+under "Before 0.1.0" (not part of a release's notes). The manual, the README,
+Home and the Install page say the same as the notes.
+
+**Places to fill in** (`[OPEN: …]` in the changelog, a comment on the two install
+pages):
+
+1. Tested players: first install, start from switched off, update, restore.
+2. On which player and day the released files themselves were tried.
+3. Joins per format: in "What it can do" and in the known issues.
+4. The recorder's figures, and a tape of more than 20 minutes.
+5. Battery saver between songs: the owner's decision.
+
+**A remark was removed** where the player has shown it since (DEVICE-2026-12-25,
+USER-CHECKS): stereo and RDS, the recorder with microphone and radio, recording
+as FLAC (180 s without a restart), thumbnails, full size, rotation and Delete in
+Pictures, playlists and `.cue`, WAV at 96 and 192 kHz and FLAC at 96, reading
+aloud and radio tapes (they run; not judged by ear).
+**It stays** for: rename and new folders, lyrics, wallpaper, pictures beside
+music, alarms with music or radio, the month of steps, an update from the card,
+playlists from a computer, ALAC, WavPack and Monkey's Audio at 96 kHz, a real
+site with the Authenticator, starting a PC from USB Drive.

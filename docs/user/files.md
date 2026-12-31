@@ -52,10 +52,9 @@ and it remembers where you were.
 | New folder… | Type its name; it is made in the folder shown |
 | Card info | Capacity, free space, file system |
 
-**New, not yet checked on the player**: Rename… and New folder…, Add to
-playlist…, Play next and Add to queue on a folder or a playlist, opening a
-playlist or a `.cue` sheet, and Delete… on anything but your recordings in
-`/Recordings`. Orpheus writes only inside `/.orpheus/` on the card, in
+**Not yet tried on the player**: Rename… and New folder…. While a song is
+loaded, a folder that is new to the player stays unsorted until the music
+stops. Orpheus writes only inside `/.orpheus/` on the card, in
 `/Playlists` and (the [Recorder](recorder.md)) in `/Recordings`; it changes
 other files only when you rename or delete them.
 

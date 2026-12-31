@@ -1,13 +1,213 @@
 # Changelog
 
 All notable changes to Orpheus are listed here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions will
-follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from the
-first release. The detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The
+detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
 
 ## [Unreleased]
 
-Nothing has been released yet. State on 2026-12-26: Orpheus runs from flash
+Nothing yet.
+
+## [0.1.0] - 2026-12-31
+
+Orpheus is a new, free firmware for the Yoton YM03 music player. This is a
+first pre-release, for people who like to try things. It plays music every day
+on our own player, but not every part was tried there. Read the known issues.
+
+### Before you install
+
+- **It replaces the maker's firmware.** Your music stays on the card. The way
+  back is the backup that you make before the first install: the
+  [Install page](https://timschmidt.github.io/orpheus/install.html) writes it
+  back. Without that backup there is no way back. Keep the file, and never
+  post it: it holds your player's own data.
+- **A first install can go wrong.** In the worst case the player stays dark
+  until its case is opened and it is repaired inside. An update does not carry
+  this risk: the version before stays on the player and starts again if the
+  new one does not.
+- **There is no warranty of any kind.** You use it at your own risk.
+- **Tested players: [OPEN: which players did a first install, an update and a
+  restore, and whether they started from switched off].**
+
+What the remarks below mean: *not yet tried* is something that nobody, and no
+test, has used on a player. *Tested, not judged* is something that our test
+tools ran on the player with the right result, but that nobody has listened to
+or used by hand. An app without a remark was used on the player by a person;
+that does not mean every function in it. All of this was seen on development
+versions. [OPEN: the released files themselves were tried on … (date).]
+
+### What it can do
+
+#### Music
+
+- Plays MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI files with
+  its own synthesiser.
+- Plays AAC and Apple Lossless (`.m4a`, `.mp4`, `.aac`), WavPack and Monkey's
+  Audio (tested, not judged). Monkey's Audio "Extra High" and "Insane" are
+  refused with a message.
+- WAV files up to 192 kHz and FLAC files up to 96 kHz (tested, not judged).
+  Other formats at 96 kHz are not yet tried. What is too much for the player
+  is skipped with a message.
+- Songs that belong together follow each other without a gap. [OPEN: joins per
+  format, on the released files.]
+- A music library by artist, album, song and genre, made by the player itself.
+  Folders work without it.
+- A queue that you can change, shuffle, repeat, A–B repeat, bookmarks, a sleep
+  timer. After switching off, the song goes on where it stopped.
+- Playlists (`.m3u`, `.m3u8`, `.pls`) and `.cue` sheets, made on the player or
+  on a computer (tested, not judged; a list from a computer not yet tried).
+- Speed from 0.5× to 2× with the pitch kept (tested, not judged).
+- Equaliser, bass, balance, crossfeed for headphones, equal loudness by the
+  files' own tags (ReplayGain), a volume limit.
+- Covers from the files or their folder. Lyrics from an `.lrc` file or from
+  the song's tags (not yet tried).
+
+#### More than music
+
+**Bluetooth**: sends the sound to headphones and speakers. A contributor plays
+music on AirPods Pro 2 and a speaker with it. The headphones' own keys are not
+yet checked.
+
+**Radio**: FM with presets, scanning, stereo, and the station's name and text
+where it sends them. The earphones' cable is the antenna. *Radio tapes* record
+the radio and keep each song as a file of its own (tested, not judged).
+
+**Recorder**: microphone or radio, as WAV, WAV ADPCM (a quarter of the size)
+or FLAC. Automatic gain, start by voice, marks and a new file every few
+minutes are there too (not yet judged one by one).
+
+**Pictures**: JPEG, PNG, BMP, GIF (the first frame) and QOI, as thumbnails,
+whole, or at full size; rotation, slideshow, delete. A picture as wallpaper,
+and pictures while music plays, are not yet tried.
+
+**Books**: TXT, Markdown, FB2 and EPUB, with contents, bookmarks, fonts and
+sizes. The player can read an English book aloud (tested, not judged).
+
+**Games**: Blocks, 4096, Solitaire, Salvo and Bricks.
+
+**Files**: browse, sort, play, read text files, delete. Rename and new folders
+are not yet tried.
+
+**Steps, stopwatch, timer, alarm** (tested, not judged): nobody has compared
+the steps with steps that they counted, or checked by hand that an alarm rings
+on time. The month of steps, an alarm that plays music or the radio, and its
+own volume are not yet tried.
+
+#### With a computer
+
+- The player as a card reader. We measured 14 MB/s reading and 7.6 MB/s
+  writing with a newer card, about 8.6 and 3 with an old one.
+- *USB Drive*: a disk image from the card, shown to a computer as a CD or a
+  disk. A computer read it right; nobody has started one from it yet.
+- *Authenticator*: one-time codes for signing in, behind a PIN, typed into the
+  computer over the cable. Not yet used with a real site. The PIN does not
+  protect against somebody who has your player and a cable:
+  [security](https://github.com/timschmidt/orpheus/blob/main/SECURITY.md).
+
+#### Everything else
+
+**Accessibility**: a screen reader with a voice of its own reads every screen
+(tested, not judged since its voice was repaired). Hold Back and Menu for two
+seconds to switch it on. Larger text, high contrast, slower keys. The voice is
+English, and so are the menus.
+
+**Install and update**: the website installs, updates, backs up and restores,
+in a browser. An update from a file on the card is not yet tried. If a new
+version does not start, the player starts the one before by itself.
+
+**Try it first**: the website runs the same screens in the browser, without a
+player: [Try it](https://timschmidt.github.io/orpheus/try.html).
+
+The presentation remote, the USB sound card, the sequencer, the infrared
+remote, the signal generator and sounds in the games are built, but switched
+off in this firmware: none of them is ready for the player yet.
+
+### Known issues
+
+**It can still stop.** In a test of 71 minutes an earlier version did not
+restart. Longer tests were not made. When something hangs, the player restarts
+by itself after some seconds.
+
+#### Music
+
+- Ogg Vorbis, Opus and Speex: the tags are not read. The library lists these
+  songs by file name under "Unknown artist", in an album named after their
+  folder. A cover inside the file is not shown; a `cover.jpg` or `folder.jpg`
+  beside it is.
+- Some MP3 files (without a length tag) and `.aac` files show no total time.
+  Ogg Vorbis, Opus and Speex should show it now (not yet tried).
+- Between songs: [OPEN: joins per format; the joins into `.m4a` and `.aac`
+  files had short gaps in the last measurement].
+- Battery saver: a short gap can be heard where one song runs into the next.
+  [OPEN: whether Battery saver may go faster there: the owner's decision.]
+- Making a cover for a song that is new to the player can cause a short
+  dropout.
+- Once in a long test the sound stopped for a moment (0.065 seconds) just after
+  a song began. We do not know why.
+- Opus files with speech can drop out for a moment when the equaliser is on.
+- A faint regular ticking in wired headphones, heard in November, was found and
+  fixed by measurement. Nobody has listened since.
+- The library is only read while no song is loaded. Stop the music after you
+  add many files.
+
+#### Radio and recording
+
+- On an old, slow memory card recordings and tapes lose moments of sound. The
+  note at the end counts them ("Saved · Gaps: 2 · try ADPCM"). The format WAV
+  ADPCM bridges pauses of the card of 1.2 seconds, WAV in stereo only 0.3. That
+  is calculated, not yet tried. [OPEN: recorder figures of the released files.]
+- An older version restarted once during a tape of more than 20 minutes. That
+  is changed. [OPEN: a long tape on the released files.]
+- A power cut costs about the last 10 seconds of a recording.
+
+#### Books and pictures
+
+- An EPUB is prepared only while no song is loaded. The player says so.
+- While a song is loaded, Pictures shows only pictures that it has shown
+  before.
+- A very large picture can take half a minute.
+- A deleted book stays in the list until you choose "Search again".
+
+#### Files and card
+
+- A folder that is new to the player is not sorted while a song is loaded.
+- Deleting a long file frees its space over some seconds. Switched off before
+  that, the space stays taken until a computer checks the card.
+
+#### Power and clock
+
+- We have not measured how long the battery lasts. Switching off by itself,
+  after a time or with an empty battery, is not yet checked without the cable.
+- The clock has stopped after some restarts. Set it again in Settings › Date
+  and time.
+- An alarm does not wake a player that is switched off, and is heard only in
+  the headphones.
+
+#### Settings and language
+
+- "Factory reset" kept only a part of its changes in an older version. The
+  repair is tested on a computer only.
+- The menus are in English. File names and tags in Chinese, Japanese and Korean
+  need a font that is not there yet.
+
+### Thanks
+
+- **Bertrand Fan**: Bluetooth that was silent, covers and names on Now Playing,
+  the question when a computer is at the cable, and a first install on a second
+  player with our command-line tools.
+- **anibarro**: the backup and the first install in the browser.
+- **earv1**: fixes for FLAC, for the screen's start and for the restart into
+  recovery mode.
+
+## Before 0.1.0: how it was made
+
+The list that was kept until the first release, for developers. No released
+version had these states, so "changed" and "fixed" mean the development
+versions of November and December 2026. Its remarks on what was checked are of
+their time; the ones above count.
+
+State on 2026-12-26: Orpheus runs from flash
 on the reference player in the full layout (the original firmware replaced)
 and is used there every day. "Not yet checked" below means: in the player's
 firmware, but not yet tried there by a person; "simulator only" means: built
@@ -364,4 +564,5 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - The lyrics of `.kar` files show in the simulator only.
 - Hybrid-mode Opus still causes more flash reads than other codecs.
 
-[Unreleased]: https://github.com/timschmidt/orpheus/commits/main
+[Unreleased]: https://github.com/timschmidt/orpheus/compare/v0.1.0...main
+[0.1.0]: https://github.com/timschmidt/orpheus/releases/tag/v0.1.0

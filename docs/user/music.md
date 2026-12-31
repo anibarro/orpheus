@@ -25,39 +25,40 @@ queue (up to 256 songs). A song no longer on the card is passed over.
 
 ## The library
 
-The first time the player sees a card (or after you add music) it reads
-every file's tags while you use it; until then the library entries show
-"Building library…", and Folders and Shuffle all work.
-On a card with about 5,700 files the first build took about 11 minutes;
-later builds only read what changed. Settings › Storage › Rebuild library
-starts over.
+With a new card the player reads every file's tags, while no song is loaded
+(playing or paused). Until then the library entries show "Building library…";
+Folders and Shuffle all work. About 5,700 files took 11 minutes.
+
+After you used the player as a card reader it updates the library by itself.
+If you filled the card elsewhere, choose Settings › Storage › **Rebuild
+library**. That is the same update, not a start from nothing: only new and
+changed files are read; the others (same name, size and date) keep their entry.
 
 Files without tags show up as "Unknown artist", and albums take the folder
-name. The library is kept on the card in `/.orpheus/`; nothing else on the
-card is changed.
+name; so do Ogg Vorbis, Opus and Speex files, whose tags are not read yet. The
+library is kept on the card in `/.orpheus/`.
 
 ## Playing
 
 * **Formats**: MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI
-  files (below). New, not yet checked on the player: AAC and ALAC
-  (`.m4a`, `.mp4`, `.aac`), WavPack, Monkey's Audio.
+  files (below). AAC and ALAC (`.m4a`, `.mp4`, `.aac`), WavPack and Monkey's
+  Audio decode right on the player; nobody has listened yet.
 * **WavPack** (`.wv`): lossless and hybrid, mono and stereo. `.wvc`
   correction files are not used. DSD and surround do not play.
 * **Monkey's Audio** (`.ape`): levels Fast, Normal and High, made with version
   3.99 or later. Extra High and Insane need more than the player has and are
   skipped. Seeking is slower than in other formats.
-* **High sample rates**: WAV, FLAC and ALAC are meant to play up to 96 kHz.
-  Monkey's Audio and WavPack -hh at 96 kHz and most 192 kHz files are
-  skipped with "Sample rate too high". Not yet checked on the player.
-* **Gapless**: consecutive tracks join without a gap. MP3 joins are clean;
-  the first FLAC join after a queue starts can tick (known).
+* **High sample rates**: WAV plays up to 192 kHz, FLAC up to 96 kHz. ALAC at
+  96 kHz is not yet tried. What is too much is skipped with "Sample rate too
+  high".
+* **Gapless**: consecutive tracks join without a gap; some formats can still
+  have a short one ([known issues](../../CHANGELOG.md)).
 * **Resume**: the player remembers the queue and the position when it is
   switched off or restarted, and opens that track paused at the same
   place (Settings › Playback › Auto resume).
 * **Shuffle, repeat**: Settings › Playback, or Menu on Now Playing.
 * **A–B repeat** and the **sleep timer**: Menu on Now Playing.
-* Browsing does not interrupt it (measured: no dropouts
-  while scrolling a large folder during 48 kHz MP3 playback).
+* Browsing a large folder does not interrupt an MP3 (measured).
 
 What the player shows while playing is on [Now Playing](now-playing.md).
 
@@ -67,12 +68,10 @@ What the player shows while playing is on [Now Playing](now-playing.md).
 any song, with pause and seek. The player's own synthesiser plays
 them with the project's own General MIDI sound set (32 sounds shared by
 the 128 instruments), so they sound different from a computer.
-For a heavy file the processor runs faster (up to 288 MHz in
-[Automatic](power.md)); if that is not enough, the player leaves out the
-effects (chorus, delay, reverb), then some notes. The lyrics of `.kar` files show in the
-simulator only.
+If a file is too heavy, the player leaves out the effects (chorus, delay,
+reverb), then some notes. The lyrics of `.kar` files show in the simulator only.
 
 ## Playlists and speed
 
 Music › [Playlists](playlists.md), and [Speed](now-playing.md) in Now
-Playing's menu. New, not yet checked on the player.
+Playing's menu, both tested on the player, not yet judged by a person.

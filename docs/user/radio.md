@@ -88,9 +88,9 @@ own file, named from what the station sends, one copy of each song. See
 
 On the player the tuner works (a scan found 13 local stations), the
 Radio app runs with the same screens as the simulator, and a station and
-region have been stored by hand. Stereo, RDS text and how the radio
-sounds have not yet been checked by a person (user check 20 in
-[USER-CHECKS.md](../USER-CHECKS.md)).
+region have been stored by hand. Stereo and RDS text work on local stations
+(checked by a person). Setting the clock from RDS is not confirmed yet (user
+check 20 in [USER-CHECKS.md](../USER-CHECKS.md)).
 
 ## Not yet
 

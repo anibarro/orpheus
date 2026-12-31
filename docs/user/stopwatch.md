@@ -81,8 +81,8 @@ snoozed. A **dot** shows while the stopwatch runs. Auto-off waits while
 the stopwatch or the timer runs.
 
 Alarms and the timer also sound while the [Recorder](recorder.md) records or a
-[radio tape](tapes.md) runs, and the recording goes on (not yet checked on the
-player).
+[radio tape](tapes.md) runs, and the recording goes on (tested on the player with the
+timer and a recording).
 
 ## The player must be on
 

@@ -312,20 +312,32 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
              resident image: crt0 → SRAM2/3 on → clocks → pager → Embassy → tasks
 ```
 
-* **Stage 1 stays as installed.** Its contract (load 1 KiB from `0x7DF400`,
-  magic `"YST2"`, entry at offset `0x11`) is all Orpheus needs, so sector 0 is
-  not rewritten during development. A Rust rewrite of stage 1 (for a tree with
-  no C at all) is the last, optional step of the release milestone because it
-  is the only work that needs a sector-0 write. *As built (WEB-3 / T-6):*
-  `fw/boot/stage1`, 512 bytes of assembly with the same contract, for first
-  installs from the Install page; it also checks stage 2's sum (header word 1;
-  zero means a stage 2 without one), and sets SPI0 up itself. The reference
-  player keeps the stage 1 it has.
+* **Stage 1** is `fw/boot/stage1` (WEB-3 / T-6): 512 bytes of assembly that
+  load 1 KiB from `0x7DF400`, check the magic `"YST2"` and the sum (header
+  word 1; zero means a stage 2 without one) and enter it at offset `0x11`. It
+  sets SPI0 up itself. The reference player started with the companion
+  repository's `ym03boot1`, the same contract without the sum; the owner
+  decided the exchange on 2026-12-30 (D-15; steps and results:
+  `docs/status-inbox/BOOT-1.md`).
+* **A boot code that hangs** (BOOT-1). The ROM starts stage 1 with the
+  watchdog armed (11.2 s), so a hang ends in a reset and, by itself, in the
+  same hang again. Stage 1 therefore writes path 8 into the upper half of the
+  boot-info word (`0x137FFC`), which every stage 2 overwrites when it has
+  decided, and a magic word at `0x137CFC`. If it finds both at its start, the
+  start before it hung: it enters USB recovery (path 9). After power-off the
+  RAM is random and the magic word is not there. Emulated with a hang at each
+  instruction of both stages. Not covered: the 22 instructions before the
+  mark (no peripheral but the ROM's own RAM), the ROM itself, and a watchdog
+  that does not run after power-on. A reset within the first second or so of
+  a start also leads to recovery, once.
+* **Stage 2 is replaced with its magic last** (`flows::write_stage2`): the
+  companion's stage 1 checks nothing else and would start a half.
 * **The two stage 1s compared** (REL-1, 2026-12-30; `cargo xtask boot-emu
   --compare FILE`, simulated: no clocks, no timing). C is the companion
   repository's `ym03boot1`, which has started the reference player from
-  power-off since November; Rust is `fw/boot/stage1`, started once from the
-  NOR, after a watchdog restart.
+  power-off since November; Rust is `fw/boot/stage1`. Its version before the
+  mark (BOOT-1) started once from the NOR, after a watchdog restart; the
+  present bytes have run on no player yet.
 
   | Point | C | Rust |
   |---|---|---|
@@ -335,6 +347,7 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
   | Stage 2 missing or without its magic | recovery | recovery |
   | Stage 2 damaged behind its magic | **starts it**: a crash or a hang, and the key for recovery is in stage 2 | recovery (sum) |
   | Tries | 1 | 3 |
+  | A hang in stage 1, or in stage 2 before it decides | a reset every 11 s, for ever: the case must be opened | USB recovery at the second start |
   | Into recovery | the ROM's three calls | the same, after clearing the interrupt controller and the vector table |
   | Runs at | where the ROM loaded it | a copy at `0x102000` |
 
@@ -344,7 +357,7 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
   state costs a start, not the way to recovery. What only a player can show
   is whether the real blocks answer the first access after power-on; the
   ROM uses the same ones just before, and the HAL makes the same SPI0 set-up
-  at each start of Orpheus. Recommendation: Rust, unchanged, published only
+  at each start of Orpheus. Recommendation: Rust, published only
   after it has started a player from power-off.
 * **Stage 2 is rewritten in Rust** (`boot/stage2`, `#![no_std]`, `#![no_main]`,
   `opt-level = "z"`, no panics, no formatting, global-asm entry). It must fit

@@ -126,8 +126,9 @@ fn came_through_stage2(mb: &Mailbox) -> Result<()> {
 
 /// Sector 0 with `record` in it, for the player that `now` (the whole chip)
 /// and `backup` show. `pending`: the sector an earlier run was writing when
-/// it was cut; only then may sector 0 be anything but a whole record of ours.
-fn plan_swap(now: &[u8], backup: &[u8], record: &[u8], pending: Option<&[u8]>) -> Result<Vec<u8>> {
+/// it was cut; only then may sector 0 be anything but a whole record of ours
+/// before this player's own bytes. Returns whether that is so, too.
+fn plan_swap(now: &[u8], backup: &[u8], record: &[u8], pending: Option<&[u8]>) -> Result<(Vec<u8>, bool)> {
     let (s, len) = (SECTOR as usize, bootrec::LEN);
     ensure!(now.len() == NOR_SIZE as usize && backup.len() == NOR_SIZE as usize, "not a whole-chip image");
     ensure!(record.len() == len && bootrec::valid(record), "the new boot record is not valid");
@@ -135,21 +136,24 @@ fn plan_swap(now: &[u8], backup: &[u8], record: &[u8], pending: Option<&[u8]>) -
     want[..len].copy_from_slice(record);
     // These bytes are scrambled differently in each player (01 §9).
     let kept = |sector: &[u8]| sector[len..s] == backup[len..s];
-    if bootrec::valid(&now[..len]) {
-        ensure!(kept(&now[..s]), "the bytes after the boot record are not the backup's: another player");
-    } else {
+    let whole = bootrec::valid(&now[..len]) && kept(&now[..s]);
+    if !whole {
         let torn = pending.is_some_and(|p| {
             // An erase and a program cut half-way only leave more bits set.
             p.len() == s && kept(p) && now[..s].iter().zip(p).skip(len).all(|(n, p)| n & p == *p)
         });
-        ensure!(torn, "sector 0 holds neither a boot record of ours nor the rest of an interrupted write");
+        ensure!(
+            torn,
+            "sector 0 holds neither a boot record of ours before this player's own bytes (is it another \
+             player?) nor the rest of an interrupted write"
+        );
     }
     let two = &now[dual::STAGE2 as usize..][..bootrec::STAGE2_LEN];
     ensure!(
         bootrec::stage2_ok(two) && two[4..8] != [0; 4],
         "no stage 2 with a sum in the flash: run `install-stage2` first, and let it start the player"
     );
-    Ok(want)
+    Ok((want, !whole))
 }
 
 /// After the write: `now` and `again` are two reads of the chip.
@@ -175,6 +179,15 @@ fn pending_path() -> PathBuf {
     root().join("local/sector0-pending.bin")
 }
 
+fn whose(now: &[u8], ours: &[u8], companion: &[u8]) -> &'static str {
+    match now {
+        n if n == ours => "orpheus, this build",
+        n if n == companion => "ym03boot1",
+        n if bootrec::valid(n) => "ANOTHER one: neither this build's nor today's ym03boot1",
+        _ => "not whole",
+    }
+}
+
 /// The runs from RAM a boot record needs before it goes to sector 0.
 const RUNS: [&str; 3] = ["start", "marked", "hang"];
 
@@ -189,9 +202,13 @@ pub fn swap(choice: Stage1, backup: &[u8], check_only: bool) -> Result<Option<St
     std::fs::metadata(orpheus_host::adfu::payload_path("norprog0.bin"))
         .context("the sector-0 payload is missing")?;
     let reader = crate::build::rom_payload("payload-norread")?;
+    let pending = std::fs::read(pending_path()).ok();
     let running = match device::state() {
         State::Yotonrs => Some(Running::read(&DevChannel::open(Duration::from_secs(3))?)?),
-        State::Ymon => bail!("the player is in a tool's monitor: `xtask dev reset`, then again"),
+        // After a write that failed the player is better not restarted.
+        State::Ymon if pending.is_none() => {
+            bail!("the player is in a tool's monitor: `xtask dev reset`, then again")
+        }
         _ => None,
     };
     if let Some(r) = &running {
@@ -207,7 +224,7 @@ pub fn swap(choice: Stage1, backup: &[u8], check_only: bool) -> Result<Option<St
     let (_, _, mb) = super::read_persistent(&mut d)?;
     log(&format!("stage 2: {}", describe_boot(&mb)));
     ensure!(
-        !block_on(rombackup::protected(&mut d.link, &reader))?,
+        d.mode() == Some(Mode::Ymon) || !block_on(rombackup::protected(&mut d.link, &reader))?,
         "the flash chip is write-protected: nothing was written"
     );
     d.ensure_ymon()?;
@@ -217,9 +234,13 @@ pub fn swap(choice: Stage1, backup: &[u8], check_only: bool) -> Result<Option<St
     if now[..SECTOR as usize] == backup[..SECTOR as usize] {
         return Ok(None);
     }
-    let pending = std::fs::read(pending_path()).ok();
-    let want = plan_swap(&now, backup, &record, pending.as_deref())?;
-    if choice == Stage1::Orpheus && bootrec::valid(&now[..bootrec::LEN]) {
+    log(&format!(
+        "boot record in sector 0: {} ({}…)",
+        whose(&now[..bootrec::LEN], &Stage1::Orpheus.record()?, &Stage1::Ym03boot1.record()?),
+        &hash(&now[..bootrec::LEN])[..16]
+    ));
+    let (want, resumed) = plan_swap(&now, backup, &record, pending.as_deref())?;
+    if choice == Stage1::Orpheus && !resumed {
         let r =
             running.context("the firmware must run when this begins: `xtask dev reset`, wait a minute")?;
         r.healthy()?;
@@ -231,6 +252,7 @@ pub fn swap(choice: Stage1, backup: &[u8], check_only: bool) -> Result<Option<St
     }
     let id = &hash(&record)[..16];
     if now[..SECTOR as usize] == want[..] {
+        let _ = std::fs::remove_file(pending_path()); // an earlier run's
         return Ok(Some(format!(
             "{choice:?} ({id}…) is in sector 0 already; nothing was written; `xtask dev reset` starts it"
         )));
@@ -241,7 +263,9 @@ pub fn swap(choice: Stage1, backup: &[u8], check_only: bool) -> Result<Option<St
         )));
     }
     std::fs::create_dir_all(root().join("local"))?;
-    std::fs::write(root().join("local/sector0-previous.bin"), &now[..SECTOR as usize])?;
+    if !resumed {
+        std::fs::write(root().join("local/sector0-previous.bin"), &now[..SECTOR as usize])?;
+    }
     std::fs::write(pending_path(), &want)?;
     log("writing sector 0; do not unplug the player");
     nor::write_sector0(&mut d, &want, backup, &mut |s| log(s))
@@ -443,11 +467,12 @@ mod tests {
     #[test]
     fn only_the_record_changes_and_the_way_back_is_the_same() {
         let (now, backup) = player();
-        let want = plan_swap(&now, &backup, &record(2), None).unwrap();
+        let (want, resumed) = plan_swap(&now, &backup, &record(2), None).unwrap();
+        assert!(!resumed);
         assert_eq!((&want[..512], &want[512..]), (&record(2)[..], &backup[512..S]));
         let mut after = now.clone();
         after[..S].copy_from_slice(&want);
-        assert_eq!(plan_swap(&after, &backup, &record(1), None).unwrap(), now[..S]);
+        assert_eq!(plan_swap(&after, &backup, &record(1), None).unwrap().0, now[..S]);
         check_swap(&now, &after, &after, &want).unwrap();
         for at in [0, 700, S, dual::VAULT as usize, 0x7E_0000, NOR_SIZE as usize - 1] {
             let mut bad = after.clone();
@@ -482,15 +507,17 @@ mod tests {
     #[test]
     fn an_interrupted_write_is_finished_and_nothing_else_torn_is_touched() {
         let (now, backup) = player();
-        let want = plan_swap(&now, &backup, &record(2), None).unwrap();
+        let want = plan_swap(&now, &backup, &record(2), None).unwrap().0;
+        // Page by page; from two pages on the record itself is valid.
         for done in [0, 256, 512, 1024, S - 256] {
             let mut torn = now.clone();
             torn[..S].fill(0xFF);
             torn[..done].copy_from_slice(&want[..done]);
-            torn[..16].fill(0xFF);
+            assert_eq!(bootrec::valid(&torn[..512]), done >= 512);
             assert!(plan_swap(&torn, &backup, &record(2), None).is_err());
             for r in [1, 2] {
-                assert!(plan_swap(&torn, &backup, &record(r), Some(&want)).is_ok(), "{done}");
+                let (to, resumed) = plan_swap(&torn, &backup, &record(r), Some(&want)).unwrap();
+                assert!(resumed && to[..512] == record(r) && to[512..] == want[512..], "{done}");
             }
             let mut other = want.clone();
             other[600] ^= 1;
@@ -525,6 +552,15 @@ mod tests {
         assert!(came(mailbox::PATH_ADFU_MAILBOX, 1));
         assert!(!came(mailbox::PATH_ADFU_MAILBOX, 0) && !came(mailbox::PATH_ADFU_KEY, 1));
         assert!(came_through_stage2(&Mailbox::default()).is_err());
+    }
+
+    #[test]
+    fn the_record_in_the_chip_is_named() {
+        let (a, b, c) = (record(1), record(2), record(3));
+        assert_eq!(whose(&a, &a, &b), "orpheus, this build");
+        assert_eq!(whose(&b, &a, &b), "ym03boot1");
+        assert!(whose(&c, &a, &b).starts_with("ANOTHER"));
+        assert_eq!(whose(&[0xFF; 512], &a, &b), "not whole");
     }
 
     #[test]

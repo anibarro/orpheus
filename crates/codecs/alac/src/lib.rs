@@ -517,6 +517,11 @@ impl<'a> Decoder<'a> for AlacDecoder<'a> {
         }
     }
 
+    #[inline(always)]
+    fn ready(&self) -> usize {
+        if self.stage == Stage::Ready { self.end - self.cursor } else { 0 }
+    }
+
     fn seek(&mut self, _src: &mut dyn SeekSource, frame: u64) -> Result<SeekStep, DecodeError> {
         let total = self.info.frames.unwrap_or(0);
         let target = frame.min(total);

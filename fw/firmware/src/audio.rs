@@ -67,6 +67,7 @@ use orpheus_apps::services::StorageRequest;
 use orpheus_audio::chore::{self, Ask, Costs, DecPeak, Piece, Spent, Verdict};
 use orpheus_audio::pcm::{self, Book, Early, Edge, Fed, Feeder, Frames, Look, Reading, Sink};
 use orpheus_audio::pool::{Beside, PIECE_WORDS, SPARE, Spare, USB_BUFFER, USB_EXTENTS, Use, beside_decoder};
+use orpheus_audio::refill;
 use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
 use orpheus_audio::{
@@ -3318,8 +3319,13 @@ async fn play_block(
             };
             out.tail();
             out.keep_up();
-            if after_block(b, ring, srv, samples, out.lag) {
-                let (a, head) = (now32(), out.headroom());
+            // A refill waits for the sound that the decoder holds
+            // (`orpheus_audio::refill`).
+            if after_block(b, ring, srv, samples, out.lag)
+                && let head = out.headroom()
+                && refill::now(dec.ready(), head, HALF as i32)
+            {
+                let a = now32();
                 mark(1);
                 // The next file's head only with room to spare: near a
                 // file's end the decoder must stay ahead of the DAC.
@@ -3348,8 +3354,16 @@ async fn play_block(
             }
             Went::On
         }
-        Ok(Step::NeedData(_)) => {
-            if ring.eof() {
+        Ok(step @ (Step::NeedData(_) | Step::Goto(_))) => {
+            let goto = if let Step::Goto(p) = step {
+                // The next data is elsewhere (an MP4's tables, media in
+                // parts).
+                ring.s.skip_to(p);
+                true
+            } else {
+                false
+            };
+            if !goto && ring.eof() {
                 b.natural = true;
                 return Went::End(Ok(End::Idle));
             }
@@ -3359,7 +3373,7 @@ async fn play_block(
                 ring.fill_in(vol, None, head >= ROOMY).await
             };
             note(UB_FILL, a);
-            if !filled {
+            if !filled && !goto {
                 // The ring is full and the decoder still wants more: it can
                 // never be satisfied; end the track instead of spinning.
                 CORRUPT.fetch_add(1, Ordering::Relaxed);
@@ -3367,17 +3381,6 @@ async fn play_block(
             }
             // A request may be waiting: served as a chore.
             b.serve_due = true;
-            Went::On
-        }
-        Ok(Step::Goto(p)) => {
-            // The next data is elsewhere (an MP4's tables, media in parts).
-            ring.s.skip_to(p);
-            let (a, head) = (now32(), out.headroom());
-            {
-                let _urgent = yoton_bsp::card::Urgent::enter();
-                ring.fill_in(vol, None, head >= ROOMY).await;
-            }
-            note(UB_FILL, a);
             Went::On
         }
         Ok(Step::EndOfStream) => {

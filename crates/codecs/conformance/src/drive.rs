@@ -67,6 +67,9 @@ pub struct Decoded {
     pub iters: u64,
     /// Nanoseconds spent inside `decode` calls.
     pub decode_ns: u128,
+    /// The most frames the decoder held back between two calls
+    /// (`Decoder::ready`).
+    pub held: usize,
 }
 
 pub fn refill(src: &mut SliceSource<'_>, cfg: &Cfg) {
@@ -206,9 +209,13 @@ pub fn step(
     corrupt: &mut u32,
     ns: &mut u128,
 ) -> Result<Option<Next>, Fail> {
+    let (ready, at) = (d.ready(), src.position());
     let t = std::time::Instant::now();
     let r = d.decode(src);
     *ns += t.elapsed().as_nanos();
+    if ready > 0 && (!matches!(r, Ok(Step::Pcm(_))) || src.position() != at) {
+        return Err(Fail::Contract("frames said to be ready did not come by themselves"));
+    }
     match r {
         Ok(Step::Pcm(b)) => {
             if b.is_empty() {
@@ -277,6 +284,7 @@ pub fn decode_file(file: &[u8], cfg: &Cfg, ext: Option<&str>) -> Result<Decoded,
         {
             break;
         }
+        out.held = out.held.max(d.ready());
     }
     out.arena_used = d.arena_used();
     Ok(out)

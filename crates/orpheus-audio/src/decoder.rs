@@ -66,6 +66,15 @@ pub trait Decoder<'a>: Sized {
     /// Decode the next frame (or the next part of a large decoded block).
     fn decode(&mut self, src: &mut dyn ByteSource) -> Result<Step<'_>, DecodeError>;
 
+    /// Sample frames decoded and not handed out yet. While there are any,
+    /// the next [`Decoder::decode`] hands out some of them and touches no
+    /// byte of the source. 0 from a decoder that hands out all it decodes
+    /// ([`crate::refill`]: when the stream ring is refilled).
+    #[inline(always)]
+    fn ready(&self) -> usize {
+        0
+    }
+
     /// Reposition to sample frame `frame` of the playable time line.
     fn seek(&mut self, src: &mut dyn SeekSource, frame: u64) -> Result<SeekStep, DecodeError>;
 

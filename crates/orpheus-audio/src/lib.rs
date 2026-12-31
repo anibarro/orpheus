@@ -22,6 +22,7 @@
 //!   writer and the DAC's DMA.
 //! * [`chore`]: when the playback loop may do other card work, and for how
 //!   long (the headroom's budget, the chores' measured needs).
+//! * [`refill`]: when the playback loop refills the stream ring.
 //! * [`synth`]: a synthesiser source beside the codecs: which files it
 //!   plays, how an item starts, where its memory goes in the pool (SYN-3).
 //! * [`pool`]: [`pool::Loan`], the mode pool lent to another task and back
@@ -49,6 +50,7 @@ pub mod pcm;
 pub mod pool;
 pub mod probe;
 pub mod rate;
+pub mod refill;
 pub mod ring;
 pub mod source;
 pub mod stream;

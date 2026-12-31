@@ -194,9 +194,10 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   card, your own files kept in the browser, saved settings and resume
   point, and a developer panel with a key recorder in the fuzz-corpus
   format.
-- **Browser installer** (built; tried against a simulated player only, no
-  release published yet): backup-first install, update, restore and
-  recovery over WebUSB, with the same code as the command-line tools.
+- **Browser installer** (tried as a whole against a simulated player only;
+  its steps one by one on a real one): back up, first install, update,
+  restore and repair over WebUSB, with the same code as the command-line
+  tools. It offers the files of one named release, checked by checksum.
 - **Settings › Storage** (not yet checked on the player): Clear caches
   (thumbnails, art, folder indexes), Check card (reads everything, changes
   nothing) and Format card (FAT32 or exFAT in the card's own partition,

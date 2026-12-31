@@ -150,6 +150,19 @@ the command-line path and offers the release files for download.
   install/update/restore through Chromium (Playwright with a WebUSB
   permission pre-grant) on the reference player.
 
+*As built (REL-1, owner's decision of 2026-12-30: the published website offers
+first install, update, backup and restore):*
+
+* **Four ways on the page**, the backup first. First install and restore have
+  a box of their own beside the risk in plain words, and then a question of
+  the browser. Every error ends with the next step (`site/install/advice.js`).
+* **The files** are those of the release `site/release.toml` names
+  (docs/dev/how-to/release.md), checked by the workflow and again by the page.
+  Without a release the page works with an `.ofw` file only and says so.
+* **From the original firmware** the first step needs a Linux computer
+  (`orpheus-recovery`, a file of the release): a page may not open the player
+  while it is a disk.
+
 *As built (WEB-3 / T-6, contributor anibarro's fork, reviewed in FORK-2):*
 
 * **Payloads of our own** (`fw/payloads/{monitor,norread,norwrite,norwrite0}`):

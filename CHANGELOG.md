@@ -142,13 +142,18 @@ by itself after some seconds.
 - FLAC files in stereo with blocks of 8,192 samples do not play: they need more
   memory than the player gives. The program `ffmpeg` writes such files at 88.2
   and 96 kHz. The program `flac` makes a file that fits, without loss:
-  `flac -o new.flac old.flac`. [OPEN: what the player shows for such a file.]
+  `flac -o new.flac old.flac`. The player shows no message for such a file, it
+  goes on to the next song.
 - Browsing a large folder beside a 24-bit Apple Lossless song leaves little in
   reserve. Nothing was lost in 6 minutes of testing, but a very short gap is
   possible.
 - Battery saver: a short gap can be heard where one song runs into the next.
 - Making a cover for a song that is new to the player can cause a short
   dropout.
+- Deleting a file while music plays can stop the sound for a moment: 1.1
+  seconds in one test with an old, slow card.
+- Speex: when you hold Next or Previous, the position follows slowly and can
+  still move for some seconds after you let go.
 - Once in a long test the sound stopped for a moment (0.065 seconds) just after
   a song began. We do not know why.
 - Opus files with speech can drop out for a moment when the equaliser is on.

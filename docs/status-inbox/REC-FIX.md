@@ -178,3 +178,28 @@ anything on a player.
 
 For the player: `rec start fm wav 10` three times and `100` once: `lost_frames`
 0 where `dropped_frames` is 0, no `rec: late` with `writer=…/room`.
+
+## Small writes among the sound (2026-12-31)
+
+* **Seen on the player** (ac26c5d4, the old card): three WAV recordings of 10 s
+  lost 6.9, 4.4 and 1.5 s, the writer's longest stops 2.3, 1.8 and 1.2 s.
+* **Two causes**, from the traces that were there. (1) The recorder's own small
+  writes: by the model 7 between 5.0 and 7.5 s after the start (header, entry
+  twice, two sectors of the card's table in two copies), 0.2 s each and as long
+  for each of 5 ways back.
+  (2) The card's stops of 1.1 s inside the sound, with no other write before
+  them; they go by 4 MiB blocks of the card that were written in part (01 §9;
+  likely, not proven).
+* **Fixed here, (1) only**: room, entry and table before the capture starts;
+  room again only when half is used up; no second writing of a header that does
+  not change. Model of a card with 206 ms a jump: 391 to 0 ms lost in 12 s,
+  2,795 to 417 in 100 s. No more RAM but the 20 B of the five numbers, in
+  SRAM3 (4 B left there).
+* **The pieces stay at 16 KiB and less**: the bench showed the stops for any
+  size, and a larger one gives the ring its room back later.
+* **Not changed**: the voice recorder (`voice-rec`, off in the release) starts
+  as before, with the rarer room only.
+
+For the player: `rec start fm wav 10` three times and `100` once with
+`/.orpheus/test/rec` emptied before, the old and the new image on one day, and
+`rec status` after each.

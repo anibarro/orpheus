@@ -420,7 +420,8 @@ impl Mode {
         let writer = async {
             let mut put = put;
             let mut h = [0u8; MAX_HEADER];
-            let mut keep = Keep::new(bps, card_free, vol.cluster_size(), now_ms());
+            let mut keep = Keep::new(bps, card_free, vol.cluster_size(), now_ms())
+                .fixed_header(s.params.format.fixed_header());
             loop {
                 let t = now_ms();
                 let w = cell.borrow_mut().next_write(t);
@@ -441,7 +442,8 @@ impl Mode {
                 if let Some((n, st)) = ended {
                     let free = turn.over(vol, &mut file, &mut path, &h[..n], &st).await;
                     cell.borrow_mut().next_file(free);
-                    keep = Keep::new(bps, free.unwrap_or(0), vol.cluster_size(), now_ms());
+                    keep = Keep::new(bps, free.unwrap_or(0), vol.cluster_size(), now_ms())
+                        .fixed_header(s.params.format.fixed_header());
                     continue;
                 }
                 let (state, drained, soon) = {

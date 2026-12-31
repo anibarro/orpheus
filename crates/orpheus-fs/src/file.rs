@@ -516,10 +516,50 @@ impl<D: BlockDevice> Volume<'_, D> {
         Ok(Some(done))
     }
 
+    /// How many of the next `n` bytes of `f` lie in the run its handle
+    /// knows: all of them when the file ends in it. No card access.
+    ///
+    /// For a reader of a stream beside music. [`Volume::read`] walks a run
+    /// it comes to in one go, to its end: 29 card commands in one refill at
+    /// a break of a 65 MB file. Read no more than this at once, and
+    /// [`Volume::find_on`] when it is less than wanted: then each read finds
+    /// its place known, and is as long as the file's pieces allow.
+    #[must_use]
+    #[inline]
+    pub fn known(&self, f: &File, n: usize) -> usize {
+        if f.flags & CONTIG != 0 || f.first == 0 {
+            return n;
+        }
+        let end = f.run_idx + f.run_len;
+        let idx = (f.pos >> self.g.cbits()) as u32;
+        if idx < f.run_idx || idx >= end {
+            // (At the file's end: a read of nothing.)
+            return if f.pos >= f.size { n } else { 0 };
+        }
+        if end >= f.clusters {
+            return n;
+        }
+        n.min(((u64::from(end) << self.g.cbits()) - f.pos).min(1 << 30) as usize)
+    }
+
+    /// Look the next `n` bytes of `f` up in the FAT, as far as they lie
+    /// together, and what else the sectors read for it say. Then as
+    /// [`Volume::known`], more than 0 if `n` is.
+    pub async fn find_on(&mut self, f: &mut File, n: usize) -> Result<usize, D::Error> {
+        if f.stamp != self.replaced.stamp {
+            self.still_there(f)?;
+        }
+        if f.pos < f.size {
+            self.approach(f, n as u64, u32::MAX).await?;
+        }
+        Ok(self.known(f, n))
+    }
+
     /// Walk the FAT towards the position of `f`, `sectors` of its sectors at
-    /// most, and from there on as far as `want` bytes lie together. True:
-    /// the run in the handle holds the position. The run never claims a
-    /// cluster whose link was not read.
+    /// most, and from there on as far as `want` bytes lie together, and to
+    /// the end of the last sector looked at. True: the run in the handle
+    /// holds the position. The run never claims a cluster whose link was not
+    /// read.
     async fn approach(&mut self, f: &mut File, want: u64, sectors: u32) -> Result<bool, D::Error> {
         if f.flags & CONTIG != 0 || f.first == 0 {
             return Ok(true);
@@ -534,11 +574,12 @@ impl<D: BlockDevice> Volume<'_, D> {
             (0, f.first, 1)
         };
         let (mut at, mut left) = (u32::MAX, sectors.max(1));
-        while end - i >= len {
-            let there = idx - i < len;
+        while i + len < f.clusters {
+            let (there, enough) = (idx - i < len, end - i < len);
             let sector = self.g.fat_sector(c + len - 1);
             if sector != at {
-                if left == 0 && !there {
+                // (What a sector read for it says is used up.)
+                if enough || (left == 0 && !there) {
                     break;
                 }
                 at = sector;
@@ -546,9 +587,8 @@ impl<D: BlockDevice> Volume<'_, D> {
             }
             match self.fat_get(c + len - 1).await? {
                 Link::Next(n) if n == c + len => len += 1,
-                Link::Next(_) if there => break,
+                _ if there => break,
                 Link::Next(n) => (i, c, len) = (i + len, n, 1),
-                Link::End if there => break,
                 Link::End | Link::Free | Link::Bad => return Err(Error::Corrupt),
             }
         }

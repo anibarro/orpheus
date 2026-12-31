@@ -58,6 +58,7 @@ talk to the player.
 | `xtask test host32 [--crate NAME]` | The host tests with a `usize` of 32 bits, as on the player; a release step (§3.5, §6) |
 | `xtask cover [--crate NAME] [--fuzz\|--fuzz-only] [--html] [--clean] [--report-only] [--add]` | LLVM source-based coverage (line, region, branch) of `crates/`, `sim/`, `xtask/`; `--fuzz` adds the fuzz-corpus replays, `--fuzz-only` runs them alone; reports in `target/orpheus/coverage/` (§3.6) |
 | `xtask metrics [--elf PATH]` | Append this commit's coverage and static firmware rows to `metrics/*.csv` (§4.4) |
+| `xtask verify-report [FILE]` | Make the tables of the verification report anew from the tree (VER-11, §4.4) |
 | `xtask gate [--no-dev] [--coverage] [--m11]` | The milestone gate (§6) |
 | `xtask brand [--check]` | Brand assets (09 §6): palette contrast for the web and the RGB565 screen, lyre variants, favicons, app icons, social card, CSS custom properties into `docs/brand/generated/`; `--check` fails if they are not current |
 | `xtask site [--check]`, `xtask site shots [--check]` | The website (09 §3) into `target/orpheus/site/` from `site/` and the Markdown in `docs/user`, `docs/dev`; `--check` fails on a broken internal link or fragment, a screenshot without a golden or out of date in `docs/shots/`, a manual page over 600 words, Home over 500 KB. `site shots` rewrites `docs/shots/` (also run by `test golden --bless`) |
@@ -479,7 +480,9 @@ failing on a regression that is not explained in the same commit:
   PWR-4 scenario;
 * host: per-crate benchmark timings (`cargo bench`), simulator frame time.
 
-The verification report (VER-11) plots the history.
+The verification report (VER-11, `docs/verification/report-2026-12.md`) shows the history
+in tables. `cargo xtask verify-report` makes them, and those of coverage, settings, fuzz inputs,
+regression tests and soaks, anew from the files in the tree; the rest of it is written by hand.
 
 `cargo xtask metrics [--elf PATH]` (host side, VER-1/VER-10) appends the
 current commit's rows; rows already present for the same commit (and, for

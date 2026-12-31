@@ -1268,7 +1268,13 @@ impl Ring {
             if let Some(p) = seek {
                 file.set_position(p);
             }
-            match vol.read(file, buf).await {
+            // Not `read` alone: at a break in the file it looks up the whole
+            // next piece, 36 ms in one refill.
+            let mut n = vol.known(file, buf.len());
+            if n < buf.len() {
+                n = Apart(find_on(vol, file, buf.len())).await;
+            }
+            match vol.read(file, buf.get_mut(..n).unwrap_or_default()).await {
                 Ok(0) | Err(_) => s.end(target),
                 Ok(n) => {
                     s.wrote(target, n);
@@ -1278,6 +1284,13 @@ impl Ring {
         }
         any
     }
+}
+
+/// `Volume::find_on`: once per sector of the FAT (2 MB of a song with
+/// clusters of 16 KiB) and at a break. All of `n` if it fails: the read
+/// says so.
+async fn find_on(vol: &mut Volume<'static, Card>, f: &mut File, n: usize) -> usize {
+    vol.find_on(f, n).await.unwrap_or(n)
 }
 
 // ----------------------------------------------------------------- PCM out

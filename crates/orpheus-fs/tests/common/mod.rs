@@ -53,7 +53,7 @@ fn run(cmd: &mut Command) -> (bool, String) {
 }
 
 /// File-system flavours used by the tests.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fmt {
     /// FAT with (bits, sectors per cluster, size in MiB).
     Fat(u8, u8, u32),

@@ -47,7 +47,7 @@ pub const USAGES: &[Usage] = &[
     u("stats", (0, 0), &["irq"], &[]),
     u("put", (2, 2), &["outside-orpheus"], &[]),
     u("demo-card", (0, 0), &["outside-orpheus"], &["dir"]),
-    u("suite", (0, MANY), &["list", "update-expected", "sim", "setup", "no-reboot"], &[]),
+    u("suite", (0, MANY), &["list", "update-expected", "sim", "setup", "with-sound", "no-reboot"], &[]),
     u(
         "fuzz-ui",
         (0, 0),

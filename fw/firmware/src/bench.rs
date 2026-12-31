@@ -53,15 +53,15 @@ fn check(buf: &[u8], k: u32) -> u32 {
 #[inline(never)]
 pub(crate) fn slow_log() {
     use core::sync::atomic::Ordering::Relaxed;
-    let n = yoton_bsp::card::SLOW_N.swap(0, Relaxed) as usize;
-    let slots = &yoton_bsp::card::SLOW;
+    let n = yoton_bsp::card::SLOW.n.swap(0, Relaxed) as usize;
+    let slots = &yoton_bsp::card::SLOW.at;
     for k in n.saturating_sub(slots.len())..n {
-        let Some([a, b, c]) = slots.get(k % slots.len()) else { continue };
-        let (a, b) = (a.load(Relaxed), b.load(Relaxed));
+        let Some([a, b, c, d]) = slots.get(k % slots.len()) else { continue };
+        let a = a.load(Relaxed);
         let mut l = atj2157_hal::log::LineBuf::new();
         l.push_str(if a >> 31 != 0 { "card: w " } else { "card: r " }).push_u32(a & 0x7FFF_FFFF);
-        l.push_str("+").push_u32(b >> 16).push_str(" ").push_u32(b & 0xFFFF);
-        l.push_str(" @").push_u32(c.load(Relaxed));
+        l.push_str("+").push_u32(b.load(Relaxed)).push_str(" ").push_u32(c.load(Relaxed) / 1000);
+        l.push_str(" @").push_u32(d.load(Relaxed) / 1000);
         l.emit();
     }
 }
@@ -97,7 +97,7 @@ async fn paced(vol: &mut Volume<'static, Card>, arena: &mut [u8], args: &str) {
     let n = bytes / unit as u64;
     let (mut over, mut longest, mut late, mut rest, mut few) = ([0u32; 3], 0u64, 0u64, 0u64, 0u64);
     let (mut end_max, mut end_sum, mut ends, mut at, mut ok) = (0u64, 0u64, 0u64, 0u32, false);
-    yoton_bsp::card::SLOW_N.store(0, core::sync::atomic::Ordering::Relaxed);
+    yoton_bsp::card::SLOW.n.store(0, core::sync::atomic::Ordering::Relaxed);
     let t0 = time::now_us();
     let file = vol.open(PATH, OpenMode::Truncate).await;
     let mut reserve = 0;

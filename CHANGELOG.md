@@ -150,8 +150,10 @@ by itself after some seconds.
 - Battery saver: a short gap can be heard where one song runs into the next.
 - Making a cover for a song that is new to the player can cause a short
   dropout.
-- Deleting a file while music plays can stop the sound for a moment: 1.1
-  seconds in one test with an old, slow card.
+- Deleting a file while music plays can take more than a minute, and the sound
+  can stop several times, for up to a second each (measured with an old, slow
+  card). Until then the file can still be played. Stop the music before you
+  delete.
 - Speex: when you hold Next or Previous, the position follows slowly and can
   still move for some seconds after you let go.
 - Once in a long test the sound stopped for a moment (0.065 seconds) just after

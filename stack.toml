@@ -266,6 +266,11 @@ callers = ["<firmware::audio::seq::Client>::pump", "firmware::audio::seq::answer
 targets = ["embassy_executor::raw::waker::*"]
 optional = true
 
+# `rec status`'s options: the writer's `s`, its address kept in a register.
+[[indirect]]
+callers = ["firmware::rec::opts_text"]
+targets = ["<firmware::audio::Writer>::s"]
+
 # The Jack tools (JACK-0; the firmware's feature `jack`, off): `OPS` drained
 # at a stop (`try_receive` wakes a waiting sender) ...
 [[indirect]]

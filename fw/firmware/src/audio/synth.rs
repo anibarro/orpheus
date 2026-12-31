@@ -171,7 +171,7 @@ const SIZES: [usize; 4] =
     [core::mem::size_of::<MidiState>(), POOL_BYTES, core::mem::size_of::<Engine>(), crate::library::STATE];
 
 /// The `status` words of the synth source.
-pub(super) fn status(w: &mut super::Writer<'_>) {
+pub(super) fn status(w: &mut super::Writer) {
     let (rests, cut) = atj2157_hal::wake::rests();
     let [r0, c0] = REST0.each_ref().map(|a| a.load(Ordering::Relaxed));
     w.s(t!(b" syn: v="))
@@ -1061,7 +1061,7 @@ impl Meter {
     }
 
     /// The reply's measurement words; `frames` rendered.
-    fn put(&self, w: &mut super::Writer<'_>, frames: u64, cyc_ok: bool) {
+    fn put(&self, w: &mut super::Writer, frames: u64, cyc_ok: bool) {
         let mhz = u64::from(atj2157_hal::clock::current().hz() / 1_000_000);
         // Without the counter: µs × MHz (the clock was held at High).
         let cyc = if cyc_ok { self.cyc } else { self.us * mhz };
@@ -1083,7 +1083,7 @@ impl Meter {
 }
 
 /// The 64-bit hash in 16 hex digits.
-fn put_hash(w: &mut super::Writer<'_>, h: u64) {
+fn put_hash(w: &mut super::Writer, h: u64) {
     w.s(t!(b" hash="));
     for k in (0..16).rev() {
         let d = ((h >> (4 * k)) & 15) as u8;

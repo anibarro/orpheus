@@ -463,7 +463,7 @@ pub async fn fm() {
     }
 }
 
-fn hex(w: &mut Writer<'_>, v: u32, digits: u32) {
+fn hex(w: &mut Writer, v: u32, digits: u32) {
     for i in (0..digits).rev() {
         let d = ((v >> (i * 4)) & 15) as u8;
         w.s(&[if d < 10 { b'0' + d } else { b'A' + d - 10 }]);
@@ -482,7 +482,7 @@ fn phase_name(p: Phase) -> &'static [u8] {
     }
 }
 
-fn printable(w: &mut Writer<'_>, s: &[u8]) {
+fn printable(w: &mut Writer, s: &[u8]) {
     for &c in s {
         w.s(&[if (0x20..0x7F).contains(&c) { c } else { b'?' }]);
     }

@@ -2,6 +2,10 @@
 //! on which the player saves other files meanwhile: never a short text taken
 //! for the whole book, never a lost place (2026-12-30).
 
+#[path = "common/epubkit.rs"]
+#[allow(dead_code)]
+mod epubkit;
+
 use orpheus_books::files::{self, BOOKS_DIR, BookState, CACHE_DIR, NORM_HEADER, NormHeader, STATE_BYTES};
 use orpheus_books::layout::{Metrics, Params};
 use orpheus_books::shelf::{Books, LibPhase, Phase, Req, Scope};
@@ -86,7 +90,9 @@ fn card(name: &str, book: &[u8]) -> RamDisk {
 }
 
 fn step(b: &mut Books, vol: &mut Vol<'_>) -> bool {
-    block_on(b.step_with(vol, &Mono, None))
+    thread_local!(static SCRATCH: core::cell::RefCell<Vec<u8>> =
+        core::cell::RefCell::new(vec![0; orpheus_books::inflate::SCRATCH]));
+    SCRATCH.with_borrow_mut(|m| block_on(b.step_with(vol, &Mono, Some(m))))
 }
 
 fn idle(b: &mut Books, vol: &mut Vol<'_>) {
@@ -132,8 +138,8 @@ fn text(vol: &mut Vol<'_>, name: &str) -> Option<Vec<u8>> {
     Some(t.get(NORM_HEADER..NORM_HEADER + h.text_len as usize).expect("as long as its head says").to_vec())
 }
 
-/// The three formats that are read piece by piece, 40 KB each.
-fn books() -> [(&'static str, Vec<u8>); 3] {
+/// A book of each format, 40 KB or more.
+fn books() -> [(&'static str, Vec<u8>); 4] {
     let para = |i: usize| format!("Paragraph {i}: Привет, the lamp was lit and the ship came in.");
     let all = |f: &dyn Fn(usize) -> String| (0..500).map(f).collect::<String>();
     let fb2 = format!(
@@ -144,6 +150,7 @@ fn books() -> [(&'static str, Vec<u8>); 3] {
         ("a.txt", all(&|i| format!("{}\r\n\r\n", para(i))).into_bytes()),
         ("b.md", all(&|i| format!("# Part {i}\n\n{}\n\n", para(i))).into_bytes()),
         ("c.fb2", fb2.into_bytes()),
+        ("d.epub", epubkit::epub3()),
     ]
 }
 
@@ -463,6 +470,222 @@ fn an_older_text_is_made_again_and_the_places_kept() {
             idle(&mut b, &mut vol);
             let (p, m, of) = places(&mut vol, name);
             assert!(p < len && m.iter().all(|&x| x < len) && of == len, "{what}: {p} {m:?} {of}");
+        }
+    }
+}
+
+/// 2026-12-30 (found by reading): a failed read of the position file counted
+/// as "never read before": the book opened at its start, and its bookmarks
+/// were gone with the next page turned. The card fails for a moment, or until
+/// the reader gives up, at every step of an opening: the place and the
+/// bookmark are still there.
+#[test]
+fn regress_a_failed_read_lost_the_place() {
+    let (name, data) = books().into_iter().next().unwrap();
+    let mut cache = vec![CacheSlot::EMPTY; 8];
+    let mut vol = mount(card(name, &data), &mut cache);
+    let mut b = open(&mut vol);
+    idle(&mut b, &mut vol);
+    b.request(Req::Permille(500));
+    idle(&mut b, &mut vol);
+    let top = b.book.top;
+    b.request(Req::Seen(top));
+    b.request(Req::AddBookmark(top));
+    b.request(Req::Close);
+    idle(&mut b, &mut vol);
+    let disk = again(vol);
+    let mut failed = 0;
+    for at in 0..30 {
+        for fails in [1, 5, 100] {
+            let what = format!("{fails} failed reads from step {at}");
+            let mut cache = vec![CacheSlot::EMPTY; 8];
+            let mut vol = mount(RamDisk::from_bytes(disk.data.clone()), &mut cache);
+            let mut b = open(&mut vol);
+            for _ in 0..at {
+                step(&mut b, &mut vol);
+            }
+            vol.device().reads = fails;
+            for _ in 0..2_000 {
+                if !step(&mut b, &mut vol) {
+                    break;
+                }
+            }
+            vol.device().reads = 0;
+            if b.book.phase == Phase::Ready {
+                assert_eq!(b.book.top, top, "{what}");
+                // The next line, as the screen tells it.
+                b.request(Req::Seen(top));
+                b.request(Req::Said(Some(top.offset + 1)));
+            } else {
+                assert_eq!(b.book.phase, Phase::Failed, "{what}");
+                failed += 1;
+            }
+            b.request(Req::Close);
+            idle(&mut b, &mut vol);
+            let (pos, marks, _) = places(&mut vol, name);
+            assert_eq!((pos, marks), (top.offset, vec![top.offset]), "{what}");
+        }
+    }
+    assert!(failed > 5, "{failed}");
+}
+
+/// 2026-12-30 (found by reading): a folder that could not be read while the
+/// library was searched counted as read to its end, and a record that could
+/// not be written was left out; the list was kept as whole and the books in
+/// it were missing until the owner searched again. The card fails at every
+/// step of a search: a list that is not whole is made again at the next
+/// start.
+#[test]
+fn regress_a_failed_search_left_books_out() {
+    let mut cache = vec![CacheSlot::EMPTY; 8];
+    let mut vol = mount(card("a.txt", b"One book.\n"), &mut cache);
+    vol.set_write_prefix(None);
+    for d in 0..3 {
+        block_on(vol.create_dir(&format!("/Books/{d}"))).unwrap();
+        for k in 0..8 {
+            let name = format!("/Books/{d}/Book number {k} of folder {d}.txt");
+            block_on(vol.save(&name, format!("Title: B{d}{k}\n\nText.\n").as_bytes())).unwrap();
+        }
+    }
+    let disk = again(vol);
+    let titles = |disk: RamDisk, fail: Option<(u32, u32, u32)>| {
+        let mut cache = vec![CacheSlot::EMPTY; 8];
+        let mut vol = mount(disk, &mut cache);
+        let mut b = Books::new();
+        b.request(Req::Params(P));
+        b.request(Req::Library(Scope::BooksFolder));
+        let mut n = 0;
+        for _ in 0..20_000 {
+            if let Some((_, reads, writes)) = fail.filter(|f| f.0 == n) {
+                vol.device().reads = reads;
+                vol.device().refuse = writes;
+            }
+            if !step(&mut b, &mut vol) {
+                break;
+            }
+            n += 1;
+        }
+        assert!(n < 20_000, "never idle: {fail:?}");
+        vol.device().reads = 0;
+        vol.device().refuse = 0;
+        let mut v = Vec::new();
+        if fail.is_none() {
+            for row in 0..b.lib.count {
+                b.request(Req::Rows(row));
+                idle(&mut b, &mut vol);
+                v.push(b.lib.row(row).unwrap().title.as_str().to_string());
+            }
+        }
+        (v, n, RamDisk::from_bytes(vol.device().disk.data.clone()))
+    };
+    let (want, steps, _) = titles(RamDisk::from_bytes(disk.data.clone()), None);
+    assert_eq!(want.len(), 25);
+    for at in 0..steps {
+        for (reads, writes) in [(1, 0), (4, 0), (1_000_000, 0), (0, 1), (0, 1_000_000)] {
+            let (_, _, disk) = titles(RamDisk::from_bytes(disk.data.clone()), Some((at, reads, writes)));
+            let (got, _, _) = titles(disk, None);
+            // (A book whose head could not be read goes by its file's name.)
+            let named = got.iter().filter(|t| !want.contains(t)).count();
+            let what = format!("step {at}, {reads} reads and {writes} writes failed");
+            assert!(
+                got.len() == want.len() && named <= 1,
+                "{what}: {} books, {named} by file name",
+                got.len()
+            );
+        }
+    }
+}
+
+/// The card fails while a book is laid out and read, at any step, for good:
+/// the reader says so or shows the text, and comes to rest. With the card
+/// back it opens at a page with the right text, and all its pages are there.
+#[test]
+fn a_card_that_fails_while_reading() {
+    for (name, data) in books() {
+        let mut cache = vec![CacheSlot::EMPTY; 8];
+        let mut vol = mount(card(name, &data), &mut cache);
+        let mut b = open(&mut vol);
+        while b.book.phase != Phase::Ready {
+            assert!(step(&mut b, &mut vol));
+        }
+        b.request(Req::Close);
+        idle(&mut b, &mut vol);
+        let want = text(&mut vol, name).unwrap();
+        let disk = again(vol);
+        let run = |fail: Option<u32>| {
+            let what = format!("{name}, from step {fail:?}");
+            let mut cache = vec![CacheSlot::EMPTY; 8];
+            let mut vol = mount(RamDisk::from_bytes(disk.data.clone()), &mut cache);
+            let mut b = open(&mut vol);
+            let (mut n, mut rest) = (0, 0);
+            for r in [Req::Permille(700), Req::PrevPage, Req::Chapter(true), Req::Toc(1), Req::LineUp] {
+                for _ in 0..20_000 {
+                    if fail == Some(n) {
+                        vol.device().reads = u32::MAX;
+                    }
+                    n += 1;
+                    rest += 1;
+                    if !step(&mut b, &mut vol) {
+                        rest = 0;
+                        break;
+                    }
+                }
+                assert_eq!(rest, 0, "{what}: never idle");
+                if b.book.phase == Phase::Ready && b.book.window().is_some() {
+                    let s = shown(&b);
+                    assert!(want[b.book.top.offset as usize..].starts_with(&s), "{what}: another text");
+                }
+                b.request(r);
+            }
+            vol.device().reads = 0;
+            b.request(Req::Open(0));
+            idle(&mut b, &mut vol);
+            assert!(b.book.phase == Phase::Ready && b.book.complete, "{what}");
+            assert!(want[b.book.top.offset as usize..].starts_with(&shown(&b)), "{what}");
+            (b.book.pages, n)
+        };
+        let (pages, steps) = run(None);
+        for at in (0..steps).filter(|k| *k < 20 || k % 7 == 0) {
+            assert_eq!(run(Some(at)).0, pages, "{name}, from step {at}: pages");
+        }
+    }
+}
+
+/// The card goes to the computer (USB) at any step of a conversion and of the
+/// layout, and comes back: the book opens again at its place, whole, with
+/// all its pages; also when the card takes no more writes as it goes.
+#[test]
+fn the_card_goes_and_comes_back() {
+    for (name, data) in books() {
+        let disk = card(name, &data);
+        let (want, steps) = healthy(name, RamDisk::from_bytes(disk.data.clone()));
+        for at in (0..steps + 60).filter(|k| *k < 8 || k % 13 == 0) {
+            for writes in [u64::MAX, 0] {
+                let what = format!("{name}, step {at}, {writes} writes");
+                let mut cache = vec![CacheSlot::EMPTY; 8];
+                let mut vol = mount(RamDisk::from_bytes(disk.data.clone()), &mut cache);
+                let mut b = open(&mut vol);
+                for _ in 0..at {
+                    step(&mut b, &mut vol);
+                }
+                let top = (b.book.phase == Phase::Ready).then_some(b.book.top);
+                if let Some(top) = top {
+                    b.request(Req::AddBookmark(top));
+                }
+                vol.device().writes = writes;
+                block_on(b.suspend(&mut vol, 1_000));
+                let raw = RamDisk::from_bytes(vol.device().disk.data.clone());
+                let mut cache = vec![CacheSlot::EMPTY; 8];
+                let mut vol = mount(raw, &mut cache);
+                idle(&mut b, &mut vol);
+                assert!(b.book.phase == Phase::Ready && b.book.complete && b.book.pages > 0, "{what}");
+                assert!(text(&mut vol, name) == Some(want.clone()), "{what}: another text");
+                if top.is_some() && writes > 0 {
+                    assert_eq!(b.book.state.bookmarks().len(), 1, "{what}");
+                    b.request(Req::DeleteBookmark(0));
+                    assert!(b.book.state.bookmarks().is_empty());
+                }
+            }
         }
     }
 }

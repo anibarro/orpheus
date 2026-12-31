@@ -21,7 +21,7 @@
 //! the open book's files); for each step the caller lends 1.9 KB more
 //! ([`StepMem`]: an I/O buffer and a directory entry).
 
-use orpheus_fs::{BlockDevice, DirCursor, DirEntry, File, OpenMode, Save, Volume};
+use orpheus_fs::{BlockDevice, DirCursor, DirEntry, Error, File, OpenMode, Save, Volume};
 
 use crate::convert::{Converter, Format, MetaReader};
 use crate::epub::{Epub, Step, Store, Table};
@@ -707,6 +707,9 @@ struct ScanJob {
     cand: Option<File>,
     rec: LibRecord,
     started: bool,
+    /// The card did not give a folder or did not take a record: the list is
+    /// not whole, and is made again at the next start.
+    bad: bool,
 }
 
 /// A sink for nothing (the library's EPUB reader writes no text).
@@ -1129,6 +1132,11 @@ impl Books {
     /// [`Desk::step_with`] without the scratch.
     pub async fn step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, m: &dyn Metrics) -> bool {
         self.step_with(vol, m, None).await
+    }
+
+    /// [`Desk::suspend`].
+    pub async fn suspend<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, max: u32) {
+        self.desk.suspend(&mut self.shelf, vol, &mut self.mem, max).await;
     }
 
     /// [`Desk::step_with`].
@@ -1593,8 +1601,12 @@ impl Desk {
         sh.steps = sh.steps.wrapping_add(1);
         // Too many changed sectors in the cache (another task's too): one
         // out, before a read pushes some out behind the step's back.
-        let changed = if vol.dirty_sectors() > HELD && self.next_work(sh).is_some() {
-            let _ = vol.write_back_one().await;
+        // (Not taken by the card: the work goes on, or it would wait without
+        // end.)
+        let changed = if vol.dirty_sectors() > HELD
+            && self.next_work(sh).is_some()
+            && vol.write_back_one().await.is_ok()
+        {
             true
         } else {
             self.work_step(sh, vol, t, m, scratch).await
@@ -1836,16 +1848,24 @@ impl Desk {
             return false;
         }
         // Two records per step.
-        let Ok(mut f) = vol.open(lib.scope.library(), OpenMode::Read).await else {
-            lib.want = None;
-            lib.phase = LibPhase::Unknown;
-            return true;
+        let mut f = match vol.open(lib.scope.library(), OpenMode::Read).await {
+            Ok(f) => f,
+            Err(e) => {
+                lib.want = None;
+                if matches!(e, Error::Io(_)) {
+                    // (Searched again, the card failed again, without end.)
+                    lib.count = 0;
+                } else {
+                    lib.phase = LibPhase::Unknown;
+                }
+                return true;
+            }
         };
         let rec = &mut t.io[..LIB_RECORD];
         for row in have..end.min(have + 2) {
             let Some(r) = lib.record_of(row as u16) else { break };
             f.set_position(files::lib_record_at(r));
-            let ok = vol.read_exact_or_eof(&mut f, rec).await.is_ok_and(|n| n == LIB_RECORD);
+            let ok = read(vol, &mut f, rec).await == Some(LIB_RECORD);
             let d = if ok { LibRecord::decode(rec) } else { LibRecord::default() };
             if let Some(slot) = lib.rows.get_mut(usize::from(lib.loaded)) {
                 *slot = BookRow { title: d.title, author: d.author, format: d.format, progress: d.progress };
@@ -1879,7 +1899,7 @@ impl Desk {
                 sh.lib.phase = LibPhase::Ready;
                 return true;
             };
-            let _ = vol.write(&mut f, &[0u8; LIB_HEADER + LIB_ORDER]).await;
+            job.bad = vol.write(&mut f, &[0u8; LIB_HEADER + LIB_ORDER]).await.is_err();
             job.lib = Some(f);
             self.settle = true;
             match vol.open_dir(scope.root()).await {
@@ -1892,7 +1912,10 @@ impl Desk {
                     }
                 }
                 // No books folder: an empty library.
-                Err(_) => job.depth = 0,
+                Err(e) => {
+                    job.depth = 0;
+                    job.bad |= matches!(e, Error::Io(_));
+                }
             }
             return true;
         }
@@ -1911,7 +1934,17 @@ impl Desk {
                 job.depth = 0;
                 return true;
             };
-            let more = vol.read_dir(&mut cur, &mut t.entry).await.unwrap_or(false);
+            let mut more = Err(());
+            for _ in 0..READS {
+                let was = cur;
+                more = vol.read_dir(&mut cur, &mut t.entry).await.map_err(|_| ());
+                if more.is_ok() {
+                    break;
+                }
+                cur = was;
+            }
+            job.bad |= more.is_err();
+            let more = more == Ok(true);
             job.stack[d] = Some((cur, plen));
             if !more {
                 // Back in the parent folder.
@@ -1971,7 +2004,8 @@ impl Desk {
             Head::None => (MetaText::default(), MetaText::default()),
             Head::Plain(reader) => {
                 let buf = &mut io[..512];
-                let n = vol.read(f, buf).await.unwrap_or(0);
+                // (Not given: the title is the file's name.)
+                let n = read(vol, f, buf).await.unwrap_or(0);
                 if reader.fed == 0 {
                     new_reader(reader, rec.format, &buf[..n], n < 512);
                 }
@@ -2005,6 +2039,8 @@ impl Desk {
                 job.keys[usize::from(job.count)] = key;
                 job.count += 1;
                 lib.found = job.count;
+            } else {
+                job.bad = true;
             }
         }
         true
@@ -2035,8 +2071,10 @@ impl Desk {
         }
         let head = &mut io[..LIB_HEADER + LIB_ORDER];
         head.fill(0);
-        head[..LIB_HEADER]
-            .copy_from_slice(&LibHeader { count: job.count, scope: scope as u8, complete: true }.encode());
+        // A list the card left books out of serves until the next start.
+        head[..LIB_HEADER].copy_from_slice(
+            &LibHeader { count: job.count, scope: scope as u8, complete: !job.bad }.encode(),
+        );
         head[LIB_HEADER..LIB_HEADER + n].copy_from_slice(&order[..n]);
         if let Some(mut f) = job.lib.take() {
             f.set_position(0);
@@ -2070,7 +2108,7 @@ impl Desk {
         let Ok(mut lf) = vol.open(sh.lib.scope.library(), OpenMode::Read).await else { return fail(b) };
         let rec = &mut t.io[..LIB_RECORD];
         lf.set_position(files::lib_record_at(rec_i));
-        if !vol.read_exact_or_eof(&mut lf, rec).await.is_ok_and(|n| n == LIB_RECORD) {
+        if read(vol, &mut lf, rec).await != Some(LIB_RECORD) {
             return fail(b);
         }
         // Decoded in a function of its own: the record is neither in the
@@ -2110,10 +2148,20 @@ impl Desk {
                 let st = &mut t.io[..STATE_BYTES];
                 // (Its text's length: zero in a shorter, older file.)
                 st.fill(0);
-                if let Ok(mut f) = vol.open(self.path.file(BOOKS_DIR, b.id, "pos"), OpenMode::Read).await
-                    && read(vol, &mut f, st).await.is_some_and(|n| n >= files::STATE_OLD)
-                    && take_state(b, st)
-                {}
+                let n = match vol.open(self.path.file(BOOKS_DIR, b.id, "pos"), OpenMode::Read).await {
+                    Ok(mut f) => read(vol, &mut f, st).await,
+                    Err(Error::Io(_)) => None,
+                    Err(_) => Some(0),
+                };
+                // Not a book never read before: its place would be written
+                // over with the start.
+                let Some(n) = n else {
+                    b.phase = Phase::Failed;
+                    return;
+                };
+                if n >= files::STATE_OLD {
+                    take_state(b, st);
+                }
                 self.opening = Some(Opening::Cache);
             }
             // The cache, if it is of this book as it is.
@@ -2303,9 +2351,9 @@ impl Desk {
         (ok && job.finish(vol, end).await) || self.give_up(sh)
     }
 
-    /// The conversion cannot go on: the card did not give the book or did
-    /// not take its text. No head says that the text is whole, so the next
-    /// opening converts it anew.
+    /// The conversion or the layout cannot go on: the card did not give the
+    /// book or did not take its text. No head says that what the job made is
+    /// whole, so the next opening makes it anew.
     fn give_up(&mut self, sh: &mut Shelf) -> bool {
         sh.book.phase = Phase::Failed;
         drop_work(&mut self.work, &mut self.orphans);
@@ -2536,7 +2584,7 @@ impl Desk {
         let f = self.tocf.as_mut()?;
         let mut e = [0u8; TOC_ENTRY];
         f.set_position(u64::from(i) * TOC_ENTRY as u64);
-        if !vol.read_exact_or_eof(f, &mut e).await.is_ok_and(|n| n == TOC_ENTRY) {
+        if read(vol, f, &mut e).await != Some(TOC_ENTRY) {
             return None;
         }
         files::decode_toc(&e)
@@ -2591,7 +2639,12 @@ impl Desk {
         let n = (written - first).min(IDX_CACHE as u32) as usize;
         let raw = &mut t.io[..IDX_CACHE * INDEX_ENTRY];
         f.set_position(INDEX_HEADER as u64 + u64::from(first) * INDEX_ENTRY as u64);
-        let got = vol.read_exact_or_eof(f, &mut raw[..n * INDEX_ENTRY]).await.unwrap_or(0) / INDEX_ENTRY;
+        let Some(got) = read(vol, f, &mut raw[..n * INDEX_ENTRY]).await else {
+            // (Asked for again, the card failed again, without end.)
+            b.phase = Phase::Failed;
+            return None;
+        };
+        let got = got / INDEX_ENTRY;
         for (k, c) in raw.chunks_exact(INDEX_ENTRY).take(got).enumerate() {
             b.idx_cache[k] = files::decode_mark(c);
         }
@@ -2690,7 +2743,7 @@ impl Desk {
                 };
                 let Some(f) = self.norm.as_mut() else { return true };
                 f.set_position(u64::from(at) + NORM_HEADER as u64);
-                let n = vol.read_exact_or_eof(f, &mut t.io[..len]).await.unwrap_or(0);
+                let n = read(vol, f, &mut t.io[..len]).await.unwrap_or(0);
                 let b = &t.io[..n];
                 if n < len {
                     return true;
@@ -2849,7 +2902,9 @@ impl Desk {
         if at < b.text_len {
             let len = (b.text_len - at).min(512) as usize;
             job.norm.set_position(u64::from(at) + NORM_HEADER as u64);
-            let n = read(vol, &mut job.norm, &mut job.buf[..len]).await.unwrap_or(0);
+            let Some(n) = read(vol, &mut job.norm, &mut job.buf[..len]).await else {
+                return self.give_up(sh);
+            };
             if n == 0 {
                 b.complete = true;
                 return true;
@@ -2943,6 +2998,7 @@ fn begin_scan(w: &mut Work) {
         cand: None,
         rec: LibRecord::default(),
         started: false,
+        bad: false,
     });
 }
 
@@ -3064,14 +3120,10 @@ fn take_record(b: &mut Book, raw: &[u8], rec_i: u16) {
 
 /// The position and bookmarks from their file's bytes, if they decode.
 #[inline(never)]
-fn take_state(b: &mut Book, raw: &[u8]) -> bool {
-    match BookState::decode(raw) {
-        Some(s) => {
-            b.state = s;
-            b.text_len = files::state_text_len(raw);
-            true
-        }
-        None => false,
+fn take_state(b: &mut Book, raw: &[u8]) {
+    if let Some(s) = BookState::decode(raw) {
+        b.state = s;
+        b.text_len = files::state_text_len(raw);
     }
 }
 

@@ -12,7 +12,7 @@ of every session. Newest entries first in §3.
 | Player | **Runs Orpheus from NOR, full layout.** Stock firmware and the Rockbox port are erased. Card: **since 2026-11-27 a test card the owner says is safe to format** (permission to format given; CLAUDE.md rule 5); before that the owner's music card (exFAT/FAT, 238.3 GB), read only except `/.orpheus/`. Since 2026-12-25 another card of the owner's, 1.9 GB, FAT16, "No data on it need be saved" |
 | NOR | Sector 0: Rockbox-port stage 1 (unchanged). `0x001000`: full slot A (Orpheus, 544,768 B). `0x7DA000` settings, `0x7DE000` vault, `0x7DF400` Rust stage 2 (876 B, tries full A, full B, dual slot; no stock-firmware path; the T-6 fallback stage 2 (964 B) **installed and crash-tested 2026-11-24**; since UPD-1 two full slots A (`0x001000`) and B, 2,093,056 B each (image 1,605,632 B on 2026-11-27)). `0x7E0000–0x7FFFFF` vendor data, untouched. Backups: `yoton/dumps/nor_backup_8m.bin` (stock, verified), `local/nor-before-full.bin` (the chip just before the switch), `local/rockbox-nor-0x762000.bin`, `local/stage2-previous.bin`. Way back: `xtask dev restore vendor --i-have-a-backup` (`--verify` compares) |
 | Host | Fedora 43, Rust 1.98.1 pinned. Disk ≈ 60 GB free (2026-11-27; worker `target/` dirs deleted after each merge) |
-| Current milestone | (2026-12-31) Release candidates for 0.1.0; what is on, what is off and why: §3, first entry. New since November: playlists, AAC, ALAC, WavPack, Monkey's Audio, speed, read aloud, the rest of Pictures, lyrics, names typed on the player, alarms with a sound of their own. Built and off: Sequencer, Jack tools and IR remote, USB sound card, Remote, the games' sounds, text entry in the Authenticator, Speex and pre-record. Open: BOOT-1 and REL-1, the long soaks and the suite on the released image (`docs/verification/report-2026-12.md` §10), M13 measurements (owner's cables), the features that are off |
+| Current milestone | (2026-12-31) The candidate for 0.1.0 is `bb09550b`: §3, first entry; what is on, what is off and why: §3, "The packages of 25 to 31 December". New since November: playlists, AAC, ALAC, WavPack, Monkey's Audio, speed, read aloud, the rest of Pictures, lyrics, names typed on the player, alarms with a sound of their own. Built and off: Sequencer, Jack tools and IR remote, USB sound card, Remote, the games' sounds, text entry in the Authenticator, Speex and pre-record. Open: BOOT-1 on the player, publishing (REL-1), two failures in the suite's second run, the long soaks and the suite on the released image (`docs/verification/report-2026-12.md` §10), M13 measurements (owner's cables), the features that are off |
 
 ## 2. Work packages
 
@@ -119,18 +119,137 @@ of every session. Newest entries first in §3.
 | GAPS-1 | **on in the firmware**; the packed settings seen on the player; user checks 62 to 64 | Lyrics, alarm sounds, Month, Home's order, Diagnostics' checks |
 | BOOK-FIX, FORK-1 | **on in the firmware**, not run on the player; user checks 60, 61 | Books and the card; covers in pieces, the computer at the cable |
 | FLAC-BLK, REFILL, MP4LONG, OGG-LEN | **on the player**, measured | Dense songs and joins without a loss; the length of Ogg songs |
+| RINGALIGN, PREP-REST, PREPSPLIT, PREPSECT, NPFORMAT | **in the candidate**; measured or seen on the player (branch `wp/device`) | ALAC's reserve of sound, the next song prepared in short steps, the format on Now Playing |
+| REL-1 | **done (host)**; nothing published | Release files on the website, `cargo xtask release`, the Install page's four ways |
+| BOOT-1 | **prepared (host)**; nothing run on the player | Stage 1 with a guard against a hang; the checklist is in the inbox |
 | FORK-2 | **done (host)**; no first install or restore on a real player | First install in the browser, our own boot payloads |
 | VER-2, VER-5, VER-11 | **done (host)**; the runs on the released code are open | Tests for the uncovered code, sanitizers, the verification report |
 
 ## 3. Session log
 
+### 2026-12-31 — 0.1.0: the candidate, the gate and the suite (lead)
+
+* **Candidate**: `bb09550b`, build `e95005163689e3fda13b224aa046133a`. Later commits
+  change documents only.
+* **Gate** on 273fbd11: every step passed except the fuzz target `tts_synth`: after a
+  text with nothing to speak in it the `Speaker` never says that it is idle.
+  Harmless for the screen reader; for reading aloud it is being looked at. The cure is
+  on `post-0.1`, not in the candidate. The five targets behind it were run on their
+  own, 60 s each, and passed.
+* **Suite on the player**: run 1: 31 passed, 2 skipped (not in the image), 3 left out
+  (`radio`, `fm_level`, `authenticator`). Run 2: **two failures, cause open.**
+* **Since ed00c06f in the firmware**: ALAC at 192 MHz from its first second (RINGALIGN,
+  below), Now Playing's format (NPFORMAT), and a damaged Monkey's Audio header whose
+  sizes went past 64 bits (`d1759095`, fuzz target `ape`).
+* **On GitHub**: earv1's pull requests #4 (moving text in steps of whole font pixels)
+  and #5 (`xtask size --per-app`, `--json`) are merged (098723d6). They are not in the
+  candidate.
+
+**Open**: BOOT-1 on the player; the places in REL-1's entry; the player's rows of
+`docs/verification/report-2026-12.md` §8.
+
+*Place for the player's entry on `ed00c06f`, `fe7c767f` and `bb09550b`: it comes with
+the branch `wp/device`.*
+
+### 2026-12-31 — NPFORMAT: Now Playing kept the last song's format (simulator)
+
+After a join or a skip into another format the screen still said "Opus, 48 kHz" beside
+the new title (seen on `fe7c767f`). The title is known first, the format only once the
+decoder is open, and nothing asked for a drawing then. Now the column right of the
+cover is drawn again, the cover is not read again. Details had the same fault; a song
+opened paused kept the length of the one before. Both cured, with `regress_` tests in
+`sim/tests/redraw.rs`. In `bb09550b`.
+
+### 2026-12-31 — RINGALIGN: ALAC at 48 kHz has more sound in reserve (host)
+
+* **Alignment**: the next song's bytes lay in the stream ring right behind the last one
+  of the song before, for three of four lengths at no multiple of 4. The card's DMA
+  does not write there, so every sector was a command of its own, to the song's end:
+  41 for a block of ALAC instead of about 6. Up to 511 bytes stay free before the next
+  song now (`StreamRing::pad`).
+* **The clock**: one ALAC block is one decoder call of about 20 ms at 144 MHz. The
+  governor sees half the time idle and stayed there. A first rule raised the clock after
+  long calls; it did not fire in every run, as such calls can end in want of data. ALAC now
+  has a floor of 192 MHz from its first second (`7ced9150`). Battery saver stays pinned.
+  By the governor's power model, an estimate, the core takes 10.0 mW and not 8.2.
+* Measured (device log, `wp/device`): joins of 48/24 had 80 to 208 frames left on
+  `50c96709`, 736 to 744 on `ebefbdad`; long songs on `fe7c767f` 9 of 9 without a loss.
+
+### 2026-12-31 — PREP-REST, PREPSPLIT, PREPSECT: the next song is prepared in short steps (host)
+
+Preparing a long ALAC beside another took steps of 32 to 52 ms where 26 to 29 were
+allowed, and lost up to 588 frames (`50c96709`). Three causes, one after another:
+
+| Package | Cause | Now |
+|---|---|---|
+| PREP-REST | the card rested 5 ms before a command for thread mode, up to three times in a step | no rests while the next song is opened and prepared |
+| PREPSPLIT | the way through the FAT and the look itself were one step, let in by what a cheaper look had cost | two chores (`prep:way`, `prep`), each with a budget; a look's need is never taken below 20 ms |
+| PREPSECT | a window read from the middle of a sector was 17 card commands, 15 of them for single sectors | it begins with a sector: 1 command; all looks into a song of 31 MB 108 → 28 |
+
+The host's disk (`orpheus_fs::host::TimedDisk`) counts such commands as the player's
+card does now; before, the counts on the host were too low. Measured on `ed00c06f`
+(device log, `wp/device`): 8 of 8 joins of 48/16 without a loss, 74 to 101 ms of
+preparing in all, 170 to 202 before.
+
+**Open**: a card that stops for 20 ms in a look is still heard. The first look (30 to 42
+ms) is one piece. The next song is prepared 80 s ahead and not 40, because the question
+whether a song plays at another speed asks for its memory and not its speed.
+
+### 2026-12-30 — REL-1: a first release, all but publishing it (host)
+
+The owner's decision: the website offers first install, update, backup and restore. As
+built: 09 §5; steps to publish and to take a release back: `docs/dev/how-to/release.md`.
+
+* `site/release.toml` names one release with the checksum of each file; the Pages
+  workflow fetches and checks them, and fails rather than publish a site without them.
+  No entry now, so the page says that there is no release.
+* `cargo xtask release [--draft]` makes the files, the manifest and the notes.
+* The Install page has its four ways and says the next step after every error. Fixed on
+  the way: *Start the other firmware* was offered whatever the slots held.
+* `docs/dev/test-install.md` and an issue form for volunteers.
+* The release notes, the manual and the site say the same things (`CHANGELOG.md`
+  `[0.1.0]`).
+
+**Nothing is published, tagged or uploaded.** Not run: a player, real WebUSB, the
+workflow itself, the Linux programs of a release (the musl targets are not installed),
+a release that is no draft. A first install from the original firmware needs a Linux
+computer once.
+
+**Open for the owner**
+
+* Which stage 1 other people get: ours, after it has started a player from power-off
+  (BOOT-1); else `ym03boot1`, which has the longer record, starts a damaged stage 2 too,
+  and needs a licence statement.
+* `[OPEN: …]` in the changelog: the tested players; the day the released files were
+  tried; a tape of more than 20 minutes.
+
+### 2026-12-30 — BOOT-1: our boot record for the owner's player (host; not run on a player)
+
+**Prepared, nothing run.** The owner's decision: PLAN §5, D-15. Checklist for the player,
+the owner's start from power-off, the way back, and the texts for after the test:
+`docs/status-inbox/BOOT-1.md`, which stays until it is done.
+
+* **Stage 1 has a guard**: the second start after one that hung goes to USB recovery.
+  These bytes are new; what ran on the contributor's player were older ones.
+* **`install-stage2`** wrote upwards, so a reset in the middle left a stage 2 with a good
+  magic and no code, which the present stage 1 starts every time. The magic now goes
+  first and comes last (a test over every cut).
+* `dev install-boot --stage1 orpheus|ym03boot1 [--check]`, `dev stage1-ramtest`,
+  `dev boot-restarts`.
+* A power cut at each of the 17 steps of writing sector 0, both ways, ends in USB
+  recovery or a start: 34 of 34 with the ROM's own code in an emulator.
+
+**Known and left**: no way out without opening the case if the first 22 instructions of
+stage 1 hang, or if the watchdog does not run after power-on and stage 1 or 2 hangs too.
+
 ### 2026-12-31 — The packages of 25 to 31 December, collected from the inbox
 
 The entries of this collection replace files of `docs/status-inbox/`: those from
 here to "FORK-2", and SAFE-SAVE, QUEUE, TXT-1, VER-2, SEQ-FW and AU-13c further
-down. Left out: image sizes between two merges, finished merges, lists of
-passed checks, and steps for the player that are done. The full texts are in
-git: `git show ed00c06f:docs/status-inbox/REST-1.md`.
+down. REL-1, RINGALIGN, PREP-REST, PREPSPLIT, PREPSECT and NPFORMAT have entries of
+their own above (`git show 38d2298c:docs/status-inbox/REL-1.md`). Left
+out: image sizes between two merges, finished merges, lists of passed checks, and
+steps for the player that are done. The full texts are in git: `git show ed00c06f:docs/status-inbox/REST-1.md`.
 
 **Corrected since they were written.** The entries say what holds now.
 
@@ -144,8 +263,7 @@ git: `git show ed00c06f:docs/status-inbox/REST-1.md`.
 * FLAC does not decode twice because of the new refill rule. Decoding took a
   larger share on `ed889c7c` because the clock was lower (96 MHz).
 * ALAC's thin moments at 48 kHz came from card reads to addresses that are no
-  multiple of 4 (RINGALIGN, PREPSECT, both still in the inbox), not from the
-  decoder.
+  multiple of 4 (RINGALIGN, PREPSECT, above), not from the decoder.
 
 **On** by default at ed00c06f: speech, books, read-aloud, playlists, wavpack,
 ape, alac, aac, speed, photos, names. **Off**, each alone with the default
@@ -164,8 +282,7 @@ features on `4423a222` (12-30; limits: 4 pages free, resident 61,440 B less
 
 `remote` with `ir` and `otp-entry` does not fit, nor did any larger set tried.
 
-**Still in the inbox**: BOOT-1, REL-1, RINGALIGN, PREP-REST, PREPSPLIT, PREPSECT
-(in use, no entries yet); AU-13c, SEQ-FW, INTEGRATION, UAC-0-device, UAC-2-device
+**Still in the inbox**: BOOT-1 (the checklist); AU-13c, SEQ-FW, INTEGRATION, UAC-0-device, UAC-2-device
 (sources name them; steps for the player); UI-6b-device (steps); the log
 DEVICE-2026-12-25 (source of the verification report); PG-4, VER-5, BOOK-FIX,
 OGG-LEN, MP4LONG (unmerged branches write to them).
@@ -224,8 +341,7 @@ least sound left in the DAC, in frames)
 * `7ef9f22d`: 288 frames lost once after a seek past a song's end (a step of
   preparing took 51 ms). `50c96709`: 10 and 12 frames right after a seek, 2 of 5.
 * The clock that Automatic picks for one song varies (96 or 144 MHz).
-* A folder without an index stays in the card's order while a song is loaded;
-  `docs/user/files.md` promises sorting in the background.
+* A folder without an index stays in the card's order while a song is loaded.
 * The first `playdir` within about 45 s of a start is refused; `dev put` right
   after a start can time out and leaves the file broken (`stop` first).
 * Under overload a short press can count as a held one (seen with WavPack at
@@ -477,7 +593,7 @@ other boot stages (restore first). Our own player's boot record is another one, 
 the page refuses a first install there; its restore would erase Orpheus.
 
 **Open**: a first install, a start from power-off and a restore on a real player.
-What the owner decided since, and the steps: REL-1 and BOOT-1 in the inbox.
+What the owner decided since, and the steps: REL-1 and BOOT-1, above.
 
 ### 2026-12-30 — VER-11: the verification report (host)
 

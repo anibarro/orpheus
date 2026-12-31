@@ -116,7 +116,9 @@ pub(crate) fn parse(src: &dyn ByteSource) -> Result<Head, OpenError> {
         table,
         table_len,
         audio,
-        end: audio + (u64::from(high) << 32 | u64::from(low)),
+        // (A damaged size may be any: `end` lies anywhere then, and the frames
+        // are lost, not more.)
+        end: audio.wrapping_add(u64::from(high) << 32 | u64::from(low)),
         // Versions from 13.17 on leave their number here.
         sums_open: bits == 24 && v.u16_le(6) == Some(0),
     };

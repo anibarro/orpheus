@@ -280,8 +280,8 @@ impl ApeDecoder<'_> {
         let want = ((len - self.done) as usize).min(FRAMES);
         // The frame ends within a word of where the next one starts.
         let end = self.entry(self.frame + 1).unwrap_or(self.head.end);
-        let rest =
-            usize::try_from((self.start + end + 4).saturating_sub(src.position())).unwrap_or(usize::MAX);
+        let to = self.start.wrapping_add(end).wrapping_add(4);
+        let rest = usize::try_from(to.saturating_sub(src.position())).unwrap_or(usize::MAX);
         let avail = src.available();
         if avail < rest.min(PART) && !src.at_end() {
             return Err(Need(rest.min(BURST)));

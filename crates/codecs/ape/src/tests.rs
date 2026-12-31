@@ -430,6 +430,26 @@ fn regress_ape_frame_count_is_not_walked() {
     assert!(t.elapsed().as_secs() < 5);
 }
 
+/// 2026-12-31 (fuzz target `ape`): a damaged header whose frames take more
+/// than 2^64 bytes with what comes before them: the sum went over, a panic in
+/// a checked build. The player's is not checked: the end lay anywhere.
+#[test]
+fn regress_ape_size_of_the_frames_past_64_bits() {
+    let (_, whole, _) = decode(FAST, 0, 0);
+    let word = |i: usize| u64::from(u32::from_le_bytes(FAST[8 + 4 * i..][..4].try_into().unwrap()));
+    let before = word(0) + word(1) + word(2) + word(3);
+    // One past the edge, at it, and just below, where the next sum goes over.
+    for size in [u64::MAX, u64::MAX - before + 1, u64::MAX - before, u64::MAX - before - 3] {
+        let mut f = FAST.to_vec();
+        f[24..32].copy_from_slice(&size.to_le_bytes());
+        for ring in [0, 16 * 1024] {
+            let (info, out, _) = decode(&f, ring, 4096);
+            assert_eq!(info.frames, Some(whole.len() as u64));
+            assert!(out.len() <= whole.len(), "{size:#x}");
+        }
+    }
+}
+
 /// More frames than the table keeps (two hours of audio): every second one
 /// is known.
 #[test]

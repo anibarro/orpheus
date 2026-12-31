@@ -1320,7 +1320,11 @@ mode is as planned. Built as `orpheus_power::governor` (03 §2.4).
   the peripherals in use (`PERIPHERAL_MIN`: USB while connected, card,
   display, DAC/audio, pager, keys; each with its source; `Low` 24 MHz, USB
   `Base` until U-PWR-5), whatever the load; audio floors do not raise it,
-  so playback may stutter or stop and the synth may shed. Also animations
+  so playback may stutter or stop and the synth may shed. A gapless join has
+  a gap: at 48 MHz a Vorbis song at 48 kHz plays with 8-17 % idle, but its
+  decoder takes 121 ms to open at the next one's start, with 64 ms of sound
+  queued at most (2026-12-30, `1a2c24e8`, one join); **24 MHz, without the
+  cable, is not measured**. Also animations
   off (built); planned: backlight capped, spectrum/meters off, Bluetooth
   transmit power reduced where controllable, library scan only on USB
   power.

@@ -826,6 +826,44 @@ fn refused_setups() {
     }
 }
 
+/// Bug (2026-12-30): a gapless join parsed the setup header three times, 47 ms
+/// at 144 MHz with 64 ms of sound at most to play meanwhile: `open` for sizes
+/// it threw away, `load_setup` for them again and then for the tables. The
+/// inspection judges the header; `open` does not look at it, and the sizes
+/// are counted without making the codes.
+#[test]
+fn regress_open_parsed_the_setup_header_for_nothing() {
+    let mut rng = Rng::new(31);
+    let vq = CodeBook::flat(2, 64).with(1, -7.0 * STEP, STEP, false, &mut rng);
+    let good = Head::new(2, books(vq), res(1));
+    let mut bad = good.clone();
+    bad.books[1].lens = vec![1, 1, 1];
+    for (h, codes) in [(&good, true), (&bad, false)] {
+        let packets = [(h.ident(), 0), (b"\x03vorbis".to_vec(), 0), (h.setup().bytes(), 0), (vec![0; 9], 0)];
+        let f = ogggen::stream(7, &packets, 3, 4);
+        let hint = ContainerInfo::default();
+        assert_eq!(VorbisDecoder::inspect(&SliceSource::new(&f), &hint).is_ok(), codes);
+        let mut arena = vec![0u8; ARENA_MAX];
+        assert!(
+            VorbisDecoder::open(&mut SliceSource::new(&f), &mut arena, &hint).is_ok(),
+            "not judged again"
+        );
+        // The same sizes counted as judged.
+        let bytes = h.setup().bytes();
+        let v = View::new(&bytes, &[]);
+        let mut p = Packet::default();
+        (p.n, p.len) = (1, bytes.len());
+        p.ranges[0] = (0, bytes.len() as u32);
+        let id = VorbisDecoder::ident(&SliceSource::new(&f)).unwrap();
+        let mut sizes = [Sizes::default(); 2];
+        let r = [Pass::Judge, Pass::Count].into_iter().zip(&mut sizes);
+        let r: Vec<bool> =
+            r.map(|(pass, sz)| setup::setup(&mut Bits::new(v, &p), &id, sz, pass).is_ok()).collect();
+        assert_eq!(r, [codes, true]);
+        assert_eq!(codes, sizes[0] == sizes[1]);
+    }
+}
+
 /// Numbers beyond what a sample can be, and beyond what a `f32` can: loud,
 /// or nothing, but the blocks after it are as they should be.
 #[test]

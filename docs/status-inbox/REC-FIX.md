@@ -174,7 +174,7 @@ anything on a player.
   sector full, or in the Authenticator.
 * **A slow card**: the recorder's writer and the tape's loop give thread mode
   its turn although a write is always due (a watchdog reset was possible).
-* `tape status` has ` dir=`: where the songs go (`card-trace` builds: `/.orpheus/test/radio`).
+* `tape status` has ` dir=`: where the songs go (feature `tape-test`, the release otherwise, and `card-trace`: `/.orpheus/test/radio`).
 
 For the player: `rec start fm wav 10` three times and `100` once: `lost_frames`
 0 where `dropped_frames` is 0, no `rec: late` with `writer=…/room`.

@@ -582,7 +582,7 @@ mod tests {
         let mut px = [0u16; 1200];
         let t = from_view(&view[14 * 128..], 128, &lay, &mut work, &mut px, (40, 30)).unwrap();
         let (red, blue) = (t[2 * 40 + 5], t[2 * 40 + 35]);
-        assert!(red >> 11 >= 29 && red & 0x7FF == 0 && blue >= 29 && blue <= 31, "{red:04x} {blue:04x}");
+        assert!(red >> 11 >= 29 && red & 0x7FF == 0 && (29..=31).contains(&blue), "{red:04x} {blue:04x}");
         let grey = t[27 * 40 + 20];
         assert!((15..=17).contains(&(grey >> 11)) && (15..=17).contains(&(grey & 31)), "{grey:04x}");
         // Too flat to fill the cell: not blown up.

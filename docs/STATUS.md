@@ -216,7 +216,7 @@ of every session. Newest entries first in §3.
   firmware has not been tried while moving. Same cable on a MacBook,
   57 s of the same movement: 0 drops, a deliberate unplug recorded. So the
   Pi's port or the plug's fit in it is the suspect; another Pi port is next.
-* **Found on the way and fixed (the question seen on a player 2026-12-31; File transfer not yet)**: that
+* **Found on the way and fixed (works on a player, 2026-12-31)**: that
   event was never sent, so the "computer connected" question and "When
   connected" did nothing and File transfer could not be chosen on the
   player. `orpheus_usb::connect` (new) announces a computer (SETUP packets
@@ -227,6 +227,11 @@ of every session. Newest entries first in §3.
   no longer drops the link when nothing else was presented. Resident
   61,332 B, stack margin 4,256 B (configuration descriptor buffer 128 → 96 B). Throughput not measured: the card reader's
   data path is unchanged.
+  **On the player** (`0d42d088`, macOS): the question came; File transfer
+  mounted the card, Finder's eject gave it back after 0.4 s; a song copied
+  over USB plays (its owner). macOS logged one refused MODE SENSE(10) before
+  mounting; harmless there. Not yet tried: pulling the cable during File
+  transfer, a charger.
   **User checks**: plug into a computer: the question comes; File transfer
   shows the card; eject: the card is back; pull the cable during File
   transfer: the card is back within about 5 s; a charger asks nothing.

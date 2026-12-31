@@ -97,6 +97,34 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-31 — SYNC-1: merge of the original repository, `d72b252e` (worker, no hardware)
+
+12 commits of `timschmidt/orpheus` since `162afc97`: BT-2 (Bluetooth silent
+at playback start, link shown as not connected), FLAC `metadata()` skipped
+once done, long list names scroll in whole font pixels, interrupts masked and
+`dsb` around the ADFU mailbox write, `xtask size --per-app --json`, funding
+file. Conflicts only in this file and in the usage text of `xtask`; both
+sides kept. The merge does not touch the card or USB code; the fix below adds a
+few cycles to the card's DMA interrupt. Throughput **not measured**.
+
+* **Stack margin**: the merge alone failed `stack --check` (4,008 B, budget
+  4,096 B). No path got deeper (13,656 B); `wdt::reboot_keep_count` grew by
+  4 B (`dsb`) and the resident image, 61,424 to 61,432 B, took one more 256 B
+  step from the stack. Fixed: the ten DMA completion handlers share one
+  `dma::on_irq` (each held a copy; now a few cycles more per interrupt).
+
+| | before (`f5a9cba7`) | merge alone | with the fix |
+|---|---|---|---|
+| resident (budget 61,440 B) | 61,424 B | 61,432 B | 61,232 B |
+| stack margin (at least 4,096 B) | 4,264 B | 4,008 B | 4,264 B |
+
+* Passed: fmt and clippy (both workspaces), host tests 2,485 (goldens
+  included), pagelink, codecs (without the Opus RFC 8251 vectors: host not
+  reachable), fuzz smoke on stable, settings matrix, brand, site, build,
+  size, check-resident, stack, `boot-emu`, wasm.
+* **Not run**: everything on a player (the DMA handlers serve audio, card
+  and display: listen and copy a file after the first install), cargo-fuzz (no nightly).
+
 ### 2026-12-31 — USB-W2: large writes over the card reader failed on a player (worker; the player's owner ran the tests)
 
 * **Seen on a player** (`0d42d088`, before DEP-1; MacBook Pro, macOS, direct
@@ -502,6 +530,44 @@ first install and restore have still only met the simulated player.
 * **Open**: the Install page still needs `ymon.bin` and `nordump.bin`. The
   reader's re-enumeration loses a WebUSB permission for a device without a
   serial number, so the browser needs a reader that returns to the ROM.
+### 2026-12-23 — BT-2: music silent on real sinks: 0x05 subs swapped (contributor, own player)
+
+Report: AirPods Pro 2 and a Bluetooth speaker connect, but music is silent,
+with a blip on play/pause. Measured while silent: `state=streaming`, every
+command acknowledged, `keys=0`, PCM ring at about −14 dBFS RMS, wired
+headphones fine. After a restart the speaker played, and `bt status` said
+`state=idle` with a connected address and no 0x05 sent. Live test with the
+contributor listening to the speaker: `bt cmd 05 14 00` cut the music,
+`bt cmd 05 15 00` brought it back.
+
+* **Cause 1**: 0x05 `14 00` silences the module and `15 00` lets the sound
+  through (U-BT-7); Orpheus sent `14` at every start. Now `15` at a start (or
+  at a connection while playing), nothing at a pause: only music counts as
+  playing, so silencing would also mute speech and key clicks.
+* **Cause 2**: the module reconnects by itself, also during the start-up
+  exchange, whose end then set Idle over the live link (shown as not
+  connected; and no 0x05 sent, which is why sound worked there, and most
+  likely in the A2DP measurements of 2026-11-24 too).
+
+Tests: `regress_bt_playback_start_silenced_the_module`,
+`regress_bt_link_up_during_start_up_kept` (both fail without the fixes).
+
+**On the player**: installed with `dev update` (healthy start); the speaker
+reconnected by itself and `bt status` says `state=connected` (was `idle`);
+the contributor reports that music now plays on both AirPods Pro 2 and an
+Anker SoundCore 2 speaker.
+Card and USB throughput: code untouched, not measured.
+
+Gate (`gate --no-dev`, Debian container, aarch64): **failed on one step**,
+`test all`: `test codecs` 225 of 226 files, `speex/uwb_vbr_q7.spx` at
+−61.9 dBFS, max 955 LSB from its reference. The same file fails with the same
+numbers on `162afc97` without this change. The parts of `test all` after it, run alone:
+fuzz smoke, settings matrix pass. All other steps pass: resident 61,324 B,
+slot 1,613,824 B, stack margin 4,256 B (budget 4,096). Not run: `dev hil
+smoke`, `xtask wasm`, cargo-fuzz.
+
+**Open:** user checks 14 and 17 as written (headset keys, volume, wired
+output while streaming); speech and key clicks after a pause, by ear.
 
 ### 2026-11-29 — AU-13b: FM recordings clipped; the FM front end follows the tuner's volume (worker, player)
 

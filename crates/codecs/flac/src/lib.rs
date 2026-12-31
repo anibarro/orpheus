@@ -499,11 +499,13 @@ impl<'a> Decoder<'a> for FlacDecoder<'a> {
     // (AU-PERF; inlined, the codecs' frame code was interleaved there).
     #[inline(never)]
     fn decode(&mut self, src: &mut dyn ByteSource) -> Result<Step<'_>, DecodeError> {
-        if let Some(n) = self.metadata(src) {
-            return Ok(Step::NeedData(n));
-        }
         if self.meta != Meta::Done {
-            self.ended = true;
+            if let Some(n) = self.metadata(src) {
+                return Ok(Step::NeedData(n));
+            }
+            if self.meta != Meta::Done {
+                self.ended = true;
+            }
         }
         loop {
             if self.cursor < self.block {

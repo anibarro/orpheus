@@ -2120,6 +2120,13 @@ async fn ogg_length(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut 
         Some(mut f) => look(vol, &mut ring.ahead, &mut f, buf, None).await,
         None => ring.ahead.clear(),
     }
+    // An MP4's sound may start far behind its tables: read on from there.
+    if let Some(p) = ring.ahead.ready()
+        && let Some(mut next) = ring.s.next_source()
+        && p.start > next.position() + next.available() as u64
+    {
+        next.skip_to(p.start);
+    }
 }
 
 // --------------------------------------------------------- the block path
@@ -3311,6 +3318,29 @@ async fn play_block(
     }
 }
 
+/// An MP4's track and the front of its tables, when read ahead.
+#[cfg(feature = "mp4")]
+type Mp4Known<'a> = (&'a orpheus_audio::mp4::Mp4Track, Option<&'a orpheus_audio::mp4::Mp4Start>);
+
+/// The track of the MP4 read ahead (`Ring::ahead`) at the start of the
+/// arena, as [`locate`] leaves it, with the front of its tables, so that the
+/// decoder starts at the sound; and the rest of the arena.
+#[cfg(feature = "mp4")]
+#[cold]
+#[inline(never)]
+fn known_track<'a>(ring: &mut Ring, arena: &'a mut [u8]) -> Option<(Mp4Known<'a>, &'a mut [u8])> {
+    let t = ring.ahead.track()?;
+    ring.s.limit(t.media_end);
+    let (t, rest) = crate::pictures::place(arena, || *t)?;
+    match ring.ahead.start() {
+        Some(s) => {
+            let (s, rest) = crate::pictures::place(rest, || *s)?;
+            Some(((&*t, Some(&*s)), rest))
+        }
+        None => Some(((&*t, None), rest)),
+    }
+}
+
 /// The container stage of an MP4 file (AU-10): walk to its audio track,
 /// reading at the few places its boxes are. The track lies at the start of
 /// the arena while the file plays (in the playback future it would be
@@ -3401,22 +3431,25 @@ async fn play_file(
     };
     #[cfg(feature = "mp4")]
     let (mp4, arena) = if format == orpheus_audio::Format::Mp4 {
-        let (t, rest) = match ring.ahead.track().filter(|_| prepared.is_some()) {
-            Some(t) => {
-                ring.s.limit(t.media_end);
-                let (t, rest) = crate::pictures::place(arena, || *t).ok_or(&b"arena too small"[..])?;
-                (&*t, rest)
-            }
-            None => Apart(locate(vol, ring, arena)).await?,
+        let (t, rest) = if prepared.is_some() {
+            known_track(ring, arena).ok_or(&b"arena too small"[..])?
+        } else {
+            let (t, rest) = Apart(locate(vol, ring, arena)).await?;
+            ((t, None), rest)
         };
         (Some(t), rest)
     } else {
         (None, arena)
     };
     #[cfg(not(feature = "mp4"))]
-    let mp4 = None;
+    let mp4: Option<(&orpheus_audio::mp4::Mp4Track, Option<&orpheus_audio::mp4::Mp4Start>)> = None;
     // (Built where it is used: across an `await` it would be static RAM.)
-    let hint = || ContainerInfo { format, mp4, ..ContainerInfo::default() };
+    let hint = || ContainerInfo {
+        format,
+        mp4: mp4.map(|m| m.0),
+        mp4_start: mp4.and_then(|m| m.1),
+        ..ContainerInfo::default()
+    };
     let plan = if let Some(p) = prepared {
         p.plan
     } else {

@@ -238,7 +238,8 @@ pub fn decode_gapless_counted(
         };
         // The media's end is the stream's: the next file follows it.
         ring.limit(mp4.and_then(|t| t.media_end));
-        let hint = ContainerInfo { format, mp4: mp4.as_ref(), ..ContainerInfo::default() };
+        let mp4_start = known.start().filter(|_| ready.is_some());
+        let hint = ContainerInfo { format, mp4: mp4.as_ref(), mp4_start, ..ContainerInfo::default() };
         let plan = loop {
             if let Some(p) = ready {
                 break p.plan;

@@ -126,6 +126,8 @@ pub struct ContainerInfo<'t> {
     /// decoder opens. (Borrowed: the firmware keeps this struct in static
     /// RAM, and the track in the arena.)
     pub mp4: Option<&'t crate::mp4::Mp4Track>,
+    /// The front of its tables, when read ahead.
+    pub mp4_start: Option<&'t crate::mp4::Mp4Start>,
 }
 
 /// Why a stream cannot be played. Reported to the user (04 §1 item 4).

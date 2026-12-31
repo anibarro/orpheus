@@ -42,7 +42,7 @@ struct Got {
 /// (`real`); `bad`: samples the decoder fails on.
 fn samples(src: &mut SliceSource<'_>, t: &Mp4Track, real: &[usize], from: u32, bad: &[u32]) -> Got {
     let mut mem = vec![0u8; arena_need()];
-    let mut tr = Track::new(t, &mut Arena::new(&mut mem)).unwrap();
+    let mut tr = Track::new(t, None, &mut Arena::new(&mut mem)).unwrap();
     if from > 0 {
         tr.seek(from);
     }
@@ -260,7 +260,7 @@ fn damaged_boxes() {
 /// The cursor alone, taking every sample as it comes.
 fn samples_any(src: &mut SliceSource<'_>, t: &Mp4Track) {
     let mut mem = vec![0u8; arena_need()];
-    let mut tr = Track::new(t, &mut Arena::new(&mut mem)).unwrap();
+    let mut tr = Track::new(t, None, &mut Arena::new(&mut mem)).unwrap();
     for i in 0..2_000_000u32 {
         match tr.next(src) {
             Go::Ready(_) => {

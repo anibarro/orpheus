@@ -32,4 +32,4 @@ mod head;
 mod track;
 
 pub use head::{Head, HeadStep, read_all};
-pub use track::{CHUNKS, Go, SIZES, Track, arena_need};
+pub use track::{CHUNKS, Go, SIZES, Track, arena_need, read_start};

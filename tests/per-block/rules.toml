@@ -276,6 +276,10 @@ function = "firmware::media::ready"
 reason = "another track, a pause, a seek: `player_changed`; in after_block only where a gapless join ends"
 
 [[rare]]
+function = "<orpheus_mp4::track::Track>::tables"
+reason = "once per window of an MP4's tables (256 chunks, minutes of sound), after a seek or damage"
+
+[[rare]]
 function = "firmware::audio::tail_clock"
 reason = "where the file's last bytes begin, once per gapless join (and at a seek back or a cancelled next song there)"
 

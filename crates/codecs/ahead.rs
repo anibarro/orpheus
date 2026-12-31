@@ -6,7 +6,7 @@
 
 #[cfg(feature = "ogg")]
 use orpheus_audio::View;
-use orpheus_audio::mp4::Mp4Track;
+use orpheus_audio::mp4::{Mp4Start, Mp4Track};
 use orpheus_audio::{ByteSource, ContainerInfo, Format, Plan, Probe, WindowSource, probe};
 #[cfg(feature = "ogg")]
 use orpheus_ogg::length::{Found, Length, WINDOW};
@@ -54,7 +54,11 @@ enum State {
     /// Only the length of an Ogg file is wanted ([`Ahead::begin_length`]).
     #[cfg(feature = "ogg")]
     Head,
-    Ready(Prepared, Option<Mp4Track>),
+    /// Ready, but for the front of the track's tables.
+    #[cfg(feature = "mp4")]
+    Tables(Prepared, Mp4Track, Mp4Start),
+    /// (No start: the decoder reads the tables itself.)
+    Ready(Prepared, Option<(Mp4Track, Option<Mp4Start>)>),
 }
 
 /// The state of the file read ahead. One per player: [`Ahead::begin`] when a
@@ -128,7 +132,16 @@ impl Ahead {
     #[must_use]
     pub fn track(&self) -> Option<&Mp4Track> {
         match &self.state {
-            State::Ready(_, t) => t.as_ref(),
+            State::Ready(_, t) => t.as_ref().map(|t| &t.0),
+            _ => None,
+        }
+    }
+
+    /// The front of that track's tables ([`ContainerInfo::mp4_start`]).
+    #[must_use]
+    pub fn start(&self) -> Option<&Mp4Start> {
+        match &self.state {
+            State::Ready(_, t) => t.as_ref().and_then(|t| t.1.as_ref()),
             _ => None,
         }
     }
@@ -148,12 +161,18 @@ impl Ahead {
             State::Track(t, start) => self.plan(&src, t, start),
             #[cfg(feature = "ogg")]
             State::Head | State::Tail(..) => return self.length(buf, len),
+            #[cfg(feature = "mp4")]
+            State::Tables(..) => self.tables(&mut src),
             _ => {}
         }
         // Too many reads, or a jump past the end: left to the hand-over.
         let max = if matches!(self.state, State::Probe) { READS } else { READS + BOX_READS };
         if self.next_read().is_some_and(|at| self.reads >= max || at >= len) {
-            self.clear();
+            match self.state {
+                #[cfg(feature = "mp4")]
+                State::Tables(p, t, _) => self.state = State::Ready(p, Some((t, None))),
+                _ => self.clear(),
+            }
         }
     }
 
@@ -240,15 +259,42 @@ impl Ahead {
         };
     }
 
-    /// The decoder's plan for the track found.
+    /// The decoder's plan for the track found. The next window is at its
+    /// first table.
     #[cfg(feature = "mp4")]
     #[inline]
     fn plan(&mut self, src: &WindowSource<'_>, t: Mp4Track, start: u64) {
         let hint = ContainerInfo { format: Format::Mp4, mp4: Some(&t), ..ContainerInfo::default() };
         self.state = match crate::inspect(Format::Mp4, src, &hint) {
-            Ok(plan) => State::Ready(Prepared { format: Format::Mp4, plan, start }, Some(t)),
+            Ok(plan) => {
+                self.at = t.stsc.pos;
+                State::Tables(Prepared { format: Format::Mp4, plan, start }, t, Mp4Start::default())
+            }
             Err(_) => State::Idle,
         };
+    }
+
+    /// The front of the track's tables. Then the codec data starts at the
+    /// first sample.
+    #[cfg(feature = "mp4")]
+    #[inline]
+    fn tables(&mut self, src: &mut WindowSource<'_>) {
+        use orpheus_mp4::Go;
+        let State::Tables(p, t, start) = &mut self.state else { return };
+        let known = match orpheus_mp4::read_start(start, t, src) {
+            Go::Goto(at) => {
+                self.at = at;
+                return;
+            }
+            Go::Ready(_) => true,
+            Go::NeedData(_) | Go::End => false,
+        };
+        let (mut p, t) = (*p, *t);
+        let start = known.then_some(*start);
+        if let Some(s) = &start {
+            p.start = s.cur.at;
+        }
+        self.state = State::Ready(p, Some((t, start)));
     }
 }
 

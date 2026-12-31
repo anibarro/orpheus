@@ -429,7 +429,7 @@ impl<'a> Decoder<'a> for AacDecoder<'a> {
         let (cfg, info, frames) = match hint.mp4 {
             Some(t) if t.codec == Mp4Codec::Aac => {
                 let (cfg, info) = mp4_info(t)?;
-                (cfg, info, Frames::Mp4(Track::new(t, &mut ar)?))
+                (cfg, info, Frames::Mp4(Track::new(t, hint.mp4_start, &mut ar)?))
             }
             Some(_) => return Err(Unsupported::NotThisFormat.into()),
             None => {

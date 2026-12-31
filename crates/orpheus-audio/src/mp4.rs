@@ -56,6 +56,80 @@ pub struct Mp4Track {
     pub smpb: Option<(Gapless, u64)>,
 }
 
+/// A run of chunks with the same number of samples (one `stsc` entry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Run {
+    /// Entries read so far (this run is entry `read − 1`).
+    pub read: u32,
+    /// The first chunk after it (0-based).
+    pub end: u32,
+    /// Samples per chunk.
+    pub per: u32,
+    /// Samples before it.
+    pub before: u64,
+    pub start: u32,
+}
+
+/// What of the tables is being read before the next sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Want {
+    /// `stsc`, up to the run of this sample (a seek).
+    Find(u32),
+    /// The chunks' sample counts (`stsc`), `n` of them so far.
+    Counts(u32),
+    /// The chunks' offsets.
+    Offsets(u32),
+    /// The sizes of the samples before the next one in its chunk: samples
+    /// still to add, bytes so far.
+    Skip(u32, u64),
+    /// The sizes of the next samples, `n` of them so far.
+    Sizes(u32),
+    #[default]
+    Nothing,
+}
+
+/// Where a track is read (`orpheus_mp4::Track` moves it), without the two
+/// windows of its tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Cursor {
+    /// The first chunk of the window, and how many it has.
+    pub first: u32,
+    pub have: u32,
+    pub run: Run,
+    /// The current chunk, the samples of it already done, and the next
+    /// sample's number.
+    pub chunk: u32,
+    pub done: u32,
+    pub sample: u32,
+    /// File offset of the next sample.
+    pub at: u64,
+    pub want: Want,
+    /// The first sample of the window of sizes, and how many it has.
+    pub size_first: u32,
+    pub size_have: u32,
+    /// The sizes are used (at the start, after a seek, after damage).
+    pub strict: bool,
+    /// A frame of this window of sizes was not as long as its entry.
+    pub odd: bool,
+    pub ended: bool,
+}
+
+/// Chunks and sample sizes known before the decoder opens: some seconds of
+/// chunks, and sizes enough to trust the frames after them.
+pub const START_CHUNKS: usize = 8;
+pub const START_SIZES: usize = 32;
+
+/// The front of a track's tables, read ahead: with it the decoder of the
+/// next song starts at its sound, without going to the tables first
+/// (measured on the player, 2026-12-30: 67 ms of a join, 30 ms were left).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mp4Start {
+    pub cur: Cursor,
+    /// Offset and sample count of the first chunks.
+    pub chunks: [[u32; 2]; START_CHUNKS],
+    pub sizes: [u32; START_SIZES],
+}
+
 impl Default for Mp4Track {
     fn default() -> Self {
         Self {

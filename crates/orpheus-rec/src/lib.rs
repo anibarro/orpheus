@@ -52,6 +52,7 @@ pub mod fake;
 pub mod flac;
 pub mod fmgain;
 pub mod keep;
+pub mod lap;
 pub mod load;
 pub mod meter;
 #[cfg(feature = "monitor")]

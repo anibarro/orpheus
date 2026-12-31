@@ -800,14 +800,10 @@ impl Capture {
             e = self.ch.wait_events(self.base.wrapping_add(self.taken)).await.wrapping_sub(self.base);
         }
         let half = self.bytes() / 4;
-        let mut lost = 0;
-        if e.wrapping_sub(self.taken) >= 2 {
-            let skip = e.wrapping_sub(self.taken) - 1;
-            lost = u64::from(skip) * self.frames_per_half() as u64;
-            self.taken = e - 1;
-        }
-        let at = (self.taken % 2) as usize * half;
-        self.taken = self.taken.wrapping_add(1);
+        let (taken, skipped) = orpheus_rec::lap::next(e, self.taken);
+        let lost = u64::from(skipped) * self.frames_per_half() as u64;
+        let at = (taken.wrapping_sub(1) % 2) as usize * half;
+        self.taken = taken;
         // The FM front end follows the tuner's volume (0: muted, nothing
         // to follow).
         if let Some((o, vol)) = &mut self.fm {
@@ -1495,6 +1491,8 @@ async fn record(
                 cell.borrow_mut().written(ok, now_ms());
                 #[cfg(feature = "card-trace")]
                 m.end("data", w.file_at as u32);
+                // On a card slower than the recording a write is always due.
+                yoton_bsp::card::rest_beside(true).await;
                 continue;
             }
             let ended = cell.borrow().ended().map(|e| {
@@ -1542,6 +1540,7 @@ async fn record(
                     },
                     0,
                 );
+                yoton_bsp::card::rest_beside(true).await;
                 continue;
             }
             beside.now.set(ts!(b"wait"));

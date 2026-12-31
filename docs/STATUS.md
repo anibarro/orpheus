@@ -194,7 +194,13 @@ of every session. Newest entries first in §3.
   VBUS present, no recovery, DMA error or abort: the player's side saw only
   bus resets. The core had just gone to 288 MHz (1.3 V). `orpheus-usbinfo
   --levels` holds and switches the levels (`gov off`, `clock N`: RAM only)
-  and counts the drops at each; not yet run.
+  and counts the drops at each; run 2026-12-31
+  08:25-08:31: **0 drops** held at 48, 144, 192 and 288 MHz and switching
+  48/144, 48/192 and 48/288 once a second, player untouched. So the clock
+  and voltage levels alone do not cause it. The other drop that morning
+  (08:24:29) came shortly before the test. No drop is known with the player
+  left alone; next: keys without moving it against moving it without keys
+  (firmware on a key press, or the plug's contact).
 * **Found on the way**: because that event is never sent, the "computer
   connected" question and "When connected" do nothing on the player, so its
   owner cannot choose File transfer there. Not fixed yet.

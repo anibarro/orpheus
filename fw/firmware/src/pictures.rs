@@ -15,7 +15,8 @@
 //! so only while no track is loaded (the idle loop, [`serve_idle`]). While
 //! a track is loaded (playing or paused) only ~2 KiB of it are free: a
 //! picture file answers `Busy` ("stop playback to view pictures"); album art
-//! is shown from the cache only ([`serve_playing`], between ring refills).
+//! is shown from the cache only, in pieces between ring refills
+//! ([`begin_playing`], [`art_piece`]).
 //!
 //! **Album art** is made when a track opens, before the audio decoder takes
 //! the arena ([`track_art`]): the art cache (`/.orpheus/cache/art`, `YTC1`
@@ -39,11 +40,11 @@ use orpheus_apps::services::FileRef;
 use orpheus_apps::services::{ArtSize, PicError, PicFormat, PicInfo, PicSource, PicState};
 use orpheus_audio::chore::Pace;
 use orpheus_audio::{ByteSource, SeekSource};
-use orpheus_fs::{DirEntry, File, Locator, OpenMode};
+use orpheus_fs::{DirEntry, File, Locator, OpenMode, PathWalk};
 #[cfg(not(feature = "photos"))]
 use orpheus_img::Orient;
 use orpheus_img::art::{Tee, cover_rank};
-use orpheus_img::thumb::{ART, ART_BIG, CacheFile, CacheKind, ThumbKey, ThumbMeta};
+use orpheus_img::thumb::{ART, ART_BIG, CacheFile, CacheKind, Part, Reading, ThumbKey, ThumbMeta};
 use orpheus_img::{Decoder, Fit, Format, Info, Options, Placement, RowSink, Scaler, Step, Target};
 use orpheus_index::card::spin;
 use orpheus_meta::{MetaStep, Opts, TagReader, Tags};
@@ -57,31 +58,221 @@ pub(crate) const STRIDE: usize = 128;
 
 /// The current track's album art in the cache: the key of its small copy
 /// (the big copy has the same key at 128 × 128).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ArtRef {
     pub key: ThumbKey,
 }
 
 // ------------------------------------------------------------ jobs
 
-/// A job while a track is loaded: album art or a picture from the caches, or
-/// `Busy`.
-pub async fn serve_playing(vol: &mut Vol, srv: &Server, j: &PicJob) {
+/// Album art on its way from the cache into the lent frame buffer, in
+/// pieces while a track plays ([`art_piece`]).
+pub struct ArtRun {
+    j: PicJob,
+    /// `Server::art_gen` when it began: another track's art ends it.
+    art_gen: u32,
+    at: ArtAt,
+    /// When it began (µs, wrapping), and its pieces so far (for the log).
+    t0: u32,
+    pieces: u16,
+    /// The copy read: the big one, else (or after it) the small one.
+    big: bool,
+}
+
+/// How far an [`ArtRun`] is.
+enum ArtAt {
+    /// Looking for the bucket file.
+    Find(PathWalk),
+    /// Reading the pixels. The file is opened again for every piece: its
+    /// handle is three times as large as its place, and this is static RAM.
+    Pixels(Locator, Reading),
+}
+
+impl ArtRun {
+    /// Its next piece looks for the file (else it reads pixels).
+    pub fn finding(&self) -> bool {
+        matches!(self.at, ArtAt::Find(_))
+    }
+}
+
+/// The place for the [`ArtRun`] (`Server::pic`), once.
+pub fn slot() -> Option<&'static mut Option<ArtRun>> {
+    static RUN: static_cell::StaticCell<Option<ArtRun>> = static_cell::StaticCell::new();
+    RUN.try_init_with(|| None)
+}
+
+/// A job while a track is loaded: album art from the cache (`art`: there is
+/// one, of generation `art_gen`), in pieces from here on (into `run`, in
+/// place: by value it went through the deepest stack path); a picture file
+/// is `Busy`. No card work.
+#[inline(never)]
+pub fn begin_playing(art: bool, art_gen: u32, j: &PicJob, run: Option<&mut Option<ArtRun>>) {
+    let Some(run) = run else { return };
+    // The UI has one job out at most: an older one was taken back.
+    *run = None;
     if !media::picture_start(j) {
         return;
     }
-    let st = match j.req.src {
-        #[cfg(not(feature = "photos"))]
-        PicSource::File(_) => PicState::Busy,
-        #[cfg(feature = "photos")]
-        PicSource::File(f) => crate::photos::view(vol, j, f).await,
-        #[cfg(feature = "photos")]
-        PicSource::Thumbs { first, need } => crate::photos::thumbs(vol, j, first, need).await,
-        #[cfg(feature = "photos")]
-        PicSource::Wallpaper { .. } => PicState::Nothing, // `photos::wallpaper_job` had it
-        PicSource::Art(size) => show_art(vol, srv, j, size).await,
+    let st = match (j.req.src, job_box(j)) {
+        // (With `photos`, a picture seen before: `photos::cached_job` had it.)
+        (PicSource::File(_), _) => PicState::Busy,
+        (_, None) => PicState::Failed(PicError::Io),
+        (PicSource::Art(size), Some((_, _, w, h))) if art => {
+            let big = big_fits(size, w, h);
+            if big || small_at(w, h).is_some() {
+                media::picture_wait(j);
+                let t0 = time::now_us() as u32;
+                *run = Some(ArtRun { j: *j, art_gen, at: ArtAt::Find(PathWalk::START), t0, pieces: 0, big });
+                return;
+            }
+            PicState::Nothing
+        }
+        // (Thumbnails, views and the wallpaper: `photos::*_job` had them.)
+        _ => PicState::Nothing,
     };
     media::picture_done(j, st);
+}
+
+/// One piece of `slot`'s run: card operations while the chore's budget lasts
+/// (`audio::piece_left`; all of it outside a chore). `None` afterwards when
+/// the job is over: shown, not in the cache, taken back by the UI (a key),
+/// or about another track's cover than `art` now is (the screen asks again).
+pub async fn art_piece(vol: &mut Vol, slot: &mut Option<ArtRun>, art: Option<ArtRef>, art_gen: u32) {
+    let Some(run) = slot.as_mut().filter(|r| media::picture_start(&r.j)) else {
+        *slot = None;
+        return;
+    };
+    run.pieces = run.pieces.saturating_add(1);
+    let mut file = None;
+    let st = loop {
+        let Some(a) = art.filter(|_| run.art_gen == art_gen && !ui_cancelled()) else {
+            break PicState::Pending;
+        };
+        if !crate::audio::piece_left() {
+            media::picture_wait(&run.j);
+            return;
+        }
+        let (kind, at) = if run.big {
+            (&ART_BIG, Some((0, 0)))
+        } else {
+            (&ART, small_at(u16::from(run.j.w), u16::from(run.j.h)))
+        };
+        let (Some((x, y, w, h)), Some((dx, dy))) = (job_box(&run.j), at) else { break PicState::Nothing };
+        // The borrow is made anew in every piece, after
+        // `picture_start`; not kept over `picture_wait`.
+        let fb = frame_buffer(&run.j);
+        let at = y * STRIDE + x;
+        let out = fb.get_mut(at + dy * STRIDE + dx..).unwrap_or_default();
+        match art_op(vol, &mut run.at, &mut file, kind, &sized(a.key, kind), out).await {
+            Part::More => {}
+            Part::Done(m) if run.big => break PicState::Shown(art_info(m)),
+            Part::Done(m) if m.orig_w > 0 => {
+                black_around(fb, at, w, h, dx, dy);
+                break PicState::Shown(art_info(m));
+            }
+            // Big art without a big copy: the small one.
+            Part::Bad if run.big => {
+                run.big = false;
+                run.at = ArtAt::Find(PathWalk::START);
+                file = None;
+            }
+            _ => break PicState::Nothing,
+        }
+    };
+    let ms = (time::now_us() as u32).wrapping_sub(run.t0) / 1000;
+    let mut l = atj2157_hal::log::LineBuf::new();
+    l.push_str("art: ")
+        .push_str(match st {
+            PicState::Shown(_) => "shown",
+            PicState::Pending => "cancelled",
+            _ => "none",
+        })
+        .push_str(" after ")
+        .push_u32(ms)
+        .push_str(" ms, pieces ")
+        .push_u32(u32::from(run.pieces));
+    l.emit();
+    media::picture_done(&run.j, st);
+    *slot = None;
+}
+
+/// One card operation of [`art_piece`]: a stretch of the path walk, the
+/// open with the cache's index, the open alone (`file`: this piece's
+/// handle), or 1 KiB of pixels into `out`. `Bad`: not in the cache.
+async fn art_op(
+    vol: &mut Vol,
+    at: &mut ArtAt,
+    file: &mut Option<File>,
+    kind: &CacheKind,
+    key: &ThumbKey,
+    out: &mut [u16],
+) -> Part {
+    let l = match at {
+        ArtAt::Find(w) => {
+            let p = BucketPath::new(kind, key);
+            match vol.walk_step(w, p.as_str(), media::FIND_SETS).await {
+                Ok(None) => return Part::More,
+                Ok(Some(l)) => l,
+                Err(_) => return Part::Bad,
+            }
+        }
+        ArtAt::Pixels(l, _) => *l,
+    };
+    let f = match file {
+        Some(f) => f,
+        None => {
+            let mut e = DirEntry::new();
+            if vol.open_locator(l, &mut e).await.is_err() {
+                return Part::Bad;
+            }
+            let Ok(f) = vol.open_entry(&e) else { return Part::Bad };
+            file.insert(f)
+        }
+    };
+    poll_fn(|cx| {
+        let c = &mut CardFile { vol: &mut *vol, cx, f: &mut *f };
+        let ArtAt::Pixels(_, r) = &mut *at else {
+            let r = kind.begin(c, key).ok().flatten();
+            return Poll::Ready(r.map_or(Part::Bad, |r| {
+                *at = ArtAt::Pixels(l, r);
+                Part::More
+            }));
+        };
+        let mut p = Part::More;
+        for _ in 0..4 {
+            p = kind.read_part(c, r, &mut *out, STRIDE).unwrap_or(Part::Bad);
+            if p != Part::More {
+                break;
+            }
+        }
+        Poll::Ready(p)
+    })
+    .await
+}
+
+/// The big copy is for a box of `w × h`.
+fn big_fits(size: ArtSize, w: u16, h: u16) -> bool {
+    size == ArtSize::Full && w >= u16::from(ART_BIG.w) && h >= u16::from(ART_BIG.h)
+}
+
+/// Where the small copy goes, centred, in a box of `w × h` (if it fits).
+fn small_at(w: u16, h: u16) -> Option<(usize, usize)> {
+    let (sw, sh) = (u16::from(ART.w), u16::from(ART.h));
+    (w >= sw && h >= sh).then(|| (usize::from((w - sw) / 2), usize::from((h - sh) / 2)))
+}
+
+/// Black around the small copy at `dx, dy` of the box `w × h` at `at`.
+fn black_around(fb: &mut [u16], at: usize, w: u16, h: u16, dx: usize, dy: usize) {
+    let (sw, sh) = (usize::from(ART.w), usize::from(ART.h));
+    for row in 0..usize::from(h) {
+        let line = &mut fb[at + row * STRIDE..at + row * STRIDE + usize::from(w)];
+        if row < dy || row >= dy + sh {
+            line.fill(0);
+        } else {
+            line[..dx].fill(0);
+            line[dx + sw..].fill(0);
+        }
+    }
 }
 
 /// A job from the idle loop (no track loaded): the whole decoder arena and
@@ -164,31 +355,18 @@ async fn show_art(vol: &mut Vol, srv: &Server, j: &PicJob, size: ArtSize) -> Pic
     let Some((x, y, w, h)) = job_box(j) else { return PicState::Failed(PicError::Io) };
     let fb = frame_buffer(j);
     let at = y * STRIDE + x;
-    if size == ArtSize::Full && w >= u16::from(ART_BIG.w) && h >= u16::from(ART_BIG.h) {
+    if big_fits(size, w, h) {
         let key = sized(a.key, &ART_BIG);
         if let Some(m) = show_cached(vol, &ART_BIG, &key, fb, at).await {
             return PicState::Shown(art_info(m));
         }
     }
     // The small copy, centred in a larger box (Big art without a big copy).
-    let (sw, sh) = (u16::from(ART.w), u16::from(ART.h));
-    if w < sw || h < sh {
-        return PicState::Nothing;
-    }
-    let (dx, dy) = (usize::from((w - sw) / 2), usize::from((h - sh) / 2));
+    let Some((dx, dy)) = small_at(w, h) else { return PicState::Nothing };
     let key = sized(a.key, &ART);
     match show_cached(vol, &ART, &key, fb, at + dy * STRIDE + dx).await {
         Some(m) if m.orig_w > 0 => {
-            // Black around it.
-            for row in 0..usize::from(h) {
-                let line = &mut fb[at + row * STRIDE..at + row * STRIDE + usize::from(w)];
-                if row < dy || row >= dy + usize::from(sh) {
-                    line.fill(0);
-                } else {
-                    line[..dx].fill(0);
-                    line[dx + usize::from(sw)..].fill(0);
-                }
-            }
+            black_around(fb, at, w, h, dx, dy);
             PicState::Shown(art_info(m))
         }
         _ => PicState::Nothing,
@@ -577,10 +755,13 @@ pub(crate) fn file_key(serial: u32, e: &DirEntry) -> ThumbKey {
 /// the audio decoder takes the arena; gives up as soon as a player request
 /// arrives (the track is being skipped).
 pub async fn track_art(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &mut Server, l: Locator) {
-    srv.set_art(None);
+    // The previous track's art stays published until this one's is known,
+    // also while its cover is made (about 0.6 s for a 640 × 640 JPEG): the
+    // screen keeps that cover until the next is there.
     let serial = vol.serial();
     let mut e = DirEntry::new();
     if vol.open_locator(l, &mut e).await.is_err() {
+        srv.set_art(None);
         return;
     }
     let key = file_key(serial, &e);
@@ -599,6 +780,9 @@ pub async fn track_art(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &m
                 return;
             }
             if player_waiting() {
+                // (Not only a skip: a pause leaves this track without art,
+                // not with the last one's.)
+                srv.set_art(None);
                 return;
             }
             store_none(vol, arena, &key).await;
@@ -614,6 +798,7 @@ pub async fn track_art(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], srv: &m
         return;
     }
     if player_waiting() {
+        srv.set_art(None);
         return;
     }
     let art = folder_art(vol, ring, arena, l, &mut e, serial).await;

@@ -117,10 +117,12 @@ pub const JOB_KINDS: usize = JOB_LYRICS + 1;
 pub const JOB_LISTS: usize = JOB_BOOKS + orpheus_books::shelf::KINDS;
 /// Lyrics (`crate::lyrics`): a few folder entries, a file's tags, a page.
 pub const JOB_LYRICS: usize = JOB_LISTS + 3;
-pub const JOB_BOOKS: usize = 7;
+/// Album art (`crate::pictures`): its file looked for, its pixels.
+pub const JOB_ART: usize = 7;
+pub const JOB_BOOKS: usize = JOB_ART + 2;
 pub const JOB_NAMES: [&str; JOB_KINDS] = [
-    "count", "index", "focus", "rows", "win", "qtitle", "games", "bwrite", "bscan", "bread", "bconv", "blay",
-    "bindex", "lread", "lwrite", "lfolder", "lyrics",
+    "count", "index", "focus", "rows", "win", "qtitle", "games", "artfind", "art", "bwrite", "bscan",
+    "bread", "bconv", "blay", "bindex", "lread", "lwrite", "lfolder", "lyrics",
 ];
 const _: () = {
     let n = orpheus_books::shelf::KIND_NAMES;
@@ -362,6 +364,9 @@ pub struct PicJob {
 /// replaced) is never started.
 pub static PIC_SLOT: AtomicU32 = AtomicU32::new(0);
 pub const PIC_RUNNING: u32 = 0x8000_0000;
+/// When the job was sent or last made progress (ms, wrapping): the UI
+/// takes back one that made none for `chore::LOST_MS`.
+pub static PIC_AT: AtomicU32 = AtomicU32::new(0);
 /// Set by the UI (a key): the running job ends early with `Pending`.
 pub static PIC_CANCEL: AtomicBool = AtomicBool::new(false);
 /// The last job's number and outcome.
@@ -371,6 +376,14 @@ pub static PIC_RESULT: Mutex<core::cell::Cell<(u32, PicState)>> =
 /// The card task: start job `j` unless the UI took it back.
 pub fn picture_start(j: &PicJob) -> bool {
     PIC_SLOT.compare_exchange(j.seq, j.seq | PIC_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
+/// The card task: a piece of job `j` is done, more are left. Until the next
+/// one starts ([`picture_start`]) the UI may take the job back, so a key is
+/// answered at once; the card task does not touch the frame buffer.
+pub fn picture_wait(j: &PicJob) {
+    PIC_AT.store((atj2157_hal::time::now_us() / 1000) as u32, Ordering::Relaxed);
+    PIC_SLOT.store(j.seq, Ordering::Release);
 }
 
 /// The card task: job `j` is done (the frame buffer goes back to the UI).
@@ -755,10 +768,14 @@ pub static BROWSE: Mutex<RefCell<BrowseWin>> = Mutex::new(RefCell::new(BrowseWin
 const _: () = assert!(TEXT_WIN <= orpheus_proto::prof::PARCEL_MAX);
 pub static PLAYER: Mutex<RefCell<PlayerSnap>> = Mutex::new(RefCell::new(PlayerSnap::IDLE));
 
+/// An artist as the Bluetooth sink and the screen get it.
+pub(crate) type Artist = Name<{ TrackInfo::FIELD_BYTES[1] }>;
+
 /// Indexed tags for the open track. Keep these separate from the UI snapshot.
 #[derive(Clone, Copy)]
 pub(crate) struct TrackTags {
-    artist: Name<{ TrackInfo::FIELD_BYTES[1] }>,
+    title: Name,
+    artist: Artist,
     album: Name<{ TrackInfo::FIELD_BYTES[2] }>,
     genre: Name<{ TrackInfo::FIELD_BYTES[3] }>,
     ready: bool,
@@ -771,6 +788,7 @@ impl TrackTags {
 }
 
 static TRACK_TAGS: Mutex<RefCell<TrackTags>> = Mutex::new(RefCell::new(TrackTags {
+    title: Name::EMPTY,
     artist: Name::EMPTY,
     album: Name::EMPTY,
     genre: Name::EMPTY,
@@ -779,6 +797,20 @@ static TRACK_TAGS: Mutex<RefCell<TrackTags>> = Mutex::new(RefCell::new(TrackTags
 
 pub(crate) fn track_tags(cs: CriticalSection<'_>) -> TrackTags {
     *TRACK_TAGS.borrow(cs).borrow()
+}
+
+/// The player's state for the UI, with the library's title in place of the
+/// file name once it is known, and the artist.
+pub(crate) fn player_named(cs: CriticalSection<'_>, artist: &mut Artist) -> PlayerSnap {
+    let mut p = *PLAYER.borrow(cs).borrow();
+    let tags = TRACK_TAGS.borrow(cs).borrow();
+    if tags.ready {
+        p.title = tags.title;
+        *artist = tags.artist;
+    } else {
+        *artist = Name::EMPTY;
+    }
+    p
 }
 
 pub(crate) fn open_track(track: TrackRef, title: Name) {
@@ -800,12 +832,17 @@ pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
         }
         let mut tags = TRACK_TAGS.borrow(cs).borrow_mut();
         match index {
-            0 => tags.artist = Name::new(text),
-            1 => tags.album = Name::new(text),
-            2 => {
+            0 => tags.title = Name::new(text),
+            1 => tags.artist = Name::new(text),
+            2 => tags.album = Name::new(text),
+            3 => {
                 tags.genre = Name::new(text);
-                tags.ready = !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
-                if tags.ready {
+                let sent = !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
+                // (A file without tags has its name for a title: nothing new.)
+                tags.ready = sent || tags.title.as_str() != p.title.as_str();
+                // The sink gets the file name as the title: no update for
+                // a title alone.
+                if sent {
                     p.track_gen = p.track_gen.wrapping_add(1);
                 }
             }
@@ -1127,6 +1164,11 @@ pub struct Server {
     /// A games card operation left in pieces while a track plays
     /// (`crate::games::piece`); before anything else when idle.
     games: Option<(crate::games::GamesJob, orpheus_apps::games::CardRun)>,
+    /// Album art being read into the frame buffer in pieces while a track
+    /// plays: in one piece the big cover took 80 ms and emptied the DAC
+    /// ring (2026-12-24). Set once at the start (`pictures::slot`): this
+    /// struct is initialised RAM, which the resident image pays for.
+    pub pic: Option<&'static mut Option<crate::pictures::ArtRun>>,
     /// The index file of an abandoned build, removed (with the scratch
     /// files) before the next build starts.
     orphan: Option<FileName>,
@@ -1187,6 +1229,7 @@ impl Server {
             job: None,
             qjob: None,
             games: None,
+            pic: None,
             orphan: None,
             queue: [Item::EMPTY; QUEUE],
             qlen: 0,
@@ -1413,10 +1456,12 @@ impl Server {
             // the whole arena itself): album art from the cache only.
             Req::Picture(j) => {
                 #[cfg(feature = "photos")]
-                if Own(crate::photos::wallpaper_job(vol, &j)).await {
+                if Own(crate::photos::wallpaper_job(vol, &j)).await
+                    || Own(crate::photos::cached_job(vol, &j)).await
+                {
                     return true;
                 }
-                Own(crate::pictures::serve_playing(vol, self, &j)).await;
+                crate::pictures::begin_playing(self.art.is_some(), self.art_gen, &j, self.pic.as_deref_mut());
                 true
             }
         }
@@ -1455,10 +1500,12 @@ impl Server {
         self.queue_id = orpheus_player::image::queue_id(serial, &self.queue[..self.qlen as usize]);
     }
 
-    /// Set the current track's album art and publish it.
+    /// Set the current track's album art and publish it (the same art again
+    /// keeps its number: the screen has that cover already).
     pub fn set_art(&mut self, art: Option<crate::pictures::ArtRef>) {
+        let same = self.art == art;
         self.art = art;
-        if art.is_some() {
+        if art.is_some() && !same {
             self.art_gen = self.art_gen.wrapping_add(1).max(1);
         }
         let g = if art.is_some() { self.art_gen } else { 0 };
@@ -1574,7 +1621,16 @@ impl Server {
         if crate::playlists::busy() {
             return true;
         }
-        self.job.is_some() || self.qjob.is_some() || self.games.is_some() || self.lyrics.busy()
+        self.job.is_some()
+            || self.qjob.is_some()
+            || self.games.is_some()
+            || self.lyrics.busy()
+            || self.art_run().is_some()
+    }
+
+    /// The album art being read in pieces.
+    fn art_run(&self) -> Option<&crate::pictures::ArtRun> {
+        self.pic.as_deref()?.as_ref()
     }
 
     /// The next job is a playlist's work, which may take minutes (a big
@@ -1636,6 +1692,9 @@ impl Server {
         if self.games.is_some() {
             return 6;
         }
+        if let Some(p) = self.art_run() {
+            return JOB_ART + usize::from(!p.finding());
+        }
         if self.qjob.is_some() {
             return 5;
         }
@@ -1660,6 +1719,10 @@ impl Server {
     pub async fn step(&mut self, vol: &mut Vol, mem: &mut [u8]) {
         if self.games.is_some() {
             Own(self.games_step(vol)).await;
+            return;
+        }
+        if let Some(p) = self.pic.as_deref_mut().filter(|p| p.is_some()) {
+            Own(crate::pictures::art_piece(vol, p, self.art, self.art_gen)).await;
             return;
         }
         if let Some((qgen, first, mut mask)) = self.qjob.take() {
@@ -2137,6 +2200,10 @@ impl Server {
         // kept across the hand-over.
         self.titles_stale();
         self.job = None;
+        // Its frame buffer is the UI's between the pieces: it takes it back.
+        if let Some(p) = self.pic.as_deref_mut() {
+            *p = None;
+        }
         self.set_index(None);
         // The host may change the folder's pictures.
         self.folder_art = None;
@@ -2801,6 +2868,8 @@ impl Server {
             {
                 let title = Name::title(e.name());
                 self.can_resume = true;
+                // (After a card change: not the names of the last track.)
+                critical_section::with(|cs| TRACK_TAGS.borrow(cs).borrow_mut().ready = false);
                 player_changed(|p| p.title = title);
             }
         }

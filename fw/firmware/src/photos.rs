@@ -171,6 +171,23 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
     PicState::Thumbs { shown, none }
 }
 
+/// While a track is loaded: `j`, if it asks for thumbnails or for a picture
+/// (as the viewer showed it before).
+pub async fn cached_job(vol: &mut Vol, j: &PicJob) -> bool {
+    if !matches!(j.req.src, PicSource::Thumbs { .. } | PicSource::File(_)) {
+        return false;
+    }
+    if media::picture_start(j) {
+        let st = match j.req.src {
+            PicSource::Thumbs { first, need } => thumbs(vol, j, first, need).await,
+            PicSource::File(f) => view(vol, j, f).await,
+            _ => PicState::Nothing,
+        };
+        media::picture_done(j, st);
+    }
+    true
+}
+
 /// Make the next thumbnail (the idle loop).
 pub async fn build(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8]) {
     let Some(f) = next() else { return };

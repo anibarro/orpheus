@@ -235,6 +235,18 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **Connected to a computer nothing happened**: the player asks what to do, or
+  does what Settings › USB › When connected says. Unplugged while the computer
+  had the card, it takes the card back (by Bertrand Fan; not yet checked on
+  this player).
+- **A skip showed the empty cover** between two covers, in Big art twice: the
+  last cover stays until the next one is there (by Bertrand Fan).
+- **Now Playing showed the file name** and no artist on the player: it shows
+  the artist and title from the music library (by Bertrand Fan). The cover is
+  not loaded again when they arrive, nor in Big art for each song of an album.
+- **The cover on Now Playing came late and the music skipped** while it was
+  loaded (up to half a minute in Big art): it is read in short pieces between
+  the music now. Found and first fixed by Bertrand Fan.
 - **A setting's name shrank to a letter** beside a long value in the focused
   row (Radio › Region); the value is cut now, and moves.
 - **An alarm or the timer made no sound** while the Recorder or a radio tape

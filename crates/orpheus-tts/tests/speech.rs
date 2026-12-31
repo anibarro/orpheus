@@ -594,3 +594,73 @@ fn every_phoneme_renders_in_every_position() {
         }
     }
 }
+
+/// `sp` over `text`, fed in pieces of 64 bytes, `more` of them before each
+/// block: the samples, the words' places, how many ends were told.
+fn spoken(sp: &mut Speaker, text: &[u8], more: usize) -> (Vec<i16>, Vec<u32>, u32) {
+    let (mut out, mut words, mut ends) = (Vec::new(), Vec::new(), 0);
+    let (mut rest, mut block) = (text, [0i16; 1024]);
+    for _ in 0..2000 {
+        for _ in 0..more {
+            let n = sp.feed(&rest[..rest.len().min(64)]);
+            rest = &rest[n..];
+        }
+        if rest.is_empty() {
+            sp.finish();
+        }
+        let n = sp.render(&mut block, |_, e| match e {
+            Event::Word { pos, .. } => words.push(pos),
+            Event::End => ends += 1,
+            _ => {}
+        });
+        out.extend_from_slice(&block[..n]);
+        if rest.is_empty() && sp.is_idle() {
+            return (out, words, ends);
+        }
+    }
+    panic!("no end of {text:?}");
+}
+
+/// The gate's fuzzers on 273fbd11, 2026-12-31 (`tests/regress/tts_synth/
+/// text-without-a-word`): a text with nothing to speak in it (" ", "♪",
+/// Japanese) was never over: the renderer, which had not begun, reported no
+/// end. Read aloud waited for it for good at a book's last such paragraph.
+/// The next text was not begun afresh: its words' places were counted on
+/// from the one before, and a text that came late ended early.
+#[test]
+fn regress_a_text_without_a_word_never_ended() {
+    let cfg = Config { rate: 16_000, channels: 1, ..Config::default() };
+    let next = "It was the best of times, it was the worst of times. Mr. Hale stood at the rail.";
+    let fresh = spoken(&mut Speaker::new(cfg, Options::default()), next.as_bytes(), 1);
+    assert_eq!(fresh.2, 1);
+    for text in [" ", "\n", "\u{1}", "♪", "日本", "* * *", "\u{c}❦", "\u{c}\u{0}\u{0}"] {
+        let mut sp = Speaker::new(cfg, Options::default());
+        assert_eq!(spoken(&mut sp, text.as_bytes(), 1), (vec![], vec![], 1), "{text:?}");
+        assert_eq!(sp.render(&mut [0; 64], |_, e| panic!("{e:?} after the end")), 0);
+        assert!(spoken(&mut sp, next.as_bytes(), 1) == fresh, "after {text:?}");
+        // The f32 path.
+        sp.feed(text.as_bytes());
+        let mut ends = 0;
+        assert_eq!(sp.render_f32(&mut [0.0; 64], |_, _| ends += 1), 0);
+        assert_eq!((ends, sp.is_idle()), (0, false), "more may come");
+        sp.finish();
+        assert_eq!(sp.render_f32(&mut [0.0; 64], |_, e| ends += u32::from(e == Event::End)), 0);
+        assert_eq!((ends, sp.is_idle()), (1, true), "{text:?}");
+        // The next text comes late: no end before its own.
+        let (mut late, mut words) = (0, Vec::new());
+        for piece in [&next[..60], &next[60..], ""] {
+            if piece.is_empty() {
+                sp.finish();
+            }
+            sp.feed(piece.as_bytes());
+            for _ in 0..200 {
+                sp.render(&mut [0; 1024], |_, e| match e {
+                    Event::Word { pos, .. } => words.push(pos),
+                    Event::End => late += 1,
+                    _ => {}
+                });
+            }
+        }
+        assert_eq!((late, &words), (1, &fresh.1), "after {text:?}");
+    }
+}

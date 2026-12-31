@@ -9,6 +9,8 @@ use orpheus_apps::books::BooksService;
 use orpheus_apps::services::PlayerService;
 use orpheus_books::aloud::{Sleep, State};
 use orpheus_books::layout::{self, Mark};
+use orpheus_fs::OpenMode;
+use orpheus_fs::host::block_on;
 use orpheus_sim::AppSim;
 use orpheus_sim::speech::{Said, SimSpeech};
 use orpheus_ui::event::Source;
@@ -268,6 +270,33 @@ fn sleep_timer() {
     assert_eq!(s.sys.reading().sleep(), Sleep::Chapter);
     run(&mut s, "wait:120000");
     assert_eq!(state(&s), State::Paused);
+}
+
+/// The gate's fuzzers on 273fbd11, 2026-12-31: a text with nothing to speak
+/// in it was never over. Read from a book's last paragraph on, "* * *" or
+/// "♪ ♪", the reading stayed on for good, silent, the music lowered under it.
+#[test]
+fn regress_a_reading_from_a_last_page_without_a_word_was_never_over() {
+    for last in ["\\* \\* \\*", "♪ ♪ ♪", "日本語。"] {
+        let mut s = sim("set:queue=takk set:track=1 set:playing=1 set:books=on");
+        let vol = s.sys.media.volume();
+        let _ = block_on(vol.create_dir("/Books"));
+        let mut f = block_on(vol.open("/Books/tune.md", OpenMode::Truncate)).unwrap();
+        let text = format!("# AAA Tune\n\nThey sang it all the way home.\n\n{last}\n");
+        block_on(vol.write(&mut f, text.as_bytes())).unwrap();
+        block_on(vol.close(f)).unwrap();
+        run(&mut s, "goto:Books wait:50 expect-screen:Books");
+        let lib = &s.sys.books().lib;
+        let row = (0..lib.count).find(|&i| lib.row(i).is_some_and(|r| r.title.as_str() == "AAA Tune"));
+        let row = row.unwrap_or_else(|| panic!("{} books, not listed", lib.count));
+        run(&mut s, &format!("down*{row} ok wait:50 expect-screen:Reader menu up ok wait:300"));
+        assert_eq!(state(&s), State::Reading, "{last}");
+        // To the last paragraph.
+        run(&mut s, "next wait:100 next wait:1500");
+        assert_eq!(state(&s), State::Off, "{last}: read to the book's end");
+        assert!(!voice(&s).busy(), "{last}: the voice is at rest");
+        assert_eq!(voice(&s).read_status().0, 3);
+    }
 }
 
 /// The radio stops for the book, as it does for music.

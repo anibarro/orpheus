@@ -21,7 +21,8 @@
 //!   duration in 10 ms) or text. Oracles: no panic; every sample finite and
 //!   within ±1 (the `f32` path) and the `i16` path the same samples; the
 //!   output ends (`Event::End`) within the duration of what was pushed
-//!   (+ 1 frame); without asides or a stop, exactly that duration. Inputs
+//!   (+ 1 frame); without asides or a stop, exactly that duration; a text
+//!   ends once, also one with nothing to speak in it. Inputs
 //!   are cut at 20 s of audio (fuzzing speed).
 
 #![forbid(unsafe_code)]
@@ -160,6 +161,7 @@ fn text(cfg: Config, body: &[u8], block: usize, stop: bool) {
     let mut buf = vec![0i16; block * ch];
     let mut rest = body;
     let mut frames = 0usize;
+    let mut ends = 0;
     // ≤ 24 tokens per byte, ≤ 3 s each: a generous bound on the audio.
     let bound = (body.len() as u64 + 1) * 24 * 3 * u64::from(cfg.rate);
     for round in 0..(bound as usize / block + body.len() + 100) {
@@ -171,9 +173,11 @@ fn text(cfg: Config, body: &[u8], block: usize, stop: bool) {
         if stop && round == 2 {
             sp.stop(Stop::Now);
         }
-        frames += sp.render(&mut buf, |_, _| {});
+        frames += sp.render(&mut buf, |_, e| ends += u32::from(e == Event::End));
         if sp.is_idle() && rest.is_empty() {
             assert!(frames as u64 <= bound);
+            // (A stop before the first sound ends it without a word.)
+            assert!(stop || ends == u32::from(!body.is_empty()), "{ends} ends");
             return;
         }
     }

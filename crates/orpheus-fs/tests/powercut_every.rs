@@ -273,8 +273,12 @@ impl Run<'_> {
                 img[*lba as usize * 512..][..512].copy_from_slice(d);
                 file.write_all_at(d, u64::from(*lba) * 512).unwrap();
                 let at = format!("cut {} of {}", n - s.from + 1, s.to - s.from);
-                // Marked as in use before anything changes, as clean last.
-                let (first, last) = (n == s.from, n + 1 == s.to);
+                // Marked as in use before anything changes, as clean last. One
+                // write alone (a part of a file over its old bytes) needs no
+                // mark: before it and after it the volume is in order, which
+                // `judge` checks as for every other.
+                let last = n + 1 == s.to;
+                let first = n == s.from && !last;
                 if let Some(clean) = clean(&img)
                     && ((first && clean) || (last && !clean))
                 {

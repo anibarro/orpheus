@@ -490,7 +490,7 @@ impl CacheKind {
         Ok(())
     }
 
-    /// A piece of [`CacheKind::store`], [`STEP`] bytes of pixels at most;
+    /// A piece of [`CacheKind::store`], what lies in one sector of the file;
     /// true once all is written. A slow card takes 0.2 s for each of its
     /// sectors, and the card task cannot rest inside a call (REST-1).
     /// Between the pieces nobody else may write the file.
@@ -505,14 +505,23 @@ impl CacheKind {
         if px.len() != usize::from(self.w) * usize::from(self.h) {
             return Err(CacheError::Size);
         }
+        if st.zero < st.zeros {
+            // The rest of an empty index, a sector of it.
+            let zero = [0u8; ENTRY as usize];
+            loop {
+                let off = HEADER + ENTRY * u32::from(st.zero);
+                f.write_at(off, &zero).map_err(CacheError::Io)?;
+                st.zero += 1;
+                if st.zero >= st.zeros || (off + ENTRY) / SECTOR != off / SECTOR {
+                    return Ok(false);
+                }
+            }
+        }
         let Some((slot, next)) = st.place else {
             let Some(mut next) = self.read_header(f)? else {
                 // New or unusable: header and an empty index.
                 f.write_at(0, &self.header(0)).map_err(CacheError::Io)?;
-                let zero = [0u8; ENTRY as usize];
-                for i in 0..self.slots {
-                    f.write_at(HEADER + ENTRY * u32::from(i), &zero).map_err(CacheError::Io)?;
-                }
+                (st.zero, st.zeros) = (0, self.slots);
                 return Ok(false);
             };
             let (hit, free) = self.find(f, &key.to_bytes())?;
@@ -534,8 +543,9 @@ impl CacheKind {
         let from = usize::from(st.at);
         if from < px.len() {
             let mut buf = [0u8; 256];
-            let to = px.len().min(from + STEP / 2);
             let mut off = self.slot_off(slot) + 2 * from as u32;
+            // To the end of the sector (every offset is even).
+            let to = px.len().min(from + (SECTOR - off % SECTOR) as usize / 2);
             for chunk in px[from..to].chunks(buf.len() / 2) {
                 for (i, p) in chunk.iter().enumerate() {
                     buf[2 * i..2 * i + 2].copy_from_slice(&p.to_le_bytes());
@@ -562,8 +572,9 @@ impl CacheKind {
 }
 
 /// Bytes of pixels a step of [`CacheKind::store_step`] or of the wallpaper
-/// writes: two sectors of the card, or three.
-pub const STEP: usize = 1024;
+/// writes at most: to the end of a sector of the file.
+pub const STEP: usize = 512;
+const SECTOR: u32 = STEP as u32;
 
 /// How far [`CacheKind::store_step`] is.
 #[derive(Clone, Copy, Debug, Default)]
@@ -573,13 +584,16 @@ pub struct Storing {
     /// Pixels written, and their CRC.
     at: u16,
     crc: u32,
+    /// A new bucket's index: entries emptied so far, of how many.
+    zero: u16,
+    zeros: u16,
 }
 
 impl Storing {
     /// Nothing written yet.
     #[must_use]
     pub const fn new() -> Self {
-        Self { place: None, at: 0, crc: 0 }
+        Self { place: None, at: 0, crc: 0, zero: 0, zeros: 0 }
     }
 }
 
@@ -748,7 +762,7 @@ mod tests {
             loop {
                 let (before, len) = (f.bytes, f.d.len());
                 let done = kind.store_step(&mut f, &k, &m, &px, &mut st).unwrap();
-                let most = if len == 0 { (HEADER + ENTRY * u32::from(kind.slots)) as usize } else { STEP };
+                let most = if len == 0 { HEADER as usize } else { STEP + ENTRY as usize };
                 assert!(f.bytes - before <= most, "{}", f.bytes - before);
                 steps += 1;
                 if done {
@@ -815,6 +829,44 @@ mod tests {
         let mut g = MemFile { d: std::vec![0xAB; 100], ..Default::default() };
         kind.store(&mut g, &key(5), &meta, &pixels(5)).unwrap();
         assert_eq!(kind.lookup(&mut g, &key(5), &mut out), Ok(Some(meta)));
+    }
+
+    /// The power goes after any write of a picture's steps (REST-1: an
+    /// index is emptied a sector a step): the picture before, none, or the
+    /// new one whole; another one in the bucket stays; and it can be stored
+    /// again.
+    #[test]
+    fn a_cut_after_any_write_leaves_a_whole_picture_or_none() {
+        let kind = CacheKind { slots: 24, ..THUMBS };
+        let meta = ThumbMeta { orig_w: 640, orig_h: 480, approximate: false };
+        let mut some = MemFile::default();
+        for i in [1, 2] {
+            kind.store(&mut some, &key(i), &meta, &pixels(i)).unwrap();
+        }
+        let mut other = MemFile { d: some.d.clone(), ..Default::default() };
+        other.d[4] ^= 1; // Another size's.
+        for (what, start) in [("new", Vec::new()), ("kept", some.d.clone()), ("other", other.d)] {
+            for n in 0.. {
+                let mut f = MemFile { d: start.clone(), fail_after: Some(n), ..Default::default() };
+                let done = kind.store(&mut f, &key(1), &meta, &pixels(9)).is_ok();
+                f.fail_after = None;
+                let mut out = pixels(0);
+                match kind.lookup(&mut f, &key(1), &mut out).unwrap() {
+                    Some(_) => assert!(out == pixels(9) || out == pixels(1), "{what}, {n} writes"),
+                    None => assert!(!done, "{what}, {n} writes"),
+                }
+                if what == "kept" {
+                    assert_eq!(kind.lookup(&mut f, &key(2), &mut out), Ok(Some(meta)));
+                    assert_eq!(out, pixels(2));
+                }
+                kind.store(&mut f, &key(1), &meta, &pixels(8)).unwrap();
+                assert_eq!(kind.lookup(&mut f, &key(1), &mut out), Ok(Some(meta)));
+                assert_eq!(out, pixels(8));
+                if done {
+                    break;
+                }
+            }
+        }
     }
 
     #[test]

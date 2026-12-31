@@ -193,6 +193,22 @@ pub fn card_rest(owed: u32) -> Option<u32> {
     (owed >= RUN_US).then_some(CARD_REST_US)
 }
 
+/// [`card_rest`] outside loops of sound: as long as pays for all that is
+/// owed. After a command for which the card stopped 0.2 s, 5 ms gave a busy
+/// thread mode next to nothing, and several such commands added up.
+#[must_use]
+pub fn card_turn(owed: u32) -> Option<u32> {
+    (owed >= RUN_US).then(|| card_us(owed))
+}
+
+/// The length of a rest that pays for `owed` µs, from [`CARD_REST_US`] (which
+/// a loop of sound gets: 0) to 0.1 s.
+#[must_use]
+#[inline(always)]
+pub fn card_us(owed: u32) -> u32 {
+    (RELOAD_US + owed.saturating_add(RELOAD_US) / PAYS + 1).clamp(CARD_REST_US, 100_000)
+}
+
 /// The rest between two steps of long work outside playback when `owed` µs
 /// are owed: as long (half the CPU for a busy thread mode), at most 0.1 s.
 /// It ends as soon as thread mode sleeps ([`rest_over`]), so an idle player
@@ -462,6 +478,21 @@ mod tests {
         }
         assert_eq!(turn_beside(RUN_US, false), turn_us(RUN_US), "nothing due: as any loop");
         assert_eq!(turn_beside(DUE_OWED_US - 1, true), None);
+    }
+
+    /// Bug (2026-12-31, found on the host): awaited card commands rested 5 ms
+    /// each, which pays for 9 ms: on a card that takes 0.2 s for some, work
+    /// that only awaits (a save, an index's files made and closed) added up
+    /// all the same beside a busy screen.
+    #[test]
+    fn regress_the_rest_before_a_card_command_paid_for_9_ms_only() {
+        for step in [700, 8_000, 60_000, 207_000, 400_000] {
+            let (most, _) = beside_a_busy_thread(30_000_000, step, |o| card_turn(o).unwrap_or(0));
+            assert!(most <= RUN_US + step, "{step}: {most}");
+        }
+        assert_eq!(card_turn(RUN_US - 1), None);
+        assert_eq!(card_turn(RUN_US), card_rest(RUN_US), "no slower where the card is fast");
+        assert!(card_turn(207_000).unwrap() < 40_000);
     }
 
     /// A thread mode with nothing to do is owed nothing, however short the

@@ -19,7 +19,8 @@
 //!
 //! Not in it: calls through pointers, and the loops of futures. Those hold an
 //! await as a rule and turn once per block or event (the per-block check's);
-//! the few that turn per frame are named in `[loops] futures`.
+//! the few that turn per frame are named in `[loops] futures`. The check says
+//! with each result how many of both it did not look at ([`Unseen`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -70,6 +71,8 @@ pub struct Func {
 pub struct Loop {
     pub lines: BTreeSet<u32>,
     pub calls: BTreeSet<u32>,
+    /// Calls through pointers it is the innermost loop of.
+    pub pointers: usize,
 }
 
 /// One instruction: where it goes on in the function, and what it calls.
@@ -245,7 +248,10 @@ pub fn loops(f: &Func, hw: &dyn Fn(u32) -> Option<u16>) -> (Vec<Loop>, BTreeSet<
         let kids = cycles(&b, &rest);
         let calls =
             c.iter().filter(|a| !kids.iter().any(|k| k.contains(a))).filter_map(|a| b[a].call).collect();
-        out.push(Loop { lines: c.iter().map(|a| a / LINE).collect(), calls });
+        // `blx rN`.
+        let through = |a: &&u32| hw(**a).is_some_and(|h| h & 0xFF87 == 0x4780);
+        let pointers = c.iter().filter(|a| !kids.iter().any(|k| k.contains(a))).filter(through).count();
+        out.push(Loop { lines: c.iter().map(|a| a / LINE).collect(), calls, pointers });
         todo.extend(kids);
     }
     (out, all)
@@ -294,6 +300,48 @@ fn lines(f: &Func) -> impl Iterator<Item = u32> + use<> {
 
 fn paged(f: &Func) -> bool {
     (0x20_0000..0x30_0000).contains(&f.addr)
+}
+
+/// What a pass says nothing about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unseen {
+    /// Futures in a cluster or of the sound's code with a loop that calls
+    /// something, which `[loops] futures` does not name. Told by the name, so
+    /// closures and functions made for one are among them.
+    pub futures: BTreeSet<String>,
+    /// Calls through pointers in the loops that were looked at.
+    pub pointers: usize,
+}
+
+impl std::fmt::Display for Unseen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "not looked at: the loops of {} futures and closures (recorder, tape and others), {} calls through pointers",
+            self.futures.len(),
+            self.pointers
+        )
+    }
+}
+
+/// See [`Unseen`].
+#[must_use]
+pub fn unseen(rules: &Loops, image: &Image<'_>) -> Unseen {
+    let mut u = Unseen::default();
+    for f in image.funcs.iter().filter(|f| paged(f)) {
+        if image.cluster(f).is_none() && !rules.sound.iter().any(|p| glob(p, &f.name)) {
+            continue;
+        }
+        let of = loops(f, image.hw).0;
+        if future(&f.name) && !rules.futures.iter().any(|p| glob(p, &f.name)) {
+            if of.iter().any(|l| l.pointers > 0 || !l.calls.is_empty()) {
+                u.futures.insert(f.name.clone());
+            }
+        } else {
+            u.pointers += of.iter().map(|l| l.pointers).sum::<usize>();
+        }
+    }
+    u
 }
 
 /// What is wrong with the image: one line per function without a place.
@@ -384,7 +432,7 @@ pub fn check(
     rules: &Loops,
     once: &[Once],
     rare: &[&str],
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Unseen)> {
     let data = std::fs::read(elf).with_context(|| format!("read {}", elf.display()))?;
     let file = object::File::parse(&*data)?;
     let mut code: Vec<(u32, &[u8])> = Vec::new();
@@ -407,7 +455,8 @@ pub fn check(
         .map(|s| Func { name: s.symbol.clone(), addr: s.addr & !1, size: s.size })
         .collect();
     funcs.sort_by_key(|f| f.addr);
-    Ok(problems(rules, once, rare, &Image { funcs, clusters: &layout.clusters, hw: &hw }))
+    let image = Image { funcs, clusters: &layout.clusters, hw: &hw };
+    Ok((problems(rules, once, rare, &image), unseen(rules, &image)))
 }
 
 #[cfg(test)]
@@ -485,6 +534,26 @@ mod tests {
         // `end` is called behind the loop: no entry needed.
         let e = run(9, &[0, 3, 4, 9], &["end"]);
         assert!(e.len() == 1 && e[0].contains("no loop calls it"), "{e:?}");
+    }
+
+    /// A future's loop and a call through a pointer are not looked at: the
+    /// result says so.
+    #[test]
+    fn a_pass_says_what_it_did_not_see() {
+        // 0: bl X; 4: blx r3; 6: bne 0.
+        let mut v = Vec::from(bl(B, B + LINE));
+        v.extend([0x4798, 0xD1FB]);
+        let hw = |a: u32| v.get((a.checked_sub(B)? / 2) as usize).copied();
+        let of = |name: &str, futures: &[&str]| {
+            let rules =
+                Loops { sound: vec!["*".into()], futures: futures.iter().map(|s| (*s).into()).collect() };
+            let funcs = vec![Func { name: name.into(), addr: B, size: 8 }];
+            let u = unseen(&rules, &Image { funcs, clusters: &[], hw: &hw });
+            (u.futures.len(), u.pointers)
+        };
+        assert_eq!(of("mix", &[]), (0, 1));
+        assert_eq!(of("capture::{closure#0}", &[]), (1, 0));
+        assert_eq!(of("capture::{closure#0}", &["capture*"]), (0, 1));
     }
 
     #[test]

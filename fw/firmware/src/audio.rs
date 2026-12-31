@@ -2238,8 +2238,8 @@ fn early_room(book: &Book, end: u32, cx: &mut core::task::Context<'_>) -> bool {
         Early::Half => false,
         Early::In(n) => {
             let us = u64::from(n) * 1_000_000 / u64::from(RATE.load(Ordering::Relaxed).max(8_000));
-            // Polled once: the waker is in the time driver's queue. (Were
-            // the time over already, the half interrupt wakes.)
+            // WAITS: hardware (the DAC's DMA). Polled once: the waker is in the
+            // time driver's queue; were it late, the half interrupt wakes.
             let _ = core::pin::Pin::new(&mut Timer::after_micros(us + 20)).poll(cx);
             false
         }
@@ -4214,13 +4214,17 @@ async fn save_store(vol: &mut Volume<'static, Card>, srv: &mut Server, scratch: 
     }
     let Some(img) = scratch.first_chunk_mut::<IMAGE_LEN>() else { return };
     let Some(pl) = srv.player.as_ref() else { return };
+    // The DAC stands wherever this is called: the card rests as it does
+    // outside sound (`pace::card_turn`), not the 5 ms of playback's chores.
+    let was = executor::now_doing();
+    begins(at::PAUSED);
     mark(11);
     let saved = card::save_store(vol, &mut srv.store, pl.bookmarks(), pl.auto_marks(), img).await;
     if saved == card::Saved::Tell {
         use orpheus_apps::services::playlist_event as ev;
         media::ready(media::tag::LISTS | ev::BOOKMARKS_NOT_SAVED as u16);
     }
-    mark(0);
+    does(was & 0xFF00);
 }
 
 // ------------------------------------------------------------ authenticator

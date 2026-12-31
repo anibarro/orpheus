@@ -28,16 +28,17 @@ pub async fn save_store<D: BlockDevice>(
     marks: &AutoMarks,
     img: &mut [u8; IMAGE_LEN],
 ) -> Saved {
-    let Some(range) = store.dirty_range() else { return Saved::Yes };
-    store.image(bookmarks, marks, img);
-    if vol.save_range(PLAYER_FILE, img, range).await.is_ok() {
-        store.clear_dirty();
-        Saved::Yes
-    } else if store.not_written() {
-        Saved::Tell
-    } else {
-        Saved::No
+    if !store.is_dirty() {
+        return Saved::Yes;
     }
+    store.image(bookmarks, marks, img);
+    for range in store.dirty_parts().into_iter().flatten() {
+        if vol.save_range(PLAYER_FILE, img, range).await.is_err() {
+            return if store.not_written() { Saved::Tell } else { Saved::No };
+        }
+    }
+    store.clear_dirty();
+    Saved::Yes
 }
 
 /// The play queue `items` as [`QUEUE_FILE`], encoded in `buf`

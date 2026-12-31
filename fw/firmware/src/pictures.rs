@@ -703,6 +703,11 @@ pub(crate) async fn store(
     let Some(mut f) = open_bucket(vol, kind, key, true).await else { return false };
     let mut st = Storing::new();
     let r = loop {
+        // What waits goes first, awaited: in the step an eviction took up to
+        // nine sectors along.
+        if vol.ready_to_write(1).await.is_err() {
+            break Err(());
+        }
         let r = poll_fn(|cx| {
             let c = &mut CardFile { vol: &mut *vol, cx, f: &mut f };
             Poll::Ready(kind.store_step(c, key, meta, px, &mut st).map_err(|_| ()))

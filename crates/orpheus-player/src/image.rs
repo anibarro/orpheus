@@ -136,6 +136,23 @@ impl StoreImage {
         r
     }
 
+    /// [`StoreImage::dirty_range`], or in two pieces, in the order to write
+    /// them: the automatic marks, then the resume slots. Each lies in a
+    /// sector of its own and is one write there; together they took a new
+    /// copy of the file. The marks first: a cut in between leaves the resume
+    /// point of the save before with them, never a resume point that has gone
+    /// on to the next song and the long file's place lost.
+    #[must_use]
+    pub fn dirty_parts(&self) -> [Option<Range<usize>>; 2] {
+        let resume = bit(Key::ResumeA) | bit(Key::ResumeB);
+        let marks = bit(Key::AutoMarks);
+        if self.dirty & marks != 0 && self.dirty & resume != 0 && self.dirty & bit(Key::Bookmarks) == 0 {
+            [Some(key_range(Key::AutoMarks)), Some(0..2 * RECORD_LEN)]
+        } else {
+            [self.dirty_range(), None]
+        }
+    }
+
     pub fn clear_dirty(&mut self) {
         self.dirty = 0;
         self.told = false;

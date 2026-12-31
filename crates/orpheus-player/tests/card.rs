@@ -123,6 +123,56 @@ fn regress_bookmarks_lost_by_a_power_cut() {
     });
 }
 
+/// Bug (2026-12-31, on the player, 0.86 s at a card that stops now and then):
+/// a resume point alone took six writes (the volume marked, the bytes, the
+/// file's time, the mark taken back), with a long song's place a new copy of
+/// the file. One write for each now, and a cut between the two leaves the
+/// long song's new place with the resume point before it, not the reverse.
+#[test]
+fn regress_a_resume_point_took_six_writes() {
+    let resume = |n| ResumeRecord { frame: n, queue_len: 2, ..ResumeRecord::default() };
+    let marks = |frame| {
+        let mut b = AutoMarks::default();
+        b.set(mark(3).track, frame);
+        b
+    };
+    // Save `n`: the resume point `n`, and with `long` the place `n`.
+    let save = |v: &mut Vol<'_>, n: u32, long: bool| {
+        let mut store = StoreImage::new();
+        let _ = store.load(&whole(v, PLAYER_FILE));
+        let m = marks(if long { n } else { 1 });
+        store.write(if n % 2 == 0 { Key::ResumeA } else { Key::ResumeB }, &resume(u64::from(n)).encode(n));
+        if long {
+            store.write(Key::AutoMarks, &m.encode());
+        }
+        block_on(save_store(v, &mut store, &[mark(9)], &m, &mut [0; IMAGE_LEN])) == Saved::Yes
+    };
+    let read = |v: &mut Vol<'_>| {
+        let file = whole(v, PLAYER_FILE);
+        let mut store = StoreImage::new();
+        let m = *Player::new(Config::default(), &mut store.load(&file)).auto_marks();
+        (load_resume(&mut store).unwrap().1, (1..=2).find(|n| m == marks(*n)).expect("a place"))
+    };
+    for kind in [FsKind::Fat32, FsKind::ExFat] {
+        let (ok, base) = mounted(card(kind), None, |v| save(v, 1, true));
+        assert!(ok);
+        // (The card refuses to sync after its last write: once more the new.)
+        let short = [(1, 1), (2, 1), (2, 1)];
+        let both = [(1, 1), (1, 2), (2, 2), (2, 2)];
+        for (long, want) in [(false, &short[..]), (true, &both[..])] {
+            let mut seen = Vec::new();
+            for cut in 0.. {
+                let (ok, disk) = mounted(base.clone(), Some(cut), |v| save(v, 2, long));
+                seen.push(mounted(disk, None, read).0);
+                if ok {
+                    break;
+                }
+            }
+            assert_eq!(seen, want, "{kind:?}");
+        }
+    }
+}
+
 /// Bug (2026-12-26): the step history's file was emptied and written again:
 /// a power cut in between lost the week.
 #[test]

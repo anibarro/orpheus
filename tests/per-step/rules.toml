@@ -22,18 +22,28 @@ loads = 60
 # an error. Splitting these steps is the other way (books' author).
 [[over]]
 kind = "bconv"
-loads = 100
-reason = "2026-12-30: EPUB 94 loads for 62 lines, FB2 85 for 37 (`fb2::element` and `Converter::feed_watched` on the same lines), text and Markdown 56 to 57; making the files is apart (bwrite)"
+loads = 110
+reason = "2026-12-26: 67 to 74 lines touched, 76 to 103 loads: the first step of a conversion makes its files (work_step, create_entry, open, Converter::new) and converts"
 
 [[over]]
 kind = "bindex"
-loads = 66
-reason = "2026-12-30: 55 lines touched, 61 loads: makes and writes the index file"
+loads = 70
+reason = "2026-12-26: 55 lines touched, 64 loads: makes and writes the index file"
 
 [[over]]
 kind = "bscan"
 loads = 88
-reason = "2026-12-30: 42 lines touched, 83 loads: an FB2 head, `char::is_whitespace` and `fb2::Parse::close` on the same lines"
+reason = "2026-12-26: 65 lines touched, 80 loads: makes the library's file and reads the first folder"
+
+[[over]]
+kind = "lread"
+loads = 120
+reason = "2026-12-30: 59 lines touched, 110 loads: a list's first step opens it, looks its folder up and reads the first rows, once per opening; the cure would be to split the step"
+
+[[over]]
+kind = "lfolder"
+loads = 100
+reason = "2026-12-30: 55 lines touched, 92 loads: a folder into a list: walks the folder, makes the list's file and writes it, once per adding; the cure would be to split the step"
 
 # --- the runs: examples that call `orpheus_step_mark` around each step and
 # print `NUMBER KIND`. The first argument is a freshly formatted image, the
@@ -73,6 +83,19 @@ package = "orpheus-books"
 example = "steps"
 args = ["epub"]
 feature = "books"
+
+# A folder's listing beside music, sorted by its index (`Job::Count` to
+# `Job::Win`); an Up next title and the games' saves are not in it.
+[[run]]
+name = "listing"
+package = "orpheus-index"
+example = "listing"
+
+[[run]]
+name = "lists"
+package = "orpheus-playlist"
+example = "lists"
+feature = "playlists"
 
 [[run]]
 name = "mp3"

@@ -80,6 +80,16 @@ pub enum Error {
 /// Turns of the SPI0 users that can preempt a thread-mode read (the
 /// pager's line reads, clock switches): `orpheus_pager::bus::Bus::epoch`.
 static EPOCH: AtomicU32 = AtomicU32::new(0);
+/// Sectors erased since start: each masks every interrupt for as long as the
+/// chip takes, tens of ms.
+static ERASES: AtomicU32 = AtomicU32::new(0);
+
+/// See [`ERASES`].
+#[must_use]
+pub fn erases() -> u32 {
+    ERASES.load(Ordering::Relaxed)
+}
+
 /// Failed thread-mode reads by [`ReadFault`] kind since start.
 static READ_ERRORS: [AtomicU32; bus::KINDS] = [const { AtomicU32::new(0) }; bus::KINDS];
 
@@ -368,6 +378,7 @@ fn erase_raw(addr: u32) -> Result<(), Error> {
     // While the chip erases it cannot be read, so nothing may page-fault
     // meanwhile: interrupts are masked (BASEPRI) and everything this runs is
     // resident (02 §3.2 rule 5; suspend/resume is U-NOR-2).
+    ERASES.store(ERASES.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
     critical_section::with(|_| {
         command(0x06);
         let _ = send(&[0x20, (addr >> 16) as u8, (addr >> 8) as u8, addr as u8]);

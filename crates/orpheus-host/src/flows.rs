@@ -156,6 +156,33 @@ pub async fn program_bits<T: Transport>(
     Ok(())
 }
 
+/// Stage 2's sector on a player that starts through it. The old magic is
+/// cleared first and the new one programmed last, after the rest was read
+/// back: the companion's stage 1 looks at nothing but the magic, and would
+/// start a half-written stage 2, which holds the only key for recovery. A
+/// cut at any point leaves the old one, the new one, or USB recovery.
+pub async fn write_stage2<T: Transport>(d: &mut Link<T>, p: &Payloads<'_>, sector: &[u8]) -> Result<()> {
+    let at = (dual::STAGE2 - STAGE2_SECTOR) as usize;
+    if sector.len() != SECTOR as usize
+        || !bootrec::stage2_ok(sector.get(at..at + bootrec::STAGE2_LEN).unwrap_or(&[]))
+    {
+        bail!("not a sector with a valid stage 2");
+    }
+    nor::ready(d, p).await?;
+    if nor::read(d, p, STAGE2_SECTOR, sector.len(), &mut |_, _, _| {}).await?.0 == sector {
+        return Ok(());
+    }
+    program_bits(d, p, dual::STAGE2, &[0; 4]).await?;
+    let mut rest = sector.to_vec();
+    rest[at..at + 4].fill(0xFF);
+    nor::write_dual(d, p, STAGE2_SECTOR, &rest, &mut |_, _, _| {}).await?;
+    program_bits(d, p, dual::STAGE2, &sector[at..at + 4]).await?;
+    if nor::read(d, p, STAGE2_SECTOR, sector.len(), &mut |_, _, _| {}).await?.0 != sector {
+        bail!("stage 2's sector does not hold what was written");
+    }
+    Ok(())
+}
+
 /// The files a first install writes.
 pub struct Release<'a> {
     /// The `"YFW1"` slot image (the `.ofw`'s image), full layout.

@@ -90,6 +90,17 @@ macro_rules! t {
     }};
 }
 
+/// [`t`] as a `&str`.
+#[cfg(not(feature = "voice-rec"))]
+macro_rules! ts {
+    ($s:literal) => {
+        match core::str::from_utf8(t!($s)) {
+            Ok(s) => s,
+            Err(_) => "",
+        }
+    };
+}
+
 type Vol = Volume<'static, Card>;
 
 /// The ADC's DMA channel (01-hardware §6 plan).
@@ -418,6 +429,7 @@ pub fn tape_note(n: TapeNote, song: &str) {
             TapeNote::CardFull => 7,
             TapeNote::CardError => 8,
             TapeNote::NoCard => 9,
+            TapeNote::Gaps => 10,
         };
     set_name(song);
     s.ended.store(c, Relaxed);
@@ -451,6 +463,7 @@ pub fn tape_view() -> TapeInfo {
         0x17 => Some(TapeNote::CardFull),
         0x18 => Some(TapeNote::CardError),
         0x19 => Some(TapeNote::NoCard),
+        0x1A => Some(TapeNote::Gaps),
         _ => None,
     };
     TapeInfo {
@@ -579,6 +592,9 @@ pub enum Cmd {
 }
 
 pub static REQ: Channel<CriticalSectionRawMutex, Cmd, 2> = Channel::new();
+/// The tape ends now, whatever it has not saved yet (`crate::tape`'s card loop
+/// looks; not a [`Cmd`]: nobody takes those once the capture has ended).
+pub static TAPE_GIVE_UP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Wakes the writer: bytes arrived or the capture ended.
 static WRITER: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -613,6 +629,9 @@ pub async fn stop_for_power_off() {
         return;
     }
     let _ = REQ.try_send(Cmd::Stop);
+    // (A tape's songs: 3 s are no time for them, and a file half written would
+    // stay.)
+    TAPE_GIVE_UP.store(true, Relaxed);
     let _ = REQ.try_send(Cmd::Disarm);
     for _ in 0..300 {
         if phase_of(shared().phase.load(Relaxed)) == RecPhase::Off {
@@ -1038,7 +1057,7 @@ impl Turn {
         let _ = vol.flush().await;
         set_name(path.as_str());
         shared().seq.fetch_add(1, Relaxed);
-        saved_reply(old_path.as_str(), size, st, StopReason::Split);
+        saved_reply(old_path.as_str(), size, st, Late::default(), StopReason::Split);
         Some(vol.free_bytes().await.unwrap_or(0))
     }
 
@@ -1169,9 +1188,74 @@ fn end_of(why: StopReason) -> RecEnd {
     }
 }
 
+/// The longest the capture loop took from one half to the next, and what of
+/// it went where: more than two halves of the ring is sound lost.
+#[derive(Clone, Copy, Default)]
+struct Late {
+    /// In all, in the half's own work, in thread mode's turn (µs).
+    us: u32,
+    work: u32,
+    turn: u32,
+    /// Code lines loaded in it.
+    loads: u32,
+}
+
+/// What the writer does beside the capture: `now`, and the longest it ran
+/// without a wait since the last half (µs) and what that was. The rest of a
+/// half that comes too late is neither's: interrupts masked, or another task.
+#[cfg(not(feature = "voice-rec"))]
+struct Beside {
+    now: core::cell::Cell<&'static str>,
+    us: core::cell::Cell<(u32, &'static str)>,
+}
+
+/// The writer, each of its polls timed.
+#[cfg(not(feature = "voice-rec"))]
+struct Timed<'a, F>(F, &'a Beside);
+
+#[cfg(not(feature = "voice-rec"))]
+impl<F: core::future::Future> core::future::Future for Timed<'_, F> {
+    type Output = F::Output;
+    fn poll(
+        self: core::pin::Pin<&mut Self>,
+        cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<F::Output> {
+        let t = crate::audio::now32();
+        let b = self.1;
+        // SAFETY: structural pinning of the first field, never moved out.
+        let r = unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx);
+        let us = crate::audio::now32().wrapping_sub(t);
+        if us > b.us.get().0 {
+            b.us.set((us, b.now.get()));
+        }
+        r
+    }
+}
+
+/// Sound was lost: where the time went (ms), in the log.
+#[cfg(not(feature = "voice-rec"))]
+#[inline(never)]
+fn log_late(frames: u64, l: Late, (us, what): (u32, &'static str), now: &'static str, erases: u32) {
+    let mut o = atj2157_hal::log::LineBuf::new();
+    o.push_str(ts!(b"rec: late ")).push_u32(l.us / 1000);
+    for (name, v) in [
+        (ts!(b" lost="), frames as u32),
+        (ts!(b" work="), l.work / 1000),
+        (ts!(b" turn="), l.turn / 1000),
+        (ts!(b" loads="), l.loads),
+        (ts!(b" erases="), erases),
+        (ts!(b" writer="), us / 1000),
+    ] {
+        o.push_str(name).push_u32(v);
+    }
+    o.push_str(ts!(b"/")).push_str(what).push_str(ts!(b" now=")).push_str(now);
+    o.push_str(ts!(b" @")).push_u32(now_ms() as u32);
+    o.emit();
+}
+
 /// `rec saved …` to the developer channel.
 #[inline(always)]
-fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: StopReason) {
+fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, late: Late, why: StopReason) {
     reply(|w| {
         w.s(t!(b"rec saved "))
             .s(path.as_bytes())
@@ -1187,6 +1271,14 @@ fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: St
             .u(st.lost_frames)
             .s(t!(b" ring_peak="))
             .u(u64::from(st.ring_peak))
+            .s(t!(b" late_ms="))
+            .u(u64::from(late.us / 1000))
+            .s(t!(b"/"))
+            .u(u64::from(late.work / 1000))
+            .s(t!(b"/"))
+            .u(u64::from(late.turn / 1000))
+            .s(t!(b" loads="))
+            .u(u64::from(late.loads))
             .s(t!(b" why="))
             .s(match why {
                 StopReason::User => t!(b"stop"),
@@ -1205,6 +1297,10 @@ fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, why: St
         (t!(b" dropped="), st.dropped_frames),
         (t!(b" lost="), st.lost_frames),
         (t!(b" ring_peak="), u64::from(st.ring_peak)),
+        (t!(b" late="), u64::from(late.us / 1000)),
+        (t!(b"/"), u64::from(late.work / 1000)),
+        (t!(b"/"), u64::from(late.turn / 1000)),
+        (t!(b" loads="), u64::from(late.loads)),
     ] {
         l.push_str(core::str::from_utf8(name).unwrap_or("")).push_u32(v.min(u64::from(u32::MAX)) as u32);
     }
@@ -1295,15 +1391,39 @@ async fn record(
     let cell = RefCell::new(ss);
     let mut pending: Option<Cmd> = None;
     let mut why = StopReason::User;
+    let late = core::cell::Cell::new(Late::default());
+    let beside = Beside { now: core::cell::Cell::new(ts!(b"-")), us: core::cell::Cell::new((0, ts!(b"-"))) };
     let capture = async {
         let mut cap = Capture::start(&s, b.cap).await;
         let frames_per_half = cap.frames_per_half() as u64;
         let mut share = orpheus_power::pace::Capture::new(crate::audio::now32());
         let turn_us = cap.turn_us(s.params.rate);
+        let (mut had, mut worked) = (crate::audio::now32(), 0);
+        let mut loads = atj2157_hal::pager::stats().loads as u32;
+        let mut erases = atj2157_hal::nor::erases();
         loop {
             let t0 = crate::audio::now32();
             let got = select(cap.next(), REQ.receive()).await;
-            share.took(t0, crate::audio::now32(), atj2157_hal::wake::thread_asleep());
+            let t1 = crate::audio::now32();
+            share.took(t0, t1, atj2157_hal::wake::thread_asleep());
+            let all = atj2157_hal::pager::stats().loads as u32;
+            let this = Late {
+                us: t1.wrapping_sub(had),
+                work: worked,
+                turn: t0.wrapping_sub(had).wrapping_sub(worked),
+                loads: all.wrapping_sub(loads),
+            };
+            if this.us > late.get().us {
+                late.set(this);
+            }
+            let ran = beside.us.replace((0, ts!(b"-")));
+            let n = atj2157_hal::nor::erases();
+            if let Either::First((_, lost)) = &got
+                && *lost > 0
+            {
+                log_late(*lost, this, ran, beside.now.get(), n.wrapping_sub(erases));
+            }
+            (had, loads, erases) = (t1, all, n);
             match got {
                 Either::First((half, lost)) => {
                     let mut ss = cell.borrow_mut();
@@ -1350,6 +1470,7 @@ async fn record(
                 }
             }
             WRITER.signal(());
+            worked = crate::audio::now32().wrapping_sub(had);
             turn(&mut share, turn_us).await;
         }
         cap.stop();
@@ -1365,6 +1486,7 @@ async fn record(
             let m = Step::now();
             let w = cell.borrow_mut().next_write(t);
             if let Some(w) = w {
+                beside.now.set(ts!(b"data"));
                 // SAFETY: the ring piece handed out for this write; the
                 // producer does not touch it until `written`.
                 let bytes = unsafe { core::slice::from_raw_parts(wb.add(w.at), w.len) };
@@ -1403,6 +1525,12 @@ async fn record(
             }
             let job = due(&cell.borrow(), &mut keep, t, &mut h);
             if let Some((job, n)) = job {
+                beside.now.set(match job {
+                    Job::Header => ts!(b"header"),
+                    Job::Entry => ts!(b"entry"),
+                    Job::Back => ts!(b"back"),
+                    Job::Room(_) => ts!(b"room"),
+                });
                 small_job(vol, &mut file, &mut keep, job, h.get(..n).unwrap_or(&[])).await;
                 #[cfg(feature = "card-trace")]
                 m.end(
@@ -1416,10 +1544,11 @@ async fn record(
                 );
                 continue;
             }
+            beside.now.set(ts!(b"wait"));
             let _ = select(WRITER.wait(), Timer::after_millis(100)).await;
         }
     };
-    join(capture, writer).await;
+    join(capture, Timed(writer, &beside)).await;
     let ss = cell.into_inner();
     // `Done` before the final header: the writes kept failing.
     let failed = ss.state() == State::Done;
@@ -1442,7 +1571,7 @@ async fn record(
     set_ended(end_of(why));
     #[cfg(feature = "card-trace")]
     crate::bench::slow_log();
-    saved_reply(path.as_str(), size, &st, why);
+    saved_reply(path.as_str(), size, &st, late.get(), why);
     pending
 }
 

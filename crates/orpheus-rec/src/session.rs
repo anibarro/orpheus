@@ -477,8 +477,11 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>> Session<B, S>
     pub fn lost(&mut self, frames: u64) {
         if frames > 0 {
             self.lost_frames += frames;
+            // Blocks were being dropped before it, and what follows goes on
+            // from there: the same gap.
+            let same = self.dropping;
             self.dropped(0, false);
-            self.dropping = false;
+            self.dropping = same;
         }
     }
 

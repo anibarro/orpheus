@@ -10,6 +10,9 @@
 //! from scratch (the ROM leaves it as its last attempt had it, perhaps with
 //! the descrambler on), nothing here writes the NOR, and every way out that
 //! is not a good stage 2 is the ROM's recovery, entered as stage 2 does.
+//! And should this code or stage 2 hang all the same, the watchdog the ROM
+//! has armed ends it, and the next start goes to the recovery instead of
+//! hanging again (`bootrec::SEEN`, a mark in the boot-info word).
 //!
 //! The entry is position independent and copies the record to `0x102000`
 //! first: the ROM's own variables may lie where it loaded us, and the
@@ -28,9 +31,11 @@ use atj2157_pac::spi::spi0;
 use atj2157_pac::{cmu, gpio, rmu};
 use orpheus_proto::bootrec;
 use orpheus_proto::layout::{STAGE2_ENTRY_OFFSET, STAGE2_LOAD, STAGE2_MAGIC, dual};
+use orpheus_proto::mailbox::{self, BootInfo, PATH_ADFU_HUNG, PATH_ADFU_NOSTAGE2, PATH_STAGE1};
 
 // Entry: r0 = where we were loaded; the record goes to RUN.
-// main: r7 = tries left.
+// main: r4 = SEEN and the mailbox behind it until the first try, r7 = tries
+// left.
 // transfer(r0 = command bytes, first on top; r1 = their count; r6 = bytes
 // to read to STAGE2_LOAD): r4 = SPI0, sets r5 to 1 on a timeout; clobbers
 // r0-r3.
@@ -61,11 +66,23 @@ core::arch::global_asm!(
     "",
     ".thumb_func",
     "stage1_main:",
+    "    ldr r4, ={seen}",
+    "    ldr r0, ={wdt}",
+    "    movw r3, #{mark}",
+    "    ldr r1, [r4]",
+    "    str r0, [r4]", // the watchdog's address is SEEN_MAGIC
+    "    cmp r1, r0",
+    "    bne 1f", // the first start since power-on
+    "    ldrh r1, [r4, #{info}]",
+    "    cmp r1, r3",
+    "    bne 1f",
+    "    adds r3, #1", // the start before this one hung: PATH_ADFU_HUNG
+    "    b recovery",
+    "1:  strh r3, [r4, #{info}]",
     "    movs r7, #3",
     "try:",
-    "    ldr r0, ={wdt}", // feed the watchdog
-    "    ldr r1, [r0]",
-    "    orr r1, #1",
+    "    ldr r0, ={wdt}", // as the ROM arms it, and fed
+    "    movs r1, #{wd}",
     "    str r1, [r0]",
     // SPI0 and the flash chip from any state, as the HAL's nor::init [HW].
     "    ldr r0, ={cmu}",
@@ -131,8 +148,12 @@ core::arch::global_asm!(
     "5:  subs r7, #1",
     "    bne try",
     "",
+    "    movw r3, #{none}",
     // The ROM's USB recovery with the interrupt state of a cold boot, as
-    // stage 2 enters it.
+    // stage 2 enters it; it feeds the watchdog itself. r3: why, for the host.
+    "recovery:",
+    "    ldr r4, ={seen}",
+    "    strh r3, [r4, #{info}]",
     "    cpsid i",
     "    ldr r0, =0xe000e180",
     "    mvn r1, #0",
@@ -211,7 +232,12 @@ core::arch::global_asm!(
     "    bx lr",
     ".ltorg",
     run = const bootrec::RUN,
-    wdt = const 0xC003_001Cu32,
+    wdt = const bootrec::SEEN_MAGIC,
+    wd = const bootrec::WATCHDOG,
+    seen = const bootrec::SEEN,
+    info = const mailbox::BASE + mailbox::OFF_BOOT_INFO as u32 + 2 - bootrec::SEEN,
+    mark = const upper(PATH_STAGE1),
+    none = const upper(PATH_ADFU_NOSTAGE2),
     cmu = const cmu::BASE as u32,
     clk = const cmu::SPI0CLK.addr() - cmu::BASE,
     en = const cmu::CLKEN0.addr() - cmu::BASE,
@@ -231,6 +257,13 @@ core::arch::global_asm!(
     entry = const STAGE2_ENTRY_OFFSET,
 );
 const _: () = assert!(cmu::clken0::SPI0 == rmu::rst0::SPI0);
+const _: () = assert!(bootrec::SEEN_MAGIC == atj2157_pac::rtc::WD_CTL.addr() as u32);
+const _: () = assert!(PATH_ADFU_HUNG == PATH_STAGE1 + 1);
+
+/// Upper half of the boot-info word for `path`.
+const fn upper(path: u8) -> u32 {
+    BootInfo { path, attempt: 0, keys: 0 }.to_word() >> 16
+}
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

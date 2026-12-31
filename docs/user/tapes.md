@@ -31,6 +31,14 @@ what you asked for, **Cancel** goes on taping.
   album of the artist "Radio mixtapes". On a C90 the deck "turns the
   tape" after 45 minutes ("Side B") and stops when both sides are full.
 
+* **Saving songs**: a song is saved while the next one plays. On an old or
+  slow card the songs wait until the tape has stopped, so that the recording
+  has fewer gaps; saving can then take longer than the tape. OK held ends it, and the
+  songs not saved yet are lost. Switching off loses them too. Songs that wait
+  longer than **Buffer** are lost ("One song lost"): choose a longer one.
+* "This card is slow: the tape has gaps" means just that; a faster card
+  helps, another format does not.
+
 ![The tape in Music](../shots/tape_album_dark_latin.png)
 
 ## Recording settings

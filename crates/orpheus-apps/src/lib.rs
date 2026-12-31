@@ -357,6 +357,7 @@ mod tests {
             Str::RemBusy,
             Str::Started,
             Str::StorageBusy,
+            Str::TapeGapsShort,
             Str::TapeStarted,
             Str::TapeStopped,
             Str::TrackMissing,
@@ -389,6 +390,10 @@ mod tests {
             let text = std::format!("{} · {} 999", Lang::ENGLISH.get(s), Lang::ENGLISH.get(Str::RecGaps));
             assert!(Toast::new(text.as_str().into(), Instant(0)).fits(&mut g), "{text}");
         }
+        let en = |s| Lang::ENGLISH.get(s);
+        let text =
+            std::format!("{} · {} 999 · {}", en(Str::RecSaved), en(Str::RecGaps), en(Str::RecTryAdpcm));
+        assert!(Toast::new(text.as_str().into(), Instant(0)).fits(&mut g), "{text}");
         assert!(
             !Toast::new("Three lines would be needed for all of this one".into(), Instant(0)).fits(&mut g)
         );

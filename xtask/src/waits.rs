@@ -136,8 +136,6 @@ fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
 /// The files of `fw/firmware/src` whose code runs in thread mode (or is
 /// for measurements only): their loops keep nobody waiting.
 const THREAD: [&str; 6] = ["usbdev.rs", "speech.rs", "ui.rs", "main.rs", "bench.rs", "meas.rs"];
-/// TAPE-2 rewrites its loop with the same helper; take this out with it.
-const LATER: [&str; 1] = ["tape.rs"];
 /// What a card session, a decoder's or an installer's step looks like: it
 /// runs to its end without giving the CPU to anybody. (A plain
 /// `vol.read(…).await` is none: the card rests before each transfer.)
@@ -220,7 +218,7 @@ fn regress_a_loop_of_card_work_without_a_rest() {
             let name = p.file_name().unwrap().to_str().unwrap().to_owned();
             if p.is_dir() {
                 dirs.push(p);
-            } else if !THREAD.contains(&name.as_str()) && !LATER.contains(&name.as_str()) {
+            } else if !THREAD.contains(&name.as_str()) {
                 let text = std::fs::read_to_string(&p).unwrap();
                 found.extend(unrested(&text).iter().map(|l| format!("{}:{l}", p.display())));
             }

@@ -24,18 +24,18 @@ again (on a card with free space, or after freeing space).
    images are on the first page too.
 2. Check the options and press OK on **Connect**:
 
-| Row | Meaning |
-|---|---|
-| **Mode** | **CD-ROM** for an `.iso` (as a DVD above 700 MB), **Disk** for anything else. **Fixed disk** is for computers whose boot menu lists only fixed disks. Many Linux ISO files also start as a Disk |
-| **Read-only** | Always on: the computer cannot change your image |
+   | Row | Meaning |
+   |---|---|
+   | **Mode** | **CD-ROM** for an `.iso` (as a DVD above 700 MB), **Disk** for anything else. **Fixed disk** is for computers whose boot menu lists only fixed disks. Many Linux ISO files also start as a Disk |
+   | **Read-only** | Always on: the computer cannot change your image |
 
-![Options](../shots/drive_options_cd_dark_latin.png)
+   ![Options](../shots/drive_options_cd_dark_latin.png)
 
 3. Connect the player to the computer with the USB cable (or keep it
    connected). The screen shows the image, the mode, whether a computer
    uses it, and how much it has read.
 
-![Connected](../shots/drive_connected_dark_latin.png)
+   ![Connected](../shots/drive_connected_dark_latin.png)
 
 4. Start the computer from the drive: its boot menu (often F12, F11, F8
    or Esc while it starts; Option on a Mac) lists the player as "Orpheus

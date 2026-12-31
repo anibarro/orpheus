@@ -46,9 +46,10 @@ versions. [OPEN: the released files themselves were tried on … (date).]
 - Plays AAC and Apple Lossless (`.m4a`, `.mp4`, `.aac`), WavPack and Monkey's
   Audio (tested, not judged). Monkey's Audio "Extra High" and "Insane" are
   refused with a message.
-- WAV files up to 192 kHz and FLAC files up to 96 kHz (tested, not judged).
-  Other formats at 96 kHz are not yet tried. What is too much for the player
-  is skipped with a message.
+- WAV files up to 192 kHz and most FLAC files up to 96 kHz (tested, not
+  judged; which do not play is under the known issues). Other formats at 96
+  kHz are not yet tried. What is too much for the player is skipped with a
+  message.
 - Songs that belong together follow each other without a gap. [OPEN: joins per
   format, on the released files.]
 - A music library by artist, album, song and genre, made by the player itself.
@@ -137,6 +138,10 @@ by itself after some seconds.
   beside it is.
 - Some MP3 files (without a length tag) and `.aac` files show no total time.
   Ogg Vorbis, Opus and Speex should show it now (not yet tried).
+- FLAC files in stereo with blocks of 8,192 samples do not play: they need more
+  memory than the player gives. The program `ffmpeg` writes such files at 88.2
+  and 96 kHz. The program `flac` makes a file that fits, without loss:
+  `flac -o new.flac old.flac`. [OPEN: what the player shows for such a file.]
 - Between songs: [OPEN: joins per format; the joins into `.m4a` and `.aac`
   files had short gaps in the last measurement].
 - Battery saver: a short gap can be heard where one song runs into the next.

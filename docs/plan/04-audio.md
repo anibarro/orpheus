@@ -228,7 +228,7 @@ are budgets to design against and are replaced by measured numbers in
 |---|---|---|---|
 | A | WAV, AIFF, AU: PCM 8/16/24/32-bit, float, A-law, µ-law, IMA and MS ADPCM | 4 KiB | Also the test vehicle for the pipeline |
 | A | MP3, MP2, MP1 (raw, ID3) | 28 KiB | 7 KiB state + 16 KiB scratch + 4.6 KiB output; VBR, free format, MPEG-2/2.5 |
-| A | FLAC (native, Ogg) | 38 KiB for block ≤ 4608; 66 KiB for ≤ 8192 | 16/24-bit, up to 2 channels played (more are down-mixed); larger blocks refused |
+| A | FLAC (native, Ogg) | 38 KiB for block ≤ 4608; 66 KiB for ≤ 8192 | 16/24-bit, up to 2 channels played (more are down-mixed); larger blocks refused. **As built, stereo blocks of 8192 are refused too** (found 2026-12-31): they need 67,085 B and the arena has 64 KiB since 077ccb40 (2026-11-24); `ffmpeg` writes them at 88.2 and 96 kHz. Cure after 0.1.0 |
 | A | Ogg Vorbis | ≤ 72 KiB | Low-memory decoder design (compact codebooks); streams whose set-up exceeds the arena are refused with a clear message |
 | A | Opus (Ogg) | ≤ 64 KiB | Fixed-point; output always 48 kHz; R128 gain honoured |
 | A | Speex (Ogg) | 12 KiB | Narrow/wide/ultra-wide band |

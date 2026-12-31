@@ -1,0 +1,23 @@
+# soak scenario=mixed seed=20261230 oracle=underrun: 3 underruns outside seeks (join=1 dec=2) on `1 Allegro con brio fade=- gapless=1 clicks=0` q=1/19; over the 10.2 s since the last sample
+# 8 actions before the finding
+# found on: slot A, build 0813bb13d7ca9e3f481844c7a99e4a07
+# replay: cargo xtask dev soak --replay <this file> [--sim]
+# log: audio: card open
+# log: audio: mounted, loading state
+# log: audio: state loaded
+# log: fw: healthy start
+# log: synth: clock 192 load=42% ratio=91 pg=7% lvl=0 vlim=16
+# log: synth: clock 288 load=33% ratio=92 pg=9% lvl=0 vlim=16
+# log: chore: starved serve:picture 2/26 ms u2 +0
+# log: chore: starved serve:picture 2/26 ms u2 +0
+# log: sound: 3493us l19
+# log: pcm: head -1092 ub=join:48ms blk w=1625 f=0 p=1625 at=1092 n=1 dec=23ms mk=0 +0
+# did not reproduce on replay: the whole session is kept
+browse settings 29 3109256644
+set 0x0202 1
+browse nowplaying 20 207757531
+look 0x0304=2,0x0305=1,0x0a01=29301 9 1513338771 82
+listen 205
+browse library 38 3243138486
+set 0x0101 5
+listen 105

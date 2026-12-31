@@ -68,6 +68,21 @@ pub struct File {
     stamp: u16,
 }
 
+/// What a handle knows of its clusters: a run of them that lie together. For
+/// a caller of [`Volume::read_near`] who opens or copies the handle anew
+/// each time and would walk the FAT from the file's start again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    idx: u32,
+    cluster: u32,
+    len: u32,
+}
+
+impl Run {
+    /// Nothing is known.
+    pub const NONE: Run = Run { idx: 0, cluster: 0, len: 0 };
+}
+
 impl File {
     fn from_info(info: &EntryInfo, cbits: u32, exfat: bool, write: bool, stamp: u16) -> File {
         let mut clusters = info.size.div_ceil(1u64 << cbits).min(u64::from(u32::MAX)) as u32;
@@ -89,6 +104,21 @@ impl File {
                 | if info.twin { TWIN } else { 0 },
             attr: info.attr,
             stamp,
+        }
+    }
+
+    /// What the handle knows of its clusters.
+    #[must_use]
+    pub fn run(&self) -> Run {
+        Run { idx: self.run_idx, cluster: self.run_cluster, len: self.run_len }
+    }
+
+    /// Go on with what another handle of the same file knew ([`File::run`]),
+    /// both open since before the file last changed. [`Run::NONE`]: no change.
+    pub fn go_on(&mut self, r: Run) {
+        let fits = r.idx.checked_add(r.len).is_some_and(|e| e <= self.clusters);
+        if r.len > 0 && fits && (r.idx > 0 || r.cluster == self.first) {
+            (self.run_idx, self.run_cluster, self.run_len) = (r.idx, r.cluster, r.len);
         }
     }
 
@@ -441,6 +471,92 @@ impl<D: BlockDevice> Volume<'_, D> {
             done += adv;
         }
         Ok(n)
+    }
+
+    /// Read `buf` full (or to the file's end) from the position of `f`, but
+    /// look at `sectors` sectors of the FAT at most to find the place, for
+    /// a caller who must give way. `None`: not there yet; the handle knows
+    /// how far it came, ask again with it (or with a copy of it).
+    ///
+    /// [`Volume::read`] finds out first how far the clusters lie together
+    /// behind the position, for the sake of long reads; here the run in the
+    /// handle ends with what is read. So this is only for the one caller
+    /// that looks at a few places of a file while music plays (the
+    /// firmware's `prepare`), until `cluster_at` itself gives way: a file
+    /// read on from here with [`Volume::read`] costs shorter commands.
+    pub async fn read_near(
+        &mut self,
+        f: &mut File,
+        buf: &mut [u8],
+        sectors: u32,
+    ) -> Result<Option<usize>, D::Error> {
+        if f.stamp != self.replaced.stamp {
+            self.still_there(f)?;
+        }
+        let n = (buf.len() as u64).min(f.size.saturating_sub(f.pos)) as usize;
+        let cbits = self.g.cbits();
+        let mut done = 0;
+        while done < n {
+            let want = (n - done) as u64;
+            // The first piece takes what steps it needs; the next cluster
+            // after a run that is known is one look away.
+            let max = if done == 0 { sectors } else { u32::MAX };
+            if !self.approach(f, want, max).await? {
+                return Ok(None);
+            }
+            let idx = u32::try_from(f.pos >> cbits).map_err(|_| Error::Corrupt)?;
+            let left = (u64::from(Self::run_left(f, idx)) << cbits) - (f.pos & ((1 << cbits) - 1));
+            let to = done + want.min(left) as usize;
+            let got = self.read(f, &mut buf[done..to]).await?;
+            if got == 0 {
+                break;
+            }
+            done += got;
+        }
+        Ok(Some(done))
+    }
+
+    /// Walk the FAT towards the position of `f`, `sectors` of its sectors at
+    /// most, and from there on as far as `want` bytes lie together. True:
+    /// the run in the handle holds the position. The run never claims a
+    /// cluster whose link was not read.
+    async fn approach(&mut self, f: &mut File, want: u64, sectors: u32) -> Result<bool, D::Error> {
+        if f.flags & CONTIG != 0 || f.first == 0 {
+            return Ok(true);
+        }
+        let cbits = self.g.cbits();
+        let last = (f.pos + want.max(1) - 1).min(f.size.saturating_sub(1));
+        let idx = u32::try_from(f.pos >> cbits).map_err(|_| Error::Corrupt)?;
+        let end = u32::try_from(last >> cbits).map_err(|_| Error::Corrupt)?;
+        let (mut i, mut c, mut len) = if f.run_len > 0 && idx >= f.run_idx {
+            (f.run_idx, f.run_cluster, f.run_len)
+        } else {
+            (0, f.first, 1)
+        };
+        let (mut at, mut left) = (u32::MAX, sectors.max(1));
+        while end - i >= len {
+            let there = idx - i < len;
+            let sector = self.g.fat_sector(c + len - 1);
+            if sector != at {
+                if left == 0 && !there {
+                    break;
+                }
+                at = sector;
+                left = left.saturating_sub(1);
+            }
+            match self.fat_get(c + len - 1).await? {
+                Link::Next(n) if n == c + len => len += 1,
+                Link::Next(_) if there => break,
+                Link::Next(n) => (i, c, len) = (i + len, n, 1),
+                Link::End if there => break,
+                Link::End | Link::Free | Link::Bad => return Err(Error::Corrupt),
+            }
+        }
+        if !self.g.valid_cluster(c) || !self.g.valid_cluster(c + len - 1) {
+            return Err(Error::Corrupt);
+        }
+        (f.run_idx, f.run_cluster, f.run_len) = (i, c, len);
+        Ok(idx - i < len)
     }
 
     /// Read until `buf` is full or the end of the file.

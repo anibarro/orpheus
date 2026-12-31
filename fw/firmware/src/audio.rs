@@ -1094,6 +1094,9 @@ pub(crate) struct Ring {
     /// that only the decoder opens at the join. Here and not in `Next`: the
     /// walk's state is about 600 bytes and stays where it is.
     ahead: orpheus_codecs::ahead::Ahead,
+    /// What `prepare` has found out of `next_file`'s clusters: its handle is
+    /// a copy each time.
+    run: orpheus_fs::Run,
 }
 
 pub(crate) struct Next {
@@ -2099,6 +2102,7 @@ async fn prefetch(vol: &mut Volume<'static, Card>, ring: &mut Ring, srv: &Server
         ring.s.begin_next(Some(f.size()));
         ring.next = Some(Next { item, track, ext, ext_len, title });
         ring.ahead.begin();
+        ring.run = orpheus_fs::Run::NONE;
     }
 }
 
@@ -2122,7 +2126,9 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
     };
     let (ext, ext_len) = (n.ext, usize::from(n.ext_len));
     let ext = ext.get(..ext_len).filter(|e| !e.is_empty());
+    f.go_on(ring.run);
     look(vol, &mut ring.ahead, &mut f, buf, ext).await;
+    ring.run = f.run();
     // An MP4's sound may start far behind its tables: read on from there.
     if let Some(p) = ring.ahead.ready()
         && let Some(mut next) = ring.s.next_source()
@@ -2148,7 +2154,13 @@ async fn look(
             break;
         }
         f.set_position(at);
-        let got = vol.read_exact_or_eof(f, buf).await.unwrap_or(0);
+        // One sector of the FAT a step: the tables of a long MP4 lie at its
+        // end, and the way there was up to 29 card commands in one.
+        let got = match vol.read_near(f, buf, 1).await {
+            Ok(None) => continue,
+            Ok(Some(n)) => n,
+            Err(_) => 0,
+        };
         inspect_head(ahead, buf.get(..got).unwrap_or_default(), len, ext);
     }
 }
@@ -5201,6 +5213,7 @@ pub async fn audio() {
         next_file: None,
         shown: None,
         ahead: orpheus_codecs::ahead::Ahead::new(),
+        run: orpheus_fs::Run::NONE,
     };
     loop {
         let Some(v) = vol.as_mut() else { return };

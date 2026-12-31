@@ -386,12 +386,71 @@ pub fn exercise<D: BlockDevice>(
                         total += k as u64;
                     }
                     bytes += total;
+                    near_as_read(vol, &e, &mut buf).await?;
                 }
             }
         }
         let _ = vol.free_clusters().await?;
         Ok((dirs, files, bytes))
     })
+}
+
+/// [`crate::Volume::read_near`] against [`crate::Volume::read`] at a few
+/// places of the file `e`, there and back, the known run carried from one
+/// handle to the next: the same bytes, and what the run claims is true (a
+/// long read that trusts it finds the same). A damaged chain may stop
+/// either of them (`read` looks further ahead), never give other bytes.
+///
+/// # Panics
+/// If they differ, or `read_near` never gets there.
+pub async fn near_as_read<D: BlockDevice>(
+    vol: &mut crate::Volume<'_, D>,
+    e: &crate::DirEntry,
+    buf: &mut [u8],
+) -> Result<(), crate::Error<D::Error>> {
+    let mut run = crate::Run::NONE;
+    let mut want = std::vec![0u8; buf.len()];
+    let size = vol.open_entry(e)?.size();
+    if size > 1 << 24 {
+        // (A damaged entry: millions of steps along a chain that is a ring.)
+        return Ok(());
+    }
+    for (at, sectors) in
+        [(0, 1), (size - size / 8, 1), (size / 2 + 5, 2), (size - size / 9, 3), (size / 3, 1)]
+    {
+        let mut plain = vol.open_entry(e)?;
+        plain.set_position(at);
+        let read = vol.read_exact_or_eof(&mut plain, &mut want).await;
+        let mut asked = 0u32;
+        let got = loop {
+            let mut f = vol.open_entry(e)?;
+            f.go_on(run);
+            f.set_position(at);
+            let got = vol.read_near(&mut f, buf, sectors).await;
+            run = f.run();
+            asked += 1;
+            // A step looks at one FAT sector at least, or one link.
+            assert!(u64::from(asked) <= size / 512 + 2, "read_near never gets there");
+            match got {
+                Ok(None) => {}
+                Ok(Some(n)) => break Some((n, f)),
+                Err(crate::Error::Io(e)) => return Err(crate::Error::Io(e)),
+                Err(_) => break None,
+            }
+        };
+        let Some((n, mut f)) = got else {
+            assert!(read.is_err(), "read_near refused what read gives");
+            run = crate::Run::NONE;
+            continue;
+        };
+        if let Ok(m) = read {
+            assert!(n == m && buf[..n] == want[..m], "read_near at {at}: other bytes");
+            f.set_position(at);
+            let k = vol.read_exact_or_eof(&mut f, buf).await?;
+            assert!(k == m && buf[..k] == want[..m], "the run claims too much at {at}");
+        }
+    }
+    Ok(())
 }
 
 /// The read-only base of an [`OverlayDisk`]: borrowed, or shared and owned

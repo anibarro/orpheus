@@ -14,3 +14,4 @@ Short recipes for the common changes. Each assumes
 * [Measure the player with the cable out](measure.md)
 * [Read a fault record](read-fault-record.md)
 * [Run the code banks in an emulator](bank-run.md)
+* [Make a release](release.md)

@@ -68,7 +68,8 @@ talk to the player.
 | `xtask dev stage [--layout …]` *(dev)* | Write the firmware partition (and page store) to NOR with verify; refuses without verified backups; never touches sector 0 |
 | `xtask dev install-boot --i-have-a-backup` *(dev)* | Install or update the boot stages over ymon; with `restore vendor` the only `dev` command that writes sector 0 |
 | `xtask install-files`, `xtask install-release` | What a first install needs besides the firmware (RAM monitor, NOR reader, two writers, stage 1, stage 2) into `target/orpheus/install/`; the same with the `.ofw` and a SHA-256 manifest into `site/release/` for the Install page. Neither touches a player nor publishes anything |
-| `xtask boot-emu` | Those files on an emulated Cortex-M4 with a simulated flash and USB controller (`tests/boot/emu.py`; Python package `unicorn`, for example in a venv under `target/`) |
+| `xtask release [--draft]`, `xtask install-release --from DIR` | A release's files, checksums, notes and `release.toml` in `target/orpheus/release/`, nothing published; the published files checked against `site/release.toml` and put on the site (docs/dev/how-to/release.md) |
+| `xtask boot-emu [--compare FILE]` | Those files on an emulated Cortex-M4 with a simulated flash and USB controller (`tests/boot/emu.py`; Python package `unicorn`, for example in a venv under `target/`) |
 | `xtask backup-tool [--target T]` | Stand-alone Linux programs for a stock player (`crates/orpheus-backup`): `orpheus-backup` and `orpheus-ramtest` write nothing; `orpheus-recovery` switches to recovery mode; **`orpheus-writetest` and `orpheus-boottest` write the NOR**, the latter sector 0: only with the yes of that player's owner |
 | `xtask dev install-full --i-have-a-backup` *(dev)* | Switch to the full-flash layout (02 §2.4); user decision D-2 only |
 | `xtask dev log [--follow]` *(dev)* | Fetch and decode the defmt ring (running firmware via EP0, or post-mortem via ADFU) |
@@ -925,8 +926,13 @@ Host side in `xtask/src/dev/` (`script.rs`, `player.rs`, `mask.rs`,
   because of it.
 
 **`cargo xtask dev suite [NAME…] [--list] [--update-expected] [--setup]
-[--sim] [--no-reboot]`**
+[--sim] [--with-sound] [--no-reboot]`**
 
+* On the player the suite is **silent** unless `--with-sound` is given, as
+  the soaks are (§5.10): the player's volume goes to 0 by its keys, in the
+  test session, and is read back before the first journey; journeys whose
+  subject is a sound that comes out (`heard = true`: `fm_level`) are left
+  out.
 * Journeys: `tests/suite/journeys.toml`, scripts in the simulator's
   language, so one journey runs in the simulator and on the player. Lines
   of keys run on both; `sim:` lines only in the simulator (`set:`/`goto:`
@@ -1148,7 +1154,14 @@ fuzzer's guard, `ddmin`, root listing and RNG, the player interface of
 
 **`cargo xtask dev soak <scenario> [--hours H | --minutes M] [--seed N]
 [--sim] [--report DIR] [--setup] [--battery] [--music DIR]…
-[--no-minimise] [--max-replays R]`**, `--replay FILE [--sim]`, `--list`.
+[--no-minimise] [--max-replays R] [--with-sound]`**, `--replay FILE [--sim]
+[--with-sound]`, `--list`.
+
+* On the player a run is **silent** unless `--with-sound` is given (the
+  headphones may be on somebody's ears, and the room is not to be recorded):
+  the player's volume goes to 0 by its keys and is read back before anything
+  plays, and `volume`, `radio-*` and `record` are left out, in replays too.
+  `radio` needs `--with-sound`.
 
 * Start: reboot, `ui test-look on`, `settings test-session on` (refused if
   the firmware lacks it), the store line, `stop`, the card's root listing,

@@ -305,7 +305,11 @@ impl Js {
     }
 }
 
+/// [`Suspended::started`] when nothing is left to start.
+const STARTED: u8 = u8::MAX;
 const JOIN_REC: usize = 9;
+/// Room in the sorter before a record's strings are fed.
+const FEED_ROOM: usize = 1024;
 
 fn pre<const N: usize>(a: &[u8], b: &[u8]) -> Ordering {
     a[..N.min(a.len())].cmp(&b[..N.min(b.len())])
@@ -398,10 +402,14 @@ struct Scan {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Sub {
-    Init,
+    /// This many of the scratch files and outputs are empty.
+    Init(u8),
     Feed,
     Merge,
     Drain,
+    /// The last item is through: this many of the outputs and scratch files
+    /// are closed.
+    End(u8),
 }
 
 /// State of a sort stage.
@@ -443,7 +451,8 @@ enum Work {
 pub struct Suspended {
     cfg: Config,
     stage: u8,
-    started: bool,
+    /// Steps of [`Run::start`] done; [`STARTED`]: all.
+    started: u8,
     slot: u8,
     /// The old library is damaged: take nothing over from it.
     fresh: bool,
@@ -475,7 +484,7 @@ fn empty_out() -> Out {
 impl Sj {
     fn new() -> Sj {
         Sj {
-            sub: Sub::Init,
+            sub: Sub::Init(0),
             sorter: ExtSort::new(T_SA, T_SB),
             ins: [empty_in(); 2],
             outs: [empty_out(); 5],
@@ -585,7 +594,7 @@ impl Suspended {
         let st = Suspended {
             cfg,
             stage: 0,
-            started: false,
+            started: 0,
             slot: 0,
             fresh: false,
             old: None,
@@ -628,8 +637,13 @@ impl Suspended {
     }
 
     /// [`Builder::suspend`] in place: after it the scratch may be used for
-    /// anything until the next [`Suspended::step_in`].
-    pub fn pause_in<S: Storage>(&mut self, scratch: &mut [u8], store: &mut S) -> Result<(), Error<S::Error>> {
+    /// anything until the next [`Suspended::step_in`]. `false`: the store is
+    /// tired, call it again first.
+    pub fn pause_in<S: Storage>(
+        &mut self,
+        scratch: &mut [u8],
+        store: &mut S,
+    ) -> Result<bool, Error<S::Error>> {
         let Some(scratch) = scratch.get_mut(..self.scratch_len as usize) else {
             return Err(Error::ScratchTooSmall);
         };
@@ -654,8 +668,8 @@ impl<'s> Builder<'s> {
 
     /// Do at most about `budget` units of work: folder entries read while
     /// scanning (a file whose tags are read counts 8), items or 512-byte
-    /// blocks while indexing. A step may also sort and write one
-    /// scratch-full run.
+    /// blocks while indexing. A step may also sort one scratch-full run.
+    /// It ends sooner when the store is tired ([`Storage::tired`]).
     pub fn step<S, C, E>(&mut self, store: &mut S, src: &mut C, budget: u32) -> Result<Progress, Error<E>>
     where
         S: Storage<Error = E>,
@@ -666,7 +680,7 @@ impl<'s> Builder<'s> {
 
     /// Stop here and give the scratch back; nothing is lost.
     pub fn suspend<S: Storage>(mut self, store: &mut S) -> Result<Suspended, Error<S::Error>> {
-        Run { scratch: &mut *self.scratch, st: &mut self.st }.pause(store)?;
+        while !(Run { scratch: &mut *self.scratch, st: &mut self.st }).pause(store)? {}
         Ok(self.st)
     }
 }
@@ -713,7 +727,7 @@ impl Run<'_> {
         C: TagSource<Error = E>,
     {
         let budget = budget.max(1);
-        if !self.st.started {
+        if self.st.started != STARTED {
             self.start(store)?;
             return Ok(Progress::Scanning { dirs: 0, files: 0, tracks: 0 });
         }
@@ -745,10 +759,10 @@ impl Run<'_> {
 
     /// Flush the writers and rewind the readers: the scratch contents are
     /// not needed any more.
-    fn pause<S: Storage>(&mut self, store: &mut S) -> Result<(), Error<S::Error>> {
+    fn pause<S: Storage>(&mut self, store: &mut S) -> Result<bool, Error<S::Error>> {
         let st = &mut *self.st;
         match (PLAN.get(usize::from(st.stage)), &mut st.w) {
-            (Some(Stage::Scan), Work::Scan(sc)) if st.started => {
+            (Some(Stage::Scan), Work::Scan(sc)) if st.started == STARTED => {
                 let (old, rest) = self.scratch.split_at_mut(S_OLD);
                 let _ = old;
                 let (b_cat, rest) = rest.split_at_mut(BN);
@@ -761,10 +775,18 @@ impl Run<'_> {
                 sc.cur.opened = false;
                 sc.cur.name_ok = false;
             }
-            (Some(&Stage::Sort(js)), Work::Sort(sj)) if sj.sub != Sub::Init => {
+            (Some(&Stage::Sort(js)), Work::Sort(sj)) if !matches!(sj.sub, Sub::Init(_)) => {
                 let (r, sort) = regions(self.scratch);
-                sj.sorter.suspend(store, sort, &js.cmp())?;
+                if !sj.sorter.suspend(store, sort, &js.cmp())? {
+                    return Ok(false);
+                }
+                // (What is flushed stays flushed.)
+                let mut wrote = false;
                 for (o, b) in sj.outs.iter_mut().zip(r.b) {
+                    if wrote && store.tired() {
+                        return Ok(false);
+                    }
+                    wrote |= o.fill > 0;
                     o.flush(store, b)?;
                 }
                 for i in &mut sj.ins {
@@ -773,14 +795,14 @@ impl Run<'_> {
                 sj.str_in.rewind();
                 sj.aux_ok = false;
             }
-            (Some(Stage::Copy(..)), Work::Sort(sj)) if sj.sub != Sub::Init => {
+            (Some(Stage::Copy(..)), Work::Sort(sj)) if !matches!(sj.sub, Sub::Init(_)) => {
                 let (r, _) = regions(self.scratch);
                 sj.outs[0].flush(store, r.b[0])?;
                 sj.ins[0].rewind();
             }
             _ => {}
         }
-        Ok(())
+        Ok(true)
     }
 
     // ------------------------------------------------------------ start
@@ -790,6 +812,25 @@ impl Run<'_> {
     // chain of all, a sort's.
     #[inline(never)]
     fn start<S: Storage>(&mut self, store: &mut S) -> Result<(), Error<S::Error>> {
+        if self.st.started == 0 {
+            self.start_file(store)?;
+            self.st.started = 1;
+        }
+        while let Some(&t) = TEMPS.get(usize::from(self.st.started) - 1) {
+            store.truncate(t, 0)?;
+            self.st.started += 1;
+            if store.tired() {
+                return Ok(());
+            }
+        }
+        self.st.started = STARTED;
+        Ok(())
+    }
+
+    /// The file of the slot that is not the library's: empty, with a header
+    /// that says so.
+    #[inline(never)]
+    fn start_file<S: Storage>(&mut self, store: &mut S) -> Result<(), Error<S::Error>> {
         let st = &mut self.st;
         let prev = Library::open(store)?;
         let (slot, generation) = match prev {
@@ -813,16 +854,12 @@ impl Run<'_> {
         store.truncate(file, 0)?;
         self.scratch[..HEADER].fill(0);
         store.write_at(file, 0, &self.scratch[..HEADER])?;
-        for t in TEMPS {
-            store.truncate(t, 0)?;
-        }
         st.end = HEADER as u32;
         if let Work::Scan(sc) = &mut st.w {
             sc.walk = Out::new(T_WALK, 0);
             sc.dirs = Out::new(T_DIRS, 0);
             sc.cat = Out::new(file, HEADER as u32);
         }
-        st.started = true;
         Ok(())
     }
 
@@ -849,7 +886,7 @@ impl Run<'_> {
         let st = &mut self.st;
         let mut left = budget;
         let Work::Scan(sc) = &mut st.w else { return Err(Error::Corrupt) };
-        while left > 0 {
+        while left > 0 && (left == budget || !store.tired()) {
             if !sc.active {
                 if !next_dir(store, sc, s_walk, s_name)? {
                     // The walk is complete.
@@ -1001,8 +1038,31 @@ impl Run<'_> {
         let (mut r, sort) = regions(self.scratch);
         let cmp = js.cmp();
         let Work::Sort(sj) = &mut st.w else { return Err(Error::Corrupt) };
-        if sj.sub == Sub::Init {
-            sj.sorter.reset(store)?;
+        if let Sub::Init(mut k) = sj.sub {
+            // (The sorter is new: only its files may hold something.)
+            let to = js.outs();
+            let mut first = true;
+            while usize::from(k) < 2 + to.len() {
+                if !first && store.tired() {
+                    sj.sub = Sub::Init(k);
+                    return Ok(false);
+                }
+                first = false;
+                let i = usize::from(k);
+                if let Some(&t) = sj.sorter.files().get(i) {
+                    store.truncate(t, 0)?;
+                } else if let (Some(o), Some(&d)) = (sj.outs.get_mut(i - 2), to.get(i - 2)) {
+                    *o = match d {
+                        Dest::None => empty_out(),
+                        Dest::Sec(_) => Out::new(file, st.end),
+                        Dest::Tmp(t) => {
+                            store.truncate(t, 0)?;
+                            Out::new(t, 0)
+                        }
+                    };
+                }
+                k += 1;
+            }
             let (a, b) = js.input();
             let open = |store: &mut S, s: Src, hdr: &Header| -> Result<In, S::Error> {
                 Ok(match s {
@@ -1017,16 +1077,6 @@ impl Run<'_> {
             if let Some(b) = b {
                 sj.ins[1] = open(store, b, &st.hdr)?;
             }
-            for (o, d) in sj.outs.iter_mut().zip(js.outs()) {
-                *o = match d {
-                    Dest::None => empty_out(),
-                    Dest::Sec(_) => Out::new(file, st.end),
-                    Dest::Tmp(t) => {
-                        store.truncate(t, 0)?;
-                        Out::new(t, 0)
-                    }
-                };
-            }
             let s = st.hdr.secs[Sec::Str as usize];
             sj.str_in = In::new(file, s.off, s.off + s.len);
             sj.str_base = s.off;
@@ -1037,13 +1087,22 @@ impl Run<'_> {
             sj.sub = Sub::Feed;
         }
         let mut left = budget;
-        while left > 0 {
+        while left > 0 && (left == budget || !store.tired()) {
             match sj.sub {
-                Sub::Init => unreachable_init()?,
+                Sub::Init(_) => unreachable_init()?,
                 Sub::Feed => {
                     left -= 1;
-                    if !feed(store, js, st.cfg.ignore_articles, sj, &mut r, sort)? {
-                        sj.sorter.seal(store, sort, &cmp)?;
+                    // Room for what one record becomes: one item, or the
+                    // strings of its five fields that are new (rarely more
+                    // than this; then the run is written in one go).
+                    let room = js.item().map_or(FEED_ROOM, |n| n + 4);
+                    if !sj.sorter.ready(store, sort, &cmp, room)? {
+                        return Ok(false);
+                    }
+                    if !feed(store, js, st.cfg.ignore_articles, sj, &mut r, sort)?
+                        // (Tired: the next step comes to the end again.)
+                        && sj.sorter.seal(store, sort, &cmp)?
+                    {
                         sj.sub = Sub::Merge;
                     }
                 }
@@ -1057,7 +1116,21 @@ impl Run<'_> {
                 Sub::Drain => {
                     left -= 1;
                     let Some(item) = sj.sorter.next(store, &mut *sort, &cmp)? else {
-                        end_drain(store, js, &mut st.hdr, sj, &mut r)?;
+                        end_drain(store, js, sj, &mut r)?;
+                        sj.sub = Sub::End(0);
+                        continue;
+                    };
+                    drain(store, js, st.cfg.ignore_articles, &mut st.hdr, sj, &mut r, item)?;
+                }
+                Sub::End(k) => {
+                    left -= 1;
+                    let i = usize::from(k);
+                    sj.sub = Sub::End(k + 1);
+                    if let (Some(o), Some(b)) = (sj.outs.get_mut(i), r.b.get(i)) {
+                        o.flush(store, b)?;
+                    } else if let Some(&t) = sj.sorter.files().get(i - sj.outs.len()) {
+                        store.remove(t)?;
+                    } else {
                         // Exactly one section per stage.
                         for (o, d) in sj.outs.iter_mut().zip(js.outs()) {
                             if let Dest::Sec(sec) = d {
@@ -1078,8 +1151,7 @@ impl Run<'_> {
                             st.hdr.tracks = sj.outs[1].written() / TRK_ROW as u32;
                         }
                         return Ok(true);
-                    };
-                    drain(store, js, st.cfg.ignore_articles, &mut st.hdr, sj, &mut r, item)?;
+                    }
                 }
             }
         }
@@ -1098,16 +1170,22 @@ impl Run<'_> {
         let st = &mut self.st;
         let (r, sort) = regions(self.scratch);
         let Work::Sort(sj) = &mut st.w else { return Err(Error::Corrupt) };
-        if sj.sub == Sub::Init {
+        if matches!(sj.sub, Sub::Init(_)) {
             sj.ins[0] = In::new(from, 0, store.len(from)?.unwrap_or(0));
             sj.outs[0] = Out::new(file, st.end);
             sj.sub = Sub::Feed;
         }
-        for _ in 0..budget {
+        for k in 0..budget {
+            if k > 0 && store.tired() {
+                break;
+            }
             let i = &mut sj.ins[0];
             if i.is_empty() {
                 let o = &mut sj.outs[0];
                 o.flush(store, r.b[0])?;
+                if k > 0 && store.tired() {
+                    break;
+                }
                 st.hdr.secs[to as usize] = SecInfo { off: o.base, len: o.written(), crc: o.crc };
                 st.end = o.base + o.written();
                 store.remove(from)?;
@@ -1125,17 +1203,28 @@ impl Run<'_> {
     fn finish<S: Storage>(&mut self, store: &mut S) -> Result<Progress, Error<S::Error>> {
         let file = self.file();
         let st = &mut self.st;
-        store.sync(file)?;
-        let len = store.len(file)?.unwrap_or(0);
-        if u64::from(len) != st.hdr.file_len() {
-            return Err(Error::Corrupt);
-        }
-        let hb = &mut self.scratch[..HEADER];
-        st.hdr.encode(hb);
-        store.write_at(file, 0, hb)?;
-        store.sync(file)?;
-        for t in TEMPS {
+        let Work::Sort(Sj { n: done, .. }) = &mut st.w else { return Err(Error::Corrupt) };
+        // Each a step of its own (several writes): the tables safe, the
+        // header that makes them a library, the scratch files. The old
+        // library stays until the caller has the new one.
+        let k = *done as usize;
+        *done += 1;
+        if k == 0 {
+            store.sync(file)?;
+            let len = store.len(file)?.unwrap_or(0);
+            if u64::from(len) != st.hdr.file_len() {
+                return Err(Error::Corrupt);
+            }
+        } else if k == 1 {
+            let hb = &mut self.scratch[..HEADER];
+            st.hdr.encode(hb);
+            store.write_at(file, 0, hb)?;
+            store.sync(file)?;
+        } else if let Some(&t) = TEMPS.get(k - 2) {
             store.remove(t)?;
+        }
+        if k <= 1 + TEMPS.len() {
+            return Ok(Progress::Indexing { stage: st.stage, stages: PLAN.len() as u8 });
         }
         store.remove(SLOTS[usize::from(1 - st.slot)])?;
         // The scan saw the files the journal recorded: it is merged.
@@ -1887,7 +1976,6 @@ fn drain<S: Storage>(
 fn end_drain<S: Storage>(
     store: &mut S,
     js: Js,
-    _hdr: &mut Header,
     sj: &mut Sj,
     r: &mut Regions<'_>,
 ) -> Result<(), Error<S::Error>> {
@@ -1921,10 +2009,6 @@ fn end_drain<S: Storage>(
         }
         _ => {}
     }
-    for (o, b) in sj.outs.iter_mut().zip(r.b.iter_mut()) {
-        o.flush(store, b)?;
-    }
-    sj.sorter.remove(store)?;
     Ok(())
 }
 

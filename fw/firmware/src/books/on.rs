@@ -7,7 +7,6 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use atj2157_hal::time;
 use critical_section::Mutex;
-use embassy_futures::select::{select, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
@@ -447,13 +446,12 @@ pub async fn run_paused(vol: &mut Volume<'static, Card>, spare: &mut [u8], lets_
             card_release();
             break;
         }
-        let s0 = time::now_us();
         let more = step_once(vol, t, None, true).await;
         card_release();
         if !more {
             break;
         }
-        rest(time::now_us() - s0).await;
+        crate::audio::rest_or_work().await;
     }
 }
 
@@ -486,7 +484,6 @@ pub async fn run_idle(vol: &mut Volume<'static, Card>, arena: &mut [u8]) {
             });
         }
         let scratch = (lend && !retake).then_some(&mut *epub);
-        let s0 = time::now_us();
         let more = step_once(vol, t, scratch, true).await;
         card_release();
         // A step taken without the scratch it asked for may have had
@@ -494,22 +491,8 @@ pub async fn run_idle(vol: &mut Volume<'static, Card>, arena: &mut [u8]) {
         if !more && !retake {
             break;
         }
-        rest(time::now_us() - s0).await;
+        crate::audio::rest_or_work().await;
     }
-}
-
-/// Sleep as long as the step took (2–100 ms), or until a request comes.
-async fn rest(dt_us: u64) {
-    let _ = select(
-        // WAITS: rest
-        Timer::after_micros(dt_us.clamp(2_000, 100_000)),
-        select3(
-            crate::audio::CMDS.ready_to_receive(),
-            media::REQS.ready_to_receive(),
-            media::PLAY.ready_to_receive(),
-        ),
-    )
-    .await;
 }
 
 /// The card goes to the USB task (`Server::card_leaving`, idle): the

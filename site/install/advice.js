@@ -1,0 +1,36 @@
+// What to do after an error (REL-1): the message of the browser, the
+// transport or orpheus-host, and for each kind the next step in plain
+// words. tests/web/install.mjs has an example of every kind.
+
+const NOTHING = 'Nothing was written.';
+
+const KINDS = [
+  [/another tab/, ''],
+  [/no player chosen/, 'Connect the cable, press "Choose the player" and pick it from the list.'],
+  [
+    /access denied|unable to claim|failed to open|securityerror|networkerror.*open/i,
+    'Another program or tab may be using the player: close it. On Windows, recovery mode needs the WinUSB driver once; on Linux, the udev rule or orpheus-recovery (both under "Recovery mode" below). Then reload this page.',
+  ],
+  [/another player/, 'Choose the backup file that was made from this very player.'],
+  [/not installed on this player/, 'Use "First install" on this page.'],
+  [/not show the original firmware|not of the original firmware|backup of the original firmware first/, 'Choose the backup you made before the first install. If Orpheus runs already, use Update.'],
+  [/choose the backup file you saved/, 'It is in your downloads folder, named ym03-backup-….bin.'],
+  [/write-protected|unexpected flash chip/, 'This player differs from the ones Orpheus was made for. Unplug it; it keeps its firmware. Please report this text.'],
+  [/SHA-256|download of .* failed|the release has no/, `${NOTHING} Check the internet connection, reload this page and try again. If it happens again, do not go on, and report it.`],
+  [/too short|not an? (update|\.ofw)|bad magic/i, `${NOTHING} Choose an orpheus-….ofw file, downloaded again.`],
+  [/did not start \(see Recovery\)/, 'The player works as before. Please report the version that did not start.'],
+  [/did not enter recovery mode/, 'Unplug the player, hold Next, plug it in and choose it again.'],
+  [/Orpheus did not start/, 'Wait a minute: the player goes back to the previous version by itself. If the screen stays dark, choose the player again and see Recovery.'],
+  [/no other firmware/, 'Use "Reinstall Orpheus" instead.'],
+];
+
+/// The next step after the error `text`. `writing`: a first install or a
+/// restore was under way, which "Continue" takes up again.
+export function advice(text, writing = false) {
+  const hit = KINDS.find(([re]) => re.test(text));
+  if (hit) return hit[1];
+  if (writing) {
+    return 'Leave the player charged and do not try to start it. Unplug the cable, plug it in again, choose the player and press Continue: the work goes on where it stopped. If the player is not in the list, hold Next while plugging it in.';
+  }
+  return 'Unplug the player, plug it in again, choose it and try once more.';
+}

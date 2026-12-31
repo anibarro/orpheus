@@ -461,7 +461,9 @@ fn last_reset(note: LastReset, (pc, exc): (u32, u32), turns: u32) {
             l.emit();
             l = log::LineBuf::new();
             l.push_str("last reset: mark=")
-                .push_u32(audio::last_mark() & 0xFFFF)
+                .push_u32(audio::last_mark() & 0xFF)
+                .push_str(" job=")
+                .push_u32(audio::last_mark() >> 8 & 0xFF)
                 .push_str(" turns=")
                 .push_u32(turns)
         }

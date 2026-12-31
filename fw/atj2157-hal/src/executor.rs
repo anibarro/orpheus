@@ -22,13 +22,113 @@ static RT: InterruptExecutor = InterruptExecutor::new();
 /// the main executor's sleeps (AQ-0).
 static RT_US: AtomicU32 = AtomicU32::new(0);
 
+/// The RT executor's account with thread mode (`pace::owed_after`, REST-1),
+/// written by its handler. One static: one base address in resident code.
+struct Account {
+    /// Owed when the handler last came or went (µs), and when that was.
+    owed: AtomicU32,
+    at: AtomicU32,
+    /// [`POLLS`] when the handler last left.
+    polls: AtomicU32,
+    /// What the card task is doing ([`doing`]).
+    doing: AtomicU32,
+    /// The longest single command of the card since nothing was owed (µs):
+    /// a card may take 1.1 s for one, and no rest shortens that.
+    card: AtomicU32,
+    /// `card` when `most` was found.
+    of: [AtomicU32; 2],
+    /// The most ever owed (µs) and what the card task did then: outside
+    /// playback, and in it ([`PLAYING`]).
+    most: [AtomicU32; 2],
+    then: [AtomicU32; 2],
+}
+
+static ACCOUNT: Account = Account {
+    owed: AtomicU32::new(0),
+    at: AtomicU32::new(0),
+    polls: AtomicU32::new(0),
+    doing: AtomicU32::new(0),
+    card: AtomicU32::new(0),
+    of: [const { AtomicU32::new(0) }; 2],
+    most: [const { AtomicU32::new(0) }; 2],
+    then: [const { AtomicU32::new(0) }; 2],
+};
+
+/// Bit of [`doing`]: a loop of sound runs, with rules of its own
+/// (`pace::job`).
+pub const PLAYING: u32 = orpheus_power::pace::job::PLAY << 8;
+
+/// The card task notes what it does from here on.
+pub fn doing(what: u32) {
+    ACCOUNT.doing.store(what, Ordering::Relaxed);
+}
+
+/// What it noted last.
+#[must_use]
+pub fn now_doing() -> u32 {
+    ACCOUNT.doing.load(Ordering::Relaxed)
+}
+
+/// What the RT executor owes thread mode now (µs), asked from a task on it.
+#[must_use]
+pub fn owed_us() -> u32 {
+    let run = crate::time::now_us_raw().wrapping_sub(ACCOUNT.at.load(Ordering::Relaxed));
+    ACCOUNT.owed.load(Ordering::Relaxed).saturating_add(run)
+}
+
+/// The card answered one command, begun at `from` (low 32 bits of the µs).
+pub fn card_took(from: u32) {
+    let us = crate::time::now_us_raw().wrapping_sub(from);
+    // (Of a card that thread mode uses too: the next stretch clears it.)
+    if us > ACCOUNT.card.load(Ordering::Relaxed) {
+        ACCOUNT.card.store(us, Ordering::Relaxed);
+    }
+}
+
+/// The most it ever owed (µs), the longest single command of the card in
+/// that, and what the card task did then: outside playback, and in it.
+/// `clear`: counted anew.
+pub fn most_owed(clear: bool) -> [[u32; 3]; 2] {
+    core::array::from_fn(|i| {
+        let r = [&ACCOUNT.most, &ACCOUNT.of, &ACCOUNT.then].map(|a| a[i].load(Ordering::Relaxed));
+        if clear {
+            ACCOUNT.most[i].store(0, Ordering::Relaxed);
+        }
+        r
+    })
+}
+
 fn on_rt() {
+    let a = &ACCOUNT;
     let t0 = crate::time::now_us_raw();
+    let polls = POLLS.load(Ordering::Relaxed);
+    let owed = orpheus_power::pace::owed_after(
+        a.owed.load(Ordering::Relaxed),
+        t0.wrapping_sub(a.at.load(Ordering::Relaxed)),
+        polls != a.polls.load(Ordering::Relaxed),
+    );
+    a.owed.store(owed, Ordering::Relaxed);
+    a.at.store(t0, Ordering::Relaxed);
+    if owed == 0 {
+        a.card.store(0, Ordering::Relaxed);
+    }
     // SAFETY: called only from the RT line's handler, after `start_rt`.
     unsafe { RT.on_interrupt() };
-    // Only this handler writes it, and it does not nest.
-    let dt = crate::time::now_us_raw().wrapping_sub(t0);
+    // Only this handler writes these, and it does not nest.
+    let now = crate::time::now_us_raw();
+    let dt = now.wrapping_sub(t0);
     RT_US.store(RT_US.load(Ordering::Relaxed).wrapping_add(dt), Ordering::Relaxed);
+    let owed = owed.saturating_add(dt);
+    a.owed.store(owed, Ordering::Relaxed);
+    a.at.store(now, Ordering::Relaxed);
+    a.polls.store(polls, Ordering::Relaxed);
+    let doing = a.doing.load(Ordering::Relaxed);
+    let i = usize::from(doing & PLAYING != 0);
+    if owed > a.most[i].load(Ordering::Relaxed) {
+        a.most[i].store(owed, Ordering::Relaxed);
+        a.then[i].store(doing, Ordering::Relaxed);
+        a.of[i].store(a.card.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
 }
 
 /// Start the RT executor; returns its spawner.

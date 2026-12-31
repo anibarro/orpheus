@@ -61,6 +61,9 @@ symbols = [
     # roots: the RT executor's entry reaches every task body, which may
     # fault by design.
     "atj2157_hal::executor::on_rt",
+    # The end of a card command (REST-1, 68 B): on every path of the card,
+    # also the games' pieces beside music, whose paged lines are counted.
+    "yoton_bsp::card::ended",
     "atj2157_hal::usb::on_irq",
     "atj2157_hal::dma::*",
     # Executor core, wakers, run and timer queues (not the task bodies:
@@ -191,6 +194,7 @@ callers = [
     "firmware::audio::seek_to::*",
     # The player's idle loop: the chain's tail when the music ends.
     "*firmware::audio::Apart<firmware::audio::idle::*",
+    "firmware::audio::idle::*", # the same, out of line (REST-1)
 ]
 
 # Code in lent RAM (02 §3.8, UAC-B): the USB sound card's packet handler and
@@ -231,6 +235,31 @@ symbols = [
     # The developer channel's uploads and traces to the card.
     "*firmware::audio::Apart<firmware::audio::upload::*",
     "firmware::audio::trace_write::*",
+    # A setting written to the NOR, the log searched for them at the start.
+    # The time the chip is busy lies in `atj2157_hal::nor` alone, which is a
+    # residency root: no page is loaded in it, wherever its caller lies.
+    "<orpheus_settings::Store<*>>::set::*",
+    "<orpheus_settings::Store<*>>::scan::*",
+    # What the card task saves between two chores, once a minute or more
+    # rarely: the battery log, the trace, the steps, the bookmarks.
+    "firmware::drain::*",
+    "firmware::audio::drain_flush_rows::*",
+    "firmware::audio::drain_prepare::*",
+    "firmware::audio::trace_prepare::*",
+    "firmware::audio::steps_save::*",
+    "*firmware::audio::Apart<firmware::audio::steps_load::*",
+    "*firmware::audio::Apart<firmware::audio::save_store::*",
+    # One folder listed, one path looked up for the developer channel.
+    "*firmware::audio::Apart<firmware::audio::ls::*",
+    "*firmware::audio::Apart<firmware::audio::resolve_dir::*",
+    # Taping songs from the radio: a log line per song and per tape.
+    "firmware::tape::log_end",
+    "firmware::tape::log_piece",
+    # The library's build, idle or beside music: one step per turn.
+    "*firmware::audio::Apart<firmware::audio::build_slot::*",
+    "*firmware::audio::Apart<firmware::library::slot::*",
+    # The USB device is put together: once per plug.
+    "*embassy_usb::builder::Builder<*",
     # USB Drive's CD commands (a computer asks them once per disc).
     "<orpheus_usb::msc::scsi::Scsi>::mmc",
     # The playlists' card work (feature `playlists`): entries looked up in
@@ -542,6 +571,9 @@ first = [
     "<orpheus_books::xhtml::On<orpheus_books::convert::Watched> as *",
     "<orpheus_books::xhtml::Parse>::*::<orpheus_books::convert::Watched>",
     "<orpheus_books::xml::Xml<64>>::*::<orpheus_books::xhtml::On<orpheus_books::convert::Watched>>",
+    # The two copies of `attr_done` are one; the linker names it after either.
+    "?<orpheus_books::xml::Xml<64>>::attr_done::<orpheus_books::xhtml::On<orpheus_books::norm::Emit>>", # merged under either name
+    "<orpheus_books::xml::Xml<64>>::push_val",
     "orpheus_books::xhtml::*",
     "*slice::iter::Iter<orpheus_books::xhtml::El>*",
     "<orpheus_books::convert::Converter>::feed_watched",
@@ -556,6 +588,7 @@ first = [
     "<orpheus_books::fb2::Parse>::*::<orpheus_books::convert::Watched>",
     "<orpheus_books::fb2::Parse>::para_kind",
     "<orpheus_books::xml::Xml<8>>::*::<orpheus_books::fb2::On<orpheus_books::convert::Watched>>",
+    "?<orpheus_books::xml::Xml<8>>::attr_done::<orpheus_books::fb2::On<orpheus_books::norm::Emit>>", # merged under either name
     "orpheus_books::fb2::element",
     "<orpheus_books::opf::*",
     "orpheus_books::opf::*",
@@ -613,6 +646,7 @@ symbols = [
     "*chacha20*",
     "*poly1305::*",
 ]
+exclude = ["*orpheus_hid::remote::*"] # the presenter remote: bank `jack`
 
 # The firmware's updates, the screens entered rarely and the storage care:
 # one of them is open at a time.
@@ -646,7 +680,21 @@ symbols = [
 # side feed the DAC: nothing with an audio deadline goes into a bank.
 [[bin.firmware.banks.bank]]
 name = "jack"
-symbols = ["*orpheus_apps::screens::jack::*"]
+symbols = [
+    "*orpheus_apps::screens::jack::*",
+    "*orpheus_apps::jack::*",
+    "firmware::jack::presets::*",
+    # The IR remote (feature `ir`): its codes are built here, sent from
+    # common code.
+    "*orpheus_apps::screens::ir::*",
+    "*orpheus_apps::ir::*",
+    "*orpheus_ir::*",
+    # The presenter remote (feature `remote`).
+    "*orpheus_apps::screens::remote::*",
+    "*orpheus_apps::remote::*",
+    "*orpheus_hid::remote::*",
+    "*firmware::remote::*",
+]
 
 # Playlists (read, written, searched) and the build of the library: chores of
 # the card task, one step per turn, beside music too. The bank changes once
@@ -703,7 +751,7 @@ symbols = [
 name = "dev"
 symbols = [
     "*firmware::usbdev::Fw as orpheus_usb::devchan::Target>::test_command*",
-    "firmware::bench::*",
+    "*firmware::bench::*",
 ]
 
 [bin.bringup-pagetoy]

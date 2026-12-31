@@ -60,6 +60,10 @@ const _: () = assert!(MIN_SLOT >= MAX_ITEM);
 enum Phase {
     Start,
     Scan,
+    /// The last run is being written.
+    Last,
+    /// No run was written: the rows straight from the scratch.
+    Rows,
     Merge,
     Finish,
     Done,
@@ -123,6 +127,9 @@ pub struct Suspended {
     lrb: u8,
     run_crc: u32,
     copied: u32,
+    /// Work that waits for the store ([`Storage::tired`]): the next sorted
+    /// item of a run or of the rows, or the last steps done.
+    next: Option<u16>,
 }
 
 /// How far a build is.
@@ -331,6 +338,7 @@ impl<'s> Builder<'s> {
             lrb: 0,
             run_crc: 0,
             copied: 0,
+            next: None,
         };
         Some(Builder { scratch, st })
     }
@@ -344,7 +352,8 @@ impl<'s> Builder<'s> {
     /// Do at most about `budget` units of work: directory entries read
     /// while scanning, rows merged while merging, letter-run bytes / 32
     /// while finishing. One unit is about 32–800 bytes of card I/O; a step
-    /// may also sort and write one scratch-full run (≤ the scratch size).
+    /// may also sort one scratch-full run. It ends sooner when the store is
+    /// tired ([`Storage::tired`]).
     pub fn step<S, D, E>(&mut self, store: &mut S, src: &mut D, budget: u32) -> Result<Progress, Error<E>>
     where
         S: Storage<Error = E>,
@@ -364,6 +373,18 @@ impl<'s> Builder<'s> {
                 Ok(Progress::Scanning { entries: 0 })
             }
             Phase::Scan => self.scan(store, src, budget),
+            Phase::Last => {
+                if self.flush_run(store)? {
+                    self.plan_merge(store)?;
+                }
+                Ok(Progress::Merging { pass: 0, runs_left: self.st.runs })
+            }
+            Phase::Rows => {
+                if self.rows(store)? {
+                    self.end_final(store)?;
+                }
+                Ok(Progress::Finishing)
+            }
             Phase::Merge => self.merge(store, budget),
             Phase::Finish => self.finish(store, budget),
             Phase::Done => Ok(Progress::Done(self.index())),
@@ -374,8 +395,27 @@ impl<'s> Builder<'s> {
     /// written out as a (short) run, buffered output is flushed and inputs
     /// rewound to their next item; nothing is lost.
     pub fn suspend<S: Storage>(mut self, store: &mut S) -> Result<Suspended, Error<S::Error>> {
+        while !self.pause(store)? {}
+        Ok(self.st)
+    }
+
+    /// Get ready to stop here ([`Builder::suspend`]), in as many calls as
+    /// the store wants ([`Storage::tired`]). `true`: ready.
+    pub fn pause<S: Storage>(&mut self, store: &mut S) -> Result<bool, Error<S::Error>> {
         match self.st.phase {
-            Phase::Scan if self.st.n > 0 => self.flush_run(store)?,
+            Phase::Scan if self.st.n > 0 => return Ok(self.flush_run(store)?),
+            Phase::Last => {
+                if !self.flush_run(store)? {
+                    return Ok(false);
+                }
+                self.plan_merge(store)?;
+            }
+            Phase::Rows => {
+                if !self.rows(store)? {
+                    return Ok(false);
+                }
+                self.end_final(store)?;
+            }
             Phase::Merge => {
                 self.flush_out(store)?;
                 self.flush_letters(store)?;
@@ -389,7 +429,7 @@ impl<'s> Builder<'s> {
             }
             _ => {}
         }
-        Ok(self.st)
+        Ok(true)
     }
 
     fn index(&self) -> Index {
@@ -419,15 +459,18 @@ impl<'s> Builder<'s> {
     {
         let len = usable(self.scratch);
         let area_len = len - OUT;
-        for _ in 0..budget {
+        for i in 0..budget {
+            if i > 0 && store.tired() {
+                break;
+            }
             let free = area_len - usize::from(self.st.used) - 2 * usize::from(self.st.n);
-            if free < MAX_ITEM + 2 {
-                self.flush_run(store)?;
+            if (free < MAX_ITEM + 2 || self.st.next.is_some()) && !self.flush_run(store)? {
+                break;
             }
             let at = OUT + usize::from(self.st.used);
             let Some(e) = src.next_entry(&mut self.scratch[at + ITEM_HDR..at + MAX_ITEM])? else {
                 self.end_scan(store)?;
-                return Ok(if self.st.phase == Phase::Finish {
+                return Ok(if self.st.phase == Phase::Rows {
                     Progress::Finishing
                 } else {
                     Progress::Merging { pass: 0, runs_left: self.st.runs }
@@ -478,57 +521,91 @@ impl<'s> Builder<'s> {
         heapsort(hi, &lo[OUT..OUT + usize::from(self.st.used)], self.st.spec.sort);
     }
 
-    /// Write the collected items as one sorted run to the scan file.
-    fn flush_run<S: Storage>(&mut self, store: &mut S) -> Result<(), S::Error> {
+    /// Write the collected items as one sorted run to the scan file;
+    /// `false`: the store is tired, the rest with the next calls.
+    fn flush_run<S: Storage>(&mut self, store: &mut S) -> Result<bool, S::Error> {
         let file = tmp(self.st.inp);
-        let mut hdr = [0u8; RUN_HDR];
-        wr32(&mut hdr, 0, u32::from(self.st.used));
-        wr32(&mut hdr, 4, u32::from(self.st.n));
-        let mut pos = self.st.in_len;
-        let mut fill = 0;
         let len = usable(self.scratch);
         let n = usize::from(self.st.n);
-        self.sort_collected();
+        if self.st.next.is_none() {
+            self.sort_collected();
+        }
+        // (The output's place and fill are the merge's, not begun yet.)
+        let mut fill = usize::from(self.st.ob);
+        let pos = &mut self.st.out_pos;
         let (lo, hi) = self.scratch[..len].split_at_mut(len - 2 * n);
         let (out, rest) = lo.split_at_mut(OUT);
         let items = &rest[..usize::from(self.st.used)];
         let out = &mut out[..RECBUF];
-        push(store, file, out, &mut fill, &mut pos, &hdr)?;
-        for p in 0..n {
+        let mut p = usize::from(self.st.next.unwrap_or(0));
+        if self.st.next.is_none() {
+            let mut hdr = [0u8; RUN_HDR];
+            wr32(&mut hdr, 0, u32::from(self.st.used));
+            wr32(&mut hdr, 4, u32::from(self.st.n));
+            *pos = self.st.in_len;
+            fill = 0;
+            push(store, file, out, &mut fill, pos, &hdr)?;
+        }
+        while p < n {
             let off = usize::from(rd16(hi, 2 * p));
             let l = item_len(items, off);
-            push(store, file, out, &mut fill, &mut pos, &items[off..off + l])?;
+            push(store, file, out, &mut fill, pos, &items[off..off + l])?;
+            p += 1;
+            if p < n && store.tired() {
+                self.st.ob = fill as u16;
+                self.st.next = Some(p as u16);
+                return Ok(false);
+            }
         }
-        flush(store, file, out, &mut fill, &mut pos)?;
-        self.st.in_len = pos;
+        flush(store, file, out, &mut fill, pos)?;
+        self.st.in_len = *pos;
+        self.st.ob = 0;
+        self.st.next = None;
         self.st.runs += 1;
         self.st.n = 0;
         self.st.used = 0;
-        Ok(())
+        Ok(true)
     }
 
     fn end_scan<S: Storage>(&mut self, store: &mut S) -> Result<(), Error<S::Error>> {
         if self.st.runs == 0 {
-            // Everything is in the scratch: sort and write the rows.
+            // Everything is in the scratch: sort, and write the rows.
             self.begin_final();
-            let n = usize::from(self.st.n);
             self.sort_collected();
-            for p in 0..n {
-                let len = usable(self.scratch);
-                let hi = len - 2 * n;
-                let off = OUT + usize::from(rd16(self.scratch, hi + 2 * p));
-                let mut rec = [0u8; RECORD];
-                rec.copy_from_slice(&self.scratch[off..off + RECORD]);
-                self.emit_row(store, &rec)?;
-            }
-            self.st.n = 0;
-            self.st.used = 0;
-            self.end_final(store)?;
+            self.st.phase = Phase::Rows;
             return Ok(());
         }
         if self.st.n > 0 {
-            self.flush_run(store)?;
+            self.st.phase = Phase::Last;
+            return Ok(());
         }
+        self.plan_merge(store)
+    }
+
+    /// The rows of a directory that is in the scratch whole ([`Phase::Rows`]);
+    /// `false`: the store is tired, the rest with the next calls.
+    fn rows<S: Storage>(&mut self, store: &mut S) -> Result<bool, S::Error> {
+        let n = usize::from(self.st.n);
+        let mut p = usize::from(self.st.next.unwrap_or(0));
+        while p < n {
+            let hi = usable(self.scratch) - 2 * n;
+            let off = OUT + usize::from(rd16(self.scratch, hi + 2 * p));
+            let mut rec = [0u8; RECORD];
+            rec.copy_from_slice(&self.scratch[off..off + RECORD]);
+            self.emit_row(store, &rec)?;
+            p += 1;
+            if p < n && store.tired() {
+                self.st.next = Some(p as u16);
+                return Ok(false);
+            }
+        }
+        self.st.next = None;
+        self.st.n = 0;
+        self.st.used = 0;
+        Ok(true)
+    }
+
+    fn plan_merge<S: Storage>(&mut self, store: &mut S) -> Result<(), Error<S::Error>> {
         self.st.k = k_for(usable(self.scratch), self.st.max_item) as u8;
         self.st.phase = Phase::Merge;
         self.begin_pass(store)?;
@@ -703,6 +780,9 @@ impl<'s> Builder<'s> {
     fn merge<S: Storage>(&mut self, store: &mut S, budget: u32) -> Result<Progress, Error<S::Error>> {
         let mut left = budget;
         while left > 0 {
+            if left < budget && store.tired() {
+                break;
+            }
             if !self.st.group {
                 if self.st.runs_left == 0 {
                     self.end_pass(store)?;
@@ -806,21 +886,31 @@ impl<'s> Builder<'s> {
             }
             store.write_at(file, base + self.st.copied, buf)?;
             self.st.copied += n as u32;
-            if self.st.copied < total {
-                return Ok(Progress::Finishing);
+            return Ok(Progress::Finishing);
+        }
+        // Each a step of its own (several writes): the rows and letters
+        // safe, the header that makes them an index, the scratch files.
+        let done = self.st.next.unwrap_or(0);
+        self.st.next = Some(done + 1);
+        match done {
+            0 => store.sync(file)?,
+            1 => {
+                let header = self.header();
+                let hb = &mut self.scratch[..HEADER];
+                hb.fill(0);
+                header.encode(hb);
+                store.write_at(file, 0, hb)?;
+                store.sync(file)?;
+            }
+            2 => store.remove(FileName::TEMP_A)?,
+            3 => store.remove(FileName::TEMP_B)?,
+            _ => {
+                self.st.next = None;
+                self.st.phase = Phase::Done;
+                return Ok(Progress::Done(self.index()));
             }
         }
-        store.sync(file)?;
-        let header = self.header();
-        let hb = &mut self.scratch[..HEADER];
-        hb.fill(0);
-        header.encode(hb);
-        store.write_at(file, 0, hb)?;
-        store.sync(file)?;
-        store.remove(FileName::TEMP_A)?;
-        store.remove(FileName::TEMP_B)?;
-        self.st.phase = Phase::Done;
-        Ok(Progress::Done(self.index()))
+        Ok(Progress::Finishing)
     }
 }
 

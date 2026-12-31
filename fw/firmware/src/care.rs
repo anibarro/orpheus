@@ -24,7 +24,6 @@ use crate::frame::Own;
 use crate::media::Req;
 use critical_section::Mutex;
 use embassy_futures::select::{Either3, select3};
-use embassy_time::Timer;
 use orpheus_apps::services::{CACHE_DIRS, CHECK_DEPTH, SPEED_MIB, StorageOutcome, StorageRequest};
 use orpheus_fs::{DirEntry, Volume};
 use yoton_bsp::card::Card;
@@ -106,14 +105,12 @@ async fn clear(v: &mut Volume<'static, Card>) -> bool {
     let mut e = DirEntry::new();
     let mut ok = true;
     for d in CACHE_DIRS {
-        // A file at a time, then a rest as long: the card spins on the RT
+        // A file at a time, then a rest: the card spins on the RT
         // executor, a slow one 0.2 s a sector, and thread mode (the screen,
         // the watchdog's task) must run (2026-12-30).
         loop {
-            let t0 = crate::audio::now32();
             let r = v.remove_tree_step(d, &mut path, &mut e).await;
-            // WAITS: rest
-            Timer::after_micros(u64::from(crate::audio::now32().wrapping_sub(t0).max(200))).await;
+            crate::audio::rest().await;
             match r {
                 Ok(Some(_)) => {}
                 Ok(None) => break,

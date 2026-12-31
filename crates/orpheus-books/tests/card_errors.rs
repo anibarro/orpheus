@@ -3,7 +3,6 @@
 //! for the whole book, never a lost place (2026-12-30).
 
 #[path = "common/epubkit.rs"]
-#[allow(dead_code)]
 mod epubkit;
 
 use orpheus_books::files::{self, BOOKS_DIR, BookState, CACHE_DIR, NORM_HEADER, NormHeader, STATE_BYTES};

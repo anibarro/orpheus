@@ -210,6 +210,24 @@ pub fn tap(p: &mut dyn Player, k: Key) -> Result<()> {
     Ok(())
 }
 
+/// The player's own volume to 0 with its keys, for a run on headphones that
+/// may be on somebody's ears (`vol 0` sets the DAC only, until something sets
+/// the volume again); read back, or an error. Only in the settings test
+/// session: the restart at the end brings the stored volume back.
+pub fn hush(p: &mut dyn Player) -> Result<()> {
+    let re = regex::Regex::new("^fm status")?;
+    for n in 0..40 {
+        if command(p, "fm status", Some(&re), 3000)?.contains(" vol=0 ") {
+            // The volume's overlay goes first.
+            p.sleep(if n > 0 { 2500 } else { 0 });
+            return Ok(());
+        }
+        tap(p, Key::VolDown)?;
+        p.sleep(150);
+    }
+    bail!("the volume did not go to 0: no silent run (--with-sound for the other)")
+}
+
 pub fn hold(p: &mut dyn Player, k: Key, ms: u64) -> Result<()> {
     p.key(k, true)?;
     p.sleep(ms);
@@ -271,6 +289,56 @@ pub fn key_step(p: &mut dyn Player, s: &Step) -> Result<()> {
 const GRACE_MS: u64 = 5_000;
 #[cfg(test)]
 const GRACE_MS: u64 = 200;
+
+/// The most the card task ever owed thread mode (`rest`, REST-1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Held {
+    pub ms: u32,
+    /// The longest single command of the card in it (ms): some cards take
+    /// 1.1 s for one now and then, and no rest shortens that.
+    pub card_ms: u32,
+    /// What the card task did (`pace::job`, and its last mark).
+    pub by: u32,
+}
+
+impl Held {
+    pub fn text(self) -> String {
+        let job = orpheus_power::pace::job::name(self.by);
+        format!(
+            "{} ms, {} of them one command of the card ({job}, mark {})",
+            self.ms,
+            self.card_ms,
+            self.by & 0xFF
+        )
+    }
+}
+
+/// [`Held`] since the last clear: outside loops of sound, and in them.
+/// `None`: this firmware (or the simulator) does not count it.
+pub fn held(p: &mut dyn Player, clear: bool) -> Option<[Held; 2]> {
+    let re = regex::Regex::new("^rest: held=").ok()?;
+    let text = if clear { "rest clear" } else { "rest" };
+    parse_held(&command(p, text, Some(&re), 1000).ok()?)
+}
+
+fn parse_held(r: &str) -> Option<[Held; 2]> {
+    let re = regex::Regex::new(r"^rest: held=(\d+)/(\d+)/(\d+) sound=(\d+)/(\d+)/(\d+)").ok()?;
+    let c = re.captures(r)?;
+    let n = |i: usize| c.get(i)?.as_str().parse().ok();
+    let at = |i| Some(Held { ms: n(i)?, card_ms: n(i + 1)?, by: n(i + 2)? });
+    Some([at(1)?, at(4)?])
+}
+
+/// Why that is too long, if it is: the watchdog waits 5.6 s, and three
+/// resets in a week of 2026-12 had no warning before. The card's longest
+/// single command does not count.
+pub fn held_note(h: [Held; 2]) -> Option<String> {
+    use orpheus_power::pace::{HELD_LIMIT_US, HELD_PLAYING_US};
+    h.into_iter().zip([HELD_LIMIT_US / 1000, HELD_PLAYING_US / 1000]).find_map(|(h, limit)| {
+        (h.ms.saturating_sub(h.card_ms) > limit)
+            .then(|| format!("thread mode waited for the card task {}; at most {limit} ms besides", h.text()))
+    })
+}
 
 /// Send a test command; with `want`, poll the reply (up to `timeout_ms`)
 /// until it matches. The reply mailbox is first primed with `ui top`
@@ -602,7 +670,8 @@ impl Player for SimPlayer {
             }
             "fm status" => {
                 let i = self.sim.sys.radio.radio.info();
-                format!("fm status: phase={:?} khz={} rssi={}", i.phase, i.khz, i.rssi)
+                let vol = self.sim.sys.volume;
+                format!("fm status: phase={:?} khz={} rssi={} vol={vol} pa=7", i.phase, i.khz, i.rssi)
             }
             // As the firmware (`audio::ls`): the simulated card's folder
             // (VER-13: the `storage_clear` journey looks for the caches).
@@ -819,6 +888,21 @@ mod tests {
     }
 
     use super::*;
+
+    /// Bug (2026-12-30): three watchdog resets in a week had one cause, and
+    /// no test of the player had shown that it came close to one.
+    #[test]
+    fn regress_the_player_kept_waiting_shows_before_it_resets() {
+        let h = |r| parse_held(r).unwrap();
+        assert_eq!(held_note(h("rest: held=480/0/1792 sound=1050/9/32769")), None);
+        let n = held_note(h("rest: held=4210/230/2560 sound=0/0/0")).unwrap();
+        assert!(n.contains("4210 ms") && n.contains("a picture"), "{n}");
+        let n = held_note(h("rest: held=9/1/0 sound=1300/2/33024")).unwrap();
+        assert!(n.contains("1300 ms") && n.contains("recording"), "{n}");
+        // One write of 1.1 s is the card's own.
+        assert_eq!(held_note(h("rest: held=1340/1100/256 sound=0/0/0")), None);
+        assert!(parse_held("commands: status").is_none());
+    }
 
     #[test]
     fn top_round_trip() {

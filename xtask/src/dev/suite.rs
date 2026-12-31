@@ -75,6 +75,10 @@ pub struct Journey {
     /// speech journey needs a build with feature `speech`.
     #[serde(default)]
     pub needs: Option<String>,
+    /// Its subject is a sound that comes out (a level at a volume above 0):
+    /// left out unless `--with-sound`.
+    #[serde(default)]
+    pub heard: bool,
 }
 
 /// A state of the player a journey accepts: simulator commands (`set:…`)
@@ -839,12 +843,14 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let sim = args.flag("sim");
     let do_setup = args.flag("setup");
     let no_reboot = args.flag("no-reboot");
+    // The headphones may be on somebody's ears; the simulator's are not.
+    let silent = !args.flag("with-sound") && !sim;
     let mut names = Vec::new();
     while let Some(n) = args.next_positional() {
         names.push(n);
     }
     let js: Vec<&Journey> = if names.is_empty() {
-        f.journey.iter().collect()
+        f.journey.iter().filter(|j| !(silent && j.heard)).collect()
     } else {
         names
             .iter()
@@ -853,6 +859,12 @@ pub fn cmd(args: &mut Args) -> Result<String> {
                     .iter()
                     .find(|j| &j.name == n)
                     .ok_or_else(|| anyhow!("no journey `{n}` (see --list)"))
+                    .and_then(|j| {
+                        if silent && j.heard {
+                            bail!("`{n}` is heard: --with-sound, with nobody's ears on the headphones");
+                        }
+                        Ok(j)
+                    })
             })
             .collect::<Result<_>>()?
     };
@@ -893,6 +905,13 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     // restores the owner's).
     if !super::fuzz::session_on(p)? {
         log("   note: this firmware has no settings test session; journeys must not change settings");
+        if silent {
+            bail!("no silent suite without it: the volume would be stored (--with-sound for the other)");
+        }
+    }
+    if silent {
+        player::hush(p)?;
+        notes.push("silent: volume 0, without the journeys that are heard (--with-sound for them)".into());
     }
     if super::fuzz::store_mounted(p) == Some(false) {
         notes.push(
@@ -901,9 +920,19 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         );
     }
     let mut results = Vec::new();
+    let mut worst = [player::Held::default(); 2];
+    // REST-1: how long the card task keeps thread mode waiting, by journey.
+    let counts = !sim && player::held(p, true).is_some();
     for j in &js {
         log(&format!("== suite/{}", j.name));
-        let r = run_journey(p, &f, j, &exp, &masks, &homes, &out);
+        let mut r = run_journey(p, &f, j, &exp, &masks, &homes, &out);
+        if counts
+            && r.error.is_none()
+            && let Some(h) = player::held(p, true)
+        {
+            worst = [worst[0].max(h[0]), worst[1].max(h[1])];
+            r.error = player::held_note(h);
+        }
         log(&format!(
             "   {} in {:.1} s{}",
             if r.pass() { "pass" } else { "FAIL" },
@@ -919,6 +948,13 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             notes.push("suite stopped: the player is not at Home".into());
             break;
         }
+    }
+    if counts {
+        notes.push(format!(
+            "thread mode waited for the card task at most {}; beside sound {}",
+            worst[0].text(),
+            worst[1].text()
+        ));
     }
     // Idle Home must not thrash the code cache (2026-11-25: a layout where
     // the settings lookup and its closure shared a line made idle Home
@@ -1091,6 +1127,7 @@ mod tests {
             setup: false,
             requires: Some(requires.into()),
             needs: None,
+            heard: false,
             script: "next back".into(),
             variants: Vec::new(),
             shot: BTreeMap::new(),

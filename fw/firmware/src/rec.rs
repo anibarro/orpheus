@@ -1600,6 +1600,7 @@ fn delete_now(vol: &mut Vol, cx: &mut core::task::Context<'_>, f: FileRef) -> bo
     } else {
         let Ok(mut c) = spin(cx, vol.open_dir(orpheus_tape::name::RADIO_DIR)) else { return false };
         let mut found = false;
+        // RESTS: not here: a folder's few sectors, once a deletion.
         for _ in 0..1000 {
             match spin(cx, vol.read_dir(&mut c, &mut e)) {
                 Ok(true) => {}

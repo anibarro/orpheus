@@ -51,7 +51,6 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use atj2157_hal::{cycles, dac, time};
 use embassy_futures::select::{Either3, select3};
-use embassy_time::Timer;
 use orpheus_audio::chore::{self, Ask, DecPeak, Verdict};
 use orpheus_audio::pcm::{Fed, Feeder};
 use orpheus_audio::pool::{Spare, beside_decoder};
@@ -68,10 +67,10 @@ use yoton_bsp::card::Card;
 
 use super::{
     Blk, CHAIN, CODEC_FLOOR, D_SYN, DEC_LOADS, DEC_MAX_US, DEC_N, DEC_US, DECODE_US, DSP_ON, End, FRAMES,
-    K_JOB, K_SERVE, LAST_DEC_US, LAST_SERVE_MS, Out, PLAY_US, PLAYING, PcmOut, RATE, ROOMY, Ring,
-    SCRATCH_FRAMES, SPARE, STOP, Shown, Start, T_DECODE, UB_DECODER, begin_block, dsp_clock_floor, failed,
-    full_level, log_due, log_rows, mark, ms_at, need_of, note_as, pager_loads, pause, pause_fades,
-    piece_begin, piece_end, reply, resumed, save_store, serve_one, sound_active, track_clock,
+    K_JOB, LAST_DEC_US, LAST_SERVE_MS, Out, PLAY_US, PLAYING, PcmOut, RATE, ROOMY, Ring, SCRATCH_FRAMES,
+    SPARE, STOP, Shown, Start, T_DECODE, UB_DECODER, begin_block, dsp_clock_floor, failed, full_level,
+    log_due, log_rows, mark, ms_at, need_of, note_as, pager_loads, pause, pause_fades, piece_begin,
+    piece_end, reply, resumed, save_store, serve_one, sound_active, track_clock,
 };
 use crate::media::{self, PlayReq, Req, Server};
 use crate::pool;
@@ -294,17 +293,6 @@ fn split<T: bytemuck::Zeroable>(
     Some((st, blocks, rest, l.blocks))
 }
 
-/// Let thread mode run when this task has kept the CPU for 4 ms (a long
-/// open, seek or bench must not starve the UI and the watchdog).
-async fn breathe(since: &mut u64) {
-    let now = time::now_us();
-    if now - *since >= 4_000 {
-        // WAITS: rest
-        Timer::after_micros(1_500).await;
-        *since = time::now_us();
-    }
-}
-
 /// Answer the parser's `need` from the block cache, reading what is
 /// missing (each miss one card sector; a failed read answers short, which
 /// ends that track).
@@ -345,7 +333,6 @@ async fn run_steps(
     st: &mut MidiState,
     mem: &mut [u8],
 ) -> bool {
-    let mut since = time::now_us();
     loop {
         match st.player.step(STEP_EVENTS) {
             Ok(Pull::Need(n)) => supply(vol, file, &mut st.cache, mem, &mut st.player, n).await,
@@ -353,7 +340,7 @@ async fn run_steps(
             Ok(Pull::Ready(false)) => {}
             Ok(Pull::End) | Err(_) => return false,
         }
-        breathe(&mut since).await;
+        super::rest().await;
     }
 }
 
@@ -689,12 +676,12 @@ async fn chore_step(
     spare: &mut [u8],
     at_top: bool,
 ) -> Option<Result<End, &'static [u8]>> {
-    let req = media::REQS.try_peek().ok().map(|r| r.kind());
+    let req = media::REQS.try_peek().ok().map(|r| super::req_kind(&r));
     // Books take turns with a playlist's work, as beside a decoder.
     let long = srv.long_job();
     let books = req.is_none() && chore::books_first(super::books_due(), srv.has_job(), long, b.job_ran);
     let (serve, kind) = match req {
-        Some(r) => (true, K_SERVE + r),
+        Some(r) => (true, r),
         None if books => (false, K_JOB + media::JOB_BOOKS + crate::books::kind()),
         None if srv.has_job() => (false, K_JOB + srv.job_kind()),
         None => {
@@ -900,6 +887,7 @@ pub(super) async fn play_midi(
     let mut empty = 0u32;
     // The end of the last rest (or wait) for thread mode.
     let mut rested = t_start;
+    // RESTS: by its own rule (`pace::rest_first`), it feeds the PCM ring.
     let end = 'play: loop {
         // A request: waited for while paused, else one per block.
         let got = if b.paused && !b.fading {
@@ -1175,7 +1163,6 @@ async fn bench_load(mem: &mut [u8], i: usize, n: u8, blocks: u32, cyc_ok: bool) 
     let buf = tail.piece16(2 * bench::BLOCK);
     let mut ev: [orpheus_synth::Event; MAX_VOICES] = bytemuck::Zeroable::zeroed();
     let (mut h, mut m, mut sounding, mut peak) = (Fnv::new(), Meter::default(), 0u64, 0usize);
-    let mut since = time::now_us();
     for k in 0..bench::WARM + blocks {
         let ne = bench::events(i, n, k, &mut ev);
         let timed = k >= bench::WARM;
@@ -1189,7 +1176,7 @@ async fn bench_load(mem: &mut [u8], i: usize, n: u8, blocks: u32, cyc_ok: bool) 
             sounding += e.active_voices() as u64;
             peak = peak.max(e.active_voices());
         }
-        breathe(&mut since).await;
+        super::rest().await;
     }
     let frames = u64::from(blocks) * bench::BLOCK as u64;
     reply(|w| {

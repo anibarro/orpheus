@@ -492,6 +492,7 @@ impl<D: BlockDevice> Volume<'_, D> {
                         }
                     }
                 }
+                self.cache.writes += if data.is_some() { 1 } else { k };
                 self.cache.invalidate_range(lba, k);
                 u64::from(k) * 512
             } else {

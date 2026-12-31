@@ -15,6 +15,8 @@ use orpheus_ogg::length::{Found, Length, WINDOW};
 /// for the boxes of an MP4.
 const READS: u8 = 4;
 const BOX_READS: u8 = 60;
+/// Windows start at a multiple of this (bytes).
+const SECTOR: u64 = 512;
 /// Boxes walked in one window: about 30 to 50 in a song, and one piece of
 /// them all took 43 ms on the player (2026-12-26), more than the DAC has
 /// ahead: sound was lost, and the pieces after it had to wait for so long
@@ -115,12 +117,15 @@ impl Ahead {
         matches!(self.state, State::Probe)
     }
 
-    /// Offset of the next window to read; `None`: ready, or given up.
+    /// Offset of the next window to read, at the start of a sector; `None`:
+    /// ready, or given up. 8 KiB from the middle of a sector were 17 card
+    /// commands on the player, most often: its DMA wants whole words. From
+    /// here on it is one.
     #[must_use]
     pub fn next_read(&self) -> Option<u64> {
         match self.state {
             State::Idle | State::Ready(..) => None,
-            _ => Some(self.at),
+            _ => Some(self.at - self.at % SECTOR),
         }
     }
 
@@ -159,6 +164,8 @@ impl Ahead {
     #[inline]
     pub fn window(&mut self, buf: &[u8], len: u64, ext: Option<&[u8]>) {
         self.reads += 1;
+        // From the byte that was asked for (nothing when the read failed).
+        let buf = buf.get((self.at % SECTOR) as usize..).unwrap_or_default();
         let mut src = WindowSource::new(buf, self.at, Some(len));
         // One stage a window: each is a piece of its own for the caller.
         match self.state {
@@ -175,7 +182,7 @@ impl Ahead {
         }
         // Too many reads, or a jump past the end: left to the hand-over.
         let max = if matches!(self.state, State::Probe) { READS } else { READS + BOX_READS };
-        if self.next_read().is_some_and(|at| self.reads >= max || at >= len) {
+        if self.next_read().is_some() && (self.reads >= max || self.at >= len) {
             match self.state {
                 #[cfg(feature = "mp4")]
                 State::Tables(p, t, _) => self.state = State::Ready(p, Some((t, None))),

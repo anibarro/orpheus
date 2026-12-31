@@ -72,8 +72,8 @@ fn regress_every_look_at_a_long_file_walked_its_whole_chain() {
     let (mut vol, data) = with_file("near-long", Fmt::Fat(32, 8, 300), 20_000, 0, &mut c);
     let next = block_on(vol.open("/a", OpenMode::Read)).unwrap();
     let mut buf = vec![0u8; 8192];
-    let far = data.len() - 100_000;
-    let places = [0, 0, far, far + 300, far + 20_000, far + 1_000];
+    let far = (data.len() - 100_000) & !511;
+    let places = [0, 0, far, far + 512, far + 20_480, far + 1_024];
 
     // As it was: a copy of the handle for each look.
     let mut most = 0;
@@ -99,7 +99,7 @@ fn regress_every_look_at_a_long_file_walked_its_whole_chain() {
             steps += 1;
             sum += c;
             // One of the FAT, or the parts of 8 KiB.
-            assert!(c <= if got.is_some() { 4 } else { 1 }, "{c} commands in a step");
+            assert!(c <= if got.is_some() { 2 } else { 1 }, "{c} commands in a step");
             if let Some(n) = got {
                 assert!(n == 8192 && buf[..] == data[at..at + n]);
                 break;

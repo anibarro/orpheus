@@ -62,8 +62,8 @@ card's wait lies, to 24.
 * Why 78 s before the join, where the rule is 40. Whether the song plays at another
   speed is asked as `tempo::is_some`, which says that the track has the memory for it, as
   nearly every track has. So it is 80 s always, not because of the seek.
-* A window begins in the middle of a sector, so it takes three card commands. From the
-  sector's start it takes one.
+* A window began in the middle of a sector: see PREPSECT.md. The counts of card commands
+  above are too low for that reason.
 
 **To test on the player:** five joins of the 31 MB ALAC as before: the `prep` and
 `prep:way` lines, losses, `prep_us` (130 to 132 ms).

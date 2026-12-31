@@ -423,8 +423,9 @@ pub enum Decoding {
     Blocky,
     /// Vorbis, Opus: decoders that run from paged code.
     Paged,
-    /// ALAC: a call takes about 15 ms and up to 22 at High, of 64 ms in the
-    /// PCM ring. [`LONG_CALL_US`] saw that in some runs and not in others.
+    /// ALAC: a call takes about 20 ms at High, of 64 ms in the PCM ring.
+    /// [`Losses::long_calls`] does not hear of it at 24 bit, where such a
+    /// call ends in want of data: it is told of those that end in sound.
     Long,
 }
 
@@ -1204,16 +1205,19 @@ mod tests {
     }
 
     /// 2026-12-31, the player (ed00c06f): an ALAC of 48 kHz/24 bit stayed at
-    /// High for its 70 s, where three runs before it had risen to Turbo: its
-    /// calls take about [`LONG_CALL_US`] there, now a little more, now less.
-    /// 52 frames were lost after the seek, 304 to 388 left at the least.
+    /// High in two runs, 70 s each, where three before had risen to Turbo.
+    /// Its calls take 20 ms there, 12 a second, but end in want of data (a
+    /// frame is longer than the stream ring), and the loop tells
+    /// [`Losses::long_calls`] of those that end in sound. 52 frames were
+    /// lost after the seek, 236 to 388 left at the least.
     #[test]
-    fn regress_alac_rose_to_turbo_by_chance() {
+    fn regress_alac_at_24_bit_stayed_at_high() {
         for rate in [44_100, 48_000, 96_000] {
             assert_eq!(Level::from_floor(track_floor(Decoding::Long, rate)), Turbo);
         }
         let mut l = Losses::new();
-        assert!((0..70).all(|_| !l.long_calls(14_900, High)) && l.floor() == 0);
+        // What it was told: the longest of the short calls.
+        assert!((0..70).all(|_| !l.long_calls(1_500, High)) && l.floor() == 0);
         // From its first second, whatever the load says; not in Battery saver.
         let floor = Level::from_floor(track_floor(Decoding::Long, 48_000));
         assert_eq!(raise_for_floor(PowerMode::Auto, High, floor), Some(Turbo));

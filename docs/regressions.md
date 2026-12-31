@@ -78,7 +78,7 @@ then passed with it).
 | Card not remounted after `usb msc ro` / `usb dev` | 11-24 | `1872ded9` | soak card hand-over; `usb msc ro` then `usb dev`, `status` | device |
 | `playdir` rebooted the player (paging near thrash after a layout shift) | 11-24 | `9f4898fd` | soak `music` (pager loads/s oracle) | device (layout, `hot.toml`) |
 | Battery logger never wrote while idle | 11-24 | `9f4898fd` | `orpheus_power::drain::log_header_name_and_rows` | covered |
-| `clock 288` stuck at Max under Normal | 11-24 | `f34851c6` | `orpheus_power::governor::regress_max_found_under_normal_leaves_at_once` | covered |
+| `clock 288` stuck at Max under Normal | 11-24 | `f34851c6` | none any more: the setting and its test went with PWR-5 (`ad7d5f85`) | covered until then |
 | Opus: "stream needs a larger ring" (pages above the ring) | 11-24 | `cceac998` | `orpheus-ogg` `tests::assembled::regress_ogg_pages_larger_than_the_ring` | covered |
 | Opus: "decoder too slow" (paging) | 11-24 | `730427ff` | `playdir` Opus, `status` `dec:` loads | device (performance) |
 | `ub:` underrun causes did not add up | 11-24 | `ec43e388` | `orpheus_audio::ledger::every_underrun_is_charged_once_to_its_cause` | covered |

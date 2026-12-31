@@ -698,7 +698,8 @@ exactly, with host tests replaying recorded traces, 07 §3.1).
    rest or `// RESTS: <who rests>`. `rest` on the developer channel shows the
    most that was ever owed and what the card task did then
    (`pace::job`); `dev suite` and `dev soak` fail above 500 ms, beside sound
-   above 1.1 s. The loops, one by one: `docs/status-inbox/REST-1.md`.
+   above 1.1 s. The loops, one by one:
+   `git show ed00c06f:docs/status-inbox/REST-1.md`.
 
 ### 3.3 Implementation plan (`orpheus-pager`, with `xtask pagelink`)
 

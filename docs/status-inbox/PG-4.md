@@ -604,11 +604,11 @@ targets, ASan, coverage, the browser build. Nothing ran on a player.
   and after, emulated; not measured on the player).
 * The tracer names a table by what is read most, not by what is read first
   (`regress_a_table_was_taken_for_the_text_before_it`).
-* **Clear by luck**: `Track::tables` (1,016 B, 551 calls in the join of an M4A)
-  is in no cluster. On lines 27-28 it cost the 254 loads; wp/rest moved it to
-  29-30. `[[chance]]` in `tests/per-step/rules.toml` lets it pass on those
-  lines only. After the release: a place of its own, which moves 627 other
-  functions (203 of the sound's code) and needs their places looked at.
+* **Was clear by luck**: `Track::tables` (1,016 B, 551 calls in the join of an
+  M4A) was in no cluster. On lines 27-28 it cost the 254 loads; wp/rest moved
+  it to 29-30, MP4LONG's first commit back (M4A's join 593 loads of 150). It
+  has a place now (`mp4-tables`, 29; 8 B free, more ends the build), and
+  `[[chance]]`, which had let it pass on 29-30 only, has no entry left.
 * **Next for the tracer**: an M4A with a cover; what the playing decoder
   evicts between two steps of a preparation (the player counted 334 to 502
   loads for ALAC over all steps, the trace of it alone has 69).

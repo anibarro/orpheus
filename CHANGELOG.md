@@ -511,6 +511,9 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   the audio task's decoding for idle time and left the processor at its
   lowest speed; FLAC now plays without underruns, and sources above
   48 kHz get the speed they need from their first block (AQ-0).
+- Some FLAC songs at 48 kHz lost up to 4 thousandths of a second of sound now
+  and then: the card was read just before a decoded block was written out
+  (FLAC-BLK; not yet tried on the player).
 - Authenticator › Time check showed local time labelled UTC; it shows
   UTC.
 - Music › Shuffle all restarted the player on a large library (the

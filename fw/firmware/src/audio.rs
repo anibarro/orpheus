@@ -67,6 +67,7 @@ use orpheus_apps::services::StorageRequest;
 use orpheus_audio::chore::{self, Ask, Costs, DecPeak, Piece, Spent, Verdict};
 use orpheus_audio::pcm::{self, Book, Early, Edge, Fed, Feeder, Frames, Look, Reading, Sink};
 use orpheus_audio::pool::{Beside, PIECE_WORDS, SPARE, Spare, USB_BUFFER, USB_EXTENTS, Use, beside_decoder};
+use orpheus_audio::refill;
 use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
 use orpheus_audio::{
@@ -697,7 +698,11 @@ const K_DRAIN: usize = 4;
 const K_SENSOR: usize = 5;
 const K_JOB: usize = 6;
 const K_SERVE: usize = K_JOB + media::JOB_KINDS;
-const KINDS: usize = K_SERVE + media::REQ_KINDS;
+/// The first look into the file read ahead, which finds its format
+/// (`Ahead::finding`), with a need of its own: 30 to 42 ms on the player,
+/// where those after it take 8 to 18.
+const K_FIND: usize = K_SERVE + media::REQ_KINDS;
+const KINDS: usize = K_FIND + 1;
 
 /// Needs (µs) until measured: guesses on the high side (a kind runs only
 /// at a headroom that covers its need, so too low a guess costs an
@@ -781,6 +786,8 @@ const SEED_US: [u32; KINDS] = [
     // the Sequencer's list and deletions: a folder read, a file's head
     #[cfg(feature = "seq")]
     25_000,
+    // the first look into the file read ahead
+    30_000,
 ];
 
 /// The chore kinds' measured needs (zeros: the seeds stand until measured;
@@ -903,6 +910,7 @@ fn kind_name(kind: usize) -> (&'static str, &'static str) {
     match kind {
         K_PF => ("pf", ""),
         K_PREP => ("prep", ""),
+        K_FIND => ("prep:", "find"),
         K_LIB => ("lib", ""),
         K_ART => ("art", ""),
         K_DRAIN => ("drain", ""),
@@ -956,14 +964,6 @@ fn chore_log(kind: usize, s: Spent, starved: bool) {
 /// A gapless track's library place and art are looked for after this much
 /// of it has played (its first seconds stay free of card work).
 const META_AFTER_MS: u64 = 2000;
-/// The player is asked for the next track (`ReaderAtEnd`) when this much of
-/// the current file is still to be read (≈ 2 s of FLAC, 11 s of MP3 at
-/// 192 kbit/s; a shorter file at once, which for a queue's first track is
-/// before the DAC starts): its open and preparation then have time to find
-/// moments the DAC has room, well before the join. Its bytes still come
-/// after the current file's.
-const READ_AHEAD_LEAD: u64 = 256 * 1024;
-
 /// Underruns of the current track by cause (`orpheus_audio::Ledger`,
 /// reset with [`UNDERRUNS`]): every operation that keeps the writer from
 /// the DAC is noted with its length; halves the writer finds missed go to
@@ -1094,6 +1094,11 @@ pub(crate) struct Ring {
     /// that only the decoder opens at the join. Here and not in `Next`: the
     /// walk's state is about 600 bytes and stays where it is.
     ahead: orpheus_codecs::ahead::Ahead,
+    /// What `prepare` has found out of `next_file`'s clusters: its handle is
+    /// a copy each time.
+    run: orpheus_fs::Run,
+    /// The queue's generation when it was opened (`Server::queue_gen`).
+    queue_gen: u32,
 }
 
 pub(crate) struct Next {
@@ -2099,6 +2104,8 @@ async fn prefetch(vol: &mut Volume<'static, Card>, ring: &mut Ring, srv: &Server
         ring.s.begin_next(Some(f.size()));
         ring.next = Some(Next { item, track, ext, ext_len, title });
         ring.ahead.begin();
+        ring.run = orpheus_fs::Run::NONE;
+        ring.queue_gen = srv.queue_gen();
     }
 }
 
@@ -2111,9 +2118,9 @@ fn inspect_head(ahead: &mut orpheus_codecs::ahead::Ahead, buf: &[u8], len: u64, 
 /// Probe and inspect the file read ahead from its own head (read into
 /// `buf`, free arena memory; a copy of its handle, so the ring's reading is
 /// untouched), while the current file plays: at the hand-over only the
-/// decoder opens. Up to 8 KiB per read, as many as the chore's budget
-/// allows (`piece_left`; the rest in the next chore); a stream that needs
-/// too many is left to the hand-over (`Ahead`).
+/// decoder opens. One look of up to 8 KiB a chore, and as many steps of the
+/// way there as its budget allows (`piece_left`); a stream that needs too
+/// many looks is left to the hand-over (`Ahead`).
 async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8]) {
     let (Some(mut f), Some(n)) = (ring.next_file.clone(), ring.next.as_ref()) else {
         // Nothing to prepare: not asked again.
@@ -2122,7 +2129,9 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
     };
     let (ext, ext_len) = (n.ext, usize::from(n.ext_len));
     let ext = ext.get(..ext_len).filter(|e| !e.is_empty());
-    look(vol, &mut ring.ahead, &mut f, buf, ext).await;
+    f.go_on(ring.run);
+    look(vol, &mut ring.ahead, &mut f, buf, ext, false).await;
+    ring.run = f.run();
     // An MP4's sound may start far behind its tables: read on from there.
     if let Some(p) = ring.ahead.ready()
         && let Some(mut next) = ring.s.next_source()
@@ -2132,13 +2141,15 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
     }
 }
 
-/// The windows `ahead` asks for, in `f`, as far as the piece's budget goes.
+/// The next window `ahead` asks for, in `f`, or `all` of them, as far as the
+/// piece's budget goes.
 async fn look(
     vol: &mut Volume<'static, Card>,
     ahead: &mut orpheus_codecs::ahead::Ahead,
     f: &mut File,
     buf: &mut [u8],
     ext: Option<&[u8]>,
+    all: bool,
 ) {
     let len = f.size();
     let n = buf.len().min(8192);
@@ -2148,8 +2159,19 @@ async fn look(
             break;
         }
         f.set_position(at);
-        let got = vol.read_exact_or_eof(f, buf).await.unwrap_or(0);
+        // One sector of the FAT a step: the tables of a long MP4 lie at its
+        // end, and the way there was up to 29 card commands in one.
+        let got = match vol.read_near(f, buf, 1).await {
+            Ok(None) => continue,
+            Ok(Some(n)) => n,
+            Err(_) => 0,
+        };
         inspect_head(ahead, buf.get(..got).unwrap_or_default(), len, ext);
+        // Beside music one look a chore: a card that stops for 25 ms in the
+        // second one of a piece would empty the DAC's ring.
+        if !all {
+            break;
+        }
     }
 }
 
@@ -2159,7 +2181,7 @@ async fn look(
 async fn ogg_length(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8], ext: &[u8]) {
     ring.ahead.begin_length();
     match ring.file.clone().filter(|_| matches!(codec_name(Some(ext)), "Vorbis" | "Opus" | "Speex")) {
-        Some(mut f) => look(vol, &mut ring.ahead, &mut f, buf, None).await,
+        Some(mut f) => look(vol, &mut ring.ahead, &mut f, buf, None, true).await,
         None => ring.ahead.clear(),
     }
 }
@@ -2345,6 +2367,8 @@ struct Blk<'m> {
     fading: bool,
     reader_end: bool,
     last_tick: u64,
+    /// Every other tick ([`next_check`]).
+    odd: bool,
     /// The decoder reached the end of the stream.
     natural: bool,
     // Chores (see `ROOMY`): the read-ahead open, a waiting request, the
@@ -2772,9 +2796,20 @@ fn after_block(b: &mut Blk<'_>, ring: &mut Ring, srv: &mut Server, samples: usiz
             let ms = ((now - b.last_tick) / 1000) as u32;
             b.last_tick = now;
             b.flow.merge(srv.feed(Event::Tick { ms }));
+            next_check(b, ring, srv);
         }
     }
     ring.available() < RING / 2
+}
+
+/// The kind of the next look into the file read ahead, if it may be now.
+/// A request goes first while there is time.
+#[inline(never)]
+fn to_prepare(ring: &Ring, request: bool) -> Option<usize> {
+    if request && ring.s.file_left().is_some_and(|l| l > chore::AHEAD_BYTES) {
+        return None;
+    }
+    Some(if ring.ahead.finding() { K_FIND } else { K_PREP })
 }
 
 /// The first chore due, if `chore::decide` lets it run now (`ROOMY`); the
@@ -2795,9 +2830,12 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
     }
     let (what, kind) = if b.pf_due.is_some() {
         (Chore::Prefetch, K_PF)
-    } else if ring.next.is_some() && ring.ahead.next_read().is_some() {
+    } else if ring.next.is_some()
+        && ring.ahead.next_read().is_some()
+        && let Some(kind) = to_prepare(ring, req.is_some())
+    {
         // The file read ahead, probed and inspected before the end.
-        (Chore::Prepare, K_PREP)
+        (Chore::Prepare, kind)
     } else if let Some(r) = req {
         (Chore::Serve, r)
     } else if !tail && chore::books_first(books_due(), srv.has_job(), srv.long_job(), b.job_ran) {
@@ -2902,7 +2940,31 @@ async fn log_rows(due: Due, vol: &mut Volume<'static, Card>, buf: &mut [u8]) {
 /// after this one, gapless).
 #[inline(never)]
 fn reader_check(b: &mut Blk<'_>, ring: &Ring, srv: &mut Server) {
-    if b.driven && !b.reader_end && ring.s.file_left().is_some_and(|l| l <= READ_AHEAD_LEAD) {
+    if b.driven && !b.reader_end && ring.s.file_left().is_some_and(|l| l <= chore::AHEAD_BYTES) {
+        b.reader_end = true;
+        b.flow.merge(srv.feed(Event::ReaderAtEnd));
+    }
+}
+
+/// Every other second: is it time to ask for the next track
+/// (`chore::ahead_by_time`; [`reader_check`] asks at the latest)? And if
+/// files on the card changed since it was opened (deleted, renamed), it is
+/// let go of and asked for again: its clusters may be another file's soon.
+#[inline(never)]
+fn next_check(b: &mut Blk<'_>, ring: &Ring, srv: &mut Server) {
+    b.odd = !b.odd;
+    if b.odd || ring.s.tail() {
+        return;
+    }
+    if ring.next.is_some() {
+        if ring.queue_gen != srv.queue_gen() {
+            // (The player forgets it with `Gapless` off; it was on.)
+            for on in [false, true] {
+                b.flow.merge(srv.feed(Event::Command(orpheus_player::Command::Gapless(on))));
+            }
+        }
+    } else if !b.reader_end && chore::ahead_by_time(b.rate, b.info.frames, b.pos, tempo::is_some(&b.stretch))
+    {
         b.reader_end = true;
         b.flow.merge(srv.feed(Event::ReaderAtEnd));
     }
@@ -3318,8 +3380,13 @@ async fn play_block(
             };
             out.tail();
             out.keep_up();
-            if after_block(b, ring, srv, samples, out.lag) {
-                let (a, head) = (now32(), out.headroom());
+            // A refill waits for the sound that the decoder holds
+            // (`orpheus_audio::refill`).
+            if after_block(b, ring, srv, samples, out.lag)
+                && let head = out.headroom()
+                && refill::now(dec.ready(), head, HALF as i32)
+            {
+                let a = now32();
                 mark(1);
                 // The next file's head only with room to spare: near a
                 // file's end the decoder must stay ahead of the DAC.
@@ -3348,8 +3415,16 @@ async fn play_block(
             }
             Went::On
         }
-        Ok(Step::NeedData(_)) => {
-            if ring.eof() {
+        Ok(step @ (Step::NeedData(_) | Step::Goto(_))) => {
+            let goto = if let Step::Goto(p) = step {
+                // The next data is elsewhere (an MP4's tables, media in
+                // parts).
+                ring.s.skip_to(p);
+                true
+            } else {
+                false
+            };
+            if !goto && ring.eof() {
                 b.natural = true;
                 return Went::End(Ok(End::Idle));
             }
@@ -3359,7 +3434,7 @@ async fn play_block(
                 ring.fill_in(vol, None, head >= ROOMY).await
             };
             note(UB_FILL, a);
-            if !filled {
+            if !filled && !goto {
                 // The ring is full and the decoder still wants more: it can
                 // never be satisfied; end the track instead of spinning.
                 CORRUPT.fetch_add(1, Ordering::Relaxed);
@@ -3367,17 +3442,6 @@ async fn play_block(
             }
             // A request may be waiting: served as a chore.
             b.serve_due = true;
-            Went::On
-        }
-        Ok(Step::Goto(p)) => {
-            // The next data is elsewhere (an MP4's tables, media in parts).
-            ring.s.skip_to(p);
-            let (a, head) = (now32(), out.headroom());
-            {
-                let _urgent = yoton_bsp::card::Urgent::enter();
-                ring.fill_in(vol, None, head >= ROOMY).await;
-            }
-            note(UB_FILL, a);
             Went::On
         }
         Ok(Step::EndOfStream) => {
@@ -3688,6 +3752,7 @@ async fn play_file(
         held: false,
         fading: false,
         reader_end: false,
+        odd: false,
         last_tick: t0,
         natural: false,
         serve_due: false,
@@ -5201,6 +5266,8 @@ pub async fn audio() {
         next_file: None,
         shown: None,
         ahead: orpheus_codecs::ahead::Ahead::new(),
+        run: orpheus_fs::Run::NONE,
+        queue_gen: 0,
     };
     loop {
         let Some(v) = vol.as_mut() else { return };

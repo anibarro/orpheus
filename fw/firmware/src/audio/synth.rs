@@ -871,6 +871,7 @@ pub(super) async fn play_midi(
         held: false,
         fading: false,
         reader_end: false,
+        odd: false,
         last_tick: t_start,
         natural: false,
         serve_due: false,

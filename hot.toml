@@ -1252,6 +1252,17 @@ at_lines = [17, 17]
 fits_with = ["play-pcm", "play-block"]
 symbols = ["firmware::audio::measure"]
 
+# The tables of an MP4 file, read ahead of its packets. For each entry it
+# asks the source (`mp4-head`, line 27), `Track::next_run` and `entry`
+# (`open-tables`, 27-28). In no cluster it lay on their lines whenever a link
+# moved it: 254 line loads in the step that prepares an ALAC file, 593 in an
+# M4A's join (2026-12-31).
+[[cluster]]
+name = "mp4-tables"
+bins = ["firmware"]
+at_lines = [29, 29]
+symbols = ["<orpheus_mp4::track::Track>::tables"]
+
 # The Speex decoder per frame (2026-12-25; in no cluster before: 1,641 line
 # loads/s, on all of `play-block`). Its 13 lines have two holes beside the
 # playback: 9-17 here, 4-7 in `speex-dsp`. The first two lines run once per

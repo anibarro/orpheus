@@ -2250,8 +2250,11 @@ sections = [".rodata.cst4"]
         for f in ["send(bytes", "command(c", "cs_low()", "cs_low_continue()", "wait_ready(max"] {
             assert!(src.contains(&format!("\nfn {f}")), "{f} is not private to the driver");
         }
-        for f in ["erase_sector", "program_page"] {
-            let at = src.find(&format!("pub fn {f}(")).unwrap();
+        // (The one place each that lets the chip write: every caller, the first
+        // installation's too, goes through them.)
+        assert_eq!(src.matches("command(0x06)").count(), 2);
+        for f in ["erase_raw", "program_raw"] {
+            let at = src.find(&format!("\nfn {f}(")).unwrap();
             let body = &src[at..at + src[at..].find("\n}\n").unwrap()];
             let masked = body.find("critical_section::with(").unwrap();
             assert!(

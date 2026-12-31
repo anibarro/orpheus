@@ -58,10 +58,22 @@ grows instead of starting again while songs wait.
   * 5 to 7 halves (35 ms each) that the capture lost: **cause not known**. The
     ring's halves were 46 ms before 70492a91. The log's `rec saved:` line now
     says the longest time between two halves: `late=ALL/WORK/TURN loads=N` (ms,
-    code lines loaded).
+    code lines loaded), and each loss has a line `rec: late …`: the half's own
+    work, thread mode's turn, code lines, NOR sectors erased (interrupts are
+    masked for that), the writer's longest run without a wait.
   * Whether the card itself pauses more often than under b0169fb2 is open: only
     both images on the same card on the same day show it.
 * First on the player: tapes of 5 minutes in FLAC and in ADPCM, then 20 minutes,
   FM at volume 0: `tape status`, `tape steps`, `rest`, the log's `tape: end …
   pause=` (the longest step, ms) and `lost=`; then stop during "saving songs"
   with OK held, and once by a reboot from the menu.
+
+## Checks
+
+`d15751cb` (next-image 722123b3 merged): formatting, clippy (workspace, firmware
+default and all features), build, size, check-resident, stack (margin 9,428 B),
+golden, settings-matrix, site: pass. Host tests: 3,932 pass, 1 failed:
+`the_nor_driver_is_a_residency_root` looked for the masked section in
+`erase_sector`, which WEB-3 moved into `erase_raw`; it now looks there and that
+nothing else lets the chip write (xtask's 306 tests pass). Resident 60,740 B, 36 B
+more than next-image.

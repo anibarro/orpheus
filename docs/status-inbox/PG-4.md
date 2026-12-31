@@ -577,6 +577,14 @@ targets, ASan, coverage, the browser build. Nothing ran on a player.
   fold in `channel::shape` of AAC (a window backwards; on a line of
   `aac-frame` already). The last two have places now, in the last lines of
   `play-pcm` and `aac-frame`: no line more.
-* Not in the check: calls through pointers, and loops of futures that
-  `[loops] futures` does not name.
+* **Open: what the check does not see.** Calls through pointers, and the
+  loops of futures that `[loops] futures` does not name; in 48b5ca9e that is
+  79 calls and 97 futures and closures. `stack --check` and `per-block` say
+  both numbers with every result, `per-block --loops` lists the futures. The
+  ones that matter are the recorder's and the tape's: `rec::record` and
+  `tape::capture` call `tape::capture_half`, `tape::feed_radio` and
+  `Splitter::push` once per DMA half. By reading the layout of 97aa4ae9 these
+  three share no line with their callers, which the next link may change. To
+  close it, name those loops in `[loops] futures` and give what then fails a
+  place or a `[[once]]`.
 * Not run: anything on the player.

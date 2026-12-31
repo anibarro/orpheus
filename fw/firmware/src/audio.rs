@@ -2088,6 +2088,13 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
     let (ext, ext_len) = (n.ext, usize::from(n.ext_len));
     let ext = ext.get(..ext_len).filter(|e| !e.is_empty());
     look(vol, &mut ring.ahead, &mut f, buf, ext).await;
+    // An MP4's sound may start far behind its tables: read on from there.
+    if let Some(p) = ring.ahead.ready()
+        && let Some(mut next) = ring.s.next_source()
+        && p.start > next.position() + next.available() as u64
+    {
+        next.skip_to(p.start);
+    }
 }
 
 /// The windows `ahead` asks for, in `f`, as far as the piece's budget goes.
@@ -2119,13 +2126,6 @@ async fn ogg_length(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut 
     match ring.file.clone().filter(|_| matches!(codec_name(Some(ext)), "Vorbis" | "Opus" | "Speex")) {
         Some(mut f) => look(vol, &mut ring.ahead, &mut f, buf, None).await,
         None => ring.ahead.clear(),
-    }
-    // An MP4's sound may start far behind its tables: read on from there.
-    if let Some(p) = ring.ahead.ready()
-        && let Some(mut next) = ring.s.next_source()
-        && p.start > next.position() + next.available() as u64
-    {
-        next.skip_to(p.start);
     }
 }
 

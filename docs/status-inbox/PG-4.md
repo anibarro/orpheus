@@ -561,3 +561,22 @@ targets, ASan, coverage, the browser build. Nothing ran on a player.
 * What makes room for `jack` and `ir`: the remote's parsers and screens into a
   bank (32 KB of common code), then one more common page and about 100 B of
   resident memory. Photos and the authenticator's text entry come first.
+
+### PG-4, 2026-12-31: the slow voice of 97aa4ae9, and a check that finds such places
+
+* **Cause** (the device agent's profile and the images in the emulator agree):
+  `firmware::speech::tap`, called for every frame, was in no cluster. 344 B
+  more in front of it put it from line 2 onto line 3, the mixer's. The image's
+  own `speech::alone`, 3,072 frames, loads 12,303 lines in 97aa4ae9, 19 in
+  ac26c5d4, 11 with the fix.
+* **Fix**: `tap` and `tap_played` in `speech-out` (277853a7).
+* **Check**: `xtask/src/loops.rs`, in `stack --check` and `per-block`. It reads
+  the loops from the image, so a new function needs no entry to be found. It
+  fails on 97aa4ae9 and on 31dea922, with the same four functions: `tap`,
+  `tap_played`, `Edge::risen` (every frame of a fade-in, lucky so far) and the
+  fold in `channel::shape` of AAC (a window backwards; on a line of
+  `aac-frame` already). The last two have places now, in the last lines of
+  `play-pcm` and `aac-frame`: no line more.
+* Not in the check: calls through pointers, and loops of futures that
+  `[loops] futures` does not name.
+* Not run: anything on the player.

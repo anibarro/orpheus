@@ -449,6 +449,28 @@ pub const fn with_speech(f: u8, speaking: bool) -> u8 {
     if speaking && f < SPEECH_FLOOR { SPEECH_FLOOR } else { f }
 }
 
+/// The clock floor of a track's change: the highest level. The next song's
+/// decoder opens while the DAC plays what is queued (64 ms at most): Vorbis
+/// takes 47 ms for it at High and 27 ms at Max, and its first block 23 and
+/// 12 ms (measured 2026-12-30, 48 kHz).
+pub const JOIN_FLOOR: u8 = 4;
+/// So long before a track's end (ms of the track) the clock is at
+/// [`JOIN_FLOOR`]: its last blocks fill the DAC's queue at full speed. Above
+/// two steps of the governor, at 2x too.
+pub const JOIN_LEAD_MS: u32 = 3_000;
+/// And so long into the next one: its queue is full again by then.
+pub const JOIN_HOLD_MS: u32 = 1_000;
+
+/// The floor `f` with a track's change near: a track plays at `pos_ms` of
+/// `len_ms` (0: not known, then only its start counts; the hand-over itself
+/// raises the clock in any case). From the position alone, so a seek, a
+/// skip and a pause need nothing of their own.
+#[must_use]
+pub const fn with_join(f: u8, pos_ms: u32, len_ms: u32) -> u8 {
+    let near_end = len_ms != 0 && len_ms.saturating_sub(pos_ms) <= JOIN_LEAD_MS;
+    if (near_end || pos_ms < JOIN_HOLD_MS) && f < JOIN_FLOOR { JOIN_FLOOR } else { f }
+}
+
 /// The floor one step takes (`Input::floor`) from the audio floor `f`
 /// ([`audio_floor`]): none (`Low`) when nothing plays — or the track is
 /// paused, which the governor treats as nothing playing (the audio
@@ -552,6 +574,38 @@ mod tests {
     use super::*;
     use Level::*;
     use std::vec::Vec;
+
+    /// Bug (soak seed 20261230, 2026-12-30): every gapless join of a Vorbis
+    /// song at 48 kHz had a gap of 8 to 34 ms. The hand-over asked for "the
+    /// top clock level" as floor 2, which is High since Turbo and Max exist,
+    /// and nothing raised the clock before it: 38 of 38 joins at High lost
+    /// sound, none of 2 at Max did.
+    #[test]
+    fn regress_join_at_half_clock() {
+        assert_eq!(Some(&Level::from_floor(JOIN_FLOOR)), Level::ALL.last());
+        // The song of the finding: 26 s, 79 MHz of work, floor High; the
+        // governor's second falls anywhere in the song's.
+        for phase in (0..1000).step_by(50) {
+            let (mut g, mut cur) = (Governor::new(), High);
+            for s in 0..26u32 {
+                let pos = s * 1000 + phase;
+                let floor = floor_level(with_join(2, pos, 26_000), true, false);
+                let i = input(79, cur, floor, periph::ALWAYS | periph::AUDIO);
+                cur = g.step(i, PowerMode::Auto).unwrap_or(cur);
+                if pos >= 24_000 {
+                    assert_eq!(cur, Max, "{pos} ms");
+                }
+                if (4_000..23_000).contains(&pos) {
+                    assert_eq!(cur, High, "{pos} ms: released");
+                }
+            }
+        }
+        // A length not known: the start only. Never below the track's own.
+        assert_eq!([with_join(2, 500, 0), with_join(2, 5_000, 0)], [JOIN_FLOOR, 2]);
+        // Battery saver stays pinned.
+        let i = input(20, Base, Level::from_floor(JOIN_FLOOR), periph::ALWAYS);
+        assert_ne!(Governor::new().step(i, PowerMode::Saver), Some(Max));
+    }
 
     /// The idle share a steady `demand` (MHz) leaves at `l`.
     fn idle_at(demand: u32, l: Level) -> u32 {

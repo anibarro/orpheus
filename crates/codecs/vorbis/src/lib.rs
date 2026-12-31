@@ -47,7 +47,7 @@ use orpheus_audio::{
 };
 use orpheus_ogg::ranges::{Next, Packet, PageErr, Reader, peek_packets};
 use orpheus_ogg::{Bisect, NO_GRANULE};
-use setup::{Book, Floor1, Ident, MAX_X, Mapping, Mode, Residue, Setup, SetupError, Sizes};
+use setup::{Book, Floor1, Ident, MAX_X, Mapping, Mode, Pass, Residue, Setup, SetupError, Sizes};
 
 /// PCM handed out per call, in frames.
 const OUT_FRAMES: usize = 512;
@@ -153,19 +153,27 @@ pub struct VorbisDecoder<'a> {
 }
 
 impl VorbisDecoder<'_> {
-    fn header_packets(src: &dyn ByteSource) -> Result<(Ident, Option<Sizes>), OpenError> {
+    /// The identification header.
+    fn ident(src: &dyn ByteSource) -> Result<Ident, OpenError> {
         let v = View::of(src);
-        let mut pk = [Packet::default(); 3];
-        match peek_packets(&v, src.at_end(), &mut pk[..1]) {
+        let mut pk = [Packet::default(); 1];
+        match peek_packets(&v, src.at_end(), &mut pk) {
             Ok(()) => {}
             Err(PageErr::Need(n)) if n <= MAX_PEEK && !src.at_end() => return Err(OpenError::NeedData(n)),
             Err(_) => return Err(Unsupported::NotThisFormat.into()),
         }
-        let id = setup::ident(&mut Bits::new(v, &pk[0])).map_err(bad)?;
+        Ok(setup::ident(&mut Bits::new(v, &pk[0])).map_err(bad)?)
+    }
+
+    /// The identification header, and what the set-up header needs.
+    fn header_packets(src: &dyn ByteSource) -> Result<(Ident, Option<Sizes>), OpenError> {
+        let id = Self::ident(src)?;
+        let v = View::of(src);
+        let mut pk = [Packet::default(); 3];
         match peek_packets(&v, src.at_end(), &mut pk) {
             Ok(()) => {
                 let mut sz = Sizes::default();
-                setup::setup(&mut Bits::new(v, &pk[2]), &id, &mut sz, None).map_err(bad)?;
+                setup::setup(&mut Bits::new(v, &pk[2]), &id, &mut sz, Pass::Judge).map_err(bad)?;
                 Ok((id, Some(sz)))
             }
             Err(PageErr::Need(n)) if n <= MAX_PEEK && !src.at_end() => Err(OpenError::NeedData(n)),
@@ -182,7 +190,7 @@ impl VorbisDecoder<'_> {
     fn load_setup(&mut self, v: View<'_>, p: &Packet) -> Result<(), DecodeError> {
         let fail = |e: SetupError| DecodeError::Unsupported(bad(e));
         let mut sz = Sizes::default();
-        setup::setup(&mut Bits::new(v, p), &self.id, &mut sz, None).map_err(fail)?;
+        setup::setup(&mut Bits::new(v, p), &self.id, &mut sz, Pass::Count).map_err(fail)?;
         let full = |e: orpheus_audio::ArenaFull| {
             DecodeError::Unsupported(Unsupported::ArenaTooSmall { needed: e.needed, capacity: e.capacity })
         };
@@ -197,7 +205,7 @@ impl VorbisDecoder<'_> {
             modes: ar.slice::<Mode>(sz.modes).map_err(full)?,
         };
         self.bufs.classes = ar.slice::<u8>(sz.classes.max(1)).map_err(full)?;
-        setup::setup(&mut Bits::new(v, p), &self.id, &mut sz, Some(&mut s)).map_err(fail)?;
+        setup::setup(&mut Bits::new(v, p), &self.id, &mut sz, Pass::Build(&mut s)).map_err(fail)?;
         self.setup = Some(s);
         Ok(())
     }
@@ -434,7 +442,10 @@ impl<'a> Decoder<'a> for VorbisDecoder<'a> {
         arena: &'a mut [u8],
         _hint: &ContainerInfo,
     ) -> Result<(Self, StreamInfo), OpenError> {
-        let (id, _) = Self::header_packets(src)?;
+        // Not the set-up header: the inspection judged it, and `load_setup`
+        // does again. A gapless join waits for this (its third parse took
+        // 16 % of the time to the first block, 2026-12-30).
+        let id = Self::ident(src)?;
         let info = info_of(&id);
         let mut ar = Arena::new(arena);
         let ch = usize::from(id.channels);

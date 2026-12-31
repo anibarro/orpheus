@@ -3659,8 +3659,9 @@ async fn play_file(
     PLAY_US.store((time::now_us() - t0) as u32, Ordering::Relaxed);
     if gapless {
         // The top clock level for the hand-over (Vorbis sets up its
-        // codebooks while the PCM ring plays out).
-        track_clock(2);
+        // codebooks while the PCM ring plays out); the governor holds it
+        // before and after (`with_join`).
+        track_clock(orpheus_power::governor::JOIN_FLOOR);
         dsp_clock_floor(false);
     } else {
         PLAYING.store(false, Ordering::Relaxed);

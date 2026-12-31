@@ -127,8 +127,19 @@ of every session. Newest entries first in §3.
   kind, `DMA_STAT`; `usb::bulk_fault`) and `fw: main stuck at <pc>` when the UI
   has not moved for 3 s; `0x137C00` keeps thread mode's last PC over a reset.
 * Resident 61,424 B, `.bss` 146,704 B, stack margin 4,264 B, room for code
-  35,757 B. **Not yet run on a player**: throughput, and whether the errors
-  are gone.
+  35,757 B.
+* **On the same player and Mac** (`0300e0de`, with DEP-1; installed from the
+  web page, 2026-12-31): 100 MiB written and read back **8 of 8 times**, copies
+  equal, no USB error, reset or disconnect; written 7.8–8.4 MB/s (mean 8.2;
+  before 8.1), read 15.4–16.3 MB/s (mean 15.7; before 15.0, two runs). 1.17 GB
+  read in 71 s, checksums equal. The high-speed link and its descriptors work
+  with embassy-usb 0.7. Eight runs do not prove the clock was the cause.
+* **Open**: (a) the replug with the card mounted (3) has not been repeated;
+  (b) after the update's restart the player came back once at 12 Mb/s
+  (18:33:25, a drop of 75 ms, cable detected all the time), and at 480 Mb/s at
+  the next connection; short drops with the cable detected were also seen
+  before the update (18:15:37); (c) not run: `dev suite`, `dev usb-cancel`,
+  `dev msc-bench --check`, keyboard, sleep and wake.
 
 ### 2026-12-31 — DEP-1: Embassy releases of 2026-12-07 (worker, no hardware)
 
@@ -136,7 +147,7 @@ of every session. Newest entries first in §3.
 `embassy-sync` 0.8 → 0.9, `embassy-usb` 0.6 → 0.7, `embassy-usb-driver`
 0.2 → 0.3, in both workspaces, the bring-ups and the fuzz crate.
 `embassy-executor` 0.10.0 and `embassy-futures` 0.1.2 are the latest.
-**Not run on a player.** What changed in Orpheus:
+Run on a player since: see USB-W2 above. What changed in Orpheus:
 
 * **USB driver** (`atj2157_hal::usb`; 06 §2.2, §2.6): the control pipe is
   part of `Bus`; `poll` reports bus events first, then a waiting SETUP. The
@@ -175,7 +186,7 @@ of every session. Newest entries first in §3.
 Merged with WEB-3 (`12dd4263`, 2026-12-31): resident 61,424 B, `.bss`
 146,704 B, stack margin 4,264 B; the descriptor buffers are DEP-1's.
 Host tests 2,475 passed, `boot-emu` 20 of 20, clippy, fmt, brand, site and
-wasm pass. Still not run on a player.
+wasm pass.
 
 Gate: host tests 2,430 passed, clippy and fmt (both workspaces), brand,
 site, settings matrix, pagelink self-test (emulator), codecs (without the

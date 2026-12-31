@@ -588,3 +588,27 @@ targets, ASan, coverage, the browser build. Nothing ran on a player.
   close it, name those loops in `[loops] futures` and give what then fails a
   place or a `[[once]]`.
 * Not run: anything on the player.
+
+### PG-4, 2026-12-31: preparing the next song, and traces that were a day old
+
+* **Open, first: the check cannot tell when its traces are older than the
+  code.** That is how the step below passed. A cheap way (lead): keep a hash of
+  the sources of the traced crates beside each trace, and fail when it differs.
+* **Found**: in 48b5ca9e the step that prepares an ALAC file loads 254 lines
+  (budget 60), and the check passed. Its traces were of 2026-12-30; since then
+  a preparation reads the tables of an MP4 file ahead (86704b94), and the
+  traces had none of those calls. All traces are made anew from 37f2fd92.
+* **Cure**: `View::range` and `View::copy_to` on line 2 instead of 3, by the
+  order inside `play-bits`; nothing outside that cluster moves. ALAC 69 -> 51,
+  Vorbis 58 -> 36, MP3 53 -> 31 loads for a whole preparation (37f2fd92 before
+  and after, emulated; not measured on the player).
+* The tracer names a table by what is read most, not by what is read first
+  (`regress_a_table_was_taken_for_the_text_before_it`).
+* **Clear by luck**: `Track::tables` (1,016 B, 551 calls in the join of an M4A)
+  is in no cluster. On lines 27-28 it cost the 254 loads; wp/rest moved it to
+  29-30. `[[chance]]` in `tests/per-step/rules.toml` lets it pass on those
+  lines only. After the release: a place of its own, which moves 627 other
+  functions (203 of the sound's code) and needs their places looked at.
+* **Next for the tracer**: an M4A with a cover; what the playing decoder
+  evicts between two steps of a preparation (the player counted 334 to 502
+  loads for ALAC over all steps, the trace of it alone has 69).

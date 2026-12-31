@@ -868,7 +868,8 @@ driver exists because it is much faster than reboot cycles.
   more. It names the pairs and proposes the line where the smaller function of
   the worst pair does least harm. A paged function called more than 100 times in a step
   must lie in a cluster or a bank: elsewhere each link puts it on another
-  line. The remedies: `first` of a bank (resident.toml),
+  line. `[[chance]]` names one that is known to have no place yet, with its
+  lines and the reason: it passes on those lines only. The remedies: `first` of a bank (resident.toml),
   a cluster with `at_lines` (hot.toml). It also counts the faults that only
   map a page again: code in turns on more than the pager's six regions.
   When the image has lost functions that the traces need, the check says so:
@@ -884,6 +885,9 @@ driver exists because it is much faster than reboot cycles.
   The check knows only the code that its books and songs run: with a test book
   almost without tags it missed 248 loads a step (`xhtml::element`) that the
   player then showed (2026-12-26). A new kind of content belongs in `steps`.
+  Nor does it know when the code has changed since the traces were made: they
+  were a day old when a preparation began to read an MP4 file's tables ahead,
+  and 254 loads in one step passed (2026-12-31). `--update` after such a change.
 * **What it cannot measure**: the profile is a sample (500 PCs / 250
   faults per capture: a function under ~1 % of the time or faults may not
   appear; distinct-line counts of a thinned capture are lower bounds, take

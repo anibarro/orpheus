@@ -76,6 +76,14 @@ const LATIN_A: &[u8; 128] = b"AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIi
 /// Decodes one UTF-8 character at the start of `s`: (code point or
 /// `None` if invalid, bytes used ≥ 1).
 pub fn decode(s: &[u8]) -> (Option<u32>, usize) {
+    decoded(s)
+}
+
+/// [`decode`], a part of [`fold`]'s loop: called there, it may lie on one of
+/// the loop's lines of the page cache, and both are loaded again for every
+/// character of a spoken text (`xtask per-block`, 2026-12-31).
+#[inline(always)]
+fn decoded(s: &[u8]) -> (Option<u32>, usize) {
     let b0 = s[0];
     let (len, init) = match b0 {
         0x00..=0x7F => return (Some(u32::from(b0)), 1),
@@ -182,7 +190,7 @@ pub fn fold(src: &[u8], dst: &mut [u8]) -> usize {
     let mut i = 0;
     let mut n = 0;
     while i < src.len() {
-        let (cp, len) = decode(&src[i..]);
+        let (cp, len) = decoded(&src[i..]);
         i += len;
         let mut b = [0u8; 2];
         let k = match cp {

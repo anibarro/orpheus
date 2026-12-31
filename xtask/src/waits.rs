@@ -121,6 +121,77 @@ fn regress_thumbnails_rest_and_give_way() {
     }
 }
 
+/// The calls in `text` that make a reply with the interrupts masked (their
+/// line): inside `critical_section::with(..)`, or a `with(..)` of a file
+/// whose own `fn with` is one.
+fn masked_replies(text: &str) -> Vec<usize> {
+    let own = text.split_once("fn with<").is_some_and(|(_, b)| {
+        b.split("\n}\n").next().is_some_and(|body| body.contains("critical_section::with("))
+    });
+    let mut bad = Vec::new();
+    for (at, _) in text.match_indices("with(") {
+        let before = &text[..at];
+        let masks = before.ends_with("critical_section::");
+        let plain = before.chars().next_back().is_some_and(|c| c.is_whitespace() || "(=!{&|".contains(c));
+        if !(masks || own && plain) {
+            continue;
+        }
+        let (mut depth, body) = (0, &text[at + 4..]);
+        let end = body.find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0
+        });
+        let body = &body[..end.unwrap_or(body.len())];
+        if body.contains("reply(") || body.contains("status_text(") {
+            bad.push(before.lines().count());
+        }
+    }
+    bad
+}
+
+/// FLAC-BLK, 2026-12-31: `status` over USB made its whole text (paged code
+/// and strings) with the interrupts masked, 11 to 16 ms in which the audio
+/// task could not run. A dense song lost 0.1 to 7 ms of sound (`pcm: head
+/// -328 ub=- blk .. f=0`), and each sound measurement that asked for it was
+/// off by as much. `audio::reply` masks piece by piece now, and nobody calls
+/// it masked (`drain status` did).
+#[test]
+fn regress_a_reply_was_made_with_the_interrupts_masked() {
+    let n = |s: &str| masked_replies(s).len();
+    assert_eq!(
+        n("critical_section::with(|cs| {\n    if let Ok(l) = x(cs) {\n        status_text(&l);\n    }\n});"),
+        1
+    );
+    assert_eq!(n("critical_section::with(|cs| f(cs));\nreply(|w| {});"), 0);
+    let own = "fn with<R>(f: F) -> R {\n    critical_section::with(|cs| f(cs))\n}\n";
+    assert_eq!(n(&format!("{own}fn a() {{\n    with(|l| reply(|w| l.say(w)));\n}}\n")), 1);
+    assert_eq!(n("fn a() {\n    with(|l| reply(|w| l.say(w)));\n}\n"), 0);
+
+    fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                sources(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let src = crate::util::root().join("fw/firmware/src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    assert!(files.len() > 20);
+    for p in files {
+        let bad = masked_replies(&std::fs::read_to_string(&p).unwrap());
+        assert!(bad.is_empty(), "{}: a reply in a critical section, lines {bad:?}", p.display());
+    }
+    // And `reply` runs its closure in none.
+    let audio = std::fs::read_to_string(src.join("audio.rs")).unwrap();
+    let (_, body) = audio.split_once("fn reply(").expect("audio::reply");
+    let body = body.split("\n}\n").next().unwrap();
+    assert!(body.contains("f(&mut w)") && !body.contains("critical_section"), "{body}");
+}
+
 fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();

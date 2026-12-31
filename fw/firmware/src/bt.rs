@@ -970,7 +970,7 @@ async fn listen() {
     });
 }
 
-fn hex(w: &mut Writer<'_>, v: u32, digits: u32) {
+fn hex(w: &mut Writer, v: u32, digits: u32) {
     for i in (0..digits).rev() {
         let d = ((v >> (i * 4)) & 15) as u8;
         w.s(&[if d < 10 { b'0' + d } else { b'A' + d - 10 }]);
@@ -989,7 +989,7 @@ fn state_name(s: State) -> &'static [u8] {
     }
 }
 
-fn device_line(w: &mut Writer<'_>, i: usize, x: &Device) {
+fn device_line(w: &mut Writer, i: usize, x: &Device) {
     w.s(t!(b"\n  ")).u(i as u64).s(t!(b" ")).s(&x.addr.to_text()).s(t!(b" cod="));
     for b in x.cod {
         hex(w, u32::from(b), 2);
@@ -1008,7 +1008,7 @@ fn rx_name(rx: Rx) -> &'static [u8] {
     }
 }
 
-fn counter(w: &mut Writer<'_>, label: &[u8], v: u32) {
+fn counter(w: &mut Writer, label: &[u8], v: u32) {
     w.s(label).u(u64::from(v));
 }
 

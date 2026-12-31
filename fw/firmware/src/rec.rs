@@ -2011,7 +2011,7 @@ pub fn test_command(rest: &[u8]) -> bool {
 }
 
 /// ` width=16|32 mic=diff|se`.
-fn opts_text(w: &mut crate::audio::Writer<'_>) {
+fn opts_text(w: &mut crate::audio::Writer) {
     let o = OPTS.load(Relaxed);
     w.s(t!(b" width="))
         .s(if o & OPT_W32 != 0 { t!(b"32") } else { t!(b"16") })

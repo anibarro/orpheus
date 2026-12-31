@@ -499,12 +499,7 @@ impl Target for Fw {
         crate::update::usb_status(buf)
     }
     fn test_reply(&mut self, buf: &mut [u8]) -> usize {
-        critical_section::with(|cs| {
-            let r = crate::audio::REPLY.borrow(cs).borrow();
-            let n = r.1.min(buf.len());
-            buf[..n].copy_from_slice(&r.0[..n]);
-            n
-        })
+        crate::audio::reply_read(buf)
     }
 }
 

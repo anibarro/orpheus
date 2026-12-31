@@ -278,32 +278,41 @@ fn hand_paused_cmd_on() {
 }
 
 /// Text reply of the last command (read through the developer channel).
-pub static REPLY: critical_section::Mutex<core::cell::RefCell<([u8; 1024], usize)>> =
-    critical_section::Mutex::new(core::cell::RefCell::new(([0; 1024], 0)));
+static REPLY: critical_section::Mutex<core::cell::RefCell<orpheus_proto::reply::Reply>> =
+    critical_section::Mutex::new(core::cell::RefCell::new(orpheus_proto::reply::Reply::new()));
 
-pub(crate) fn reply(f: impl FnOnce(&mut Writer<'_>)) {
-    critical_section::with(|cs| {
-        let mut r = REPLY.borrow(cs).borrow_mut();
-        let (buf, n) = &mut *r;
-        let mut w = Writer { buf, n: 0 };
-        f(&mut w);
-        *n = w.n;
-    });
+/// Answer with the text `f` writes. Never in a critical section: `f` is
+/// paged code, and its line loads held the audio task up for 11 to 16 ms
+/// when this was one (2026-12-31). Each piece masks for itself; a text the
+/// card task begins meanwhile wins.
+pub(crate) fn reply(f: impl FnOnce(&mut Writer)) {
+    let mut w = Writer { turn: on_reply(orpheus_proto::reply::Reply::begin) };
+    f(&mut w);
+    on_reply(|r| r.end(w.turn));
 }
 
-pub struct Writer<'a> {
-    buf: &'a mut [u8; 1024],
-    n: usize,
+fn on_reply<R>(f: impl FnOnce(&mut orpheus_proto::reply::Reply) -> R) -> R {
+    critical_section::with(|cs| f(&mut REPLY.borrow(cs).borrow_mut()))
 }
 
-impl Writer<'_> {
+/// The last whole reply into `buf`; its length.
+pub fn reply_read(buf: &mut [u8]) -> usize {
+    on_reply(|r| {
+        let t = r.text();
+        let n = t.len().min(buf.len());
+        buf[..n].copy_from_slice(&t[..n]);
+        n
+    })
+}
+
+pub struct Writer {
+    turn: u8,
+}
+
+impl Writer {
+    #[inline(never)]
     pub fn s(&mut self, s: &[u8]) -> &mut Self {
-        for &b in s {
-            if self.n < self.buf.len() {
-                self.buf[self.n] = b;
-                self.n += 1;
-            }
-        }
+        on_reply(|r| r.put(self.turn, s));
         self
     }
     pub fn u(&mut self, mut v: u64) -> &mut Self {

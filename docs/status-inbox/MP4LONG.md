@@ -35,11 +35,23 @@ or 4 at the join, where it opened in 144 to 154 ms.
 before; one card command in 40 takes 25 ms): before, never ready at the join;
 now ready 27 s or more before it, in 360 runs.
 
+**Measured after that on the player** (48b5ca9e, still the old code; a FLAC of
+12 s before): an M4A of 2.3 MB with tables as large as the long one's opened in
+140 and 145 ms with sound lost, and in 10.6 ms without loss in the one start of
+three where the preparation was through. A FLAC of 17.5 MB lost nothing (10.5
+ms). So the number of looks decides, not the file's size, and the walk over the
+FAT is the smaller part. The looks after the first took 15 to 39 ms, not 8 to
+18 as in short files. With such looks the time line gives, in 100 runs each
+after a FLAC of 4 minutes: always ready, 16 s or more before the join.
+
 ## Not cured
 
+* Looks of 15 to 39 ms still run starved. In the time line a card that stops
+  for 25 ms in one is heard: 28 times in 100 runs, before the join.
 * The first look is still one piece of 30 to 42 ms. A card that stops for 25 ms
   just then is heard: 2 of 40 runs of the 4-minute song.
-* After a song of about 12 s there may not be time: 3 of 40 runs.
+* After a song of about 12 s there is often no time: with looks as in short
+  files 3 of 40 runs were late, with those of 15 to 39 ms 76 to 84 of 100.
 * The stream ring's own first read of the next file still walks its whole run
   of clusters in one, as before.
 * Vorbis: its setup header is read and taken apart in one step.

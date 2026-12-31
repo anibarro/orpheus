@@ -33,6 +33,12 @@ enum Way {
     Is,
 }
 
+/// What a look after the first takes without its card commands (µs): as in
+/// short files on the player (8 to 18 ms in all), and as in one with large
+/// tables (15 to 39 ms).
+const SHORT: (u32, u32) = (6_000, 16_000);
+const LONG: (u32, u32) = (13_000, 37_000);
+
 #[derive(Debug, Default)]
 struct Went {
     /// Seconds before the join at which it was ready (`None`: it was not).
@@ -52,7 +58,7 @@ fn song(packets: usize) -> Vec<u8> {
 }
 
 /// The time line of the last seconds of `before`, block by block.
-fn line(file: &[u8], before: Before, way: Way, seed: u64) -> Went {
+fn line(file: &[u8], before: Before, way: Way, later: (u32, u32), seed: u64) -> Went {
     // The player's card: 1.9 GB, FAT32, clusters of 16 KiB.
     let mut d = RamDisk::new(1_200 * 2048);
     let mut buf = vec![[0u8; 512]; 64];
@@ -142,8 +148,8 @@ fn line(file: &[u8], before: Before, way: Way, seed: u64) -> Went {
                 t += if rng.below(40) == 0 { 25_000 } else { 2_000 };
             }
             let Some(n) = got else { continue };
-            // (The first look: 36 ms in all. Those after it: 8 to 18.)
-            t += if finding { 34_000 } else { 6_000 + rng.below(10_000) as u32 };
+            // (The first look: 36 ms in all. Those after it: `later`.)
+            t += if finding { 34_000 } else { later.0 + rng.below((later.1 - later.0).into()) as u32 };
             went.looks += 1;
             ahead.window(&window[..n], file.len() as u64, Some(b"m4a"));
             if way == Way::Is {
@@ -184,7 +190,8 @@ fn regress_an_m4a_was_half_prepared_at_the_join() {
     for (what, file) in &songs {
         for (name, before) in cases {
             for seed in 1..=10 {
-                let (was, is) = (line(file, before, Way::Was, seed), line(file, before, Way::Is, seed));
+                let (was, is) =
+                    (line(file, before, Way::Was, SHORT, seed), line(file, before, Way::Is, SHORT, seed));
                 assert_eq!(is.lost, 0, "{what}, {name}: a look took longer than the DAC had");
                 assert!(is.pressed <= 1, "{what}, {name}: {is:?}");
                 first += is.lost_first;
@@ -198,4 +205,21 @@ fn regress_an_m4a_was_half_prepared_at_the_join() {
     }
     // The first look is one piece still: a card that stops in it is heard.
     assert!(first <= 12, "{first} of 120");
+}
+
+/// With looks as long as the player's into a file with large tables, their
+/// need stays above what the ring hides and each waits its 2 s: the 40 s are
+/// enough for that after a song of minutes. (After one of 12 s they are not,
+/// and a card that stops in such a look is heard: not cured.)
+#[test]
+fn long_looks_are_through_before_the_join() {
+    let file = song(63_282);
+    for stretched in [false, true] {
+        let before = Before { bytes_s: 110_000, s: 240, stretched };
+        for seed in 1..=20 {
+            assert!(line(&file, before, Way::Was, LONG, seed).ready.is_none());
+            let ready = line(&file, before, Way::Is, LONG, seed).ready.expect("prepared at the join");
+            assert!(ready > 10.0, "ready only {ready:.1} s before the join");
+        }
+    }
 }

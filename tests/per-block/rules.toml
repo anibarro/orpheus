@@ -246,6 +246,174 @@ name = "level display"
 functions = ["firmware::audio::levels::levels"]
 anywhere = "once per picture of Now Playing's level meter, not per block"
 
+# The loops of the sound's code, read from the image (xtask/src/loops.rs):
+# what they call has a place. `sound`: whose loops are looked at though they
+# are in no cluster; `futures`: the futures whose loops turn per frame.
+[loops]
+sound = [
+    "*firmware::audio::*",
+    "*firmware::speech::*",
+    "*firmware::rec::*",
+    "*firmware::tape::*",
+    "*firmware::uac::*",
+    "*orpheus_audio::*",
+    "*orpheus_codec*",
+    "*orpheus_dsp::*",
+    "*orpheus_ogg::*",
+    "*orpheus_rec::*",
+    "*orpheus_synth::*",
+    "*orpheus_tape::*",
+    "*orpheus_tts::*",
+]
+futures = [
+    "*firmware::audio::click_alone::*",
+    "*firmware::audio::alert_tone::*",
+    "*firmware::audio::tone::*",
+    "*firmware::audio::effects::alone::*",
+]
+
+# Called in those loops, but rarely (by reading the calls).
+
+[[once]]
+function = "<orpheus_codec_opus::opus_dec::OpusDec>::decode_lost"
+reason = "a lost packet"
+
+[[once]]
+function = "orpheus_codec_opus::celt::decoder::decode_lost"
+reason = "a lost packet"
+
+[[once]]
+function = "orpheus_codec_opus::celt::decoder::energy_after_loss"
+reason = "the frame after a lost packet"
+
+[[once]]
+function = "orpheus_codec_opus::celt::decoder::prefilter_and_fold"
+reason = "the frame after a lost packet"
+
+[[once]]
+function = "<orpheus_codec_opus::celt::decoder::CeltState>::reset"
+reason = "a change of Opus's mode"
+
+[[once]]
+function = "<orpheus_codec_opus::opus_dec::OpusDec>::decode_redundant"
+reason = "a change of Opus's mode"
+
+[[once]]
+function = "orpheus_codec_opus::opus_dec::fade_over_in1"
+reason = "a change of Opus's mode"
+
+[[once]]
+function = "orpheus_codec_opus::opus_dec::fade_over_in2"
+reason = "a change of Opus's mode"
+
+[[once]]
+function = "orpheus_codec_opus::celt::math::sqrt_bitwise"
+reason = "the root of a subnormal"
+
+[[once]]
+function = "orpheus_codec_opus::pcm::soft_clip_slow"
+reason = "a block that clips"
+
+[[once]]
+function = "orpheus_codec_speex::nb::skip_wb_layer"
+reason = "a wide-band layer in a narrow-band stream"
+
+[[once]]
+function = "orpheus_codec_aac::config::program"
+reason = "a program config element, at the start of a stream"
+
+[[once]]
+function = "orpheus_audio::probe::adts_chain"
+reason = "the search for the next frame, after damage"
+
+[[once]]
+function = "orpheus_mp4::head::descriptor"
+reason = "an MP4's `esds`, once per file"
+
+[[once]]
+function = "<core::iter::adapters::flatten::Flatten<core::array::iter::IntoIter<&mut core::option::Option<orpheus_fs::file::File>, 2>> as *"
+reason = "`Ring::keep`, a few times a file"
+
+[[once]]
+function = "firmware::audio::click_mix::*"
+reason = "a key click over the music"
+
+[[once]]
+function = "firmware::audio::head_log"
+reason = "after an underrun"
+
+[[once]]
+function = "<orpheus_synth::fm::OpParams>::sanitized"
+reason = "a program change"
+
+[[once]]
+function = "<orpheus_synth::patch::PatchCoef>::new"
+reason = "the synth's start"
+
+[[once]]
+function = "<orpheus_tts::speak::Speaker>::pump"
+reason = "the converter: once a batch, its work once a word"
+
+[[once]]
+function = "<orpheus_tts::speak::Speaker>::render::*closure*"
+reason = "an event of the voice, once a word"
+
+[[once]]
+function = "<orpheus_tts::speak::Speaker>::feed"
+reason = "once an utterance"
+
+[[once]]
+function = "<orpheus_ui::a11y::UtteranceQueue<*>>::take"
+reason = "once an utterance"
+
+[[once]]
+function = "<orpheus_tts::klatt::Dsp>::new"
+reason = "the end of a text"
+
+[[once]]
+function = "<orpheus_tts::resample::Biquad>::tick"
+reason = "only below the voice's own rate of 16 kHz, which the player does not ask for"
+
+[[once]]
+function = "*orpheus_tts::convert::*"
+reason = "the converter's, a few times a word"
+
+[[once]]
+function = "*orpheus_tts::normalise::*"
+reason = "the converter's, a few times a word"
+
+[[once]]
+function = "*orpheus_tts::number::*"
+reason = "the converter's, once a number"
+
+[[once]]
+function = "*orpheus_tts::words::*"
+reason = "the converter's, once a word"
+
+[[once]]
+function = "core::slice::memchr::memchr *"
+reason = "a line of a game's list, not sound"
+
+[[once]]
+function = "<core::str::iter::EncodeUtf16 as *"
+reason = "a file's name, once per file: no sound waits for it"
+
+[[once]]
+function = "<core::str::pattern::StrSearcher>::new"
+reason = "a file's name, once per file: no sound waits for it"
+
+[[once]]
+function = "<core::str::pattern::TwoWaySearcher>::next::*"
+reason = "a file's name, once per file: no sound waits for it"
+
+[[once]]
+function = "<core::iter::adapters::skip::Skip<core::str::iter::MatchIndices<char>> as *"
+reason = "a path's folders, once per file opened"
+
+[[once]]
+function = "orpheus_index::card::spin_in::*create_dir*"
+reason = "a missing folder made"
+
 # Called by a function that runs per block, or counted as such, but rarely.
 # By reading every call: the host often has these inlined, and then nothing
 # is counted.

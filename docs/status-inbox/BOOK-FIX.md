@@ -26,13 +26,17 @@ On the host only; nothing here has run on the player.
 
 ## Numbers
 
-* Code lines loaded in the worst step (`xtask per-step`): preparing 94 (was
-  103; exception 110 → 100), index 61 (exception 70 → 66), search 83
-  (exception 88, unchanged), writes 60 (budget 60).
-* Resident 60,092 B, bss 141,064 B, slot 1,859,584 B, stack margin 11,356 B.
-  `Books` 12,800 B, as before.
+* With next-image d6269b66: resident 60,744 B, of which this work adds 0
+  (measured against 722123b3: 60,704 B with and without it); bss 142,084 B,
+  104 B of them from here; slot 1,925,120 B; stack margin 9,172 B.
+* On the host `Books` is 12,808 B (12,800) and a step's future 2,848 B
+  (2,184): how far the saving of the place is, and `Volume::save_step`.
 * `stack.toml` names the drop code of `Server::serve` and `chores` under
   `bank_jobs`. The check then stops there too; the reason is beside it.
+* **`stack --check` fails in three books lines of `per-step`**: search 131 line
+  loads (limit 88), text 296 and FB2 141 (limit 110). The bank's functions lie
+  on each other's lines. The places are found anew on this tree, with new
+  traces (PG-4); the limits are unchanged.
 
 ## Known limits
 
@@ -40,9 +44,7 @@ On the host only; nothing here has run on the player.
   whole text the same share is a later passage than the one last read.
 * If a preparation or a layout waits while 12 other files are saved, it
   starts again, and the clusters it had written may stay marked as used.
-* The index step costs 61 loads and the EPUB and FB2 steps 94 and 85, over the
-  budget of 60: functions that share cache lines (`hot.toml` could place
-  them).
+* A library with a folder that can never be read is searched at every start.
 
 ## User checks
 

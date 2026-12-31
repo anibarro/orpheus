@@ -192,6 +192,26 @@ fn regress_a_reply_was_made_with_the_interrupts_masked() {
     assert!(body.contains("f(&mut w)") && !body.contains("critical_section"), "{body}");
 }
 
+/// PREP-REST, 2026-12-31: a step of preparing the next song took 44 ms where
+/// the PCM ring hides 33, and 556 frames of a 48 kHz ALAC song were lost
+/// (`chore: prep 44/27 ms u33`). Before each card command that found 8 ms
+/// owed to thread mode the card rested for 5 ms, in these steps too, which
+/// have up to five commands. (Found by reading; how often it rested in that
+/// step was not measured.)
+#[test]
+fn regress_the_card_rested_while_the_next_song_was_prepared() {
+    let audio = std::fs::read_to_string(crate::util::root().join("fw/firmware/src/audio.rs")).unwrap();
+    let (_, body) = audio.split_once("async fn chores(").expect("audio::chores");
+    let (before, _) = body.split_once("prefetch(vol").expect("the next song is opened in it");
+    let flat: String = before.split_whitespace().collect();
+    assert!(
+        flat.contains(
+            "let_urgent=matches!(due.what,Chore::Prefetch|Chore::Prepare).then(yoton_bsp::card::Urgent::enter);"
+        ),
+        "the card may rest while the next song is opened and prepared"
+    );
+}
+
 fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();

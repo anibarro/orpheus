@@ -2968,12 +2968,28 @@ fn reader_check(b: &mut Blk<'_>, ring: &Ring, srv: &mut Server) {
     }
 }
 
+/// Every second: does the decoder take too long in one call for the clock
+/// (`governor::Losses::long_calls`)? The track's floor rises once.
+fn long_calls(us: u32) {
+    let up = critical_section::with(|cs| {
+        let c = LOSSES.borrow(cs);
+        let mut l = c.get();
+        let up = l.long_calls(us, atj2157_hal::clock::current());
+        c.set(l);
+        up
+    });
+    if up {
+        dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    }
+}
+
 /// Every other second: is it time to ask for the next track
 /// (`chore::ahead_by_time`; [`reader_check`] asks at the latest)? And if
 /// files on the card changed since it was opened (deleted, renamed), it is
 /// let go of and asked for again: its clusters may be another file's soon.
 #[inline(never)]
 fn next_check(b: &mut Blk<'_>, ring: &Ring, srv: &mut Server) {
+    long_calls(b.dec.0);
     b.odd = !b.odd;
     if b.odd || ring.s.tail() {
         return;
@@ -3230,6 +3246,9 @@ async fn chores(
     mark(2);
     let t0 = now32();
     piece_begin(due.kind, due.budget);
+    // The next song has a deadline: the card does not rest in these (5 ms
+    // before a command once 8 ms are owed; `yoton_bsp::card::pace`).
+    let _urgent = matches!(due.what, Chore::Prefetch | Chore::Prepare).then(yoton_bsp::card::Urgent::enter);
     let mut end = None;
     // The read-ahead first: the current file's last bytes may last only
     // ~0.15 s (FLAC).

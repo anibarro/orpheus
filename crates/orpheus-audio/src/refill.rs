@@ -82,7 +82,7 @@ mod tests {
     /// (`chore::MARGIN_US`).
     const RELOAD: u32 = 5_000;
 
-    /// Made by ffmpeg, 48 kHz, 16 bit, at 144 MHz: the song of the bug.
+    /// Made by ffmpeg, 48 kHz, 16 bit: the song of the bug.
     const FFMPEG: Song = Song {
         rate: 48_000,
         block: 4_608,
@@ -306,7 +306,7 @@ mod tests {
     /// made was written, and a chore had just taken all but its margin.
     #[test]
     fn regress_a_refill_came_between_a_block_and_its_sound() {
-        // As measured at 144 MHz: decoder calls of 11 ms, refills of 13 ms.
+        // As measured (clock not known): decoder calls of 11 ms, refills of 13 ms.
         // Assumed: a chore of 36 ms, the longest `chore::decide` lets in
         // here (the open of the next file took 31 ms on the player). It
         // falls somewhere else in the block each time.

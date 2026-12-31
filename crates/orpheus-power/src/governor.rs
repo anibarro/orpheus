@@ -292,6 +292,14 @@ pub const TOP_LOSSES: u8 = 4;
 /// a track's start, with the halves right behind it.
 pub const BURST_MS: u32 = 250;
 
+/// A decoder whose calls take this long (µs) again and again leaves too
+/// little of the PCM ring (64 ms) for a refill, a chore and the call itself
+/// ([`Losses::long_calls`]).
+pub const LONG_CALL_US: u32 = 15_000;
+/// So many seconds in a row, each with such a call: not the cold code of a
+/// song's start or one stop.
+pub const LONG_SECONDS: u8 = 3;
+
 /// What a lost half says ([`Losses::lost`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lost {
@@ -331,13 +339,15 @@ pub struct Losses {
     /// and when the last one was (ms).
     top: u8,
     top_ms: u32,
+    /// Looks in a row that found long calls ([`Losses::long_calls`]).
+    long: u8,
 }
 
 impl Losses {
     /// A track starts: nothing learnt.
     #[must_use]
     pub const fn new() -> Self {
-        Self { last_ms: None, floor: 0, top: 0, top_ms: 0 }
+        Self { last_ms: None, floor: 0, top: 0, top_ms: 0, long: 0 }
     }
 
     /// Sound was lost at `now_ms` with the clock at `at` (one call for all
@@ -373,6 +383,26 @@ impl Losses {
         }
         self.last_ms = Some(now_ms);
         Lost::Once
+    }
+
+    /// Once a second: the longest recent call of the decoder took `us`, with
+    /// the clock at `at`. After [`LONG_SECONDS`] with more than
+    /// [`LONG_CALL_US`] below Turbo the track's floor is Turbo, for its rest:
+    /// decided once, so it does not swing. Idle time does not show it (ALAC
+    /// of 48 kHz at High: a call of 20 ms and half the time idle). Not to
+    /// Max: 1.3 V, for a sound that is whole. True: the floor rose.
+    pub fn long_calls(&mut self, us: u32, at: Level) -> bool {
+        const TURBO: u8 = Level::Turbo.as_floor();
+        if us <= LONG_CALL_US || at >= Level::Turbo || self.floor >= TURBO {
+            self.long = 0;
+            return false;
+        }
+        self.long += 1;
+        if self.long < LONG_SECONDS {
+            return false;
+        }
+        (self.long, self.floor) = (0, TURBO);
+        true
     }
 
     /// The least floor for the rest of the track.
@@ -1122,6 +1152,51 @@ mod tests {
             }
         }
         assert_eq!((losses, at), (2, Level::Turbo));
+    }
+
+    /// 2026-12-31, the player: ALAC of 48 kHz/24 bit (1.9 Mbit/s) at High
+    /// had 320 to 340 frames left again and again, 244 at worst, and lost 12
+    /// once after a seek (`ub=fill:4ms dec=20ms`): one call of the decoder
+    /// takes 20 ms, and half the time is idle, so the governor stayed.
+    #[test]
+    fn regress_a_decoder_with_long_calls_stayed_at_high() {
+        // `call` ms at 144 MHz, `busy` MHz: the levels from 1 s to 60 s.
+        let play = |call: u32, busy: u32, mode: PowerMode, start: Level| {
+            let (mut g, mut l, mut at) = (Governor::new(), Losses::new(), start);
+            let mut levels = Vec::new();
+            for s in 0..60 {
+                l.long_calls(call * 144_000 / u32::from(at.mhz()), at);
+                let floor = Level::from_floor(l.floor().max(track_floor(Decoding::Blocky, 48_000)));
+                at = raise_for_floor(mode, at, floor).unwrap_or(at);
+                let idle_pct = 100 - (busy * 100 / u32::from(at.mhz())).min(100);
+                let (active, cap) = (periph::USB | periph::ALWAYS, Level::Max);
+                let i = Input { idle_pct, current: at, floor, active, cap, high_rate: false };
+                at = g.step(i, mode).unwrap_or(at);
+                if s >= 8 {
+                    levels.push(at);
+                }
+            }
+            levels.dedup();
+            levels
+        };
+        // ALAC 48/24, 48/16 and 44.1/16; from the join's Max too.
+        for (call, busy) in [(20, 63), (22, 66), (18, 60)] {
+            for start in [High, Turbo, Max] {
+                assert_eq!(play(call, busy, PowerMode::Auto, start), [Turbo], "{call} ms from {start:?}");
+            }
+        }
+        // FLAC (12 ms at Mid), and Battery saver whatever the call takes.
+        assert_eq!(play(8, 42, PowerMode::Auto, High), [Mid]);
+        assert_eq!(play(22, 40, PowerMode::Saver, Base), [Base]);
+        // One long call is chance, and so are two seconds of a cold start.
+        let mut l = Losses::new();
+        for us in [23_000, 16_000, 9_000, 23_000, 16_000, 15_000] {
+            assert!(!l.long_calls(us, High));
+        }
+        assert_eq!(l.floor(), 0);
+        // What losses taught stays: Max.
+        l.lost(0, Turbo, true);
+        assert!(l.floor() == 4 && !(0..9).any(|_| l.long_calls(40_000, High)) && l.floor() == 4);
     }
 
     #[test]

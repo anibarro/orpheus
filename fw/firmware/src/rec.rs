@@ -90,6 +90,16 @@ macro_rules! t {
     }};
 }
 
+/// [`t`] as a `&str`.
+macro_rules! ts {
+    ($s:literal) => {
+        match core::str::from_utf8(t!($s)) {
+            Ok(s) => s,
+            Err(_) => "",
+        }
+    };
+}
+
 type Vol = Volume<'static, Card>;
 
 /// The ADC's DMA channel (01-hardware §6 plan).
@@ -1189,6 +1199,55 @@ struct Late {
     loads: u32,
 }
 
+/// What the writer does beside the capture: `now`, and the longest it ran
+/// without a wait since the last half (µs) and what that was. The rest of a
+/// half that comes too late is neither's: interrupts masked, or another task.
+struct Beside {
+    now: core::cell::Cell<&'static str>,
+    us: core::cell::Cell<(u32, &'static str)>,
+}
+
+/// The writer, each of its polls timed.
+struct Timed<'a, F>(F, &'a Beside);
+
+impl<F: core::future::Future> core::future::Future for Timed<'_, F> {
+    type Output = F::Output;
+    fn poll(
+        self: core::pin::Pin<&mut Self>,
+        cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<F::Output> {
+        let t = crate::audio::now32();
+        let b = self.1;
+        // SAFETY: structural pinning of the first field, never moved out.
+        let r = unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx);
+        let us = crate::audio::now32().wrapping_sub(t);
+        if us > b.us.get().0 {
+            b.us.set((us, b.now.get()));
+        }
+        r
+    }
+}
+
+/// Sound was lost: where the time went (ms), in the log.
+#[inline(never)]
+fn log_late(frames: u64, l: Late, (us, what): (u32, &'static str), now: &'static str, erases: u32) {
+    let mut o = atj2157_hal::log::LineBuf::new();
+    o.push_str(ts!(b"rec: late ")).push_u32(l.us / 1000);
+    for (name, v) in [
+        (ts!(b" lost="), frames as u32),
+        (ts!(b" work="), l.work / 1000),
+        (ts!(b" turn="), l.turn / 1000),
+        (ts!(b" loads="), l.loads),
+        (ts!(b" erases="), erases),
+        (ts!(b" writer="), us / 1000),
+    ] {
+        o.push_str(name).push_u32(v);
+    }
+    o.push_str(ts!(b"/")).push_str(what).push_str(ts!(b" now=")).push_str(now);
+    o.push_str(ts!(b" @")).push_u32(now_ms() as u32);
+    o.emit();
+}
+
 /// `rec saved …` to the developer channel.
 #[inline(always)]
 fn saved_reply(path: &str, size: u64, st: &orpheus_rec::session::Status, late: Late, why: StopReason) {
@@ -1328,6 +1387,7 @@ async fn record(
     let mut pending: Option<Cmd> = None;
     let mut why = StopReason::User;
     let late = core::cell::Cell::new(Late::default());
+    let beside = Beside { now: core::cell::Cell::new(ts!(b"-")), us: core::cell::Cell::new((0, ts!(b"-"))) };
     let capture = async {
         let mut cap = Capture::start(&s, b.cap).await;
         let frames_per_half = cap.frames_per_half() as u64;
@@ -1335,21 +1395,30 @@ async fn record(
         let turn_us = cap.turn_us(s.params.rate);
         let (mut had, mut worked) = (crate::audio::now32(), 0);
         let mut loads = atj2157_hal::pager::stats().loads as u32;
+        let mut erases = atj2157_hal::nor::erases();
         loop {
             let t0 = crate::audio::now32();
             let got = select(cap.next(), REQ.receive()).await;
             let t1 = crate::audio::now32();
             share.took(t0, t1, atj2157_hal::wake::thread_asleep());
             let all = atj2157_hal::pager::stats().loads as u32;
-            if t1.wrapping_sub(had) > late.get().us {
-                late.set(Late {
-                    us: t1.wrapping_sub(had),
-                    work: worked,
-                    turn: t0.wrapping_sub(had).wrapping_sub(worked),
-                    loads: all.wrapping_sub(loads),
-                });
+            let this = Late {
+                us: t1.wrapping_sub(had),
+                work: worked,
+                turn: t0.wrapping_sub(had).wrapping_sub(worked),
+                loads: all.wrapping_sub(loads),
+            };
+            if this.us > late.get().us {
+                late.set(this);
             }
-            (had, loads) = (t1, all);
+            let ran = beside.us.replace((0, ts!(b"-")));
+            let n = atj2157_hal::nor::erases();
+            if let Either::First((_, lost)) = &got
+                && *lost > 0
+            {
+                log_late(*lost, this, ran, beside.now.get(), n.wrapping_sub(erases));
+            }
+            (had, loads, erases) = (t1, all, n);
             match got {
                 Either::First((half, lost)) => {
                     let mut ss = cell.borrow_mut();
@@ -1412,6 +1481,7 @@ async fn record(
             let m = Step::now();
             let w = cell.borrow_mut().next_write(t);
             if let Some(w) = w {
+                beside.now.set(ts!(b"data"));
                 // SAFETY: the ring piece handed out for this write; the
                 // producer does not touch it until `written`.
                 let bytes = unsafe { core::slice::from_raw_parts(wb.add(w.at), w.len) };
@@ -1450,6 +1520,12 @@ async fn record(
             }
             let job = due(&cell.borrow(), &mut keep, t, &mut h);
             if let Some((job, n)) = job {
+                beside.now.set(match job {
+                    Job::Header => ts!(b"header"),
+                    Job::Entry => ts!(b"entry"),
+                    Job::Back => ts!(b"back"),
+                    Job::Room(_) => ts!(b"room"),
+                });
                 small_job(vol, &mut file, &mut keep, job, h.get(..n).unwrap_or(&[])).await;
                 #[cfg(feature = "card-trace")]
                 m.end(
@@ -1463,10 +1539,11 @@ async fn record(
                 );
                 continue;
             }
+            beside.now.set(ts!(b"wait"));
             let _ = select(WRITER.wait(), Timer::after_millis(100)).await;
         }
     };
-    join(capture, writer).await;
+    join(capture, Timed(writer, &beside)).await;
     let ss = cell.into_inner();
     // `Done` before the final header: the writes kept failing.
     let failed = ss.state() == State::Done;

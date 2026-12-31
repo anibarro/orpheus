@@ -547,7 +547,7 @@ first = [
     "<orpheus_books::xhtml::Parse>::*::<orpheus_books::convert::Watched>",
     "<orpheus_books::xml::Xml<64>>::*::<orpheus_books::xhtml::On<orpheus_books::convert::Watched>>",
     # The two copies of `attr_done` are one; the linker names it after either.
-    "?<orpheus_books::xml::Xml<64>>::attr_done::<orpheus_books::xhtml::On<orpheus_books::norm::Emit>>",
+    "?<orpheus_books::xml::Xml<64>>::attr_done::<orpheus_books::xhtml::On<orpheus_books::norm::Emit>>", # merged under either name
     "<orpheus_books::xml::Xml<64>>::push_val",
     "orpheus_books::xhtml::*",
     "*slice::iter::Iter<orpheus_books::xhtml::El>*",
@@ -563,7 +563,7 @@ first = [
     "<orpheus_books::fb2::Parse>::*::<orpheus_books::convert::Watched>",
     "<orpheus_books::fb2::Parse>::para_kind",
     "<orpheus_books::xml::Xml<8>>::*::<orpheus_books::fb2::On<orpheus_books::convert::Watched>>",
-    "?<orpheus_books::xml::Xml<8>>::attr_done::<orpheus_books::fb2::On<orpheus_books::norm::Emit>>",
+    "?<orpheus_books::xml::Xml<8>>::attr_done::<orpheus_books::fb2::On<orpheus_books::norm::Emit>>", # merged under either name
     "orpheus_books::fb2::element",
     "<orpheus_books::opf::*",
     "orpheus_books::opf::*",

@@ -90,6 +90,16 @@ about 3 ms (`pace::RELOAD_US`) to load its code again, so a rest of 1 or
 * The measured worst case of the recorder and of playback is allowed 1.1 s,
   not 500 ms: their rule gives the first turn at 1 s.
 
+* `xtask stack --check` fails in one part: per step, a book's index file
+  (`bindex` of books-text, -markdown, -fb2: 81 line loads, -epub: 87; limit
+  70). `Volume::create_entry` (6.7 KB) has no fixed place, so each link moves
+  it; now it lies over `Cache::load`. PG places it after the next merges
+  (lines 17 to 23 are clear of `load` and of the books' `work_step`).
+* Resident: 60,688 of 61,440 B. 240 B are this package's: the account in
+  `executor::on_rt` 176, `card::ended` 64. Neither can be paged: the first runs
+  at every interrupt of the executor beside playback, the second would be the
+  16th line of `games-io` (budget 15).
+
 ## To check on the player
 
 1. `rest clear`, then: the folder with the 9 MB picture; "Clear caches";

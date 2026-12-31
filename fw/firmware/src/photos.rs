@@ -301,6 +301,7 @@ async fn set_turns(vol: &mut Vol, key: &ThumbKey, turns: u8) {
             })
             .await;
             let _ = vol.close(f).await;
+            crate::audio::rest().await;
         }
     }
     let _ = vol.flush().await;

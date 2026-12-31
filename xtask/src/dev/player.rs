@@ -381,6 +381,11 @@ pub fn command(
         }
         p.sleep(100);
         waited += 100;
+        // Answered at once with the state after the last drawing: asked
+        // again, not only read again (a screen that wakes just then).
+        if text == "ui top" {
+            p.send(text)?;
+        }
     }
 }
 
@@ -941,6 +946,60 @@ mod tests {
         let re = regex::Regex::new("screen=1").unwrap();
         let r = command(&mut p, "ui top", Some(&re), 1000).unwrap();
         assert!(r.starts_with("top ") && r.contains("screen=1"), "{r}");
+    }
+
+    /// A player whose screen wakes: the state shown to `ui top` changes
+    /// after the first question.
+    struct Waking {
+        asked: u32,
+        said: &'static str,
+    }
+    impl Player for Waking {
+        fn key(&mut self, _: Key, _: bool) -> Result<()> {
+            Ok(())
+        }
+        fn sleep(&mut self, _: u64) {}
+        fn send(&mut self, text: &str) -> Result<()> {
+            if text == "ui top" {
+                self.asked += 1;
+                self.said = if self.asked == 1 {
+                    "top 0 Home locked=1 screen=0 bl=8"
+                } else {
+                    "top 0 Home locked=0 screen=1 bl=8"
+                };
+            }
+            Ok(())
+        }
+        fn reply(&mut self) -> Result<String> {
+            Ok(self.said.into())
+        }
+        fn frame(&mut self) -> Result<Vec<u16>> {
+            Ok(Vec::new())
+        }
+        fn health(&mut self) -> Result<Health> {
+            anyhow::bail!("unused")
+        }
+        fn fault(&mut self) -> Result<Option<FaultRecord>> {
+            Ok(None)
+        }
+        fn reboot(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn reconnect(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Regression (suite on `ac26c5d4`, 2026-12-30): `settings_screen_timers`
+    /// failed with `locked=1 screen=0 bl=8`. The player was waking (the
+    /// backlight is set before the drawing, what `ui top` says after it);
+    /// `ui top` was asked once and that one reply read for 5 s.
+    #[test]
+    fn regress_ui_top_was_asked_once_while_the_screen_woke() {
+        let re = regex::Regex::new("locked=0 screen=1").unwrap();
+        let mut p = Waking { asked: 0, said: "test-session on" };
+        assert!(command(&mut p, "ui top", Some(&re), 1000).is_ok());
+        assert_eq!(p.asked, 2);
     }
 
     /// VER-13: the RAM-only session never sets the developer channel (the

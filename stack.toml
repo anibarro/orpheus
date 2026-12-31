@@ -121,6 +121,13 @@ bank_free = [
 bank_jobs = [
     "*firmware::audio::Apart<firmware::audio::chores::*>*::poll",
     "<firmware::media::Server>::serve::*",
+    # The end of either: the finished future is let go. Its drop code names
+    # that of every wait in it, the books' steps in their bank among them
+    # (since their `save_step`, 2026-12-30), but returns at once for a
+    # future that ran to its end, and both are awaited to theirs. Only a
+    # player task stopped half way would run the rest: no sound is due then.
+    "core::ptr::drop_glue::<<firmware::media::Server>::serve::*",
+    "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::chores::*",
 ]
 phase = "run"
 priority = 2
@@ -242,7 +249,15 @@ callers = [
     # from the arena (`tape::poll_at`), with their signals, select and
     # timer inlined.
     "firmware::tape::poll_at::<*",
+    # The capture's turn after a piece of room on the card.
+    "<orpheus_tape::io::Extract<*>>::put_sectors::<*",
 ]
+targets = ["embassy_executor::raw::waker::*"]
+
+# The same in the recorder's writer (without `voice-rec`).
+[[indirect]]
+callers = ["firmware::rec::record::{closure#0}"]
+optional = true
 targets = ["embassy_executor::raw::waker::*"]
 
 # The Sequencer's two halves wake each other (feature `seq`).

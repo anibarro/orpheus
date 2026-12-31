@@ -522,6 +522,8 @@ pub fn tape_status() {
             .u(u64::from(s.lost_frames.load(Relaxed)))
             .s(t!(b" song_bytes="))
             .u(u64::from(s.written.load(Relaxed)))
+            .s(t!(b" dir="))
+            .s(orpheus_tape::name::RADIO_DIR.as_bytes())
             .s(t!(b" song="))
             .s(name.as_str().as_bytes());
     });
@@ -800,14 +802,10 @@ impl Capture {
             e = self.ch.wait_events(self.base.wrapping_add(self.taken)).await.wrapping_sub(self.base);
         }
         let half = self.bytes() / 4;
-        let mut lost = 0;
-        if e.wrapping_sub(self.taken) >= 2 {
-            let skip = e.wrapping_sub(self.taken) - 1;
-            lost = u64::from(skip) * self.frames_per_half() as u64;
-            self.taken = e - 1;
-        }
-        let at = (self.taken % 2) as usize * half;
-        self.taken = self.taken.wrapping_add(1);
+        let (taken, skipped) = orpheus_rec::lap::next(e, self.taken);
+        let lost = u64::from(skipped) * self.frames_per_half() as u64;
+        let at = (taken.wrapping_sub(1) % 2) as usize * half;
+        self.taken = taken;
         // The FM front end follows the tuner's volume (0: muted, nothing
         // to follow).
         if let Some((o, vol)) = &mut self.fm {
@@ -1479,7 +1477,7 @@ async fn record(
     let mut turn = Turn::new(s, fm_khz);
     let writer = async {
         let mut h = [0u8; MAX_HEADER];
-        let mut keep = Keep::new(bps, card_free, now_ms());
+        let mut keep = Keep::new(bps, card_free, vol.cluster_size(), now_ms());
         loop {
             let t = now_ms();
             #[cfg(feature = "card-trace")]
@@ -1495,6 +1493,8 @@ async fn record(
                 cell.borrow_mut().written(ok, now_ms());
                 #[cfg(feature = "card-trace")]
                 m.end("data", w.file_at as u32);
+                // On a card slower than the recording a write is always due.
+                yoton_bsp::card::rest_beside(true).await;
                 continue;
             }
             let ended = cell.borrow().ended().map(|e| {
@@ -1507,7 +1507,7 @@ async fn record(
                 cell.borrow_mut().next_file(free);
                 #[cfg(feature = "card-trace")]
                 m.end("over", 0);
-                keep = Keep::new(bps, free.unwrap_or(0), now_ms());
+                keep = Keep::new(bps, free.unwrap_or(0), vol.cluster_size(), now_ms());
                 continue;
             }
             let (state, drained, soon) = {
@@ -1542,6 +1542,9 @@ async fn record(
                     },
                     0,
                 );
+                yoton_bsp::card::rest_beside(true).await;
+                // Finding room waits for nothing: the capture's turn.
+                embassy_futures::yield_now().await;
                 continue;
             }
             beside.now.set(ts!(b"wait"));

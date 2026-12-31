@@ -153,7 +153,8 @@ const STEPS: [&str; 12] = [
     "reader.step(",
     "run_steps(",
 ];
-const RESTS: [&str; 5] = ["rest().await", "rest_or_work().await", "job_piece(", "turn(", "piece_left()"];
+const RESTS: [&str; 6] =
+    ["rest().await", "rest_or_work().await", "rest_beside(", "job_piece(", "turn(", "piece_left()"];
 
 /// The loops of a source text with such a step and without a rest (line).
 fn unrested(text: &str) -> Vec<usize> {

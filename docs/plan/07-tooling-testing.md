@@ -54,7 +54,8 @@ talk to the player.
 | `xtask test [host\|golden\|codecs\|fuzz-smoke\|all]` | Host test suites (§3) |
 | `xtask test fuzz-seeds` | Rewrite the committed seed inputs of every fuzz target (§3.4) |
 | `xtask test asan [--fuzz-only] [--lean]` | Host tests and every fuzz target's corpus under AddressSanitizer + LeakSanitizer (§3.5) |
-| `xtask test miri [--crate NAME]` | Miri over the crate list in `xtask/src/sanitize.rs` (§3.5) |
+| `xtask test miri [--crate NAME] [--target TRIPLE] [--limit SECONDS]` | Every unit test of the workspace's libraries alone under Miri (§3.5) |
+| `xtask test host32 [--crate NAME]` | The host tests with a `usize` of 32 bits, as on the player; a release step (§3.5, §6) |
 | `xtask cover [--crate NAME] [--fuzz\|--fuzz-only] [--html] [--clean] [--report-only] [--add]` | LLVM source-based coverage (line, region, branch) of `crates/`, `sim/`, `xtask/`; `--fuzz` adds the fuzz-corpus replays, `--fuzz-only` runs them alone; reports in `target/orpheus/coverage/` (§3.6) |
 | `xtask metrics [--elf PATH]` | Append this commit's coverage and static firmware rows to `metrics/*.csv` (§4.4) |
 | `xtask gate [--no-dev] [--coverage] [--m11]` | The milestone gate (§6) |
@@ -250,30 +251,30 @@ How it is done (VER-5, `xtask/src/sanitize.rs`):
   `target/orpheus/asan/`. `--fuzz-only` skips the workspace tests.
   `--lean` runs one package at a time without debug info and deletes each
   package's test binaries and scratch images after its run (peak ≈ 1 GB
-  instead of several; for the nearly full disk). The ASan build uses
+  instead of several; for the nearly full disk); each package gets the
+  features of the whole workspace's build, and a test target or feature that
+  would be left out stops the run by name (until 2026-12-26 the tests behind
+  features of `orpheus-apps`, `-ui` and `-rec` were left out unsaid). The ASan build uses
   `panic = "unwind"` (`CARGO_PROFILE_DEV_PANIC`): with the profile's
   `abort`, `-Zbuild-std` produces a std the test harness cannot link.
   UBSan is not used: Rust code has no C UB to check and the workspace has no
   C sources (libFuzzer's runtime is the only C++).
-* `xtask test miri [--crate NAME]`: `cargo miri test -p <crate> --lib` for the
-  crates listed in `MIRI` in `xtask/src/sanitize.rs`, each in a time box
-  (300–600 s; on expiry the whole process group is killed), with isolation
-  on; the table names every skipped test and why (so far: file access
-  under isolation — `orpheus-host` `png_roundtrip`, `orpheus-meta`
-  `corpus_files`; over 5–10 min under Miri — `orpheus-otp`
-  `stepping_equals_one_shot`, `uri::tests::fuzz_smoke` and the nine
-  `vault::tests` (each unlock runs the KDF), `orpheus-meta`
-  `garbage_never_panics_or_spins`,
-  `orpheus-settings` `power_cut_at_every_step`, `orpheus-usb`
-  `iso_reads_across_runs_with_padding`; ASan runs all of them). A full run
-  takes ≈ 35 min (`orpheus-bt` and `orpheus-ogg` ≈ 8 min each). Logs and `summary.txt` in `target/orpheus/miri/`. The list: the
-  host-compilable crates with `unsafe` (`atj2157-pac`; `orpheus-host`, whose
-  only `unsafe` is the SG_IO ioctl Miri cannot execute, so only its other
-  unit tests run) and a sample of pure crates as the second oracle
-  (`orpheus-pager`, `-proto`, `-otp`, `-settings`, `-input`, `-power`,
-  `-sdcard`, `-usb`, `-bt`, `-ogg`, `-meta`, `-audio`). Integration tests
-  (files on disk) and the codec/FS/image crates (minutes per test under Miri)
-  are left to ASan; VER-5 grows the list as tests get faster.
+* `xtask test miri [--crate NAME] [--target TRIPLE] [--limit SECONDS]`:
+  every unit test of the workspace's libraries in an interpreter of its own
+  (a time limit each, isolation on), so that a slow test hides no other. A
+  test over the limit or one that needs files is not a failure; it is named
+  in `target/orpheus/miri/summary.txt`, and ASan runs it. Not run: the
+  packages in `NOT_MIRI` (`orpheus-sim`, `orpheus-web`,
+  `orpheus-codec-conformance`, `xtask`), each with its reason there, and
+  integration tests. `--target i686-unknown-linux-gnu` gives `usize` the
+  player's 32 bits.
+* `xtask test host32 [--crate NAME]`: the host tests, with them the fuzz
+  corpora and damaged files, built for `i686-unknown-linux-musl` with
+  overflow checks: a length from a file that wraps in 32 bits only panics
+  there. It installs a toolchain of its own in `target/rustup32` (0.7 GB, no
+  system package) and leaves `rust-toolchain.toml` and the shared one alone;
+  the build in `target/host32` grows to 5 GB, delete it afterwards.
+* Each of the three fails when 0 tests ran.
 
 ### 3.6 Coverage (M11, VER-1/2/6)
 
@@ -1660,6 +1661,9 @@ behaviour until M11. `xtask gate --m11` (the M11 gate) adds `xtask cover
 --fuzz` and **fails below 100 % of non-excluded regions** or when a project
 source file has no coverage data, and adds `xtask test asan` and `xtask
 test miri` (any finding fails). Without these flags the gate is unchanged.
+**Release steps**, in no gate because they take hours: `xtask test asan
+--lean`, `xtask test miri --target i686-unknown-linux-gnu` and `xtask test
+host32` (§3.5), one after the other, before a release.
 After a gate run on a commit, `xtask metrics` records the numbers (§4.4).
 
 Then update `docs/STATUS.md` (what was done, measured numbers, new unknowns,

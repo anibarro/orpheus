@@ -1012,6 +1012,7 @@ dependencies = [
  "bytemuck",
  "md-5",
  "orpheus-audio",
+ "orpheus-books",
  "orpheus-codecs",
  "orpheus-dsp",
  "orpheus-fs",
@@ -1019,6 +1020,7 @@ dependencies = [
  "orpheus-midi",
  "orpheus-mp4",
  "orpheus-ogg",
+ "orpheus-player",
  "proptest",
 ]
 
@@ -1336,6 +1338,7 @@ dependencies = [
  "orpheus-codec-flac",
  "orpheus-codec-speex",
  "orpheus-codec-wav",
+ "orpheus-fs",
  "orpheus-ogg",
 ]
 
@@ -1433,6 +1436,7 @@ dependencies = [
 name = "orpheus-tape"
 version = "0.1.0"
 dependencies = [
+ "embassy-futures",
  "orpheus-apps",
  "orpheus-audio",
  "orpheus-codec-flac",
@@ -1442,6 +1446,7 @@ dependencies = [
  "orpheus-library",
  "orpheus-meta",
  "orpheus-player",
+ "orpheus-power",
  "orpheus-rec",
 ]
 

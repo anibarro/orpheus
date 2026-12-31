@@ -88,6 +88,12 @@ const SECTOR: usize = 512;
 const ROOM: u64 = 2 << 20;
 /// The same for a song.
 const SONG_ROOM: u64 = 512 << 10;
+
+/// What is found of it in one go: it waits for nothing, and the capture has a
+/// half due every 35 ms ([`orpheus_rec::reserve::PIECE`]).
+fn piece<D: BlockDevice>(vol: &Volume<'_, D>) -> u64 {
+    u64::from(vol.cluster_size()) * u64::from(orpheus_rec::reserve::PIECE)
+}
 /// The read buffer [`Card::step`] needs.
 pub const READ_BYTES: usize = READ_FRAMES * 2 * CHANNELS as usize;
 /// Fades at a cut without a gap.
@@ -399,8 +405,15 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
         // Clusters ahead, as the ring's: else each write that comes to the
         // end of a cluster is cut in two there.
         if self.file.position() + n as u64 > self.room {
-            self.room += SONG_ROOM;
-            let _ = vol.reserve(&mut self.file, self.room).await;
+            let to = self.room + SONG_ROOM;
+            while self.room < to {
+                self.room = (self.room + piece(vol)).min(to);
+                if vol.reserve(&mut self.file, self.room).await.is_err() {
+                    self.room = to;
+                }
+                // (It waited for nothing: the capture's turn.)
+                embassy_futures::yield_now().await;
+            }
         }
         let ok = vol.write(&mut self.file, &out[..n]).await.is_ok();
         out.copy_within(n..self.fill, 0);
@@ -715,6 +728,8 @@ pub struct Card<B> {
     tidy: bool,
     /// Bytes of the ring file that have clusters, and that it can grow to.
     room: u64,
+    /// Where the finding that has begun ends.
+    room_to: u64,
     ring_max: u64,
     /// The folder [`SPARE_DIR`] was used.
     spare_used: bool,
@@ -793,6 +808,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             back: false,
             tidy: false,
             room,
+            room_to: room,
             ring_max: frames * fb,
             spare_used: false,
         });
@@ -845,6 +861,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
     fn pick(&self, l: &Live, open: bool) -> Work {
         if l.write_due() {
             return Work::Ring;
+        }
+        // (All of it before its table goes to the card.)
+        if self.room < self.room_to && !l.stopping() {
+            return Work::Room;
         }
         if self.back && (open || self.tidy) {
             return Work::Back;
@@ -1111,12 +1131,19 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         }
     }
 
-    /// Clusters for the next [`ROOM`] of the ring file.
+    /// Clusters for the next [`ROOM`] of the ring file, a [`piece`] at a time.
     pub async fn room_step<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>) {
-        self.room = (self.room + ROOM).min(self.ring_max);
+        if self.room >= self.room_to {
+            self.room_to = (self.room + ROOM).min(self.ring_max);
+        }
+        self.room = (self.room + piece(vol)).min(self.room_to);
         // (Full: the ring's own write says so.)
-        let _ = vol.reserve(&mut self.ring, self.room).await;
-        (self.back, self.tidy) = (true, true);
+        if vol.reserve(&mut self.ring, self.room).await.is_err() {
+            self.room = self.room_to;
+        }
+        if self.room == self.room_to {
+            (self.back, self.tidy) = (true, true);
+        }
     }
 
     /// One sector of the file system's cache written back. (A flush would

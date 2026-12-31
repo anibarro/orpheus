@@ -180,6 +180,13 @@ package = "orpheus-rec"
 example = "block"
 args = ["wav"]
 
+# Clusters found ahead of a recording: no wait in it, a half is due meanwhile.
+[[run]]
+name = "rec-room"
+package = "orpheus-rec"
+example = "room"
+args = []
+
 # --- what the player has instead of the host's parts
 
 [[rename]]

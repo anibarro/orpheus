@@ -19,6 +19,9 @@ use orpheus_rec::session::{Config, FILE_MAX, Session, State, StopReason};
 
 use crate::media::Media;
 
+/// For the steps in which room is found ahead.
+const CLUSTER: u32 = 16 << 10;
+
 /// The write-behind ring (the firmware's is about this size).
 pub const RING: usize = 40 * 1024;
 /// With pre-record: what its two seconds leave of the firmware's memory.
@@ -84,7 +87,7 @@ impl Default for SimRecorder {
             pre: None,
             monitor: None,
             monitor_peak: 0,
-            keep: Keep::new(0, 0, 0),
+            keep: Keep::new(0, 0, CLUSTER, 0),
             session: None,
             ring: vec![0; RING],
             file: None,
@@ -269,7 +272,7 @@ impl SimRecorder {
             (self.file, self.path) = (Some(f), path);
         }
         self.card_free = free.unwrap_or(0);
-        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, self.now);
+        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, CLUSTER, self.now);
         if let Some(ss) = self.session.as_mut() {
             ss.next_file(free);
         }
@@ -305,7 +308,7 @@ impl SimRecorder {
         };
         let mut ss =
             Box::new(Session::new(cfg, self.card_free, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]));
-        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, self.now);
+        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, CLUSTER, self.now);
         let kept = match (self.pre.take(), self.chain.take()) {
             (Some(p), Some(c)) => {
                 ss = Box::new(ss.with_pre(p, c));

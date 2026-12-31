@@ -49,7 +49,9 @@ pub const EPUB_TABLES: [&str; 3] =
 pub const DIRS: [&str; 4] = ["/.orpheus", "/.orpheus/books", "/.orpheus/cache", "/.orpheus/cache/books"];
 
 /// Bumped when the normalised stream changes (caches are made again).
-pub const NORM_VERSION: u8 = 1;
+/// 2 (2026-12-30): texts of before may be short or wrong and still say that
+/// they are whole.
+pub const NORM_VERSION: u8 = 2;
 
 fn rd32(b: &[u8], o: usize) -> u32 {
     let mut a = [0u8; 4];
@@ -192,8 +194,15 @@ impl NormHeader {
     /// `None` unless a complete header of this version with a good sum.
     #[must_use]
     pub fn decode(b: &[u8]) -> Option<NormHeader> {
+        Self::decode_any(b).filter(|_| b[4] == NORM_VERSION)
+    }
+
+    /// [`NormHeader::decode`], of whatever version: how long the text is
+    /// that a place was kept in ([`BookState::moved`]).
+    #[must_use]
+    pub fn decode_any(b: &[u8]) -> Option<NormHeader> {
         let b = b.get(..NORM_HEADER)?;
-        if &b[..4] != b"OBN1" || b[4] != NORM_VERSION {
+        if &b[..4] != b"OBN1" {
             return None;
         }
         let sum = b[..28].iter().fold(0u32, |a, &x| a.wrapping_mul(31).wrapping_add(u32::from(x)));
@@ -314,8 +323,11 @@ pub struct BookState {
     pub n: u8,
 }
 
-/// Size of a state file.
-pub const STATE_BYTES: usize = 16 + MAX_BOOKMARKS * (6 + SNIPPET);
+/// Size of a state file before 2026-12-30: without the text's length.
+pub const STATE_OLD: usize = 16 + MAX_BOOKMARKS * (6 + SNIPPET);
+/// Size of a state file: the length of the text its places are in, and that
+/// length's complement, behind what an older firmware reads.
+pub const STATE_BYTES: usize = STATE_OLD + 8;
 
 impl BookState {
     /// As `BookState::default()`, in place (no 444-byte temporary).
@@ -349,6 +361,28 @@ impl BookState {
         true
     }
 
+    /// The places were kept in a text of `old` bytes, and the book's text
+    /// now has `new`: each goes to the same share of the book. It is marked
+    /// as a paragraph's start, which the view then looks for (`Book::snap`).
+    /// True if one moved.
+    #[inline(never)]
+    pub fn moved(&mut self, old: u32, new: u32) -> bool {
+        let mut any = false;
+        let n = usize::from(self.n).min(MAX_BOOKMARKS);
+        for m in core::iter::once(&mut self.pos).chain(self.marks[..n].iter_mut().map(|b| &mut b.mark)) {
+            let at = u64::from(m.offset) * u64::from(new) / u64::from(old.max(1));
+            let at = u32::try_from(at).unwrap_or(u32::MAX).min(new.saturating_sub(1));
+            if at != m.offset {
+                *m = Mark::para(at, Kind::Body);
+                any = true;
+            }
+        }
+        if any {
+            self.said = None;
+        }
+        any
+    }
+
     pub fn remove(&mut self, i: usize) {
         let n = usize::from(self.n);
         if i < n {
@@ -358,7 +392,7 @@ impl BookState {
     }
 
     #[must_use]
-    pub fn encode(&self) -> [u8; STATE_BYTES] {
+    pub fn encode(&self, text_len: u32) -> [u8; STATE_BYTES] {
         let mut b = [0u8; STATE_BYTES];
         b[..4].copy_from_slice(b"OBP1");
         b[4] = self.n.min(MAX_BOOKMARKS as u8);
@@ -377,15 +411,17 @@ impl BookState {
             b[o + 5] = m.snippet.len.min(SNIPPET as u8);
             b[o + 6..o + 6 + SNIPPET].copy_from_slice(&m.snippet.buf);
         }
-        let sum = b.iter().skip(8).fold(0u16, |a, &x| a.wrapping_mul(31).wrapping_add(u16::from(x)));
+        let sum = b[8..STATE_OLD].iter().fold(0u16, |a, &x| a.wrapping_mul(31).wrapping_add(u16::from(x)));
         wr16(&mut b, 6, sum);
+        wr32(&mut b, STATE_OLD, text_len);
+        wr32(&mut b, STATE_OLD + 4, !text_len);
         b
     }
 
     /// `None` if it is not a good state file.
     #[must_use]
     pub fn decode(b: &[u8]) -> Option<BookState> {
-        let b = b.get(..STATE_BYTES)?;
+        let b = b.get(..STATE_OLD)?;
         if &b[..4] != b"OBP1" {
             return None;
         }
@@ -407,6 +443,16 @@ impl BookState {
         }
         Some(s)
     }
+}
+
+/// The length of the text a state file's places are in; 0 if the file does
+/// not say (made before 2026-12-30).
+#[must_use]
+pub fn state_text_len(b: &[u8]) -> u32 {
+    if b.len() < STATE_BYTES || rd32(b, STATE_OLD) != !rd32(b, STATE_OLD + 4) {
+        return 0;
+    }
+    rd32(b, STATE_OLD)
 }
 
 /// Books the library holds at most.
@@ -662,19 +708,48 @@ mod tests {
             s.bookmarks().iter().map(|b| b.mark.offset).collect::<std::vec::Vec<u32>>(),
             [100, 500, 900]
         );
-        let d = BookState::decode(&s.encode()).unwrap();
+        let d = BookState::decode(&s.encode(9000)).unwrap();
         assert_eq!(d, s);
         assert_eq!(d.marks[0].snippet.as_str(), "It was the best of times,");
         s.remove(1);
-        assert_eq!(BookState::decode(&s.encode()).unwrap().bookmarks().len(), 2);
+        assert_eq!(BookState::decode(&s.encode(9000)).unwrap().bookmarks().len(), 2);
         for _ in 0..20 {
             s.add(Bookmark { mark: Mark { offset: s.n.into(), ..Mark::START }, ..Bookmark::default() });
         }
         assert_eq!(usize::from(s.n), MAX_BOOKMARKS);
-        let mut bad = s.encode();
+        let mut bad = s.encode(9000);
         bad[100] ^= 0x40;
         assert!(BookState::decode(&bad).is_none());
         const { assert!(STATE_BYTES <= 512, "one sector") };
+        // The text's length; a file from before it was kept.
+        let raw = s.encode(9000);
+        assert_eq!((state_text_len(&raw), state_text_len(&raw[..STATE_OLD])), (9000, 0));
+        assert_eq!(BookState::decode(&raw[..STATE_OLD]), BookState::decode(&raw));
+    }
+
+    /// Places in a text of another length: the same share of the book,
+    /// inside it, in order; none moves if the length is the same.
+    #[test]
+    fn places_move_with_the_text() {
+        let mut s = BookState { pos: Mark { offset: 500, ..Mark::START }, ..BookState::default() };
+        for k in [0u32, 250, 999] {
+            s.add(Bookmark { mark: Mark { offset: k, ..Mark::START }, ..Bookmark::default() });
+        }
+        let was = s;
+        assert!(!s.moved(1000, 1000) && s == was);
+        let at = |s: &BookState| {
+            (s.pos.offset, s.bookmarks().iter().map(|b| b.mark.offset).collect::<std::vec::Vec<_>>())
+        };
+        for (new, pos, marks) in
+            [(2000, 1000, [0, 500, 1998]), (100, 50, [0, 25, 99]), (1, 0, [0; 3]), (0, 0, [0; 3])]
+        {
+            let mut t = was;
+            assert!(t.moved(1000, new));
+            assert_eq!(at(&t), (pos, marks.to_vec()), "{new}");
+        }
+        // Past the end (a damaged file, or the length was not known).
+        assert!(s.moved(700, 700));
+        assert_eq!(at(&s), (500, std::vec![0, 250, 699]));
     }
 
     #[test]

@@ -61,6 +61,24 @@ impl orpheus_settings::Nor for NorRegion {
 
     async fn erase(&mut self, sector_off: u32) -> Result<(), nor::Error> {
         let a = self.check(sector_off, 4096)?;
+        beside_a_capture();
         nor::erase_sector(a)
+    }
+}
+
+/// Before a sector of the NOR is erased, which masks the interrupts for tens
+/// of ms: in thread mode, while the capture ring runs, wait until a half was
+/// just finished. Its reader, above thread mode, has taken it when this
+/// returns, and there are almost two halves' time until sound is lost
+/// (`orpheus_rec::lap`). At most 0.1 s: a capture that ended meanwhile.
+#[inline(never)]
+pub fn beside_a_capture() {
+    use atj2157_hal::{dma, time::now_us_raw};
+    if atj2157_hal::rt::in_handler_mode() || !dma::ring_runs() {
+        return;
+    }
+    let (seen, from) = (dma::events(dma::RING_CH), now_us_raw());
+    while dma::events(dma::RING_CH) == seen && now_us_raw().wrapping_sub(from) < 100_000 {
+        atj2157_hal::delay::pause();
     }
 }

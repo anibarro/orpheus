@@ -275,6 +275,9 @@ pub fn asan(fuzz_only: bool, lean: bool) -> Result<String> {
             let _ = std::fs::remove_file(&part);
             let (announced, done) = test_counts(&lines);
             tests += done;
+            if done == 0 {
+                problems.push(format!("host tests ({label}): 0 tests ran"));
+            }
             if done < announced {
                 problems
                     .push(format!("host tests ({label}): {announced} tests started, {done} with a result"));
@@ -581,6 +584,9 @@ pub fn miri(only: Option<&str>, target: Option<&str>, limit: u64) -> Result<Stri
     if !failed.is_empty() {
         bail!("Miri: {} finding(s): {}; {head}", failed.len(), failed.join("; "));
     }
+    if total[0] == 0 {
+        bail!("Miri: 0 tests ran; {head}");
+    }
     Ok(format!("Miri: {head}"))
 }
 
@@ -648,7 +654,14 @@ pub fn host32(only: Option<&str>) -> Result<String> {
         })
         .map(String::as_str)
         .collect();
-    if !ok || done < announced || done == 0 {
+    if done == 0 {
+        bail!(
+            "host tests with 32-bit usize: 0 tests ran: {}; log in {}",
+            if failed.is_empty() { "nothing was built to run".into() } else { failed.join("; ") },
+            dir.display()
+        );
+    }
+    if !ok || done < announced {
         bail!(
             "host tests with 32-bit usize: {}; {done} of {announced} started tests have a result (a test \
              binary is stopped after {LIMIT} s); log in {}",

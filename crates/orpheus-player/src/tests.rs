@@ -320,6 +320,88 @@ fn broken_tracks_are_skipped_and_all_broken_stops() {
     assert!(sim.opens.len() <= 5);
 }
 
+/// 2026-12-26 (owner's use, seen on the player): the last song came back
+/// paused and its decoder kept the memory an EPUB is prepared in: "Stop the
+/// music to prepare this book." with nothing sounding. The decoder goes
+/// ([`Player::let_go`]); the player shows the same and plays on from there.
+#[test]
+fn regress_a_paused_song_kept_a_book_from_being_prepared() {
+    let lens = [2_000_000u64, 90 * 60 * 44_100, 700_000];
+    let (mut p, mut st, mut sim) = setup(&lens);
+    assert!(!p.let_go(), "nothing is loaded");
+    sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 5, len: 3, start: 0 }));
+    sim.play(&mut p, &mut st, 100_000);
+    assert!(!p.let_go(), "it plays");
+    sim.run(&mut p, &mut st, cmd(Command::AbPoint));
+    sim.play(&mut p, &mut st, 300_000);
+    sim.run(&mut p, &mut st, cmd(Command::AbPoint));
+    sim.run(&mut p, &mut st, cmd(Command::SeekMs(5_000)));
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    let before = (p.current(), p.ab(), p.state(), p.len(), p.queue_id());
+    // The firmware ends the file: nothing is open.
+    let go = |p: &mut Player, sim: &mut Sim| {
+        assert!(p.let_go() && p.parked());
+        sim.cur = None;
+        sim.prefetched = None;
+    };
+    go(&mut p, &mut sim);
+    assert_eq!((p.current(), p.ab(), p.state(), p.len(), p.queue_id()), before);
+    // A seek meanwhile moves the place, nothing is to be done for it.
+    let mut out = Actions::default();
+    p.handle(cmd(Command::SeekByMs(1_000)), &mut st, &mut out);
+    assert!(out.is_empty());
+    assert_eq!(p.current().unwrap().frame, 6 * 44_100);
+    let opens = sim.opens.len();
+    sim.run(&mut p, &mut st, cmd(Command::Toggle));
+    assert_eq!((p.state(), p.parked()), (State::Playing, false));
+    assert_eq!((sim.opens.len(), sim.cur), (opens + 1, Some((0, 264_600, 264_600))));
+    // The section goes on: from its end back to its start.
+    assert_eq!(p.ab(), (Some(100_000), Some(400_000)));
+    sim.play(&mut p, &mut st, 135_400);
+    assert_eq!(sim.cur.unwrap().1, 100_000);
+    sim.run(&mut p, &mut st, cmd(Command::AbClear));
+    // Next while it is let go: the next track, paused as before.
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    sim.run(&mut p, &mut st, cmd(Command::Next));
+    assert_eq!((p.state(), p.parked(), sim.cur), (State::Paused, false, Some((1, 0, 0))));
+    // A long file taken back to its start stays there (its automatic
+    // bookmark does not count: nobody opened it anew).
+    sim.run(&mut p, &mut st, cmd(Command::Play));
+    sim.play(&mut p, &mut st, 60 * 44_100);
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    sim.run(&mut p, &mut st, cmd(Command::SeekMs(0)));
+    sim.run(&mut p, &mut st, cmd(Command::Play));
+    assert_eq!(sim.cur, Some((1, 0, 0)));
+    // Stop, a new queue, a failed open: as ever.
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    sim.run(&mut p, &mut st, cmd(Command::Stop));
+    assert_eq!((p.state(), p.parked()), (State::Stopped, false));
+    sim.run(&mut p, &mut st, cmd(Command::PlayQueue { id: 5, len: 3, start: 0 }));
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    sim.broken = std::vec![0];
+    sim.run(&mut p, &mut st, cmd(Command::Play));
+    assert_eq!((p.state(), p.current().unwrap().item), (State::Playing, 1));
+    // A track outside the queue comes back as such.
+    sim.broken.clear();
+    let t = p.current().unwrap().track.unwrap();
+    sim.run(&mut p, &mut st, cmd(Command::AddBookmark));
+    sim.run(&mut p, &mut st, cmd(Command::JumpTo(2)));
+    sim.run(&mut p, &mut st, cmd(Command::GotoBookmark(0)));
+    sim.run(&mut p, &mut st, cmd(Command::Pause));
+    go(&mut p, &mut sim);
+    let mut out = Actions::default();
+    p.handle(cmd(Command::Play), &mut st, &mut out);
+    let frame = p.current().unwrap().frame;
+    assert_eq!(
+        out.iter().collect::<Vec<_>>(),
+        [Action::OpenTrack { track: t, start_frame: frame, paused: false }]
+    );
+}
+
 #[test]
 fn resume_after_pause_and_power_loss_is_exact() {
     let lens = [1_000_000u64; 6];

@@ -23,6 +23,7 @@ orpheus-codec-speex = { path = "../codecs/speex", features = ["encode"], optiona
 orpheus-ogg = { path = "../codecs/ogg", optional = true }
 
 [dev-dependencies]
+orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
 orpheus-audio = { path = "../orpheus-audio" }
 orpheus-codec-flac = { path = "../codecs/flac" }
 orpheus-codec-wav = { path = "../codecs/wav" }

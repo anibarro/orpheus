@@ -628,7 +628,7 @@ impl Player for SimPlayer {
                     // the limit at its maximum, never overloaded).
                     Some(orpheus_ui::event::Source::Playing | orpheus_ui::event::Source::Paused) => format!(
                         "playing frames=44100 rate=44100 underruns=0 corrupt=0 shuf={shuf} {tail} \
-                         syn: v=1 vlim=16 over=0 reads=0"
+                         join#1: u=0 syn: v=1 vlim=16 over=0 reads=0"
                     ),
                     _ => format!("idle frames=0 rate=0 underruns=0 corrupt=0 {tail}"),
                 }

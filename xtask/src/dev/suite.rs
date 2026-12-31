@@ -676,7 +676,95 @@ pub fn fixtures() -> Vec<(String, Vec<u8>)> {
     for (ext, data) in made {
         v.push((format!("{FIXTURES}/joins/join.{ext}"), data.to_vec()));
     }
+    // The `long_blocks` journey: the same FLAC sound eleven times over in
+    // one file, 132 s.
+    if let Some(long) = flac_repeated(made[1].1, 11) {
+        v.push((format!("{FIXTURES}/long/blocks.flac"), long));
+    }
     v
+}
+
+/// The frames of the FLAC file `src` (blocks of one size, fewer than 128 in
+/// it or numbered on) `times` over in one file: the frames numbered on, with
+/// their checksums. `None`: not such a file.
+fn flac_repeated(src: &[u8], times: u32) -> Option<Vec<u8>> {
+    use orpheus_audio::crc::{crc8, crc16};
+    // A frame's length up to its number, that number, the length of its
+    // code and of what follows it in the head (block size, rate, CRC-8).
+    let head = |d: &[u8]| -> Option<(u32, usize, usize)> {
+        if d.len() < 16 || d[0] != 0xFF || d[1] != 0xF8 {
+            return None;
+        }
+        let ones = d[4].leading_ones() as usize;
+        let (n, mut v) =
+            if ones == 0 { (1, u32::from(d[4])) } else { (ones, u32::from(d[4]) & (0x7F >> ones)) };
+        if ones == 1 || n > 4 {
+            return None;
+        }
+        for b in &d[5..4 + n] {
+            v = v << 6 | u32::from(b & 0x3F);
+        }
+        let more = match d[2] >> 4 {
+            6 => 1,
+            7 => 2,
+            _ => 0,
+        } + match d[2] & 15 {
+            12 => 1,
+            13 | 14 => 2,
+            _ => 0,
+        };
+        let end = 4 + n + more;
+        (crc8(0, d.get(..end)?) == *d.get(end)?).then_some((v, n, more))
+    };
+    let mut at = 4;
+    loop {
+        let (last, len) = (
+            src.get(at)? & 0x80 != 0,
+            u32::from_be_bytes([0, *src.get(at + 1)?, *src.get(at + 2)?, *src.get(at + 3)?]),
+        );
+        at += 4 + len as usize;
+        if last {
+            break;
+        }
+    }
+    let mut starts = Vec::new();
+    for i in at..src.len() {
+        if head(&src[i..]).is_some_and(|(v, ..)| v == starts.len() as u32) {
+            starts.push(i);
+        }
+    }
+    let count = u32::try_from(starts.len()).ok().filter(|&n| n > 0 && starts[0] == at)?;
+    starts.push(src.len());
+    // The stream's information alone, as the only block: no MD5 of the
+    // sound, no longest frame, and the length of it all.
+    let mut out = src.get(..42)?.to_vec();
+    out[4] = 0x80;
+    out[12..18].fill(0);
+    let total = (u64::from(out[21] & 15) << 32 | u64::from(u32::from_be_bytes(out[22..26].try_into().ok()?)))
+        * u64::from(times);
+    out[21] = out[21] & 0xF0 | (total >> 32) as u8 & 15;
+    out[22..26].copy_from_slice(&(total as u32).to_be_bytes());
+    out[26..42].fill(0);
+    for t in 0..times {
+        for w in starts.windows(2) {
+            let f = &src[w[0]..w[1]];
+            let (v, n, more) = head(f)?;
+            let from = out.len();
+            out.extend(&f[..4]);
+            let v = v + t * count;
+            match v {
+                0..=0x7F => out.push(v as u8),
+                0x80..=0x7FF => out.extend([0xC0 | (v >> 6) as u8, 0x80 | (v & 63) as u8]),
+                _ => out.extend([0xE0 | (v >> 12) as u8, 0x80 | (v >> 6 & 63) as u8, 0x80 | (v & 63) as u8]),
+            }
+            out.extend(&f[4 + n..4 + n + more]);
+            out.push(crc8(0, &out[from..]));
+            out.extend(&f[4 + n + more + 1..f.len() - 2]);
+            let c = crc16(0, &out[from..]);
+            out.extend(c.to_be_bytes());
+        }
+    }
+    Some(out)
 }
 
 pub fn wav_tone(hz: f32, secs: f32) -> Vec<u8> {
@@ -1165,6 +1253,23 @@ mod tests {
         assert!(to_home(&mut p, &homes, &masks).unwrap_err().to_string().contains("appearance"));
     }
 
+    /// The `long_blocks` journey's song: blocks of 4,608 frames, 132 s, and
+    /// our decoder's own checks of every frame (its numbers and checksums).
+    #[test]
+    fn the_long_flac_is_a_flac() {
+        let src = include_bytes!("../../../tests/suite/joins/join.flac");
+        assert_eq!(src[8..12], [0x12, 0, 0x12, 0], "blocks of 4,608 frames");
+        let long = flac_repeated(src, 11).unwrap();
+        assert!(long.len() > 10 * (src.len() - 9_000), "{} B", long.len());
+        if let Ok(p) = std::env::var("ORPHEUS_DUMP") {
+            std::fs::write(p, &long).unwrap();
+        }
+        // Its own frames are found again, all of them.
+        let again = flac_repeated(&long, 1).unwrap();
+        assert_eq!(again, long);
+        assert_eq!(flac_repeated(&src[..100], 2), None);
+    }
+
     /// 2026-12-31: `screen_reader` stopped at a failed command and left the
     /// reader on; five journeys after it failed for that alone. A stopped
     /// journey's settings go back to what its script ends with, and only
@@ -1284,7 +1389,7 @@ mod tests {
                 assert!(p.ends_with(".txt") || data.starts_with(b"PK\x03\x04"), "{p}");
                 continue;
             }
-            if p.contains("/joins/") {
+            if p.contains("/joins/") || p.contains("/long/") {
                 assert!(data.len() > 100_000, "{p}");
                 continue;
             }

@@ -2235,6 +2235,7 @@ dependencies = [
  "libc",
  "object",
  "orpheus-apps",
+ "orpheus-audio",
  "orpheus-fs",
  "orpheus-host",
  "orpheus-input",

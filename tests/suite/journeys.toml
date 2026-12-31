@@ -576,6 +576,30 @@ cmd: settings test-set 0x0205 1 ~ ^test-set 517=1 ok
 cmd: settings test-set 0x0202 0 ~ ^test-set 514=0 ok
 """
 
+[[journey]]
+name = "long_blocks"
+about = "A FLAC of 132 s at 48 kHz in blocks of 4,608 frames, three halves of the DAC's ring (what ffmpeg writes at that rate), beside a library being built anew (Settings › Storage › Rebuild library): underruns=0 all through. On 48b5ca9e such songs lost up to 4 ms of sound now and then, in the middle, where no journey looked"
+setup = true
+script = """
+expect-screen:Home shot:home
+cmd: settings test-session ~ ^test-session on
+cmd: playdir /.orpheus/test/suite/long/blocks.flac ~ ^playdir ok
+sim: set:queue=takk
+wait:1000
+prev ok down*10 ok expect-screen:SettingsGroup down ok ok
+dev: wait:25000
+cmd: status ~ ^playing .*underruns=0\\b
+dev: wait:30000
+cmd: status ~ ^playing .*underruns=0\\b
+dev: wait:30000
+cmd: status ~ ^playing .*underruns=0\\b
+dev: wait:30000
+cmd: status ~ ^playing .*underruns=0\\b
+cmd: stop
+sim: set:playing=0
+hold:back wait:300 expect-screen:Home
+"""
+
 # 2026-12-30: every gapless join of a Vorbis song at 48 kHz had a gap of 8 to
 # 34 ms (`regress_join_at_half_clock`). A song of 12 s into itself (Repeat
 # One), looked at 3 s after each join: no underrun since the song's start

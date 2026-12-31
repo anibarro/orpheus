@@ -206,6 +206,11 @@ pub fn cmd_boot_emu(args: &mut Args) -> Result<String> {
     let other = args.value("compare");
     cmd_install_files(args)?;
     let mut c = std::process::Command::new("python3");
+    // The mask ROM's own code, where the owner's dump of it is at hand.
+    let rom = crate::dev::DUMPS.join("rom.bin");
+    if std::env::var_os("ORPHEUS_ROM").is_none() && rom.exists() {
+        c.env("ORPHEUS_ROM", rom);
+    }
     run(c.arg(root().join("tests/boot/emu.py")).arg(out_dir().join("install")).args(other))?;
     Ok("ok".into())
 }

@@ -310,6 +310,9 @@ pub fn describe_boot(mb: &orpheus_proto::mailbox::Mailbox) -> String {
         m::PATH_ADFU_COUNTER => format!("USB recovery: every slot failed ({})", names(i.tripped())),
         m::PATH_ADFU_NOIMAGE => "USB recovery: no valid slot".into(),
         m::PATH_ADFU_PANIC => "USB recovery: stage 2 panicked".into(),
+        m::PATH_STAGE1 => "stage 1 started, stage 2 has not decided".into(),
+        m::PATH_ADFU_HUNG => "USB recovery: the start before it hung in stage 1 or 2".into(),
+        m::PATH_ADFU_NOSTAGE2 => "USB recovery: stage 1 found no whole stage 2".into(),
         p => format!("path {p}"),
     };
     let (tripped, tries) = orpheus_proto::boot::parse_count(mb.boot_count);

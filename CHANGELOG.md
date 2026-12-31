@@ -160,9 +160,11 @@ by itself after some seconds.
 #### Radio and recording
 
 - On an old, slow memory card recordings and tapes lose moments of sound. The
-  note at the end counts them ("Saved · Gaps: 2 · try ADPCM"). The format WAV
-  ADPCM bridges pauses of the card of 1.2 seconds, WAV in stereo only 0.3. That
-  is calculated, not yet tried. [OPEN: recorder figures of the released files.]
+  note at the end counts them ("Saved · Gaps: 2 · try ADPCM"). Measured with a
+  2 GB card that stops for up to 1.1 seconds, WAV in stereo: 0.8 to 2.5 seconds
+  missing in 10 seconds, 3.8 seconds in 100. The format WAV ADPCM bridges
+  pauses of 1.2 seconds, WAV in stereo only 0.3; for ADPCM that is calculated,
+  not yet tried.
 - An older version restarted once during a tape of more than 20 minutes. That
   is changed. [OPEN: a long tape on the released files.]
 - A power cut costs about the last 10 seconds of a recording.

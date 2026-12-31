@@ -44,6 +44,11 @@ SECTIONS
     .bss (NOLOAD) : ALIGN(4)
     {
         __bss_start = .;
+        /* The mode pool first (`firmware::pool`): an overlay is linked over
+         * its first bytes (02 §3.8). */
+        . = ALIGN(8);
+        __pool_start = .;
+        *(.bss.pool)
         *(.bss .bss.*)
         *(COMMON)
         . = ALIGN(4);

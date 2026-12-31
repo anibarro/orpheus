@@ -338,6 +338,17 @@ pub fn status() -> u8 {
     s[0]
 }
 
+/// Status register 2 (command 0x35: bit 6 inverts the block protection of
+/// register 1's bits 2–6). Read only; for the payloads.
+#[must_use]
+#[inline(never)]
+pub fn status2() -> u8 {
+    let mut s = [0xFFu8];
+    let _ = send(&[0x35]) && recv(&mut s);
+    cs_high();
+    s[0]
+}
+
 // Never inlined into (paged) callers: the code that runs while the
 // chip is busy must be this resident copy.
 #[inline(never)]
@@ -358,6 +369,12 @@ pub fn erase_sector(addr: u32) -> Result<(), Error> {
     if !addr.is_multiple_of(4096) || !writable(addr, 4096) {
         return Err(Error::Refused);
     }
+    erase_raw(addr)
+}
+
+/// The erase itself; the range check is the caller's.
+#[inline(always)]
+fn erase_raw(addr: u32) -> Result<(), Error> {
     // While the chip erases it cannot be read, so nothing may page-fault
     // meanwhile: interrupts are masked (BASEPRI) and everything this runs is
     // resident (02 §3.2 rule 5; suspend/resume is U-NOR-2).
@@ -379,6 +396,13 @@ pub fn program_page(addr: u32, data: &[u8]) -> Result<(), Error> {
     if len == 0 || len > 256 || (addr & 0xFF) + len > 256 || !writable(addr, len) {
         return Err(Error::Refused);
     }
+    program_raw(addr, data)
+}
+
+/// The program itself (`data` within one page); the range check is the
+/// caller's.
+#[inline(always)]
+fn program_raw(addr: u32, data: &[u8]) -> Result<(), Error> {
     // Copy first: `data` may live in paged rodata, which cannot be read
     // once the chip is busy.
     let mut buf = [0u8; 256];
@@ -437,4 +461,25 @@ pub fn write(addr: u32, data: &[u8], scratch: &mut [u8; 256]) -> Result<(), Erro
         }
     }
     Ok(())
+}
+
+/// Sector 0, the boot record: for `fw/payloads/norwrite0` alone. The
+/// firmware never enables the feature, and the guard of every other write
+/// path refuses the sector as before.
+#[cfg(feature = "sector0")]
+pub mod sector0 {
+    use super::{Error, erase_raw, program_raw};
+
+    /// Erase NOR `0..0x1000`.
+    pub fn erase() -> Result<(), Error> {
+        erase_raw(0)
+    }
+
+    /// Program page `page` (0..16) of sector 0.
+    pub fn program(page: u32, data: &[u8; 256]) -> Result<(), Error> {
+        if page >= 16 {
+            return Err(Error::Refused);
+        }
+        program_raw(page * 256, data)
+    }
 }

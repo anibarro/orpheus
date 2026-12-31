@@ -1,0 +1,21 @@
+[package]
+name = "payload-monitor"
+description = "RAM monitor: keeps the boot ROM's USB link while payloads run (web installer)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "payload-monitor"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+atj2157-pac = { path = "../../../crates/atj2157-pac" }
+orpheus-proto.workspace = true
+payload-rom = { path = "../rom" }
+
+[lints]
+workspace = true

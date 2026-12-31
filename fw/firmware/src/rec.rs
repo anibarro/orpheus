@@ -91,6 +91,7 @@ macro_rules! t {
 }
 
 /// [`t`] as a `&str`.
+#[cfg(not(feature = "voice-rec"))]
 macro_rules! ts {
     ($s:literal) => {
         match core::str::from_utf8(t!($s)) {
@@ -1202,14 +1203,17 @@ struct Late {
 /// What the writer does beside the capture: `now`, and the longest it ran
 /// without a wait since the last half (µs) and what that was. The rest of a
 /// half that comes too late is neither's: interrupts masked, or another task.
+#[cfg(not(feature = "voice-rec"))]
 struct Beside {
     now: core::cell::Cell<&'static str>,
     us: core::cell::Cell<(u32, &'static str)>,
 }
 
 /// The writer, each of its polls timed.
+#[cfg(not(feature = "voice-rec"))]
 struct Timed<'a, F>(F, &'a Beside);
 
+#[cfg(not(feature = "voice-rec"))]
 impl<F: core::future::Future> core::future::Future for Timed<'_, F> {
     type Output = F::Output;
     fn poll(
@@ -1229,6 +1233,7 @@ impl<F: core::future::Future> core::future::Future for Timed<'_, F> {
 }
 
 /// Sound was lost: where the time went (ms), in the log.
+#[cfg(not(feature = "voice-rec"))]
 #[inline(never)]
 fn log_late(frames: u64, l: Late, (us, what): (u32, &'static str), now: &'static str, erases: u32) {
     let mut o = atj2157_hal::log::LineBuf::new();

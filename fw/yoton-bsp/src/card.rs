@@ -60,31 +60,39 @@ fn ended(from: u32, failed: bool) {
     }
 }
 
-/// Developer (`card-trace`): the last operations of 50 ms and more, `[lba |
-/// write << 31, blocks << 16 | ms, end in ms since the start]`, and how many
-/// there were. Only stored here (the card's path calls nothing more for it);
-/// the recorder writes them to the log at its end.
+/// Developer (`card-trace`): the last operations of 65 ms and more, `[lba |
+/// write << 31, blocks, µs, end in µs]`, and how many there were. Only stored
+/// here, as it is (the card's path calls nothing more for it, and the write
+/// path's cluster had 200 B to spare); the recorder writes them to the log at
+/// its end.
 #[cfg(feature = "card-trace")]
-pub static SLOW: [[core::sync::atomic::AtomicU32; 3]; 96] =
-    [const { [const { core::sync::atomic::AtomicU32::new(0) }; 3] }; 96];
-/// See [`SLOW`].
+pub struct Slow {
+    pub n: core::sync::atomic::AtomicU32,
+    pub at: [[core::sync::atomic::AtomicU32; 4]; 64],
+}
+/// See [`Slow`].
 #[cfg(feature = "card-trace")]
-pub static SLOW_N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static SLOW: Slow = Slow {
+    n: core::sync::atomic::AtomicU32::new(0),
+    at: [const { [const { core::sync::atomic::AtomicU32::new(0) }; 4] }; 64],
+};
 
 #[cfg(feature = "card-trace")]
 #[inline(always)]
-fn slow(op: u8, lba: u32, n: usize, t0: u64) {
+fn slow(op: u8, lba: u32, n: usize, t0: u32) {
     use core::sync::atomic::Ordering::Relaxed;
-    let now = atj2157_hal::time::now_us();
-    let took = (now - t0) as u32;
-    if took >= 50_000 {
-        let k = SLOW_N.load(Relaxed);
-        if let Some([a, b, c]) = SLOW.get(k as usize % SLOW.len()) {
+    // Inline: `now_us` is paged, a line more than this path may take.
+    let now = atj2157_hal::time::now_us_raw();
+    let took = now.wrapping_sub(t0);
+    if took >> 16 != 0 {
+        let k = SLOW.n.load(Relaxed);
+        SLOW.n.store(k + 1, Relaxed);
+        if let Some([a, b, c, d]) = SLOW.at.get(k as usize % 64) {
             a.store(lba | (u32::from(op == b'w') << 31), Relaxed);
-            b.store(((n as u32) << 16) | (took / 1000), Relaxed);
-            c.store((now / 1000) as u32, Relaxed);
+            b.store(n as u32, Relaxed);
+            c.store(took, Relaxed);
+            d.store(now, Relaxed);
         }
-        SLOW_N.store(k + 1, Relaxed);
     }
 }
 
@@ -407,7 +415,7 @@ impl BlockDevice for Card {
         let flat = buf.as_flattened_mut();
         if dma_ok(flat.as_ptr(), flat.len()) {
             #[cfg(feature = "card-trace")]
-            let t0 = atj2157_hal::time::now_us();
+            let t0 = atj2157_hal::time::now_us_raw();
             let r = counted(now(), self.sd.read(lba, flat).await);
             #[cfg(feature = "card-trace")]
             slow(b'r', lba, buf.len(), t0);
@@ -428,24 +436,28 @@ impl BlockDevice for Card {
         self.sd.set_late(sd::LATE_WRITES && !spin && LATE.load(core::sync::atomic::Ordering::Relaxed) != 0);
         count_io();
         let flat = buf.as_flattened();
+        // One note for both ways: the write path's cluster has no room for two.
+        #[cfg(feature = "card-trace")]
+        let t0 = atj2157_hal::time::now_us_raw();
+        let mut r = Ok(());
         if dma_ok(flat.as_ptr(), flat.len()) {
-            #[cfg(feature = "card-trace")]
-            let t0 = atj2157_hal::time::now_us();
-            let r = counted(now(), self.sd.write(lba, flat).await);
-            #[cfg(feature = "card-trace")]
-            slow(b'w', lba, buf.len(), t0);
-            return r;
+            r = counted(now(), self.sd.write(lba, flat).await);
+        } else {
+            for (i, s) in buf.iter().enumerate() {
+                #[cfg(not(feature = "card-trace"))]
+                {
+                    self.bounced += 1;
+                }
+                self.bounce.mem.0.copy_from_slice(s);
+                r = counted(now(), self.sd.write(lba + i as u32, &self.bounce.mem.0).await);
+                if r.is_err() {
+                    break;
+                }
+            }
         }
-        for (i, s) in buf.iter().enumerate() {
-            self.bounced += 1;
-            self.bounce.mem.0.copy_from_slice(s);
-            #[cfg(feature = "card-trace")]
-            let t0 = atj2157_hal::time::now_us();
-            counted(now(), self.sd.write(lba + i as u32, &self.bounce.mem.0).await)?;
-            #[cfg(feature = "card-trace")]
-            slow(b'w', lba + i as u32, 1, t0);
-        }
-        Ok(())
+        #[cfg(feature = "card-trace")]
+        slow(b'w', lba, buf.len(), t0);
+        r
     }
 
     #[cfg(feature = "late-write")]

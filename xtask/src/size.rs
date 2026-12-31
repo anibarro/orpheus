@@ -46,7 +46,10 @@ pub fn measure(elf: &PathBuf) -> Result<Sizes> {
         }
         let r = region(sec.address());
         let nobits = matches!(sec.kind(), SectionKind::UninitializedData | SectionKind::UninitializedTls);
-        if r == "sram0" {
+        if sec.name() == Ok(".ovl_uac") {
+            // In memory the pool has anyway (02 §3.8).
+            *s.other.entry("overlay").or_default() += size;
+        } else if r == "sram0" {
             if nobits {
                 // The stack has its own budget (and fills the rest of SRAM0).
                 if sec.name() != Ok(".stack") {

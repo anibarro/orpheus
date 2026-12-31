@@ -3,7 +3,7 @@
 [workspace]
 resolver = "3"
 members = [
-    "payloads/norprog","firmware", "atj2157-hal", "yoton-bsp", "bringup/*", "boot/stage2"]
+    "payloads/monitor", "payloads/norprog", "payloads/norread", "payloads/norwrite", "payloads/norwrite0", "payloads/ramtest", "payloads/rom", "firmware", "atj2157-hal", "yoton-bsp", "bringup/*", "boot/stage1", "boot/stage2"]
 
 [workspace.package]
 version = "0.1.0"
@@ -48,6 +48,9 @@ codegen-units = 1
 panic = "abort"
 debug = 2
 overflow-checks = false
+
+[profile.release.package.stage1]
+opt-level = "z"
 
 [profile.release.package.stage2]
 opt-level = "z"
@@ -104,6 +107,11 @@ opt-level = "s"
 
 [profile.release.package.orpheus-tts]
 opt-level = "s"
+
+# In a bank with room; at "z" a PNG of 2.3 megapixels took 26 s, 40 % of it
+# in closures called for every sample (profile of 2026-12-30).
+[profile.release.package.orpheus-img]
+opt-level = 2
 
 # "s": per accelerometer sample.
 [profile.release.package.orpheus-steps]

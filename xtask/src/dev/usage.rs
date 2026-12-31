@@ -47,7 +47,7 @@ pub const USAGES: &[Usage] = &[
     u("stats", (0, 0), &["irq"], &[]),
     u("put", (2, 2), &["outside-orpheus"], &[]),
     u("demo-card", (0, 0), &["outside-orpheus"], &["dir"]),
-    u("suite", (0, MANY), &["list", "update-expected", "sim", "setup", "no-reboot"], &[]),
+    u("suite", (0, MANY), &["list", "update-expected", "sim", "setup", "with-sound", "no-reboot"], &[]),
     u(
         "fuzz-ui",
         (0, 0),
@@ -75,6 +75,7 @@ pub const USAGES: &[Usage] = &[
     u("update", (1, 1), &["no-reboot"], &["stop-after"]),
     u("slots", (0, 0), &["stay"], &[]),
     u("switch-slot", (0, 0), &[], &[]),
+    u("install-boot", (0, 0), &["i-have-a-backup"], &[]),
     u("install-stage2", (0, 0), &[], &[]),
     u("install-full", (0, 1), &["i-have-a-backup"], &[]),
     u("stage2-ramtest", (0, 0), &["adfu"], &[]),

@@ -29,7 +29,7 @@ pub mod history;
 pub mod trace;
 
 pub use detector::{Detector, Sensitivity};
-pub use history::{Day, History};
+pub use history::History;
 
 /// Counts per g at ± 2 g (fm-i2c-imu.md §3.3).
 pub const COUNTS_PER_G: i32 = 1024;

@@ -58,6 +58,7 @@ struct BulkPipe {
 /// A device opened through `nusb`, with interface 0's bulk endpoints when
 /// asked for (ADFU).
 pub struct Nusb {
+    id: nusb::DeviceId,
     dev: nusb::Device,
     bulk: Option<BulkPipe>,
     t0: Instant,
@@ -78,7 +79,7 @@ fn open_device(info: &DeviceInfo) -> Result<nusb::Device> {
 impl Nusb {
     /// Open for control transfers only (the developer channel).
     pub fn control(info: &DeviceInfo) -> Result<Self> {
-        Ok(Self { dev: open_device(info)?, bulk: None, t0: Instant::now() })
+        Ok(Self { id: info.id(), dev: open_device(info)?, bulk: None, t0: Instant::now() })
     }
 
     /// Open and claim interface 0 with its bulk endpoints (ADFU, ymon).
@@ -104,7 +105,12 @@ impl Nusb {
             .endpoint::<Bulk, Out>(ep_out_addr.ok_or_else(|| anyhow!("no bulk OUT endpoint"))?)
             .context("open bulk OUT")?;
         let mps = ep_in.max_packet_size();
-        Ok(Self { dev, bulk: Some(BulkPipe { _iface: iface, ep_out, ep_in, mps }), t0: Instant::now() })
+        Ok(Self {
+            id: info.id(),
+            dev,
+            bulk: Some(BulkPipe { _iface: iface, ep_out, ep_in, mps }),
+            t0: Instant::now(),
+        })
     }
 
     fn pipe(&mut self) -> Result<&mut BulkPipe> {
@@ -186,6 +192,28 @@ impl Transport for Nusb {
 
     async fn sleep_ms(&mut self, ms: u32) {
         std::thread::sleep(Duration::from_millis(u64::from(ms)));
+    }
+
+    /// The boot ROM's recovery mode only.
+    async fn reattach(&mut self) -> Result<()> {
+        // The interface is given up first: the old device is on its way out.
+        self.bulk = None;
+        let t0 = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            if let Some(info) = find(ADFU_VID, ADFU_PID)
+                // The same device still there long after: ask it.
+                && (info.id() != self.id || t0.elapsed() > Duration::from_secs(6))
+            {
+                // The ROM needs a moment after enumeration before it answers.
+                std::thread::sleep(Duration::from_millis(300));
+                *self = Self::bulk(&info)?;
+                return Ok(());
+            }
+            if t0.elapsed() > Duration::from_secs(25) {
+                bail!("the player did not come back on USB");
+            }
+        }
     }
 
     fn now_ms(&self) -> u64 {
@@ -383,7 +411,7 @@ impl DevChannel {
     /// cannot overlap). A short-lived copy of the handle bridges the two.
     fn with<R>(&self, f: impl FnOnce(&mut DevLink<Nusb>) -> R) -> R {
         let mut l = DevLink {
-            t: Nusb { dev: self.link.t.dev.clone(), bulk: None, t0: self.link.t.t0 },
+            t: Nusb { id: self.link.t.id, dev: self.link.t.dev.clone(), bulk: None, t0: self.link.t.t0 },
             chunk: self.link.chunk,
         };
         f(&mut l)
@@ -414,7 +442,7 @@ pub mod nor {
     /// Read NOR bytes (raw). Returns data and the JEDEC id.
     pub fn read(d: &mut Adfu, addr: u32, len: usize) -> Result<(Vec<u8>, u32)> {
         let nordump = read_file(&payload_path("nordump.bin"))?;
-        block_on(proto::read(&mut d.link, &nordump, addr, len, &mut |_, _, _| {}))
+        block_on(proto::ymon_read(&mut d.link, &nordump, addr, len, &mut |_, _, _| {}))
     }
 
     fn logger<'a>(log: &'a mut dyn FnMut(&str)) -> impl FnMut(&str, u64, u64) + 'a {
@@ -434,7 +462,7 @@ pub mod nor {
             anyhow::bail!("refusing NOR write outside 0x762000..0x7E0000: {addr:#x}+{:#x}", data.len());
         }
         let (ymon, nordump, norprog, _) = payloads(read_file(&payload_path("norprog.bin"))?, false)?;
-        let p = Payloads { ymon: &ymon, nordump: &nordump, norprog: &norprog, norprog0: None };
+        let p = Payloads::Ymon { ymon: &ymon, nordump: &nordump, norprog: &norprog, norprog0: None };
         block_on(proto::write_dual(&mut d.link, &p, addr, data, &mut logger(log)))?;
         log(&format!("wrote and verified {} bytes at {addr:#x}", data.len()));
         Ok(())
@@ -450,7 +478,7 @@ pub mod nor {
         log: &mut dyn FnMut(&str),
     ) -> Result<()> {
         let (ymon, nordump, norprog, _) = payloads(payload.to_vec(), false)?;
-        let p = Payloads { ymon: &ymon, nordump: &nordump, norprog: &norprog, norprog0: None };
+        let p = Payloads::Ymon { ymon: &ymon, nordump: &nordump, norprog: &norprog, norprog0: None };
         block_on(proto::write_full(&mut d.link, &p, addr, data, &mut logger(log)))?;
         log(&format!("wrote and verified {} bytes at {addr:#x}", data.len()));
         Ok(())
@@ -465,7 +493,7 @@ pub mod nor {
         log: &mut dyn FnMut(&str),
     ) -> Result<()> {
         let (ymon, nordump, norprog, _) = payloads(payload.to_vec(), false)?;
-        let p = Payloads { ymon: &ymon, nordump: &nordump, norprog: &norprog, norprog0: None };
+        let p = Payloads::Ymon { ymon: &ymon, nordump: &nordump, norprog: &norprog, norprog0: None };
         let n = block_on(proto::erase_full(&mut d.link, &p, addr, len, &mut logger(log)))?;
         log(&format!("erased {n} sectors in {addr:#x}+{len:#x}"));
         Ok(())
@@ -478,7 +506,7 @@ pub mod nor {
         let permit =
             Sector0Permit::new(backup, true).ok_or_else(|| anyhow::anyhow!("no whole-chip backup"))?;
         let (ymon, nordump, norprog, p0) = payloads(Vec::new(), true)?;
-        let p = Payloads { ymon: &ymon, nordump: &nordump, norprog: &norprog, norprog0: p0.as_deref() };
+        let p = Payloads::Ymon { ymon: &ymon, nordump: &nordump, norprog: &norprog, norprog0: p0.as_deref() };
         block_on(proto::write_sector0(&mut d.link, &p, data, &permit, &mut logger(log)))
     }
 }

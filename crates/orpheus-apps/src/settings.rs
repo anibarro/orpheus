@@ -247,6 +247,17 @@ pub const OUTPUT: &[Choice] = ch![S(Str::Headphones), S(Str::AppBluetooth)];
 ///   stored FM radio reads as Microphone.
 pub const RETIRED: &[u16] = &[0x0301, 0x0C07, 0x030B, 0x0801];
 
+/// Settings stored under their own key until 2026-12-30 and in a word's bits
+/// since (GAPS-1: with every feature the store's index had fewer than
+/// [`MIN_FREE_STORE_KEYS`] free). At the start a record an older firmware
+/// left is read once ([`SettingsCache::load_moved`]), its word written and
+/// the record removed, as the [`RETIRED`] ones are. An older firmware
+/// started after that shows these settings' defaults.
+pub const MOVED: &[u16] = &[
+    0x0802, 0x0803, 0x0804, 0x0806, 0x0807, 0x0808, 0x080B, 0x0809, 0x0D31, 0x0D32, 0x0D34, 0x0D35, 0x0D37,
+    0x0D38, 0x0D3A, 0x0D3B,
+];
+
 /// Now Playing › Speed (0x0206): the choices, percent.
 pub const SPEEDS: [u16; 8] = [50, 75, 90, 100, 110, 125, 150, 200];
 
@@ -278,8 +289,10 @@ pub const BT_LAST_KEY: u16 = 0x06F0;
 
 /// Store keys the firmware keeps beside the stored settings: the
 /// Bluetooth address, the radio presets ([`orpheus_fm::presets::STORE_KEY`]),
-/// what apps keep ([`crate::kept::KEYS`]) and the [`RETIRED`] keys an older firmware may have left.
-pub const OTHER_STORE_KEYS: usize = 2 + crate::kept::KEYS.len() + RETIRED.len();
+/// what apps keep ([`crate::kept::KEYS`]). What an older firmware left
+/// ([`RETIRED`], [`MOVED`]) is removed at the start, and the store gives a
+/// removed key's place away when it needs one.
+pub const OTHER_STORE_KEYS: usize = 2 + crate::kept::KEYS.len();
 
 /// Store keys in use at most: every stored setting and the others.
 pub const STORE_KEYS: usize = STORED + OTHER_STORE_KEYS;
@@ -407,6 +420,13 @@ pub mod id {
     /// The two seconds before the start (AU-13c).
     #[cfg(feature = "voice-rec")]
     pub const REC_PRE: SettingId = SettingId(0x080B);
+    /// The word the alarms' sound is packed into.
+    pub const ALARM_WORD: SettingId = SettingId(0x0D3C);
+    /// How loud the alarms and the timer are ([`crate::tools::LOUDNESS`]).
+    pub const ALARM_VOLUME: SettingId = SettingId(0x0D45);
+    pub const ALARM_RISING: SettingId = SettingId(0x0D46);
+    /// What alarm `i` plays (`ALARM_SOUND0 + i`): [`super::ALARM_SOUNDS`].
+    pub const ALARM_SOUND0: SettingId = SettingId(0x0D48);
     /// Alarm `i` (05 §7.8, UI-5d): `ALARM0 + 3i` minutes after midnight,
     /// `+ 1` repeat days (bit 0 Monday … bit 6 Sunday, 0 once), `+ 2` on.
     pub const ALARM0: SettingId = SettingId(0x0D30);
@@ -616,21 +636,23 @@ const RECORDING: &[Setting] = &[
     // by the Radio app's tape; the Recorder records the microphone.
     // The formats built (AU-13); MP3 and Opus are not.
     #[cfg(not(feature = "voice-rec"))]
-    c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC")], 0),
+    c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC")], 0).packed(0x0D52, 0, 2),
     #[cfg(feature = "voice-rec")]
-    c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC"), Lit("Speex")], 0),
-    c(0x0803, Str::Quality, ch![S(Str::QVoice), S(Str::QStandard), S(Str::QHigh)], 1),
-    c(0x0804, Str::GainMode, ch![S(Str::Manual), S(Str::Auto)], 1),
+    c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC"), Lit("Speex")], 0)
+        .packed(0x0D52, 0, 2),
+    c(0x0803, Str::Quality, ch![S(Str::QVoice), S(Str::QStandard), S(Str::QHigh)], 1).packed(0x0D52, 2, 2),
+    c(0x0804, Str::GainMode, ch![S(Str::Manual), S(Str::Auto)], 1).packed(0x0D52, 4, 1),
     r(0x080A, Str::InputGain, -12, 12, 1, Unit::Db, 0),
-    c(0x0806, Str::VoiceActivation, ch![S(Str::Off), Lit("−50 dB"), Lit("−40 dB"), Lit("−30 dB")], 0),
-    c(0x0807, Str::AutoSplit, ch![S(Str::Off), Mins(15), Mins(30), Mins(60)], 0),
+    c(0x0806, Str::VoiceActivation, ch![S(Str::Off), Lit("−50 dB"), Lit("−40 dB"), Lit("−30 dB")], 0)
+        .packed(0x0D52, 5, 2),
+    c(0x0807, Str::AutoSplit, ch![S(Str::Off), Mins(15), Mins(30), Mins(60)], 0).packed(0x0D52, 7, 2),
     // Without the feature it would do nothing (before AU-13c it was shown
     // all the same).
     #[cfg(feature = "voice-rec")]
-    t(0x0808, Str::Monitor, 0),
+    t(0x0808, Str::Monitor, 0).packed(0x0D52, 9, 1),
     #[cfg(feature = "voice-rec")]
-    t(0x080B, Str::PreRecord, 0),
-    t(0x0809, Str::LowCut, 0),
+    t(0x080B, Str::PreRecord, 0).packed(0x0D52, 10, 1),
+    t(0x0809, Str::LowCut, 0).packed(0x0D52, 11, 1),
     i(0x0805, Str::Folder, Info::RecFolder),
 ];
 
@@ -773,6 +795,13 @@ pub const STEP_BACKGROUND: &[Choice] = ch![S(Str::Off), S(Str::WhileOn)];
 /// Steps › Sensitivity.
 pub const STEP_SENSITIVITY: &[Choice] = ch![S(Str::Low), S(Str::Medium), S(Str::High)];
 
+/// Alarm › Alarm volume: as the player ([`crate::tools::loudness`]), or a
+/// step of the player's volume.
+pub const ALARM_VOLUMES: &[Choice] =
+    ch![S(Str::AlarmAsPlayer), Lit("10"), Lit("15"), Lit("20"), Lit("25"), Lit("30")];
+/// Alarm › Sound: the music where it stopped, the radio's last station.
+pub const ALARM_SOUNDS: &[Choice] = ch![S(Str::AlarmBeep), S(Str::AppMusic), S(Str::AppRadio)];
+
 /// Settings that belong to apps rather than to a Settings group (stored
 /// like the others; edited in the apps).
 pub const APP_ITEMS: &[Setting] = &[
@@ -794,6 +823,8 @@ pub const APP_ITEMS: &[Setting] = &[
     r(0x0D50, Str::AppRadio, 6500, 10800, 5, Unit::None, 8750),
     // The radio tape's settings, packed (UI-5e).
     r(0x0D51, Str::TapeSettingsDots, i16::MIN, i16::MAX, 1, Unit::None, TAPE_WORD_DEFAULT),
+    // The Recorder's small settings (GAPS-1, 2026-12-30): Standard, Auto.
+    r(0x0D52, Str::GRecording, i16::MIN, i16::MAX, 1, Unit::None, 1 << 2 | 1 << 4),
     // Steps (UI-5c).
     r(0x0D20, Str::DailyGoal, 1000, 30000, 500, Unit::None, 10000),
     r(0x0D21, Str::StrideLength, 30, 150, 1, Unit::Cm, 70),
@@ -803,17 +834,28 @@ pub const APP_ITEMS: &[Setting] = &[
     c(0x0D25, Str::Sensitivity, STEP_SENSITIVITY, 1),
     // Alarms (UI-5d): time (minutes), repeat days, on.
     r(0x0D30, Str::TabAlarm, 0, 1439, 1, Unit::None, 7 * 60),
-    r(0x0D31, Str::RepeatDays, 0, 127, 1, Unit::None, 0x1F),
-    t(0x0D32, Str::TabAlarm, 0),
+    r(0x0D31, Str::RepeatDays, 0, 127, 1, Unit::None, 0x1F).packed(0x0D3D, 0, 7),
+    t(0x0D32, Str::TabAlarm, 0).packed(0x0D3D, 7, 1),
     r(0x0D33, Str::TabAlarm, 0, 1439, 1, Unit::None, 7 * 60 + 30),
-    r(0x0D34, Str::RepeatDays, 0, 127, 1, Unit::None, 0x1F),
-    t(0x0D35, Str::TabAlarm, 0),
+    r(0x0D34, Str::RepeatDays, 0, 127, 1, Unit::None, 0x1F).packed(0x0D3D, 8, 7),
+    t(0x0D35, Str::TabAlarm, 0).packed(0x0D3D, 15, 1),
     r(0x0D36, Str::TabAlarm, 0, 1439, 1, Unit::None, 9 * 60),
-    r(0x0D37, Str::RepeatDays, 0, 127, 1, Unit::None, 0x60),
-    t(0x0D38, Str::TabAlarm, 0),
+    r(0x0D37, Str::RepeatDays, 0, 127, 1, Unit::None, 0x60).packed(0x0D3E, 0, 7),
+    t(0x0D38, Str::TabAlarm, 0).packed(0x0D3E, 7, 1),
     r(0x0D39, Str::TabAlarm, 0, 1439, 1, Unit::None, 12 * 60),
-    r(0x0D3A, Str::RepeatDays, 0, 127, 1, Unit::None, 0),
-    t(0x0D3B, Str::TabAlarm, 0),
+    r(0x0D3A, Str::RepeatDays, 0, 127, 1, Unit::None, 0).packed(0x0D3E, 8, 7),
+    t(0x0D3B, Str::TabAlarm, 0).packed(0x0D3E, 15, 1),
+    // Two alarms' days and on (GAPS-1, 2026-12-30: eight store keys before).
+    r(0x0D3D, Str::RepeatDays, i16::MIN, i16::MAX, 1, Unit::None, 0x1F1F),
+    r(0x0D3E, Str::RepeatDays, i16::MIN, i16::MAX, 1, Unit::None, 0x0060),
+    // Their sound (GAPS-1).
+    r(0x0D3C, Str::AlarmVolume, 0, i16::MAX, 1, Unit::None, 0),
+    c(0x0D45, Str::AlarmVolume, ALARM_VOLUMES, 0).packed(0x0D3C, 0, 3),
+    t(0x0D46, Str::AlarmRising, 0).packed(0x0D3C, 3, 1),
+    c(0x0D48, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 4, 2),
+    c(0x0D49, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 6, 2),
+    c(0x0D4A, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 8, 2),
+    c(0x0D4B, Str::GSound, ALARM_SOUNDS, 0).packed(0x0D3C, 10, 2),
     // Timer presets (UI-5d): seconds, newest first.
     r(0x0D40, Str::TabTimer, 0, 32400, 1, Unit::None, 60),
     r(0x0D41, Str::TabTimer, 0, 32400, 1, Unit::None, 180),
@@ -1019,9 +1061,8 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 /// `seq`, the screen reader's speech rate and word with `screen-reader`,
 /// the signal generator's with `jack`, the IR remote's with `ir`, the USB
 /// sound card's word with `sound-card`, Pictures' view with `photos`, the
-/// presenter remote's four with `remote`, the recorder's two with
-/// `voice-rec`).
-pub const STORED: usize = 98
+/// presenter remote's four with `remote`).
+pub const STORED: usize = 88
     + PHOTOS_STORED
     + GAMES_STORED
     + BOOKS_STORED
@@ -1030,10 +1071,7 @@ pub const STORED: usize = 98
     + JACK_STORED
     + IR_STORED
     + CARD_STORED
-    + REMOTE_STORED
-    + VOICE_STORED;
-/// Pre-record and the monitor.
-const VOICE_STORED: usize = if cfg!(feature = "voice-rec") { 2 } else { 0 };
+    + REMOTE_STORED;
 /// Pictures › Thumbnails.
 const PHOTOS_STORED: usize = cfg!(feature = "photos") as usize;
 #[cfg(feature = "remote")]
@@ -1269,6 +1307,16 @@ impl SettingsCache {
             && let Some(slot) = self.vals.get_mut(i)
         {
             *slot = v;
+        }
+    }
+
+    /// Take the record an older firmware left under one of [`MOVED`]: after
+    /// every [`Self::load`], so that it wins over the word (it is there only
+    /// if that firmware ran last). The word is then dirty.
+    pub fn load_moved(&mut self, key: u16, bytes: &[u8]) {
+        let id = SettingId(key);
+        if let Some(v) = decode(id, bytes) {
+            self.set(id, v);
         }
     }
 
@@ -1539,8 +1587,12 @@ mod tests {
 
         let presets = [0x5Au8; orpheus_fm::presets::BYTES];
         let mut s = block_on(Store::<Ram, 4>::mount(Ram(std::vec![0xFF; 4 * SECTOR as usize]))).unwrap();
-        for &k in RETIRED {
+        // What an older firmware left, and what the start does with it.
+        for &k in RETIRED.iter().chain(MOVED) {
             block_on(s.set(k, &encode(10))).unwrap();
+        }
+        for &k in RETIRED.iter().chain(MOVED) {
+            block_on(s.remove(k)).unwrap();
         }
         let mut c = SettingsCache::new();
         c.reset();
@@ -1555,8 +1607,8 @@ mod tests {
         for k in crate::kept::KEYS {
             block_on(s.set(k, kept.raw(k))).unwrap();
         }
-        assert_eq!(s.indexed(), STORE_KEYS);
-        assert!(MAX_KEYS - s.indexed() >= MIN_FREE_STORE_KEYS);
+        assert_eq!(s.keys().count(), STORE_KEYS);
+        assert!(MAX_KEYS - s.keys().count() >= MIN_FREE_STORE_KEYS);
 
         // The free keys are usable: new settings, then every value and the
         // presets rewritten through several compactions.
@@ -1588,6 +1640,36 @@ mod tests {
         assert_eq!(get(&mut s, BT_LAST_KEY), Some(std::vec![1, 2, 3, 4, 5, 6]));
         assert_eq!(get(&mut s, orpheus_fm::presets::STORE_KEY).map(|v| v.len()), Some(presets.len() - 5));
         assert_eq!(s.indexed(), STORE_KEYS + MIN_FREE_STORE_KEYS);
+    }
+
+    /// GAPS-1 (2026-12-30): what an older firmware stored under a key of its
+    /// own arrives in the word, wins over an older word, and is written with
+    /// it; nothing else is.
+    #[test]
+    fn a_setting_moved_into_a_word_keeps_its_value() {
+        for &k in MOVED {
+            let id = SettingId(k);
+            let Some(d) = def(id) else { continue };
+            let (word, ..) = d.pack.expect("in a word");
+            assert_eq!(SettingsCache::new().get(id), d.default, "{k:#06x}: the word's default");
+            let up = d.step(d.default, 1);
+            let v = if up == d.default { d.step(d.default, -1) } else { up };
+            assert_ne!(v, d.default, "{k:#06x}");
+            let mut c = SettingsCache::new();
+            c.load(k, &encode(v));
+            assert_eq!(c.get(id), d.default, "{k:#06x}: not in the first pass");
+            c.load(word.0, &encode(def(word).unwrap().default));
+            c.load_moved(k, &encode(v));
+            assert_eq!(c.get(id), v, "{k:#06x}");
+            for &o in MOVED.iter().filter(|&&o| o != k) {
+                let o = SettingId(o);
+                assert_eq!(c.get(o), SettingsCache::new().get(o), "{:#06x} by {k:#06x}", o.0);
+            }
+            assert_eq!(c.take_dirty().map(|(k, _)| k).collect::<Vec<_>>(), [word.0]);
+            let mut c = SettingsCache::new();
+            c.load_moved(k, &encode(999));
+            assert_eq!(c.get(id), d.default, "{k:#06x}: out of range");
+        }
     }
 
     /// The cache's write marks cover every stored item, however many
@@ -1759,6 +1841,27 @@ mod tests {
         }
         assert!(!c.set(SettingId(0x0801), 1), "nothing to set");
         assert_eq!(c.take_dirty().count(), 0, "a stored Source is skipped");
+    }
+
+    /// GAPS-1: the alarms' sound lives in bits of one word: every value of
+    /// each keeps the others.
+    #[test]
+    fn alarm_sound_packed() {
+        let word = id::ALARM_WORD;
+        let all: Vec<&Setting> = super::all().filter(|s| s.pack.is_some_and(|(w, ..)| w == word)).collect();
+        assert_eq!(all.len(), 6);
+        let mut c = SettingsCache::new();
+        for (i, s) in all.iter().enumerate() {
+            assert_eq!(c.get(s.id), 0);
+            for v in [1, 2, 5].into_iter().filter(|&v| s.validate(v) == v) {
+                assert!(c.set(s.id, v));
+                for (j, o) in all.iter().enumerate().filter(|(j, _)| *j != i) {
+                    assert_eq!(c.get(o.id), i16::from(j < i), "{:#06x}", o.id.0);
+                }
+            }
+            c.set(s.id, 1);
+        }
+        assert!(c.take_dirty().all(|(k, _)| k == word.0), "one word is stored");
     }
 
     /// UI-5e: the tape's settings live in bits of the word 0x0D51 (Buffer

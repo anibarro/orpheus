@@ -210,6 +210,24 @@ pub fn tap(p: &mut dyn Player, k: Key) -> Result<()> {
     Ok(())
 }
 
+/// The player's own volume to 0 with its keys, for a run on headphones that
+/// may be on somebody's ears (`vol 0` sets the DAC only, until something sets
+/// the volume again); read back, or an error. Only in the settings test
+/// session: the restart at the end brings the stored volume back.
+pub fn hush(p: &mut dyn Player) -> Result<()> {
+    let re = regex::Regex::new("^fm status")?;
+    for n in 0..40 {
+        if command(p, "fm status", Some(&re), 3000)?.contains(" vol=0 ") {
+            // The volume's overlay goes first.
+            p.sleep(if n > 0 { 2500 } else { 0 });
+            return Ok(());
+        }
+        tap(p, Key::VolDown)?;
+        p.sleep(150);
+    }
+    bail!("the volume did not go to 0: no silent run (--with-sound for the other)")
+}
+
 pub fn hold(p: &mut dyn Player, k: Key, ms: u64) -> Result<()> {
     p.key(k, true)?;
     p.sleep(ms);
@@ -681,6 +699,9 @@ impl Player for SimPlayer {
             // AQ-0b (journey `dac_pace`): the DAC DMA's pace, exact in the
             // simulator.
             "dac rate" => "rate us=8000000 frames=352800 hz=44100".into(),
+            // AU-14b (journey `pictures`): what the player says when its page
+            // of thumbnails is whole (the simulator's grid has another way).
+            "pics status" => "pics: shown=1 none=0 waiting=0".into(),
             // AU-13b (journey `fm_level`): the radio and the recorder's
             // meters as the player answers with a station at −6 dBFS peak.
             "fm off" => "fm off: phase=off khz=104700 rssi=0".into(),

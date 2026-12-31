@@ -286,12 +286,6 @@ impl Inflate {
         }
     }
 
-    /// Bytes made in all.
-    #[must_use]
-    pub fn total(&self) -> u32 {
-        self.total
-    }
-
     /// The last call's `made` bytes, in the window (two pieces when they
     /// wrap around its end).
     #[must_use]

@@ -7,6 +7,7 @@ mod bluetooth;
 mod books;
 #[cfg(feature = "bricks")]
 mod bricks;
+mod checks;
 mod clocks;
 mod drive;
 mod edit;
@@ -48,6 +49,7 @@ pub use auth::AuthScreen;
 pub use bluetooth::{BluetoothScreen, BtConnectScreen, BtView, bt_kind_icon, connect_arg, phase_label};
 #[cfg(feature = "books")]
 pub use books::{BookList, BookListScreen, GotoScreen, ReaderScreen};
+use checks::CheckScreen;
 pub use clocks::{
     AlarmDaysScreen, AlertScreen, PICK_ALARM, PICK_TIMER, ToolsScreen, push_days, push_hm, push_hms,
     push_lap, push_stopwatch,
@@ -296,6 +298,8 @@ pub const REMOTE_KEYS: ScreenId = ScreenId(97);
 /// What one of them presses. Arg: its number.
 #[cfg(feature = "remote")]
 pub const REMOTE_KEY: ScreenId = ScreenId(98);
+/// The checks of System › Diagnostics. Arg: [`checks::KEYS`] and so on.
+pub const CHECKS: ScreenId = ScreenId(100);
 /// A name typed on the player ([`crate::names`]).
 #[cfg(feature = "names")]
 pub const NAME_ENTRY: ScreenId = ScreenId(99);
@@ -392,6 +396,7 @@ pub enum AppScreen {
     Recorder(RecorderScreen),
     Drive(UsbDriveScreen),
     Update(UpdateScreen),
+    Checks(CheckScreen),
     #[cfg(feature = "games")]
     GameList(GameListScreen),
     #[cfg(feature = "games")]
@@ -470,6 +475,7 @@ macro_rules! each {
             AppScreen::Recorder($s) => $e,
             AppScreen::Drive($s) => $e,
             AppScreen::Update($s) => $e,
+            AppScreen::Checks($s) => $e,
             #[cfg(feature = "games")]
             AppScreen::GameList($s) => $e,
             #[cfg(feature = "games")]
@@ -674,6 +680,7 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             DRIVE_OPTIONS => AppScreen::Drive(UsbDriveScreen::new(DriveView::Options)),
             DRIVE_STATUS => AppScreen::Drive(UsbDriveScreen::new(DriveView::Status)),
             UPDATE => AppScreen::Update(UpdateScreen::default()),
+            CHECKS => AppScreen::Checks(CheckScreen::default()),
             #[cfg(feature = "games")]
             GAMES => AppScreen::GameList(GameListScreen::new(GameList::Games)),
             #[cfg(feature = "games")]
@@ -801,6 +808,7 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::Recorder(_) => RECORDER,
             AppScreen::Drive(d) => d.screen_id(),
             AppScreen::Update(_) => UPDATE,
+            AppScreen::Checks(_) => CHECKS,
             #[cfg(feature = "games")]
             AppScreen::GameList(l) => l.screen_id(),
             #[cfg(feature = "games")]
@@ -887,6 +895,7 @@ impl<S: Services + ?Sized> ScreenSet<S> for AppScreen {
             AppScreen::Recorder(_) => "Recorder",
             AppScreen::Drive(d) => d.name(),
             AppScreen::Update(_) => "UpdateFirmware",
+            AppScreen::Checks(_) => "Checks",
             #[cfg(feature = "games")]
             AppScreen::GameList(l) => l.name(),
             #[cfg(feature = "games")]

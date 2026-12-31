@@ -198,6 +198,12 @@ fn full_index_before_full_sector() {
     want.insert(BT, vec![9; 6]);
     assert_eq!(s.indexed(), MAX_KEYS);
     assert_eq!(block_on(s.set(0x7000, &[1, 2])), Err(Error::TooManyKeys));
+    // A removed key's place is another's at once (GAPS-1, 2026-12-30: it
+    // was held until the sector was full).
+    block_on(s.remove(0x0100)).unwrap();
+    block_on(s.set(0x7000, &[1, 2])).unwrap();
+    block_on(s.remove(0x7000)).unwrap();
+    block_on(s.set(0x0100, &0u16.to_le_bytes())).unwrap();
     let big = 0x0107;
     let mut seed = 7u32;
     for i in 0..2000u32 {

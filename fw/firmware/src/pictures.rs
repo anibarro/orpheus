@@ -62,13 +62,17 @@ pub struct ArtRef {
 
 // ------------------------------------------------------------ jobs
 
-/// A job while a track is loaded: album art from the cache, or `Busy`.
+/// A job while a track is loaded: album art or a picture from the caches, or
+/// `Busy`.
 pub async fn serve_playing(vol: &mut Vol, srv: &Server, j: &PicJob) {
     if !media::picture_start(j) {
         return;
     }
     let st = match j.req.src {
+        #[cfg(not(feature = "photos"))]
         PicSource::File(_) => PicState::Busy,
+        #[cfg(feature = "photos")]
+        PicSource::File(f) => crate::photos::view(vol, j, f).await,
         #[cfg(feature = "photos")]
         PicSource::Thumbs { first, need } => crate::photos::thumbs(vol, j, first, need).await,
         #[cfg(feature = "photos")]

@@ -463,8 +463,11 @@ pub const JOIN_HOLD_MS: u32 = 1_000;
 
 /// The floor `f` with a track's change near: a track plays at `pos_ms` of
 /// `len_ms` (0: not known, then only its start counts; the hand-over itself
-/// raises the clock in any case). From the position alone, so a seek, a
-/// skip and a pause need nothing of their own.
+/// raises the clock in any case). Not known are Vorbis, Opus and Speex, an
+/// MP3 without Xing or VBRI, ADTS: these are at the level they had until the
+/// hand-over (measured 2026-12-30, Vorbis: 20 of 20 joins without a gap, 2
+/// to 3 ms of sound left in every second one). From the position alone, so a
+/// seek, a skip and a pause need nothing of their own.
 #[must_use]
 pub const fn with_join(f: u8, pos_ms: u32, len_ms: u32) -> u8 {
     let near_end = len_ms != 0 && len_ms.saturating_sub(pos_ms) <= JOIN_LEAD_MS;

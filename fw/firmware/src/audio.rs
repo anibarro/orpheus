@@ -856,8 +856,9 @@ const LOUD_OVER_US: u32 = chore::MARGIN_US / 5;
 
 /// A chore piece took longer than its budget, or ran starved (its need fit
 /// no headroom for `chore::STARVE_US`): `chore: serve:picture 31/22 ms
-/// u31 +0` (took / budget, the longest unsplittable stretch, lines not
-/// logged since the last). At most one line a second, except a starved
+/// u31 +0 @7012` (took / budget, the longest unsplittable stretch, lines not
+/// logged since the last, ms since the start: the soak shows the log's last
+/// lines beside a finding, however old they are). At most one line a second, except a starved
 /// piece or one over by [`LOUD_OVER_US`] or more.
 #[inline(never)]
 fn chore_log(kind: usize, s: Spent, starved: bool) {
@@ -881,7 +882,9 @@ fn chore_log(kind: usize, s: Spent, starved: bool) {
         .push_str(" ms u")
         .push_u32(s.unit / 1000)
         .push_str(" +")
-        .push_u32(CHORE_QUIET.swap(0, Ordering::Relaxed));
+        .push_u32(CHORE_QUIET.swap(0, Ordering::Relaxed))
+        .push_str(" @")
+        .push_u32(now);
     l.emit();
 }
 
@@ -1287,7 +1290,7 @@ static HEAD_QUIET: AtomicU32 = AtomicU32::new(0);
 /// counted, the last decoder call, the loop's breadcrumb ([`mark`]) and the
 /// looks with negative headroom not logged since the last line:
 /// `pcm: head -817 ub=serve:picture:55ms blk w=… f=… p=… at=… n=2 dec=6ms
-/// mk=0 +0`.
+/// mk=0 +0 @393120` (the last: ms since the start).
 #[inline(never)]
 fn head_log(l: Look, r: Reading, b: &Book, by: By) {
     let now = ((time::now_us() / 1000) as u32).max(1);
@@ -1328,7 +1331,9 @@ fn head_log(l: Look, r: Reading, b: &Book, by: By) {
     .push_str("ms mk=")
     .push_u32(WHERE.load(Ordering::Relaxed))
     .push_str(" +")
-    .push_u32(HEAD_QUIET.swap(0, Ordering::Relaxed));
+    .push_u32(HEAD_QUIET.swap(0, Ordering::Relaxed))
+    .push_str(" @")
+    .push_u32(now);
     s.emit();
 }
 

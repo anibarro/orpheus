@@ -784,6 +784,7 @@ dev: wait:1000
 
 [[journey]]
 name = "fm_level"
+heard = true
 about = "AU-13b: the FM capture's level. The Radio app plays its stored station (opened, then Back: the radio goes on; not tuned, the station is a stored setting), the recorder's meters without a file (`rec meter fm`) for ≈ 8 s: peaks between −1 and −15 dBFS (a station's are ≈ −6, no station's noise ≈ −23) and no clip at every look. Before AU-13b the vendor's front end (AUX1 6 kΩ, preamp index 10, digital 25) held the meters at 0 dBFS with clip=1 at every volume. Needs the earphones in (the antenna), a station on the stored frequency and a volume above 0"
 script = """
 expect-screen:Home shot:home

@@ -924,8 +924,13 @@ Host side in `xtask/src/dev/` (`script.rs`, `player.rs`, `mask.rs`,
   because of it.
 
 **`cargo xtask dev suite [NAME…] [--list] [--update-expected] [--setup]
-[--sim] [--no-reboot]`**
+[--sim] [--with-sound] [--no-reboot]`**
 
+* On the player the suite is **silent** unless `--with-sound` is given, as
+  the soaks are (§5.10): the player's volume goes to 0 by its keys, in the
+  test session, and is read back before the first journey; journeys whose
+  subject is a sound that comes out (`heard = true`: `fm_level`) are left
+  out.
 * Journeys: `tests/suite/journeys.toml`, scripts in the simulator's
   language, so one journey runs in the simulator and on the player. Lines
   of keys run on both; `sim:` lines only in the simulator (`set:`/`goto:`
@@ -1147,7 +1152,14 @@ fuzzer's guard, `ddmin`, root listing and RNG, the player interface of
 
 **`cargo xtask dev soak <scenario> [--hours H | --minutes M] [--seed N]
 [--sim] [--report DIR] [--setup] [--battery] [--music DIR]…
-[--no-minimise] [--max-replays R]`**, `--replay FILE [--sim]`, `--list`.
+[--no-minimise] [--max-replays R] [--with-sound]`**, `--replay FILE [--sim]
+[--with-sound]`, `--list`.
+
+* On the player a run is **silent** unless `--with-sound` is given (the
+  headphones may be on somebody's ears, and the room is not to be recorded):
+  the player's volume goes to 0 by its keys and is read back before anything
+  plays, and `volume`, `radio-*` and `record` are left out, in replays too.
+  `radio` needs `--with-sound`.
 
 * Start: reboot, `ui test-look on`, `settings test-session on` (refused if
   the firmware lacks it), the store line, `stop`, the card's root listing,

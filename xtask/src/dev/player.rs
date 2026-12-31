@@ -210,6 +210,24 @@ pub fn tap(p: &mut dyn Player, k: Key) -> Result<()> {
     Ok(())
 }
 
+/// The player's own volume to 0 with its keys, for a run on headphones that
+/// may be on somebody's ears (`vol 0` sets the DAC only, until something sets
+/// the volume again); read back, or an error. Only in the settings test
+/// session: the restart at the end brings the stored volume back.
+pub fn hush(p: &mut dyn Player) -> Result<()> {
+    let re = regex::Regex::new("^fm status")?;
+    for n in 0..40 {
+        if command(p, "fm status", Some(&re), 3000)?.contains(" vol=0 ") {
+            // The volume's overlay goes first.
+            p.sleep(if n > 0 { 2500 } else { 0 });
+            return Ok(());
+        }
+        tap(p, Key::VolDown)?;
+        p.sleep(150);
+    }
+    bail!("the volume did not go to 0: no silent run (--with-sound for the other)")
+}
+
 pub fn hold(p: &mut dyn Player, k: Key, ms: u64) -> Result<()> {
     p.key(k, true)?;
     p.sleep(ms);
@@ -602,7 +620,8 @@ impl Player for SimPlayer {
             }
             "fm status" => {
                 let i = self.sim.sys.radio.radio.info();
-                format!("fm status: phase={:?} khz={} rssi={}", i.phase, i.khz, i.rssi)
+                let vol = self.sim.sys.volume;
+                format!("fm status: phase={:?} khz={} rssi={} vol={vol} pa=7", i.phase, i.khz, i.rssi)
             }
             // As the firmware (`audio::ls`): the simulated card's folder
             // (VER-13: the `storage_clear` journey looks for the caches).

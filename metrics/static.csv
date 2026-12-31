@@ -221,3 +221,64 @@ ac26c5d4d149,2026-12-30,c14276c9e2e0a0b2c8e4f86495e62c95,stack_static,"prof",88
 ac26c5d4d149,2026-12-30,c14276c9e2e0a0b2c8e4f86495e62c95,stack_static,"fault",64
 ac26c5d4d149,2026-12-30,c14276c9e2e0a0b2c8e4f86495e62c95,stack_static,"nested",13868
 ac26c5d4d149,2026-12-30,c14276c9e2e0a0b2c8e4f86495e62c95,stack_static,"usable",23040
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,resident_bytes,"",60664
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,bss_bytes,"",142164
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_bytes,"",23472
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,panic_sites,"",7
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,region_bytes,"other",489932
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,region_bytes,"sram1",32768
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,region_bytes,"sram2/paged-code",909302
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,region_bytes,"sram3/paged-rodata",413993
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,code_pages,"",111
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,rodata_pages,"",53
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,slot_bytes,"full",1933312
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::speech::init",7640
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::tape::place::<orpheus_tape::live::Live, firmware::tape::run::{closure#0}::{closure#3}>",6696
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_dsp::chain::Chain<orpheus_dsp::biquad::SoftCascade<10>>>::parts",4848
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::audio::init_chain",4072
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::books::on::init",3904
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_books::epub::Epub>::step::<orpheus_books::shelf::VolStore<yoton_bsp::card::Card>>::{closure#0}",2992
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::ui::new_shell",2960
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::rec::record::{closure#0}",2912
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::ui::mount_store",2680
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::playlists::mounted",2632
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::ui::new_fw",2632
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_dsp::decimate::Decimator>::reset",2416
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<firmware::frame::Own<firmware::update::card_op::{closure#0}> as core::future::future::Future>::poll",2344
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<firmware::audio::Apart<firmware::care::run::{closure#0}> as core::future::future::Future>::poll",2288
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::tape::poll_at::<<orpheus_tape::io::Card<&mut [i16]>>::open_step<&mut orpheus_tape::live::Live, yoton_bsp::card::Card>::{closure#0}>",2128
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_library::build::Run>::start_over",1944
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_library::build::Run>::scan::<orpheus_index::card::CardStore<yoton_bsp::card::Card>, orpheus_library::card::CardTags<yoton_bsp::card::Card>, orpheus_fs::Error<atj2157_hal::sd::Error>>",1912
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_synth::engine::Engine>::render_i16",1904
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_playlist::card::Card<yoton_bsp::card::Card>>::rename",1864
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::playlists::still",1848
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::audio::name_now",1840
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<firmware::audio::Apart<firmware::pictures::serve_idle::{closure#0}> as core::future::future::Future>::poll",1824
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<firmware::audio::Apart<firmware::audio::build_slot::{closure#0}> as core::future::future::Future>::poll",1816
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<firmware::frame::Own<firmware::audio::otp_file::{closure#0}> as core::future::future::Future>::poll",1808
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<firmware::services::Fw>::finish_unlock",1800
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"orpheus_rec::flac::plan",1784
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::tape::feed_radio",1752
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"orpheus_library::lyrics::find_tags::<yoton_bsp::card::Card>",1736
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<firmware::audio::Apart<firmware::rec::run::{closure#0}> as core::future::future::Future>::poll",1728
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::save_step::{closure#0}",1720
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::pictures::store::{closure#0}",1712
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<firmware::audio::Apart<firmware::pictures::track_art::{closure#0}> as core::future::future::Future>::poll",1648
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"firmware::tape::poll_at::<<orpheus_tape::io::Card<&mut [i16]>>::begin_step<yoton_bsp::card::Card>::{closure#0}>",1616
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_ogg::ranges::Reader>::next",1592
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_tts::convert::Converter>::reset",1584
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"orpheus_codecs::inspect",1584
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"orpheus_index::card::spin_in::<orpheus_index::card::settle_now<yoton_bsp::card::Card>::{closure#0}, <orpheus_index::card::Inner<yoton_bsp::card::Card>>::settle::{closure#0}>",1536
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_games::Session>::decode_small",1496
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"orpheus_apps::games::loaded",1488
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_frame,"<orpheus_playlist::card::Card<yoton_bsp::card::Card>>::create_dir",1448
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"init",9168
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"thread",4584
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"irq-normal",88
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"rt",8976
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"deadline",80
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"pager",304
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"prof",88
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"fault",64
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"nested",14572
+07ad46478d51,2026-12-31,e95005163689e3fda13b224aa046133a,stack_static,"usable",23040

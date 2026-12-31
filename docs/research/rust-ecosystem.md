@@ -1,6 +1,6 @@
 # Rust embedded ecosystem research for an ATJ2157 MP3-player firmware
 
-Research date: 2026-11-23. Target: Actions ATJ2157 (Cortex-M4F, `thumbv7em-none-eabihf`), 320 KB SRAM, code in RAM (demand-paged from SPI NOR), pure Rust, `no_std`, Embassy.
+Research date: 2026-11-23 (Orpheus moved to the Embassy releases of 2026-12-07 on 2026-12-31: what is said of `main` below is mostly in them). Target: Actions ATJ2157 (Cortex-M4F, `thumbv7em-none-eabihf`), 320 KB SRAM, code in RAM (demand-paged from SPI NOR), pure Rust, `no_std`, Embassy.
 
 ## How to read this document
 

@@ -18,10 +18,10 @@
 //! The ROM's ADFU mode cannot carry any of this; the Install page explains
 //! the one-time WinUSB step for it on Windows.
 
-use embassy_usb::Builder;
 use embassy_usb::descriptor::capability_type;
 use embassy_usb::driver::Driver;
 use embassy_usb::msos::{self, windows_version};
+use embassy_usb::{Builder, EndpointOptions};
 use orpheus_proto::devchan as dc;
 
 /// `wIndex` of the WebUSB `GET_URL` request.
@@ -30,6 +30,14 @@ pub const GET_URL: u16 = 2;
 pub const URL_DESCRIPTOR: u8 = 3;
 /// Index of the landing page URL (`iLandingPage`).
 pub const LANDING_INDEX: u16 = 1;
+
+/// The firmware's descriptor buffers: what the largest of its
+/// personalities uses (`descriptor_buffers_hold_every_personality`).
+/// embassy-usb panics when one is too small. The configuration's also holds
+/// each endpoint's full-speed values, 7 B (embassy-usb 0.7).
+pub const CONFIG_DESC_LEN: usize = 64;
+pub const BOS_DESC_LEN: usize = 64;
+pub const MSOS_DESC_LEN: usize = 180;
 
 /// WebUSB platform capability UUID `3408b638-09a9-47a0-8bfd-a0768815b665`
 /// in the byte order of the descriptor.
@@ -97,7 +105,7 @@ pub fn dev_interface<'d, D: Driver<'d>>(b: &mut Builder<'d, D>, alone: bool) -> 
     let mut iface = func.interface();
     let mut alt = iface.alt_setting(0xFF, 0, 0, None);
     alt.bos_capability(capability_type::PLATFORM, &platform_capability());
-    alone.then(|| alt.endpoint_bulk_out(Some(dc::upload::BULK_EP.into()), 512))
+    alone.then(|| alt.endpoint_bulk_out(Some(dc::upload::BULK_EP.into()), EndpointOptions::new()))
 }
 
 #[cfg(test)]
@@ -112,8 +120,8 @@ mod tests {
     use core::pin::pin;
     use core::task::{Context, Poll};
     use embassy_usb::driver::{
-        Bus, ControlPipe, Endpoint, EndpointAddress, EndpointAllocError, EndpointError, EndpointIn,
-        EndpointInfo, EndpointOut, EndpointType, Event, Unsupported,
+        Bus, Endpoint, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError,
+        EndpointError, EndpointIn, EndpointInfo, EndpointOut, Event, Speed, Unsupported,
     };
     use orpheus_proto::devchan::Info;
     use std::cell::RefCell;
@@ -125,12 +133,12 @@ mod tests {
         setups: Vec<[u8; 8]>,
         /// Data stages sent (one entry per request) and rejections.
         replies: Vec<Option<Vec<u8>>>,
-        done: bool,
+        /// The speed the bus came up at, not reported yet.
+        reset: Option<Speed>,
     }
 
     struct FakeDriver(Rc<RefCell<Wire>>);
     struct FakeBus(Rc<RefCell<Wire>>);
-    struct FakePipe(Rc<RefCell<Wire>>);
     struct FakeEp(EndpointInfo);
 
     fn pending<T>() -> impl Future<Output = T> {
@@ -138,20 +146,27 @@ mod tests {
     }
 
     impl Endpoint for FakeEp {
-        fn info(&self) -> &EndpointInfo {
-            &self.0
+        fn info(&self) -> EndpointInfo {
+            self.0
         }
         async fn wait_enabled(&mut self) {
             pending::<()>().await;
         }
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn set_stalled(&mut self, _stalled: bool) {}
+        fn is_stalled(&self) -> bool {
+            false
+        }
     }
     impl EndpointIn for FakeEp {
-        async fn write(&mut self, _buf: &[u8]) -> Result<(), EndpointError> {
+        async fn write_transfer(&mut self, _buf: &[u8], _needs_zlp: bool) -> Result<(), EndpointError> {
             pending().await
         }
     }
     impl EndpointOut for FakeEp {
-        async fn read(&mut self, _buf: &mut [u8]) -> Result<usize, EndpointError> {
+        async fn read_transfer(&mut self, _buf: &mut [u8]) -> Result<usize, EndpointError> {
             pending().await
         }
     }
@@ -159,90 +174,74 @@ mod tests {
     impl<'a> Driver<'a> for FakeDriver {
         type EndpointOut = FakeEp;
         type EndpointIn = FakeEp;
-        type ControlPipe = FakePipe;
         type Bus = FakeBus;
-        fn alloc_endpoint_out(
-            &mut self,
-            ep_type: EndpointType,
-            ep_addr: Option<EndpointAddress>,
-            max_packet_size: u16,
-            interval_ms: u8,
-        ) -> Result<FakeEp, EndpointAllocError> {
-            let addr = ep_addr.unwrap_or(EndpointAddress::from(1));
-            Ok(FakeEp(EndpointInfo { addr, ep_type, max_packet_size, interval_ms }))
+        fn max_speed(&self) -> Speed {
+            Speed::High
         }
-        fn alloc_endpoint_in(
-            &mut self,
-            ep_type: EndpointType,
-            ep_addr: Option<EndpointAddress>,
-            max_packet_size: u16,
-            interval_ms: u8,
-        ) -> Result<FakeEp, EndpointAllocError> {
-            let addr = ep_addr.unwrap_or(EndpointAddress::from(0x81));
-            Ok(FakeEp(EndpointInfo { addr, ep_type, max_packet_size, interval_ms }))
+        fn alloc_endpoint_out(&mut self, c: &EndpointConfig) -> Result<FakeEp, EndpointAllocError> {
+            Ok(fake_ep(c, 1))
         }
-        fn start(self, _mps: u16) -> (FakeBus, FakePipe) {
-            (FakeBus(self.0.clone()), FakePipe(self.0))
+        fn alloc_endpoint_in(&mut self, c: &EndpointConfig) -> Result<FakeEp, EndpointAllocError> {
+            Ok(fake_ep(c, 0x81))
         }
+        fn start(self, _mps: u16) -> FakeBus {
+            FakeBus(self.0)
+        }
+    }
+
+    fn fake_ep(c: &EndpointConfig, addr: u8) -> FakeEp {
+        let addr = c.addr.unwrap_or(EndpointAddress::from(addr));
+        let mut i = EndpointInfo::new(addr, c.ep_type, c.max_packet_size, c.interval);
+        i.full_speed_max_packet_size = c.full_speed_max_packet_size;
+        FakeEp(i)
     }
 
     impl Bus for FakeBus {
         async fn enable(&mut self) {}
         async fn disable(&mut self) {}
+        /// The bus reset, the requests, then a suspend once every request
+        /// was answered.
         async fn poll(&mut self) -> Event {
-            // Suspend once every request was answered.
-            let w = self.0.clone();
-            core::future::poll_fn(
-                |_| if w.borrow().done { Poll::Ready(Event::Suspend) } else { Poll::Pending },
-            )
-            .await
+            let mut w = self.0.borrow_mut();
+            if let Some(speed) = w.reset.take() {
+                return Event::Reset(speed);
+            }
+            if w.setups.is_empty() {
+                return Event::Suspend;
+            }
+            w.replies.push(Some(Vec::new()));
+            Event::Setup(w.setups.remove(0))
         }
-        fn endpoint_set_enabled(&mut self, _a: EndpointAddress, _e: bool) {}
-        fn endpoint_set_stalled(&mut self, _a: EndpointAddress, _s: bool) {}
+        fn control_max_packet_size(&self) -> usize {
+            64
+        }
+        async fn control_data_out(&mut self, _buf: &mut [u8]) -> Result<usize, EndpointError> {
+            Ok(0)
+        }
+        async fn control_data_in(&mut self, data: &[u8], _z: bool) -> Result<(), EndpointDisabledError> {
+            if let Some(Some(r)) = self.0.borrow_mut().replies.last_mut() {
+                r.extend_from_slice(data);
+            }
+            Ok(())
+        }
+        async fn control_accept(&mut self) {}
+        async fn control_reject(&mut self) {
+            if let Some(r) = self.0.borrow_mut().replies.last_mut() {
+                *r = None;
+            }
+        }
+        async fn control_accept_set_address(&mut self, _addr: u8) {}
+        async fn endpoint_set_enabled(&mut self, _a: EndpointAddress, _e: bool) {}
+        fn endpoint_is_enabled(&mut self, _a: EndpointAddress) -> bool {
+            true
+        }
+        async fn endpoint_set_stalled(&mut self, _a: EndpointAddress, _s: bool) {}
         fn endpoint_is_stalled(&mut self, _a: EndpointAddress) -> bool {
             false
         }
         async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
             Err(Unsupported)
         }
-    }
-
-    impl ControlPipe for FakePipe {
-        fn max_packet_size(&self) -> usize {
-            64
-        }
-        async fn setup(&mut self) -> [u8; 8] {
-            let next = {
-                let mut w = self.0.borrow_mut();
-                if w.setups.is_empty() {
-                    w.done = true;
-                    None
-                } else {
-                    w.replies.push(Some(Vec::new()));
-                    Some(w.setups.remove(0))
-                }
-            };
-            match next {
-                Some(s) => s,
-                None => pending().await,
-            }
-        }
-        async fn data_out(&mut self, _buf: &mut [u8], _f: bool, _l: bool) -> Result<usize, EndpointError> {
-            Ok(0)
-        }
-        async fn data_in(&mut self, data: &[u8], _f: bool, _l: bool) -> Result<(), EndpointError> {
-            if let Some(Some(r)) = self.0.borrow_mut().replies.last_mut() {
-                r.extend_from_slice(data);
-            }
-            Ok(())
-        }
-        async fn accept(&mut self) {}
-        async fn reject(&mut self) {
-            if let Some(r) = self.0.borrow_mut().replies.last_mut() {
-                *r = None;
-            }
-        }
-        async fn accept_set_address(&mut self, _addr: u8) {}
     }
 
     struct Quiet;
@@ -292,7 +291,13 @@ mod tests {
     /// or keyboard personality (one more function after it), send
     /// `setups`, return the replies.
     fn ask(alone: bool, setups: &[[u8; 8]]) -> Vec<Option<Vec<u8>>> {
-        let wire = Rc::new(RefCell::new(Wire { setups: setups.to_vec(), ..Wire::default() }));
+        ask_at(Speed::High, alone, setups)
+    }
+
+    /// [`ask`] on a bus that runs at `speed`.
+    fn ask_at(speed: Speed, alone: bool, setups: &[[u8; 8]]) -> Vec<Option<Vec<u8>>> {
+        let wire =
+            Rc::new(RefCell::new(Wire { setups: setups.to_vec(), reset: Some(speed), ..Wire::default() }));
         let mut cfg = [0u8; 256];
         let mut bos = [0u8; 256];
         let mut msos = [0u8; 256];
@@ -378,6 +383,85 @@ mod tests {
             assert_eq!(r[3], None, "unknown URL index rejected");
             let dev = r[4].as_ref().unwrap();
             assert_eq!(u16::from_le_bytes([dev[2], dev[3]]), 0x0210, "bcdUSB 2.1 so hosts read the BOS");
+        }
+    }
+
+    /// The bulk endpoint of uploads is described with the packet size of
+    /// the speed the bus runs at (512 B, or 64 B behind a full-speed hub;
+    /// until embassy-usb 0.7 always 512 B, which full speed forbids), and
+    /// the other speed's configuration is there to ask for.
+    #[test]
+    fn endpoint_descriptors_follow_the_bus_speed() {
+        // GET_DESCRIPTOR: CONFIGURATION, OTHER_SPEED_CONFIGURATION, DEVICE_QUALIFIER.
+        let asks =
+            [setup(0x80, 6, 0x0200, 0, 255), setup(0x80, 6, 0x0700, 0, 255), setup(0x80, 6, 0x0600, 0, 10)];
+        let bulk_mps = |cfg: &[u8]| {
+            assert_eq!(usize::from(u16::from_le_bytes([cfg[2], cfg[3]])), cfg.len(), "wTotalLength");
+            let mut i = 0;
+            while cfg[i + 1] != 5 {
+                i += usize::from(cfg[i]);
+            }
+            assert_eq!((cfg[i + 2], cfg[i + 3]), (dc::upload::BULK_EP, 2), "bulk OUT");
+            u16::from_le_bytes([cfg[i + 4], cfg[i + 5]])
+        };
+        for (speed, now, other) in [(Speed::High, 512, 64), (Speed::Full, 64, 512)] {
+            let r = ask_at(speed, true, &asks);
+            assert_eq!(bulk_mps(r[0].as_ref().expect("configuration")), now, "{speed:?}");
+            assert_eq!(bulk_mps(r[1].as_ref().expect("other speed")), other, "{speed:?}");
+            assert_eq!(r[2].as_ref().expect("qualifier")[1], 6, "{speed:?}");
+        }
+    }
+
+    /// The firmware's personalities, built in buffers of the sizes it uses
+    /// (`usbdev.rs`: `run_dev`, `run_msc`/`run_image`, `run_kbd`).
+    #[test]
+    fn descriptor_buffers_hold_every_personality() {
+        use embassy_usb::class::hid::device::{Config as HidConfig, HidWriter, State};
+        use embassy_usb::class::hid::{HidBootProtocol, HidSubclass};
+        let mut used = [0; 3];
+        for personality in 0..3 {
+            let mut cfg = [0u8; CONFIG_DESC_LEN];
+            let mut bos = [0u8; BOS_DESC_LEN];
+            let mut msos = [0u8; MSOS_DESC_LEN];
+            let mut ctl = [0u8; 1024];
+            let mut hid = State::new();
+            let config = embassy_usb::Config::new(dc::DEV_VID, dc::DEV_PID);
+            let wire = Rc::new(RefCell::new(Wire::default()));
+            let mut b = Builder::new(FakeDriver(wire), config, &mut cfg, &mut bos, &mut msos, &mut ctl);
+            match personality {
+                0 => {
+                    let _ = dev_interface(&mut b, true);
+                }
+                1 => {
+                    let mut f = b.function(0x08, 0x06, 0x50);
+                    let mut i = f.interface();
+                    let mut a = i.alt_setting(0x08, 0x06, 0x50, None);
+                    let _ = a.endpoint_bulk_in(None, EndpointOptions::new());
+                    let _ = a.endpoint_bulk_out(None, EndpointOptions::new());
+                }
+                _ => {
+                    let _ = dev_interface(&mut b, false);
+                    let config = HidConfig {
+                        report_descriptor: &[0; 63],
+                        request_handler: None,
+                        poll_ms: 1,
+                        max_packet_size: 8,
+                        hid_subclass: HidSubclass::Boot,
+                        hid_boot_protocol: HidBootProtocol::Keyboard,
+                        interface_name: None,
+                    };
+                    let _ = HidWriter::<_, 8>::new(&mut b, &mut hid, config);
+                }
+            }
+            let u = b.build().buffer_usage();
+            let now = [u.config_descriptor_used, u.bos_descriptor_used, u.msos_descriptor_used];
+            for (m, n) in used.iter_mut().zip(now) {
+                *m = n.max(*m);
+            }
+        }
+        // Tight: the firmware's RAM is short (`stack_static_margin_bytes`).
+        for (used, len) in used.into_iter().zip([CONFIG_DESC_LEN, BOS_DESC_LEN, MSOS_DESC_LEN]) {
+            assert!(len - used < 4, "{used} of {len}");
         }
     }
 

@@ -97,6 +97,108 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-31 — USB-W2: large writes over the card reader failed on a player (worker; the player's owner ran the tests)
+
+* **Seen on a player** (`0d42d088`, before DEP-1; MacBook Pro, macOS, direct
+  port): 100 MiB written and read back, 2 of 4 runs failed. (1) 17:48:11: two
+  "transaction errors" on EP 0x02, two bus resets, writes retried. (2)
+  17:50:22: a WRITE got no CSW; after the Mac's 30 s time-out EP0 did not
+  answer either; the liveness check re-initialised the controller
+  (`usb: recovery (recover-setup)`), the Mac lost the mounted card. The good
+  runs: 7.9–8.3 MB/s written, 14.8–15.1 MB/s read, copies equal. The card's
+  file system was clean in the read-only checks after them. (3) 18:04:09: the
+  cable was out for 2.6 s with the card mounted; after it came back the main
+  executor made no progress and the watchdog reset the player.
+* **Found in the code**: after a failed bulk transfer the transport sent
+  neither a CSW nor a stall, and took the rest of the data for commands
+  (the 30 s of (2)). Such an error coming back at once would also loop
+  without returning to the executor, which fits (3); **not proven**.
+* **Likely trigger, not proven**: the governor changed the core's level
+  between commands, and every switch passes through 24 MHz, where USB does
+  not work (U-PWR-5). The `--levels` test had found no drop, but on an idle
+  link.
+* **Changes**: the level is pinned (`CARD_HS_CAP`, 144 MHz) for the whole card
+  reader and USB Drive session (`regress_no_clock_switch_while_the_card_
+  reader_runs`); a transport error stalls both endpoints until the reset
+  recovery (`Bot::fault`, `recovered`; `regress_a_failed_write_stalls_until_
+  the_reset_recovery`) and always sleeps first; data where a CBW belongs is
+  such an error.
+* **For the next time**: the log says `usb: transfer failed <word>` (FIFO,
+  kind, `DMA_STAT`; `usb::bulk_fault`) and `fw: main stuck at <pc>` when the UI
+  has not moved for 3 s; `0x137C00` keeps thread mode's last PC over a reset.
+* Resident 61,424 B, `.bss` 146,704 B, stack margin 4,264 B, room for code
+  35,757 B.
+* **On the same player and Mac** (`0300e0de`, with DEP-1; installed from the
+  web page, 2026-12-31): 100 MiB written and read back **8 of 8 times**, copies
+  equal, no USB error, reset or disconnect; written 7.8–8.4 MB/s (mean 8.2;
+  before 8.1), read 15.4–16.3 MB/s (mean 15.7; before 15.0, two runs). 1.17 GB
+  read in 71 s, checksums equal. The high-speed link and its descriptors work
+  with embassy-usb 0.7. Eight runs do not prove the clock was the cause.
+* **Open**: (a) the replug with the card mounted (3) has not been repeated;
+  (b) after the update's restart the player came back once at 12 Mb/s
+  (18:33:25, a drop of 75 ms, cable detected all the time), and at 480 Mb/s at
+  the next connection; short drops with the cable detected were also seen
+  before the update (18:15:37); (c) not run: `dev suite`, `dev usb-cancel`,
+  `dev msc-bench --check`, keyboard, sleep and wake.
+
+### 2026-12-31 — DEP-1: Embassy releases of 2026-12-07 (worker, no hardware)
+
+`embassy-time` 0.5.1 → 0.5.2, `embassy-time-driver` 0.2.2 → 0.2.3,
+`embassy-sync` 0.8 → 0.9, `embassy-usb` 0.6 → 0.7, `embassy-usb-driver`
+0.2 → 0.3, in both workspaces, the bring-ups and the fuzz crate.
+`embassy-executor` 0.10.0 and `embassy-futures` 0.1.2 are the latest.
+Run on a player since: see USB-W2 above. What changed in Orpheus:
+
+* **USB driver** (`atj2157_hal::usb`; 06 §2.2, §2.6): the control pipe is
+  part of `Bus`; `poll` reports bus events first, then a waiting SETUP. The
+  USB-W1 protections are kept (guard on the SETUP read, overtaken stages
+  given up). New: a control stage is also given up at once when a suspend
+  cuts it off, and an endpoint is enabled and disabled on its own (before:
+  one flag for all, never cleared by "configuration 0").
+* **Speed**: embassy-usb now describes the endpoints for the speed it is
+  told at a reset. Whether `DMCR` already shows high speed when the reset
+  interrupt comes is **not known**; so the first SETUP after a reset checks
+  it and the reset is reported again with the right speed if need be (host
+  model: `the_first_setup_corrects_the_speed_of_the_reset`). At full speed
+  the bulk endpoints are now described with 64 B, before with 512 B, which
+  USB forbids.
+* **Wakers**: embassy-sync's `AtomicWaker` no longer takes a critical
+  section. `audio::PCM_WAKER` and `speech::RT_WAKER` are woken from thread
+  mode and registered by the RT executor above it: preempted inside `wake`,
+  `register` would wake its task again and again and the `wake` never end.
+  All of them use `CriticalSectionWaker`, the old code (and 4 B less each).
+* **Keyboard**: `poll_ms` 4 → 1, so that high speed keeps the bInterval 4
+  (1 ms) tested on the player; full speed goes from 4 ms to 1 ms.
+* **RAM**: the signals, the USB device and its endpoints grew. The three
+  descriptor buffers are now as long as the largest personality needs
+  (512 → 308 B, `descriptor_buffers_hold_every_personality`).
+  `CriticalSectionRawMutex::lock` (60 B, no longer inlined) is resident:
+  paged it was one line more in `games-io` and `synth-render`.
+
+| | before (`162afc97`) | after |
+|---|---|---|
+| resident (budget 61,440 B) | 61,324 B | 61,416 B |
+| `.bss` | 146,792 B | 146,696 B |
+| stack margin (at least 4,096 B) | 4,256 B | 4,264 B |
+| room for code (at least 16,384 B) | 42,467 B | 36,876 B |
+| cluster `usb-msc` | 11,524 B, 12 lines | 11,936 B, 12 lines |
+
+Merged with WEB-3 (`12dd4263`, 2026-12-31): resident 61,424 B, `.bss`
+146,704 B, stack margin 4,264 B; the descriptor buffers are DEP-1's.
+Host tests 2,475 passed, `boot-emu` 20 of 20, clippy, fmt, brand, site and
+wasm pass.
+
+Gate: host tests 2,430 passed, clippy and fmt (both workspaces), brand,
+site, settings matrix, pagelink self-test (emulator), codecs (without the
+Opus RFC 8251 vectors: host not reachable), fuzz smoke on stable, build,
+size, check-resident, stack, wasm. **Not run**: `dev hil smoke` and
+everything else on the player, cargo-fuzz (no nightly).
+
+**Before this goes on a player for daily use**: `dev suite`, `dev
+usb-cancel`, and **`dev msc-bench --check`**: the effect on the card
+reader's throughput is not measured. Look at `lsusb -v` too (bulk 512 B at
+high speed; 64 B behind a full-speed hub). **User check 43**.
+
 ### 2026-12-30 — WEB-3: the monitor holds the connection on a real player; a changing vendor area; restart (worker; the player's owner ran the test)
 
 * **`orpheus-ramtest` passed on a stock player** (Raspberry Pi 500), nothing

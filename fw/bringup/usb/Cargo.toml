@@ -11,10 +11,10 @@ atj2157-hal = { path = "../../atj2157-hal" }
 orpheus-proto.workspace = true
 yoton-bsp = { path = "../../yoton-bsp" }
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
-embassy-time = "0.5"
-embassy-sync = "0.8"
+embassy-time = "0.5.2"
+embassy-sync = "0.9"
 static_cell = "2"
-embassy-usb = { version = "0.6", default-features = false }
+embassy-usb = { version = "0.7", default-features = false, features = ["device", "high-speed"] }
 embassy-futures = "0.1"
 orpheus-usb = { path = "../../../crates/orpheus-usb" }
 

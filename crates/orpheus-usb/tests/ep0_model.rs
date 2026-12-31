@@ -5,23 +5,28 @@
 //! (`fw/atj2157-hal/src/usb.rs`) relies on — a latched SETUP in the CX FIFO,
 //! the level-triggered SETUP interrupt and its mask, a DMA that finishes
 //! when the test says so — in two flavours: the driver as it was when the
-//! soak wedged (`Before`) and as fixed (`After`: the SETUP read unmasks the
+//! soak wedged (`Before`) and as it is (`After`: the SETUP read unmasks the
 //! interrupt however it ends, a bus reset re-arms EP0, a data or status
-//! stage overtaken by a newer SETUP is given up). Everything above it is
-//! embassy-usb 0.6 itself, so the tests show what embassy does to the
-//! driver: it drops the `setup()` future whenever a bus event wins its
-//! `select`.
+//! stage that a newer SETUP or a bus event cuts off is given up).
+//! Everything above it is embassy-usb 0.7 itself. Until 0.6 embassy-usb
+//! ran `select(bus.poll(), control.setup())` and so dropped the SETUP read
+//! whenever a bus event won; since `embassy-usb-driver` 0.3 the driver's
+//! `Bus::poll` reports both. `Before` keeps the old `select` in its `poll`,
+//! so the tests still show the failure; `After` is the HAL's `poll`.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use embassy_futures::select::{Either, select};
 use embassy_usb::{Builder, Config};
 use embassy_usb_driver::{
-    Direction, Endpoint, EndpointAddress, EndpointAllocError, EndpointError, EndpointIn, EndpointInfo,
-    EndpointOut, EndpointType, Event, Unsupported,
+    Bus as _, Direction, Endpoint, EndpointAddress, EndpointAllocError, EndpointConfig,
+    EndpointDisabledError, EndpointError, EndpointIn, EndpointInfo, EndpointInterval, EndpointOut,
+    EndpointType, Event, Speed, Unsupported,
 };
 use orpheus_proto::devchan::{self as dc, Info, REQ_INFO, REQ_TEST};
 use orpheus_usb::devchan::{DevChannel, Target};
@@ -67,8 +72,16 @@ struct Hw {
     dma_go: bool,
     /// Host OUT data waiting in the FIFO.
     out_data: Option<Vec<u8>>,
-    events: Vec<Event>,
+    events: VecDeque<Event>,
     out: Vec<Out>,
+    /// The bytes of the last data stage sent.
+    sent: Vec<u8>,
+    /// `DMCR` bit 6: the bus runs at high speed.
+    high_speed: bool,
+    /// The device address (`DAR`).
+    address: u8,
+    /// The speed the driver told embassy-usb.
+    told: Option<Speed>,
     /// The transfer the device is serving.
     serving: u32,
 }
@@ -97,11 +110,19 @@ impl Hw {
             self.ready = false;
             self.masked = false;
         }
-        self.events.push(Event::Reset);
+        self.address = 0;
+        self.events.push_back(Event::Reset(self.speed()));
         self.isr();
     }
-    fn overtaken(&self) -> bool {
-        self.after() && self.ready
+    fn speed(&self) -> Speed {
+        if self.high_speed { Speed::High } else { Speed::Full }
+    }
+    /// `cut_off`: a newer SETUP waits, or a reset or suspend does.
+    fn cut_off(&self) -> bool {
+        self.after() && (self.ready || self.stale())
+    }
+    fn stale(&self) -> bool {
+        self.events.iter().any(|e| matches!(e, Event::Reset(_) | Event::Suspend))
     }
 }
 
@@ -109,72 +130,54 @@ type Shared = Rc<RefCell<Hw>>;
 
 struct Driver(Shared);
 struct Bus(Shared);
-struct Pipe(Shared);
 struct NoEp(EndpointInfo);
 
 impl<'a> embassy_usb_driver::Driver<'a> for Driver {
     type EndpointOut = NoEp;
     type EndpointIn = NoEp;
-    type ControlPipe = Pipe;
     type Bus = Bus;
-    fn alloc_endpoint_out(
-        &mut self,
-        _t: EndpointType,
-        _a: Option<EndpointAddress>,
-        _m: u16,
-        _i: u8,
-    ) -> Result<NoEp, EndpointAllocError> {
+    fn max_speed(&self) -> Speed {
+        Speed::High
+    }
+    fn alloc_endpoint_out(&mut self, c: &EndpointConfig) -> Result<NoEp, EndpointAllocError> {
+        let mut i = EndpointInfo::new(
+            c.addr.unwrap_or(EndpointAddress::from(1)),
+            c.ep_type,
+            c.max_packet_size,
+            c.interval,
+        );
+        i.full_speed_max_packet_size = c.full_speed_max_packet_size;
+        Ok(NoEp(i))
+    }
+    fn alloc_endpoint_in(&mut self, _c: &EndpointConfig) -> Result<NoEp, EndpointAllocError> {
         Err(EndpointAllocError)
     }
-    fn alloc_endpoint_in(
-        &mut self,
-        _t: EndpointType,
-        _a: Option<EndpointAddress>,
-        _m: u16,
-        _i: u8,
-    ) -> Result<NoEp, EndpointAllocError> {
-        Err(EndpointAllocError)
-    }
-    fn start(self, _mps: u16) -> (Bus, Pipe) {
-        (Bus(self.0.clone()), Pipe(self.0))
+    fn start(self, _mps: u16) -> Bus {
+        Bus(self.0)
     }
 }
 
 impl Endpoint for NoEp {
-    fn info(&self) -> &EndpointInfo {
-        &self.0
+    fn info(&self) -> EndpointInfo {
+        self.0
     }
     async fn wait_enabled(&mut self) {}
+    fn is_enabled(&self) -> bool {
+        true
+    }
+    async fn set_stalled(&mut self, _stalled: bool) {}
+    fn is_stalled(&self) -> bool {
+        false
+    }
 }
 impl EndpointIn for NoEp {
-    async fn write(&mut self, _b: &[u8]) -> Result<(), EndpointError> {
+    async fn write_transfer(&mut self, _b: &[u8], _needs_zlp: bool) -> Result<(), EndpointError> {
         Err(EndpointError::Disabled)
     }
 }
 impl EndpointOut for NoEp {
-    async fn read(&mut self, _b: &mut [u8]) -> Result<usize, EndpointError> {
+    async fn read_transfer(&mut self, _b: &mut [u8]) -> Result<usize, EndpointError> {
         Err(EndpointError::Disabled)
-    }
-}
-
-impl embassy_usb_driver::Bus for Bus {
-    async fn enable(&mut self) {}
-    async fn disable(&mut self) {}
-    async fn poll(&mut self) -> Event {
-        let hw = self.0.clone();
-        poll_fn(move |_| match hw.borrow_mut().events.pop() {
-            Some(e) => Poll::Ready(e),
-            None => Poll::Pending,
-        })
-        .await
-    }
-    fn endpoint_set_enabled(&mut self, _a: EndpointAddress, _e: bool) {}
-    fn endpoint_set_stalled(&mut self, _a: EndpointAddress, _s: bool) {}
-    fn endpoint_is_stalled(&mut self, _a: EndpointAddress) -> bool {
-        false
-    }
-    async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
-        Err(Unsupported)
     }
 }
 
@@ -188,52 +191,115 @@ impl Drop for Unmask {
     }
 }
 
-impl Pipe {
+impl Bus {
     /// A DMA that finishes when the test lets it.
     async fn dma(&self) {
         let hw = self.0.clone();
         poll_fn(move |_| if hw.borrow().dma_go { Poll::Ready(()) } else { Poll::Pending }).await;
     }
-}
 
-impl embassy_usb_driver::ControlPipe for Pipe {
-    fn max_packet_size(&self) -> usize {
-        64
+    async fn event(&self) -> Event {
+        let hw = self.0.clone();
+        poll_fn(move |_| hw.borrow_mut().events.pop_front().map_or(Poll::Pending, Poll::Ready)).await
     }
 
-    async fn setup(&mut self) -> [u8; 8] {
+    async fn setup_ready(&self) {
+        let hw = self.0.clone();
+        poll_fn(move |_| if hw.borrow().ready { Poll::Ready(()) } else { Poll::Pending }).await;
+    }
+
+    /// Before USB-W1: `ControlPipe::setup`; the interrupt is unmasked only
+    /// after the read.
+    async fn setup_before(&self) -> [u8; 8] {
         loop {
-            let hw = self.0.clone();
-            poll_fn(move |_| if hw.borrow().ready { Poll::Ready(()) } else { Poll::Pending }).await;
+            self.setup_ready().await;
             self.0.borrow_mut().ready = false;
-            let guard = self.0.borrow().after().then(|| Unmask(self.0.clone()));
             self.dma().await;
-            let got = self.0.borrow_mut().latched.take();
-            match guard {
-                Some(g) => drop(g),
-                None => {
-                    // Before USB-W1: unmasked only here, after the read.
-                    let mut h = self.0.borrow_mut();
-                    h.masked = false;
-                    h.isr();
-                }
-            }
+            let mut h = self.0.borrow_mut();
+            let got = h.latched.take();
+            h.masked = false;
+            h.isr();
             if let Some((raw, n)) = got {
-                self.0.borrow_mut().serving = n;
+                h.serving = n;
                 return raw;
             }
         }
     }
 
-    async fn data_out(&mut self, buf: &mut [u8], _f: bool, _l: bool) -> Result<usize, EndpointError> {
-        if self.0.borrow().overtaken() {
-            return Err(EndpointError::Disabled);
+    /// `Bus::read_setup` of the HAL.
+    async fn read_setup(&self) -> Option<Event> {
+        {
+            let mut h = self.0.borrow_mut();
+            if !h.events.is_empty() || !h.ready {
+                return None;
+            }
+            if h.address == 0 && h.told != Some(h.speed()) {
+                h.told = Some(h.speed());
+                return Some(Event::Reset(h.speed()));
+            }
+            h.ready = false;
         }
-        // The OUT DMA runs until the CX FIFO holds something.
+        let guard = Unmask(self.0.clone());
+        self.dma().await;
+        let got = self.0.borrow_mut().latched.take();
+        let stale = self.0.borrow().stale();
+        drop(guard);
+        let (raw, n) = got?;
+        if stale {
+            return None;
+        }
+        self.0.borrow_mut().serving = n;
+        Some(Event::Setup(raw))
+    }
+
+    fn status(&self, out: fn(u32, u32) -> Out) {
+        let mut h = self.0.borrow_mut();
+        if !h.cut_off() {
+            let o = out(h.serving, h.host);
+            h.out.push(o);
+        }
+    }
+}
+
+impl embassy_usb_driver::Bus for Bus {
+    async fn enable(&mut self) {}
+    async fn disable(&mut self) {}
+    async fn poll(&mut self) -> Event {
+        if !self.0.borrow().after() {
+            // What embassy-usb 0.6 did above the driver.
+            return match select(self.event(), pin!(self.setup_before())).await {
+                Either::First(e) => e,
+                Either::Second(raw) => Event::Setup(raw),
+            };
+        }
+        loop {
+            match select(self.event(), self.setup_ready()).await {
+                Either::First(e) => {
+                    if let Event::Reset(s) = e {
+                        self.0.borrow_mut().told = Some(s);
+                    }
+                    return e;
+                }
+                Either::Second(()) => {
+                    if let Some(e) = self.read_setup().await {
+                        return e;
+                    }
+                }
+            }
+        }
+    }
+
+    fn control_max_packet_size(&self) -> usize {
+        64
+    }
+
+    async fn control_data_out(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        // The OUT DMA runs until the CX FIFO holds something or the
+        // transfer is cut off.
         let hw = self.0.clone();
         poll_fn(move |_| {
             let h = hw.borrow();
-            if h.dma_go && (h.out_data.is_some() || h.latched.is_some()) {
+            if h.cut_off() || (h.dma_go && (h.out_data.is_some() || h.latched.is_some())) {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -241,6 +307,9 @@ impl embassy_usb_driver::ControlPipe for Pipe {
         })
         .await;
         let mut h = self.0.borrow_mut();
+        if h.cut_off() {
+            return Err(EndpointError::Disabled);
+        }
         // The OUT DMA drains the CX FIFO: the host's data, or the newer
         // SETUP when the host gave up and moved on.
         let bytes = match h.out_data.take() {
@@ -253,47 +322,46 @@ impl embassy_usb_driver::ControlPipe for Pipe {
                 _ => return Err(EndpointError::Disabled),
             },
         };
-        if h.overtaken() {
-            return Err(EndpointError::Disabled);
-        }
         let n = bytes.len().min(buf.len());
         buf[..n].copy_from_slice(&bytes[..n]);
         Ok(n)
     }
 
-    async fn data_in(&mut self, data: &[u8], _f: bool, last: bool) -> Result<(), EndpointError> {
+    async fn control_data_in(&mut self, data: &[u8], _z: bool) -> Result<(), EndpointDisabledError> {
         let mut h = self.0.borrow_mut();
-        if h.overtaken() {
-            return Err(EndpointError::Disabled);
+        if h.cut_off() {
+            return Err(EndpointDisabledError);
         }
         let (meant, host) = (h.serving, h.host);
         h.out.push(Out::Data { meant, host, len: data.len() });
-        if last {
-            h.out.push(Out::Done { meant, host });
-        }
+        h.out.push(Out::Done { meant, host });
+        h.sent = data.to_vec();
         Ok(())
     }
 
-    async fn accept(&mut self) {
-        let mut h = self.0.borrow_mut();
-        if h.overtaken() {
-            return;
-        }
-        let (meant, host) = (h.serving, h.host);
-        h.out.push(Out::Done { meant, host });
+    async fn control_accept(&mut self) {
+        self.status(|meant, host| Out::Done { meant, host });
     }
 
-    async fn reject(&mut self) {
-        let mut h = self.0.borrow_mut();
-        if h.overtaken() {
-            return;
-        }
-        let (meant, host) = (h.serving, h.host);
-        h.out.push(Out::Stall { meant, host });
+    async fn control_reject(&mut self) {
+        self.status(|meant, host| Out::Stall { meant, host });
     }
 
-    async fn accept_set_address(&mut self, _a: u8) {
-        self.accept().await;
+    async fn control_accept_set_address(&mut self, a: u8) {
+        self.0.borrow_mut().address = a;
+        self.control_accept().await;
+    }
+
+    async fn endpoint_set_enabled(&mut self, _a: EndpointAddress, _e: bool) {}
+    fn endpoint_is_enabled(&mut self, _a: EndpointAddress) -> bool {
+        true
+    }
+    async fn endpoint_set_stalled(&mut self, _a: EndpointAddress, _s: bool) {}
+    fn endpoint_is_stalled(&mut self, _a: EndpointAddress) -> bool {
+        false
+    }
+    async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
+        Err(Unsupported)
     }
 }
 
@@ -347,6 +415,8 @@ fn run(flavour: Flavour, script: impl FnOnce(&Shared, &mut dyn FnMut())) -> Vec<
         &mut ctl,
     );
     b.handler(&mut chan);
+    // (Its bulk OUT endpoint: the descriptor tests read its packet size.)
+    let _ = orpheus_usb::webusb::dev_interface(&mut b, true);
     let mut dev = b.build();
     let mut fut = pin!(dev.run());
     let mut cx = Context::from_waker(Waker::noop());
@@ -355,7 +425,7 @@ fn run(flavour: Flavour, script: impl FnOnce(&Shared, &mut dyn FnMut())) -> Vec<
             assert!(fut.as_mut().poll(&mut cx).is_pending());
         }
     };
-    hw.borrow_mut().events.push(Event::PowerDetected);
+    hw.borrow_mut().events.push_back(Event::PowerDetected);
     step();
     hw.borrow_mut().bus_reset();
     step();
@@ -378,9 +448,9 @@ fn event_during_setup_read(hw: &Shared, step: &mut dyn FnMut()) {
     hw.borrow_mut().dma_go = false;
     hw.borrow_mut().host_setup(vendor(true, REQ_INFO, 32));
     step();
-    hw.borrow_mut().events.push(Event::Suspend);
+    hw.borrow_mut().events.push_back(Event::Suspend);
     step();
-    hw.borrow_mut().events.push(Event::Resume);
+    hw.borrow_mut().events.push_back(Event::Resume);
     step();
     hw.borrow_mut().dma_go = true;
     step();
@@ -402,7 +472,7 @@ fn before_w1_a_bus_event_during_the_setup_read_deafens_ep0_for_good() {
     let out = run(Flavour::Before, |hw, step| {
         assert!(info_answered(hw, step));
         event_during_setup_read(hw, step);
-        // The read future was dropped with the interrupt masked: SETUP
+        // The read was dropped with the interrupt masked: SETUP
         // packets are latched, never read; a bus reset (re-plug) does not
         // help.
         assert!(hw.borrow().masked);
@@ -484,13 +554,91 @@ fn regress_usb_w1_bus_reset_re_arms_ep0() {
     });
 }
 
+/// `Bus::poll` is dropped with the SETUP read's DMA running (the
+/// personality ends): the interrupt is unmasked, and the next SETUP is
+/// read by the next `poll`.
+#[test]
+fn a_poll_dropped_during_the_setup_read_leaves_ep0_armed() {
+    let hw: Shared = Rc::new(RefCell::new(Hw { flavour: Some(Flavour::After), ..Hw::default() }));
+    let mut bus = Bus(hw.clone());
+    hw.borrow_mut().told = Some(Speed::Full);
+    hw.borrow_mut().host_setup(vendor(true, REQ_INFO, 32));
+    {
+        let mut read = pin!(bus.poll());
+        assert!(read.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert!(hw.borrow().masked);
+    }
+    assert!(!hw.borrow().masked || hw.borrow().ready);
+    hw.borrow_mut().dma_go = true;
+    let next = vendor(false, REQ_TEST, 6);
+    hw.borrow_mut().host_setup(next);
+    let got = embassy_futures::block_on(bus.poll());
+    assert_eq!(got, Event::Setup(next));
+}
+
+/// The bus is suspended while the device waits for an OUT request's data:
+/// the request is given up at once, and embassy-usb still hears of the
+/// suspend (the driver must not swallow it), so the next SETUP is served.
+#[test]
+fn a_suspend_cuts_a_data_stage_off_and_is_still_reported() {
+    let out = run(Flavour::After, |hw, step| {
+        hw.borrow_mut().host_setup(vendor(false, REQ_TEST, 6));
+        step();
+        assert!(hw.borrow().out.is_empty(), "still waiting for the data");
+        hw.borrow_mut().events.push_back(Event::Suspend);
+        step();
+        assert!(hw.borrow().events.is_empty(), "the suspend was taken");
+        hw.borrow_mut().events.push_back(Event::Resume);
+        step();
+        assert!(info_answered(hw, step));
+    });
+    assert!(!out.iter().any(|o| matches!(o, Out::Done { meant: 1, .. })), "{out:?}");
+}
+
+/// The bulk endpoint's packet size in the configuration the device sends.
+fn configured_mps(hw: &Shared, step: &mut dyn FnMut()) -> u16 {
+    hw.borrow_mut().host_setup([0x80, 6, 0, 2, 0, 0, 255, 0]);
+    step();
+    let d = hw.borrow().sent.clone();
+    let mut i = 0;
+    while d[i + 1] != 5 {
+        i += usize::from(d[i]);
+    }
+    u16::from_le_bytes([d[i + 4], d[i + 5]])
+}
+
+/// The reset interrupt comes before the high-speed handshake is over, so
+/// the reset is reported with full speed; the first SETUP proves the speed
+/// and corrects it. (With the wrong one the card reader would be described
+/// with 64 B packets on a high-speed bus.)
+#[test]
+fn the_first_setup_corrects_the_speed_of_the_reset() {
+    run(Flavour::After, |hw, step| {
+        assert_eq!(configured_mps(hw, step), 64);
+        for (hs, mps) in [(true, 512), (false, 64), (true, 512)] {
+            // Reported with the speed of before ...
+            hw.borrow_mut().bus_reset();
+            step();
+            // ... and then the handshake ends.
+            hw.borrow_mut().high_speed = hs;
+            assert_eq!(configured_mps(hw, step), mps);
+        }
+        // Once addressed, the speed is settled: no reset is made up.
+        hw.borrow_mut().host_setup([0, 5, 9, 0, 0, 0, 0, 0]);
+        step();
+        assert_eq!(hw.borrow().address, 9);
+        hw.borrow_mut().high_speed = false;
+        assert_eq!(configured_mps(hw, step), 512);
+    });
+}
+
 #[test]
 fn endpoints_are_unused() {
-    let e = NoEp(EndpointInfo {
-        addr: EndpointAddress::from_parts(1, Direction::In),
-        ep_type: EndpointType::Bulk,
-        max_packet_size: 64,
-        interval_ms: 0,
-    });
+    let e = NoEp(EndpointInfo::new(
+        EndpointAddress::from_parts(1, Direction::In),
+        EndpointType::Bulk,
+        64,
+        EndpointInterval::NONE,
+    ));
     assert_eq!(e.info().max_packet_size, 64);
 }

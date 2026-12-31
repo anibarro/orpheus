@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Poll;
 
 use atj2157_pac::{Reg, irq};
-use embassy_sync::waitqueue::AtomicWaker;
+use embassy_sync::waitqueue::CriticalSectionWaker;
 
 use crate::interrupt::{self, Level};
 
@@ -75,7 +75,11 @@ pub const fn dma_addr(cpu: u32) -> u32 {
     }
 }
 
-static WAKERS: [AtomicWaker; CHANNELS] = [const { AtomicWaker::new() }; CHANNELS];
+/// (`CriticalSectionWaker` here, in `usb` and in the firmware:
+/// `embassy-sync` 0.9's lock-free `AtomicWaker` takes 4 B more RAM each and
+/// can livelock where the task runs above the code that wakes it, see the
+/// firmware's `audio::PCM_WAKER`.)
+static WAKERS: [CriticalSectionWaker; CHANNELS] = [const { CriticalSectionWaker::new() }; CHANNELS];
 
 fn on_irq(n: usize) {
     let ip = DMAIP.read();

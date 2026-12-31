@@ -170,7 +170,7 @@ callers = [
     # developer channel's `fput N` (the test command, inlined into the
     # control handler, signals the pump).
     "<firmware::frame::Own<firmware::usbdev::upload_pump::*",
-    "<orpheus_usb::devchan::DevChannel<firmware::usbdev::Fw> as embassy_usb::Handler>::control_out",
+    "<orpheus_usb::devchan::DevChannel<firmware::usbdev::Fw> as embassy_usb::device::Handler>::control_out",
     # (PERF-SD: the USB task's closure is inlined into its poll.)
     "*TaskStorage<firmware::usbdev::__usb_task::*>::poll",
     "firmware::media::play",
@@ -301,12 +301,21 @@ targets = ["<orpheus_midi::player::MidiPlayer>::*::{closure#*}"]
 # the waker calls inlined into the device's run loop; the HID class calls
 # its `dyn RequestHandler` (firmware::kbd).
 [[indirect]]
-callers = ["<embassy_usb::Inner<*", "<embassy_usb::UsbDevice<*"]
-targets = ["<* as embassy_usb::Handler>::*", "embassy_executor::raw::waker::*"]
+callers = ["<embassy_usb::device::Inner>::*", "<embassy_usb::device::UsbDevice<*"]
+targets = ["<* as embassy_usb::device::Handler>::*", "embassy_executor::raw::waker::*"]
+
+# A class's `dyn InterfaceHandler`, called through its slot in the list of
+# handlers (the HID class's is the only one).
+[[indirect]]
+callers = ["<embassy_usb::device::RoutedHandler as embassy_usb::device::Handler>::*"]
+targets = [
+    "<embassy_usb::class::* as embassy_usb::device::Handler>::*",
+    "<embassy_usb::class::* as embassy_usb::device::InterfaceHandler>::*",
+]
 
 [[indirect]]
-callers = ["<embassy_usb::class::hid::Control as embassy_usb::Handler>::*"]
-targets = ["<* as embassy_usb::class::hid::RequestHandler>::*"]
+callers = ["<embassy_usb::class::hid::device::Control as embassy_usb::device::Handler>::*"]
+targets = ["<* as embassy_usb::class::hid::device::RequestHandler>::*"]
 
 # ---------------------------------------------------------------------------
 # Bounded recursion.

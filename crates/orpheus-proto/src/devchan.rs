@@ -336,7 +336,7 @@ pub mod usb {
     pub const ERR_DATA_DMA: u8 = 4;
     /// A data or status stage was overtaken by the next SETUP.
     pub const ERR_OVERTAKEN: u8 = 5;
-    /// A bus reset cut an EP0 transfer.
+    /// A bus reset (or suspend) cut an EP0 transfer.
     pub const ERR_RESET: u8 = 6;
     /// A bulk DMA failed or timed out.
     pub const ERR_BULK: u8 = 7;

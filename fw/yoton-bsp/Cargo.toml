@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 atj2157-hal = { path = "../atj2157-hal" }
 orpheus-proto.workspace = true
-embassy-time = "0.5"
+embassy-time = "0.5.2"
 orpheus-fs = { path = "../../crates/orpheus-fs" }
 orpheus-sdcard = { path = "../../crates/orpheus-sdcard" }
 orpheus-settings = { path = "../../crates/orpheus-settings" }

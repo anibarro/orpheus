@@ -393,9 +393,7 @@ impl Deck {
         if let Some(w) = why {
             self.counts.dropped += 1;
             if w == Why::Lost {
-                self.counts.lost += 1;
-                let (t, a) = self.names(p);
-                self.tell(Note::Lost, a.as_str(), t.as_str());
+                self.lost(p);
             }
             return Plan::Drop(w);
         }
@@ -432,6 +430,13 @@ impl Deck {
             return Some(Why::Lost);
         }
         None
+    }
+
+    /// A song that the ring overwrote before it was extracted.
+    pub fn lost(&mut self, p: &Piece) {
+        self.counts.lost += 1;
+        let (t, a) = self.names(p);
+        self.tell(Note::Lost, a.as_str(), t.as_str());
     }
 
     /// Decide a piece. `found`: the library's answer for a song (`None`

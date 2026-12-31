@@ -28,8 +28,12 @@ use crate::split::{Piece, Rds, Splitter};
 pub const CHUNK: usize = 8 * 1024;
 /// Frames per chunk.
 pub const CHUNK_FRAMES: u64 = (CHUNK / (2 * CHANNELS as usize)) as u64;
-/// Holes remembered.
-pub const HOLES: usize = 4;
+/// Holes remembered: an old card makes one every few seconds for a minute.
+/// The ring keeps the audio of its last pass where a hole is, so one that is
+/// forgotten is not silence but another song.
+pub const HOLES: usize = 64;
+/// Holes are kept in sectors of the ring.
+const UNIT: u64 = 512 / (2 * CHANNELS as u64);
 
 /// A write of the stage to the ring file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,8 +51,8 @@ pub struct RingView {
     /// Frames on the card: `[on_card − frames, on_card)`.
     pub on_card: u64,
     pub frames: u64,
-    /// Ranges of frames never written (the card was too slow).
-    pub holes: [(u64, u64); HOLES],
+    /// The tape has stopped and nothing more comes.
+    pub last: bool,
 }
 
 impl RingView {
@@ -68,16 +72,6 @@ impl RingView {
     #[must_use]
     pub fn offset(&self, f: u64) -> u64 {
         (f % self.frames.max(1)) * 2 * u64::from(CHANNELS)
-    }
-
-    /// The part of `from..to` that lies in a hole (frames relative to
-    /// `from`), if any.
-    #[must_use]
-    pub fn hole_in(&self, from: u64, to: u64) -> Option<(u64, u64)> {
-        self.holes.iter().find_map(|&(a, b)| {
-            let (s, e) = (a.max(from), b.min(to));
-            (s < e).then(|| (s - from, e - from))
-        })
     }
 }
 
@@ -100,13 +94,16 @@ pub struct Live {
     in_flight: Option<Write>,
     /// The stage overflowed: frames are dropped until it has drained.
     overflow: bool,
-    holes: [(u64, u64); HOLES],
+    /// Ranges never written (the card was too slow), in [`UNIT`]s; an open
+    /// end is `u32::MAX`.
+    holes: [(u32, u32); HOLES],
     next_hole: usize,
     lost: u64,
     /// Frames captured while not paused (the tape counter).
     taped: u64,
     paused: bool,
     stopping: bool,
+    given_up: bool,
     failed_writes: u8,
     write_errors: u32,
 }
@@ -137,6 +134,7 @@ impl Live {
             taped: 0,
             paused: false,
             stopping: false,
+            given_up: false,
             failed_writes: 0,
             write_errors: 0,
         }
@@ -167,6 +165,12 @@ impl Live {
     #[must_use]
     pub fn lost_frames(&self) -> u64 {
         self.lost
+    }
+
+    /// The tape has gaps worth a word at its end: a second in all.
+    #[must_use]
+    pub fn has_gaps(&self) -> bool {
+        self.lost >= u64::from(self.cfg.rate)
     }
 
     #[must_use]
@@ -207,7 +211,7 @@ impl Live {
                 self.overflow = false;
                 self.write_frame = c;
                 if let Some(h) = self.holes.get_mut((self.next_hole + HOLES - 1) % HOLES) {
-                    h.1 = c;
+                    h.1 = c.div_ceil(UNIT) as u32;
                 }
             } else {
                 self.lost += n;
@@ -217,7 +221,7 @@ impl Live {
         if self.stage_fill() + n * fb > self.stage_cap {
             self.overflow = true;
             self.lost += n;
-            self.holes[self.next_hole] = (c, u64::MAX);
+            self.holes[self.next_hole] = ((c / UNIT) as u32, u32::MAX);
             self.next_hole = (self.next_hole + 1) % HOLES;
             return;
         }
@@ -263,6 +267,17 @@ impl Live {
             self.stopping = true;
             self.split.stop();
         }
+    }
+
+    /// Stopped, and the songs that are not saved yet are not waited for.
+    pub fn give_up(&mut self) {
+        self.stop();
+        self.given_up = true;
+    }
+
+    #[must_use]
+    pub fn given_up(&self) -> bool {
+        self.given_up
     }
 
     #[must_use]
@@ -353,7 +368,29 @@ impl Live {
 
     #[must_use]
     pub fn view(&self) -> RingView {
-        RingView { on_card: self.write_frame, frames: self.ring_frames, holes: self.holes }
+        RingView {
+            on_card: self.write_frame,
+            frames: self.ring_frames,
+            last: self.stopping && self.drained(),
+        }
+    }
+
+    /// The parts of `from..to` that were never written, in frames relative
+    /// to `from`.
+    pub fn holes_in(&self, from: u64, to: u64) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.holes.iter().filter_map(move |&(a, b)| {
+            let end = if b == u32::MAX { u64::MAX } else { u64::from(b) * UNIT };
+            let (s, e) = ((u64::from(a) * UNIT).max(from), end.min(to));
+            (s < e).then(|| (s - from, e - from))
+        })
+    }
+
+    /// Frames of a pause of the card that the stage takes when it is about
+    /// empty (a chunk short, and the capture's halves).
+    #[must_use]
+    pub fn bridged(&self) -> u64 {
+        let fb = u64::from(self.cfg.frame_bytes());
+        self.stage_cap.saturating_sub(2 * CHUNK as u64).max(self.stage_cap / 2) / fb
     }
 
     /// The next finished piece.

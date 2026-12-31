@@ -9,9 +9,9 @@ use std::cell::RefCell;
 use common::card::*;
 use orpheus_fs::FsKind;
 use orpheus_fs::host::block_on;
-use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES};
+use orpheus_rec::encoder::BUF_SAMPLES;
 use orpheus_tape::deck::{Config, Deck};
-use orpheus_tape::io::{Card, READ_BYTES, Stage};
+use orpheus_tape::io::{Card, OUT_BYTES, READ_BYTES, Stage};
 use orpheus_tape::live::Live;
 
 struct VecStage(Vec<u8>);
@@ -50,7 +50,7 @@ fn regress_tape_step_futures_fit_the_arena_slot() {
     let stage = VecStage(vec![0u8; 32 * 1024]);
     let mut cat = Lib::default();
     let mut read = vec![0u8; READ_BYTES];
-    let mut out = vec![0u8; MAX_BLOCK_BYTES];
+    let mut out = vec![0u8; OUT_BYTES];
     // One future at a time (each borrows the card side).
     let ring = size_of_val(&card.ring_step(&mut vol, &live, &stage, &mut read));
     let extract = size_of_val(&card.extract_step(&mut vol, &live, &mut read, &mut out));
@@ -58,7 +58,7 @@ fn regress_tape_step_futures_fit_the_arena_slot() {
     let abort = size_of_val(&card.abort_step(&mut vol));
     let look = size_of_val(&card.look_step(&mut vol, &live, &mut cat));
     let open = size_of_val(&card.open_step(&mut vol, &live));
-    let begin = size_of_val(&card.begin_step(&mut vol, &mut read));
+    let begin = size_of_val(&card.begin_step(&mut vol, &mut out, &mut read));
     let shut = size_of_val(&card.shut(&mut vol));
     let sizes = [
         ("ring", ring),

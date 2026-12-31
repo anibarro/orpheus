@@ -1875,6 +1875,12 @@ strings! {
     CardWrites = "Write",
     CardReads = "Read",
     CardDiffers = "The data came back wrong",
+    RecTryAdpcm = "try ADPCM",
+    TapeGaps = "This card is slow: the tape has gaps",
+    TapeGapsShort = "Slow card: the tape has gaps",
+    TapeSaving = "saving songs",
+    StopSavingQ = "Stop saving?",
+    StopSavingText = "Songs not saved yet are lost.",
 }
 
 /// Number of strings.

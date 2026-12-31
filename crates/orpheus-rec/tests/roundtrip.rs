@@ -416,6 +416,27 @@ fn gaps_are_counted_for_each_file_and_in_all() {
     assert_eq!((r.s.status().dropouts, r.s.status().lost_frames, r.s.status().gaps), (1, 160, 3));
 }
 
+/// Bug (2026-12-30, on the player): 7 or 8 gaps in 10 s where the card had
+/// stood still two or three times. While the ring was full the capture lost a
+/// half now and then, and each made two gaps of one.
+#[test]
+fn regress_one_pause_of_the_card_counted_as_several_gaps() {
+    let mut r = Rig::new(params(8_000, 1, Format::Wav, 0), ChainConfig::default(), 8 * 1024);
+    let mut adc = FakeAdc::new(8_000, 1, Signal::Noise(1000), 1);
+    // The card takes nothing for 2 s: the ring holds 0.5 s.
+    for i in 0..100 {
+        let mut b = [0i16; 160];
+        adc.fill(&mut b);
+        if i % 20 == 19 {
+            r.s.lost(160);
+        }
+        r.feed(&mut b);
+    }
+    let st = r.s.status();
+    assert!(st.dropped_frames > 8_000 && st.lost_frames == 5 * 160, "{st:?}");
+    assert_eq!(st.gaps, 2, "the one lost before the ring was full, and the pause");
+}
+
 /// Found on 2026-12-26: a recording that reached FAT's 4 GiB stopped with a
 /// card error and without its last header; on exFAT it went on past what a WAV
 /// header can say. Now no file passes 2 GiB: the next one goes on without a

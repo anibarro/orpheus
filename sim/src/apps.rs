@@ -1062,6 +1062,7 @@ impl RadioService for HostServices {
                 self.tape.start(cfg, &mut self.media, when, info.khz, &ps);
             }
             services::TapeRequest::Stop => self.tape.stop(),
+            services::TapeRequest::GiveUp => self.tape.give_up(),
             services::TapeRequest::Pause(on) => self.tape.pause(on),
         }
         self.tape_events();

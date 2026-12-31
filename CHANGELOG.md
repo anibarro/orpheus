@@ -349,7 +349,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   is paused or stopped. Other books are prepared beside music, which can still cause a
   short dropout on a slow memory card.
 - On a slow memory card a recording can lose moments of sound; the note at
-  the end counts them ("Saved · Gaps: 2").
+  the end counts them ("Saved · Gaps: 2 · try ADPCM"). The format WAV ADPCM
+  bridges pauses of the card of 1.2 seconds, WAV in stereo 0.3.
 - Recording as FLAC could restart the player. The fix is in the code, not yet
   on the player.
 - An alarm or the timer is silent when the player's volume is 0.

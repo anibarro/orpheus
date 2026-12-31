@@ -116,6 +116,10 @@ pub struct Suspended {
     run_items: u32,
     // Merge group.
     group: bool,
+    /// Suspended since the last item: the heads read before are gone, and
+    /// all are read in one step (a build suspended after every step gets on
+    /// too).
+    whole: bool,
     kg: u8,
     slots: [Slot; MAX_K],
     // Final output.
@@ -328,6 +332,7 @@ impl<'s> Builder<'s> {
             run_start: 0,
             run_items: 0,
             group: false,
+            whole: false,
             kg: 0,
             slots: [Slot::default(); MAX_K],
             written: 0,
@@ -363,11 +368,18 @@ impl<'s> Builder<'s> {
         match self.st.phase {
             Phase::Start => {
                 let file = self.file();
-                store.truncate(file, 0)?;
+                if self.st.next.is_none() {
+                    store.truncate(file, 0)?;
+                    store.truncate(FileName::TEMP_A, 0)?;
+                    store.truncate(FileName::TEMP_B, 0)?;
+                    self.st.next = Some(0);
+                    if !store.create(file)? {
+                        return Ok(Progress::Scanning { entries: 0 });
+                    }
+                }
+                self.st.next = None;
                 self.scratch[..HEADER].fill(0);
                 store.write_at(file, 0, &self.scratch[..HEADER])?;
-                store.truncate(FileName::TEMP_A, 0)?;
-                store.truncate(FileName::TEMP_B, 0)?;
                 src.rewind()?;
                 self.st.phase = Phase::Scan;
                 Ok(Progress::Scanning { entries: 0 })
@@ -417,6 +429,7 @@ impl<'s> Builder<'s> {
                 self.end_final(store)?;
             }
             Phase::Merge => {
+                self.st.whole = true;
                 self.flush_out(store)?;
                 self.flush_letters(store)?;
                 for s in &mut self.st.slots[..usize::from(self.st.kg)] {
@@ -528,6 +541,9 @@ impl<'s> Builder<'s> {
         let len = usable(self.scratch);
         let n = usize::from(self.st.n);
         if self.st.next.is_none() {
+            if !store.create(file)? {
+                return Ok(false);
+            }
             self.sort_collected();
         }
         // (The output's place and fill are the merge's, not begun yet.)
@@ -585,6 +601,9 @@ impl<'s> Builder<'s> {
     /// The rows of a directory that is in the scratch whole ([`Phase::Rows`]);
     /// `false`: the store is tired, the rest with the next calls.
     fn rows<S: Storage>(&mut self, store: &mut S) -> Result<bool, S::Error> {
+        if self.st.next.is_none() && !store.create(self.letters_file())? {
+            return Ok(false);
+        }
         let n = usize::from(self.st.n);
         let mut p = usize::from(self.st.next.unwrap_or(0));
         while p < n {
@@ -622,13 +641,15 @@ impl<'s> Builder<'s> {
         self.st.group = false;
         if self.st.runs as usize <= k {
             self.begin_final();
-            store.truncate(self.letters_file(), 0)?;
         } else {
             self.st.final_pass = false;
             self.st.out_pos = 0;
             self.st.ob = 0;
-            store.truncate(tmp(1 - self.st.inp), 0)?;
         }
+        // The output of the pass, or the letters of the last.
+        let to = tmp(1 - self.st.inp);
+        store.truncate(to, 0)?;
+        store.create(to)?;
         Ok(())
     }
 
@@ -789,16 +810,23 @@ impl<'s> Builder<'s> {
                     if self.st.phase != Phase::Merge {
                         return Ok(Progress::Finishing);
                     }
-                    continue;
+                    // (Files emptied and made: a step of its own.)
+                    break;
                 }
                 self.start_group(store)?;
             }
             let kg = usize::from(self.st.kg);
             for i in 0..kg {
+                let from = self.st.slots[i].fpos;
                 if self.st.slots[i].live {
                     self.load_head(store, i)?;
                 }
+                if !self.st.whole && self.st.slots[i].fpos != from && store.tired() {
+                    // (Up to twelve reads at the start of a pass.)
+                    return Ok(Progress::Merging { pass: self.st.pass, runs_left: self.st.runs_left });
+                }
             }
+            self.st.whole = false;
             let len = usable(self.scratch);
             let b = slot_size(len, kg);
             let ins = &self.scratch[OUT..];

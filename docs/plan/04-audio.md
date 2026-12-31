@@ -85,6 +85,25 @@ pub trait Decoder {
 * Errors: a corrupt frame is skipped with a resync and counted; ten in a row
   end the track with a toast (05 §6.6).
 
+### 2.1b The length of an Ogg file (as built, OGG-LEN, 2026-12-30)
+
+Vorbis, Opus and Speex do not say their length at the start of the file, so
+the decoders' `StreamInfo::frames` stays `None`. `orpheus_ogg::length` takes it
+from the granule position of the file's last page, less the start (Opus'
+pre-skip; Speex: the first audio page's position less its packets). One 8 KiB
+window at the end finds it, more only for a last page longer than that (at
+most ten). It is read where nothing waits: beside the song before, as one more
+window of the preparation (`Ahead::frames`; if the join comes first, there is
+no length), and before a fresh start's first block (`ogg_length`: two reads).
+The library's scan reads the same two places and keeps the length.
+
+No length rather than a wrong one: the file must end with a whole page
+(checksum right, when it lies in one window) of the stream it starts with, on
+which a packet ends. Cut, damaged and chained files, files with something
+behind the last page and recordings that start late (cut out of a broadcast)
+have none. Behind a large cover the first audio page is not looked for: then a
+length that means less than 6 kbit/s is taken for such a late start.
+
 ### 2.2 Gapless, seek, resume
 
 * **Gapless**: `delay`/`padding` from the LAME/Xing tag, iTunSMPB, Vorbis and
@@ -646,10 +665,12 @@ has overwritten is counted as lost and marked. Speex holds the clock floor
 at the top level; Battery saver overrides it, and may lose audio with Speex.
 
 *Reserved room* (`Volume::reserve`, `orpheus_rec::reserve`; every build since
-REC-FIX): the file's clusters are allocated a minute ahead (at most 8 MiB)
-between the writes, first 64 KiB, then as much as there is each time, up to an
-eighth of the minute; never into the last MiB, and given back at the close. The
-capture starts before the first of them. A power cut leaves
+REC-FIX): the file's clusters are allocated a minute ahead (at most 8 MiB), in
+steps of 64 KiB first and up to an eighth of the minute later; never into the
+last MiB, and given back at the close. All of it is found before the capture
+starts, for at most 0.5 s (`Keep::before`), then the entry and the card's table
+go out; found again, between the writes, only when half is used up (REC-FIX,
+2026-12-31; before, a little every few seconds, and the table with it). A power cut leaves
 them with the file on FAT and marked as used on exFAT until the card is checked;
 the file's size is right either way.
 
@@ -703,7 +724,8 @@ as long as the memory allows, and nothing is written that need not be
 * The ring's writes end at multiples of 2 KiB in it, its length is one too, so
   none is cut short at its end; none is longer than 16 KiB, so that the ring gets
   its room back soon.
-* Header and directory entry take turns every 5 s, both after the first 5 s, and
+* Header and directory entry take turns every 5 s, both after the first 5 s
+  (FLAC's and Speex's header says nothing that changes: the entry alone), and
   each is followed by the sector cache's dirty sectors one at a time, the ring
   in between. The volume's "in use" mark is set once and stays until the close
   (before: off and on again at each checkpoint, four single sectors). A power cut
@@ -725,6 +747,16 @@ as long as the memory allows, and nothing is written that need not be
   So 250 ms leaves no gap in any format, 500 ms only in stereo: in WAV, and in
   FLAC where it packs no better than that. WAV ADPCM bridges the old card's
   1.1 s.
+* A single sector somewhere else takes such a card 0.2 s, and the way back to
+  the sound as long: together more than the 0.31 s of stereo WAV in the ring.
+  `orpheus-rec/tests/card_writes.rs` runs the recorder's own parts over a
+  FAT16 volume on a card that takes 206 ms for each write that does not go on
+  where the last one ended: 391 ms were lost in 12 s and 2,795 in 100 s, now 0
+  and 417 (the first sound comes 1.0 s after the file is made there, 10 ms on a
+  quick card). The stops of 1.1 s inside the sound are not in this model.
+* `rec status` has the writer's longest step of each kind in the last recording:
+  `slow,data:MS/N@KIB,header:…,entry:…,back:…,room:…`, N how many took 0.1 s and
+  more (63: or more), KIB how long the file was at the longest (in steps of 64).
 * The 16 KiB that the capture ring took from the pool went to the ring: the ADC's
   DMA (channel 6, reload mode, two halves) writes to the PCM ring's 12 KiB in
   SRAM3, which nothing plays from meanwhile. A half is 35 ms at 44.1 kHz stereo

@@ -309,6 +309,8 @@ callers = [
     # The file read ahead (`Ahead::window`: probe and an MP4's boxes).
     "firmware::audio::inspect_head",
     "<orpheus_mp4::head::Head>::*",
+    # The front of its tables, read ahead or by the decoder.
+    "<orpheus_mp4::track::Track>::*",
     "orpheus_audio::probe::probe",
     "orpheus_codec_*",
     "<orpheus_codec_*",

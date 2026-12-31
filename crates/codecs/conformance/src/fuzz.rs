@@ -198,6 +198,30 @@ pub fn probe(data: &[u8]) {
     let src = orpheus_audio::SliceSource::new(data);
     let _ = orpheus_audio::probe(&src, Some(b"mp3"));
     let _ = orpheus_audio::probe(&src, None);
+    ahead(data);
+}
+
+/// The file taken apart ahead, as the player reads it (8 KiB at a time):
+/// its format and plan, an MP4's boxes, an Ogg file's length. It ends, and
+/// a length is one the file has data for.
+fn ahead(file: &[u8]) {
+    let len = file.len() as u64;
+    let mut a = orpheus_codecs::ahead::Ahead::new();
+    for alone in [false, true] {
+        if alone {
+            a.begin_length();
+        } else {
+            a.begin();
+        }
+        let mut reads = 0;
+        while let Some(at) = a.next_read() {
+            reads += 1;
+            assert!(reads <= 80, "the file is read for ever");
+            let at = usize::try_from(at).unwrap_or(usize::MAX).min(file.len());
+            a.window(&file[at..file.len().min(at + 8192)], len, None);
+        }
+        assert!(a.frames().is_none_or(|n| n > 0 && n <= (len * u64::from(u32::MAX)) / 8));
+    }
 }
 
 /// A named target body.

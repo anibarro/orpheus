@@ -50,6 +50,13 @@ impl Format {
         }
     }
 
+    /// The header says nothing that changes while the file grows; only the
+    /// end of the recording writes it again.
+    #[must_use]
+    pub const fn fixed_header(self) -> bool {
+        !matches!(self, Format::Wav | Format::Adpcm)
+    }
+
     /// Developer-command word.
     #[must_use]
     pub const fn name(self) -> &'static str {

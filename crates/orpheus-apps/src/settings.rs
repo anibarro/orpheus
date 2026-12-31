@@ -1278,6 +1278,11 @@ pub struct SettingsCache {
 
 const DIRTY_WORDS: usize = STORED.div_ceil(32);
 
+/// Settings the UI's loop writes to the NOR in one turn; the rest in the
+/// turns after it. A store's sector filled up is erased beside music: a few
+/// writes a turn keep a reset's erases apart.
+pub const WRITES_A_TURN: usize = 4;
+
 /// Whether bit `i` of `d` is set.
 fn bit(d: &[u32; DIRTY_WORDS], i: usize) -> bool {
     d.get(i / 32).is_some_and(|w| w & (1 << (i % 32)) != 0)
@@ -1370,7 +1375,11 @@ impl SettingsCache {
     /// Back to defaults; every item is marked for writing.
     pub fn reset(&mut self) {
         *self = SettingsCache::new();
-        // Every stored item, whatever their number.
+        self.mark_all();
+    }
+
+    /// Every stored item is written again, whatever their number.
+    pub fn mark_all(&mut self) {
         for i in 0..STORED {
             self.dirty[i / 32] |= 1 << (i % 32);
         }
@@ -1383,6 +1392,16 @@ impl SettingsCache {
             let v = self.vals.get(i).copied().unwrap_or(s.default);
             (s.id.0, encode(v))
         })
+    }
+
+    /// The next pending write as [`Self::take_dirty`] gives it; the others
+    /// stay marked.
+    pub fn pop_dirty(&mut self) -> Option<(u16, [u8; 2])> {
+        let (w, d) = self.dirty.iter_mut().enumerate().find(|(_, d)| **d != 0)?;
+        let i = w * 32 + d.trailing_zeros() as usize;
+        *d &= *d - 1;
+        let s = all().filter(|s| s.stored()).nth(i)?;
+        Some((s.id.0, encode(self.vals.get(i).copied().unwrap_or(s.default))))
     }
 
     #[must_use]
@@ -1540,6 +1559,76 @@ mod tests {
         const { assert!(STORE_KEYS + MIN_FREE_STORE_KEYS <= orpheus_settings::MAX_KEYS) };
     }
 
+    use orpheus_settings::{Nor, SECTOR};
+
+    /// The settings' sectors.
+    struct Ram(Vec<u8>);
+    impl Nor for Ram {
+        type Error = ();
+        async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
+            buf.copy_from_slice(&self.0[off as usize..off as usize + buf.len()]);
+            Ok(())
+        }
+        async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
+            for (m, d) in self.0[off as usize..].iter_mut().zip(data) {
+                *m &= *d;
+            }
+            Ok(())
+        }
+        async fn erase(&mut self, off: u32) -> Result<(), ()> {
+            self.0[off as usize..(off + SECTOR) as usize].fill(0xFF);
+            Ok(())
+        }
+    }
+
+    /// Found by reading, 2026-12-31: the UI's loop took the marks of all
+    /// settings and wrote the first eight. After "Reset to defaults" the
+    /// rest came back with their old values at the next start.
+    ///
+    /// Written a few a turn, all are at their defaults after a start, and
+    /// the store (all its keys in use) erases a sector at most once in many
+    /// turns.
+    #[test]
+    fn regress_a_reset_wrote_only_eight_settings() {
+        use embassy_futures::block_on;
+        use orpheus_settings::Store;
+        let mut s = block_on(Store::<Ram, 4>::mount(Ram(std::vec![0xFF; 4 * SECTOR as usize]))).unwrap();
+        for k in 0..(STORE_KEYS - STORED - 1) as u16 {
+            block_on(s.set(0x1F00 + k, &[1, 2])).unwrap();
+        }
+        block_on(s.set(orpheus_fm::presets::STORE_KEY, &[0x5A; orpheus_fm::presets::BYTES])).unwrap();
+        let keys: Vec<&Setting> = all().filter(|s| s.stored()).collect();
+        // From wherever the sector is filled up to.
+        for before in 0..40 {
+            for d in &keys {
+                block_on(s.set(d.id.0, &encode(d.default ^ 1))).unwrap();
+            }
+            for _ in 0..before {
+                block_on(s.set(0x1F00, &[3, 4])).unwrap();
+            }
+            let mut c = SettingsCache::new();
+            c.reset();
+            let (mut turn, mut erased) = (0u32, Vec::new());
+            while c.is_dirty() {
+                turn += 1;
+                let e = s.erases;
+                for (k, v) in core::iter::from_fn(|| c.pop_dirty()).take(WRITES_A_TURN) {
+                    block_on(s.set(k, &v)).unwrap();
+                }
+                if s.erases != e {
+                    erased.push(turn);
+                }
+            }
+            assert_eq!(turn as usize, STORED.div_ceil(WRITES_A_TURN));
+            assert!(erased.windows(2).all(|w| w[1] - w[0] >= 10), "erased in turns {erased:?}");
+            let mut b = [0; 2];
+            for d in &keys {
+                assert_eq!(block_on(s.get(d.id.0, &mut b)).unwrap(), Some(2));
+                assert_eq!(decode(d.id, &b), Some(d.default), "{:#06x}", d.id.0);
+            }
+        }
+    }
+
     /// 2026-11-26 (SEQ-2): with every app's settings (games, Salvo,
     /// Bricks, Books, Sequencer) the settings used 128 of the store's 128
     /// index keys, and with the Bluetooth address, the radio presets and
@@ -1556,26 +1645,7 @@ mod tests {
     #[test]
     fn regress_full_feature_settings_tree_fits_with_headroom() {
         use embassy_futures::block_on;
-        use orpheus_settings::{MAX_KEYS, MAX_VALUE, Nor, SECTOR, Store};
-
-        struct Ram(Vec<u8>);
-        impl Nor for Ram {
-            type Error = ();
-            async fn read(&mut self, off: u32, buf: &mut [u8]) -> Result<(), ()> {
-                buf.copy_from_slice(&self.0[off as usize..off as usize + buf.len()]);
-                Ok(())
-            }
-            async fn program(&mut self, off: u32, data: &[u8]) -> Result<(), ()> {
-                for (m, d) in self.0[off as usize..].iter_mut().zip(data) {
-                    *m &= *d;
-                }
-                Ok(())
-            }
-            async fn erase(&mut self, off: u32) -> Result<(), ()> {
-                self.0[off as usize..(off + SECTOR) as usize].fill(0xFF);
-                Ok(())
-            }
-        }
+        use orpheus_settings::{MAX_KEYS, MAX_VALUE, SECTOR, Store};
 
         // With every feature (as `cargo test --workspace` builds it: the
         // simulator turns them all on) this is the full tree.

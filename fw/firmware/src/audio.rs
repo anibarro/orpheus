@@ -75,7 +75,7 @@ use orpheus_audio::{
 };
 use orpheus_fs::{CacheSlot, DirEntry, File, MountOptions, OpenMode, Volume};
 use orpheus_index::Progress;
-use orpheus_index::card::{CardIo, Handles, Mode};
+use orpheus_index::card::{self as card_files, CardIo, Handles, Mode};
 use orpheus_player::card;
 use orpheus_player::image::{IMAGE_LEN, decode_queue, queue_file_len};
 use orpheus_player::queue::Item;
@@ -2087,16 +2087,38 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
     };
     let (ext, ext_len) = (n.ext, usize::from(n.ext_len));
     let ext = ext.get(..ext_len).filter(|e| !e.is_empty());
+    look(vol, &mut ring.ahead, &mut f, buf, ext).await;
+}
+
+/// The windows `ahead` asks for, in `f`, as far as the piece's budget goes.
+async fn look(
+    vol: &mut Volume<'static, Card>,
+    ahead: &mut orpheus_codecs::ahead::Ahead,
+    f: &mut File,
+    buf: &mut [u8],
+    ext: Option<&[u8]>,
+) {
     let len = f.size();
     let n = buf.len().min(8192);
     let Some(buf) = buf.get_mut(..n) else { return };
-    while let Some(at) = ring.ahead.next_read() {
+    while let Some(at) = ahead.next_read() {
         if !piece_left() {
             break;
         }
         f.set_position(at);
-        let got = vol.read_exact_or_eof(&mut f, buf).await.unwrap_or(0);
-        inspect_head(&mut ring.ahead, buf.get(..got).unwrap_or_default(), len, ext);
+        let got = vol.read_exact_or_eof(f, buf).await.unwrap_or(0);
+        inspect_head(ahead, buf.get(..got).unwrap_or_default(), len, ext);
+    }
+}
+
+/// The length of the Ogg file about to play (`Ahead::frames`): the decoder
+/// does not know it. Two reads, before any output; read ahead, a file has
+/// it from [`prepare`].
+async fn ogg_length(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8], ext: &[u8]) {
+    ring.ahead.begin_length();
+    match ring.file.clone().filter(|_| matches!(codec_name(Some(ext)), "Vorbis" | "Opus" | "Speex")) {
+        Some(mut f) => look(vol, &mut ring.ahead, &mut f, buf, None).await,
+        None => ring.ahead.clear(),
     }
     // An MP4's sound may start far behind its tables: read on from there.
     if let Some(p) = ring.ahead.ready()
@@ -2488,15 +2510,18 @@ fn track_speed(b: &Blk<'_>, out: &PcmOut) -> u16 {
 }
 
 /// A track's clock, and its codec's name: measured from the first block on
-/// at the full clock, or what its codec needs.
+/// at the full clock, or what its codec needs. An Ogg file's length, which
+/// its decoder does not know, goes into `info`.
 #[cold]
 #[inline(never)]
 fn track_starts(
     out: &mut PcmOut,
-    info: &orpheus_audio::StreamInfo,
+    info: &mut orpheus_audio::StreamInfo,
     ext: Option<&[u8]>,
     room: bool,
+    ahead: &orpheus_codecs::ahead::Ahead,
 ) -> &'static str {
+    info.frames = info.frames.or(ahead.frames());
     // Vorbis and Opus need High at the moment (paged decoders), and so do
     // the sources the chain decimates (TTS-3b: a 96 kHz FLAC was given up
     // at Base); FLAC needs Mid (AQ-0: it underran at Base). WavPack and
@@ -3487,7 +3512,6 @@ async fn play_file(
     // loop's deepest chains (VER-10).
     let mut opened = orpheus_codecs::open(format, ring, dec_mem, &hint());
     let Ok((dec, info)) = &mut opened else { return Err(b"open decoder failed") };
-    let info: &orpheus_audio::StreamInfo = info;
     if info.channels == 0 || info.channels > 2 {
         return Err(b"channels not supported");
     }
@@ -3504,7 +3528,8 @@ async fn play_file(
         })
         .map_err(|_| &b"rate not supported"[..])?;
     let sound_gen = media::SOUND_GEN.load(Ordering::Acquire);
-    let codec = track_starts(out, info, ext, room);
+    let codec = track_starts(out, info, ext, room, &ring.ahead);
+    let info: &orpheus_audio::StreamInfo = info;
     // Start inside the track (resume, bookmark): before any output.
     let mut pos = 0u64;
     if st.frame > 0 {
@@ -4002,6 +4027,8 @@ async fn play_item(
                 Apart(crate::library::find_now(vol, srv, h.0)).await;
                 // Album art while the arena is still free (AU-14).
                 Apart(crate::pictures::track_art(vol, ring, arena, srv, h.0.locator())).await;
+                let ext = h.1.get(..usize::from(h.2)).unwrap_or_default();
+                Apart(ogg_length(vol, ring, arena, ext)).await;
                 h
             }
         };
@@ -4488,16 +4515,12 @@ async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &m
     job(at::INDEX);
     let mode = Mode::Write { alt: false };
     for f in srv.orphans().into_iter().flatten() {
-        media::with_io(vol, mode, |io| {
-            let _ = orpheus_index::Storage::remove(&mut io.store(), f);
-        })
-        .await;
-        rest().await;
+        let _ = card_files::remove(vol, f).await;
     }
     if let Some(f) = srv.build_file() {
         orpheus_index::card::make_dirs(vol, f, None).await;
     }
-    let mut h = Handles::new();
+    let mut h = Handles::settled();
     // In this future, not on the stack (840 bytes).
     let mut e = DirEntry::new();
     let Some(b) = srv.resume_build(media::index_scratch(arena)) else { return };
@@ -4511,25 +4534,15 @@ async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &m
             Poll::Ready(b.as_mut().and_then(|b| srv.step_build(&io, b, &mut e)))
         })
         .await;
-        match p {
-            Some(Progress::Done(ix)) => {
-                poll_fn(|cx| {
-                    let _ = CardIo::new(vol, cx, &mut h, mode).close_all();
-                    Poll::Ready(())
-                })
-                .await;
-                rest().await;
-                srv.build_done(vol, ix, &mut e).await;
-                return;
-            }
-            Some(_) => {}
-            None => {
-                poll_fn(|cx| {
-                    let _ = CardIo::new(vol, cx, &mut h, mode).close_all();
-                    Poll::Ready(())
-                })
-                .await;
-                srv.abandon_build();
+        let settled = card_files::settle(vol, &mut h, mode, None).await.is_ok();
+        match p.filter(|_| settled) {
+            Some(Progress::Scanning { .. } | Progress::Merging { .. } | Progress::Finishing) => {}
+            end => {
+                let _ = card_files::close(vol, &mut h, mode, None).await;
+                match end {
+                    Some(Progress::Done(ix)) => srv.build_done(vol, ix, &mut e).await,
+                    _ => srv.abandon_build(),
+                }
                 return;
             }
         }
@@ -4540,20 +4553,22 @@ async fn build_slot(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &m
         let more = poll_fn(|cx| {
             let io = CardIo::new(vol, cx, &mut h, mode);
             let more = b.as_mut().is_some_and(|b| b.pause(&mut io.store()) == Ok(false));
-            if !more {
-                if let Some(b) = b.take() {
-                    srv.suspend_build(&io, b);
-                }
-                let _ = io.close_all();
+            if !more && let Some(b) = b.take() {
+                srv.suspend_build(&io, b);
             }
             Poll::Ready(more)
         })
         .await;
-        if !more {
+        let settled = card_files::settle(vol, &mut h, mode, None).await.is_ok();
+        if !settled {
+            srv.abandon_build();
+        }
+        if !more || !settled {
             break;
         }
         rest().await;
     }
+    let _ = card_files::close(vol, &mut h, mode, None).await;
 }
 
 /// So long may the index of a small folder keep other requests waiting.
@@ -4568,7 +4583,7 @@ async fn build_small(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
     job(at::INDEX);
     let mode = Mode::Write { alt: true };
     let from = now32();
-    let mut h = Handles::new();
+    let mut h = Handles::settled();
     // In this future, not on the stack (840 bytes).
     let mut e = DirEntry::new();
     let mut done = None;
@@ -4584,8 +4599,9 @@ async fn build_small(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
                 Poll::Ready(media::build_step(&io, &mut b, start, &mut cur, &mut e))
             })
             .await;
+            let settled = card_files::settle(vol, &mut h, mode, None).await.is_ok();
             rest().await;
-            match p {
+            match p.filter(|_| settled) {
                 Some(Progress::Done(ix)) => done = Some(ix),
                 Some(_) => continue,
                 None => {}
@@ -4593,11 +4609,7 @@ async fn build_small(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
             break;
         }
     }
-    poll_fn(|cx| {
-        let _ = CardIo::new(vol, cx, &mut h, mode).close_all();
-        Poll::Ready(())
-    })
-    .await;
+    let _ = card_files::close(vol, &mut h, mode, None).await;
     match done {
         Some(ix) => srv.small_done(vol, ix, &mut e).await,
         None => srv.show_unshown(start),

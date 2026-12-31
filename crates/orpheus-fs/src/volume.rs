@@ -650,6 +650,10 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
     pub fn dirty_sectors(&self) -> usize {
         self.cache.dirty_count()
     }
+    /// The device has held others up for long ([`BlockDevice::waited_for`]).
+    pub fn waited_for(&self) -> bool {
+        self.dev.waited_for()
+    }
     /// Access the device (for raw-LBA work through [`Volume::extents`]).
     /// Call [`Volume::flush`] before and [`Volume::invalidate_cached`] after
     /// writing sectors the cache may hold.
@@ -1342,6 +1346,17 @@ impl<'c, D: BlockDevice> Volume<'c, D> {
             return Ok(false);
         }
         self.cache.flush_one(&mut self.dev).await
+    }
+
+    /// Before a stretch of writes that must be short: the volume marked in
+    /// use, and dirty sectors written back until at most `left` are. What
+    /// follows then meets no more than that many write-backs.
+    pub async fn ready_to_write(&mut self, left: usize) -> Result<(), D::Error> {
+        self.begin_write().await?;
+        while self.cache.dirty_count() > left {
+            self.cache.flush_one(&mut self.dev).await?;
+        }
+        Ok(())
     }
 
     /// Check the write prefix for a path.

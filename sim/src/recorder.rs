@@ -272,7 +272,8 @@ impl SimRecorder {
             (self.file, self.path) = (Some(f), path);
         }
         self.card_free = free.unwrap_or(0);
-        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, CLUSTER, self.now);
+        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, CLUSTER, self.now)
+            .fixed_header(s.params.format.fixed_header());
         if let Some(ss) = self.session.as_mut() {
             ss.next_file(free);
         }
@@ -308,7 +309,8 @@ impl SimRecorder {
         };
         let mut ss =
             Box::new(Session::new(cfg, self.card_free, vec![0; BUF_SAMPLES], vec![0; MAX_BLOCK_BYTES]));
-        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, CLUSTER, self.now);
+        self.keep = Keep::new(s.params.bytes_per_second(), self.card_free, CLUSTER, self.now)
+            .fixed_header(s.params.format.fixed_header());
         let kept = match (self.pre.take(), self.chain.take()) {
             (Some(p), Some(c)) => {
                 ss = Box::new(ss.with_pre(p, c));

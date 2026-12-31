@@ -284,6 +284,10 @@ function = "firmware::audio::tail_clock"
 reason = "where the file's last bytes begin, once per gapless join (and at a seek back or a cancelled next song there)"
 
 [[rare]]
+function = "<firmware::audio::Apart<firmware::audio::ogg_length::*"
+reason = "once for a file opened with nothing playing: its length, before its first block"
+
+[[rare]]
 function = "firmware::audio::lost_sound"
 reason = "only after sound was lost"
 

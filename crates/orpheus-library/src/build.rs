@@ -823,6 +823,8 @@ impl Run<'_> {
                 return Ok(());
             }
         }
+        self.scratch[..HEADER].fill(0);
+        store.write_at(self.file(), 0, &self.scratch[..HEADER])?;
         self.st.started = STARTED;
         Ok(())
     }
@@ -851,9 +853,9 @@ impl Run<'_> {
             ..Header::default()
         };
         let file = SLOTS[usize::from(slot)];
+        // (No library until [`Run::finish`]; its empty header follows.)
         store.truncate(file, 0)?;
-        self.scratch[..HEADER].fill(0);
-        store.write_at(file, 0, &self.scratch[..HEADER])?;
+        store.create(file)?;
         st.end = HEADER as u32;
         if let Work::Scan(sc) = &mut st.w {
             sc.walk = Out::new(T_WALK, 0);
@@ -1057,11 +1059,16 @@ impl Run<'_> {
                         Dest::Sec(_) => Out::new(file, st.end),
                         Dest::Tmp(t) => {
                             store.truncate(t, 0)?;
+                            store.create(t)?;
                             Out::new(t, 0)
                         }
                     };
                 }
                 k += 1;
+            }
+            if !first && store.tired() {
+                sj.sub = Sub::Init(k);
+                return Ok(false);
             }
             let (a, b) = js.input();
             let open = |store: &mut S, s: Src, hdr: &Header| -> Result<In, S::Error> {
@@ -1115,6 +1122,9 @@ impl Run<'_> {
                 }
                 Sub::Drain => {
                     left -= 1;
+                    if !sj.sorter.load(store, sort)? {
+                        return Ok(false);
+                    }
                     let Some(item) = sj.sorter.next(store, &mut *sort, &cmp)? else {
                         end_drain(store, js, sj, &mut r)?;
                         sj.sub = Sub::End(0);
@@ -1211,11 +1221,11 @@ impl Run<'_> {
         *done += 1;
         if k == 0 {
             store.sync(file)?;
+        } else if k == 1 {
             let len = store.len(file)?.unwrap_or(0);
             if u64::from(len) != st.hdr.file_len() {
                 return Err(Error::Corrupt);
             }
-        } else if k == 1 {
             let hb = &mut self.scratch[..HEADER];
             st.hdr.encode(hb);
             store.write_at(file, 0, hb)?;

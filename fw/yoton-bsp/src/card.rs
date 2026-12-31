@@ -472,6 +472,12 @@ impl BlockDevice for Card {
         counted(now(), self.sd.sync().await)
     }
 
+    /// Thread mode is owed 60 ms: the card stopped for a while, in a read or
+    /// a write (0.2 s now and then on the player's card, 2026-12-31).
+    fn waited_for(&self) -> bool {
+        atj2157_hal::executor::owed_us() >= 60_000
+    }
+
     fn sector_count(&self) -> u32 {
         self.blocks
     }

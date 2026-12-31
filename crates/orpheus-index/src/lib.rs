@@ -221,6 +221,12 @@ pub trait Storage {
     fn tired(&mut self) -> bool {
         false
     }
+    /// `file` is about to get its first write: made if it is not there.
+    /// `false`: it will be, once the step ends here; call again before the
+    /// write (the card's store, for a caller that [`card::settle`]s).
+    fn create(&mut self, _file: FileName) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
     /// Delete a file the builder no longer needs (default: empty it). A
     /// missing file is not an error.
     fn remove(&mut self, file: FileName) -> Result<(), Self::Error> {

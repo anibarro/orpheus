@@ -1091,18 +1091,20 @@ symbols = [
     "<firmware::audio::Ring as orpheus_audio::source::ByteSource>::*",
     "<firmware::audio::PcmOut>::turn::*",
     "<firmware::audio::PcmOut>::tail",
-    "orpheus_player::Player>::position",
-    "firmware::media::Server>::position",
+    # A block's header read, whatever the codec: on the decoders' line 10
+    # before, one exchange of the line per block (MP3, ADPCM). On line 2,
+    # not 3: there `probe` and the card's `cluster_at` evicted them for each
+    # format asked while a song is prepared (2026-12-31).
+    "<orpheus_audio::source::View>::range",
+    "<orpheus_audio::source::View>::copy_to",
     # Every block of a 24-bit file and of any with the equaliser on. In no
     # cluster it lay on line 15 in one image and on play-pcm's lines 19-20
     # in the next (a merge that did not touch it): a third more line loads.
     "<orpheus_dsp::dither::Ditherer>::quantize",
     # The order counts: this far on lines 2 and 3, clear of Vorbis' line 6
     # and of `speex-dsp`'s 4-7 (`quantize` was on 6 on 2026-12-26).
-    # A block's header read, whatever the codec: on the decoders' line 10
-    # before, one exchange of the line per block (MP3, ADPCM).
-    "<orpheus_audio::source::View>::copy_to",
-    "<orpheus_audio::source::View>::range",
+    "orpheus_player::Player>::position",
+    "firmware::media::Server>::position",
     "*Channel<*, firmware::media::PlayReq, 4>>::try_receive",
     "core::ptr::drop_glue::<firmware::audio::Apart<firmware::audio::play_block::*>>",
     "firmware::audio::books_due",

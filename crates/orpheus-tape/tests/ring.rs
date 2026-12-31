@@ -11,8 +11,9 @@ use orpheus_fs::host::block_on;
 use orpheus_rec::Format;
 use orpheus_rec::encoder::BUF_SAMPLES;
 use orpheus_tape::deck::{Config, Deck};
-use orpheus_tape::io::{Card, Stage};
+use orpheus_tape::io::{Activity, Card, End, OUT_BYTES, READ_BYTES, Stage};
 use orpheus_tape::live::{CHUNK, CHUNK_FRAMES, Live};
+use orpheus_tape::split::{Rds, Source};
 
 struct VecStage(Vec<u8>);
 
@@ -167,5 +168,83 @@ fn regress_tape_goes_on_after_a_pause_of_the_card() {
         }
         assert_eq!(live.lost_frames(), lost, "after {warm} halves");
         assert!(live.captured() - live.view().on_card < CHUNK_FRAMES);
+    }
+}
+
+/// Found with the host's model of an old card (2026-12-30): a tape stopped
+/// while the card stood still never ended. The last song went on to the last
+/// captured frame, the ring file only to the last one that the stage took, and
+/// the extraction waited for the rest.
+#[test]
+fn regress_tape_stopped_in_a_hole_ends() {
+    let rate = 16_000;
+    let mut cache = vec![orpheus_fs::CacheSlot::EMPTY; 16];
+    let mut vol = mount(image(64, FsKind::Fat32), &mut cache);
+    let cfg = Config { rate, format: Format::Wav, partial: true, ..Config::default() };
+    let want = Live::ring_frames_for(&cfg, 3);
+    let (mut card, frames) =
+        block_on(Card::start(&mut vol, Deck::new(cfg, Some(stamp())), want, vec![0i16; BUF_SAMPLES]))
+            .map_err(|(e, _)| e)
+            .unwrap();
+    let live = RefCell::new(Live::new(cfg, 6 * CHUNK, frames, 101_900));
+    let stage = VecStage(vec![1u8; 6 * CHUNK]);
+    let (mut read, mut out) = (vec![0u8; READ_BYTES], vec![0u8; OUT_BYTES]);
+    let mut lib = Lib::default();
+    live.borrow_mut().rds(&Rds {
+        generation: 1,
+        running: true,
+        source: Source::RtPlus,
+        title: "Song",
+        artist: "Artist",
+    });
+    let second = |live: &RefCell<Live>| {
+        for _ in 0..rate / 500 {
+            live.borrow_mut().capture(&mut [1_000i16; 1_000], &mut |_, _| {});
+        }
+    };
+    let mut step = |card: &mut Card<Vec<i16>>| {
+        block_on(card.step(&mut vol, &live, &stage, &mut lib, &mut read, &mut out))
+    };
+    for _ in 0..60 {
+        second(&live);
+        while step(&mut card) != Activity::Idle {}
+    }
+    // The card stands still, and the tape is stopped.
+    (0..3).for_each(|_| second(&live));
+    live.borrow_mut().stop();
+    let end = (0..100_000).find_map(|_| match step(&mut card) {
+        Activity::Finished(e) => Some(e),
+        _ => None,
+    });
+    assert_eq!(end, Some(End::Stopped));
+    assert_eq!(card.deck.counts.saved, 1);
+}
+
+/// Found by reading (2026-12-30): only the last four holes were remembered,
+/// and an old card makes one every few seconds. The ring file has the audio of
+/// its last pass where the fifth was: a song had pieces of another in it, not
+/// silence.
+#[test]
+fn regress_tape_forgot_all_but_four_holes() {
+    let cfg = Config { rate: 44_100, ..Config::default() };
+    let mut live = Live::new(cfg, 48 * 1024, CHUNK_FRAMES * 4096, 101_900);
+    let mut holes = Vec::new();
+    for _ in 0..40 {
+        let feed = |live: &mut Live, n| {
+            for _ in 0..n {
+                live.capture(&mut [0i16; 1_536 * 2], &mut |_, _| {});
+            }
+        };
+        let from = live.captured() + 8 * 1_536;
+        feed(&mut live, 29);
+        while live.next_write().is_some() {
+            live.written(true);
+        }
+        holes.push((from, live.captured()));
+        feed(&mut live, 1);
+    }
+    for (from, to) in holes {
+        let silent: u64 = live.holes_in(from, to).map(|(a, b)| b - a).sum();
+        assert!(silent >= to - from - 1_536, "{from}..{to}: {silent}");
     }
 }

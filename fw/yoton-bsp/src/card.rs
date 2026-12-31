@@ -38,11 +38,26 @@ pub fn error_count() -> u32 {
     ERRORS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-fn counted<T>(r: Result<T, Error>) -> Result<T, Error> {
-    if r.is_err() {
+/// (Evaluated before the command it stands in front of, as an argument.)
+fn now() -> u32 {
+    atj2157_hal::time::now_us_raw()
+}
+
+/// The end of one command, begun at `from`: counted.
+#[inline(always)]
+fn counted<T>(from: u32, r: Result<T, Error>) -> Result<T, Error> {
+    ended(from, r.is_err());
+    r
+}
+
+/// One copy: the write path is on the games' pieces beside music, whose
+/// code is counted (`games-io` in hot.toml).
+#[inline(never)]
+fn ended(from: u32, failed: bool) {
+    atj2157_hal::executor::card_took(from);
+    if failed {
         ERRORS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
-    r
 }
 
 /// Developer (`card-trace`): the last operations of 65 ms and more, `[lba |
@@ -338,28 +353,61 @@ fn no_sleep() -> bool {
     orpheus_fs::SyncPoll::active() || SPIN.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// End of the card task's last rest ([`pace`]), µs counter.
-static LAST_REST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-/// On the real-time executor, rest [`orpheus_power::pace::REST_US`] after
-/// every [`orpheus_power::pace::RUN_US`] of card work: the SD driver spins
-/// for its transfers, so card loops never yield otherwise and starve thread
-/// mode into the watchdog. Thread-mode users (the USB card reader) keep
-/// full speed.
+/// On the real-time executor, a rest (`pace::card_rest`) when thread mode
+/// is owed [`orpheus_power::pace::RUN_US`]: the SD driver spins for its
+/// transfers, so card loops never yield otherwise and starve thread mode
+/// into the watchdog. Thread-mode users (the USB card reader) keep full
+/// speed.
 async fn pace() {
-    use core::sync::atomic::Ordering::Relaxed;
-    // Thread mode needs no pacing; inside a synchronous poller a timer
-    // would never fire (`orpheus_fs::SyncPoll`).
-    if orpheus_power::pace::should_rest(
+    if let Some(us) = owed().and_then(orpheus_power::pace::card_rest) {
+        // (A plain timer: this is on the path of the games' card pieces
+        // beside music, whose code is counted, `games-io` in hot.toml.)
+        // WAITS: rest
+        embassy_time::Timer::after_micros(u64::from(us)).await;
+    }
+}
+
+/// The one rest of the card task's long work outside playback (REST-1):
+/// called after every step of a loop, whatever the step did (card, decoder,
+/// NOR). Nothing until thread mode is owed 8 ms, by all that ran since it
+/// last got through its work; then its turn (`pace::turn_us`), which ends
+/// when it sleeps. Not for the chores of playback, which have a budget.
+pub async fn rest() {
+    turn(owed().and_then(orpheus_power::pace::turn_us)).await;
+}
+
+/// [`rest`] in a loop beside a capture, `due`: sound waits for the card
+/// (`pace::turn_beside`).
+pub async fn rest_beside(due: bool) {
+    turn(owed().and_then(|o| orpheus_power::pace::turn_beside(o, due))).await;
+}
+
+/// What is owed to thread mode, if this task may rest at all: thread mode
+/// itself needs no pacing; inside a synchronous poller a timer would never
+/// fire (`orpheus_fs::SyncPoll`).
+#[inline(always)]
+fn owed() -> Option<u32> {
+    orpheus_power::pace::may_rest(
         atj2157_hal::rt::in_handler_mode(),
         orpheus_fs::SyncPoll::active(),
-        URGENT.load(Relaxed) != 0,
-        atj2157_hal::time::now_us() as u32,
-        LAST_REST.load(Relaxed),
-    ) {
+        URGENT.load(core::sync::atomic::Ordering::Relaxed) != 0,
+    )
+    .then(atj2157_hal::executor::owed_us)
+}
+
+/// Gives thread mode `us`, or less: it ends when thread mode sleeps.
+async fn turn(us: Option<u32>) {
+    if let Some(us) = us {
+        let until = atj2157_hal::time::now_us() + u64::from(us);
         // WAITS: rest
-        embassy_time::Timer::after_micros(u64::from(orpheus_power::pace::REST_US)).await;
-        LAST_REST.store(atj2157_hal::time::now_us() as u32, Relaxed);
+        core::future::poll_fn(|cx| {
+            if atj2157_hal::wake::rest_until(until, cx.waker()) {
+                core::task::Poll::Ready(())
+            } else {
+                core::task::Poll::Pending
+            }
+        })
+        .await;
     }
 }
 
@@ -374,14 +422,14 @@ impl BlockDevice for Card {
         if dma_ok(flat.as_ptr(), flat.len()) {
             #[cfg(feature = "card-trace")]
             let t0 = atj2157_hal::time::now_us_raw();
-            let r = counted(self.sd.read(lba, flat).await);
+            let r = counted(now(), self.sd.read(lba, flat).await);
             #[cfg(feature = "card-trace")]
             slow(b'r', lba, buf.len(), t0);
             return r;
         }
         for (i, s) in buf.iter_mut().enumerate() {
             self.bounced += 1;
-            counted(self.sd.read(lba + i as u32, &mut self.bounce.mem.0).await)?;
+            counted(now(), self.sd.read(lba + i as u32, &mut self.bounce.mem.0).await)?;
             s.copy_from_slice(&self.bounce.mem.0);
         }
         Ok(())
@@ -399,7 +447,7 @@ impl BlockDevice for Card {
         let t0 = atj2157_hal::time::now_us_raw();
         let mut r = Ok(());
         if dma_ok(flat.as_ptr(), flat.len()) {
-            r = counted(self.sd.write(lba, flat).await);
+            r = counted(now(), self.sd.write(lba, flat).await);
         } else {
             for (i, s) in buf.iter().enumerate() {
                 #[cfg(not(feature = "card-trace"))]
@@ -407,7 +455,7 @@ impl BlockDevice for Card {
                     self.bounced += 1;
                 }
                 self.bounce.mem.0.copy_from_slice(s);
-                r = counted(self.sd.write(lba + i as u32, &self.bounce.mem.0).await);
+                r = counted(now(), self.sd.write(lba + i as u32, &self.bounce.mem.0).await);
                 if r.is_err() {
                     break;
                 }
@@ -421,7 +469,7 @@ impl BlockDevice for Card {
     #[cfg(feature = "late-write")]
     async fn sync(&mut self) -> Result<(), Error> {
         self.sd.set_no_sleep(no_sleep());
-        counted(self.sd.sync().await)
+        counted(now(), self.sd.sync().await)
     }
 
     fn sector_count(&self) -> u32 {

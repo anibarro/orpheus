@@ -35,6 +35,16 @@ kind = "bscan"
 loads = 88
 reason = "2026-12-26: 65 lines touched, 80 loads: makes the library's file and reads the first folder"
 
+[[over]]
+kind = "lread"
+loads = 120
+reason = "2026-12-30: 59 lines touched, 110 loads: a list's first step opens it, looks its folder up and reads the first rows, once per opening; the cure would be to split the step"
+
+[[over]]
+kind = "lfolder"
+loads = 100
+reason = "2026-12-30: 55 lines touched, 92 loads: a folder into a list: walks the folder, makes the list's file and writes it, once per adding; the cure would be to split the step"
+
 # --- the runs: examples that call `orpheus_step_mark` around each step and
 # print `NUMBER KIND`. The first argument is a freshly formatted image, the
 # second `file`: a file, or one `join` generates (alac:, aac:).
@@ -73,6 +83,19 @@ package = "orpheus-books"
 example = "steps"
 args = ["epub"]
 feature = "books"
+
+# A folder's listing beside music, sorted by its index (`Job::Count` to
+# `Job::Win`); an Up next title and the games' saves are not in it.
+[[run]]
+name = "listing"
+package = "orpheus-index"
+example = "listing"
+
+[[run]]
+name = "lists"
+package = "orpheus-playlist"
+example = "lists"
+feature = "playlists"
 
 [[run]]
 name = "mp3"
@@ -156,6 +179,13 @@ name = "rec-wav"
 package = "orpheus-rec"
 example = "block"
 args = ["wav"]
+
+# Clusters found ahead of a recording: no wait in it, a half is due meanwhile.
+[[run]]
+name = "rec-room"
+package = "orpheus-rec"
+example = "room"
+args = []
 
 # --- what the player has instead of the host's parts
 

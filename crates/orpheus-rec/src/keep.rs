@@ -53,11 +53,11 @@ pub struct Keep {
 
 impl Keep {
     /// For a file that starts now, of `bytes_per_second`, on a card with
-    /// `card_free` bytes.
+    /// `card_free` bytes in clusters of `cluster`.
     #[must_use]
-    pub fn new(bytes_per_second: u32, card_free: u64, now_ms: u64) -> Keep {
+    pub fn new(bytes_per_second: u32, card_free: u64, cluster: u32, now_ms: u64) -> Keep {
         Keep {
-            room: Reserve::new(bytes_per_second, card_free),
+            room: Reserve::new(bytes_per_second, card_free, cluster),
             next_ms: now_ms + EVERY_MS,
             header: false,
             entry: false,
@@ -119,7 +119,7 @@ mod tests {
 
     /// The turns of a recording of `s` seconds, paused from `pause` on.
     fn turns(s: u64, pause: u64) -> Vec<(u64, Job)> {
-        let mut k = Keep::new(10_000, 1 << 30, 0);
+        let mut k = Keep::new(10_000, 1 << 30, 16 << 10, 0);
         let mut out = Vec::new();
         for ms in (0..s * 1000).step_by(20) {
             let written = ms.min(pause * 1000) * 10;

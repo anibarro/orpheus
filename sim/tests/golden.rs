@@ -1366,6 +1366,12 @@ fn tape_cases(add: &mut dyn FnMut(String, String)) {
         ("settings", format!("{on} menu down*4 ok")),
         ("settings_length", format!("{on} menu down*4 ok down*5 ok")),
         ("stop_ask", format!("{rec} wait:2000 hold:ok")),
+        // TAPE-2: a slow card's last songs, saved after the stop.
+        ("saving", format!("{rec} wait:90000 set:tapestall=60000 hold:ok wait:100 ok wait:200")),
+        (
+            "saving_ask",
+            format!("{rec} wait:90000 set:tapestall=60000 hold:ok wait:100 ok wait:200 hold:ok wait:200"),
+        ),
         ("already", format!("{rec} wait:226000")),
         ("home", format!("{rec} wait:2000 back wait:200 expect-screen:Home")),
         (

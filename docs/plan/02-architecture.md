@@ -312,15 +312,53 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
              resident image: crt0 → SRAM2/3 on → clocks → pager → Embassy → tasks
 ```
 
-* **Stage 1 stays as installed.** Its contract (load 1 KiB from `0x7DF400`,
-  magic `"YST2"`, entry at offset `0x11`) is all Orpheus needs, so sector 0 is
-  not rewritten during development. A Rust rewrite of stage 1 (for a tree with
-  no C at all) is the last, optional step of the release milestone because it
-  is the only work that needs a sector-0 write. *As built (WEB-3 / T-6):*
-  `fw/boot/stage1`, 512 bytes of assembly with the same contract, for first
-  installs from the Install page; it also checks stage 2's sum (header word 1;
-  zero means a stage 2 without one), and sets SPI0 up itself. The reference
-  player keeps the stage 1 it has.
+* **Stage 1** is `fw/boot/stage1` (WEB-3 / T-6): 512 bytes of assembly that
+  load 1 KiB from `0x7DF400`, check the magic `"YST2"` and the sum (header
+  word 1; zero means a stage 2 without one) and enter it at offset `0x11`. It
+  sets SPI0 up itself. The reference player started with the companion
+  repository's `ym03boot1`, the same contract without the sum; the owner
+  decided the exchange on 2026-12-30 (D-15; steps and results:
+  `docs/status-inbox/BOOT-1.md`).
+* **A boot code that hangs** (BOOT-1). The ROM starts stage 1 with the
+  watchdog armed (11.2 s), so a hang ends in a reset and, by itself, in the
+  same hang again. Stage 1 therefore writes path 8 into the upper half of the
+  boot-info word (`0x137FFC`), which every stage 2 overwrites when it has
+  decided, and a magic word at `0x137CFC`. If it finds both at its start, the
+  start before it hung: it enters USB recovery (path 9). After power-off the
+  RAM is random and the magic word is not there. Emulated with a hang at each
+  instruction of both stages. Not covered: the 22 instructions before the
+  mark (no peripheral but the ROM's own RAM), the ROM itself, and a watchdog
+  that does not run after power-on. A reset within the first second or so of
+  a start also leads to recovery, once.
+* **Stage 2 is replaced with its magic last** (`flows::write_stage2`): the
+  companion's stage 1 checks nothing else and would start a half.
+* **The two stage 1s compared** (REL-1, 2026-12-30; `cargo xtask boot-emu
+  --compare FILE`, simulated: no clocks, no timing). C is the companion
+  repository's `ym03boot1`, which has started the reference player from
+  power-off since November; Rust is `fw/boot/stage1`. Its version before the
+  mark (BOOT-1) started once from the NOR, after a watchdog restart; the
+  present bytes have run on no player yet.
+
+  | Point | C | Rust |
+  |---|---|---|
+  | SPI0 before the read | as the ROM left it | set up from scratch with the ROM's clock word (`0x101`), pins and mode |
+  | Descrambler left on, or the first transfer after a reset lost | recovery | starts |
+  | SPI0 not running | a full wait for each of 1,024 bytes: about 205 million polls, one watchdog feed; then recovery | at most 4.8 million polls, a feed for each of three tries; then recovery |
+  | Stage 2 missing or without its magic | recovery | recovery |
+  | Stage 2 damaged behind its magic | **starts it**: a crash or a hang, and the key for recovery is in stage 2 | recovery (sum) |
+  | Tries | 1 | 3 |
+  | A hang in stage 1, or in stage 2 before it decides | a reset every 11 s, for ever: the case must be opened | USB recovery at the second start |
+  | Into recovery | the ROM's three calls | the same, after clearing the interrupt controller and the vector table |
+  | Runs at | where the ROM loaded it | a copy at `0x102000` |
+
+  After power-off RAM, registers and the flash chip's state differ from a
+  watchdog restart. In the emulator 40 starts with random RAM, core and
+  peripheral registers end the same way (`cold_start`), and a wrong SPI0
+  state costs a start, not the way to recovery. What only a player can show
+  is whether the real blocks answer the first access after power-on; the
+  ROM uses the same ones just before, and the HAL makes the same SPI0 set-up
+  at each start of Orpheus. Recommendation: Rust, published only
+  after it has started a player from power-off.
 * **Stage 2 is rewritten in Rust** (`boot/stage2`, `#![no_std]`, `#![no_main]`,
   `opt-level = "z"`, no panics, no formatting, global-asm entry). It must fit
   1 KiB including the trampoline that survives being overwritten by the image
@@ -332,9 +370,10 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
   must lie outside the persistent area `0x137C00–0x137FFF` (the C stub puts
   its stack at `0x137F00`, which would destroy the result block and fault
   record that the test harness reads after a reboot).
-* The **ROM recovery mode is always reachable**: by mailbox, by key, after
-  three failed starts, and by the ROM itself when the boot record is invalid.
-  That is what makes aggressive development safe.
+* The **ROM recovery mode** is reachable by mailbox, by key (both stage 2's
+  work), after three failed starts, and by the ROM itself when the boot
+  record is invalid. That is what makes aggressive development safe. The
+  exception: a valid boot record that hangs, or that starts a damaged stage 2.
 
 ### 2.3 Firmware slot format (`"YFW1"`)
 
@@ -640,6 +679,22 @@ exactly, with host tests replaying recorded traces, 07 §3.1).
    wait below 10 ms or of a computed length says `// WAITS:` and one of
    *hardware*, *rest*, *from thread for rt*, *same executor*. It makes the
    author say it; it does not prove that what is said is true.
+   **As built (REST-1, 2026-12-30): one rest for all.** The executor keeps
+   the account of what it owes thread mode (`pace::owed_after`): its run time
+   since thread mode last finished a round, the first 3 ms of every wait
+   included (thread mode loads its code again in them), each later µs of a
+   wait paying for six. Every loop of the card task outside playback calls
+   `audio::rest()` after each step, whatever the step did: nothing below 8 ms
+   owed, then a rest as long as that, 0.1 s at most, ended when thread mode
+   sleeps. Never a clock of the loop's own: a decode that counted from its
+   last card read never rested and reset the player. Inside a synchronous
+   card session (`SyncPoll`) nothing can rest, so a session ends after two
+   write commands (`Storage::tired`, `CacheKind::store_step`): a card may take
+   0.2 s for each. The same file checks it: a loop with such a step needs the
+   rest or `// RESTS: <who rests>`. `rest` on the developer channel shows the
+   most that was ever owed and what the card task did then
+   (`pace::job`); `dev suite` and `dev soak` fail above 500 ms, beside sound
+   above 1.1 s. The loops, one by one: `docs/status-inbox/REST-1.md`.
 
 ### 3.3 Implementation plan (`orpheus-pager`, with `xtask pagelink`)
 

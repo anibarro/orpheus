@@ -201,9 +201,10 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   card, your own files kept in the browser, saved settings and resume
   point, and a developer panel with a key recorder in the fuzz-corpus
   format.
-- **Browser installer** (built; tried against a simulated player only, no
-  release published yet): backup-first install, update, restore and
-  recovery over WebUSB, with the same code as the command-line tools.
+- **Browser installer** (tried as a whole against a simulated player only;
+  its steps one by one on a real one): back up, first install, update,
+  restore and repair over WebUSB, with the same code as the command-line
+  tools. It offers the files of one named release, checked by checksum.
 - **Settings › Storage** (not yet checked on the player): Clear caches
   (thumbnails, art, folder indexes), Check card (reads everything, changes
   nothing) and Format card (FAT32 or exFAT in the card's own partition,
@@ -235,6 +236,22 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **Connected to a computer nothing happened**: the player asks what to do, or
+  does what Settings › USB › When connected says. Unplugged while the computer
+  had the card, it takes the card back (by Bertrand Fan; not yet checked on
+  this player).
+- **A skip showed the empty cover** between two covers, in Big art twice: the
+  last cover stays until the next one is there (by Bertrand Fan).
+- **Now Playing showed the file name** and no artist on the player: it shows
+  the artist and title from the music library (by Bertrand Fan). The cover is
+  not loaded again when they arrive, nor in Big art for each song of an album.
+- **The cover on Now Playing came late and the music skipped** while it was
+  loaded (up to half a minute in Big art): it is read in short pieces between
+  the music now. Found and first fixed by Bertrand Fan.
+- **The player no longer restarts by itself during long card work** (a picture
+  of several MB, clearing the caches, "Rebuild", a slow card): the screen and
+  USB get their turn after every step. (Not yet checked on the player; the
+  radio tape's part follows.)
 - **A setting's name shrank to a letter** beside a long value in the focused
   row (Radio › Region); the value is cut now, and moves.
 - **An alarm or the timer made no sound** while the Recorder or a radio tape
@@ -271,6 +288,11 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   Sequencer projects. They were cut to nothing before they were written, so
   that a power cut or a full card at that moment lost them. When bookmarks or
   a game cannot be saved, the player says so.
+- Books: a card that failed to give or take data for a moment could cut a book
+  short for good, or leave a hole in it; such a book is now prepared again.
+  The place in a book is saved whole or not at all, and turning the page
+  works after a page was open for a long time. Each book is prepared once more
+  when it is next opened; its place is kept.
 - **Files are not lost when the power goes during a rename**: the old name
   went before the new one was written. A song re-recorded from a tape over
   the one before and the IR remote's favourites could vanish that way.
@@ -317,8 +339,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   underruns); MP3 joins are clean.
 - Making album art for a new track can cause a short dropout.
 - Pictures cannot be viewed while a track is loaded (shared memory).
-- An EPUB is prepared only while no track is loaded: it waits until the music
-  is stopped. Other books are prepared beside music, which can still cause a
+- An EPUB is prepared only while no music plays: it waits until the music
+  is paused or stopped. Other books are prepared beside music, which can still cause a
   short dropout on a slow memory card.
 - On a slow memory card a recording can lose moments of sound; the note at
   the end counts them ("Saved · Gaps: 2").

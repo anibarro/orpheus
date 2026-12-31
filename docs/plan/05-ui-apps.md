@@ -589,6 +589,21 @@ point of the change. Swapping two UI elements."
   changes. Goldens: `media_np_*` (at rest), `media_np_scrolled_*` (2 s
   in); host test `settings_matrix::effects::
   now_playing_names_scroll_unless_reduced_motion`.
+* **On the player** (FORK-1, after 3d5123d2 of bertrandom/orpheus) the title
+  and artist are the library's (`Library::names_of`, read one string a step
+  once the track's place is found, for the Bluetooth sink and the screen):
+  at once when a track opens, about 2 s into a gapless one (its first
+  seconds stay free of card work); until then, and for a file the library
+  does not have, the file name without an artist. The names arriving redraw
+  their line only, never the cover. Up next, the bookmarks and the resume
+  point after a start show file names: a library search per row costs about
+  2 × log₂(tracks) card reads.
+* **The cover stays** (FORK-1, after ac72d7ef and 5f247441 of
+  bertrandom/orpheus) on the panel until the next one is in the frame
+  buffer, its only copy (`Cover` in `player.rs`): at a skip, while the next
+  one is made, and when Big art's title band over it goes. The band of a new
+  track over a cover that is dimmed already is opaque. The placeholder is for
+  tracks without art and for a screen that shows no cover yet.
 * **The album** is not on the Standard view at normal text size any more
   (the owner's choice: the names line is artist and title). It stays in
   Large text's Standard view, the screen reader's description, Go to
@@ -1100,6 +1115,49 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   dropped at once); the splitter's queue holds 8 and, full, lets talk go
   before a song. Log: `tape: piece …` for each piece the deck looks at,
   `tape: end …` and `tape: times …` when it ends.
+* **Slow cards (TAPE-2, 2026-12-30; host-tested, not yet run on a player).**
+  An old card that stands still for 1.1 s lost 74.7 s of a 20-minute tape, half
+  of it while a song was extracted. The recording comes before the songs:
+  * `orpheus_tape::gate` times every card step in frames captured. One longer
+    than the stage bridges (240 ms) is a strike: songs wait for 10 s, twice as
+    long after each further one (21 minutes at most). 15 s of extraction
+    without one take a strike back. Nothing waits once the tape has stopped or
+    is paused. So on an old card the songs are saved after the tape.
+  * A song that waits until the ring comes round to it is given up before a
+    write and counted ("One song lost"); the recording is never held up for it.
+    More Buffer keeps more of them.
+  * Songs are written in whole sectors, FAT sectors go back one at a time, and
+    clusters are found ahead (`Work::Room`: 512 KiB for a song, 2 MiB for the
+    ring, 4 MiB before the capture). A song's end is steps of their own
+    (`Finish`, `Rename`, `Enter`, `List`). The tape's folder is made before it
+    is needed (`/Recordings/Radio/.next`, renamed at the first song).
+  * After each step thread mode gets its turn (`rest_beside`). While a chunk is
+    due it waits until 0.15 s are owed: a card just slower than the capture has
+    one due after every step, for longer than the watchdog waits. The
+    Recorder's writer does the same.
+  * The losses in the first 35 s and after the ring starts again are the
+    card's own: nothing but the ring's chunks is written there.
+  * After a tape that lost a second or more: "This card is slow: the tape has
+    gaps". It does not name ADPCM: the ring file is PCM whatever the format, so
+    another format leaves as many gaps in a tape.
+  * While the last songs are saved the Radio says "saving songs". OK held asks
+    "Stop saving?" (Cancel focused); what has not been saved is then lost, and
+    so it is at power-off, which waits 3 s at most.
+  * Up to 64 gaps are remembered for the songs (4 before: older ones held what
+    the ring had there an hour ago).
+
+  A model of a tape of 12 minutes, FLAC, songs of 150 s, Buffer 10 minutes
+  (`orpheus-tape/tests/slow_card.rs`; seconds lost, before and after):
+
+  | Card | Lost | Saving after the stop |
+  |---|---|---|
+  | Good | 0.2 / 0.0 | 979 / 731 |
+  | Old, pauses every 768 KB | 251.5 / 126.2 | 5,509 / 1,089 |
+  | Old, pauses for 8 MB after its writes moved | 234.2 / 21.0 | not ended after 8,000 s / 996 |
+
+  The model is harder on the code before than the player was (74.7 s of a
+  20-minute tape).
+
 * **Simulator**: `set:tapestation=on` puts a scripted station on 101.90
   (talk, two songs, a jingle, talk, the first song again; RT+ 2.5 s late
   through the fake tuner's `Scripted`), `set:tapestall=MS`.
@@ -2430,8 +2488,12 @@ firmware's default feature `books`).**
   `0x08 | flags` sets bold/italic; single spaces, no empty paragraphs) in
   `/.orpheus/cache/books/<id>.txt` with a 32-byte header (source size and
   time, encoding, length, contents count; made again when the book
-  changes). Offsets in that stream are the book's positions: they do not
-  change with the layout.
+  changes or `files::NORM_VERSION` does: 2 since 2026-12-30, so every book
+  is converted once more at its next opening). Offsets in that stream are
+  the book's positions: they do not change with the layout. The position
+  file says how long the text was (`files::STATE_BYTES`); when the text made
+  anew has another length, the place and the bookmarks go to the same share
+  of the book (`BookState::moved`), at the start of a paragraph or word.
 * **Encodings** (`enc`): byte-order marks (UTF-8, UTF-16 LE/BE), UTF-16
   without a mark (zero/0x04 bytes on one side), the XML declaration (FB2),
   valid UTF-8, else Windows-1251 or KOI8-R when most letters are high
@@ -2648,14 +2710,25 @@ checked in a linked image (see STATUS), not run on the player.
   looked up, a missing one waits for the idle card task — making one zeroes
   a cluster, 256 sectors on the owner's card); no scratch. **Paused**: steps
   between the paused loop's requests (≤ 150 ms a pass), folders made, no
-  scratch (the decoder stays loaded). **No track loaded** (the idle loop):
+  scratch; when nothing is left that can be done without it
+  (`Desk::wants_scratch_now`), the paused track's decoder is let go and the
+  idle loop goes on (next point). **No track loaded** (the idle loop):
   steps until other work waits, paced (a rest as long as the step), with
   the decoder arena's first 35,072 B lent while `Desk::needs_scratch`; the
   idle loop counts every pass that may give the arena to something else,
   and a lent step after one is a step without the scratch first (an entry
   half decoded starts again, never from a window someone overwrote).
-* **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`;
-  pausing keeps the decoder in the arena, so it says Stop). `waiting` is set
+* **A paused track gives its memory to a book** (2026-12-30; before, the
+  song that comes back paused at start-up kept every new EPUB at 0 %):
+  `audio::lets_go` ends the file's playback, `Player::let_go` keeps the
+  player paused with its queue, position, A–B section and all that is shown;
+  a seek meanwhile only moves the position, and Play opens the file at its
+  place, as after a restart (the speed is a sound setting, applied at every
+  start of a track). Stop, Next, a new queue: as with the decoder loaded.
+  Music that plays keeps its memory. Host test: `orpheus-codec-conformance`
+  `tests/let_go.rs` (MP3, FLAC, Opus, MIDI beside a real EPUB).
+* **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`),
+  only while music plays. `waiting` is set
   by the second step in a row without the scratch (the idle loop takes one
   after it gave the arena away) and that step reports a change.
 * **USB hand-over** (`Desk::suspend`, `Shelf::card_back`): the reading state
@@ -2676,7 +2749,8 @@ checked in a linked image (see STATUS), not run on the player.
 * **Card work while music plays** (BOOK-1/2b, 2026-11-27): an open is a
   step per file operation (the record, the book's entry, its state, the
   cache's header, then the contents file or the book for conversion; a
-  conversion makes its text and contents files in steps of their own);
+  conversion makes its text file, writes that file's empty head, makes the
+  contents file and sets up its converter in steps of their own);
   the clock floor is High while Books has card work and a track plays
   (`audio::books_boost`); a chore piece runs only steps of the kind it was
   admitted for, without card rests (`Urgent`). Measured on the player
@@ -2695,12 +2769,24 @@ checked in a linked image (see STATUS), not run on the player.
     does nothing: music started into its conversion makes it write out what
     it has, a sector a step (4-6 writes), and wait. This holds for EPUBs
     whose entries are all stored too.
+  * a reading position (`/.orpheus/books/<id>.pos`) is saved whole or not
+    at all (`Volume::save_step`): written over in place when the file
+    exists, otherwise the new file is on the card before its entry counts.
   * the layout asks the fonts once per character and style
     (`layout::Widths`, 256 entries in the job) and ends a step after 16 new
     ones; its loop is one function (`Liner::run`, 2.1 KB) that calls nothing
     per character. Paged code is cached direct-mapped (02 §3): two
     functions called for every character can share a line in one image and
     not in the next, about 0.36 ms a character.
+  * **When the card fails** (2026-12-30): a read is tried four times. A
+    conversion whose read or write still fails ends in "The book could not
+    be read", with no file whose head says that it is whole; the next
+    opening converts anew. A layout index with a failed write is used for
+    this reading and never marked whole.
+  * **A page open for long**: the volume refuses a handle after 12 other
+    files were saved since its last use, so each step says that the open
+    book's files are still in use (`Volume::keep`) and opens a refused one
+    again; a refused search or conversion starts again.
   * `books::chore` asks for the kind of the step as it is now
     (`Desk::kind_now`), not as the last step left it, and logs a step of
     30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040 th=90 irq=4` (blocks read

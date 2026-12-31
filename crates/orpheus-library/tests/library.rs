@@ -875,3 +875,42 @@ fn find_song_by_normalised_names_and_the_journal() {
     assert_eq!(s.len(journal::FILE).unwrap(), None);
     assert!(find_song(Some(&l2), &mut s, &t.artist, &t.title).unwrap().is_some());
 }
+
+/// Regression: Now Playing on the player showed the file name instead of
+/// "Artist – Title" for tagged files (found 2026-12-24 on a player, its
+/// owner comparing it with the simulator): the firmware found the track in
+/// the library but never read its title. [`Library::names_of`] says where
+/// the names are; an untagged file has its name without the extension and no
+/// artist, and a row whose folder entry now holds another file has none.
+#[test]
+fn regress_now_playing_names_from_the_library() {
+    let mut r = Rng(0x4E_414D);
+    let mut card = random_card(&mut r, 300);
+    let mut s = MemStore::new();
+    let l = build(&mut s, &mut card, cfg());
+    let (mut named, mut untagged) = (0, 0);
+    for t in model(&card, SERIAL, 16) {
+        // As the firmware searches: by the place of the file that opened.
+        let id = l.find(&mut s, t.r.locator()).unwrap().unwrap();
+        let row = l.track(&mut s, id).unwrap();
+        let [title, artist, ..] = Library::names_of(&row, &t.r).unwrap();
+        let (mut a, mut b) = ([0u8; 128], [0u8; 128]);
+        let title = l.text(&mut s, title, &mut a).unwrap();
+        let artist = l.text(&mut s, artist, &mut b).unwrap();
+        assert!(orpheus_library::song::same_name(title, &t.title), "{title:?} {:?}", t.title);
+        assert!(orpheus_library::song::same_name(artist, &t.artist), "{artist:?} {:?}", t.artist);
+        assert_eq!(artist.is_empty(), t.artist.is_empty());
+        if artist.is_empty() {
+            untagged += 1;
+        } else {
+            named += 1;
+        }
+        // Another file in the same place of the folder, another card.
+        for other in
+            [TrackRef { name_hash: t.r.name_hash ^ 1, ..t.r }, TrackRef { serial: t.r.serial ^ 1, ..t.r }]
+        {
+            assert_eq!(Library::names_of(&row, &other), None);
+        }
+    }
+    assert!(named > 100 && untagged > 0, "{named} {untagged}");
+}

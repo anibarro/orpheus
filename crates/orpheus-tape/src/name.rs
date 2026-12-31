@@ -20,6 +20,12 @@ use crate::text::Text;
 pub const RADIO_DIR: &str = "/Recordings/Radio";
 #[cfg(feature = "test-folder")]
 pub const RADIO_DIR: &str = "/.orpheus/test/radio";
+/// An empty folder that waits to become the next tape's (made before a tape
+/// starts: a new folder can take a second).
+#[cfg(not(feature = "test-folder"))]
+pub const SPARE_DIR: &str = "/Recordings/Radio/.next";
+#[cfg(feature = "test-folder")]
+pub const SPARE_DIR: &str = "/.orpheus/test/radio/.next";
 /// The PCM ring on the card.
 pub const RING_DIR: &str = "/.orpheus/radio";
 pub const RING_PATH: &str = "/.orpheus/radio/tape.ring";

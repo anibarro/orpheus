@@ -54,7 +54,8 @@ talk to the player.
 | `xtask test [host\|golden\|codecs\|fuzz-smoke\|all]` | Host test suites (§3) |
 | `xtask test fuzz-seeds` | Rewrite the committed seed inputs of every fuzz target (§3.4) |
 | `xtask test asan [--fuzz-only] [--lean]` | Host tests and every fuzz target's corpus under AddressSanitizer + LeakSanitizer (§3.5) |
-| `xtask test miri [--crate NAME]` | Miri over the crate list in `xtask/src/sanitize.rs` (§3.5) |
+| `xtask test miri [--crate NAME] [--target TRIPLE] [--limit SECONDS]` | Every unit test of the workspace's libraries alone under Miri (§3.5) |
+| `xtask test host32 [--crate NAME]` | The host tests with a `usize` of 32 bits, as on the player; a release step (§3.5, §6) |
 | `xtask cover [--crate NAME] [--fuzz\|--fuzz-only] [--html] [--clean] [--report-only] [--add]` | LLVM source-based coverage (line, region, branch) of `crates/`, `sim/`, `xtask/`; `--fuzz` adds the fuzz-corpus replays, `--fuzz-only` runs them alone; reports in `target/orpheus/coverage/` (§3.6) |
 | `xtask metrics [--elf PATH]` | Append this commit's coverage and static firmware rows to `metrics/*.csv` (§4.4) |
 | `xtask gate [--no-dev] [--coverage] [--m11]` | The milestone gate (§6) |
@@ -65,9 +66,12 @@ talk to the player.
 | `xtask dev adfu` *(dev)* | Bring the player to ADFU + ymon from whatever is running (vendor SCSI reboot command for Rockbox/stock, EP0 request for Orpheus, nothing if already there) |
 | `xtask dev ram <image> [--test name] [--wait s]` *(dev)* | Load a resident-only image to `0x100000` through ymon and start it; with `--test`, arm test mode, wait for the self-reboot, collect the result block, log ring and screenshot; with `--expect-fault ADDR` the test passes when the image ends in a MemManage fault whose record names `ADDR` (PG-4) |
 | `xtask dev stage [--layout …]` *(dev)* | Write the firmware partition (and page store) to NOR with verify; refuses without verified backups; never touches sector 0 |
-| `xtask dev install-boot --i-have-a-backup` *(dev)* | Install or update the boot stages over ymon; with `restore vendor` the only `dev` command that writes sector 0 |
+| `xtask dev install-boot --i-have-a-backup --stage1 orpheus\|ym03boot1 [--check]` *(dev)* | On a stock player the two boot stages; on a player with Orpheus only the boot record, either way round. Refuses unless the backup is of this player, a stage 2 with a sum is there and started the firmware, that start was clean and a minute ago, battery ≥ 3.9 V, supply on the cable, chip not write-protected, and this very stage 1 passed the three `stage1-ramtest` runs (for `ym03boot1` the firmware need not run: it is the way back). Two reads of the chip afterwards. With `restore vendor` the only `dev` command that writes sector 0 |
+| `xtask dev stage1-ramtest [--marked \| --hang]` *(dev)* | Our stage 1 from RAM, no flash write: a start; a start after one that hung (must end in recovery); one that hangs on purpose (the watchdog must end it) |
+| `xtask dev boot-restarts N` *(dev)* | N restarts each: normal, by the watchdog after a hang, through recovery; each must be a clean first start. About 45 s per restart |
 | `xtask install-files`, `xtask install-release` | What a first install needs besides the firmware (RAM monitor, NOR reader, two writers, stage 1, stage 2) into `target/orpheus/install/`; the same with the `.ofw` and a SHA-256 manifest into `site/release/` for the Install page. Neither touches a player nor publishes anything |
-| `xtask boot-emu` | Those files on an emulated Cortex-M4 with a simulated flash and USB controller (`tests/boot/emu.py`; Python package `unicorn`, for example in a venv under `target/`) |
+| `xtask release [--draft]`, `xtask install-release --from DIR` | A release's files, checksums, notes and `release.toml` in `target/orpheus/release/`, nothing published; the published files checked against `site/release.toml` and put on the site (docs/dev/how-to/release.md) |
+| `xtask boot-emu [--compare FILE]` | Those files on an emulated Cortex-M4 with a simulated flash and USB controller (`tests/boot/emu.py`; Python package `unicorn`, for example in a venv under `target/`) |
 | `xtask backup-tool [--target T]` | Stand-alone Linux programs for a stock player (`crates/orpheus-backup`): `orpheus-backup` and `orpheus-ramtest` write nothing; `orpheus-recovery` switches to recovery mode; **`orpheus-writetest` and `orpheus-boottest` write the NOR**, the latter sector 0: only with the yes of that player's owner |
 | `xtask dev install-full --i-have-a-backup` *(dev)* | Switch to the full-flash layout (02 §2.4); user decision D-2 only |
 | `xtask dev log [--follow]` *(dev)* | Fetch and decode the defmt ring (running firmware via EP0, or post-mortem via ADFU) |
@@ -247,30 +251,30 @@ How it is done (VER-5, `xtask/src/sanitize.rs`):
   `target/orpheus/asan/`. `--fuzz-only` skips the workspace tests.
   `--lean` runs one package at a time without debug info and deletes each
   package's test binaries and scratch images after its run (peak ≈ 1 GB
-  instead of several; for the nearly full disk). The ASan build uses
+  instead of several; for the nearly full disk); each package gets the
+  features of the whole workspace's build, and a test target or feature that
+  would be left out stops the run by name (until 2026-12-26 the tests behind
+  features of `orpheus-apps`, `-ui` and `-rec` were left out unsaid). The ASan build uses
   `panic = "unwind"` (`CARGO_PROFILE_DEV_PANIC`): with the profile's
   `abort`, `-Zbuild-std` produces a std the test harness cannot link.
   UBSan is not used: Rust code has no C UB to check and the workspace has no
   C sources (libFuzzer's runtime is the only C++).
-* `xtask test miri [--crate NAME]`: `cargo miri test -p <crate> --lib` for the
-  crates listed in `MIRI` in `xtask/src/sanitize.rs`, each in a time box
-  (300–600 s; on expiry the whole process group is killed), with isolation
-  on; the table names every skipped test and why (so far: file access
-  under isolation — `orpheus-host` `png_roundtrip`, `orpheus-meta`
-  `corpus_files`; over 5–10 min under Miri — `orpheus-otp`
-  `stepping_equals_one_shot`, `uri::tests::fuzz_smoke` and the nine
-  `vault::tests` (each unlock runs the KDF), `orpheus-meta`
-  `garbage_never_panics_or_spins`,
-  `orpheus-settings` `power_cut_at_every_step`, `orpheus-usb`
-  `iso_reads_across_runs_with_padding`; ASan runs all of them). A full run
-  takes ≈ 35 min (`orpheus-bt` and `orpheus-ogg` ≈ 8 min each). Logs and `summary.txt` in `target/orpheus/miri/`. The list: the
-  host-compilable crates with `unsafe` (`atj2157-pac`; `orpheus-host`, whose
-  only `unsafe` is the SG_IO ioctl Miri cannot execute, so only its other
-  unit tests run) and a sample of pure crates as the second oracle
-  (`orpheus-pager`, `-proto`, `-otp`, `-settings`, `-input`, `-power`,
-  `-sdcard`, `-usb`, `-bt`, `-ogg`, `-meta`, `-audio`). Integration tests
-  (files on disk) and the codec/FS/image crates (minutes per test under Miri)
-  are left to ASan; VER-5 grows the list as tests get faster.
+* `xtask test miri [--crate NAME] [--target TRIPLE] [--limit SECONDS]`:
+  every unit test of the workspace's libraries in an interpreter of its own
+  (a time limit each, isolation on), so that a slow test hides no other. A
+  test over the limit or one that needs files is not a failure; it is named
+  in `target/orpheus/miri/summary.txt`, and ASan runs it. Not run: the
+  packages in `NOT_MIRI` (`orpheus-sim`, `orpheus-web`,
+  `orpheus-codec-conformance`, `xtask`), each with its reason there, and
+  integration tests. `--target i686-unknown-linux-gnu` gives `usize` the
+  player's 32 bits.
+* `xtask test host32 [--crate NAME]`: the host tests, with them the fuzz
+  corpora and damaged files, built for `i686-unknown-linux-musl` with
+  overflow checks: a length from a file that wraps in 32 bits only panics
+  there. It installs a toolchain of its own in `target/rustup32` (0.7 GB, no
+  system package) and leaves `rust-toolchain.toml` and the shared one alone;
+  the build in `target/host32` grows to 5 GB, delete it afterwards.
+* Each of the three fails when 0 tests ran.
 
 ### 3.6 Coverage (M11, VER-1/2/6)
 
@@ -841,7 +845,7 @@ driver exists because it is much faster than reboot cycles.
   makes it slow is two functions on one line that call each other in a loop:
   1,614 loads in a conversion step of an EPUB whose code has 52 lines.
   `tests/per-step/traces.gz` holds the order in which the functions ran on
-  the host (`steps` of orpheus-books over a real FAT32 image, `join` of the
+  the host (`steps`, `listing` and `lists` over a real FAT32 image, `join` of the
   codecs' conformance crate; valgrind; the firmware's optimisation levels),
   for a few steps of each kind that between them show every pair that
   alternates. The check runs them through a direct-mapped cache at the
@@ -858,8 +862,10 @@ driver exists because it is much faster than reboot cycles.
   `--update` (some minutes; `--only RUN` for one). `--trace books-epub --with FILE`
   runs every step of a book of one's own and writes nothing. **Limits**: other tasks that run while a step
   waits for the card, and the firmware's own code around a step or a join,
-  are not in it; of the chores only the books' are traced, not the listings
-  (`count` to `games`) and the playlists'. Compared with the player: joins
+  are not in it; of the chores the books', a folder's listing (`listing` of
+  orpheus-index, `count` to `win`) and the playlists' (`lists` of
+  orpheus-playlist) are traced since 2026-12-30, not Up next titles and the
+  games' saves. Compared with the player: joins
   from M4A to M4A rose by 546 loads in the model between two images, by 550
   to 690 on the player.
   The check knows only the code that its books and songs run: with a test book
@@ -1655,6 +1661,9 @@ behaviour until M11. `xtask gate --m11` (the M11 gate) adds `xtask cover
 --fuzz` and **fails below 100 % of non-excluded regions** or when a project
 source file has no coverage data, and adds `xtask test asan` and `xtask
 test miri` (any finding fails). Without these flags the gate is unchanged.
+**Release steps**, in no gate because they take hours: `xtask test asan
+--lean`, `xtask test miri --target i686-unknown-linux-gnu` and `xtask test
+host32` (§3.5), one after the other, before a release.
 After a gate run on a commit, `xtask metrics` records the numbers (§4.4).
 
 Then update `docs/STATUS.md` (what was done, measured numbers, new unknowns,

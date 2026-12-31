@@ -28,7 +28,7 @@ fn missing_translations_are_counted() {
 }
 
 /// (Russian, Japanese), of 1,282.
-const MISSING: (usize, usize) = (575, 612);
+const MISSING: (usize, usize) = (581, 618);
 
 /// Regression (2026-12-26): a hint, a dialog's title or a button's label too
 /// long for its place ended in "…", and nothing scrolls it.

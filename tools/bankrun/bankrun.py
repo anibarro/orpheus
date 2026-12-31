@@ -576,13 +576,9 @@ def functions(run):
         return (s["games_crc32"], (buf, len(data)), lambda r: r[0], zlib.crc32(data))
 
     def pictures():
-        # JFIF's colours to RGB: the three bytes come in r0.
-        y, cb, cr = 90, 40, 200
-        rgb = (y + ((91881 * (cr - 128) + 32768) >> 16),
-               y + ((-22554 * (cb - 128) - 46802 * (cr - 128) + 32768) >> 16),
-               y + ((116130 * (cb - 128) + 32768) >> 16))
-        want = int.from_bytes(bytes(min(max(v, 0), 255) for v in rgb), "little")
-        return (s["pictures_ycc"], (y, cb, cr), lambda r: r[0] & 0xFFFFFF, want)
+        # A picture's kind by its first bytes: `Some(Format::Gif)`.
+        uc.mem_write(buf, b"GIF89a" + bytes(10))
+        return (s["pictures_probe"], (buf, 16), lambda r: r[0] & 0xFF, 2)
 
     def books():
         uc.mem_write(buf, b"OEBPS\\Text/Chapter-01.XHTML")

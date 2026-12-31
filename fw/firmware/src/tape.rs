@@ -38,9 +38,9 @@ use orpheus_apps::services::{RecPhase, TapeNote};
 use orpheus_fs::Volume;
 use orpheus_index::card::Mode;
 use orpheus_library::Song;
-use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES};
+use orpheus_rec::encoder::BUF_SAMPLES;
 use orpheus_tape::deck::{Deck, Note};
-use orpheus_tape::io::{Card as TapeCard, Catalog, End, Stage, Work};
+use orpheus_tape::io::{Card as TapeCard, Catalog, End, OUT_BYTES, Stage, Work};
 use orpheus_tape::live::{CHUNK, Live};
 use orpheus_tape::split::{Rds, Source};
 use yoton_bsp::card::Card;
@@ -320,7 +320,7 @@ const STAGE: usize = (crate::pool::BYTES
     - crate::rec::CAP_IN_POOL
     - BUF_SAMPLES * 2
     - READ
-    - MAX_BLOCK_BYTES
+    - OUT_BYTES
     - core::mem::size_of::<Live>()
     - core::mem::size_of::<Option<TCard>>()
     - core::mem::size_of::<crate::fm::TapeView>()
@@ -361,7 +361,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     let enc = align(cap + crate::rec::CAP_IN_POOL, 4);
     let read = enc + BUF_SAMPLES * 2;
     let out = read + READ;
-    let live = align(out + MAX_BLOCK_BYTES, core::mem::align_of::<Live>().max(8));
+    let live = align(out + OUT_BYTES, core::mem::align_of::<Live>().max(8));
     let card = align(live + core::mem::size_of::<Live>(), core::mem::align_of::<C>().max(8));
     let view = align(card + core::mem::size_of::<C>(), core::mem::align_of::<crate::fm::TapeView>().max(4));
     let times =
@@ -386,7 +386,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
             times: base.add(times).cast(),
             enc: core::slice::from_raw_parts_mut(base.add(enc).cast::<i16>(), BUF_SAMPLES),
             read: core::slice::from_raw_parts_mut(base.add(read), READ),
-            out: core::slice::from_raw_parts_mut(base.add(out), MAX_BLOCK_BYTES),
+            out: core::slice::from_raw_parts_mut(base.add(out), OUT_BYTES),
         })
     }
 }
@@ -419,6 +419,7 @@ async fn run(
     // pointer is cleared below.
     unsafe { b.times.write(Times::new()) };
     TIMES.store(b.times, core::sync::atomic::Ordering::Release);
+    crate::rec::TAPE_GIVE_UP.store(false, core::sync::atomic::Ordering::Relaxed);
     crate::rec::tape_begin(khz0);
     crate::rec::tape_set_phase(RecPhase::Waiting);
     let when = crate::rec::stamp();
@@ -476,21 +477,22 @@ async fn run(
     critical_section::with(|_| {
         crate::fm::TAPE_VIEW.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
     });
-    let lost = live.borrow().lost_frames();
+    let (lost, gaps) = {
+        let l = live.borrow();
+        (l.lost_frames(), l.has_gaps())
+    };
+    let worst = card_slot.as_ref().map_or(0, |c| cfg.ms(c.gate.worst));
     let saved = card_slot.as_ref().map_or(0, |c| c.deck.counts.saved);
     let fail = card_slot.as_ref().and_then(|c| c.fail).map_or(ts!(b"-"), fail_name);
-    log_end(end, frames, (b.stage_len, b.spare), &live.borrow(), saved, fail);
+    log_end(end, frames, (b.stage_len, b.spare), &live.borrow(), saved, worst as u32, fail);
     log_times();
     #[cfg(feature = "card-trace")]
     crate::bench::slow_log();
     TIMES.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Release);
     if let Some(card) = card_slot.as_mut() {
         while card.leaves_song() {
-            let t0 = embassy_time::Instant::now();
             in_slot(slots.leaf, || card.abort_step(vol)).await;
-            // As long: the card spins above thread mode.
-            // WAITS: rest
-            Timer::after(t0.elapsed()).await;
+            crate::audio::rest().await;
         }
         let _ = in_slot(slots.leaf, || card.shut(vol)).await;
     }
@@ -502,6 +504,8 @@ async fn run(
         End::CardFull => crate::rec::tape_note(TapeNote::CardFull, ""),
         End::CardError => crate::rec::tape_note(TapeNote::CardError, ""),
         End::TapeFull => crate::rec::tape_note(TapeNote::Full, ""),
+        // (What the note says of a tape that ended by itself matters more.)
+        End::Stopped if gaps => crate::rec::tape_note(TapeNote::Gaps, ""),
         End::Stopped => {}
     }
     crate::rec::tape_end();
@@ -528,9 +532,17 @@ fn end_name(e: End) -> &'static str {
 
 /// The tape's end in the log: why, songs saved, the ring (frames) and the
 /// stage (bytes; the arena's bytes left past it), frames lost, the ring's
-/// failed writes.
+/// failed writes, the longest step on the card (ms).
 #[inline(never)]
-fn log_end(end: End, frames: u64, (stage, spare): (usize, usize), live: &Live, saved: u16, fail: &str) {
+fn log_end(
+    end: End,
+    frames: u64,
+    (stage, spare): (usize, usize),
+    live: &Live,
+    saved: u16,
+    worst_ms: u32,
+    fail: &str,
+) {
     let mut l = atj2157_hal::log::LineBuf::new();
     l.push_str(ts!(b"tape: end "))
         .push_str(end_name(end))
@@ -548,6 +560,8 @@ fn log_end(end: End, frames: u64, (stage, spare): (usize, usize), live: &Live, s
         .push_u32(live.write_errors())
         .push_str(ts!(b" qlost="))
         .push_u32(live.split.overflow)
+        .push_str(ts!(b" pause="))
+        .push_u32(worst_ms)
         .push_str(ts!(b" fail="))
         .push_str(fail);
     l.emit();
@@ -664,7 +678,8 @@ const K_LOOK: usize = 4;
 const K_OPEN: usize = 5;
 const K_BEGIN: usize = 6;
 const K_CAPTURE: usize = 7;
-const KINDS: usize = 8;
+const K_BACK: usize = 8;
+const KINDS: usize = 9;
 
 /// Per kind of work (the card loop's steps, wall time including what the
 /// capture does meanwhile; the capture's halves, CPU time): how many, µs in
@@ -717,6 +732,7 @@ fn kind_name(k: usize) -> &'static str {
         K_LOOK => ts!(b"look"),
         K_OPEN => ts!(b"open"),
         K_BEGIN => ts!(b"begin"),
+        K_BACK => ts!(b"back"),
         _ => ts!(b"cap"),
     }
 }
@@ -768,10 +784,11 @@ fn push_times(k: usize, mut s: impl FnMut(&str), mut u: impl FnMut(u32)) {
 /// The step times in the log (two lines).
 #[inline(never)]
 fn log_times() {
-    for ks in [[K_RING, K_EXTRACT, K_FINISH, K_CAPTURE], [K_ABORT, K_LOOK, K_OPEN, K_BEGIN]] {
+    for ks in [&[K_RING, K_EXTRACT, K_FINISH, K_CAPTURE, K_BACK][..], &[K_ABORT, K_LOOK, K_OPEN, K_BEGIN][..]]
+    {
         let mut l = atj2157_hal::log::LineBuf::new();
         l.push_str(ts!(b"tape: times"));
-        for k in ks {
+        for &k in ks {
             let l = core::cell::RefCell::new(&mut l);
             push_times(
                 k,
@@ -809,6 +826,9 @@ async fn card_loop(
             (l.stage_fill() as u32, l.lost_frames())
         };
         crate::rec::tape_stats(fill, lost, card.song_bytes);
+        if crate::rec::TAPE_GIVE_UP.swap(false, core::sync::atomic::Ordering::Relaxed) {
+            live.borrow_mut().give_up();
+        }
         let work = card.work(live);
         let t0 = embassy_time::Instant::now();
         match work {
@@ -816,29 +836,23 @@ async fn card_loop(
                 in_slot(leaf, || card.ring_step(vol, live, stage, read)).await;
             }
             Work::Extract => in_slot(leaf, || card.extract_step(vol, live, read, out)).await,
-            Work::Finish => in_slot(leaf, || card.finish_step(vol, out, read)).await,
-            Work::Abort => {
-                in_slot(leaf, || card.abort_step(vol)).await;
-                // For thread mode; the ring's next piece can wait it.
-                // WAITS: rest
-                Timer::after(t0.elapsed().min(embassy_time::Duration::from_millis(50))).await;
-            }
-            Work::Look => in_slot(leaf, || card.look_step(vol, live, cat)).await,
-            Work::Open => in_slot(leaf, || card.open_step(vol, live)).await,
-            Work::Begin => in_slot(leaf, || card.begin_step(vol, read)).await,
             Work::Idle => {
                 let _ = select(wake.wait(), Timer::after_millis(50)).await;
             }
             Work::Finished(e) => break e,
+            _ => {
+                crate::audio::Apart(rare_step(work, card, vol, live, cat, read, out, leaf)).await;
+            }
         }
         let kind = match work {
             Work::Ring => Some(K_RING),
             Work::Extract => Some(K_EXTRACT),
-            Work::Finish => Some(K_FINISH),
+            Work::Finish | Work::Rename | Work::Enter | Work::List => Some(K_FINISH),
             Work::Abort => Some(K_ABORT),
             Work::Look => Some(K_LOOK),
             Work::Open => Some(K_OPEN),
             Work::Begin => Some(K_BEGIN),
+            Work::Room | Work::Back => Some(K_BACK),
             Work::Idle | Work::Finished(_) => None,
         };
         if let Some(k) = kind {
@@ -851,7 +865,42 @@ async fn card_loop(
         while let Some(t) = card.deck.take_note() {
             notify(&t, card);
         }
+        // Thread mode's turn (REST-1): a song's steps come one after another
+        // for minutes, and a yield is none (the watchdog reset the player in
+        // a song of 525 s, 2026-12-30). A chunk that is due goes first, but
+        // not for ever: on a card slower than the capture one always is.
+        let due = live.borrow().write_due();
+        yoton_bsp::card::rest_beside(due).await;
         embassy_futures::yield_now().await;
+    }
+}
+
+/// The card loop's steps that a song needs once or a few times, out of its
+/// poll (and of the cluster `tape-work`).
+#[allow(clippy::too_many_arguments)]
+async fn rare_step(
+    work: Work,
+    card: &mut TCard,
+    vol: &mut Vol,
+    live: &RefCell<&mut Live>,
+    cat: &mut Lib,
+    read: &mut [u8],
+    out: &mut [u8],
+    leaf: Slot<LEAF>,
+) {
+    match work {
+        Work::Finish => in_slot(leaf, || card.finish_step(vol, out, read)).await,
+        Work::Rename => in_slot(leaf, || card.rename_step(vol)).await,
+        Work::Enter => in_slot(leaf, || card.enter_step(vol)).await,
+        Work::List => in_slot(leaf, || card.list_step(vol)).await,
+        Work::Room => in_slot(leaf, || card.room_step(vol)).await,
+        Work::Back => in_slot(leaf, || card.back_step(vol)).await,
+        Work::Abort => in_slot(leaf, || card.abort_step(vol)).await,
+        Work::Look => in_slot(leaf, || card.look_step(vol, live, cat)).await,
+        Work::Open => in_slot(leaf, || card.open_step(vol, live)).await,
+        Work::Begin => in_slot(leaf, || card.begin_step(vol, out, read)).await,
+        // (The loop's own.)
+        Work::Ring | Work::Extract | Work::Idle | Work::Finished(_) => {}
     }
 }
 

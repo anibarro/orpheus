@@ -228,3 +228,32 @@ fn the_question_says_what_is_lost() {
     let plain = said("goto:Recorder ok wait:2000 hold:back goto:Files down*2 ok ok wait:300 ok wait:50");
     assert_eq!(plain, (false, false, true));
 }
+
+/// TAPE-2: a tape on a card that stood still says so at its end (its songs
+/// have silence there), a good one says nothing.
+#[test]
+fn a_tape_with_gaps_says_so_at_its_end() {
+    for (stall, note) in [("", false), ("set:tapestall=4000", true)] {
+        let mut s = AppSim::new();
+        run(
+            &mut s,
+            &format!("{ON_AIR} {RECORD} wait:20000 {stall} wait:10000 hold:ok wait:100 ok wait:3000"),
+        );
+        assert_eq!(s.sys.tape().phase, TapePhase::Off, "{:?}", s.sys.tape.log);
+        assert_eq!(s.sys.tape().note == Some(TapeNote::Gaps), note, "{:?}", s.sys.tape.log);
+    }
+}
+
+/// TAPE-2: OK held while the last songs are saved asks another question, and
+/// Cancel (focused) goes on saving.
+#[test]
+fn stopping_the_saving_is_asked_for() {
+    let mut s = AppSim::new();
+    run(&mut s, &format!("{ON_AIR} {RECORD} wait:90000 set:tapestall=60000 hold:ok wait:100 ok wait:200"));
+    assert_eq!(s.sys.tape().phase, TapePhase::Stopping, "{:?}", s.sys.tape.log);
+    let gave_up = |s: &AppSim| s.sys.tape.log.iter().any(|l| l == "tape give up");
+    run(&mut s, "hold:ok wait:100 ok wait:200");
+    assert!(!gave_up(&s), "Cancel is focused");
+    run(&mut s, "hold:ok wait:100 next ok wait:200");
+    assert!(gave_up(&s), "{:?}", s.sys.tape.log);
+}

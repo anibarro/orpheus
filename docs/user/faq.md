@@ -15,8 +15,9 @@ Recorder, Steps, Stopwatch, the Authenticator, USB Drive and the screen
 reader run there but wait for a person's check of some functions. The
 [manual's app table](README.md#apps) says which is which. The Sequencer, a
 presentation remote, the USB sound card and tools for the headphone jack are
-built and run in the simulator, not on the player yet. Nothing has been released
-yet. [STATUS.md](../STATUS.md) is the detailed log, and the
+built and run in the simulator, not on the player yet. A release, once there is one,
+is on the [Install page](https://timschmidt.github.io/orpheus/install.html).
+[STATUS.md](../STATUS.md) is the detailed log, and the
 [changelog](../../CHANGELOG.md) summarises it.
 
 ## Can I try it without a player?
@@ -29,11 +30,10 @@ settings in the browser, with a demo card and room for your own files
 
 ## Will it damage my player?
 
-Installing firmware always carries some risk, but the YM03's recovery mode
-is in read-only memory. Only the first install could leave a player whose
+Some risk remains, but the YM03's recovery mode is in read-only memory. Only
+the first install could leave a player whose
 case must be opened: it writes the boot record, and no key forces recovery
-mode. After it, Orpheus never writes the boot record or the original
-firmware's data area. The tools refuse to write without a backup. See
+mode. After it, only a restore writes the boot record. The tools refuse to write without a backup. See
 [troubleshooting](troubleshooting.md).
 
 ## Can I go back to the original firmware?

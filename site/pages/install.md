@@ -7,21 +7,24 @@ mode it reads the player's whole flash chip twice, keeps the copy in this
 browser and gives it to you as a file; it checks every file against the
 release's checksums; and it never writes the chip's boot record except in
 the steps you confirm, nor the data the original firmware keeps at its
-end. Not sure? [Try the installer on a simulated player](install.html?demo)
+end. Not sure? [Try the installer on a simulated player](install.html?demo=stock)
 first.
 
-**State on 2026-12-30:** the backup on this page has worked on a real
-player. The first install, the restore and the update from this page have
-run against a simulated player only; the parts they consist of (writing,
-the restore, the new boot record) were tested on one real player with
-separate programs. No release has been published, so there is nothing to
-install from here yet: an update needs an `.ofw` file you built yourself.
+**Four ways**, and the backup comes before every one that touches the
+original firmware:
+
+| You want to | You need |
+|---|---|
+| [Back up](#inst-h-backup) the whole flash chip | recovery mode |
+| [Install Orpheus for the first time](#inst-h-first) | recovery mode, the backup, and a look at [the risk](#is-it-safe) |
+| [Update](#inst-h-update) Orpheus | Orpheus running, the cable |
+| [Restore](#inst-h-restore) the original firmware | recovery mode, the backup |
 
 <link rel="stylesheet" href="install/install.css">
 <div class="inst-note" id="inst-unsupported" hidden>
 <p><b>This browser cannot talk to USB devices.</b> Firefox and Safari do
-not support WebUSB. Use a Chromium-based browser on a computer, or the
-command line below.</p>
+not support WebUSB. Use Chrome, Edge, Opera, Brave or another
+Chromium-based browser on a computer, or the command line below.</p>
 </div>
 <div class="inst" id="install" data-mode="none" hidden>
 <p class="inst-note" id="inst-demo" hidden><b>Demo:</b> a simulated player,
@@ -32,30 +35,61 @@ original firmware</a> · <a href="install.html?demo">start from Orpheus</a>.</p>
 <p><button type="button" id="inst-connect">Choose the player</button> <span id="inst-device">No player chosen.</span></p>
 <p class="inst-status" id="inst-status" role="status" aria-live="polite"></p>
 <p><progress id="inst-progress" hidden></progress> <span id="inst-progress-text"></span></p>
-<section id="inst-orpheus" hidden aria-label="Orpheus is running">
-<h2>Update</h2>
-<p>Writes the new version into the player's second firmware slot while
-Orpheus keeps running, checks it, and restarts into it. If the new version
-does not start, the player can go back to the previous one (Recovery).</p>
-<p><label>Update file (optional; otherwise the release's): <input type="file" id="inst-file" accept=".ofw"></label></p>
-<p><button type="button" id="inst-update">Update Orpheus</button> <button type="button" id="inst-recovery">Restart into recovery mode</button></p>
-</section>
-<section id="inst-adfu" hidden aria-label="Recovery mode">
-<h2>1. Backup</h2>
-<p><button type="button" id="inst-backup">Back up the whole flash</button></p>
+<section id="inst-backup-way" aria-labelledby="inst-h-backup">
+<h2 id="inst-h-backup">Back up</h2>
+<p class="inst-when" data-needs="adfu">Needs the player in <a href="#recovery-mode">recovery mode</a>.</p>
+<p>Reads the whole flash chip twice and compares. The file holds your
+player's own data: keep it, and never post or send it.</p>
+<p><button type="button" id="inst-backup" disabled>Back up the whole flash</button></p>
 <p><label>Then choose the saved file (or an older one of this player): <input type="file" id="inst-backup-file" accept=".bin"></label></p>
 <p id="inst-backup-info"></p>
 <p id="inst-download"></p>
 <p id="inst-saved"></p>
-<h2>2. Install or restore</h2>
-<p><label><input type="checkbox" id="inst-confirm0"> I agree that the next step rewrites the player's boot record. If the new one did not work, the case might have to be opened to repair the player (<a href="#is-it-safe">why</a>).</label></p>
-<p><button type="button" id="inst-first" disabled>First install of Orpheus</button> <button type="button" id="inst-restore" disabled>Restore the original firmware</button></p>
-<h2>Recovery</h2>
+</section>
+<section id="inst-first-way" aria-labelledby="inst-h-first">
+<h2 id="inst-h-first">First install</h2>
+<p class="inst-when" data-needs="adfu">Needs the player in <a href="#recovery-mode">recovery mode</a>, and the backup above.</p>
+<p>Replaces the original firmware with Orpheus. <b>Read this first:</b></p>
+<ul>
+<li><b>Orpheus is experimental.</b> State on 2026-12-30: it runs every day
+on one player, the project's own, installed with other tools. On a second
+player the steps of this page were tried one by one and undone again. A
+complete first install from this page has not been done on a real player.</li>
+<li><b>In the worst case the player stays dark until its case is opened</b>
+and it is repaired inside (<a href="#is-it-safe">why</a>).</li>
+<li><b>Charge the battery fully</b>, use a cable that sits firmly, and keep
+the computer from sleeping.</li>
+<li><b>Do not unplug</b> before the page says that it is done. If it
+happens, do not worry: plug in again and press <i>Continue</i>.</li>
+</ul>
+<p><label><input type="checkbox" id="inst-confirm-first"> I have read this. I accept that the player's boot record is rewritten, and that my player might have to be opened to be repaired.</label></p>
+<p><button type="button" id="inst-first" disabled>Install Orpheus</button></p>
+</section>
+<section id="inst-update-way" aria-labelledby="inst-h-update">
+<h2 id="inst-h-update">Update</h2>
+<p class="inst-when" data-needs="orpheus">Needs Orpheus running on the player, and the cable.</p>
+<p>Writes the new version beside the running one, checks it, and restarts
+into it. If it does not start, the player goes back to the previous one.
+Never touches the boot record.</p>
+<p><label>Update file (without one: the release above): <input type="file" id="inst-file" accept=".ofw"></label></p>
+<p><button type="button" id="inst-update" disabled>Update Orpheus</button> <button type="button" id="inst-recovery" disabled>Restart into recovery mode</button></p>
+</section>
+<section id="inst-restore-way" aria-labelledby="inst-h-restore">
+<h2 id="inst-h-restore">Restore</h2>
+<p class="inst-when" data-needs="adfu">Needs the player in <a href="#recovery-mode">recovery mode</a>, and the backup you made before the first install (choose its file above).</p>
+<p>Puts the original firmware back. It also rewrites the boot record: charge
+the battery and do not unplug, as for the first install.</p>
+<p><label><input type="checkbox" id="inst-confirm-restore"> I accept that the boot record is rewritten, with the original one from my backup.</label></p>
+<p><button type="button" id="inst-restore" disabled>Restore the original firmware</button></p>
+</section>
+<section id="inst-repair-way" aria-labelledby="inst-h-repair">
+<h2 id="inst-h-repair">If Orpheus does not start</h2>
+<p class="inst-when" data-needs="adfu">Needs the player in <a href="#recovery-mode">recovery mode</a>.</p>
 <p>After an update that does not start, the player first starts the
-previous version by itself; when that fails too, it ends up here (after
-three failed starts of each). Start the other firmware slot, or put the
-release into slot A again.</p>
-<p><button type="button" id="inst-slots-read">Show the firmware slots</button> <button type="button" id="inst-switch" disabled>Start the other firmware</button> <button type="button" id="inst-reinstall">Reinstall Orpheus</button> <button type="button" id="inst-reset">Restart the player</button></p>
+previous version by itself; when that fails too, it ends up in recovery
+mode. Start the other firmware, or install the release again. Neither
+touches the boot record.</p>
+<p><button type="button" id="inst-slots-read" disabled>Show the firmware slots</button> <button type="button" id="inst-switch" disabled>Start the other firmware</button> <button type="button" id="inst-reinstall" disabled>Reinstall Orpheus</button> <button type="button" id="inst-reset" disabled>Restart the player</button></p>
 <p id="inst-slots"></p>
 </section>
 </div>
@@ -67,10 +101,12 @@ release into slot A again.</p>
 Updates of a running Orpheus need nothing special. Everything else happens
 in the player's **recovery mode**, which is built into its chip:
 
-* From Orpheus: the button above, or *Settings › System › Recovery mode*.
-* From the original firmware there is no button: the first time, use the
-  command line once (Linux: `orpheus-recovery`, built with `cargo xtask
-  backup-tool`, or `cargo xtask dev adfu`), then continue here.
+* From Orpheus: the button under Update, or *Settings › System › Recovery mode*.
+* From the original firmware there is no button, and a web page cannot do
+  it. The first time you need a Linux computer (a Raspberry Pi will do) and
+  the small program `orpheus-recovery`: <span id="inst-tools">it comes with
+  a release; `cargo xtask backup-tool` builds it</span>. Make it executable,
+  run it with `sudo` with the player plugged in, then continue here.
 * With Orpheus installed, if nothing starts: hold *Next* while plugging the cable in.
 
 **Windows:** recovery mode has no driver. Install the WinUSB driver for the
@@ -95,15 +131,13 @@ cargo xtask dev update target/orpheus/orpheus-*.ofw
 Mostly. The YM03's USB recovery mode is in read-only memory and cannot be
 overwritten, and the chip enters it by itself when it finds no valid boot
 record: an install that is interrupted ends there and can be continued or
-undone from the backup. But no key forces the chip into it. The key for
+undone from the backup. But no key of its own forces the chip into it. The key for
 recovery mode, *Next*, is read by Orpheus' own start code, which the first
 install writes. If the chip accepted that code and the code then hung, the
 player would not start until its case was opened. The code is small, bounds
-every wait, and has started on a real player, but the risk is not zero, and
-the first install is the one step that takes it.
-
-Charge the player first and leave the cable in until the page says that it is
-done.
+every wait, and an earlier version of it has started a real player once,
+after a restart but never yet from power-off. The risk is not zero. The first install takes it; a
+restore writes the boot record too, but the original one.
 
 Updates never touch the boot record. An update is written next to the
 running firmware and only takes over once it is complete and checked; a

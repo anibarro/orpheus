@@ -211,7 +211,7 @@ fn build_in_place(vol: &mut Vol<'_>, cfg: Config) -> (Library, ScanStats, usize)
                 }
             }
             if out.is_none() {
-                st.pause_in(&mut scratch, &mut io.store()).unwrap();
+                while !st.pause_in(&mut scratch, &mut io.store()).unwrap() {}
             }
             io.close_all().unwrap();
             Poll::Ready(out)

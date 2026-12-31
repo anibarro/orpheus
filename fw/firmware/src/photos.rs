@@ -29,11 +29,10 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Poll;
 
 use critical_section::Mutex;
-use embassy_time::Timer;
 use orpheus_apps::browse::EntryKind;
 use orpheus_apps::photos::{CELLS, THUMB_H, THUMB_W, cell, tint};
 use orpheus_apps::services::{FileRef, KEPT_TURNS, PicError, PicInfo, PicSource, PicState};
-use orpheus_audio::{SeekSource, chore};
+use orpheus_audio::SeekSource;
 use orpheus_fs::{DirEntry, Locator, OpenMode};
 use orpheus_img::marks::RowMarks;
 use orpheus_img::scale::Layout;
@@ -70,21 +69,6 @@ pub fn status_command() -> bool {
 const THUMB_US: u64 = 60_000_000;
 /// A picture that took this long to show leaves its thumbnail too.
 const SLOW_US: u32 = 3_000_000;
-
-/// Card work of this length (µs) is followed by a rest.
-const PIECE_US: u32 = 8_000;
-
-/// Between two pieces of card work: thread mode's turn, as long as the work
-/// since `t0`, once that is [`PIECE_US`]. Not in a chore of the playback
-/// loop, which has its own budget and must not sleep.
-async fn rest(t0: &mut u32) {
-    let took = now32().wrapping_sub(*t0);
-    if took >= PIECE_US && !crate::audio::in_piece() {
-        // WAITS: rest
-        Timer::after_micros(u64::from(chore::rest_us(took))).await;
-        *t0 = now32();
-    }
-}
 
 fn wanted_set(v: (u32, u32, u16)) {
     critical_section::with(|cs| WANTED.borrow(cs).set(v));
@@ -137,7 +121,6 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
     let fb = frame_buffer(j);
     let (mut shown, mut none, mut missing, mut later) = (0u16, 0u16, 0u16, false);
     let mut lgen = 0;
-    let mut t0 = now32();
     for i in (0..CELLS).filter(|&i| need & 1 << i != 0) {
         let (now, f) = row(first + i);
         lgen = now;
@@ -146,7 +129,7 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
         if r.x + r.w > w as i16 || r.y + r.h > h as i16 {
             continue;
         }
-        rest(&mut t0).await;
+        crate::audio::rest().await;
         // While playing: the chore's budget; a key: back to the screen.
         if !crate::audio::piece_left() || ui_cancelled() {
             later = true;
@@ -176,10 +159,26 @@ pub async fn thumbs(vol: &mut Vol, j: &PicJob, first: u32, need: u16) -> PicStat
     PicState::Thumbs { shown, none }
 }
 
+/// While a track is loaded: `j`, if it asks for thumbnails or for a picture
+/// (as the viewer showed it before).
+pub async fn cached_job(vol: &mut Vol, j: &PicJob) -> bool {
+    if !matches!(j.req.src, PicSource::Thumbs { .. } | PicSource::File(_)) {
+        return false;
+    }
+    if media::picture_start(j) {
+        let st = match j.req.src {
+            PicSource::Thumbs { first, need } => thumbs(vol, j, first, need).await,
+            PicSource::File(f) => view(vol, j, f).await,
+            _ => PicState::Nothing,
+        };
+        media::picture_done(j, st);
+    }
+    true
+}
+
 /// Make the next thumbnail (the idle loop).
 pub async fn build(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8]) {
     let Some(f) = next() else { return };
-    let mut t0 = now32();
     let mut e = DirEntry::new();
     if vol.open_locator(Locator { dir: f.dir, index: f.index }, &mut e).await.is_err() {
         return;
@@ -191,9 +190,8 @@ pub async fn build(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8]) {
     }
     boost(true);
     let turns = turns(vol, &key).await;
-    rest(&mut t0).await;
+    crate::audio::rest().await;
     let r = make(vol, ring, arena, &e, turns).await;
-    t0 = now32();
     boost(false);
     let meta = match r {
         Ok(m) => m,
@@ -221,7 +219,7 @@ pub async fn build(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8]) {
     if store(vol, &THUMBS, &key, &meta, px).await && vol.flush().await.is_ok() {
         media::ready(media::tag::THUMBS);
     }
-    rest(&mut t0).await;
+    crate::audio::rest().await;
 }
 
 /// Something waits that must not wait for a thumbnail: a request, an alert,
@@ -306,11 +304,10 @@ async fn turns(vol: &mut Vol, key: &ThumbKey) -> u8 {
 /// Remember it; the thumbnail and the view are made anew.
 async fn set_turns(vol: &mut Vol, key: &ThumbKey, turns: u8) {
     let k = sized(*key, &TURNS);
-    let mut t0 = now32();
     if !store(vol, &TURNS, &k, &ThumbMeta::default(), &[u16::from(turns)]).await {
         return;
     }
-    rest(&mut t0).await;
+    crate::audio::rest().await;
     for kind in [&THUMBS, &VIEWS] {
         let k = sized(*key, kind);
         if cached_meta(vol, kind, &k).await.is_some()
@@ -321,6 +318,7 @@ async fn set_turns(vol: &mut Vol, key: &ThumbKey, turns: u8) {
             })
             .await;
             let _ = vol.close(f).await;
+            crate::audio::rest().await;
         }
     }
     let _ = vol.flush().await;
@@ -389,7 +387,7 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
     };
     let Some(dec) = decoder_in(rest) else { return large };
     dec.set_marks(marks);
-    let mut t0 = now32();
+    let t0 = now32();
     let r = run(vol, ring, &mut file, dec, &mut sink, ui_cancelled, u64::MAX).await;
     let took = now32().wrapping_sub(t0);
     let lay = sink.layout();
@@ -408,13 +406,12 @@ pub async fn show_file(vol: &mut Vol, ring: &mut Ring, arena: &mut [u8], j: &Pic
     if quarter != kept {
         set_turns(vol, &key, quarter).await;
     }
+    if took >= SLOW_US && p.fit == Fit::Contain {
+        thumb_of_view(vol, arena, &key, i, &*fb, (x, y), lay).await;
+        crate::audio::rest().await;
+    }
     if whole(j) {
         keep_view(vol, &key, i, fb).await;
-    }
-    if took >= SLOW_US && p.fit == Fit::Contain {
-        t0 = now32();
-        thumb_of_view(vol, arena, &key, i, &*fb, (x, y), lay).await;
-        self::rest(&mut t0).await;
     }
     let stored = j.req.keep && keep(vol, fb).await;
     PicState::Shown(PicInfo { sideways: i.orient.swap, turns: quarter, stored, ..pic_info(i) })
@@ -435,11 +432,10 @@ async fn keep_view(vol: &mut Vol, key: &ThumbKey, i: orpheus_img::Info, fb: &[u1
     let (w, h) = if i.orient.swap { (i.height, i.width) } else { (i.width, i.height) };
     let sat = |v: u32| u16::try_from(v).unwrap_or(u16::MAX).max(1);
     let meta = ThumbMeta { orig_w: sat(w), orig_h: sat(h), approximate: i.interlaced };
-    let mut t0 = now32();
     if store(vol, &VIEWS, &k, &meta, fb).await {
         let _ = vol.flush().await;
     }
-    rest(&mut t0).await;
+    crate::audio::rest().await;
 }
 
 /// While a track is loaded: the picture as the viewer showed it before, or
@@ -470,19 +466,28 @@ pub async fn view(vol: &mut Vol, j: &PicJob, f: FileRef) -> PicState {
 /// The frame as the wallpaper: into the file's other half, then its head;
 /// the old one stays until then.
 async fn keep(vol: &mut Vol, fb: &[u16]) -> bool {
-    let mut t0 = now32();
     let _ = vol.create_dir("/.orpheus").await;
     let Ok(mut f) = vol.open(wall::PATH, OpenMode::Create).await else { return false };
-    let p = poll_fn(|cx| {
-        Poll::Ready(wall::begin(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, fb).ok().flatten())
-    })
-    .await;
-    let mut ok = false;
+    let p =
+        poll_fn(|cx| Poll::Ready(wall::start(&mut CardFile { vol: &mut *vol, cx, f: &mut f }).ok())).await;
+    let (mut ok, mut at) = (false, 0);
+    while let Some(p) = p {
+        let r = poll_fn(|cx| {
+            Poll::Ready(wall::fill(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, p, fb, &mut at))
+        })
+        .await;
+        crate::audio::rest().await;
+        if r != Ok(false) {
+            ok = r.is_ok();
+            break;
+        }
+    }
     if let Some(p) = p
+        && core::mem::take(&mut ok)
         && vol.flush_file(&mut f).await.is_ok()
         && vol.flush().await.is_ok()
     {
-        rest(&mut t0).await;
+        crate::audio::rest().await;
         ok = poll_fn(|cx| {
             Poll::Ready(wall::commit(&mut CardFile { vol: &mut *vol, cx, f: &mut f }, p).is_ok())
         })
@@ -512,7 +517,6 @@ async fn wallpaper(vol: &mut Vol, j: &PicJob, bg: u16, alpha: u8) -> PicState {
     let Ok(mut f) = vol.open(wall::PATH, OpenMode::Read).await else { return PicState::Nothing };
     let Some(out) = frame_buffer(j).get_mut(y * STRIDE + x..) else { return PicState::Nothing };
     let (w, h) = (usize::from(w), usize::from(h));
-    let mut t0 = now32();
     let mut r = Ok(None);
     for row in (0..h).step_by(BAND) {
         let part = (x, y + row, w, BAND.min(h - row));
@@ -530,7 +534,7 @@ async fn wallpaper(vol: &mut Vol, j: &PicJob, bg: u16, alpha: u8) -> PicState {
         if r != Ok(Some(true)) || row + BAND >= h {
             break;
         }
-        rest(&mut t0).await;
+        crate::audio::rest().await;
     }
     let _ = vol.close(f).await;
     match r {

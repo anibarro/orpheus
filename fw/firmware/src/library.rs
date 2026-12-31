@@ -37,8 +37,6 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use core::task::{Context, Poll};
 
 use atj2157_hal::time;
-use embassy_futures::select::{select, select3};
-use embassy_time::Timer;
 use orpheus_apps::browse::EntryKind;
 use orpheus_apps::services::{DirId, FileRef, LibKind, LibList, LibNow, LibraryState, Listing, RECENT_ROWS};
 use orpheus_fs::DirEntry;
@@ -447,15 +445,16 @@ fn step(
 }
 
 /// Stop the build here: its buffers are written out, the scratch is free
-/// again. A build that cannot be paused is given up.
+/// again. A build that cannot be paused is given up. `false`: more to write,
+/// call it again after a rest.
 #[inline(never)]
-fn pause(io: &Io<'_, '_>, scratch: &mut [u8]) {
-    let Some(s) = slot_ref() else { return };
-    if let Some(b) = s.as_mut()
-        && b.pause_in(scratch, &mut io.store()).is_err()
-    {
+fn pause(io: &Io<'_, '_>, scratch: &mut [u8]) -> bool {
+    let Some(s) = slot_ref() else { return true };
+    let r = s.as_mut().map_or(Ok(true), |b| b.pause_in(scratch, &mut io.store()));
+    if r.is_err() {
         *s = None;
     }
+    r != Ok(false)
 }
 
 /// Build in the idle card task until a request arrives or the build ends.
@@ -471,6 +470,10 @@ pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
     }
     let scratch = &mut arena[n - SCRATCH..];
     srv.lib.publish();
+    if let Some(f) = orpheus_index::FileName::new("x") {
+        // (Any name: the folder counts.)
+        orpheus_index::card::make_dirs(vol, f, Some(LIBRARY_DIR)).await;
+    }
     let mut h = Handles::new();
     // In this future, not on the stack.
     let mut e = DirEntry::new();
@@ -478,7 +481,6 @@ pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
     let mut ended = false;
     let mut last_pub = now_ms();
     while !crate::audio::work_waiting() {
-        let t0 = time::now_us();
         let st = &mut srv.lib;
         let r = poll_fn(|cx| {
             crate::audio::mark(70);
@@ -499,26 +501,19 @@ pub async fn slot(vol: &mut Vol, srv: &mut Server, arena: &mut [u8]) {
             last_pub = now_ms();
             srv.lib.publish();
         }
-        let dt = time::now_us() - t0;
-        let _ = select(
-            // WAITS: rest
-            Timer::after_micros(dt.clamp(2_000, 100_000)),
-            select3(
-                crate::audio::CMDS.ready_to_receive(),
-                media::REQS.ready_to_receive(),
-                media::PLAY.ready_to_receive(),
-            ),
-        )
-        .await;
+        crate::audio::rest_or_work().await;
     }
-    if !ended {
-        poll_fn(|cx| {
+    while !ended {
+        ended = poll_fn(|cx| {
             let io = CardIo::new_in(vol, cx, &mut h, Mode::Write { alt: false }, LIBRARY_DIR);
-            pause(&io, scratch);
-            let _ = io.close_all();
-            Poll::Ready(())
+            let ready = pause(&io, scratch);
+            if ready {
+                let _ = io.close_all();
+            }
+            Poll::Ready(ready)
         })
         .await;
+        crate::audio::rest().await;
     }
     srv.lib.publish();
 }
@@ -706,17 +701,12 @@ pub async fn sample(vol: &mut Vol, srv: &mut Server, seed: u32) -> bool {
         return false;
     };
     let mut k = 0usize;
-    loop {
-        let t0 = embassy_time::Instant::now();
-        let Some(lib) = srv.lib.lib.as_ref() else { break };
+    while let Some(lib) = srv.lib.lib.as_ref() {
         let q = &mut srv.queue;
         if with_lib(vol, lib, |io| fill_sample(io, lib, &mut st, q, &mut k)).await {
             break;
         }
-        // At most half the CPU, as the card walk (`build_all_queue`).
-        let took = embassy_time::Instant::now().saturating_duration_since(t0);
-        // WAITS: rest
-        embassy_time::Timer::after(took.max(embassy_time::Duration::from_millis(2))).await;
+        crate::audio::rest().await;
     }
     if k == 0 {
         return false;
@@ -727,7 +717,7 @@ pub async fn sample(vol: &mut Vol, srv: &mut Server, seed: u32) -> bool {
 
 enum NowLookup {
     Locate(FindStep),
-    Tags { strings: [StrRef; 3], next: usize },
+    Tags { strings: [StrRef; 4], next: usize },
 }
 
 pub(crate) struct FindNow {
@@ -751,8 +741,8 @@ fn find(io: &Io<'_, '_>, lib: &Library, st: &mut FindNow) -> Option<bool> {
             let row = r.and_then(|id| lib.track(&mut s, id).ok());
             let now = row.map(|t| LibNow { track: t.id, album: t.album_id, artist: t.artist_id });
             media::player_update(|p| p.lib_now = now);
-            if let Some(t) = row.filter(|t| t.r == st.track) {
-                st.lookup = NowLookup::Tags { strings: [t.artist, t.album, t.genre], next: 0 };
+            if let Some(strings) = row.and_then(|t| Library::names_of(&t, &st.track)) {
+                st.lookup = NowLookup::Tags { strings, next: 0 };
                 None
             } else {
                 Some(now.is_some())

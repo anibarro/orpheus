@@ -89,6 +89,8 @@ pub const BUILD_BUDGET: u32 = 64;
 /// While playing, the focused file is looked for in sorted listings of at
 /// most this many rows (8 KiB of index, one piece between ring refills).
 pub const FOCUS_SCAN_PLAYING: u32 = 256;
+/// Rows of an index looked through in one session (4 KiB of 32-byte rows).
+const FOCUS_ROWS: u32 = 128;
 /// While playing, a listing is made in pieces between ring refills
 /// ([`Server::step`]): each stops when its chore budget is used up
 /// (`audio::piece_left`, asked before each card operation: the DAC ring's
@@ -117,10 +119,12 @@ pub const JOB_KINDS: usize = JOB_LYRICS + 1;
 pub const JOB_LISTS: usize = JOB_BOOKS + orpheus_books::shelf::KINDS;
 /// Lyrics (`crate::lyrics`): a few folder entries, a file's tags, a page.
 pub const JOB_LYRICS: usize = JOB_LISTS + 3;
-pub const JOB_BOOKS: usize = 7;
+/// Album art (`crate::pictures`): its file looked for, its pixels.
+pub const JOB_ART: usize = 7;
+pub const JOB_BOOKS: usize = JOB_ART + 2;
 pub const JOB_NAMES: [&str; JOB_KINDS] = [
-    "count", "index", "focus", "rows", "win", "qtitle", "games", "bwrite", "bscan", "bread", "bconv", "blay",
-    "bindex", "lread", "lwrite", "lfolder", "lyrics",
+    "count", "index", "focus", "rows", "win", "qtitle", "games", "artfind", "art", "bwrite", "bscan",
+    "bread", "bconv", "blay", "bindex", "lread", "lwrite", "lfolder", "lyrics",
 ];
 const _: () = {
     let n = orpheus_books::shelf::KIND_NAMES;
@@ -362,6 +366,9 @@ pub struct PicJob {
 /// replaced) is never started.
 pub static PIC_SLOT: AtomicU32 = AtomicU32::new(0);
 pub const PIC_RUNNING: u32 = 0x8000_0000;
+/// When the job was sent or last made progress (ms, wrapping): the UI
+/// takes back one that made none for `chore::LOST_MS`.
+pub static PIC_AT: AtomicU32 = AtomicU32::new(0);
 /// Set by the UI (a key): the running job ends early with `Pending`.
 pub static PIC_CANCEL: AtomicBool = AtomicBool::new(false);
 /// The last job's number and outcome.
@@ -371,6 +378,14 @@ pub static PIC_RESULT: Mutex<core::cell::Cell<(u32, PicState)>> =
 /// The card task: start job `j` unless the UI took it back.
 pub fn picture_start(j: &PicJob) -> bool {
     PIC_SLOT.compare_exchange(j.seq, j.seq | PIC_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
+/// The card task: a piece of job `j` is done, more are left. Until the next
+/// one starts ([`picture_start`]) the UI may take the job back, so a key is
+/// answered at once; the card task does not touch the frame buffer.
+pub fn picture_wait(j: &PicJob) {
+    PIC_AT.store((atj2157_hal::time::now_us() / 1000) as u32, Ordering::Relaxed);
+    PIC_SLOT.store(j.seq, Ordering::Release);
 }
 
 /// The card task: job `j` is done (the frame buffer goes back to the UI).
@@ -755,10 +770,14 @@ pub static BROWSE: Mutex<RefCell<BrowseWin>> = Mutex::new(RefCell::new(BrowseWin
 const _: () = assert!(TEXT_WIN <= orpheus_proto::prof::PARCEL_MAX);
 pub static PLAYER: Mutex<RefCell<PlayerSnap>> = Mutex::new(RefCell::new(PlayerSnap::IDLE));
 
+/// An artist as the Bluetooth sink and the screen get it.
+pub(crate) type Artist = Name<{ TrackInfo::FIELD_BYTES[1] }>;
+
 /// Indexed tags for the open track. Keep these separate from the UI snapshot.
 #[derive(Clone, Copy)]
 pub(crate) struct TrackTags {
-    artist: Name<{ TrackInfo::FIELD_BYTES[1] }>,
+    title: Name,
+    artist: Artist,
     album: Name<{ TrackInfo::FIELD_BYTES[2] }>,
     genre: Name<{ TrackInfo::FIELD_BYTES[3] }>,
     ready: bool,
@@ -771,6 +790,7 @@ impl TrackTags {
 }
 
 static TRACK_TAGS: Mutex<RefCell<TrackTags>> = Mutex::new(RefCell::new(TrackTags {
+    title: Name::EMPTY,
     artist: Name::EMPTY,
     album: Name::EMPTY,
     genre: Name::EMPTY,
@@ -779,6 +799,20 @@ static TRACK_TAGS: Mutex<RefCell<TrackTags>> = Mutex::new(RefCell::new(TrackTags
 
 pub(crate) fn track_tags(cs: CriticalSection<'_>) -> TrackTags {
     *TRACK_TAGS.borrow(cs).borrow()
+}
+
+/// The player's state for the UI, with the library's title in place of the
+/// file name once it is known, and the artist.
+pub(crate) fn player_named(cs: CriticalSection<'_>, artist: &mut Artist) -> PlayerSnap {
+    let mut p = *PLAYER.borrow(cs).borrow();
+    let tags = TRACK_TAGS.borrow(cs).borrow();
+    if tags.ready {
+        p.title = tags.title;
+        *artist = tags.artist;
+    } else {
+        *artist = Name::EMPTY;
+    }
+    p
 }
 
 pub(crate) fn open_track(track: TrackRef, title: Name) {
@@ -800,12 +834,17 @@ pub(crate) fn track_tag(track: TrackRef, index: usize, text: &str) {
         }
         let mut tags = TRACK_TAGS.borrow(cs).borrow_mut();
         match index {
-            0 => tags.artist = Name::new(text),
-            1 => tags.album = Name::new(text),
-            2 => {
+            0 => tags.title = Name::new(text),
+            1 => tags.artist = Name::new(text),
+            2 => tags.album = Name::new(text),
+            3 => {
                 tags.genre = Name::new(text);
-                tags.ready = !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
-                if tags.ready {
+                let sent = !(tags.artist.is_empty() && tags.album.is_empty() && tags.genre.is_empty());
+                // (A file without tags has its name for a title: nothing new.)
+                tags.ready = sent || tags.title.as_str() != p.title.as_str();
+                // The sink gets the file name as the title: no update for
+                // a title alone.
+                if sent {
                     p.track_gen = p.track_gen.wrapping_add(1);
                 }
             }
@@ -1092,6 +1131,20 @@ pub struct Build {
     st: Option<Suspended>,
 }
 
+/// A step of an index's build ([`BUILD_BUDGET`]) over the folder at
+/// `start`, whose scan is at `cur`. `None`: it failed.
+#[inline(never)]
+pub fn build_step(
+    io: &Io<'_, '_>,
+    b: &mut Builder<'_>,
+    start: DirCursor,
+    cur: &mut DirCursor,
+    e: &mut DirEntry,
+) -> Option<Progress> {
+    let mut src = io.dir(start, cur, e);
+    b.step(&mut io.store(), &mut src, BUILD_BUDGET).ok()
+}
+
 /// Server state, owned by the card task.
 pub struct Server {
     dir: DirId,
@@ -1127,6 +1180,11 @@ pub struct Server {
     /// A games card operation left in pieces while a track plays
     /// (`crate::games::piece`); before anything else when idle.
     games: Option<(crate::games::GamesJob, orpheus_apps::games::CardRun)>,
+    /// Album art being read into the frame buffer in pieces while a track
+    /// plays: in one piece the big cover took 80 ms and emptied the DAC
+    /// ring (2026-12-24). Set once at the start (`pictures::slot`): this
+    /// struct is initialised RAM, which the resident image pays for.
+    pub pic: Option<&'static mut Option<crate::pictures::ArtRun>>,
     /// The index file of an abandoned build, removed (with the scratch
     /// files) before the next build starts.
     orphan: Option<FileName>,
@@ -1137,6 +1195,8 @@ pub struct Server {
     /// The queue was edited and `queue.bin` not yet rewritten (with the
     /// player state, `audio::save_store`).
     pub queue_dirty: bool,
+    /// The listing waits for its index ([`Server::unshown`]).
+    unshown: bool,
     /// Changes with the queue or its order.
     qgen: u32,
     /// A request for the idle loop (card hand-over).
@@ -1187,11 +1247,13 @@ impl Server {
             job: None,
             qjob: None,
             games: None,
+            pic: None,
             orphan: None,
             queue: [Item::EMPTY; QUEUE],
             qlen: 0,
             queue_id: 0,
             queue_dirty: false,
+            unshown: false,
             qgen: 0,
             pending: None,
             pending_play: None,
@@ -1361,6 +1423,7 @@ impl Server {
                 // be finished first.
                 while self.games.is_some() {
                     Own(self.games_step(vol)).await;
+                    crate::audio::rest().await;
                 }
                 if let Some(run) = crate::games::begin(&j) {
                     self.games = Some((j, run));
@@ -1413,10 +1476,12 @@ impl Server {
             // the whole arena itself): album art from the cache only.
             Req::Picture(j) => {
                 #[cfg(feature = "photos")]
-                if Own(crate::photos::wallpaper_job(vol, &j)).await {
+                if Own(crate::photos::wallpaper_job(vol, &j)).await
+                    || Own(crate::photos::cached_job(vol, &j)).await
+                {
                     return true;
                 }
-                Own(crate::pictures::serve_playing(vol, self, &j)).await;
+                crate::pictures::begin_playing(self.art.is_some(), self.art_gen, &j, self.pic.as_deref_mut());
                 true
             }
         }
@@ -1455,10 +1520,12 @@ impl Server {
         self.queue_id = orpheus_player::image::queue_id(serial, &self.queue[..self.qlen as usize]);
     }
 
-    /// Set the current track's album art and publish it.
+    /// Set the current track's album art and publish it (the same art again
+    /// keeps its number: the screen has that cover already).
     pub fn set_art(&mut self, art: Option<crate::pictures::ArtRef>) {
+        let same = self.art == art;
         self.art = art;
-        if art.is_some() {
+        if art.is_some() && !same {
             self.art_gen = self.art_gen.wrapping_add(1).max(1);
         }
         let g = if art.is_some() { self.art_gen } else { 0 };
@@ -1530,15 +1597,8 @@ impl Server {
         }
         self.count = n;
         let spec = Spec::from(filter);
-        // Idle (playing: `step`): the focused file in any listing.
-        let scan = u32::MAX;
         if n >= 2 {
-            // Idle and small: index it now (on the second pair of scratch
-            // files: a background build may be suspended on the first).
-            let inline = idle.filter(|_| n <= INLINE_MAX).map(index_scratch);
-            let mode = if inline.is_some() { Mode::Write { alt: true } } else { Mode::Read };
-            let e = &mut e;
-            if let Some(ix) = with_io(vol, mode, |io| Self::resolve(io, start, spec, &sig, inline, e)).await {
+            if let Some(ix) = with_io(vol, Mode::Read, |io| Self::resolve(io, start, spec, &sig)).await {
                 self.claim(ix.file());
                 if self.build.is_some_and(|b| b.dircl == self.dircl && b.spec == spec) {
                     // Done another way; its scratch files go with the next
@@ -1546,24 +1606,99 @@ impl Server {
                     self.build = None;
                 }
                 self.set_index(Some(ix));
-                let mut at = None;
-                with_index(vol, ix.file(), &mut at, |io| self.publish_index(io, &ix, None, scan, e)).await;
-                self.index_at = at;
+                self.show_index(vol, ix, &mut e).await;
+                return;
+            }
+            if n <= INLINE_MAX {
+                // Idle and small: the caller builds the index before the
+                // listing shows (`audio::build_small`).
+                self.unshown = true;
                 return;
             }
         }
+        self.show_unsorted();
+        if n >= 2 {
+            self.want_build(start, spec);
+        }
+    }
+
+    /// The listing in on-disk order, its first window read already.
+    fn show_unsorted(&mut self) {
+        self.unshown = false;
+        let (dir, lgen, n) = (self.dir, self.lgen, self.count);
         critical_section::with(|cs| {
             let mut w = BROWSE.borrow(cs).borrow_mut();
             // A single entry is in order already.
-            w.listing = listing_of(n, n <= 1);
+            w.listing = Listing { dir, count: n, sorted: n <= 1, complete: true };
             w.lgen = lgen;
             w.first = 0;
             w.n = n.min(WINDOW);
         });
         ready(tag::BROWSE);
-        if n >= 2 {
-            self.want_build(start, spec);
+    }
+
+    /// The screen waits for a small folder's listing, whose index is to be
+    /// built first ([`Server::browse`]).
+    #[must_use]
+    pub fn unshown(&self) -> bool {
+        self.unshown
+    }
+
+    /// Its build failed or was cut short: the listing shows as it is, and
+    /// the index is built in the background (if the folder at `start` could
+    /// be read).
+    pub fn show_unshown(&mut self, start: Option<DirCursor>) {
+        if self.unshown {
+            self.show_unsorted();
+            if let Some(start) = start {
+                self.want_build(start, Spec::from(self.filter));
+            }
         }
+    }
+
+    /// That folder's start. (Looked up again: in the server it would be 40
+    /// bytes of resident memory.)
+    pub async fn small_start(&self, vol: &mut Vol, e: &mut DirEntry) -> Option<DirCursor> {
+        Self::cursor(vol, self.entry, e).await
+    }
+
+    /// That build: its file and the builder.
+    pub fn small_build<'s>(&self, scratch: &'s mut [u8]) -> Option<(FileName, Builder<'s>)> {
+        let spec = Spec::from(self.filter);
+        Some((FileName::index(self.dircl, spec), Builder::new(scratch, self.dircl, spec, 0)?))
+    }
+
+    /// It is done.
+    pub async fn small_done(&mut self, vol: &mut Vol, ix: Index, e: &mut DirEntry) {
+        self.claim(ix.file());
+        let spec = Spec::from(self.filter);
+        if self.build.is_some_and(|b| b.dircl == self.dircl && b.spec == spec) {
+            self.build = None;
+        }
+        self.set_index(Some(ix));
+        self.show_index(vol, ix, e).await;
+    }
+
+    /// The listing just opened or sorted, from its index: around the
+    /// focused file, which is looked for in pieces with rests between.
+    async fn show_index(&mut self, vol: &mut Vol, ix: Index, e: &mut DirEntry) {
+        self.unshown = false;
+        let focus = critical_section::with(|cs| FOCUS.borrow(cs).get()).filter(|f| f.dir == self.dircl);
+        let (mut at, mut first, mut from) = (None, None, 0);
+        while let Some(f) = focus
+            && first.is_none()
+            && from < ix.count()
+        {
+            let part = from..from + FOCUS_ROWS;
+            first = with_index(vol, ix.file(), &mut at, |io| {
+                ix.position_in(&mut io.store(), loc(f), part).ok().flatten()
+            })
+            .await;
+            from += FOCUS_ROWS;
+            crate::audio::rest().await;
+        }
+        with_index(vol, ix.file(), &mut at, |io| self.publish_index(io, &ix, first, true, e)).await;
+        self.index_at = at;
     }
 
     /// A listing piece is waiting (while a track plays).
@@ -1574,7 +1709,16 @@ impl Server {
         if crate::playlists::busy() {
             return true;
         }
-        self.job.is_some() || self.qjob.is_some() || self.games.is_some() || self.lyrics.busy()
+        self.job.is_some()
+            || self.qjob.is_some()
+            || self.games.is_some()
+            || self.lyrics.busy()
+            || self.art_run().is_some()
+    }
+
+    /// The album art being read in pieces.
+    fn art_run(&self) -> Option<&crate::pictures::ArtRun> {
+        self.pic.as_deref()?.as_ref()
     }
 
     /// The next job is a playlist's work, which may take minutes (a big
@@ -1636,6 +1780,9 @@ impl Server {
         if self.games.is_some() {
             return 6;
         }
+        if let Some(p) = self.art_run() {
+            return JOB_ART + usize::from(!p.finding());
+        }
         if self.qjob.is_some() {
             return 5;
         }
@@ -1660,6 +1807,10 @@ impl Server {
     pub async fn step(&mut self, vol: &mut Vol, mem: &mut [u8]) {
         if self.games.is_some() {
             Own(self.games_step(vol)).await;
+            return;
+        }
+        if let Some(p) = self.pic.as_deref_mut().filter(|p| p.is_some()) {
+            Own(crate::pictures::art_piece(vol, p, self.art, self.art_gen)).await;
             return;
         }
         if let Some((qgen, first, mut mask)) = self.qjob.take() {
@@ -1931,46 +2082,25 @@ impl Server {
         critical_section::with(|cs| BROWSE.borrow(cs).borrow_mut().rows[slot] = row);
     }
 
-    /// The index to serve a listing from: the current one, or (idle,
-    /// small folder: `inline` is the scratch) one built now.
+    /// The folder's index, if it is current.
     #[inline(never)]
-    fn resolve(
-        io: &Io<'_, '_>,
-        start: DirCursor,
-        spec: Spec,
-        sig: &Signature,
-        inline: Option<&mut [u8]>,
-        e: &mut DirEntry,
-    ) -> Option<Index> {
-        if let Ok(Some(ix)) = Index::open(&mut io.store(), start.dir_cluster(), spec)
-            && ix.is_current(sig)
-        {
-            return Some(ix);
-        }
-        let mut b = Builder::new(inline?, start.dir_cluster(), spec, 0)?;
-        let mut cur = start;
-        let mut src = io.dir(start, &mut cur, e);
-        // At most `INLINE_MAX` entries: a few steps.
-        for _ in 0..32 {
-            match b.step(&mut io.store(), &mut src, 256) {
-                Ok(Progress::Done(ix)) => return Some(ix),
-                Ok(_) => {}
-                Err(_) => return None,
-            }
-        }
-        None
+    fn resolve(io: &Io<'_, '_>, start: DirCursor, spec: Spec, sig: &Signature) -> Option<Index> {
+        Index::open(&mut io.store(), start.dir_cluster(), spec).ok()?.filter(|ix| ix.is_current(sig))
     }
 
-    /// Publish the sorted listing from `ix`: rows from near `first`;
-    /// `None` (a listing just sorted): around the focused file if it is
-    /// within the first `scan` rows, else from the top, and the letter
-    /// table.
+    /// Publish the sorted listing from `ix`: rows from near `first` (`None`:
+    /// from the top); with `letters`, the letter table.
     #[inline(never)]
-    fn publish_index(&self, io: &Io<'_, '_>, ix: &Index, first: Option<u32>, scan: u32, e: &mut DirEntry) {
+    fn publish_index(
+        &self,
+        io: &Io<'_, '_>,
+        ix: &Index,
+        first: Option<u32>,
+        letters: bool,
+        e: &mut DirEntry,
+    ) {
         let count = ix.count();
-        let letters = first.is_none();
-        let first = first.or_else(|| self.focus_row(io, ix, scan)).unwrap_or(0);
-        let start = first.saturating_sub(WINDOW / 4).min(count.saturating_sub(1));
+        let start = first.unwrap_or(0).saturating_sub(WINDOW / 4).min(count.saturating_sub(1));
         let n = Self::fill_rows(io, ix, start, e);
         if letters {
             Self::load_letters(io, ix, self.lgen);
@@ -2058,18 +2188,22 @@ impl Server {
         self.build.is_some()
     }
 
-    /// Before a build starts: remove an abandoned build's files.
-    #[inline(never)]
-    pub fn clean_orphan(&mut self, io: &Io<'_, '_>) {
+    /// Before a build starts: an abandoned build's files, to be removed (a
+    /// session each: a slow card takes a second for one).
+    pub fn orphans(&mut self) -> [Option<FileName>; 3] {
         if self.build.is_some_and(|b| b.st.is_some()) {
-            return;
+            return [None; 3];
         }
-        if let Some(f) = self.orphan.take() {
-            let mut s = io.store();
-            let _ = s.remove(f);
-            let _ = s.remove(FileName::TEMP_A);
-            let _ = s.remove(FileName::TEMP_B);
+        match self.orphan.take() {
+            Some(f) => [Some(f), Some(FileName::TEMP_A), Some(FileName::TEMP_B)],
+            None => [None; 3],
         }
+    }
+
+    /// The file of a build that has not begun.
+    #[must_use]
+    pub fn build_file(&self) -> Option<FileName> {
+        self.build.filter(|b| b.st.is_none()).map(|b| FileName::index(b.dircl, b.spec))
     }
 
     /// The background build on `scratch` (started or resumed).
@@ -2090,8 +2224,7 @@ impl Server {
     #[inline(never)]
     pub fn step_build(&mut self, io: &Io<'_, '_>, b: &mut Builder<'_>, e: &mut DirEntry) -> Option<Progress> {
         let bl = self.build.as_mut()?;
-        let mut src = io.dir(bl.start, &mut bl.cur, e);
-        b.step(&mut io.store(), &mut src, BUILD_BUDGET).ok()
+        build_step(io, b, bl.start, &mut bl.cur, e)
     }
 
     /// Stop the background build here (its state is kept for the next
@@ -2118,11 +2251,11 @@ impl Server {
     /// The background build finished: serve the listing from it if it is
     /// still the one shown.
     #[inline(never)]
-    pub fn build_done(&mut self, io: &Io<'_, '_>, ix: Index, e: &mut DirEntry) {
+    pub async fn build_done(&mut self, vol: &mut Vol, ix: Index, e: &mut DirEntry) {
         let Some(b) = self.build.take() else { return };
         if b.dircl == self.dircl && b.spec == Spec::from(self.filter) && self.index.is_none() {
             self.set_index(Some(ix));
-            self.publish_index(io, &ix, None, u32::MAX, e);
+            self.show_index(vol, ix, e).await;
         }
     }
 
@@ -2137,6 +2270,10 @@ impl Server {
         // kept across the hand-over.
         self.titles_stale();
         self.job = None;
+        // Its frame buffer is the UI's between the pieces: it takes it back.
+        if let Some(p) = self.pic.as_deref_mut() {
+            *p = None;
+        }
         self.set_index(None);
         // The host may change the folder's pictures.
         self.folder_art = None;
@@ -2145,8 +2282,12 @@ impl Server {
             self.abandon_build();
         }
         self.build = None;
-        if self.orphan.is_some() {
-            with_io(vol, Mode::Write { alt: false }, |io| self.clean_orphan(io)).await;
+        for f in self.orphans().into_iter().flatten() {
+            with_io(vol, Mode::Write { alt: false }, |io| {
+                let _ = Storage::remove(&mut io.store(), f);
+            })
+            .await;
+            crate::audio::rest().await;
         }
     }
 
@@ -2155,7 +2296,8 @@ impl Server {
         if let Some(ix) = self.index {
             let e = &mut e;
             let mut at = self.index_at;
-            with_index(vol, ix.file(), &mut at, |io| self.publish_index(io, &ix, Some(first), 0, e)).await;
+            with_index(vol, ix.file(), &mut at, |io| self.publish_index(io, &ix, Some(first), false, e))
+                .await;
             self.index_at = at;
             return;
         }
@@ -2420,7 +2562,6 @@ impl Server {
         let mut seen = 0u32;
         let mut rng = seed | 1;
         let mut steps = 0u32;
-        let mut chunk_start = embassy_time::Instant::now();
         while depth > 0 {
             // The card task runs at RT priority: a long walk must give the
             // CPU back regularly (it starved thread mode into the watchdog).
@@ -2433,15 +2574,10 @@ impl Server {
                 core::ptr::write_volatile(0x0013_7FD4 as *mut u32, steps);
                 core::ptr::write_volatile(0x0013_7FD8 as *mut u32, seen | (depth as u32) << 24);
             }
-            // At most half the CPU: after every 8 entries, sleep as long as
-            // they took (≥ 2 ms). A 1 ms pause per 16 entries still starved
-            // the UI into the watchdog (2,061 entries read by then).
-            if steps.is_multiple_of(8) {
-                let took = embassy_time::Instant::now().saturating_duration_since(chunk_start);
-                // WAITS: rest
-                embassy_time::Timer::after(took.max(embassy_time::Duration::from_millis(2))).await;
-                chunk_start = embassy_time::Instant::now();
-            }
+            // At most half the CPU for a busy thread mode. (A 1 ms pause per
+            // 16 entries starved the UI into the watchdog, 2,061 entries
+            // read by then.)
+            crate::audio::rest().await;
             let Some(cur) = stack[depth - 1].as_mut() else { break };
             match vol.read_dir(cur, &mut e).await {
                 Ok(true) => {}
@@ -2602,6 +2738,19 @@ impl Server {
         if out.is_empty() { Flow::default() } else { Flow::of(&out) }
     }
 
+    /// A paused track's decoder goes: its memory is wanted
+    /// (`Player::let_go`).
+    pub fn let_go(&mut self) -> bool {
+        self.player.as_mut().is_some_and(Player::let_go)
+    }
+
+    /// What the UI is told while no file is open: paused if only the
+    /// decoder went.
+    #[must_use]
+    pub fn at_rest(&self) -> Source {
+        if self.player.as_ref().is_some_and(Player::parked) { Source::Paused } else { Source::Idle }
+    }
+
     /// Publish the player's state to the snapshot (not the position: the
     /// playback loop does that per block).
     pub fn publish(&self) {
@@ -2613,7 +2762,10 @@ impl Server {
         let (left, after_track) = pl.sleep_timer();
         let (pos, len, shuffled) = (cur.map_or(0, |c| c.pos), pl.len(), pl.shuffled());
         let (fired, resume, qgen, bm_gen) = (self.sleep_fired, self.can_resume, self.qgen, self.bm_gen);
+        // No playback loop to say where a seek went.
+        let at = cur.filter(|_| pl.parked()).map(|c| ms(c.frame));
         player_update(|p| {
+            p.position_ms = at.unwrap_or(p.position_ms);
             p.queue_pos = pos;
             p.queue_len = len;
             p.shuffled = shuffled;
@@ -2801,6 +2953,8 @@ impl Server {
             {
                 let title = Name::title(e.name());
                 self.can_resume = true;
+                // (After a card change: not the names of the last track.)
+                critical_section::with(|cs| TRACK_TAGS.borrow(cs).borrow_mut().ready = false);
                 player_changed(|p| p.title = title);
             }
         }

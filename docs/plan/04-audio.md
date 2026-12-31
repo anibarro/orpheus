@@ -732,6 +732,15 @@ as long as the memory allows, and nothing is written that need not be
   (01 §9, U-DMA-3). With `voice-rec` it stays in the pool, 16 KiB: the
   monitor plays from the PCM ring.
 
+* Room ahead is found at most 8 clusters at a time (`reserve::PIECE`), with the
+  capture's turn after each. The card's table is in the cache, so nothing
+  waits: step after step, one stretch of it took 52 ms on the player and one
+  half of every recording (35 ms; 2026-12-30). `xtask per-step` watches a
+  piece (`rec-room`).
+* A sector of the NOR (settings, Authenticator) is erased with every interrupt
+  masked, 45 ms and more. While the capture runs, the erase waits until a half
+  was just taken (`yoton_bsp::settings::beside_a_capture`): then up to 69 ms cost no sound.
+
 * Compressing into the ring what the file then holds uncompressed was not built:
   ADPCM and FLAC are encoded before the ring already, and WAV would have to
   become FLAC. For the old card's 1.1 s WAV needs 98 KB in mono and twice that in
@@ -768,7 +777,9 @@ prefix and read the full strings only on ties.
 
 ### 6.2 Directory index
 
-Directories with ≤ 128 entries are sorted in RAM (2 KiB). Larger ones get a
+Directories with ≤ 128 entries show once their index is built (while nothing
+plays; another request waits 0.2 s for it, then the unsorted listing shows).
+Larger ones get a
 cache file `cache/dir/<hash>.idx`: header (signature of the directory: entry
 count, total name bytes, newest timestamp, first cluster) and an array of
 directory-entry positions in sorted order. Built by an external merge sort in

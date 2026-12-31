@@ -125,6 +125,17 @@ requested from pid.codes for release (decision D-3 in PLAN.md). Strings:
 manufacturer "Orpheus", product per personality, serial from the eFuse-derived
 device id (read-only use of the eFuse words; docs/hw/system.md §5.5).
 
+**Noticing a computer** (FORK-1, after 6fca71c5 of bertrandom/orpheus;
+`orpheus_usb::host`). Once a second the `watchdog` task, which samples VBUS
+and the SETUP counter for the liveness check (§2.6) anyway, steps
+`HostWatch`: the first SETUP after the cable was put in is a computer (a
+charger sends none) and the UI gets `ServiceEvent::Usb { host: true }`, once
+per cable; two steps without VBUS are an unplugged cable (`host: false`: an
+open question closes). A cable that is in when the player starts is not
+reported, nor a computer while a host test or a measurement runs. Unplugged
+without an eject, the card reader ends as by an eject and the card goes back
+to the player; a USB Drive image stays offered. No code in the data path.
+
 ### 2.4 Mass storage (card reader)
 
 Bulk-only transport with the SCSI transparent command set: INQUIRY, TEST UNIT

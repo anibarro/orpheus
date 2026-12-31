@@ -98,8 +98,8 @@ fn regress_every_look_at_a_long_file_walked_its_whole_chain() {
             run = f.run();
             steps += 1;
             sum += c;
-            // One of the FAT; at the place another, and the parts of 8 KiB.
-            assert!(c <= if got.is_some() { 5 } else { 1 }, "{c} commands in a step");
+            // One of the FAT, or the parts of 8 KiB.
+            assert!(c <= if got.is_some() { 4 } else { 1 }, "{c} commands in a step");
             if let Some(n) = got {
                 assert!(n == 8192 && buf[..] == data[at..at + n]);
                 break;
@@ -107,6 +107,44 @@ fn regress_every_look_at_a_long_file_walked_its_whole_chain() {
         }
     }
     assert!(sum < 175 && steps < 170, "{sum} commands in {steps} steps");
+}
+
+/// Bug (the player, 50c96709, 2026-12-31): the look that came to the tables
+/// of a 31 MB M4A took 45 and 52 ms beside an ALAC and 76 and 588 frames of
+/// it were lost: the step that found the place in the FAT read the data as
+/// well, behind the steps before it. Now a step reads the FAT or the data,
+/// and `far` says before it which.
+#[test]
+fn regress_the_way_to_a_place_and_its_data_were_one_step() {
+    for piece in [0, 1, 7] {
+        let mut c = vec![CacheSlot::EMPTY; 8];
+        let (mut vol, data) =
+            with_file(&format!("near-way-{piece}"), Fmt::Fat(32, 8, 300), 3_000, piece, &mut c);
+        let next = block_on(vol.open("/a", OpenMode::Read)).unwrap();
+        // Whole sectors: one command, but at the file's end and at a break.
+        let mut buf = vec![0u8; 8192];
+        let (mut run, mut ways) = (Run::NONE, 0);
+        for at in [0, 512, data.len() / 1024 * 512, (data.len() - 20_000) & !511] {
+            for asks in 0.. {
+                assert!(asks < 200, "no way there");
+                let mut f = next.clone();
+                f.go_on(run);
+                f.set_position(at as u64);
+                let (far, c) = (vol.far(&f), vol.device().commands);
+                let got = block_on(vol.read_near(&mut f, &mut buf, 1)).unwrap();
+                let c = vol.device().commands - c;
+                run = f.run();
+                ways += u32::from(far);
+                assert_eq!(got.is_none(), far, "{piece}: at {at}");
+                if let Some(n) = got {
+                    assert!(n == 8192 && buf[..] == data[at..at + n]);
+                    assert!(piece != 0 || c == 1, "{c} commands for the data");
+                    break;
+                }
+            }
+        }
+        assert!(ways >= 2, "{piece}: {ways}");
+    }
 }
 
 /// A run of another file, or one that does not fit, is not taken.

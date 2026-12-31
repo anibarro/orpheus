@@ -4,7 +4,7 @@ Not tried on the player.
 
 ## The bug
 
-48b5ca9e, Automatic, 144 MHz, FLAC at 48 kHz: 0.1 to 4 ms of sound lost now
+48b5ca9e, Automatic (clock not known, see the end), FLAC at 48 kHz: 0.1 to 4 ms of sound lost now
 and then in mid-song. All the lines have `ub=fill:12..16ms`, `f=256`, `w` = `p`
 and `dec=0ms`. Measured by the device agent, songs of 12 s, about 250 kbit/s:
 
@@ -92,12 +92,12 @@ one long call for all of it, not where they end.
 ## The clock (96 MHz)
 
 No change to the floors. The 57 ms per block at 48 MHz in `governor.rs` are of
-2026-11-28. With 11 ms at 144 MHz a call takes about 17 ms at 96 MHz
-(calculated), and up to 31 ms fit. Open until measured there.
+2026-11-28. If the 11 ms were at 144 MHz, a call takes about 17 ms at 96 MHz
+(calculated), and up to 31 ms fit. The clock of those runs is not known.
 
 ## Second commit: a card that stops
 
-Measured on 8a4c4e5b, 48 kHz/24 bit at 1.9 Mbit/s, 144 MHz: two losses in 150 s,
+Measured on 8a4c4e5b, 48 kHz/24 bit at 1.9 Mbit/s: two losses in 150 s,
 both at the same place, in one refill of 36 ms (`head -800 ub=fill:36ms f=128`).
 Its cause is the walk of the file's FAT chain, cured elsewhere. A card that stops
 for as long would do the same, and with 32 ms ahead such a refill still breaks
@@ -159,9 +159,11 @@ test asks for every 5 s.
 * They needed 11 to 16 ms more than the same runs' usual low moments. `status` was
   measured at 12 to 13 ms on 8a4c4e5b.
 * 8a4c4e5b had 60 frames left at worst with `status` every 0.3 s. The slower decoding
-  of the 48/24 song (4.8 ms a block, about 230 frames; open) explains -152 now.
-* The masked stretch itself was not timed. The run without `status` was not in when
-  this was written.
+  of the 48/24 song (4.8 ms a block, about 230 frames) explains -152 now; it was the
+  clock alone, 96 MHz against 144.
+* The masked stretch itself was not timed. Without `status` ed889c7c lost nothing in
+  three runs of 150 s each of the 48/24 and an ALAC song; with the cure (7ef9f22d) nothing
+  was lost with a `status` every 0.3 s either, least headroom 548 frames (device agent).
 
 **Cure.** The text goes into the buffer piece by piece (`orpheus_proto::reply`) and
 only each piece is masked. If the card task answers while thread mode is still at a
@@ -215,3 +217,9 @@ left, with a line load at about 175 us:
    last push clears what ran just before, so `ub=-` with `f=0` does not say that
    nothing ran. To name masked stretches as well: how late the writer went on after
    the DMA's interrupt.
+
+## The clock in the figures above (corrected 2026-12-31)
+
+`clk=` in `status` is the synthesiser's step, not the clock. Automatic runs a FLAC at 96
+or 144 MHz as it finds fit, so "144 MHz" is gone from the figures above where it was read
+from there. The longest calls (11.0 and 10.1 ms) are of an unknown clock.

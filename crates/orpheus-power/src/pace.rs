@@ -184,7 +184,8 @@ pub const fn may_rest(handler: bool, sync: bool, urgent: bool) -> bool {
 }
 
 /// The rest before a card transfer (µs), which pays for 9 ms owed. It also
-/// runs in the chores of playback.
+/// runs in the chores of playback, but for those that open and prepare the
+/// next song.
 pub const CARD_REST_US: u32 = 5_000;
 
 /// [`CARD_REST_US`] when `owed` µs are owed, if that is due.

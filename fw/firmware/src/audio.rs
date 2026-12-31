@@ -3230,6 +3230,9 @@ async fn chores(
     mark(2);
     let t0 = now32();
     piece_begin(due.kind, due.budget);
+    // The next song has a deadline: the card does not rest in these (5 ms
+    // before a command once 8 ms are owed; `yoton_bsp::card::pace`).
+    let _urgent = matches!(due.what, Chore::Prefetch | Chore::Prepare).then(yoton_bsp::card::Urgent::enter);
     let mut end = None;
     // The read-ahead first: the current file's last bytes may last only
     // ~0.15 s (FLAC).

@@ -22,6 +22,9 @@ then passed with it).
 | The RAM monitor's restart did nothing (SYSRESETREQ is ignored) | 12-30 | WEB-3 | `xtask boot-emu` `monitor_restart` | new |
 | The web page lost the player after the first payload of our own (it left the bus) | 12-30 | WEB-3 | `orpheus_host::flows::regress_the_web_page_keeps_its_connection`; `xtask boot-emu` `monitor_*`; `orpheus-ramtest` on a player | new |
 | An install cut inside a boot sector's last page could not be resumed | 12-30 | WEB-3 | `orpheus_host::flows::regress_an_install_cut_inside_the_boot_sector_resumes` | new |
+| The "computer connected" question never came and "When connected" did nothing (File transfer out of reach) | 12-30 | USB-W1 | `orpheus_usb::connect::regress_a_computer_was_never_announced`; on the player: plug into a computer | new |
+| A cable pulled during File transfer would have kept the card from the player | 12-31 | USB-W1 | `orpheus_usb::connect::regress_a_pulled_cable_kept_the_card` | new |
+| The question stayed open after the cable was pulled | 12-31 | USB-W1 | `sim/tests/apps.rs::regress_the_usb_question_outlived_the_cable` | new |
 | First install accepted another player's backup | 12-30 | WEB-3 | `orpheus_host::flows::regress_first_install_refuses_another_players_backup` | new |
 | USB-W1: SETUP read not drop-safe, EP0 deaf until a restart | 11-24 | `c7b46d7c` | `orpheus-usb/tests/ep0_model.rs::regress_usb_w1_setup_read_is_drop_safe`; `dev usb-cancel` | covered (the model's `Before` flavour is the unfixed driver) |
 | USB-W1: an overtaken transfer's status landed on the next one (PEEK stall) | 11-24 | `c7b46d7c` | `ep0_model.rs::regress_usb_w1_overtaken_transfer_is_given_up` | covered (`Before`) |

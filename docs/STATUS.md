@@ -178,7 +178,8 @@ of every session. Newest entries first in §3.
   `0x7E0000`, the page's own steps, then the owner saw Orpheus on the screen
   and the player enumerated as `1209:0001` "YM03" at high speed 3 s after it
   left recovery mode.
-* **Open: that player drops off USB while Orpheus runs** (Raspberry Pi 500,
+* **That player drops off USB when it is moved (loose contact)** (first seen while
+  Orpheus ran; Raspberry Pi 500,
   port of the RP1 controller, high speed). 9 drops from 33 s after the start,
   about 27 in 14 minutes, back after 0.3 s, often with error -71 at the
   address or descriptor stage; in between up to 2 minutes of quiet. The same
@@ -199,11 +200,28 @@ of every session. Newest entries first in §3.
   48/144, 48/192 and 48/288 once a second, player untouched. So the clock
   and voltage levels alone do not cause it. The other drop that morning
   (08:24:29) came shortly before the test. No drop is known with the player
-  left alone; next: keys without moving it against moving it without keys
-  (firmware on a key press, or the plug's contact).
-* **Found on the way**: because that event is never sent, the "computer
-  connected" question and "When connected" do nothing on the player, so its
-  owner cannot choose File transfer there. Not fixed yet.
+  left alone. **Answered 08:37-08:41 by its owner**: keys only, flat on the
+  table, 106 s: 1 drop (3 s after the start); untouched 90 s: 0; moved
+  gently with the cable in, no keys, 45 s: **4**. The player counted 2 bus
+  resets a drop, no error, no restart. So a contact: which of cable, player
+  socket or Pi port is open (other cable, other port next). The original
+  firmware has not been tried while moving.
+* **Found on the way and fixed (host-tested, not yet on a player)**: that
+  event was never sent, so the "computer connected" question and "When
+  connected" did nothing and File transfer could not be chosen on the
+  player. `orpheus_usb::connect` (new) announces a computer (SETUP packets
+  seen: not a charger) once per plug-in, not again after a personality
+  change or a drop shorter than 3 s, and never while a host test holds the
+  player (test session, test look, test mailbox). A cable away for 3 s ends
+  File transfer (the card comes back) and closes the question. "Charge only"
+  no longer drops the link when nothing else was presented. Resident
+  61,332 B, stack margin 4,256 B (configuration descriptor buffer 128 → 96 B). Throughput not measured: the card reader's
+  data path is unchanged.
+  **User checks**: plug into a computer: the question comes; File transfer
+  shows the card; eject: the card is back; pull the cable during File
+  transfer: the card is back within about 5 s; a charger asks nothing.
+  Developer tools: outside a test session the question now covers the
+  screen at the first connection (Back closes it).
 * **Said wrongly before**: the page and the manual called recovery mode
   always reachable. It is not if the chip starts a boot record that hangs;
   both now say so.

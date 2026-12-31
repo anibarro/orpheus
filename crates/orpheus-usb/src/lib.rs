@@ -8,6 +8,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod connect;
 pub mod devchan;
 pub mod liveness;
 pub mod msc;

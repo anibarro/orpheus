@@ -60,3 +60,6 @@ say so and the rest of the player keeps working.
 While the player is a card reader for a computer (Settings › USB, or the
 dialog when you plug it in), the card belongs to the computer and Files is
 not available; eject it on the computer before you unplug.
+
+If the computer loses the player when it moves, the plug loses contact for
+a moment: lay the player down, and try another cable and USB port.

@@ -332,6 +332,13 @@ impl Governor {
         // TTS-3: at least Mid while speech sounds (04 §8 budgets).
         let f = governor::with_speech(CLOCK_FLOOR.load(Relaxed), speech::speaking());
         let playing = audio::PLAYING.load(Relaxed);
+        // A track's change is near: the highest level (`with_join`).
+        let (source, pos_ms, len_ms) = critical_section::with(|cs| {
+            let p = media::PLAYER.borrow(cs).borrow();
+            (p.source, p.position_ms, p.duration_ms)
+        });
+        let join = playing && source == orpheus_ui::event::Source::Playing && !audio::PAUSED.load(Relaxed);
+        let f = if join { governor::with_join(f, pos_ms, len_ms) } else { f };
         let mut active = periph::ALWAYS;
         if hal::usb::vbus_present() {
             active |= periph::USB;

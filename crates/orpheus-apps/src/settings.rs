@@ -1320,6 +1320,15 @@ impl SettingsCache {
         }
     }
 
+    /// [`Self::load_moved`] with what reading the record gave. True if the
+    /// record may go once the words are written: one that could not be read
+    /// stays for the next start.
+    pub fn take_moved<E>(&mut self, key: u16, read: Result<Option<&[u8]>, E>) -> bool {
+        let Ok(Some(bytes)) = read else { return false };
+        self.load_moved(key, bytes);
+        true
+    }
+
     #[must_use]
     pub fn get(&self, id: SettingId) -> i16 {
         if let Some(d) = def(id)
@@ -1670,6 +1679,19 @@ mod tests {
             c.load_moved(k, &encode(999));
             assert_eq!(c.get(id), d.default, "{k:#06x}: out of range");
         }
+    }
+
+    /// 2026-12-30: a record of an older firmware that could not be read at
+    /// the first start of the new one was removed all the same: an alarm
+    /// would have been lost to one read error.
+    #[test]
+    fn regress_a_moved_setting_that_could_not_be_read_was_removed() {
+        let mut c = SettingsCache::new();
+        assert!(!c.take_moved(0x0D32, Err::<Option<&[u8]>, _>(())));
+        assert!(!c.take_moved(0x0D32, Ok::<_, ()>(None)));
+        assert_eq!(c.take_dirty().count(), 0);
+        assert!(c.take_moved(0x0D32, Ok::<_, ()>(Some(&encode(1)[..]))));
+        assert_eq!(c.get(SettingId(0x0D32)), 1);
     }
 
     /// The cache's write marks cover every stored item, however many

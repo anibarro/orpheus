@@ -1257,18 +1257,24 @@ const _: () = assert!(
 #[inline(never)]
 async fn moved_settings(s: &mut Store<NorRegion, 4>, c: &mut orpheus_apps::settings::SettingsCache) {
     use orpheus_apps::settings::{MOVED, RETIRED};
+    const _: () = assert!(MOVED.len() <= 32);
     let mut b = [0u8; 8];
-    for &k in MOVED {
-        if let Ok(Some(len)) = s.get(k, &mut b).await {
-            c.load_moved(k, &b[..len.min(8)]);
-        }
+    let mut read = 0u32;
+    for (i, &k) in MOVED.iter().enumerate() {
+        let r = s.get(k, &mut b).await.map(|l| l.map(|l| &b[..l.min(8)]));
+        read |= u32::from(c.take_moved(k, r)) << i;
     }
     for (k, v) in c.take_dirty() {
         if s.set(k, &v).await.is_err() {
             return;
         }
     }
-    for &k in MOVED.iter().chain(RETIRED) {
+    for (i, &k) in MOVED.iter().enumerate() {
+        if read >> i & 1 != 0 {
+            let _ = s.remove(k).await;
+        }
+    }
+    for &k in RETIRED {
         let _ = s.remove(k).await;
     }
 }

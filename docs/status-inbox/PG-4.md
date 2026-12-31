@@ -415,6 +415,30 @@ the faster JPEG code took `ycc` into its caller, so the emulator now runs
 opened and a folder added beside music, no underrun (`lread` is about 20 ms
 of line loads at 180 us each).
 
+### The last round, with the books and the recorder (next-image 4b3aed64)
+
+All runs traced anew (the books' steps are cut differently now, `rec-room` is
+new). One search moved four sets at once: `dir-read`, `make-entry`, the
+`first` lists of the banks `lists` and `books`; it started from the books
+worker's order. `make-entry` also holds `memrchr` and what makes room ahead
+of a recording. Literals are in the search's model now, so it is within a few
+loads of the check for most kinds.
+
+| Kind | Before | Now | Lines of code | Limit |
+|---|---|---|---|---|
+| `bconv`, an EPUB | 120 | 82 | 62 | 92 (was 110) |
+| `bconv`, a text | 141 | 48 | 44 | the same |
+| `bscan` | 218 | 65 | 56 | 75 (was 88) |
+| `bindex` | 59 | 56 | 52 | 60 (was 70) |
+| `bwrite` | 60 | 57 | 53 | 60 |
+| `room` | 23 | 9 | 9 | 60 |
+| `lread` | 123 | 100 | 56 | 120 |
+| `lfolder` | 114 | 88 | 51 | 100 |
+
+("Before": the new traces on 4b3aed64 with the books worker's order.) Joins:
+58 at most. Room for code 46,572 B, 5 common pages free, resident 60,744 B,
+slot 1,925,120 B, all as before the round to 30 B.
+
 ### The ten largest resident items that no interrupt or fault reaches
 
 From the relocations of the image (`needed` is what the vectors, the RT

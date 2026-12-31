@@ -22,28 +22,23 @@ loads = 60
 # an error. Splitting these steps is the other way (books' author).
 [[over]]
 kind = "bconv"
-loads = 110
-reason = "2026-12-26: 67 to 74 lines touched, 76 to 103 loads: the first step of a conversion makes its files (work_step, create_entry, open, Converter::new) and converts"
-
-[[over]]
-kind = "bindex"
-loads = 70
-reason = "2026-12-26: 55 lines touched, 64 loads: makes and writes the index file"
+loads = 92
+reason = "2026-12-30: 62 lines touched, 82 loads: an EPUB's step unpacks, reads the text and writes it (110 until the files were made in steps of their own)"
 
 [[over]]
 kind = "bscan"
-loads = 88
-reason = "2026-12-26: 65 lines touched, 80 loads: makes the library's file and reads the first folder"
+loads = 75
+reason = "2026-12-30: 56 lines touched, 65 loads: makes the library's file and reads the first folder"
 
 [[over]]
 kind = "lread"
 loads = 120
-reason = "2026-12-30: 59 lines touched, 110 loads: a list's first step opens it, looks its folder up and reads the first rows, once per opening; the cure would be to split the step"
+reason = "2026-12-30: 56 lines touched, 100 loads: a list's first step opens it, looks its folder up and reads the first rows, once per opening; the cure would be to split the step"
 
 [[over]]
 kind = "lfolder"
 loads = 100
-reason = "2026-12-30: 55 lines touched, 92 loads: a folder into a list: walks the folder, makes the list's file and writes it, once per adding; the cure would be to split the step"
+reason = "2026-12-30: 51 lines touched, 88 loads: a folder into a list: walks the folder, makes the list's file and writes it, once per adding; the cure would be to split the step"
 
 # --- the runs: examples that call `orpheus_step_mark` around each step and
 # print `NUMBER KIND`. The first argument is a freshly formatted image, the

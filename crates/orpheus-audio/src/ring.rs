@@ -10,9 +10,12 @@
 //!
 //! The decoder sees only the current stream ([`ByteSource`] and
 //! [`SeekSource`] are implemented for it, positions are its file offsets);
-//! the next stream's bytes follow without a gap. When the decoder has
+//! the next stream's bytes follow it, but for up to 511 bytes left free: a
+//! sector of a file lies at a multiple of 512 in the ring, whatever the
+//! songs before it. The card's DMA reads into words only, and a sector that
+//! does not begin at one costs a command of its own. When the decoder has
 //! finished, [`StreamRing::hand_over`] makes the next stream the current one
-//! (its offset 0 lies right after the current stream's last byte): the new
+//! (its offset 0 lies at the first free sector after the last byte): the new
 //! decoder opens on bytes that are already there, and the old stream's
 //! unread bytes (trailing tags) are dropped.
 //!
@@ -235,7 +238,7 @@ impl<'a> StreamRing<'a> {
     /// (nothing changes) without a next stream.
     pub fn hand_over(&mut self) -> bool {
         let Some(n) = self.next.take() else { return false };
-        self.base = self.base.wrapping_add(self.cur.wr).wrapping_sub(n.first);
+        self.base = self.next_counter(&n, n.first).wrapping_sub(n.first);
         self.cur = Part { first: 0, ..n };
         self.limit = u64::MAX;
         true
@@ -248,15 +251,24 @@ impl<'a> StreamRing<'a> {
         self.next.is_some().then_some(NextSource { r: self })
     }
 
+    /// Bytes left free between the current stream's last one and the next
+    /// stream's first, so that the sectors of its file lie at multiples of
+    /// 512 (module docs; in a tiny ring of a quarter of it). The same as
+    /// long as the next stream has bytes here: the current one is at its end.
+    fn pad(&self, n: &Part) -> u64 {
+        n.first.wrapping_sub(self.base).wrapping_sub(self.cur.wr) & (self.mask >> 2) & 511
+    }
+
     /// Ring counter of the next stream's offset `o`.
     fn next_counter(&self, n: &Part, o: u64) -> u64 {
-        self.base.wrapping_add(self.cur.wr).wrapping_add(o - n.first)
+        self.base.wrapping_add(self.cur.wr).wrapping_add(self.pad(n)).wrapping_add(o - n.first)
     }
 
     // ------------------------------------------------------------ reader
 
     fn used(&self) -> u64 {
-        (self.cur.wr - self.cur.rd) + self.next.map_or(0, |n| n.wr - n.first)
+        (self.cur.wr - self.cur.rd)
+            + self.next.map_or(0, |n| if n.wr > n.first { self.pad(&n) + (n.wr - n.first) } else { 0 })
     }
 
     /// Where the reader reads next: free space of at least `min` bytes (a
@@ -279,14 +291,14 @@ impl<'a> StreamRing<'a> {
             // Nothing more is read from the current file: no reposition.
             self.cur.reseek = false;
         }
-        let (target, counter) = if !self.cur.eof {
-            (Target::Current, self.base.wrapping_add(self.cur.wr))
+        let (target, counter, pad) = if !self.cur.eof {
+            (Target::Current, self.base.wrapping_add(self.cur.wr), 0)
         } else {
             let n = self.next.filter(|n| next && !n.eof)?;
-            (Target::Next, self.next_counter(&n, n.wr))
+            (Target::Next, self.next_counter(&n, n.wr), if n.wr > n.first { 0 } else { self.pad(&n) })
         };
         let cap = self.buf.len() as u64;
-        let free = cap - self.used();
+        let free = cap.saturating_sub(self.used() + pad);
         if free < min.max(1) as u64 {
             return None;
         }
@@ -307,7 +319,13 @@ impl<'a> StreamRing<'a> {
         let room = self.buf.len() as u64 - self.used();
         let n = (n as u64).min(room);
         match t {
-            Target::Current => self.cur.wr += n,
+            Target::Current => {
+                self.cur.wr += n;
+                // The end is known with the last byte, not with the next
+                // read: there may be no room for one, and a decoder that
+                // waits for more is told so now.
+                self.cur.eof = self.stop().is_some_and(|l| self.cur.wr >= l);
+            }
             Target::Next => {
                 if let Some(p) = &mut self.next {
                     p.wr += n;
@@ -460,6 +478,35 @@ mod tests {
         (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(salt ^ (i >> 8) as u8)).collect()
     }
 
+    /// 2026-12-31 (by a test of FLAC-8192): the last bytes of a file filled
+    /// the ring but for less than a sector. The end was seen only by the next
+    /// read, which found no room; when the decoder had used most of the ring
+    /// at once and asked for more, that read brought nothing, and the
+    /// firmware ended the song some KB early: "stream needs a larger ring".
+    #[test]
+    fn regress_the_end_of_a_file_was_not_known_with_its_last_byte() {
+        for (len, limit) in [(1000, None), (5000, Some(1000))] {
+            let mut buf = [0u8; 1024];
+            let mut r = StreamRing::new(&mut buf);
+            r.reset(Some(len));
+            r.limit(limit);
+            for n in [600, 400] {
+                assert!(!r.eof());
+                assert!(r.space(1, 600).is_some_and(|s| s.buf.len() >= n));
+                r.wrote(Target::Current, n);
+            }
+            assert!(r.eof() && r.space(512, 1024).is_none(), "{limit:?}");
+            r.consume(900);
+            assert!(r.at_end() && r.available() == 100);
+        }
+        // Without a length only a read that finds nothing tells.
+        let mut buf = [0u8; 1024];
+        let mut r = StreamRing::new(&mut buf);
+        r.reset(None);
+        r.wrote(Target::Current, 1000);
+        assert!(!r.eof());
+    }
+
     /// Bug (2026-12-26): every thumbnail in Pictures was the broken-picture
     /// sign. The file had been searched for the camera's own thumbnail, and
     /// after `reset` the ring read on from there instead of from offset 0.
@@ -481,6 +528,58 @@ mod tests {
         // Lent out: at its end, nothing to go back to.
         r.lend();
         assert!(r.eof() && !r.reseek_pending());
+    }
+
+    /// Bug (the player, 50c96709, 2026-12-31): after a gapless join an ALAC
+    /// of 1.9 Mbit/s had 72 to 92 frames of sound left again and again at
+    /// 288 MHz, where the song before it kept 350 and more at 144. The next
+    /// file lay in the ring behind the last byte of the one before it, for
+    /// three of four lengths at no multiple of 4: the card's DMA cannot read
+    /// there, and every sector became a command and a copy of its own
+    /// (`yoton_bsp::card`, `dma_ok`), until the end of the song.
+    #[test]
+    fn regress_a_song_after_a_join_was_read_sector_by_sector() {
+        let songs: Vec<Vec<u8>> =
+            [9_001, 20_002, 40_003, 30_512, 7_777].iter().zip(1..).map(|(&n, k)| data(n, k)).collect();
+        for skip in [0u64, 1_000, 5_001] {
+            let mut buf = std::vec![0u8; 4096];
+            let start = buf.as_ptr() as usize;
+            let mut r = StreamRing::new(&mut buf);
+            r.reset(Some(songs[0].len() as u64));
+            for (k, a) in songs.iter().enumerate() {
+                let b = songs.get(k + 1);
+                if let Some(b) = b {
+                    r.begin_next(Some(b.len() as u64));
+                    // An MP4's sound begins somewhere in the file.
+                    r.next_source().unwrap().skip_to(skip);
+                }
+                let (mut pos, mut out) = ([r.cur.wr as usize, 0], Vec::new());
+                let from = r.position() as usize;
+                loop {
+                    while let Some(sp) = r.space(512, 4096) {
+                        let i = usize::from(sp.target == Target::Next);
+                        pos[i] = sp.seek.map_or(pos[i], |p| p as usize);
+                        let at = sp.buf.as_ptr() as usize - start;
+                        assert_eq!(at % 512, pos[i] % 512, "song {k}, {:?} at {}", sp.target, pos[i]);
+                        let d = if i == 0 { a } else { b.unwrap() };
+                        let n = sp.buf.len().min(d.len() - pos[i]);
+                        sp.buf[..n].copy_from_slice(&d[pos[i]..pos[i] + n]);
+                        let t = sp.target;
+                        pos[i] += n;
+                        if n == 0 { r.end(t) } else { r.wrote(t, n) }
+                    }
+                    let n = r.available().min(700);
+                    if n == 0 {
+                        break;
+                    }
+                    let (x, y) = r.peek(n).unwrap();
+                    out.extend([x, y].concat());
+                    r.consume(n);
+                }
+                assert!(r.at_end() && out == a[from..], "song {k}");
+                assert_eq!(r.hand_over(), b.is_some());
+            }
+        }
     }
 
     /// Consume everything of the current stream in `step`-byte reads.
@@ -622,7 +721,8 @@ mod tests {
         assert!(r.eof());
         // 100 bytes of A left (a trailing tag) when the decoder ends.
         assert_eq!(r.available(), 100);
-        assert_eq!(r.next_buffered(), 1948);
+        // A's end at 3000 and the 72 bytes to the next sector.
+        assert_eq!(r.next_buffered(), 2048 - 100 - 72);
         f.hand_over(&mut r);
         let mut out = Vec::new();
         drain(&mut r, &mut f, 64, &mut out);

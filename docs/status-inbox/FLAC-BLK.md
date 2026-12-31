@@ -4,7 +4,7 @@ Not tried on the player.
 
 ## The bug
 
-48b5ca9e, Automatic, 144 MHz, FLAC at 48 kHz: 0.1 to 4 ms of sound lost now
+48b5ca9e, Automatic (clock not known, see the end), FLAC at 48 kHz: 0.1 to 4 ms of sound lost now
 and then in mid-song. All the lines have `ub=fill:12..16ms`, `f=256`, `w` = `p`
 and `dec=0ms`. Measured by the device agent, songs of 12 s, about 250 kbit/s:
 
@@ -92,12 +92,12 @@ one long call for all of it, not where they end.
 ## The clock (96 MHz)
 
 No change to the floors. The 57 ms per block at 48 MHz in `governor.rs` are of
-2026-11-28. With 11 ms at 144 MHz a call takes about 17 ms at 96 MHz
-(calculated), and up to 31 ms fit. Open until measured there.
+2026-11-28. If the 11 ms were at 144 MHz, a call takes about 17 ms at 96 MHz
+(calculated), and up to 31 ms fit. The clock of those runs is not known.
 
 ## Second commit: a card that stops
 
-Measured on 8a4c4e5b, 48 kHz/24 bit at 1.9 Mbit/s, 144 MHz: two losses in 150 s,
+Measured on 8a4c4e5b, 48 kHz/24 bit at 1.9 Mbit/s: two losses in 150 s,
 both at the same place, in one refill of 36 ms (`head -800 ub=fill:36ms f=128`).
 Its cause is the walk of the file's FAT chain, cured elsewhere. A card that stops
 for as long would do the same, and with 32 ms ahead such a refill still breaks
@@ -144,3 +144,82 @@ request is looked at as after any other refill; before, it was not.
 ## Not done
 
 What a song taught the governor (`Losses`) is still forgotten at the next one.
+
+## The loss at the start of a block was the measurement (2026-12-31)
+
+On ed889c7c the dense songs lost 0.1 to 7 ms at most once in 150 s, always at the
+first look of a block that began with a half of the PCM ring (`pcm: head -328 ub=-
+blk .. f=0`). Cause, by reading and from the device agent's logs: `status`, which the
+test asks for every 5 s.
+
+* `audio::reply` made its text inside one critical section. The text's code and
+  strings are paged, so the audio task could not wake while their lines were loaded.
+* All four losses lie 87 to 117 ms before the counter read that follows a `status`
+  (0.05 s wait, the reply, then the counters), with 5.1 s between polls.
+* They needed 11 to 16 ms more than the same runs' usual low moments. `status` was
+  measured at 12 to 13 ms on 8a4c4e5b.
+* 8a4c4e5b had 60 frames left at worst with `status` every 0.3 s. The slower decoding
+  of the 48/24 song (4.8 ms a block, about 230 frames) explains -152 now; it was the
+  clock alone, 96 MHz against 144.
+* The masked stretch itself was not timed. Without `status` ed889c7c lost nothing in
+  three runs of 150 s each of the 48/24 and an ALAC song; with the cure (7ef9f22d) nothing
+  was lost with a `status` every 0.3 s either, least headroom 548 frames (device agent).
+
+**Cure.** The text goes into the buffer piece by piece (`orpheus_proto::reply`) and
+only each piece is masked. If the card task answers while thread mode is still at a
+text, the later text wins and the rest of the older one is dropped: the outcome was
+the same before. A reader gets whole texts only. No more static RAM, no buffer on the
+stack. `drain status` called `reply` masked and now takes its values out first.
+
+A line load can still fall into one piece (its string, its code): up to about 0.5 ms,
+reckoned, not measured.
+
+| Image, against ed889c7c | |
+|---|---|
+| resident | 60,664 B (232 less) |
+| bss | 142,156 B (same) |
+| common code pages | 108 of 112, 4 free (same) |
+| stack margin | 8,468 B (8,212 before) |
+| the USB task's command function | 24.2 KB (32.7 before) |
+| clustered code of the block path | none moved |
+| start of the pool | 0x10ECF8 (0x10EDE0 before) |
+
+Cold code moved, and `per-block` then found two loops with a called function on their
+own cache line: `tts::fold::fold` with `decode` (each character of a spoken text) and
+`rec::Path::push_num` with `push` (a recording's name). Both do without the call now.
+
+**On images before this commit, no `status` during a sound measurement:** read the
+counters (`stats`) and the log's `pcm: head` lines at the end.
+
+### Other masked work in the firmware (read, not measured)
+
+No other text is made in a critical section, and no card work is done in one. What is
+left, with a line load at about 175 us:
+
+| Where | When | Size |
+|---|---|---|
+| `nor::erase_raw` | the settings store is full and is compacted | tens of ms |
+| `nor::program_raw` | each changed setting, 3 writes | one page program each |
+| `sensor::batch` | once a second while steps are counted | 25 samples and the history, 3 to 5 lines: under 1 ms |
+| `bt::publish_lists` | the Bluetooth task's state to the screen | up to 16 devices compared, 2 or 3 lines: about 0.5 ms |
+| `clock::set_level` | the clock changes | 0.1 to 0.25 ms of set waits |
+| `services::sync`, `sync_player` | the screen takes a window or the player's state | a copy of at most a few KB and 1 or 2 lines: under 0.4 ms |
+| `nor::read` | thread mode reads the NOR | 256 B at a time |
+| `log::line`, `prof::parcel_put`, `reply_read` | a log line, a text window, a reply | up to 1.5 KB copied |
+
+### After the release
+
+1. **The settings store's sector erase beside music.** A setting changed during a song
+   can compact the store. The erase masks everything for tens of ms, more than the 16
+   to 32 ms of a dense song's reserve. Old and rare (once in many changes).
+   `beside_a_capture` protects a recording from it; nothing protects playback.
+2. **The ledger forgets at a clean half boundary.** Where a block ends with a half, the
+   last push clears what ran just before, so `ub=-` with `f=0` does not say that
+   nothing ran. To name masked stretches as well: how late the writer went on after
+   the DMA's interrupt.
+
+## The clock in the figures above (corrected 2026-12-31)
+
+`clk=` in `status` is the synthesiser's step, not the clock. Automatic runs a FLAC at 96
+or 144 MHz as it finds fit, so "144 MHz" is gone from the figures above where it was read
+from there. The longest calls (11.0 and 10.1 ms) are of an unknown clock.

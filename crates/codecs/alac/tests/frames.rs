@@ -229,6 +229,23 @@ fn regress_nonsense_in_an_element_costs_that_frame() {
     assert_eq!(middle(STEREO, quiet).1, 1);
 }
 
+/// 2026-12-31 (fuzz target `mp4`): a fill element whose length goes on in a
+/// second byte that is 0 has 14 bytes. The sum went through 0 - 1: a panic in
+/// a checked build; the player's, unchecked, came to the right length.
+#[test]
+fn regress_a_fill_element_of_14_bytes_in_the_long_form() {
+    let x: Vec<_> = (0..2).map(|c| sound(STEREO, 1, c, 300)).collect();
+    let mut b = Bits::default();
+    b.put(6, 3);
+    b.put(15, 4);
+    b.put(0, 8);
+    (0..14).for_each(|_| b.put(0xFF, 8));
+    element(&mut b, STEREO, 1, &x, How::Plain);
+    b.put(7, 3);
+    let (got, corrupt) = middle(STEREO, b.finish());
+    assert_eq!((corrupt, got.len()), (0, 600));
+}
+
 /// Cut anywhere: what came before the last frame plays, nothing hangs.
 #[test]
 fn files_cut_short() {

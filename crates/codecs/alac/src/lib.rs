@@ -215,7 +215,8 @@ impl AlacDecoder<'_> {
             6 => {
                 let mut n = r.field(4);
                 if n == 15 {
-                    n += r.field(8) - 1;
+                    // (15 - 1, in this order: the byte may be 0.)
+                    n = 14 + r.field(8);
                 }
                 return self.skip(r, n);
             }

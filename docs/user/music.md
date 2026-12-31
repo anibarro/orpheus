@@ -48,9 +48,9 @@ library is kept on the card in `/.orpheus/`.
 * **Monkey's Audio** (`.ape`): levels Fast, Normal and High, made with version
   3.99 or later. Extra High and Insane need more than the player has and are
   skipped. Seeking is slower than in other formats.
-* **High sample rates**: WAV plays up to 192 kHz, FLAC up to 96 kHz. ALAC at
-  96 kHz is not yet tried. What is too much is skipped with "Sample rate too
-  high".
+* **High sample rates**: WAV plays up to 192 kHz, FLAC up to 96 kHz
+  (not `ffmpeg`'s above 48: [known issues](../../CHANGELOG.md)).
+  What is too much is skipped with "Sample rate too high".
 * **Gapless**: consecutive tracks join without a gap; some formats can still
   have a short one ([known issues](../../CHANGELOG.md)).
 * **Resume**: the player remembers the queue and the position when it is

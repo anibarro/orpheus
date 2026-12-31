@@ -672,7 +672,9 @@ driver exists because it is much faster than reboot cycles.
    `cargo xtask dev put`.
 2. `cargo xtask dev cmd "playdir /.orpheus/test/gapless-<codec>"` (folder
    order, shuffle off), then poll `cargo xtask dev cmd status` every 200 ms
-   until it reads `idle`.
+   until it reads `idle`. (On an image before 2026-12-31, FLAC-BLK's `reply`
+   cure, no `status` during a sound measurement: it held the audio task up for
+   11 to 16 ms. Read the counters and the log at the end instead.)
 3. Pass:
    * `q=` goes 1/3 → 2/3 → 3/3, the titles are `<codec>_part0/1/2`, and
      `shuf=0`.

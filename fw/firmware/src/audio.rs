@@ -278,32 +278,41 @@ fn hand_paused_cmd_on() {
 }
 
 /// Text reply of the last command (read through the developer channel).
-pub static REPLY: critical_section::Mutex<core::cell::RefCell<([u8; 1024], usize)>> =
-    critical_section::Mutex::new(core::cell::RefCell::new(([0; 1024], 0)));
+static REPLY: critical_section::Mutex<core::cell::RefCell<orpheus_proto::reply::Reply>> =
+    critical_section::Mutex::new(core::cell::RefCell::new(orpheus_proto::reply::Reply::new()));
 
-pub(crate) fn reply(f: impl FnOnce(&mut Writer<'_>)) {
-    critical_section::with(|cs| {
-        let mut r = REPLY.borrow(cs).borrow_mut();
-        let (buf, n) = &mut *r;
-        let mut w = Writer { buf, n: 0 };
-        f(&mut w);
-        *n = w.n;
-    });
+/// Answer with the text `f` writes. Never in a critical section: `f` is
+/// paged code, and its line loads held the audio task up for 11 to 16 ms
+/// when this was one (2026-12-31). Each piece masks for itself; a text the
+/// card task begins meanwhile wins.
+pub(crate) fn reply(f: impl FnOnce(&mut Writer)) {
+    let mut w = Writer { turn: on_reply(orpheus_proto::reply::Reply::begin) };
+    f(&mut w);
+    on_reply(|r| r.end(w.turn));
 }
 
-pub struct Writer<'a> {
-    buf: &'a mut [u8; 1024],
-    n: usize,
+fn on_reply<R>(f: impl FnOnce(&mut orpheus_proto::reply::Reply) -> R) -> R {
+    critical_section::with(|cs| f(&mut REPLY.borrow(cs).borrow_mut()))
 }
 
-impl Writer<'_> {
+/// The last whole reply into `buf`; its length.
+pub fn reply_read(buf: &mut [u8]) -> usize {
+    on_reply(|r| {
+        let t = r.text();
+        let n = t.len().min(buf.len());
+        buf[..n].copy_from_slice(&t[..n]);
+        n
+    })
+}
+
+pub struct Writer {
+    turn: u8,
+}
+
+impl Writer {
+    #[inline(never)]
     pub fn s(&mut self, s: &[u8]) -> &mut Self {
-        for &b in s {
-            if self.n < self.buf.len() {
-                self.buf[self.n] = b;
-                self.n += 1;
-            }
-        }
+        on_reply(|r| r.put(self.turn, s));
         self
     }
     pub fn u(&mut self, mut v: u64) -> &mut Self {
@@ -702,16 +711,19 @@ const K_SERVE: usize = K_JOB + media::JOB_KINDS;
 /// (`Ahead::finding`), with a need of its own: 30 to 42 ms on the player,
 /// where those after it take 8 to 18.
 const K_FIND: usize = K_SERVE + media::REQ_KINDS;
-const KINDS: usize = K_FIND + 1;
+/// The way to the next look's place through the FAT (`Ring::far`): steps of
+/// one card command, which say nothing about a look.
+const K_WAY: usize = K_FIND + 1;
+const KINDS: usize = K_WAY + 1;
 
 /// Needs (µs) until measured: guesses on the high side (a kind runs only
 /// at a headroom that covers its need, so too low a guess costs an
 /// underrun, too high one a later answer; the first pieces measure it).
 const SEED_US: [u32; KINDS] = [
-    // read-ahead open, head (one 2-KiB read), library step, art, battery
-    // log, step log
+    // read-ahead open, head (one 8-KiB read and what is made of it; never
+    // less, `piece_end`), library step, art, battery log, step log
     12_000,
-    10_000,
+    20_000,
     6_000,
     15_000,
     20_000,
@@ -786,8 +798,9 @@ const SEED_US: [u32; KINDS] = [
     // the Sequencer's list and deletions: a folder read, a file's head
     #[cfg(feature = "seq")]
     25_000,
-    // the first look into the file read ahead
+    // the first look into the file read ahead, and the way to the others
     30_000,
+    10_000,
 ];
 
 /// The chore kinds' measured needs (zeros: the seeds stand until measured;
@@ -885,7 +898,13 @@ fn piece_end(kind: usize, starved: bool) {
     let s = critical_section::with(|cs| {
         let p = PIECE.borrow(cs).take()?;
         let s = p.end(now);
-        COSTS.borrow(cs).borrow_mut().observe_piece(kind, s.unit, seed, p.worked(io));
+        let mut costs = COSTS.borrow(cs).borrow_mut();
+        costs.observe_piece(kind, s.unit, seed, p.worked(io));
+        if kind == K_PREP {
+            // The looks of a song are not alike: the first into its boxes
+            // took 11 ms, the next one 42, let in on that (2026-12-31).
+            costs.at_least(kind, seed);
+        }
         if kind == K_BINDEX {
             let mut a = ASIDE.borrow(cs).get();
             a.ran(now_ms(), s.unit);
@@ -911,6 +930,7 @@ fn kind_name(kind: usize) -> (&'static str, &'static str) {
         K_PF => ("pf", ""),
         K_PREP => ("prep", ""),
         K_FIND => ("prep:", "find"),
+        K_WAY => ("prep:", "way"),
         K_LIB => ("lib", ""),
         K_ART => ("art", ""),
         K_DRAIN => ("drain", ""),
@@ -1097,6 +1117,8 @@ pub(crate) struct Ring {
     /// What `prepare` has found out of `next_file`'s clusters: its handle is
     /// a copy each time.
     run: orpheus_fs::Run,
+    /// The next look's place is still to be found in the FAT.
+    far: bool,
     /// The queue's generation when it was opened (`Server::queue_gen`).
     queue_gen: u32,
 }
@@ -2118,6 +2140,7 @@ async fn prefetch(vol: &mut Volume<'static, Card>, ring: &mut Ring, srv: &Server
         ring.next = Some(Next { item, track, ext, ext_len, title });
         ring.ahead.begin();
         ring.run = orpheus_fs::Run::NONE;
+        ring.far = false;
         ring.queue_gen = srv.queue_gen();
     }
 }
@@ -2131,7 +2154,7 @@ fn inspect_head(ahead: &mut orpheus_codecs::ahead::Ahead, buf: &[u8], len: u64, 
 /// Probe and inspect the file read ahead from its own head (read into
 /// `buf`, free arena memory; a copy of its handle, so the ring's reading is
 /// untouched), while the current file plays: at the hand-over only the
-/// decoder opens. One look of up to 8 KiB a chore, and as many steps of the
+/// decoder opens. One look of up to 8 KiB a chore, or as many steps of the
 /// way there as its budget allows (`piece_left`); a stream that needs too
 /// many looks is left to the hand-over (`Ahead`).
 async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8]) {
@@ -2145,6 +2168,10 @@ async fn prepare(vol: &mut Volume<'static, Card>, ring: &mut Ring, buf: &mut [u8
     f.go_on(ring.run);
     look(vol, &mut ring.ahead, &mut f, buf, ext, false).await;
     ring.run = f.run();
+    ring.far = ring.ahead.next_read().is_some_and(|at| {
+        f.set_position(at);
+        vol.far(&f)
+    });
     // An MP4's sound may start far behind its tables: read on from there.
     if let Some(p) = ring.ahead.ready()
         && let Some(mut next) = ring.s.next_source()
@@ -2175,6 +2202,8 @@ async fn look(
         // One sector of the FAT a step: the tables of a long MP4 lie at its
         // end, and the way there was up to 29 card commands in one.
         let got = match vol.read_near(f, buf, 1).await {
+            // There: the data is a chore of its own, with all of its budget.
+            Ok(None) if !all && !vol.far(f) => break,
             Ok(None) => continue,
             Ok(Some(n)) => n,
             Err(_) => 0,
@@ -2822,7 +2851,13 @@ fn to_prepare(ring: &Ring, request: bool) -> Option<usize> {
     if request && ring.s.file_left().is_some_and(|l| l > chore::AHEAD_BYTES) {
         return None;
     }
-    Some(if ring.ahead.finding() { K_FIND } else { K_PREP })
+    Some(if ring.ahead.finding() {
+        K_FIND
+    } else if ring.far {
+        K_WAY
+    } else {
+        K_PREP
+    })
 }
 
 /// The first chore due, if `chore::decide` lets it run now (`ROOMY`); the
@@ -2959,12 +2994,28 @@ fn reader_check(b: &mut Blk<'_>, ring: &Ring, srv: &mut Server) {
     }
 }
 
+/// Every second: does the decoder take too long in one call for the clock
+/// (`governor::Losses::long_calls`)? The track's floor rises once.
+fn long_calls(us: u32) {
+    let up = critical_section::with(|cs| {
+        let c = LOSSES.borrow(cs);
+        let mut l = c.get();
+        let up = l.long_calls(us, atj2157_hal::clock::current());
+        c.set(l);
+        up
+    });
+    if up {
+        dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
+    }
+}
+
 /// Every other second: is it time to ask for the next track
 /// (`chore::ahead_by_time`; [`reader_check`] asks at the latest)? And if
 /// files on the card changed since it was opened (deleted, renamed), it is
 /// let go of and asked for again: its clusters may be another file's soon.
 #[inline(never)]
 fn next_check(b: &mut Blk<'_>, ring: &Ring, srv: &mut Server) {
+    long_calls(b.dec.0);
     b.odd = !b.odd;
     if b.odd || ring.s.tail() {
         return;
@@ -3221,6 +3272,9 @@ async fn chores(
     mark(2);
     let t0 = now32();
     piece_begin(due.kind, due.budget);
+    // The next song has a deadline: the card does not rest in these (5 ms
+    // before a command once 8 ms are owed; `yoton_bsp::card::pace`).
+    let _urgent = matches!(due.what, Chore::Prefetch | Chore::Prepare).then(yoton_bsp::card::Urgent::enter);
     let mut end = None;
     // The read-ahead first: the current file's last bytes may last only
     // ~0.15 s (FLAC).
@@ -5280,6 +5334,7 @@ pub async fn audio() {
         shown: None,
         ahead: orpheus_codecs::ahead::Ahead::new(),
         run: orpheus_fs::Run::NONE,
+        far: false,
         queue_gen: 0,
     };
     loop {

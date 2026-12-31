@@ -9,6 +9,8 @@
 //! * [`FaultyDisk`]: wraps a device and simulates a power cut: after a
 //!   chosen number of sector writes every write fails (a multi-sector write
 //!   that crosses the point is torn), and reads keep working.
+//! * [`TimedDisk`]: wraps a device and counts how long the card holds the
+//!   CPU without a rest (REST-1).
 //! * [`block_on`]: polls a future to completion with a no-op waker (the host
 //!   devices never return `Pending`).
 
@@ -103,6 +105,67 @@ impl BlockDevice for RamDisk {
     }
     fn sector_count(&self) -> u32 {
         (self.data.len() / SECTOR_SIZE) as u32
+    }
+}
+
+/// A card with a clock: how long card work holds the CPU at a stretch on
+/// the player (REST-1). A transfer inside a synchronous poller
+/// ([`crate::SyncPoll`]) spins to its end and adds up; one awaited sleeps
+/// while the card is busy, and the firmware's card rests before it
+/// (`yoton_bsp::card`), so it ends the stretch. Between two steps the
+/// caller rests: [`TimedDisk::rested`].
+pub struct TimedDisk<D> {
+    /// The card.
+    pub inner: D,
+    /// What a write command takes (µs).
+    pub write_us: u64,
+    /// What a read command takes, without its sectors (µs).
+    pub read_us: u64,
+    /// The stretch so far (µs).
+    pub held: u64,
+    /// The longest stretch (µs).
+    pub longest: u64,
+}
+
+impl<D> TimedDisk<D> {
+    /// A write command on a card that answers at once (µs).
+    pub const FAST_US: u64 = 700;
+    /// A write command on the slowest card met (2026-12-30, µs).
+    pub const SLOW_US: u64 = 200_000;
+
+    /// `inner` with a clock; a read command takes 0.4 ms.
+    #[must_use]
+    pub fn new(inner: D, write_us: u64) -> Self {
+        TimedDisk { inner, write_us, read_us: 400, held: 0, longest: 0 }
+    }
+
+    /// The caller rested: the stretch it ends.
+    pub fn rested(&mut self) -> u64 {
+        core::mem::take(&mut self.held)
+    }
+
+    fn took(&mut self, us: u64) {
+        if crate::SyncPoll::active() {
+            self.held += us;
+            self.longest = self.longest.max(self.held);
+        } else {
+            self.held = 0;
+        }
+    }
+}
+
+impl<D: BlockDevice> BlockDevice for TimedDisk<D> {
+    type Error = D::Error;
+    async fn read(&mut self, lba: u32, buf: &mut [Sector]) -> Result<(), D::Error> {
+        self.took(self.read_us + 25 * buf.len() as u64);
+        self.inner.read(lba, buf).await
+    }
+    async fn write(&mut self, lba: u32, buf: &[Sector]) -> Result<(), D::Error> {
+        self.took(self.write_us + 25 * buf.len() as u64);
+        self.inner.write(lba, buf).await
+    }
+    fn sector_count(&self) -> u32 {
+        self.inner.sector_count()
     }
 }
 

@@ -1002,6 +1002,9 @@ pub struct Sample {
     pub c: Counters,
     pub st: Option<Status>,
     pub screen: String,
+    /// Why the card task kept thread mode waiting too long since the last
+    /// sample (`player::held_note`).
+    pub held: Option<String>,
     pub action: usize,
     pub kind: &'static str,
 }
@@ -1025,6 +1028,8 @@ pub enum Kind {
     Queue,
     Seek,
     Pause,
+    /// The card task kept thread mode waiting (REST-1).
+    Held,
     /// The channel was lost and USB came back by itself (USB-W1): logged,
     /// the run goes on.
     UsbRecovery,
@@ -1034,6 +1039,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::UsbRecovery => "usb-recovery",
+            Kind::Held => "held",
             Kind::Fault => "fault",
             Kind::Reset => "reset",
             Kind::Stack => "stack",
@@ -1199,6 +1205,9 @@ impl Oracles {
             self.first = None;
         }
         self.base_uptime = s.uptime_ms;
+        if let Some(why) = &s.held {
+            f(Kind::Held, format!("{why}{since}"));
+        }
         if s.stack_free < self.b.stack_free_min {
             f(Kind::Stack, format!("stack free {} B (budget {} B)", s.stack_free, self.b.stack_free_min));
         }
@@ -1736,6 +1745,8 @@ pub struct Caps {
     pub screen_off: bool,
     pub pos: bool,
     pub soak_words: bool,
+    /// It counts how long thread mode waits (`rest`).
+    pub held: bool,
 }
 
 /// One run's state.
@@ -2408,6 +2419,7 @@ fn take_sample(rig: &mut dyn Rig, ctx: &mut Ctx) -> Result<Sample> {
         c,
         st,
         screen,
+        held: ctx.caps.held.then(|| player::held(rig, true)).flatten().and_then(player::held_note),
         action: ctx.action_no,
         kind: ctx.kind,
     })
@@ -2468,6 +2480,7 @@ pub fn prologue(rig: &mut dyn Rig) -> Result<Caps> {
     let re = regex::Regex::new("underruns=")?;
     caps.pos = player::command(rig, "status", Some(&re), 2000).is_ok_and(|r| r.contains(" pos="));
     caps.soak_words = rig.counters()?.soak_words;
+    caps.held = !rig.is_sim() && player::held(rig, true).is_some();
     Ok(caps)
 }
 

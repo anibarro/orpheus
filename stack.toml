@@ -222,6 +222,10 @@ callers = [
     # frame; the waker calls of the futures inlined into them).
     "<firmware::audio::Apart<*",
     "firmware::audio::play_file::{closure#0}",
+    # (REST-1: out of line under its `Apart`; and the idle work's rest,
+    # which a request ends: `ready_to_receive` of three channels.)
+    "firmware::audio::idle::{closure#0}",
+    "firmware::audio::rest_or_work::{closure#0}",
     # The chore check peeks at the request channel (`try_peek` wakes a
     # waiting sender when the channel is full).
     "firmware::audio::chore_due",

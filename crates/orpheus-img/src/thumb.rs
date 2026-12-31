@@ -485,56 +485,101 @@ impl CacheKind {
         meta: &ThumbMeta,
         px: &[u16],
     ) -> Result<(), CacheError<F::Error>> {
+        let mut st = Storing::new();
+        while !self.store_step(f, key, meta, px, &mut st)? {}
+        Ok(())
+    }
+
+    /// A piece of [`CacheKind::store`], [`STEP`] bytes of pixels at most;
+    /// true once all is written. A slow card takes 0.2 s for each of its
+    /// sectors, and the card task cannot rest inside a call (REST-1).
+    /// Between the pieces nobody else may write the file.
+    pub fn store_step<F: CacheFile>(
+        &self,
+        f: &mut F,
+        key: &ThumbKey,
+        meta: &ThumbMeta,
+        px: &[u16],
+        st: &mut Storing,
+    ) -> Result<bool, CacheError<F::Error>> {
         if px.len() != usize::from(self.w) * usize::from(self.h) {
             return Err(CacheError::Size);
         }
-        let mut next = match self.read_header(f)? {
-            Some(n) => n,
-            None => {
+        let Some((slot, next)) = st.place else {
+            let Some(mut next) = self.read_header(f)? else {
                 // New or unusable: header and an empty index.
                 f.write_at(0, &self.header(0)).map_err(CacheError::Io)?;
                 let zero = [0u8; ENTRY as usize];
                 for i in 0..self.slots {
                     f.write_at(HEADER + ENTRY * u32::from(i), &zero).map_err(CacheError::Io)?;
                 }
-                0
-            }
+                return Ok(false);
+            };
+            let (hit, free) = self.find(f, &key.to_bytes())?;
+            let slot = match (hit, free) {
+                (Some((s, _)), _) => s,
+                (None, Some(s)) => s,
+                (None, None) => {
+                    let s = next;
+                    next = (next + 1) % self.slots.max(1);
+                    s
+                }
+            };
+            // Invalidate the entry, write the pixels, then the entry.
+            f.write_at(HEADER + ENTRY * u32::from(slot) + 40, &[0]).map_err(CacheError::Io)?;
+            st.place = Some((slot, next));
+            return Ok(false);
         };
-        let kb = key.to_bytes();
-        let (hit, free) = self.find(f, &kb)?;
-        let slot = match (hit, free) {
-            (Some((s, _)), _) => s,
-            (None, Some(s)) => s,
-            (None, None) => {
-                let s = next;
-                next = (next + 1) % self.slots.max(1);
-                s
-            }
-        };
-        // Invalidate the entry, write the pixels, then the entry.
         let eoff = HEADER + ENTRY * u32::from(slot);
-        f.write_at(eoff + 40, &[0]).map_err(CacheError::Io)?;
-        let mut crc = 0;
-        let mut buf = [0u8; 256];
-        let mut off = self.slot_off(slot);
-        for chunk in px.chunks(buf.len() / 2) {
-            for (i, p) in chunk.iter().enumerate() {
-                buf[2 * i..2 * i + 2].copy_from_slice(&p.to_le_bytes());
+        let from = usize::from(st.at);
+        if from < px.len() {
+            let mut buf = [0u8; 256];
+            let to = px.len().min(from + STEP / 2);
+            let mut off = self.slot_off(slot) + 2 * from as u32;
+            for chunk in px[from..to].chunks(buf.len() / 2) {
+                for (i, p) in chunk.iter().enumerate() {
+                    buf[2 * i..2 * i + 2].copy_from_slice(&p.to_le_bytes());
+                }
+                let b = &buf[..2 * chunk.len()];
+                st.crc = crc32(st.crc, b);
+                f.write_at(off, b).map_err(CacheError::Io)?;
+                off += b.len() as u32;
             }
-            let b = &buf[..2 * chunk.len()];
-            crc = crc32(crc, b);
-            f.write_at(off, b).map_err(CacheError::Io)?;
-            off += b.len() as u32;
+            // (At most 255 × 255 pixels.)
+            st.at = to as u16;
+            return Ok(false);
         }
         let mut e = [0u8; ENTRY as usize];
-        e[..KEY_LEN].copy_from_slice(&kb);
+        e[..KEY_LEN].copy_from_slice(&key.to_bytes());
         e[36..38].copy_from_slice(&meta.orig_w.to_le_bytes());
         e[38..40].copy_from_slice(&meta.orig_h.to_le_bytes());
         e[40] = USED | u8::from(meta.approximate) | if meta.orig_w == 0 { NONE } else { 0 };
-        e[44..48].copy_from_slice(&crc.to_le_bytes());
+        e[44..48].copy_from_slice(&st.crc.to_le_bytes());
         f.write_at(eoff, &e).map_err(CacheError::Io)?;
         f.write_at(0, &self.header(next)).map_err(CacheError::Io)?;
-        Ok(())
+        Ok(true)
+    }
+}
+
+/// Bytes of pixels a step of [`CacheKind::store_step`] or of the wallpaper
+/// writes: two sectors of the card, or three.
+pub const STEP: usize = 1024;
+
+/// How far [`CacheKind::store_step`] is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Storing {
+    /// The slot, and the header's next one to replace.
+    place: Option<(u16, u16)>,
+    /// Pixels written, and their CRC.
+    at: u16,
+    crc: u32,
+}
+
+impl Storing {
+    /// Nothing written yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { place: None, at: 0, crc: 0 }
     }
 }
 
@@ -547,6 +592,7 @@ mod tests {
     struct MemFile {
         d: Vec<u8>,
         writes: usize,
+        bytes: usize,
         fail_after: Option<usize>,
     }
 
@@ -566,6 +612,7 @@ mod tests {
                 return Err(());
             }
             self.writes += 1;
+            self.bytes += data.len();
             let end = off as usize + data.len();
             if self.d.len() < end {
                 self.d.resize(end, 0);
@@ -682,6 +729,37 @@ mod tests {
         k.mtime = 8;
         assert_eq!(kind.lookup(&mut f, &k, &mut out), Ok(None));
         assert_eq!(f.d.len(), (32 + 48 * 4 + 2400 * 4) as usize);
+    }
+
+    /// Bug (2026-12-30, found reading the card task's loops after three
+    /// watchdog resets): a thumbnail or a cover was stored in one go, 32 KiB
+    /// and its index a sector at a time; on a card of 0.2 s a write the
+    /// player had no turn for 14 s. A step writes [`STEP`] bytes of pixels
+    /// at most, or the index.
+    #[test]
+    fn regress_a_picture_stored_in_one_go() {
+        for kind in [&THUMBS, &ART, &ART_BIG, &TURNS] {
+            let mut f = MemFile::default();
+            let n = usize::from(kind.w) * usize::from(kind.h);
+            let px: Vec<u16> = (0..n).map(|i| i as u16).collect();
+            let k = ThumbKey { w: kind.w, h: kind.h, ..key(1) };
+            let m = ThumbMeta { orig_w: 9, orig_h: 9, approximate: false };
+            let (mut st, mut steps) = (Storing::new(), 0);
+            loop {
+                let (before, len) = (f.bytes, f.d.len());
+                let done = kind.store_step(&mut f, &k, &m, &px, &mut st).unwrap();
+                let most = if len == 0 { (HEADER + ENTRY * u32::from(kind.slots)) as usize } else { STEP };
+                assert!(f.bytes - before <= most, "{}", f.bytes - before);
+                steps += 1;
+                if done {
+                    break;
+                }
+            }
+            assert!(steps >= 2 * n / STEP);
+            let mut out = std::vec![0u16; n];
+            assert_eq!(kind.lookup(&mut f, &k, &mut out).unwrap(), Some(m));
+            assert_eq!(out, px);
+        }
     }
 
     /// Bug (2026-12-26): good pictures were given up and "no picture" kept

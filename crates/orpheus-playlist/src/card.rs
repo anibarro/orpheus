@@ -113,6 +113,11 @@ impl<'a, 'c, 'w, D: BlockDevice> Card<'a, 'c, 'w, D> {
     }
 
     #[inline(never)]
+    pub fn write_back_one(&mut self) -> R<bool, D> {
+        run(self.waker, self.vol.write_back_one())
+    }
+
+    #[inline(never)]
     pub fn rename(&mut self, from: &str, to: &str) -> R<(), D> {
         run(self.waker, self.vol.rename(from, to))
     }

@@ -221,6 +221,21 @@ functions = [
     "firmware::audio::measure",
 ]
 
+# The voice with nothing playing: the loop of `alone` takes every frame out of
+# the speech ring (2026-12-31: `tap` was in no cluster and came onto the
+# mixer's line, two loads a frame for each, the voice at a sixth of its speed).
+[[player]]
+name = "voice, alone"
+functions = [
+    "firmware::audio::speech::alone",
+    "firmware::audio::speech::clear_ahead",
+    "firmware::audio::speech::tap_played",
+    "firmware::speech::tap",
+    "<firmware::speech::RingSource as orpheus_tts::mix::Source>::next",
+    "<orpheus_tts::mix::Mixer>::speech_frame",
+    "<orpheus_tts::mix::Mixer>::input",
+]
+
 [[player]]
 name = "play_midi"
 functions = ["<firmware::audio::Apart<firmware::audio::synth::play_midi::*"]
@@ -302,6 +317,26 @@ reason = "per event of the song, from parse_next"
 [[rare]]
 function = "<orpheus_synth::engine::Engine>::apply"
 reason = "per event of the song"
+
+[[rare]]
+function = "firmware::audio::speech::rt"
+reason = "once a pass of `alone`, not in its loop"
+
+[[rare]]
+function = "firmware::audio::speech::hush"
+reason = "the voice stopped while it sounds"
+
+[[rare]]
+function = "<firmware::speech::RingSource as orpheus_tts::mix::Source>::drop_stopped"
+reason = "the voice stopped"
+
+[[rare]]
+function = "<orpheus_tts::resample::Resampler>::new"
+reason = "the voice's first frame alone (`Mixer::reset`) and a change of the DAC's rate"
+
+[[rare]]
+function = "<embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ()>>::signal"
+reason = "from `RingSource::next` when `REFILL` samples are free and the voice asked for them, once a batch"
 
 # Per block, but on a line of another function of the block.
 

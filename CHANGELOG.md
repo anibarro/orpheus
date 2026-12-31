@@ -48,8 +48,7 @@ versions. [OPEN: the released files themselves were tried on … (date).]
   refused with a message.
 - WAV files up to 192 kHz and most FLAC files up to 96 kHz (tested, not
   judged; which do not play is under the known issues). Other formats at 96
-  kHz are not yet tried. What is too much for the player is skipped with a
-  message.
+  kHz are not yet tried.
 - Songs that belong together follow each other without a gap: measured between
   Apple Lossless songs, from FLAC, MP3 and `.m4a` into `.m4a`, and between
   songs of the same format for FLAC, MP3, AAC, Ogg Vorbis and Opus.
@@ -75,8 +74,8 @@ yet checked.
 where it sends them. The earphones' cable is the antenna. *Radio tapes* record
 the radio and keep each song as a file of its own (tested, not judged).
 
-**Recorder**: microphone or radio, as WAV, WAV ADPCM (a quarter of the size)
-or FLAC. Automatic gain, start by voice, marks and a new file every few
+**Recorder**: the microphone, as WAV, WAV ADPCM (a quarter of the size) or
+FLAC (the radio is recorded in the Radio app). Automatic gain, start by voice, marks and a new file every few
 minutes are there too (not yet judged one by one).
 
 **Pictures**: JPEG, PNG, BMP, GIF (the first frame) and QOI, as thumbnails,
@@ -178,7 +177,8 @@ by itself after some seconds.
 
 #### Books and pictures
 
-- An EPUB is prepared only while no song is loaded. The player says so.
+- An EPUB is prepared only while no music plays; a pause is enough. The player
+  says so.
 - While a song is loaded, Pictures shows only pictures that it has shown
   before.
 - A very large picture can take half a minute.
@@ -187,8 +187,8 @@ by itself after some seconds.
 #### Files and card
 
 - A folder that is new to the player is not sorted while a song is loaded.
-- Deleting a long file frees its space over some seconds. Switched off before
-  that, the space stays taken until a computer checks the card.
+- Deleting a long file frees its space over some seconds, beside music over a
+  minute or more. Switched off before that, the space stays taken until a computer checks the card.
 
 #### Power and clock
 

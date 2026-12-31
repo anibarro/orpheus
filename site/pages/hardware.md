@@ -20,7 +20,7 @@ in the plan.
 | USB | USB 2.0 device | Card reader, developer channel, disk and CD images for a computer, a keyboard that types one-time codes, firmware updates |
 | FM tuner | RDA5807-family | Radio with presets, scanning and RDS; the audio takes the analogue path past the processor |
 | Motion sensor | 3-axis accelerometer (no gyroscope) | Step counter, sampled at 25 Hz |
-| Microphone | Analogue input | Recorder (microphone and radio) |
+| Microphone | Analogue input | Recorder |
 | Clock | Real-time clock with alarm | Clock on the status bar and lock screen, alarms while the player is on |
 | Battery | Lithium cell, charger in the power-management unit | Charged at the original firmware's current (200 mA code); level and charge state shown |
 

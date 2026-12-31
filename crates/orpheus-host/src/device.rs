@@ -47,7 +47,8 @@ pub fn state() -> State {
     if bot::find(ADFU_VID, ADFU_PID).is_some() {
         return match Adfu::open(Duration::from_secs(1)).map(|mut a| a.mode()) {
             Ok(Some(Mode::Ymon)) => State::Ymon,
-            Ok(Some(Mode::Rom)) => State::AdfuRom,
+            // The installer's monitor speaks the recovery mode's commands.
+            Ok(Some(Mode::Rom | Mode::Monitor)) => State::AdfuRom,
             _ => State::AdfuStuck,
         };
     }

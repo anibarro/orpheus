@@ -1,0 +1,21 @@
+[package]
+name = "payload-ramtest"
+description = "Boot-ROM RAM payload for two tests that write nothing: start a boot record from RAM, return to the ROM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "payload-ramtest"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+atj2157-hal = { path = "../../atj2157-hal" }
+orpheus-proto.workspace = true
+payload-rom = { path = "../rom" }
+
+[lints]
+workspace = true

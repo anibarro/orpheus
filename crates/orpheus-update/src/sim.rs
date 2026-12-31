@@ -28,6 +28,8 @@ pub struct SimNor {
     pub dead: bool,
     /// Writes refused because they touched sector 0 or the vendor data.
     pub forbidden: usize,
+    /// Sector 0 may be written: the sector-0 writer runs.
+    pub sector0: bool,
     /// Programs that would have needed an erase (set a 0 bit back to 1).
     pub unerased: usize,
 }
@@ -56,6 +58,7 @@ impl SimNor {
             seed: 1,
             dead: false,
             forbidden: 0,
+            sector0: false,
             unerased: 0,
         }
     }
@@ -85,7 +88,10 @@ impl SimNor {
         Ok(true)
     }
 
-    fn forbidden_range(addr: u32, len: u32) -> bool {
+    fn forbidden_range(&self, addr: u32, len: u32) -> bool {
+        if self.sector0 {
+            return addr.saturating_add(len) > SECTOR;
+        }
         addr < SECTOR || addr.saturating_add(len) > full::FREE_END
     }
 
@@ -120,7 +126,7 @@ impl Flash for SimNor {
     }
 
     fn erase_sector(&mut self, addr: u32) -> Result<(), SimError> {
-        if Self::forbidden_range(addr, SECTOR) {
+        if self.forbidden_range(addr, SECTOR) {
             self.forbidden += 1;
             return Err(SimError::Forbidden);
         }
@@ -145,7 +151,7 @@ impl Flash for SimNor {
 
     fn program(&mut self, addr: u32, data: &[u8]) -> Result<(), SimError> {
         let len = data.len() as u32;
-        if Self::forbidden_range(addr, len) {
+        if self.forbidden_range(addr, len) {
             self.forbidden += 1;
             return Err(SimError::Forbidden);
         }

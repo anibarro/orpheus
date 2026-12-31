@@ -43,7 +43,7 @@ dev switch-slot`, then `cargo xtask dev reset`.
 ## First install
 
 On a player with the original firmware the Install page is meant to do
-it in recovery mode (**in progress**: not yet tried on a real player):
+it in recovery mode (worked on one real player on 2026-12-30):
 
 1. *Back up the whole flash*: read twice and compared, kept in the browser
    and downloaded as a file. Keep that file.

@@ -139,6 +139,11 @@ of every session. Newest entries first in §3.
 | room for code (at least 16,384 B) | 42,467 B | 36,876 B |
 | cluster `usb-msc` | 11,524 B, 12 lines | 11,936 B, 12 lines |
 
+Merged with WEB-3 (`12dd4263`, 2026-12-31): resident 61,424 B, `.bss`
+146,704 B, stack margin 4,264 B; the descriptor buffers are DEP-1's.
+Host tests 2,475 passed, `boot-emu` 20 of 20, clippy, fmt, brand, site and
+wasm pass. Still not run on a player.
+
 Gate: host tests 2,430 passed, clippy and fmt (both workspaces), brand,
 site, settings matrix, pagelink self-test (emulator), codecs (without the
 Opus RFC 8251 vectors: host not reachable), fuzz smoke on stable, build,
@@ -149,6 +154,310 @@ everything else on the player, cargo-fuzz (no nightly).
 usb-cancel`, and **`dev msc-bench --check`**: the effect on the card
 reader's throughput is not measured. Look at `lsusb -v` too (bulk 512 B at
 high speed; 64 B behind a full-speed hub). **User check 43**.
+
+### 2026-12-30 — WEB-3: the monitor holds the connection on a real player; a changing vendor area; restart (worker; the player's owner ran the test)
+
+* **`orpheus-ramtest` passed on a stock player** (Raspberry Pi 500), nothing
+  written: 256 KiB through RAM, the whole flash read by 128 runs of the
+  reader in one connection in **24 s** (the ROM alone needs ≈ 117 s), 20 s of
+  rest, the connection closed and opened again. Chip `5E 40 17`, status
+  registers `0x0002`: no block protected.
+* **The original firmware writes above `0x7E0000` at a start**: 14 of the
+  32 sectors there differed from a backup made some hours earlier; nothing
+  below differed. The installer refused such a backup. An install and a
+  restore never touch that area, so before the first write only what lies
+  below must match now. An interrupted install is continued when the
+  sectors are the backup's, blank or the release's
+  (`regress_a_backup_is_good_after_the_original_firmware_ran`). What the area
+  holds was not looked at.
+* **Restart**: the monitor asked for a system reset, which this chip ignores
+  (`hal::wdt` says so). The program still saw recovery mode after 10 s; the
+  owner says that the player did restart, probably when a watchdog the ROM
+  had left on ran out. Now the watchdog with 176 ms, as the firmware
+  (`boot-emu` `monitor_restart`); not yet run on a player.
+* **`orpheus-recovery`** (built with `xtask backup-tool`): switches the
+  original firmware to recovery mode and opens that USB node to the browser
+  until the player is unplugged; the step a page cannot do.
+* **The page's own backup worked on the stock player** (Chromium 156 on the
+  Raspberry Pi; first run of the page on a real player): two equal reads, the
+  original firmware recognised, everything below `0x7E0000` equal to the first
+  backup, 14 sectors above it not. The page was served from the
+  Raspberry Pi with a release that holds only the monitor and the reader, so
+  that it cannot write. The second `orpheus-ramtest` run passed too, and the player
+  restarted by itself at once.
+* **`orpheus-writetest`** (`orpheus_host::writetest`, built with `xtask
+  backup-tool`): **the first write on a stock player passed**, with the yes of
+  its owner (`--write-one-block`, 52 s with both comparisons; back in its own
+  firmware about 12 s later). The empty block `0x763000` is written, read back and
+  erased (17 flash operations), the chip compared with the backup before and
+  after. On the simulated player with the power cut at each operation, and
+  in `boot-emu` (`monitor_write_test`, 18 of 18 tests pass). The only program
+  of `orpheus-backup` that holds a flash writer, and not the sector-0 one.
+* **`orpheus-writetest --rehearse-restore` passed on the stock player**, with
+  the yes of its owner (106 s): 34 empty blocks (a run of 32, one alone, stage
+  2's place) were filled and `flows::restore`, the installer's own, brought
+  the backup back; back in its own firmware after about 10 s. The boot record
+  and the original firmware's own blocks were equal and so not rewritten.
+  Host test with the power cut at 8 points.
+* **`orpheus-writetest --start-1`, `--start-2` passed on the stock player**,
+  with the yes of its owner (27 s and 53 s). Stage 2 went to its place (the
+  original firmware does not look there and started as always), then the
+  packed boot record started from RAM read and started that stage 2, which
+  answered "no image" (`0x42060000` at `0x137FFC`) and entered USB recovery;
+  then the sector was erased. The original boot record was never touched.
+* **`orpheus-boottest` passed on the stock player**, with the yes of its owner,
+  who had been told the risk below (78 s). Stage 2, then stage 1 in sector 0,
+  both as an install writes them; the RAM that shows whether they ran was
+  emptied; after a restart by the watchdog the ROM started the record from
+  the NOR and the player came back in USB recovery with those traces; then
+  `flows::restore` wrote the original boot record and emptied stage 2's place
+  (2 sectors) and the original firmware started. All power cuts on the
+  simulated player, and `boot-emu` `boot_record_on_stock` (20 of 20) with the
+  real images. **Risk of every such write (`CLAUDE.md` rule 8)**: the ROM has
+  no recovery key, so a record that it starts and that hangs needs the case
+  opened. A record it refuses, or a torn one, ends in USB recovery.
+* **Used by its owner the same evening**: keys, music and sound work, and it
+  starts from power-off (the first start of our record that is no watchdog
+  restart). **Still untested on that player**: restoring the erased original
+  firmware, an update from the page.
+* **A complete release for the Install page**: `cargo xtask install-release`
+  (after `site`, `wasm`, `build`) writes `site/release/` with the manifest.
+  Tried in Chromium at `8bf8dc88` with the real firmware, stage 1 and stage 2
+  and the simulated player (its stand-ins for the four RAM programs): backup,
+  refusal without the confirmation, install (every byte of the chip checked:
+  stages, slot A, the rest erased, the original's own area untouched),
+  restore to the very bytes of the original. That chip image then booted in
+  the emulator: stage 1, stage 2, the firmware's resident image loaded and
+  entered. Resident 61,324 B, stack margin 4,256 B: unchanged, in budget.
+  **Not published.**
+* **First install from the web page on a stock player passed** (release
+  `0.1.0+8bf8dc88`, Chromium 156 on the Raspberry Pi, with the yes of its
+  owner, who was told the risk): fresh backup equal to the first below
+  `0x7E0000`, the page's own steps, then the owner saw Orpheus on the screen
+  and the player enumerated as `1209:0001` "YM03" at high speed 3 s after it
+  left recovery mode.
+* **First update from the web page on a player** (2026-12-31, Chrome 160 on a
+  MacBook, `8bf8dc88` to `0d42d088`, with its owner's yes): written in 59 s
+  without a USB drop, one restart, back after 3.2 s. The page then said
+  "restarted with the previous firmware". **Bug in the page**: it took the
+  first Orpheus it found, which was the old one still saving its state.
+  Fixed (`waitForBuild`): an old build counts only after the player was away.
+  The page's own reading afterwards: build `54634b6cd26d`, the new one, and
+  the owner saw the "computer connected" question. **The update passed.**
+* **That player drops off USB when it is moved (loose contact)** (first seen while
+  Orpheus ran; Raspberry Pi 500,
+  port of the RP1 controller, high speed). 9 drops from 33 s after the start,
+  about 27 in 14 minutes, back after 0.3 s, often with error -71 at the
+  address or descriptor stage; in between up to 2 minutes of quiet. The same
+  port and cable showed none with the original firmware or in recovery mode
+  (16 minutes, several whole-flash reads). Not a restart of the player (that
+  takes 3 s) and, by the code, no personality change: the firmware never sends
+  `ServiceEvent::Usb { host: true }`. To tell apart: `vbus_present` failing
+  three polls in a row; the controller's supply or clock at a level change
+  (`clock::set_level` passes through 24 MHz, where USB does not work,
+  U-PWR-5); a marginal high-speed link. **`orpheus-usbinfo`** (`xtask
+  backup-tool`) reads the player's counters and log for that.
+  **First run (2026-12-31, 8 minutes)**: one drop, in the menus. No restart,
+  VBUS present, no recovery, DMA error or abort: the player's side saw only
+  bus resets. The core had just gone to 288 MHz (1.3 V). `orpheus-usbinfo
+  --levels` holds and switches the levels (`gov off`, `clock N`: RAM only)
+  and counts the drops at each; run 2026-12-31
+  08:25-08:31: **0 drops** held at 48, 144, 192 and 288 MHz and switching
+  48/144, 48/192 and 48/288 once a second, player untouched. So the clock
+  and voltage levels alone do not cause it. The other drop that morning
+  (08:24:29) came shortly before the test. No drop is known with the player
+  left alone. **Answered 08:37-08:41 by its owner**: keys only, flat on the
+  table, 106 s: 1 drop (3 s after the start); untouched 90 s: 0; moved
+  gently with the cable in, no keys, 45 s: **4**. The player counted 2 bus
+  resets a drop, no error, no restart. So a contact: which of cable, player
+  socket or Pi port is open (other cable, other port next). The original
+  firmware has not been tried while moving. Same cable on a MacBook,
+  57 s of the same movement: 0 drops, a deliberate unplug recorded. So the
+  Pi's port or the plug's fit in it is the suspect; another Pi port is next.
+* **Found on the way and fixed (works on a player, 2026-12-31)**: that
+  event was never sent, so the "computer connected" question and "When
+  connected" did nothing and File transfer could not be chosen on the
+  player. `orpheus_usb::connect` (new) announces a computer (SETUP packets
+  seen: not a charger) once per plug-in, not again after a personality
+  change or a drop shorter than 3 s, and never while a host test holds the
+  player (test session, test look, test mailbox). A cable away for 3 s ends
+  File transfer (the card comes back) and closes the question. "Charge only"
+  no longer drops the link when nothing else was presented. Resident
+  61,332 B, stack margin 4,256 B (configuration descriptor buffer 128 → 96 B). Throughput not measured: the card reader's
+  data path is unchanged.
+  **On the player** (`0d42d088`, macOS): the question came; File transfer
+  mounted the card, Finder's eject gave it back after 0.4 s; a song copied
+  over USB plays (its owner). macOS logged one refused MODE SENSE(10) before
+  mounting; harmless there. Not yet tried: pulling the cable during File
+  transfer, a charger.
+  **User checks**: plug into a computer: the question comes; File transfer
+  shows the card; eject: the card is back; pull the cable during File
+  transfer: the card is back within about 5 s; a charger asks nothing.
+  Developer tools: outside a test session the question now covers the
+  screen at the first connection (Back closes it).
+* **Said wrongly before**: the page and the manual called recovery mode
+  always reachable. It is not if the chip starts a boot record that hangs;
+  both now say so.
+
+### 2026-12-30 — WEB-3: a RAM monitor of our own, so that the web page keeps the player (worker, no hardware)
+
+* **`orpheus-ramtest --boot` ran on a stock player** (Raspberry Pi, the
+  owner of that player ran it). Test 1 passed: the packed boot record ran
+  from RAM, moved itself, read the erased stage 2 and ended in USB recovery.
+  Test 2: no; the ROM answers no more after a payload has returned to its
+  jump. So route 2 of the entry below was taken.
+* **`payload-monitor`** (`fw/payloads/monitor`, 2.0 KB at `0x118000`;
+  contract and all decisions in `orpheus_proto::monitor`): started by the
+  ROM's jump, takes over the USB controller as the ROM configured it, polled,
+  without a reset or a new address. Commands: write and read SRAM0 (never its
+  own memory; no peripherals), run the payload at `0x11E000`, ping, restart.
+  A payload's `leave()` finds the monitor's hook words and returns there; a
+  fault in a payload comes back as a status with CFSR and PC. It answers the
+  few control requests a host may send to a running connection. A bus reset
+  or a lasting suspend (cable out) leads to the ROM's USB recovery. It has no
+  flash code.
+* **Install page**: uses `monitor`, `norread`, `norwrite`, `norwrite0`,
+  `stage1`, `stage2` (all `cargo xtask install-files`); nothing of the
+  companion repository is needed any more. `nor::Payloads::Rom` has an
+  optional `monitor`; the simulated player now leaves the bus after a payload
+  the ROM started, which the page's transport cannot follow
+  (`regress_the_web_page_keeps_its_connection`). RAM commands are 16 KiB
+  under the monitor (the ROM: 512 B per write).
+* **Tests**: `cargo xtask boot-emu` 16 of 16, five new: the built monitor
+  behind a model of the controller's FIFOs, DMA channels and flags that fails
+  on any register that would disturb the link (commands and refusals, a host
+  that gives up in the middle, control requests, bus reset and suspend,
+  reader, writers and a boot-record write in one connection, a faulting
+  payload). The host's Rust code has not run against the built monitor, only
+  against the simulated player and the test's own host.
+* **`orpheus-ramtest`** without arguments is now the test of this on a
+  player, writing nothing: 4 × 64 KiB through RAM, the whole flash read in
+  one connection (compared with a backup if given), 20 s of rest, the
+  connection closed and opened again, then a restart. It also prints the
+  flash chip's ID and status registers (the reader's report has them now), so
+  that a write-protected chip shows before any write. **Not yet run on a
+  player.**
+* **Flash chip**: the reader refuses any ID but `5E 40 17`, so the stock
+  player whose backup worked has it too. The ZB25VQ64C data sheet (V0.0)
+  agrees with the writers: that ID, 4 KiB erase 0x20 (100 ms typical), 256 B
+  page program 0x02 (0.5 ms typical), no block protected as delivered. Its
+  maximum times were not found; the HAL waits for 2,000,000 and 200,000
+  status polls.
+* **Not run**: `xtask gate` as a whole; nothing here has written a real
+  player.
+* **Open, each only with the player's owner's yes**: this test; the page's
+  own backup in Chromium; the writer on a blank sector (`0x763000`); a
+  restore rehearsal; stage 2 and sector 0. Also: a published release with its
+  manifest, and the switch from the original firmware to recovery mode, which
+  needs a program outside the page once.
+
+### 2026-12-30 — WEB-3: two tests from the player's memory; keeping a web page connected (worker, no hardware)
+
+* **`orpheus-ramtest`** (`crates/orpheus-backup`, `orpheus_host::ramtest`,
+  `fw/payloads/ramtest`; built by `cargo xtask backup-tool`), for a player
+  with its original firmware. It writes nothing to the flash and refuses if
+  stage 2's place is not erased. (Run the same day: entry above.) Test 1 starts
+  the packed boot record from RAM with the core as after a cold boot; it must
+  end in USB recovery, and its copy at `0x102000` and the erased stage 2 at
+  `0x102400` show that it ran. It cannot show that the ROM accepts the record
+  from the NOR. Test 2: a payload reads 4 KiB and returns to the ROM's jump
+  command (0x20) instead of restarting the ROM, three times.
+* **Why the page loses the player**: Chrome keeps a permission only for a
+  device with a serial number and revokes any other when it leaves the bus
+  (`usb_chooser_context.cc`: `CanStorePersistentEntry`, `OnDeviceRemoved`);
+  the ROM's recovery mode has none. Two ways to stay on the bus:
+  1. if test 2 passes: the payloads return to the ROM. A small change (an
+     argument that says "return"; `Transport::reattach` then has nothing to
+     do) and the page's flows run as they are;
+  2. if not: a monitor of our own that takes over the USB link the ROM has
+     set up, without a bus reset. The companion's `ymon` works that way on a
+     player, so it is known to be possible; it is more work.
+  Either way the first step from the original firmware stays outside the
+  page: it shows up as a disk, which a page may not open as a USB device.
+
+### 2026-12-30 — WEB-3 / T-6: our own flash writer, boot-record writer and stage 1 (worker, no hardware)
+
+An install no longer depends on files of the companion repository. **None of
+this has written a real player**; every such test needs the owner of that
+player to agree to it first.
+
+* **`payload-norwrite`** (`fw/payloads/norwrite`): started by the boot ROM
+  like the reader; writes, erases or clears bits in up to 64 KiB of
+  `0x1000–0x7DFFFF`. Before the first erase it has checked a CRC over the
+  arguments, one over the data and the flash chip's id; it leaves sectors
+  that hold the data, reads back what it wrote, and clears its arguments so
+  that a second jump does nothing. Contract: `orpheus_proto::norwrite`.
+* **`payload-norwrite0`**: sector 0 only, the one user of the HAL's new
+  `sector0` feature (the firmware does not enable it). Takes a stage 1 with
+  the ROM's checksum, and only over a stage 2 that it would start, or the
+  original sector from the backup. The record's own page goes last.
+* **Stage 1** (`fw/boot/stage1`, 456 of 512 bytes, assembly: Rust came to
+  590): sets SPI0 up from scratch, reads stage 2, checks magic and a new sum
+  (header word 1, `orpheus_proto::bootrec`), three tries, then the ROM's USB
+  recovery. Every wait is bounded, because the ROM has no key for recovery
+  and a stage 1 that hangs needs the case opened. Its entry is position
+  independent, so a test can start the very record from RAM: on a stock
+  player it must end in USB recovery without a write.
+* **Installer flows**: `nor::Payloads` is now ymon's four files or the
+  ROM-started three; the flows are the same code. `Transport::reattach`
+  follows the player over its restarts (desktop; not possible in a page).
+  `nor::write_sector0` refuses anything but a valid stage 1 plus the
+  original's own bytes, or the original.
+* **Tests**: `cargo xtask boot-emu` runs the built files on an emulated
+  Cortex-M4 with a simulated flash (10 tests: writes, refusals, a bad cell,
+  power cuts in each step of a boot-record write, start-up from any SPI0
+  state, missing or damaged stage 2, dead flash). It found that the first
+  stage 1 copied itself from an odd address (`adr` of a Thumb label). On the
+  simulated player the power was cut in each of the 151 flash operations of
+  an install and the 330 of a restore (`ORPHEUS_ALL_CUTS=1`; a sample by
+  default): the player always starts one of the two firmwares or USB
+  recovery, and both the install and the way back then finish.
+* **Bug fixed**: an install cut inside the last page of a boot sector was
+  not taken up again. `regress_an_install_cut_inside_the_boot_sector_resumes`.
+* **What this cannot show**: timing, clocks, and the real SPI controller's
+  and ROM's behaviour where the simulation guesses.
+* **Open, in this order, each on a player only with its owner's yes**:
+  the writer on a blank sector (`0x763000`); stage 1 from RAM; a restore
+  rehearsal; then stage 2 and sector 0. The Install page still uses the ymon
+  files: a payload that keeps the player on the bus is missing.
+
+### 2026-12-30 — WEB-3 / T-6: a backup through the boot ROM alone; first install checks whose backup it has (worker, no hardware)
+
+For a player that still has its original firmware, on a Linux computer
+(arm64 included). **The backup ran on a stock player on 2026-12-30**
+(Raspberry Pi): `--check` passed, then the whole chip twice in 234 s, both
+reads equal, the player restarted into its own firmware. The installer's
+first install and restore have still only met the simulated player.
+
+* **`payload-norread`** (`fw/payloads/norread`, 4.8 KB) and
+  `orpheus_host::rombackup`: the ROM loads the reader (0x13), jumps to it
+  (0x20) and reads the RAM it filled (0x93). No `ymon`, no `nordump`: those
+  two files of the companion repository are not needed for a backup. The
+  reader reads 64 KiB of NOR, leaves a CRC-32 and a report
+  (`orpheus_proto::norread`) and re-enters USB recovery the way stage 2
+  does, so the device re-enumerates after every piece (2 × 128 times for a
+  chip read twice). No erase or program function is linked in.
+* **`orpheus-backup`** (`crates/orpheus-backup`): the stand-alone Linux
+  program; `cargo xtask backup-tool [--target aarch64-unknown-linux-musl]`
+  builds it static with the reader inside. `--check` reads 4 KiB twice;
+  without it the whole chip twice, saved only if both agree. It refuses
+  while the player's disk is mounted and never overwrites a file.
+* **Bug fixed**: the first install accepted any backup of an original
+  firmware, also another player's. It now compares the chip with the backup
+  before the first write (a resumed install: the parts an install never
+  changes). `regress_first_install_refuses_another_players_backup`. The
+  restore is unchanged: it must still work after the vendor data moved on.
+* **Bug fixed, found by that run**: `flows::classify` called the real chip
+  `Other`, so the installer would have refused its backup. It wanted 0xA5 at
+  byte 2, but the original boot record is scrambled in the chip (0x6F there).
+  Stock is now: no slot, stage 2's sector erased, sector 0 neither blank nor
+  a plain record. `regress_a_real_stock_chip_is_recognised`.
+* **Answered on the player** (01 §9): `nor::init` brings SPI0 up from the
+  ROM's ADFU state; the ROM entry points work from a ROM-started payload;
+  `0x122000–0x131FFF` survives the ROM's restart.
+* **Open**: the Install page still needs `ymon.bin` and `nordump.bin`. The
+  reader's re-enumeration loses a WebUSB permission for a device without a
+  serial number, so the browser needs a reader that returns to the ROM.
 
 ### 2026-11-29 — AU-13b: FM recordings clipped; the FM front end follows the tuner's volume (worker, player)
 

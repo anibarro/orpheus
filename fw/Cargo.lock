@@ -1135,10 +1135,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "payload-monitor"
+version = "0.1.0"
+dependencies = [
+ "atj2157-pac",
+ "orpheus-proto",
+ "payload-rom",
+]
+
+[[package]]
 name = "payload-norprog"
 version = "0.1.0"
 dependencies = [
  "atj2157-hal",
+ "orpheus-proto",
+]
+
+[[package]]
+name = "payload-norread"
+version = "0.1.0"
+dependencies = [
+ "atj2157-hal",
+ "orpheus-proto",
+ "payload-rom",
+]
+
+[[package]]
+name = "payload-norwrite"
+version = "0.1.0"
+dependencies = [
+ "atj2157-hal",
+ "orpheus-proto",
+ "payload-rom",
+]
+
+[[package]]
+name = "payload-norwrite0"
+version = "0.1.0"
+dependencies = [
+ "atj2157-hal",
+ "orpheus-proto",
+ "payload-rom",
+]
+
+[[package]]
+name = "payload-ramtest"
+version = "0.1.0"
+dependencies = [
+ "atj2157-hal",
+ "orpheus-proto",
+ "payload-rom",
+]
+
+[[package]]
+name = "payload-rom"
+version = "0.1.0"
+dependencies = [
  "orpheus-proto",
 ]
 
@@ -1283,6 +1335,14 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "stage1"
+version = "0.1.0"
+dependencies = [
+ "atj2157-pac",
+ "orpheus-proto",
+]
 
 [[package]]
 name = "stage2"

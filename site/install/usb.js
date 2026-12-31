@@ -2,7 +2,7 @@
 // WebAssembly module (`orpheus-install-web`) calls for every transfer. It
 // wraps a WebUSB `USBDevice` — the player, or the simulated one in
 // mockusb.js — and implements `orpheus_host::transport::Transport`:
-// bulk transfers on interface 0 for the boot ROM's ADFU mode and ymon,
+// bulk transfers on interface 0 for the boot ROM's ADFU mode and the RAM monitor,
 // vendor control transfers for Orpheus's developer channel.
 
 export const ADFU = { vendorId: 0x10d6, productId: 0x10d6 };
@@ -130,4 +130,41 @@ export async function waitFor(usb, kind, ms = 60000) {
     await new Promise((r) => setTimeout(r, 300));
   }
   throw new Error(kind === 'adfu' ? 'the player did not enter recovery mode' : 'Orpheus did not start');
+}
+
+/// After an update's restart: wait until Orpheus runs the build `want`.
+/// `build(dev)` asks a player which build it runs. The player answers with
+/// its old build for some seconds after the request (it saves its state
+/// first), so an old build counts only once the player has been away.
+/// Returns the device.
+export async function waitForBuild(usb, want, build, { ms = 90000, leave = 20000, step = 300 } = {}) {
+  const t0 = performance.now();
+  let away = false;
+  let back = null;
+  while (performance.now() - t0 < ms) {
+    let dev;
+    let b = null;
+    try {
+      dev = (await usb.getDevices()).find((x) => kindOf(x) === 'orpheus');
+      if (dev) b = await build(dev);
+    } catch {
+      // It left while it was asked.
+      dev = undefined;
+    }
+    if (b === want) return dev;
+    if (!dev) {
+      away = true;
+      back = null;
+    } else if (away) {
+      // A loose contact looks like a restart: ask until the answer holds.
+      back ??= performance.now();
+      if (performance.now() - back > leave / 2) {
+        throw new Error('the player runs its previous firmware: the new one did not start (see Recovery)');
+      }
+    } else if (performance.now() - t0 > leave) {
+      throw new Error('the player did not restart. The new firmware is written: switch the player off and on, then choose it again');
+    }
+    await new Promise((r) => setTimeout(r, step));
+  }
+  throw new Error('Orpheus did not start');
 }

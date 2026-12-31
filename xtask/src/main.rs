@@ -19,6 +19,7 @@ mod metrics;
 mod ofw;
 mod pagelink;
 mod profile;
+mod release;
 mod resident;
 mod rules;
 mod sanitize;
@@ -49,6 +50,18 @@ usage: cargo xtask <command> [options]
                                    the two-pass paged link alone
   check-resident [--bin NAME]      prove nothing reachable from the roots is paged
   bringup NAME [--debug]           build a RAM-only bring-up image (fw/bringup/NAME)
+  backup-tool [--target TRIPLE]    the stand-alone Linux program that saves a
+                                   player's flash through the boot ROM
+                                   (crates/orpheus-backup; never writes the player),
+                                   and orpheus-ramtest: two tests from RAM
+  install-release                  the files the Install page loads, with their
+                                   manifest, into target/orpheus/site/release/
+                                   (after site, wasm and build)
+  install-files                    what an install needs besides the firmware
+                                   (reader, two writers, stage 1, stage 2)
+                                   in target/orpheus/install/; writes no player
+  boot-emu                         run those files on an emulated Cortex-M4 with
+                                   a simulated flash (needs `pip install unicorn`)
   size [--check] [--bin NAME] [--elf PATH]
                                    size report; --check enforces budgets.toml
   stack [--check] [--top N] [--root PATTERN] [--elf PATH]
@@ -127,6 +140,10 @@ fn main() -> ExitCode {
     let r = match cmd.as_str() {
         "build" => build::cmd_build(&mut args),
         "bringup" => build::cmd_bringup(&mut args),
+        "install-files" => build::cmd_install_files(&mut args),
+        "install-release" => release::cmd(&mut args),
+        "boot-emu" => build::cmd_boot_emu(&mut args),
+        "backup-tool" => build::cmd_backup_tool(&mut args),
         "pagelink" => pagelink::cmd(&mut args),
         "check-resident" => resident::cmd(&mut args),
         "size" => size::cmd(&mut args),

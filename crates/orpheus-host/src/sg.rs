@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-const SG_IO: libc::c_ulong = 0x2285;
+const SG_IO: libc::Ioctl = 0x2285;
 const SG_DXFER_NONE: libc::c_int = -1;
 const SG_DXFER_FROM_DEV: libc::c_int = -3;
 
@@ -49,6 +49,32 @@ pub fn find_sg(vendors: &[&str]) -> Vec<PathBuf> {
         let v = std::fs::read_to_string(e.path().join("device/vendor")).unwrap_or_default();
         if vendors.iter().any(|x| v.contains(x)) {
             out.push(Path::new("/dev").join(e.file_name()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `/dev/sgN` nodes on a USB device with this vendor id, each with the
+/// block devices of the same unit (`sda`), whatever name they report.
+#[must_use]
+pub fn find_sg_usb(vid: u16) -> Vec<(PathBuf, Vec<String>)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/class/scsi_generic") else {
+        return out;
+    };
+    let want = format!("{vid:04x}");
+    for e in rd.flatten() {
+        let Ok(unit) = std::fs::canonicalize(e.path().join("device")) else { continue };
+        let ours = unit
+            .ancestors()
+            .find_map(|p| std::fs::read_to_string(p.join("idVendor")).ok())
+            .is_some_and(|v| v.trim() == want);
+        if ours {
+            let blocks = std::fs::read_dir(unit.join("block"))
+                .map(|d| d.flatten().map(|b| b.file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            out.push((Path::new("/dev").join(e.file_name()), blocks));
         }
     }
     out.sort();

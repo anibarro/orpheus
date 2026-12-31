@@ -110,6 +110,14 @@ fn usb_ask_then_always() {
     assert!(s.sys.log.contains(&Logged::Usb(UsbMode::FileTransfer)), "no dialog the second time");
 }
 
+/// The question left open when the cable was pulled could still give the
+/// card away (found 2026-12-31 with the missing question).
+#[test]
+fn regress_the_usb_question_outlived_the_cable() {
+    let s = sim("set:usb=host expect-screen:UsbConnect set:usb=off expect-screen:Home");
+    assert!(!s.sys.log.iter().any(|l| matches!(l, Logged::Usb(_))));
+}
+
 #[test]
 fn low_battery_toasts_then_notice() {
     let mut s = sim("set:battery=15 expect-screen:Home");

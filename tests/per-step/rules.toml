@@ -40,13 +40,6 @@ kind = "lfolder"
 loads = 100
 reason = "2026-12-30: 51 lines touched, 88 loads: a folder into a list: walks the folder, makes the list's file and writes it, once per adding; the cure would be to split the step"
 
-# Called more than a hundred times in a step and in no cluster, known: passes
-# only on the lines named (`stack --check`), so any link that moves it fails.
-[[chance]]
-function = "<orpheus_mp4::track::Track>::tables"
-lines = [29, 30]
-reason = "2026-12-31, image of 37f2fd92: 551 times in the join of an M4A, clear of what it calls by luck; in 48b5ca9e it was not, 254 loads in ALAC's preparation. Its place moves 627 other functions: after the release (PG-4)"
-
 # --- the runs: examples that call `orpheus_step_mark` around each step and
 # print `NUMBER KIND`. The first argument is a freshly formatted image, the
 # second `file`: a file, or one `join` generates (alac:, aac:).

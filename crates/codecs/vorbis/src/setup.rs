@@ -300,15 +300,31 @@ fn floor_order(f: &mut Floor1, n: usize) -> R<()> {
     Ok(())
 }
 
-/// Parse the setup header. Without `out` (pass 1) `sz` is filled in; with
-/// it (pass 2, over the same bytes and with pass 1's `sz`) the tables are.
+/// What [`setup`] reads the header for.
+pub(crate) enum Pass<'s, 'a> {
+    /// The sizes, and whether the codebooks' lengths make codes (the
+    /// inspection).
+    Judge,
+    /// The sizes only: a `Build` follows, which finds bad lengths itself.
+    Count,
+    /// The tables, over the same bytes and with the `Sizes` of a pass
+    /// before.
+    Build(&'s mut Setup<'a>),
+}
+
+/// Parse the setup header: `sz` is filled in, or the tables are ([`Pass`]).
 ///
 /// Each table is read by a function with a frame of its own, `sz` is the
 /// caller's, and a residue (1 KiB) is written where it stays: this runs at
 /// the bottom of the player's deepest path (RAM-1; one frame held it all,
 /// 2.5 KiB, below three copies of `Sizes`).
-pub(crate) fn setup(b: &mut Bits<'_>, id: &Ident, sz: &mut Sizes, mut out: Option<&mut Setup<'_>>) -> R<()> {
+pub(crate) fn setup(b: &mut Bits<'_>, id: &Ident, sz: &mut Sizes, pass: Pass<'_, '_>) -> R<()> {
     let ch = usize::from(id.channels);
+    let (mut out, judge) = match pass {
+        Pass::Judge => (None, true),
+        Pass::Count => (None, false),
+        Pass::Build(s) => (Some(s), true),
+    };
     check(b.read(8) == 5)?;
     for &c in b"vorbis" {
         check(b.read(8) == u32::from(c))?;
@@ -318,7 +334,7 @@ pub(crate) fn setup(b: &mut Bits<'_>, id: &Ident, sz: &mut Sizes, mut out: Optio
     // Nodes and multiplicands so far.
     let mut at = (0usize, 0usize);
     for bi in 0..sz.books {
-        book(b, bi, sz, out, &mut at)?;
+        book(b, bi, sz, out, &mut at, judge)?;
     }
     (sz.nodes, sz.vals) = at;
     // Time-domain transforms: placeholders, all zero.
@@ -372,6 +388,7 @@ fn book(
     sz: &mut Sizes,
     out: &mut Option<&mut Setup<'_>>,
     at: &mut (usize, usize),
+    judge: bool,
 ) -> R<()> {
     check(b.read(24) == 0x56_4342)?;
     let dims = b.read(16);
@@ -391,6 +408,9 @@ fn book(
     let mut emit = |e: u32, len: u32, out: &mut Option<&mut Setup<'_>>| -> R<()> {
         used += 1;
         single = if used == 1 { e } else { u32::MAX };
+        if !judge {
+            return Ok(());
+        }
         let cw = assign.next(len)?;
         if let (Some(o), Some(k)) = (out.as_mut(), known)
             && k > 1

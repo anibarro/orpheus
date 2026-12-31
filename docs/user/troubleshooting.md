@@ -7,7 +7,7 @@ step: [FAQ](faq.md#will-it-damage-my-player).
 ## The player restarts by itself
 
 If Orpheus hangs for a few seconds, the watchdog restarts it. If it crashes, it shows a **crash screen** (what
-went wrong and where, in hexadecimal) and restarts after 3 seconds or a
+went wrong and where) and restarts after 3 seconds or a
 key press. The crash details stay in memory for the developers: if you can,
 [report it](../../CONTRIBUTING.md#reporting-a-bug) with what you were doing
 and, if you have the tools, the output of `cargo xtask dev results`.
@@ -59,7 +59,7 @@ works either way.
 ## No sound in wired headphones
 
 * Check the volume (Vol+) and Settings › Sound › Volume limit.
-* Check that the plug is fully in.
+* Push the plug fully in.
 
 ## A file does not play
 

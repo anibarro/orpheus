@@ -302,7 +302,14 @@ async function tab(page, url) {
       m.error ? p.bad(new Error(m.error.message)) : p.ok(m.result);
     }
   };
-  const call = (method, params = {}) => new Promise((ok, bad) => { pending.set(++id, { ok, bad }); ws.send(JSON.stringify({ id, method, params })); });
+  // A call that is never answered says which one it was.
+  const call = (method, params = {}) => new Promise((ok, bad) => {
+    const n = ++id;
+    const t = setTimeout(() => bad(new Error(`no answer to ${method} ${JSON.stringify(params).slice(0, 200)}`)), 40000);
+    const end = (f) => (v) => { clearTimeout(t); f(v); };
+    pending.set(n, { ok: end(ok), bad: end(bad) });
+    ws.send(JSON.stringify({ id: n, method, params }));
+  });
   await call('Runtime.enable');
   await call('Page.navigate', { url });
   const evaluate = async (expr) => {
@@ -316,6 +323,8 @@ async function tab(page, url) {
     await new Promise((r) => setTimeout(r, 200));
   }
   const shot = async (path) => {
+    // A tab behind another one may never paint, and the call then hangs.
+    await call('Page.bringToFront');
     await call('Emulation.setDeviceMetricsOverride', { width: 1000, height: 1400, deviceScaleFactor: 1, mobile: false });
     const r = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     writeFileSync(path, Buffer.from(r.data, 'base64'));

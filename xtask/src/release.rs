@@ -232,6 +232,9 @@ fn summary(section: &str) -> String {
 }
 
 fn notes(tag: &str, commit: &str, section: &str) -> String {
+    // A release's page on GitHub has no folder that a relative link could mean.
+    let section =
+        section.replace("](docs/", &format!("](https://github.com/timschmidt/orpheus/blob/{tag}/docs/"));
     format!(
         "{section}
 
@@ -316,7 +319,7 @@ pub fn cmd_release(args: &mut Args) -> Result<String> {
                     read(&out_dir().join(format!("orpheus-ramtest-{target}")))?,
                 ));
             }
-            Err(e) if draft => without.push(format!("{name} ({e})")),
+            Err(_) if draft => without.push(name),
             Err(e) => return Err(e.context(format!("{name}: `rustup target add {target}`?"))),
         }
     }
@@ -441,7 +444,8 @@ mod tests {
         assert!(s.ends_with("- a"));
         assert_eq!(summary(section(log, "Unreleased").unwrap()), "");
         assert_eq!(section(log, "0.2.0"), None);
-        assert!(notes("v0.1.0", "abc", s).contains("git checkout v0.1.0"));
+        let n = notes("v0.1.0", "abc", "[log](docs/STATUS.md)");
+        assert!(n.contains("git checkout v0.1.0") && n.contains("orpheus/blob/v0.1.0/docs/STATUS.md)"));
     }
 
     /// The website's workflow: only the step that downloads a release has a

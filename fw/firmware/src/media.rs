@@ -2738,6 +2738,19 @@ impl Server {
         if out.is_empty() { Flow::default() } else { Flow::of(&out) }
     }
 
+    /// A paused track's decoder goes: its memory is wanted
+    /// (`Player::let_go`).
+    pub fn let_go(&mut self) -> bool {
+        self.player.as_mut().is_some_and(Player::let_go)
+    }
+
+    /// What the UI is told while no file is open: paused if only the
+    /// decoder went.
+    #[must_use]
+    pub fn at_rest(&self) -> Source {
+        if self.player.as_ref().is_some_and(Player::parked) { Source::Paused } else { Source::Idle }
+    }
+
     /// Publish the player's state to the snapshot (not the position: the
     /// playback loop does that per block).
     pub fn publish(&self) {
@@ -2749,7 +2762,10 @@ impl Server {
         let (left, after_track) = pl.sleep_timer();
         let (pos, len, shuffled) = (cur.map_or(0, |c| c.pos), pl.len(), pl.shuffled());
         let (fired, resume, qgen, bm_gen) = (self.sleep_fired, self.can_resume, self.qgen, self.bm_gen);
+        // No playback loop to say where a seek went.
+        let at = cur.filter(|_| pl.parked()).map(|c| ms(c.frame));
         player_update(|p| {
+            p.position_ms = at.unwrap_or(p.position_ms);
             p.queue_pos = pos;
             p.queue_len = len;
             p.shuffled = shuffled;

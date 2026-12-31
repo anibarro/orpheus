@@ -572,7 +572,10 @@ fn epub_books(exfat: bool) {
         // the steps' buffers, the open's directory entry and the
         // library's record and reader in the desk; the rest is mostly the
         // file system's own futures (a path walk's open: 1,608 B here).
-        assert!(b <= 2_816, "step_with future {b} B");
+        // 2026-12-30: 2,184 -> 2,848 B, all of it `Volume::save_step` for
+        // the place in a book (whole or not at all; written over in place
+        // until then).
+        assert!(b <= 2_848, "step_with future {b} B");
     }
     shelf.request(Req::Library(Scope::BooksFolder));
     run_lent(&mut shelf, &mut vol, None, |s| s.lib.phase == LibPhase::Ready);

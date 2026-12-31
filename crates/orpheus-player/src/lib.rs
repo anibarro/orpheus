@@ -282,6 +282,8 @@ pub struct Player {
     /// Play position whose file is being read ahead.
     prefetch: Option<u32>,
     open_paused: bool,
+    /// Paused without a decoder ([`Player::let_go`]).
+    parked: bool,
     /// [`Command::StartAt`] for the track being opened.
     start_at: Option<u32>,
     failures: u32,
@@ -335,6 +337,7 @@ impl Player {
             cur: None,
             prefetch: None,
             open_paused: false,
+            parked: false,
             start_at: None,
             failures: 0,
             ab: (None, None),
@@ -348,6 +351,44 @@ impl Player {
             gapless: true,
             auto_bm: true,
             auto,
+        }
+    }
+
+    /// Paused, and somebody else needs the decoder's memory (an EPUB being
+    /// prepared, 05 §7.15): the firmware lets the decoder and the file read
+    /// ahead go. True if it may; the player stays paused, with its queue,
+    /// position, A–B section and everything it shows. Play then answers
+    /// `Open` (or `OpenTrack`) at the position, as after a restart; a seek
+    /// meanwhile only moves the position.
+    pub fn let_go(&mut self) -> bool {
+        if self.state != State::Paused || self.cur.is_none_or(|c| c.track.is_none()) {
+            return false;
+        }
+        self.prefetch = None;
+        self.parked = true;
+        true
+    }
+
+    /// Paused without a decoder ([`Player::let_go`]).
+    #[must_use]
+    pub fn parked(&self) -> bool {
+        self.parked && self.state == State::Paused
+    }
+
+    /// Play again after [`Player::let_go`]: the track opened where it was.
+    /// Not [`Player::open`]: what is known of the track and its A–B section
+    /// stay.
+    fn reopen(&mut self, out: &mut Actions) {
+        let Some(c) = self.cur else { return };
+        self.state = State::Opening;
+        self.open_paused = false;
+        // At the start of a long file too: not at its automatic bookmark.
+        self.start_at = Some(0);
+        match c.track {
+            Some(track) if c.item >= self.len => {
+                out.push(Action::OpenTrack { track, start_frame: c.frame, paused: false });
+            }
+            _ => out.push(Action::Open { item: c.item, start_frame: c.frame, gapless: false, paused: false }),
         }
     }
 
@@ -676,7 +717,9 @@ impl Player {
         }
         let frame = c.frames.map_or(frame, |n| frame.min(n.saturating_sub(1)));
         c.frame = frame;
-        out.push(Action::Seek { frame });
+        if !self.parked() {
+            out.push(Action::Seek { frame });
+        }
     }
 
     fn ms_to_frames(&self, ms: u64) -> u64 {
@@ -714,6 +757,7 @@ impl Player {
                 if self.state != State::Opening {
                     return;
                 }
+                self.parked = false;
                 if let Some(c) = &mut self.cur {
                     c.track = Some(track);
                     c.rate = rate;
@@ -825,6 +869,7 @@ impl Player {
                 self.open(pos, 0, false, false, out);
             }
             Command::Play => match self.state {
+                State::Paused if self.parked => self.reopen(out),
                 State::Paused => {
                     self.state = State::Playing;
                     out.push(Action::Resume);

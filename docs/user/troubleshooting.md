@@ -85,8 +85,8 @@ and the picture appears.
 ## A book does not open while music plays
 
 An EPUB is converted the first time it opens, which needs the memory
-music uses ("Stop the music to prepare this book."): stop the music once.
-Pausing is not enough.
+music uses ("Stop the music to prepare this book."): pause until the book
+opens, then press Play.
 
 ## The clock shows 00:00
 

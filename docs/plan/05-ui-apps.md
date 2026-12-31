@@ -2488,8 +2488,12 @@ firmware's default feature `books`).**
   `0x08 | flags` sets bold/italic; single spaces, no empty paragraphs) in
   `/.orpheus/cache/books/<id>.txt` with a 32-byte header (source size and
   time, encoding, length, contents count; made again when the book
-  changes). Offsets in that stream are the book's positions: they do not
-  change with the layout.
+  changes or `files::NORM_VERSION` does: 2 since 2026-12-30, so every book
+  is converted once more at its next opening). Offsets in that stream are
+  the book's positions: they do not change with the layout. The position
+  file says how long the text was (`files::STATE_BYTES`); when the text made
+  anew has another length, the place and the bookmarks go to the same share
+  of the book (`BookState::moved`), at the start of a paragraph or word.
 * **Encodings** (`enc`): byte-order marks (UTF-8, UTF-16 LE/BE), UTF-16
   without a mark (zero/0x04 bytes on one side), the XML declaration (FB2),
   valid UTF-8, else Windows-1251 or KOI8-R when most letters are high
@@ -2706,14 +2710,25 @@ checked in a linked image (see STATUS), not run on the player.
   looked up, a missing one waits for the idle card task — making one zeroes
   a cluster, 256 sectors on the owner's card); no scratch. **Paused**: steps
   between the paused loop's requests (≤ 150 ms a pass), folders made, no
-  scratch (the decoder stays loaded). **No track loaded** (the idle loop):
+  scratch; when nothing is left that can be done without it
+  (`Desk::wants_scratch_now`), the paused track's decoder is let go and the
+  idle loop goes on (next point). **No track loaded** (the idle loop):
   steps until other work waits, paced (a rest as long as the step), with
   the decoder arena's first 35,072 B lent while `Desk::needs_scratch`; the
   idle loop counts every pass that may give the arena to something else,
   and a lent step after one is a step without the scratch first (an entry
   half decoded starts again, never from a window someone overwrote).
-* **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`;
-  pausing keeps the decoder in the arena, so it says Stop). `waiting` is set
+* **A paused track gives its memory to a book** (2026-12-30; before, the
+  song that comes back paused at start-up kept every new EPUB at 0 %):
+  `audio::lets_go` ends the file's playback, `Player::let_go` keeps the
+  player paused with its queue, position, A–B section and all that is shown;
+  a seek meanwhile only moves the position, and Play opens the file at its
+  place, as after a restart (the speed is a sound setting, applied at every
+  start of a track). Stop, Next, a new queue: as with the decoder loaded.
+  Music that plays keeps its memory. Host test: `orpheus-codec-conformance`
+  `tests/let_go.rs` (MP3, FLAC, Opus, MIDI beside a real EPUB).
+* **The EPUB hint**: "Stop the music to prepare this book." (`Book::waiting`),
+  only while music plays. `waiting` is set
   by the second step in a row without the scratch (the idle loop takes one
   after it gave the arena away) and that step reports a change.
 * **USB hand-over** (`Desk::suspend`, `Shelf::card_back`): the reading state
@@ -2734,7 +2749,8 @@ checked in a linked image (see STATUS), not run on the player.
 * **Card work while music plays** (BOOK-1/2b, 2026-11-27): an open is a
   step per file operation (the record, the book's entry, its state, the
   cache's header, then the contents file or the book for conversion; a
-  conversion makes its text and contents files in steps of their own);
+  conversion makes its text file, writes that file's empty head, makes the
+  contents file and sets up its converter in steps of their own);
   the clock floor is High while Books has card work and a track plays
   (`audio::books_boost`); a chore piece runs only steps of the kind it was
   admitted for, without card rests (`Urgent`). Measured on the player
@@ -2753,12 +2769,24 @@ checked in a linked image (see STATUS), not run on the player.
     does nothing: music started into its conversion makes it write out what
     it has, a sector a step (4-6 writes), and wait. This holds for EPUBs
     whose entries are all stored too.
+  * a reading position (`/.orpheus/books/<id>.pos`) is saved whole or not
+    at all (`Volume::save_step`): written over in place when the file
+    exists, otherwise the new file is on the card before its entry counts.
   * the layout asks the fonts once per character and style
     (`layout::Widths`, 256 entries in the job) and ends a step after 16 new
     ones; its loop is one function (`Liner::run`, 2.1 KB) that calls nothing
     per character. Paged code is cached direct-mapped (02 §3): two
     functions called for every character can share a line in one image and
     not in the next, about 0.36 ms a character.
+  * **When the card fails** (2026-12-30): a read is tried four times. A
+    conversion whose read or write still fails ends in "The book could not
+    be read", with no file whose head says that it is whole; the next
+    opening converts anew. A layout index with a failed write is used for
+    this reading and never marked whole.
+  * **A page open for long**: the volume refuses a handle after 12 other
+    files were saved since its last use, so each step says that the open
+    book's files are still in use (`Volume::keep`) and opens a refused one
+    again; a refused search or conversion starts again.
   * `books::chore` asks for the kind of the step as it is now
     (`Desk::kind_now`), not as the last step left it, and logs a step of
     30 ms or more: `books: blay 214 ms r=1 w=0 bp=0 pl=1040 th=90 irq=4` (blocks read

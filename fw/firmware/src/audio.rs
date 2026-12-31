@@ -1887,6 +1887,9 @@ enum End {
     Open(OpenReq),
     /// Stopped, or the queue ended.
     Idle,
+    /// Paused, and the memory is wanted (`lets_go`): the player stays
+    /// paused, Play opens the file again.
+    LetGo,
     /// A request for the idle loop is waiting (`Server::pending` or
     /// `pending_play`: card hand-over, power-off, a new queue).
     Pending,
@@ -2959,11 +2962,35 @@ async fn pause(
         }
     }
     // Books card work while the DAC is stopped (no scratch: the decoder
-    // is loaded; folders may be made).
+    // is loaded; folders may be made). An EPUB that needs it gets it
+    // ([`lets_go`]).
     if crate::books::wants() {
-        Apart(crate::books::run_paused(vol, spare)).await;
+        Apart(crate::books::run_paused(vol, spare, b.driven)).await;
     }
     begins(at::PLAY);
+}
+
+/// Paused, and a book cannot go on without the decoder's memory: true, the
+/// file's playback ends with [`End::LetGo`]. The player stays paused, with
+/// all it shows; Play opens the file at its place, as after a restart. Not
+/// with a request or a command waiting (it comes first), nor for a developer's
+/// `play PATH`.
+#[inline(never)]
+fn lets_go(b: &Blk<'_>, srv: &mut Server) -> bool {
+    b.driven
+        && b.held
+        && b.flow.is_empty()
+        && crate::books::wants_scratch()
+        && !work_waiting()
+        && srv.let_go()
+}
+
+/// The player told that no file is open. Out of line: rare, and its callers
+/// lie in the full cluster `play-block` (hot.toml).
+#[inline(never)]
+fn at_rest(srv: &Server) {
+    let rest = srv.at_rest();
+    media::player_changed(|p| p.source = rest);
 }
 
 /// The paused loops' wait (codecs, synth): 200 ms, or speech to take (the
@@ -3538,6 +3565,9 @@ async fn play_file(
             }
             if b.paused {
                 Apart(pause(&mut b, vol, srv, out, spare.bytes())).await;
+                if lets_go(&b, srv) {
+                    break 'play Ok(End::LetGo);
+                }
                 ring.keep(vol);
                 continue;
             }
@@ -3872,7 +3902,7 @@ async fn run_player(
         STOP.store(false, Ordering::Relaxed);
         next = match play_item(vol, ring, arena, srv, &mut out, o).await {
             End::Open(o) => Some(o),
-            End::Idle | End::Pending | End::Again => None,
+            End::Idle | End::LetGo | End::Pending | End::Again => None,
         };
     }
     if out.running {
@@ -3887,7 +3917,7 @@ async fn run_player(
     track_clock(0);
     dsp_clock_floor(false);
     STOP.store(false, Ordering::Relaxed);
-    media::player_changed(|p| p.source = Source::Idle);
+    at_rest(srv);
     Apart(save_store(vol, srv, arena)).await;
 }
 
@@ -4533,7 +4563,11 @@ async fn player_request(
     let Some(fl) = Apart(request_flow(vol, arena, srv, r)).await else { return };
     match fl.open {
         Some(o) => Apart(run_player(vol, ring, arena, srv, o)).await,
-        None => Apart(save_store(vol, srv, arena)).await,
+        None => {
+            // Stop, for a paused track whose decoder went.
+            at_rest(srv);
+            Apart(save_store(vol, srv, arena)).await;
+        }
     }
 }
 

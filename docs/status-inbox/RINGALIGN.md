@@ -21,6 +21,20 @@ it, and more joins add up. A block of this ALAC is 41 sectors: 41 commands for a
 sector of its file lies at a multiple of 512, as in a song started afresh. They are free
 again after the hand-over.
 
+## The clock by the decoder's longest call
+
+ALAC takes a block of 4,096 frames in one call: 20 ms (24 bit) and 22.8 ms (16 bit, the
+longest) at 144 MHz, of 64 ms in the PCM ring. Half the time is idle, so the governor
+stayed there. Now, if the longest recent call takes more than 15 ms in three looks in a
+row, a second apart, the song's floor is Turbo (192 MHz) for its rest
+(`Losses::long_calls`). It never goes to Max and never back, so it does not swing; Battery
+saver stays pinned. A FLAC of 44.1 kHz had 12.0 ms at 96 MHz: no change. Dense ALAC of 16
+bit rises too. By the governor's power model, an estimate, that is 10.0 mW for the core
+and not 8.2.
+
+Measured for 5 s each in the same runs, before the clock came down: least 664 frames at 192
+MHz, 732 at 288, against 216 to 350 at 144.
+
 ## By a model of the loop
 
 Scratch, not in the tree. Its times are fitted to the player's before the join; what it gives
@@ -36,4 +50,5 @@ is close to the measured 72 to 92, 250 to 400, 30 to 40. Least and usual frames 
 For 16 bit it is too kind (measured at 144 MHz: 396 least, 488 usual).
 
 **To test on the player:** the same joins (a24, a16): least headroom and refill time after the
-join as before it.
+join as before it; `clock level` 4 a few seconds after the first second of an ALAC; a FLAC's
+level as before.

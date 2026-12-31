@@ -625,6 +625,17 @@ pub fn fixtures() -> Vec<(String, Vec<u8>)> {
     // music plays).
     v.push((orpheus_sim::card::SUITE_TXT.to_string(), orpheus_sim::card::SUITE_BOOK.as_bytes().to_vec()));
     v.push((orpheus_sim::card::SUITE_EPUB.to_string(), orpheus_sim::card::epub()));
+    // The `joins` journey: 12 s of made sound at 48 kHz in each format.
+    let made: [(&str, &[u8]); 5] = [
+        ("ogg", include_bytes!("../../../tests/suite/joins/join.ogg")),
+        ("flac", include_bytes!("../../../tests/suite/joins/join.flac")),
+        ("mp3", include_bytes!("../../../tests/suite/joins/join.mp3")),
+        ("m4a", include_bytes!("../../../tests/suite/joins/join.m4a")),
+        ("opus", include_bytes!("../../../tests/suite/joins/join.opus")),
+    ];
+    for (ext, data) in made {
+        v.push((format!("{FIXTURES}/joins/join.{ext}"), data.to_vec()));
+    }
     v
 }
 
@@ -1194,6 +1205,10 @@ mod tests {
             if p.contains("/books/") {
                 // The Books journey's library: a text and an EPUB (a zip).
                 assert!(p.ends_with(".txt") || data.starts_with(b"PK\x03\x04"), "{p}");
+                continue;
+            }
+            if p.contains("/joins/") {
+                assert!(data.len() > 100_000, "{p}");
                 continue;
             }
             // Long enough to still play at the journey's `status` check.

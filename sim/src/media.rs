@@ -1518,6 +1518,8 @@ impl Media {
         self.gap_left = 0;
         if repeat == 1 && !user {
             self.position = 0;
+            // The firmware hands the song over to itself (`gapless=`).
+            self.last_change = Some(self.gapless);
             if !self.gapless {
                 self.gap_left = GAP_MS;
             }

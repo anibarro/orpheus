@@ -576,6 +576,75 @@ cmd: settings test-set 0x0205 1 ~ ^test-set 517=1 ok
 cmd: settings test-set 0x0202 0 ~ ^test-set 514=0 ok
 """
 
+# 2026-12-30: every gapless join of a Vorbis song at 48 kHz had a gap of 8 to
+# 34 ms (`regress_join_at_half_clock`). A song of 12 s into itself (Repeat
+# One), looked at 3 s after each join: no underrun since the song's start
+# and none at the join (`u=`), handed over gaplessly. Ten joins of Vorbis,
+# whose decoder takes longest to open, one of each other format. Last
+# one of Vorbis at 48 MHz, where Battery saver pins the clock on USB (a test
+# session may not set the power mode: governor off): the song plays there, but
+# its join took 121 ms and 4 underruns (2026-12-30); its `status` is in the
+# report, nothing is asked of it.
+[[journey]]
+name = "joins"
+about = "Gapless joins (0x0202 Repeat One) of a 12 s song at 48 kHz into itself: ten of Vorbis, one each of FLAC, MP3, AAC and Opus; after each `status` has gapless=1, underruns=0 and u=0 (none at the join); one more of Vorbis at 48 MHz (Battery saver), printed only"
+setup = true
+script = """
+expect-screen:Home shot:home
+cmd: settings test-session ~ ^test-session on
+cmd: settings test-set 0x0202 1 ~ ^test-set 514=1 ok
+cmd: playdir /.orpheus/test/suite/joins/join.ogg ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+dev: wait:11900
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.flac ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.mp3 ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.m4a ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.opus ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:15000
+cmd: status ~ ^playing .*underruns=0 .*gapless=1 .* u=0 
+cmd: playdir /.orpheus/test/suite/joins/join.ogg ~ ^playdir ok
+sim: set:queue=takk wait:300 set:pos=9999999 wait:600
+dev: wait:3000
+cmd: gov off
+cmd: clock 48
+dev: wait:12000
+cmd: status ~ ^playing 
+cmd: gov on
+cmd: stop
+sim: set:playing=0
+cmd: settings test-set 0x0202 0 ~ ^test-set 514=0 ok
+expect-screen:Home
+"""
+
 [[journey]]
 name = "settings_screen_timers"
 about = "Backlight timeout (0x0302) and Lock delay (0x0303) through the RAM-only test session (VER-13): ui top shows the screen off 5 s after the last key, on again at a key (Back, which only wakes it), the keys locked 5 s after the next timeout; both set back to their defaults, which holds the timers again with the screen on and the keys free"

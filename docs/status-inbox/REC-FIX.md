@@ -188,8 +188,7 @@ For the player: `rec start fm wav 10` three times and `100` once: `lost_frames`
   twice, two sectors of the card's table in two copies), 0.2 s each and as long
   for each of 5 ways back.
   (2) The card's stops of 1.1 s inside the sound, with no other write before
-  them; they go by 4 MiB blocks of the card that were written in part (01 §9;
-  likely, not proven).
+  them, in some 4 MiB blocks of the card; the cause is not known (01 §9).
 * **Fixed here, (1) only**: room, entry and table before the capture starts;
   room again only when half is used up; no second writing of a header that does
   not change. Model of a card with 206 ms a jump: 391 to 0 ms lost in 12 s,
@@ -199,6 +198,14 @@ For the player: `rec start fm wav 10` three times and `100` once: `lost_frames`
   size, and a larger one gives the ring its room back later.
 * **Not changed**: the voice recorder (`voice-rec`, off in the release) starts
   as before, with the rarer room only.
+
+* **Against (2) only less data helps.** What the ring bridges at 44.1 kHz stereo
+  (`tests/slow_card.rs`): WAV 0.31 s, FLAC 0.48 (packed to 62 %), ADPCM 1.32 s;
+  mono WAV 0.62, FLAC 0.97, ADPCM 2.71 s. At 48 kHz stereo ADPCM 1.21 s, just
+  over the card's longest stop (1.19 s). The note after a recording with gaps
+  says "try ADPCM" already (TAPE-2); the manual and the CHANGELOG say so now.
+* **Not merged**: a start at a wholly free 4 MiB block (`wp/rec-place`), for a
+  comparison on the player later. The HAL has no erase.
 
 For the player: `rec start fm wav 10` three times and `100` once with
 `/.orpheus/test/rec` emptied before, the old and the new image on one day, and

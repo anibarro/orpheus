@@ -26,7 +26,7 @@ USB in about 40 s. Recorder, Steps, Stopwatch, the Authenticator, USB
 Drive and the screen reader run on the player but still wait for a
 person's check of some of their functions. The Sequencer (a drum machine)
 is built but runs only in the simulator, hidden from Home for now; the Bluetooth presenter remote, a USB
-sound card and the jack tools are planned. Not released yet; see the
+sound card and the jack tools are planned. For releases see the
 [changelog](CHANGELOG.md), the [manual](docs/user/README.md) and the
 [detailed log](docs/STATUS.md).
 
@@ -44,13 +44,13 @@ cargo run -p orpheus-sim --features window -- --window
 
 ## Install
 
-**From the command line** today, on Linux, with the steps, the backup and
-the way back to the original firmware in the manual:
-[install, update and restore](docs/user/install.md). Read it first: the
-tools are still set up for the project's reference player. **From the
-browser** (a backup-first installer for Chromium-based browsers): built and
-tried against a simulated player, not yet against a real one, and no
-release is published yet.
+**From the browser**, with Chrome, Edge, Opera or Brave: the website's
+[Install page](https://timschmidt.github.io/orpheus/install.html) backs the
+player up, installs Orpheus for the first time, updates it and restores the
+original firmware. It offers the latest release, or says that there is none
+yet. Read it before a first install: Orpheus is experimental, and in the
+worst case the player's case must be opened. The manual has every step, and
+the command line for Linux: [install, update and restore](docs/user/install.md).
 
 ## Build
 

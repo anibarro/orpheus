@@ -67,7 +67,8 @@ talk to the player.
 | `xtask dev stage [--layout …]` *(dev)* | Write the firmware partition (and page store) to NOR with verify; refuses without verified backups; never touches sector 0 |
 | `xtask dev install-boot --i-have-a-backup` *(dev)* | Install or update the boot stages over ymon; with `restore vendor` the only `dev` command that writes sector 0 |
 | `xtask install-files`, `xtask install-release` | What a first install needs besides the firmware (RAM monitor, NOR reader, two writers, stage 1, stage 2) into `target/orpheus/install/`; the same with the `.ofw` and a SHA-256 manifest into `site/release/` for the Install page. Neither touches a player nor publishes anything |
-| `xtask boot-emu` | Those files on an emulated Cortex-M4 with a simulated flash and USB controller (`tests/boot/emu.py`; Python package `unicorn`, for example in a venv under `target/`) |
+| `xtask release [--draft]`, `xtask install-release --from DIR` | A release's files, checksums, notes and `release.toml` in `target/orpheus/release/`, nothing published; the published files checked against `site/release.toml` and put on the site (docs/dev/how-to/release.md) |
+| `xtask boot-emu [--compare FILE]` | Those files on an emulated Cortex-M4 with a simulated flash and USB controller (`tests/boot/emu.py`; Python package `unicorn`, for example in a venv under `target/`) |
 | `xtask backup-tool [--target T]` | Stand-alone Linux programs for a stock player (`crates/orpheus-backup`): `orpheus-backup` and `orpheus-ramtest` write nothing; `orpheus-recovery` switches to recovery mode; **`orpheus-writetest` and `orpheus-boottest` write the NOR**, the latter sector 0: only with the yes of that player's owner |
 | `xtask dev install-full --i-have-a-backup` *(dev)* | Switch to the full-flash layout (02 §2.4); user decision D-2 only |
 | `xtask dev log [--follow]` *(dev)* | Fetch and decode the defmt ring (running firmware via EP0, or post-mortem via ADFU) |

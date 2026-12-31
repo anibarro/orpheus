@@ -459,8 +459,9 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
 fn dsp_clock_floor(dsp_active: bool) {
     DSP_ACTIVE.store(dsp_active, Ordering::Relaxed);
     let learnt = critical_section::with(|cs| LOSSES.borrow(cs).get()).floor();
+    let track = CODEC_FLOOR.load(Ordering::Relaxed).max(learnt);
     let floor = orpheus_power::governor::audio_floor(
-        CODEC_FLOOR.load(Ordering::Relaxed).max(learnt),
+        orpheus_power::governor::tail_floor(track, TAIL.load(Ordering::Relaxed)),
         dsp_active,
         PAUSED.load(Ordering::Relaxed),
         BOOST.load(Ordering::Relaxed) || BOOKS_BOOST.load(Ordering::Relaxed),
@@ -478,6 +479,21 @@ fn track_clock(floor: u8) {
     critical_section::with(|cs| LOSSES.borrow(cs).set(orpheus_power::governor::Losses::new()));
     CODEC_FLOOR.store(floor, Ordering::Relaxed);
     HIGH_RATE.store(false, Ordering::Relaxed);
+    TAIL.store(false, Ordering::Relaxed);
+}
+
+/// The file's last bytes play and the next file is there
+/// (`StreamRing::tail`): the full clock until the hand-over, which
+/// [`track_clock`] takes over.
+static TAIL: AtomicBool = AtomicBool::new(false);
+
+/// [`TAIL`] changed: the join is near, or no longer (a seek back, another
+/// next song).
+#[cold]
+#[inline(never)]
+fn tail_clock(on: bool) {
+    TAIL.store(on, Ordering::Relaxed);
+    dsp_clock_floor(DSP_ACTIVE.load(Ordering::Relaxed));
 }
 
 /// Sound was lost. Unless a request's or a chore's card work was just
@@ -2664,7 +2680,10 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
     b.dec = b.dec.after(LAST_DEC_US.load(Ordering::Relaxed));
     // Requests and listing pieces wait while the current file's last bytes
     // play (≤ 0.7 s: the hand-over comes first).
-    let tail = ring.eof() && ring.next.is_some();
+    let tail = ring.s.tail();
+    if tail != TAIL.load(Ordering::Relaxed) {
+        tail_clock(tail);
+    }
     // A request may be waiting (looked at, not taken: its kind decides).
     let req = if b.serve_due && !tail { media::REQS.try_peek().ok().map(|r| req_kind(&r)) } else { None };
     if b.serve_due && !tail && req.is_none() {
@@ -3659,8 +3678,8 @@ async fn play_file(
     PLAY_US.store((time::now_us() - t0) as u32, Ordering::Relaxed);
     if gapless {
         // The top clock level for the hand-over (Vorbis sets up its
-        // codebooks while the PCM ring plays out); the governor holds it
-        // before and after (`with_join`).
+        // codebooks while the PCM ring plays out); `tail_clock` had it
+        // before, the governor holds it after (`with_join`).
         track_clock(orpheus_power::governor::JOIN_FLOOR);
         dsp_clock_floor(false);
     } else {

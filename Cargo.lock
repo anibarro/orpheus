@@ -1442,6 +1442,7 @@ dependencies = [
  "orpheus-library",
  "orpheus-meta",
  "orpheus-player",
+ "orpheus-power",
  "orpheus-rec",
 ]
 

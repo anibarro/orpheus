@@ -24,6 +24,7 @@ orpheus-audio = { path = "../orpheus-audio" }
 orpheus-codec-flac = { path = "../codecs/flac" }
 orpheus-codec-wav = { path = "../codecs/wav" }
 orpheus-index = { path = "../orpheus-index" }
+orpheus-power = { path = "../orpheus-power" }
 orpheus-meta = { path = "../orpheus-meta", default-features = false }
 
 [lints]

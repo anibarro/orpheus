@@ -1131,6 +1131,10 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
     ring, 4 MiB before the capture). A song's end is steps of their own
     (`Finish`, `Rename`, `Enter`, `List`). The tape's folder is made before it
     is needed (`/Recordings/Radio/.next`, renamed at the first song).
+  * After each step thread mode gets its turn (`rest_beside`). While a chunk is
+    due it waits until 0.15 s are owed: a card just slower than the capture has
+    one due after every step, for longer than the watchdog waits. The
+    Recorder's writer does the same.
   * The losses in the first 35 s and after the ring starts again are the
     card's own: nothing but the ring's chunks is written there.
   * After a tape that lost a second or more: "This card is slow: the tape has

@@ -202,6 +202,24 @@ pub fn turn_us(owed: u32) -> Option<u32> {
     (owed >= RUN_US).then(|| owed.min(100_000))
 }
 
+/// The most that is owed (µs) before a loop whose next step has a deadline
+/// rests all the same ([`turn_beside`]).
+pub const DUE_OWED_US: u32 = 150_000;
+
+/// [`turn_us`] for a loop beside a capture (a tape's, the recorder's writer).
+/// `due`: the captured sound waits for the card now. Then nothing until
+/// [`DUE_OWED_US`] are owed, and no more than pays for them: a card slower
+/// than the capture has something due after every step, for as long as it is
+/// slow, and what it cannot take is lost anyway. The stage and the ring hold
+/// more than the 0.1 s of the longest turn.
+#[must_use]
+pub fn turn_beside(owed: u32, due: bool) -> Option<u32> {
+    if !due {
+        return turn_us(owed);
+    }
+    (owed >= DUE_OWED_US).then(|| (RELOAD_US + owed / PAYS + 1_000).min(100_000))
+}
+
 /// The longest thread mode may be owed outside playback (µs): the suite and
 /// the mixed run fail above it (REST-1). The watchdog waits 5.6 s.
 pub const HELD_LIMIT_US: u32 = 500_000;
@@ -425,6 +443,25 @@ mod tests {
             assert!(most <= HELD_LIMIT_US.min(RUN_US + 2 * step), "{step}: {most}");
             assert!(got >= LONG / 6, "{step}: {got}");
         }
+    }
+
+    /// Found in review (2026-12-30): the recorder's writer on a card slower
+    /// than the recording has a write due after every one, for as long as the
+    /// card is slow, and only the card driver's 5 ms before each. Here for 30 s,
+    /// with writes of 30 ms to 0.4 s.
+    #[test]
+    fn regress_a_recording_on_a_slow_card_gave_thread_mode_no_turn() {
+        for step in [30_000, 60_000, 200_000, 400_000] {
+            let (most, _) = beside_a_busy_thread(30_000_000, step, |o| card_rest(o).unwrap_or(0));
+            assert!(most > 5_600_000, "{step}: {most}");
+            let (most, got) =
+                beside_a_busy_thread(30_000_000, step, |o| turn_beside(o, true).unwrap_or(CARD_REST_US));
+            assert!(most <= DUE_OWED_US + step, "{step}: {most}");
+            // What it costs the recording.
+            assert!(got <= 30_000_000 / 3, "{step}: {got}");
+        }
+        assert_eq!(turn_beside(RUN_US, false), turn_us(RUN_US), "nothing due: as any loop");
+        assert_eq!(turn_beside(DUE_OWED_US - 1, true), None);
     }
 
     /// A thread mode with nothing to do is owed nothing, however short the

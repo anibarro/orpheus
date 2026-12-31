@@ -41,3 +41,36 @@ of 16 KiB:
 
 **Not changed:** a seek far into a file on a FAT card still walks to its place
 in one go.
+
+## After the release: `cluster_at` itself
+
+`cluster_at` walks a piece to its end wherever it is asked, and starts at the
+piece's first cluster again when it goes on behind it. All of `read`, `write`,
+`extend`, `truncate` and `replace` use it. Card commands for one read of 8 KiB
+with a new handle, counted on the host (the volume's cache held a few sectors of
+the FAT from writing the file):
+
+| Card | File | At the start | At 90 % | The ring, start / 90 % |
+|---|---|---|---|---|
+| FAT32, 16 KiB clusters | 5 MB | 1 | 3 | 1 / 1 |
+| | 30 MB | 15 | 18 | 1 / 16 |
+| | 65.5 MB | 32 | 35 | 1 / 32 |
+| FAT32, 4 KiB | 5 MB | 10 | 12 | 2 / 12 |
+| | 30 MB | 58 | 60 | 2 / 55 |
+| | 65.5 MB | 125 | 127 | 2 / 116 |
+| FAT16, 32 KiB | 65.5 MB | 8 | 11 | 1 / 11 |
+
+* **Scanning** the library opens every file anew, so it pays the first column
+  for each: with 4 KiB clusters 10 commands for a song of 5 MB and 58 for one
+  of 30 MB, where 1 or 2 would do. Here is the most to gain.
+* **Seeking** needs the way to the place, and no shortcut in the reader changes
+  that: a FAT is a chain. Going on from the known run instead of the file's
+  start is there already; a few places kept per file would help seeks back.
+* **USB** (card reader, and a file served as a drive) works on sectors and asks
+  `next_extent` for a file's pieces: not concerned (by reading).
+* **Reading in long pieces** (copying) must keep its long commands: a new
+  `cluster_at` has to walk to the end of what the call wants, use the sector up,
+  and go on from the end of the known run. `approach` does that; `refill.rs`
+  has the counts to hold it to.
+* **Writing** (`extend`, `truncate`, `replace`) needs all power-cut tests again
+  if it changes, and gains little.

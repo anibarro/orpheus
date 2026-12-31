@@ -1288,7 +1288,7 @@ symbols = [
     "orpheus_codec_vorbis::setup::floor_order",
     "orpheus_codec_vorbis::setup::residue",
     "orpheus_codec_vorbis::setup::mapping",
-    "<orpheus_codec_vorbis::VorbisDecoder>::header_packets",
+    "<orpheus_codec_vorbis::VorbisDecoder>::load_setup",
     "<orpheus_mp4::track::Track>::new",
     "<orpheus_mp4::track::Track>::next_run",
     "<orpheus_mp4::track::Track>::entry",

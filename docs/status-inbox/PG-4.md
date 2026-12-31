@@ -439,6 +439,13 @@ loads of the check for most kinds.
 58 at most. Room for code 46,572 B, 5 common pages free, resident 60,744 B,
 slot 1,925,120 B, all as before the round to 30 B.
 
+After the merge of dcd80ea6 and c44e07bd the same limits hold (the figures of
+the table to one load). The Vorbis decoder no longer has a `header_packets`,
+so `check-resident` failed there: `open-tables` holds `load_setup` in its
+place, and the run `vorbis` is traced anew. Room 46,230 B, 5 pages free, slot
+1,933,312 B (one page of constants more, not from the places), stack margin
+9,172 B.
+
 ### The ten largest resident items that no interrupt or fault reaches
 
 From the relocations of the image (`needed` is what the vectors, the RT

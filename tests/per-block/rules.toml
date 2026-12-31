@@ -295,6 +295,14 @@ function = "<orpheus_mp4::track::Track>::tables"
 reason = "once per window of an MP4's tables (256 chunks, minutes of sound), after a seek or damage"
 
 [[rare]]
+function = "<firmware::audio::Apart<<firmware::audio::PcmOut>::tail_wait::*"
+reason = "per block only in the last 0.7 s of a file with the next one read ahead"
+
+[[rare]]
+function = "firmware::audio::early_room"
+reason = "as tail_wait, which waits through it"
+
+[[rare]]
 function = "firmware::audio::tail_clock"
 reason = "where the file's last bytes begin, once per gapless join (and at a seek back or a cancelled next song there)"
 

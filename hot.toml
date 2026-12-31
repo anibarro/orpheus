@@ -613,6 +613,9 @@ stop = [
     "*firmware::audio::sound_change",
     # The 10 ms after a seek, the 5 ms after an underrun (AU-6).
     "*orpheus_audio::pcm::Edge>::risen",
+    # Only in the last 0.7 s of a file with the next one read ahead: a
+    # MIDI file is not joined.
+    "*firmware::audio::early_room",
     # A change of the clock step (`synth_floor`'s raise, once in a while).
     "*firmware::audio::dsp_clock_floor",
     "*firmware::audio::sound_active",

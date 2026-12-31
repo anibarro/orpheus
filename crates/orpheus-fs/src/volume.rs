@@ -134,6 +134,14 @@ impl Geo {
     pub fn valid_cluster(&self, c: u32) -> bool {
         c >= 2 && c - 2 < self.cluster_count
     }
+    /// The FAT's sector where the entry of cluster `c` begins.
+    pub fn fat_sector(&self, c: u32) -> u32 {
+        match self.kind {
+            FsKind::Fat12 => (c.saturating_add(c / 2)) / 512,
+            FsKind::Fat16 => c / 256,
+            FsKind::Fat32 | FsKind::ExFat => c / 128,
+        }
+    }
     /// LBA of a cluster. Callers pass valid clusters; for anything else the
     /// result is a wrong LBA (never a panic), which the device rejects or the
     /// data checks catch.

@@ -471,6 +471,14 @@ function = "firmware::audio::early_room"
 reason = "as tail_wait, which waits through it"
 
 [[rare]]
+function = "firmware::audio::next_check"
+reason = "with the player's tick, once a second"
+
+[[rare]]
+function = "firmware::audio::to_prepare"
+reason = "per block only while the file read ahead is being prepared: some seconds of a song"
+
+[[rare]]
 function = "firmware::audio::tail_clock"
 reason = "where the file's last bytes begin, once per gapless join (and at a seek back or a cancelled next song there)"
 

@@ -626,6 +626,15 @@ impl Library {
         Ok(self.track_of(id, &b))
     }
 
+    /// The title, artist, album and genre ([`Self::text`]) of the row `t`
+    /// for the file `of`: `None` when the row is of another file (its folder
+    /// entry was reused since the scan). An untagged file's title is its
+    /// name without the extension, its artist `""`.
+    #[must_use]
+    pub fn names_of(t: &Track, of: &TrackRef) -> Option<[StrRef; 4]> {
+        (t.r == *of).then_some([t.title, t.artist, t.album, t.genre])
+    }
+
     fn track_ref(&self, b: &[u8]) -> TrackRef {
         TrackRef { serial: self.serial, dir: rd32(b, 0), index: rd32(b, 4), name_hash: rd32(b, 8) }
     }

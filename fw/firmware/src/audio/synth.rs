@@ -67,10 +67,10 @@ use yoton_bsp::card::Card;
 
 use super::{
     Blk, CHAIN, CODEC_FLOOR, D_SYN, DEC_LOADS, DEC_MAX_US, DEC_N, DEC_US, DECODE_US, DSP_ON, End, FRAMES,
-    K_JOB, K_SERVE, LAST_DEC_US, LAST_SERVE_MS, Out, PLAY_US, PLAYING, PcmOut, RATE, ROOMY, Ring,
-    SCRATCH_FRAMES, SPARE, STOP, Shown, Start, T_DECODE, UB_DECODER, begin_block, dsp_clock_floor, failed,
-    full_level, log_due, log_rows, mark, ms_at, need_of, note_as, pager_loads, pause, pause_fades,
-    piece_begin, piece_end, reply, resumed, save_store, serve_one, sound_active, track_clock,
+    K_JOB, LAST_DEC_US, LAST_SERVE_MS, Out, PLAY_US, PLAYING, PcmOut, RATE, ROOMY, Ring, SCRATCH_FRAMES,
+    SPARE, STOP, Shown, Start, T_DECODE, UB_DECODER, begin_block, dsp_clock_floor, failed, full_level,
+    log_due, log_rows, mark, ms_at, need_of, note_as, pager_loads, pause, pause_fades, piece_begin,
+    piece_end, reply, resumed, save_store, serve_one, sound_active, track_clock,
 };
 use crate::media::{self, PlayReq, Req, Server};
 use crate::pool;
@@ -676,12 +676,12 @@ async fn chore_step(
     spare: &mut [u8],
     at_top: bool,
 ) -> Option<Result<End, &'static [u8]>> {
-    let req = media::REQS.try_peek().ok().map(|r| r.kind());
+    let req = media::REQS.try_peek().ok().map(|r| super::req_kind(&r));
     // Books take turns with a playlist's work, as beside a decoder.
     let long = srv.long_job();
     let books = req.is_none() && chore::books_first(super::books_due(), srv.has_job(), long, b.job_ran);
     let (serve, kind) = match req {
-        Some(r) => (true, K_SERVE + r),
+        Some(r) => (true, r),
         None if books => (false, K_JOB + media::JOB_BOOKS + crate::books::kind()),
         None if srv.has_job() => (false, K_JOB + srv.job_kind()),
         None => {

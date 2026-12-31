@@ -86,7 +86,6 @@ player).
 
 ## The player must be on
 
-
 An alarm does **not** wake the player from off (the screen may be off).
 Switching the player off stops the timer;
 the stopwatch runs on by the clock, to the second, without its laps.

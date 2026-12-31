@@ -1,0 +1,7 @@
+# The release that the website offers (docs/dev/how-to/release.md): its tag
+# on GitHub and the size and SHA-256 of every file. The Pages workflow
+# downloads that release and stops if one file is another than named here.
+# `cargo xtask release` writes the new content of this file.
+#
+# Without an entry (now): no release yet; the site is built without release
+# files and the Install page says so.

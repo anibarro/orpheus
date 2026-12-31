@@ -710,6 +710,11 @@ const SEED_US: [u32; KINDS] = [
     // into the sector cache; one sector written back with its FAT copy;
     // the sync and the clean flag)
     15_000,
+    // album art (`crate::pictures::art_piece`): a stretch of the path walk
+    // or the open with the cache's index; the file opened again with 1 KiB
+    // of pixels
+    12_000,
+    8_000,
     // Books (`crate::books::chore`, one step of `orpheus_books::shelf::Desk`
     // at a time, ≤ 16 sectors read and ≤ 12 written; never a folder made
     // while playing): writes (a sector written back, a job's entry, the
@@ -773,6 +778,18 @@ fn seed_of(kind: usize) -> u32 {
 
 fn need_of(kind: usize) -> u32 {
     critical_section::with(|cs| COSTS.borrow(cs).borrow().need(kind, seed_of(kind)))
+}
+
+/// A waiting request's kind as a chore. An album cover's only begins the
+/// job that loads it, without card work: it goes as that job's first
+/// piece, not at the need of thumbnails (which MP3 at 48 kHz never has
+/// room for: 4 s, `chore::regress_a_cover_began_at_the_need_of_thumbnails`).
+fn req_kind(r: &media::Req) -> usize {
+    use orpheus_apps::services::PicSource;
+    match r {
+        media::Req::Picture(j) if matches!(j.req.src, PicSource::Art(_)) => K_JOB + media::JOB_ART,
+        r => K_SERVE + r.kind(),
+    }
 }
 
 /// The chore piece running (its budget; [`piece_left`]); `None` outside
@@ -888,8 +905,9 @@ const LOUD_OVER_US: u32 = chore::MARGIN_US / 5;
 
 /// A chore piece took longer than its budget, or ran starved (its need fit
 /// no headroom for `chore::STARVE_US`): `chore: serve:picture 31/22 ms
-/// u31 +0` (took / budget, the longest unsplittable stretch, lines not
-/// logged since the last). At most one line a second, except a starved
+/// u31 +0 @7012` (took / budget, the longest unsplittable stretch, lines not
+/// logged since the last, ms since the start: the soak shows the log's last
+/// lines beside a finding, however old they are). At most one line a second, except a starved
 /// piece or one over by [`LOUD_OVER_US`] or more.
 #[inline(never)]
 fn chore_log(kind: usize, s: Spent, starved: bool) {
@@ -913,7 +931,9 @@ fn chore_log(kind: usize, s: Spent, starved: bool) {
         .push_str(" ms u")
         .push_u32(s.unit / 1000)
         .push_str(" +")
-        .push_u32(CHORE_QUIET.swap(0, Ordering::Relaxed));
+        .push_u32(CHORE_QUIET.swap(0, Ordering::Relaxed))
+        .push_str(" @")
+        .push_u32(now);
     l.emit();
 }
 
@@ -1319,7 +1339,7 @@ static HEAD_QUIET: AtomicU32 = AtomicU32::new(0);
 /// counted, the last decoder call, the loop's breadcrumb ([`mark`]) and the
 /// looks with negative headroom not logged since the last line:
 /// `pcm: head -817 ub=serve:picture:55ms blk w=… f=… p=… at=… n=2 dec=6ms
-/// mk=0 +0`.
+/// mk=0 +0 @393120` (the last: ms since the start).
 #[inline(never)]
 fn head_log(l: Look, r: Reading, b: &Book, by: By) {
     let now = ((time::now_us() / 1000) as u32).max(1);
@@ -1360,7 +1380,9 @@ fn head_log(l: Look, r: Reading, b: &Book, by: By) {
     .push_str("ms mk=")
     .push_u32(executor::now_doing() & 0xFF)
     .push_str(" +")
-    .push_u32(HEAD_QUIET.swap(0, Ordering::Relaxed));
+    .push_u32(HEAD_QUIET.swap(0, Ordering::Relaxed))
+    .push_str(" @")
+    .push_u32(now);
     s.emit();
 }
 
@@ -2641,7 +2663,7 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
     // play (≤ 0.7 s: the hand-over comes first).
     let tail = ring.eof() && ring.next.is_some();
     // A request may be waiting (looked at, not taken: its kind decides).
-    let req = if b.serve_due && !tail { media::REQS.try_peek().ok().map(|r| r.kind()) } else { None };
+    let req = if b.serve_due && !tail { media::REQS.try_peek().ok().map(|r| req_kind(&r)) } else { None };
     if b.serve_due && !tail && req.is_none() {
         b.serve_due = false;
     }
@@ -2651,7 +2673,7 @@ fn chore_due(b: &mut Blk<'_>, ring: &Ring, srv: &Server, out: &mut PcmOut) -> Op
         // The file read ahead, probed and inspected before the end.
         (Chore::Prepare, K_PREP)
     } else if let Some(r) = req {
-        (Chore::Serve, K_SERVE + r)
+        (Chore::Serve, r)
     } else if !tail && chore::books_first(books_due(), srv.has_job(), srv.long_job(), b.job_ran) {
         books_boost(true);
         (Chore::Books, K_JOB + media::JOB_BOOKS + crate::books::kind())
@@ -5121,6 +5143,7 @@ async fn start(slot: &mut Option<Volume<'static, Card>>) -> Option<(&'static mut
     });
     crate::library::init(lib_state);
     let srv = SERVER.take();
+    srv.pic = crate::pictures::slot();
     atj2157_hal::log::line(b"audio: mounted, loading state");
     Apart(load_state(vol, mem, srv)).await;
     // The listings' index folder into the walk cache while nothing plays:

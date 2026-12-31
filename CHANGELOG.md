@@ -201,9 +201,10 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
   card, your own files kept in the browser, saved settings and resume
   point, and a developer panel with a key recorder in the fuzz-corpus
   format.
-- **Browser installer** (built; tried against a simulated player only, no
-  release published yet): backup-first install, update, restore and
-  recovery over WebUSB, with the same code as the command-line tools.
+- **Browser installer** (tried as a whole against a simulated player only;
+  its steps one by one on a real one): back up, first install, update,
+  restore and repair over WebUSB, with the same code as the command-line
+  tools. It offers the files of one named release, checked by checksum.
 - **Settings › Storage** (not yet checked on the player): Clear caches
   (thumbnails, art, folder indexes), Check card (reads everything, changes
   nothing) and Format card (FAT32 or exFAT in the card's own partition,
@@ -235,6 +236,18 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 
 ### Fixed
 
+- **Connected to a computer nothing happened**: the player asks what to do, or
+  does what Settings › USB › When connected says. Unplugged while the computer
+  had the card, it takes the card back (by Bertrand Fan; not yet checked on
+  this player).
+- **A skip showed the empty cover** between two covers, in Big art twice: the
+  last cover stays until the next one is there (by Bertrand Fan).
+- **Now Playing showed the file name** and no artist on the player: it shows
+  the artist and title from the music library (by Bertrand Fan). The cover is
+  not loaded again when they arrive, nor in Big art for each song of an album.
+- **The cover on Now Playing came late and the music skipped** while it was
+  loaded (up to half a minute in Big art): it is read in short pieces between
+  the music now. Found and first fixed by Bertrand Fan.
 - **The player no longer restarts by itself during long card work** (a picture
   of several MB, clearing the caches, "Rebuild", a slow card): the screen and
   USB get their turn after every step. (Not yet checked on the player; the

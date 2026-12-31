@@ -99,6 +99,21 @@ pub const HOG_US: u32 = 500_000;
 /// at (the stream may never be roomy when it is decided).
 pub const NEARLY_ROOMY: i32 = 7;
 
+/// A picture request that made no progress for this long (ms) is taken
+/// back by the UI (the card task is busy elsewhere, e.g. the card is with
+/// USB). Longer than any wait [`decide`] imposes (twice [`STARVE_US`]):
+/// taken back and sent again earlier, the wait began anew each time.
+pub const LOST_MS: u32 = 2 * (STARVE_US / 1000) + 1_000;
+
+/// Whether a request last heard of at `since` is lost at `now` (ms,
+/// wrapping; [`LOST_MS`]).
+#[must_use]
+pub fn lost(now: u32, since: u32) -> bool {
+    // `since` may be just ahead (written by the task that preempts).
+    let d = now.wrapping_sub(since);
+    d > LOST_MS && d <= u32::MAX / 2
+}
+
 /// The margin kept for the decoder call after a chore: [`MARGIN_US`], or
 /// the longest recent call (`dec_us`) and a quarter more if that is longer
 /// (code pages evicted by the UI make calls slower).
@@ -1112,6 +1127,40 @@ mod tests {
         assert_eq!(decide(&ask(HALF, 34_000, 10 * STARVE_US)), Verdict::Wait);
         // A roomy moment still serves it after the first wait.
         assert!(matches!(decide(&ask(ROOMY, 34_000, STARVE_US)), Verdict::Starved { .. }));
+    }
+
+    /// Regression (2026-12-24, on the player): Big art's cover needed 81 ms
+    /// at 2,427 frames (44.1 kHz), so it waited for [`STARVE_US`] or twice
+    /// that; the UI took the request back after 3 s and sent it again, and
+    /// the wait began anew: 11 times, the cover came after 26 s. A request
+    /// is not taken back before `decide` has let it run; and a piece of a
+    /// cover (its open is the longest) does not starve at all.
+    #[test]
+    fn regress_a_waiting_cover_was_taken_back_before_its_turn() {
+        for (head, rate) in [(2_427, 44_100), (2_283, 48_000)] {
+            let a = |need_us, waited_us| Ask { rate, ..ask(head, need_us, waited_us) };
+            let runs =
+                |need_us| (0..).step_by(10).find(|&ms| decide(&a(need_us, ms * 1000)) != Verdict::Wait);
+            let whole = runs(81_000).unwrap();
+            assert!(whole <= 4_000 && !lost(whole, 0), "{whole} ms");
+            assert!(matches!(decide(&a(20_000, WAIT_US)), Verdict::Run { .. }));
+        }
+        assert!(lost(LOST_MS + 1, 0));
+        assert!(!lost(5, 10) && !lost(3, u32::MAX - 3));
+    }
+
+    /// Regression (FORK-1, 2026-12-30, from a log of the player: `chore:
+    /// starved serve:picture 2/26 ms`): the request for a cover, which
+    /// takes no card work, was asked for at the need of a page of
+    /// thumbnails. Beside MP3 at 48 kHz that never fits: the cover began
+    /// after 4 s. At the need of the cover job's first piece (the seed of
+    /// `job:artfind`, 12 ms) it goes after [`WAIT_US`].
+    #[test]
+    fn regress_a_cover_began_at_the_need_of_thumbnails() {
+        for need_us in [26_000, 30_000] {
+            assert_eq!(decide(&ask(2_283, need_us, 2 * STARVE_US - 1)), Verdict::Wait);
+        }
+        assert!(matches!(decide(&ask(2_283, 12_000, WAIT_US)), Verdict::Run { .. }));
     }
 
     /// Regression (AU-PERF, 2026-11-25): a request kind with a variant that

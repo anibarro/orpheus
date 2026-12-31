@@ -6,23 +6,28 @@
 // confirmations, progress, resuming an interrupted job.
 //
 // install.html?demo runs everything against a simulated player
-// (mockusb.js). install.html?hil exposes `window.orpheusInstall` for
-// tests/web/install.mjs --device.
+// (mockusb.js) and keeps nothing. install.html?hil exposes
+// `window.orpheusInstall` for tests/web/install.mjs; with ?demo it also uses
+// the browser's real storage and locks.
 
 import init, * as w from './pkg/orpheus_install_web.js';
 import { FILTERS, WebUsbTransport, kindOf, waitFor } from './usb.js';
 import { MockUsb } from './mockusb.js';
+import { advice } from './advice.js';
 import { backupName, sumInName, undamaged } from './backup.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const DEMO = params.has('demo');
 const HIL = params.has('hil');
+const PLAY = DEMO && !HIL;
+const TOOLS = { 'orpheus-recovery-linux-x86_64': 'for a PC', 'orpheus-recovery-linux-aarch64': 'for a Raspberry Pi (64-bit)' };
 
 let usb = null;
 let dev = null;
 let mock = null;
 let backupCache = null;
+let canSwitch = false;
 
 // ------------------------------------------------------------- storage
 
@@ -33,7 +38,7 @@ const store = await (async () => {
     put: async (k, v) => mem.set(k, v),
     del: async (k) => mem.delete(k),
   };
-  if (DEMO || typeof indexedDB === 'undefined') return fallback;
+  if (PLAY || typeof indexedDB === 'undefined') return fallback;
   try {
     const db = await new Promise((ok, bad) => {
       const r = indexedDB.open('orpheus-install', 1);
@@ -88,7 +93,7 @@ function show(id, on = true) {
 /// One tab at a time works with the player. (The browser also gives its USB
 /// interface to one tab only; this says so before anything starts.)
 async function alone(f) {
-  if (DEMO || !navigator.locks) return f();
+  if (PLAY || !navigator.locks) return f();
   return navigator.locks.request('orpheus-install', { ifAvailable: true }, (lock) => {
     if (!lock) throw new Error('another tab of this page is working with a player: finish there, or close it');
     return f();
@@ -98,20 +103,34 @@ async function alone(f) {
 /// Errors the page has shown already.
 const shown = new WeakSet();
 
-async function busy(label, f) {
+/// `e` in words, and what to do next.
+const explain = (e, writing) => `${e?.message || e}. ${advice(`${e?.name || ''} ${e?.message || e}`, writing)}`.replace(/\.\. /, '. ');
+
+/// Runs a step with all buttons off. `writing`: "Continue" can take it up.
+async function busy(label, f, writing = false) {
   for (const b of document.querySelectorAll('#install button')) b.disabled = true;
   say(`${label}…`);
   try {
     return await alone(f);
   } catch (e) {
-    say(`${label} failed: ${e.message || e}`, 'error');
+    say(`${label} failed: ${explain(e, writing)}`, 'error');
     if (e instanceof Object) shown.add(e);
     throw e;
   } finally {
     done();
     for (const b of document.querySelectorAll('#install button')) b.disabled = false;
     refreshButtons();
+    if (writing) await offerContinue();
   }
+}
+
+/// "Continue" is there as long as a first install or a restore is unfinished.
+async function offerContinue() {
+  const job = await store.get('job');
+  show('inst-resume', !!job);
+  if (!job) return;
+  const what = job.flow === 'first' ? 'first install' : 'restore';
+  $('inst-resume-text').textContent = `A ${what} was interrupted (${new Date(job.date).toLocaleString()}). Put the player in recovery mode, choose it, tick the box of the ${what} and continue: it carries on where it stopped.`;
 }
 
 // ------------------------------------------------------------- release files
@@ -187,6 +206,7 @@ async function reconnect(kind) {
 }
 
 async function describe() {
+  canSwitch = false;
   const kind = dev ? kindOf(dev) : 'none';
   $('install').dataset.mode = kind;
   if (kind === 'orpheus') {
@@ -203,8 +223,12 @@ async function describe() {
 
 function refreshButtons() {
   const mode = $('install').dataset.mode;
-  show('inst-orpheus', mode === 'orpheus');
-  show('inst-adfu', mode === 'adfu');
+  for (const p of document.querySelectorAll('.inst-when')) p.hidden = p.dataset.needs === mode;
+  // What runs in recovery mode comes from the release.
+  const adfu = mode === 'adfu' && !!manifest;
+  for (const id of ['inst-backup', 'inst-slots-read', 'inst-reinstall', 'inst-reset']) $(id).disabled = !adfu;
+  $('inst-switch').disabled = !(adfu && canSwitch);
+  $('inst-update').disabled = $('inst-recovery').disabled = mode !== 'orpheus';
   const b = backupCache;
   $('inst-backup-info').textContent = b
     ? `Backup of ${new Date(b.date).toLocaleString()}: ${b.kind === 'stock' ? 'original firmware' : b.kind}, SHA-256 ${b.sha.slice(0, 16)}…`
@@ -214,7 +238,7 @@ function refreshButtons() {
     : b.saved
       ? 'The saved file was read again and is complete.'
       : 'Now choose the file you saved: the page reads it again before anything can be written.';
-  $('inst-first').disabled = $('inst-restore').disabled = !(b && b.kind === 'stock' && b.saved);
+  $('inst-first').disabled = $('inst-restore').disabled = !(adfu && b && b.kind === 'stock' && b.saved);
 }
 
 function download(bytes, name) {
@@ -301,49 +325,50 @@ function savedBackup() {
   return b;
 }
 
-async function confirmSector0(what) {
-  if (HIL || DEMO) return $('inst-confirm0').checked;
-  return (
-    $('inst-confirm0').checked &&
-    window.confirm(`${what}\n\nThis rewrites the player's boot record (flash sector 0). The backup is saved. Continue?`)
-  );
+/// The box beside the button, then a question of the browser.
+function confirmed(id, what) {
+  if (!$(id).checked) {
+    say(`Not started: ${what} was not confirmed. Read the text beside its button and tick the box first.`);
+    return false;
+  }
+  return HIL || DEMO || window.confirm(`${what}\n\nThis rewrites the player's boot record. Is the battery charged and the cable firm? Do not unplug until the page says that it is done.`);
 }
 
 async function doFirstInstall() {
   const b = savedBackup();
-  if (!(await confirmSector0('First install'))) return say('Not started: the boot-record step was not confirmed.');
+  if (!confirmed('inst-confirm-first', 'First install')) return undefined;
   return busy('Installing Orpheus', async () => {
     const p = await payloads(true, true);
     const ofw = await releaseFile('firmware.ofw');
     const s2 = await releaseFile('stage2.bin');
     const s1 = await releaseFile('stage1.bin');
+    const t = await open();
     await store.put('backup', b); // what "Continue" goes on with
     await store.put('job', { flow: 'first', date: Date.now() });
-    const t = await open();
     await w.firstInstall(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, ofw, s2, s1, true, progress('Install'));
     await store.del('job');
     await w.resetPlayer(t);
     await t.close();
-    say('Installed. The player restarts into Orpheus.', 'ok');
+    say('Installed. The player restarts into Orpheus. Then switch it off and on once, and keep the backup file.', 'ok');
     if (DEMO) mock.restart();
-  });
+  }, true);
 }
 
 async function doRestore() {
   const b = savedBackup();
-  if (!(await confirmSector0('Restore the original firmware'))) return say('Not started: not confirmed.');
+  if (!confirmed('inst-confirm-restore', 'Restore the original firmware')) return undefined;
   return busy('Restoring the original firmware', async () => {
     const p = await payloads(true, true);
+    const t = await open();
     await store.put('backup', b);
     await store.put('job', { flow: 'restore', date: Date.now() });
-    const t = await open();
     const n = await w.restore(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, true, progress('Restore'));
     await store.del('job');
     await w.resetPlayer(t);
     await t.close();
     say(`Restored (${n} sectors written). The player starts the original firmware.`, 'ok');
     if (DEMO) mock.restart();
-  });
+  }, true);
 }
 
 async function doSlots() {
@@ -353,7 +378,7 @@ async function doSlots() {
     const s = JSON.parse(await w.slots(t, p.monitor, p.norread));
     const d = (x) => (x.state === 'empty' ? 'empty' : `${x.state}, build ${x.build.slice(0, 12)}`);
     $('inst-slots').textContent = `Slot A: ${d(s.a)}. Slot B: ${d(s.b)}.`;
-    $('inst-switch').disabled = !s.can_switch;
+    canSwitch = s.can_switch;
     say('Slots read.', 'ok');
     return s;
   });
@@ -392,7 +417,7 @@ async function toRecovery() {
     if (DEMO) mock.toRecovery();
     if (DEMO) return reconnect('adfu');
     // Recovery mode is another USB device: the browser asks again.
-    say('The player restarted into recovery mode. Press "Choose the player" and pick the device without a name.');
+    say('The player restarted into recovery mode. Press "Choose the player" and pick the device without a name. If it cannot be opened, see "Recovery mode" below.');
     dev = null;
     $('install').dataset.mode = 'none';
   });
@@ -423,19 +448,24 @@ async function main() {
   }
   $('inst-release').textContent = manifest
     ? `Release ${manifest.version}.`
-    : 'No release is published here yet: the Update can use an .ofw file you choose; first install and recovery need a release.';
+    : 'No release is published here yet. An update works with an .ofw file you choose; backup, first install, restore and repair need the files of a release, so their buttons stay off.';
+  for (const [name, who] of Object.entries(TOOLS)) {
+    if (!manifest?.files?.[name]) continue;
+    const a = document.createElement('a');
+    a.href = `release/${name}`;
+    a.download = name;
+    a.textContent = `${name} (${who})`;
+    if (!$('inst-tools').querySelector('a')) $('inst-tools').textContent = '';
+    $('inst-tools').append(a, ' ');
+  }
   show('install');
   backupCache = (await store.get('backup')) || null;
-  const job = await store.get('job');
-  if (job) {
-    show('inst-resume');
-    $('inst-resume-text').textContent = `A ${job.flow === 'first' ? 'first install' : 'restore'} was interrupted on ${new Date(job.date).toLocaleString()}. Put the player in recovery mode, choose it and continue: it carries on where it stopped.`;
-  }
+  await offerContinue();
   const on = (id, f) =>
     $(id).addEventListener('click', () =>
       f().catch((e) => {
         // Closing the browser's device dialogue is no error.
-        if (e?.name !== 'NotFoundError' && !(e instanceof Object && shown.has(e))) say(`${e.message || e}`, 'error');
+        if (e?.name !== 'NotFoundError' && !(e instanceof Object && shown.has(e))) say(explain(e), 'error');
       }),
     );
   on('inst-connect', connect);
@@ -455,7 +485,7 @@ async function main() {
   on('inst-resume-go', async () => ((await store.get('job'))?.flow === 'first' ? doFirstInstall() : doRestore()));
   $('inst-backup-file').addEventListener('change', async () => {
     const f = $('inst-backup-file').files[0];
-    if (f) await chooseBackup(f).catch((e) => say(`The file could not be read: ${e.message || e}`, 'error'));
+    if (f) await chooseBackup(f).catch((e) => say(`The file could not be read: ${e.message || e}. Choose it again.`, 'error'));
   });
   if (DEMO) await connect();
   refreshButtons();
@@ -472,9 +502,11 @@ async function main() {
       update: async (url) => doUpdate(new Uint8Array(await (await fetch(url)).arrayBuffer())),
       backup: async () => (await doBackup()).sha,
       slots: doSlots,
+      mock,
+      sha: (bytes) => w.sha256Hex(bytes),
     };
     window.orpheusInstallReady = true;
   }
 }
 
-main().catch((e) => say(`The installer could not start: ${e.message || e}`, 'error'));
+main().catch((e) => say(`The installer could not start: ${e.message || e}. Reload the page; if that does not help, use another Chromium-based browser.`, 'error'));

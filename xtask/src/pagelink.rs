@@ -2235,6 +2235,31 @@ sections = [".rodata.cst4"]
         assert_eq!(decoder_problems(&hot, &codecs).len(), 1);
     }
 
+    /// What makes a page fault impossible while the NOR erases or programs,
+    /// wherever the caller's code lies (cold, in a bank): the whole time the
+    /// chip is busy is inside `atj2157_hal::nor`, with interrupts masked, and
+    /// that module is a residency root (`check-resident` follows it). The
+    /// functions that send commands are private to it.
+    #[test]
+    fn the_nor_driver_is_a_residency_root() {
+        let r = crate::util::root();
+        let rules = Rules::load(&r.join("resident.toml"), "firmware").unwrap();
+        assert!(rules.roots.iter().any(|p| p == "atj2157_hal::nor::*"), "{:?}", rules.roots);
+        assert!(rules.paged.symbols.iter().all(|p| !p.contains("nor::")), "{:?}", rules.paged);
+        let src = std::fs::read_to_string(r.join("fw/atj2157-hal/src/nor.rs")).unwrap();
+        for f in ["send(bytes", "command(c", "cs_low()", "cs_low_continue()", "wait_ready(max"] {
+            assert!(src.contains(&format!("\nfn {f}")), "{f} is not private to the driver");
+        }
+        for f in ["erase_sector", "program_page"] {
+            let at = src.find(&format!("pub fn {f}(")).unwrap();
+            let body = &src[at..at + src[at..].find("\n}\n").unwrap()];
+            let masked = body.find("critical_section::with(").unwrap();
+            assert!(
+                masked < body.find("command(0x06)").unwrap() && masked < body.find("wait_ready(").unwrap()
+            );
+        }
+    }
+
     /// What `hot.toml` promises (`at_lines`): a cluster that says it runs
     /// with `play-pcm` or `play-block` has no line of theirs. The build
     /// keeps the promise ([`pack_cold_sharing`]).

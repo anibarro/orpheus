@@ -717,7 +717,7 @@ pub async fn sample(vol: &mut Vol, srv: &mut Server, seed: u32) -> bool {
 
 enum NowLookup {
     Locate(FindStep),
-    Tags { strings: [StrRef; 3], next: usize },
+    Tags { strings: [StrRef; 4], next: usize },
 }
 
 pub(crate) struct FindNow {
@@ -741,8 +741,8 @@ fn find(io: &Io<'_, '_>, lib: &Library, st: &mut FindNow) -> Option<bool> {
             let row = r.and_then(|id| lib.track(&mut s, id).ok());
             let now = row.map(|t| LibNow { track: t.id, album: t.album_id, artist: t.artist_id });
             media::player_update(|p| p.lib_now = now);
-            if let Some(t) = row.filter(|t| t.r == st.track) {
-                st.lookup = NowLookup::Tags { strings: [t.artist, t.album, t.genre], next: 0 };
+            if let Some(strings) = row.and_then(|t| Library::names_of(&t, &st.track)) {
+                st.lookup = NowLookup::Tags { strings, next: 0 };
                 None
             } else {
                 Some(now.is_some())

@@ -28,7 +28,7 @@ what it does (the open checks are in [USER-CHECKS.md](../USER-CHECKS.md)).
 | Files | [files.md](files.md) | Browse, sort, play, read text files | Works |
 | Radio | [radio.md](radio.md), [tapes](tapes.md) | FM radio with presets and scanning; taping the radio song by song | Works; tapes run on the player, being checked |
 | Bluetooth | [bluetooth.md](bluetooth.md) | Send music to Bluetooth headphones or a speaker | Works; real headphones being checked |
-| Recorder | [recorder.md](recorder.md) | Record from the microphone or the radio | Works; some functions being checked |
+| Recorder | [recorder.md](recorder.md) | Record from the microphone (for the radio: [tapes](tapes.md)) | Works; some functions being checked |
 | Pictures | [pictures.md](pictures.md) | JPEG, PNG, BMP, GIF and QOI viewer and slideshow; thumbnails, full size, wallpaper | Works; wallpaper not yet tried on the player |
 | Steps | [steps.md](steps.md) | Step counter with a daily goal and a week's history | On the player, being checked |
 | Stopwatch | [stopwatch.md](stopwatch.md) | Stopwatch, timer and alarm | On the player, being checked |

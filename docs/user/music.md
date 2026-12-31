@@ -48,17 +48,16 @@ library is kept on the card in `/.orpheus/`.
 * **Monkey's Audio** (`.ape`): levels Fast, Normal and High, made with version
   3.99 or later. Extra High and Insane need more than the player has and are
   skipped. Seeking is slower than in other formats.
-* **High sample rates**: WAV plays up to 192 kHz, FLAC up to 96 kHz
-  (not `ffmpeg`'s above 48: [known issues](../../CHANGELOG.md)).
-  What is too much is skipped with "Sample rate too high".
-* **Gapless**: consecutive tracks join without a gap; some formats can still
-  have a short one ([known issues](../../CHANGELOG.md)).
+* **High sample rates**: WAV plays up to 192 kHz, FLAC up to 96 kHz.
+  Others are skipped with "Sample rate too high"; `ffmpeg`'s FLAC
+  above 48 kHz without a message ([known issues](../../CHANGELOG.md)).
+* **Gapless**: songs join without a gap (measured for MP3, FLAC, AAC, ALAC,
+  Vorbis and Opus). In Battery saver a short one can be heard.
 * **Resume**: the player remembers the queue and the position when it is
   switched off or restarted, and opens that track paused at the same
   place (Settings › Playback › Auto resume).
 * **Shuffle, repeat**: Settings › Playback, or Menu on Now Playing.
 * **A–B repeat** and the **sleep timer**: Menu on Now Playing.
-* Browsing a large folder does not interrupt an MP3 (measured).
 
 What the player shows while playing is on [Now Playing](now-playing.md).
 

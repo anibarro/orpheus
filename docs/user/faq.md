@@ -46,9 +46,9 @@ Yes, from the backup made before installing:
 Orpheus reads your card and writes only in three folders: `/.orpheus/` (the
 library, sorted-folder caches, cover thumbnails, the queue and resume point,
 saved games, prepared books), `/Recordings` for recordings and `/Playlists`
-for playlists. Other files change only when you choose **Delete…** or format
-the card. Delete `/.orpheus/` at any time; the player rebuilds what it needs
-(saved games and bookmarks are lost).
+for playlists. Other files change only when you choose **Rename…** or
+**Delete…**, or format the card. Delete `/.orpheus/` at any time; the player
+rebuilds what it needs (saved games and bookmarks are lost).
 
 ## Which audio formats play?
 

@@ -9,7 +9,7 @@ on the card. For the radio, use [Radio](radio.md)'s **Record**.
 
 The level meter runs before you start. The top line shows the state
 (Ready, Recording, Paused, No sound yet) and the source (MIC); below are the time, the meter with its peak in dB (red when it clips), the
-format and how much recording time the card has left. If the card could
+format and the recording time left. If the card could
 not keep up, "N dropped" appears instead; WAV files mark the gaps.
 
 ![Recording](../shots/recorder_recording_dark_latin.png)
@@ -28,7 +28,7 @@ Recordings are always saved, also when the card fills up ("Card full ·
 recording saved"); a note names the file and counts the gaps, if the card was
 too slow and sound is missing ("Saved · Gaps: 2 · try ADPCM"). Starting a recording stops
 the music; music or a USB function started meanwhile asks "Stop recording?"
-first. See also [keys](keys.md).
+first.
 
 ## Menu
 
@@ -67,8 +67,8 @@ while the clock is not set; FLAC files end in `.flac`, Speex files in `.spx`.
 Before 2 GB (6 hours of WAV at High) the recording goes on in a new file,
 without a gap. A sudden power loss costs about the last 10 seconds.
 
-Slow cards can cause gaps. **WAV ADPCM** bridges pauses of 1.2 seconds, WAV in
-stereo 0.3.
+Slow cards can cause gaps. **WAV ADPCM** bridges pauses of 1.2 seconds
+(calculated, not yet tried), WAV in stereo 0.3.
 
 ## Recordings
 
@@ -81,10 +81,10 @@ Menu offers **Play folder**, **Properties**, **Rename…** and **Delete…**, wh
 
 ## What has been tested
 
-On the player: recording from the microphone, listing and deleting.
-Nobody has listened to them ([user check 25](../USER-CHECKS.md)).
+On the player: recording from the microphone, listing and deleting; not yet
+renaming. A closer check by ear is open ([user check 25](../USER-CHECKS.md)).
 
 ## Not yet
 
 On the player: Speex, pre-record and the monitor. Nowhere: a mark that starts
-a new file, renaming recordings, MP3.
+a new file, MP3.

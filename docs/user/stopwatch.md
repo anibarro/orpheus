@@ -44,7 +44,8 @@ no day ticked the alarm rings once and then switches itself off.
 
 **Menu › Sound** chooses what this alarm plays: a beep, the **music** where it
 stopped, or the **radio's** last station (the row shows a sign for these two).
-If that does not sound within 6 seconds, the alarm beeps.
+If that does not sound within 6 seconds, the alarm beeps. These two and the
+alarm volume are not yet tried on the player.
 
 **Menu › Alarm volume** is for all alarms and the timer: **As player** (the
 player's volume, but at least 15) or 10 to 30, never above the volume limit.
@@ -81,8 +82,7 @@ snoozed. A **dot** shows while the stopwatch runs. Auto-off waits while
 the stopwatch or the timer runs.
 
 Alarms and the timer also sound while the [Recorder](recorder.md) records or a
-[radio tape](tapes.md) runs, and the recording goes on (tested on the player with the
-timer and a recording).
+[radio tape](tapes.md) runs, which goes on (tested with the timer and a recording).
 
 ## The player must be on
 
@@ -93,8 +93,7 @@ the stopwatch runs on by the clock, to the second, without its laps.
 ## What has been tested
 
 The stopwatch starts, stops and resets in the automatic on-device tests.
-The alerts, their sounds and the backlight flash have **not been checked by
-a person yet**
+The alerts have **not been checked by a person yet**
 (user check 22 in [USER-CHECKS.md](../USER-CHECKS.md)).
 
 ## Not yet

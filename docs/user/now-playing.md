@@ -58,7 +58,8 @@ dropout at the start of a track (known issue).
 * **A–B repeat**: set A, set B, clear
 * **Equaliser…**, **Sleep timer…**
 * **Go to album / artist** (songs from the library), **Go to folder**
-* **Delete file…**: asks first, then deletes the song from the card
+* **Delete file…**: asks first, then deletes the song from the card. While
+  music plays on, that can take over a minute ([Files](files.md#menu))
 * **Details**: the file's format, size and place
 * On a track in Up next: **Properties** (its file), **Remove from queue**, **Move up**, **Move down**
 * **Speed**: 0.5× to 2× with the pitch kept, for a talk or for learning a

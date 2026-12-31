@@ -50,8 +50,8 @@ and the strip says "No clock: no history". Set the time in
 
 The motion sensor works on the player and is read 25 times a second.
 Steps is on Home, and its screens open on the player in the automatic
-on-device tests. Whether the count is right over real walks has **not
-been checked by a person yet** (user check 21 in
+on-device tests; Month is not yet tried there. Whether the count is right
+over real walks has **not been checked by a person yet** (user check 21 in
 [USER-CHECKS.md](../USER-CHECKS.md)); if your count is far off, please
 [report it](../../CONTRIBUTING.md#reporting-a-bug).
 

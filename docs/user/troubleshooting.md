@@ -63,11 +63,12 @@ works either way.
 
 ## A file does not play
 
-Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex and MIDI. It also plays
-AAC/M4A, ALAC, WavPack and APE (APE "Extra High" and "Insane" are refused). WMA does not play. In [Battery saver](power.md) some files are
+Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex and MIDI. Also AAC/M4A,
+ALAC, WavPack and APE (APE "Extra High" and "Insane" are refused). WMA does
+not play. In [Battery saver](power.md) some files are
 too much for the slow processor and stutter or stop: switch Power mode to
-Automatic. "Sample rate too high": too much for the player, skipped
-([Music](music.md#playing)).
+Automatic. "Sample rate too high": too much for the player. A FLAC skipped
+without a message: [Music](music.md#playing).
 
 A heavy MIDI file can sound thinner ([MIDI files](music.md#midi-files)).
 

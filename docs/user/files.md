@@ -26,10 +26,9 @@ and it remembers where you were.
 * **Prev / Next** turn a page of the list.
 * **Hold Prev or Next** in a long list to jump by first letter: the letter
   shows large in the middle while you hold.
-* Large folders open at once. The first visit lists names in the order
-  they are stored and sorts them in the background; the sorted order is
-  kept in `/.orpheus/cache/` on the card, so the next visit is sorted
-  immediately.
+* Large folders open at once. A folder that is new to the player shows its
+  names as stored, and is sorted once no song is loaded
+  (playing or paused). The order is kept on the card for the next visits.
 
 ![Jump by letter](../shots/media_files_letter_dark_latin.png)
 
@@ -52,11 +51,13 @@ and it remembers where you were.
 | New folder… | Type its name; it is made in the folder shown |
 | Card info | Capacity, free space, file system |
 
-**Not yet tried on the player**: Rename… and New folder…. While a song is
-loaded, a folder that is new to the player stays unsorted until the music
-stops. Orpheus writes only inside `/.orpheus/` on the card, in
-`/Playlists` and (the [Recorder](recorder.md)) in `/Recordings`; it changes
-other files only when you rename or delete them.
+**Stop the music before you delete.** Beside music it can take over a minute,
+the sound can stop for up to a second at a time, and until then the file can
+still play.
+
+**Not yet tried on the player**: Rename… and New folder…. Orpheus writes only
+inside `/.orpheus/` on the card, in `/Playlists` and in `/Recordings`; it
+changes other files only when you rename or delete them.
 
 ## Names
 

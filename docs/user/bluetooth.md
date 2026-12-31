@@ -46,8 +46,9 @@ level, depending on the headphones.
 ## What has been tested
 
 Connecting, automatic reconnect and sending music were tested on the
-player with a computer acting as a Bluetooth speaker. Tests with real
-headphones are **in progress** (user check 17 in
+player with a computer acting as a Bluetooth speaker. A contributor plays
+music on AirPods Pro 2 and a speaker. More tests with real headphones are
+**in progress** (user check 17 in
 [USER-CHECKS.md](../USER-CHECKS.md)); if yours do not connect or sound
 wrong, please [report it](../../CONTRIBUTING.md#reporting-a-bug).
 

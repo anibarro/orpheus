@@ -296,6 +296,60 @@ pub fn expect_screen(p: &mut dyn Player, name: &str, timeout_ms: u64) -> Result<
     }
 }
 
+/// Whether the first row of a list under the status bar is drawn: its
+/// background is one colour across, or nothing at all.
+fn first_row_drawn(fb: &[u16]) -> bool {
+    let row = |y: usize| fb.get(y * 128 + 4..y * 128 + 120).unwrap_or_default();
+    (16..32).any(|y| row(y).iter().any(|c| Some(c) != row(16).first()))
+}
+
+/// Wait for a list's first row: the screen is up before the card has given
+/// the folder. Returns the milliseconds it took.
+pub fn expect_rows(p: &mut dyn Player, timeout_ms: u64) -> Result<u64> {
+    let t0 = std::time::Instant::now();
+    let mut waited = 0;
+    loop {
+        let fb = p.frame()?;
+        let ms = waited.max(t0.elapsed().as_millis() as u64);
+        if first_row_drawn(&fb) {
+            return Ok(ms);
+        }
+        if ms >= timeout_ms {
+            bail!("the list is still empty after {ms} ms");
+        }
+        p.sleep(100);
+        waited += 100;
+    }
+}
+
+/// Send `text` again until its reply matches: a state the player reaches in
+/// its own time ([`command`] sends once and waits for that one reply).
+/// Returns the reply and the milliseconds it took.
+pub fn command_until(
+    p: &mut dyn Player,
+    text: &str,
+    re: &regex::Regex,
+    timeout_ms: u64,
+) -> Result<(String, u64)> {
+    let t0 = std::time::Instant::now();
+    let mut waited = 0;
+    loop {
+        p.send(text)?;
+        p.sleep(50);
+        let r = p.reply()?;
+        waited += 50;
+        let ms = waited.max(t0.elapsed().as_millis() as u64);
+        if re.is_match(&r) {
+            return Ok((r, ms));
+        }
+        if ms >= timeout_ms {
+            bail!("`{text}`: no reply matched /{re}/ in {ms} ms, the last: `{r}`");
+        }
+        p.sleep(100);
+        waited += 100;
+    }
+}
+
 /// A frame that stays the same over 100 ms (at most `tries` reads; an
 /// animation returns the last one).
 pub fn settled_frame(p: &mut dyn Player, tries: u32) -> Result<Vec<u16>> {
@@ -326,6 +380,9 @@ pub fn key_step(p: &mut dyn Player, s: &Step) -> Result<()> {
         }
         Step::Release(k) => p.key(*k, false)?,
         Step::Wait(ms) => p.sleep(*ms),
+        Step::Rows(ms) => {
+            expect_rows(p, *ms)?;
+        }
         Step::Shot(_) | Step::Expect(_) => {}
     }
     Ok(())

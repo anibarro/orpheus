@@ -212,7 +212,7 @@ pub fn reference(appearance: &str, j: &Journey) -> Result<Vec<RefShot>> {
                 Item::Step(t, _) | Item::Sim(t) => {
                     sim.run_script(t).with_context(|| what.clone())?;
                 }
-                Item::Dev(_) | Item::Cmd { .. } => {}
+                Item::Dev(_) | Item::Cmd { .. } | Item::Until { .. } => {}
             }
         }
         // As on the player: a long Back, a short one first if a dialog
@@ -418,6 +418,9 @@ pub fn expected(f: &SuiteFile, js: &[&Journey]) -> Result<Expected> {
 /// and the UI redraws in its 1 s loop.
 pub const SHOT_RETRY_MS: u64 = 6000;
 
+/// How long an `until:` line asks again (ms).
+pub const UNTIL_MS: u64 = 10_000;
+
 /// The expected frame `fb` matches best: the first that passes, else the
 /// one with the fewest differing pixels; with the comparison and its diff.
 pub fn best_match<'a>(
@@ -576,6 +579,23 @@ pub fn run_journey(
                 }
                 Item::Step(_, Step::Expect(n)) | Item::Dev(Step::Expect(n)) => {
                     player::expect_screen(p, n, 2000)?;
+                }
+                Item::Step(_, Step::Rows(ms)) | Item::Dev(Step::Rows(ms)) => {
+                    // How long it took is in the report: a wait must not
+                    // hide a player that got slower.
+                    let took = player::expect_rows(p, *ms)?;
+                    r.cmds.push(("list drawn".into(), Ok(format!("after {took} ms"))));
+                }
+                Item::Until { text, want } => {
+                    let re = regex::Regex::new(want)?;
+                    let res = player::command_until(p, text, &re, UNTIL_MS)
+                        .map(|(got, ms)| format!("after {ms} ms: {got}"))
+                        .map_err(|e| format!("{e:#}"));
+                    let failed = res.is_err();
+                    r.cmds.push((text.clone(), res));
+                    if failed {
+                        bail!("stopped after `{text}` failed");
+                    }
                 }
                 Item::Step(_, s) | Item::Dev(s) => player::key_step(p, s)?,
                 Item::Sim(t) => p.mirror(t)?,
@@ -1320,6 +1340,92 @@ mod tests {
             })
             .collect();
         assert!(sets_back(&items, &all).is_empty());
+    }
+
+    /// The simulator as a player whose card answers late: the list is empty
+    /// for the first looks at Files, `status` is idle for the first asks
+    /// after `playdir`.
+    struct Late {
+        p: SimPlayer,
+        frames: u32,
+        asks: u32,
+        idle: bool,
+    }
+
+    impl Player for Late {
+        fn key(&mut self, k: Key, down: bool) -> Result<()> {
+            self.p.key(k, down)
+        }
+        fn sleep(&mut self, ms: u64) {
+            self.p.sleep(ms);
+        }
+        fn send(&mut self, text: &str) -> Result<()> {
+            self.idle = text == "status" && self.asks > 0;
+            if self.idle {
+                self.asks -= 1;
+            }
+            self.p.send(text)
+        }
+        fn reply(&mut self) -> Result<String> {
+            let r = self.p.reply()?;
+            Ok(if self.idle { "idle frames=0 rate=44100 underruns=0 pos=1775 q=1/2".into() } else { r })
+        }
+        fn frame(&mut self) -> Result<Vec<u16>> {
+            let mut f = self.p.frame()?;
+            if self.frames > 0 && self.p.sim.screen() == "Files" {
+                self.frames -= 1;
+                f[14 * 128..].fill(0);
+            }
+            Ok(f)
+        }
+        fn health(&mut self) -> Result<player::Health> {
+            self.p.health()
+        }
+        fn fault(&mut self) -> Result<Option<orpheus_proto::fault::FaultRecord>> {
+            self.p.fault()
+        }
+        fn reboot(&mut self) -> Result<()> {
+            self.p.reboot()
+        }
+        fn reconnect(&mut self) -> Result<()> {
+            self.p.reconnect()
+        }
+        fn mirror(&mut self, cmd: &str) -> Result<()> {
+            self.p.mirror(cmd)
+        }
+    }
+
+    /// 2026-12-31: the second of two suites failed `files` (the menu opened
+    /// over a list the card had not given yet, without the folder's rows)
+    /// and `nowplaying` (`status` asked once, 1.5 s after `playdir ok`: still
+    /// idle). The journeys wait for the state, say how long it took, and
+    /// fail if it never comes.
+    #[test]
+    fn regress_suite_looked_once_at_a_player_still_reading_its_card() {
+        let f = load().unwrap();
+        let masks = MaskFile::load(&suite_dir().join("masks.toml")).unwrap();
+        let homes = home_frames(&f.appearance).unwrap();
+        let out = std::env::temp_dir().join(format!("orpheus-suite-late-{}", std::process::id()));
+        let run = |name: &str, frames, asks| {
+            let j = f.journey.iter().find(|j| j.name == name).unwrap();
+            let exp = expected(&f, &[j]).unwrap();
+            let mut p = Late { p: SimPlayer::one_session(), frames, asks, idle: false };
+            run_journey(&mut p, &f, j, &exp, &masks, &homes, &out)
+        };
+        let took = |r: &JourneyResult, cmd: &str| -> u64 {
+            let t = r.cmds.iter().find(|c| c.0 == cmd).unwrap().1.as_ref().unwrap();
+            t.strip_prefix("after ").unwrap().split(' ').next().unwrap().parse().unwrap()
+        };
+        let r = run("files", 20, 0);
+        assert!(r.pass(), "{r:?}");
+        assert!(took(&r, "list drawn") >= 1900, "{r:?}");
+        let r = run("nowplaying", 0, 15);
+        assert!(r.pass(), "{r:?}");
+        assert!(took(&r, "status") >= 2000, "{r:?}");
+        // A player that never gets there fails.
+        assert!(run("files", u32::MAX, 0).error.unwrap().contains("still empty"));
+        assert!(!run("nowplaying", 0, u32::MAX).pass());
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     /// 2026-12-31: keys sent blind went into the Authenticator, whose vault

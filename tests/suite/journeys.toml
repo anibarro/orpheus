@@ -16,6 +16,10 @@
 #   cmd: TEXT [~ REGEX]  player only: firmware test command; the reply must
 #                        match REGEX within 5 s, else the journey stops
 #                        (later steps rely on it)
+#   until: TEXT ~ REGEX  player only: the command sent again until its reply
+#                        matches (10 s): a state, not a time; how long it
+#                        took is in the report
+#   dev: expect-rows:MS  player only: until a list's first row is drawn
 #
 # A journey's `variants` are states of the player it accepts, each as
 # simulator commands run before it (expected frames `<shot>.<variant>.png`;
@@ -123,7 +127,11 @@ name = "files"
 about = "Files at the card root (listing masked) and its menu"
 card = true
 script = """
-next ok expect-screen:Files wait:300 shot:files
+next ok expect-screen:Files wait:300
+# The list comes from the card: right after an upload it took up to 2 s
+# (2026-12-31), and the menu of an empty list has no folder rows.
+dev: expect-rows:10000
+shot:files
 menu shot:files_menu back
 """
 
@@ -156,9 +164,11 @@ setup = true
 script = """
 cmd: playdir /.orpheus/test/suite/music ~ ^playdir ok
 sim: set:queue=takk
+# Playing, so Music's first row is Now playing (not Shuffle all). A state,
+# not a time: after a restart with a restored song `status` was still idle
+# 1.5 s after `playdir ok` (2026-12-31).
+until: status ~ ^playing frames=[1-9]
 dev: wait:1500
-# Playing, so Music's first row is Now playing (not Shuffle all).
-cmd: status ~ ^playing
 ok expect-screen:Music
 ok expect-screen:NowPlaying wait:300 shot:np
 cmd: status ~ ^playing .*underruns=0\\b

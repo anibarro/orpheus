@@ -189,8 +189,12 @@ of every session. Newest entries first in §3.
   three polls in a row; the controller's supply or clock at a level change
   (`clock::set_level` passes through 24 MHz, where USB does not work,
   U-PWR-5); a marginal high-speed link. **`orpheus-usbinfo`** (`xtask
-  backup-tool`) reads the player's counters and log for that; not yet run.
-  A test without new firmware: Power mode High performance (no changes).
+  backup-tool`) reads the player's counters and log for that.
+  **First run (2026-12-31, 8 minutes)**: one drop, in the menus. No restart,
+  VBUS present, no recovery, DMA error or abort: the player's side saw only
+  bus resets. The core had just gone to 288 MHz (1.3 V). `orpheus-usbinfo
+  --levels` holds and switches the levels (`gov off`, `clock N`: RAM only)
+  and counts the drops at each; not yet run.
 * **Found on the way**: because that event is never sent, the "computer
   connected" question and "When connected" do nothing on the player, so its
   owner cannot choose File transfer there. Not fixed yet.

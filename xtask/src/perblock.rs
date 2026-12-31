@@ -279,7 +279,7 @@ fn read<T: for<'a> Deserialize<'a>>(name: &str) -> Result<T> {
 }
 
 /// What the loops call has a place ([`crate::loops`]).
-fn loops(rules: &Rules, elf: &Path, layout: &Layout) -> Result<Vec<String>> {
+fn loops(rules: &Rules, elf: &Path, layout: &Layout) -> Result<(Vec<String>, crate::loops::Unseen)> {
     let rare: Vec<&str> = rules.rare.iter().map(|r| r.function.as_str()).collect();
     crate::loops::check(elf, layout, &rules.loops, &rules.once, &rare)
 }
@@ -288,7 +288,10 @@ fn loops(rules: &Rules, elf: &Path, layout: &Layout) -> Result<Vec<String>> {
 pub fn check(an: &Analysis, elf: &Path, layout: &Layout) -> Result<Vec<String>> {
     let rules: Rules = read("rules.toml")?;
     let mut out = problems(&rules, &read("counted.toml")?, &functions(an), &layout.clusters);
-    out.extend(loops(&rules, elf, layout)?);
+    let (wrong, unseen) = loops(&rules, elf, layout)?;
+    // With a pass too: it says nothing about these.
+    log(&format!("  loops {unseen}"));
+    out.extend(wrong);
     Ok(out)
 }
 
@@ -409,11 +412,14 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         // Of any image: it needs no map.
         let (r, layout): (Rules, _) =
             (read("rules.toml")?, Layout::load(&elf.with_file_name("layout.json"))?);
-        let e = loops(&r, &elf, &layout)?;
+        let (e, unseen) = loops(&r, &elf, &layout)?;
+        for f in &unseen.futures {
+            log(&format!("  not looked at: {f}"));
+        }
         if !e.is_empty() {
             bail!("{}", e.join("; "));
         }
-        return Ok("what the loops of the sound's code call has a place".into());
+        return Ok(format!("what the loops of the sound's code call has a place; {unseen}"));
     }
     let an = stack::load(&elf, &map)?;
     let layout = Layout::load(&elf.with_file_name("layout.json"))?;

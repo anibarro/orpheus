@@ -9,10 +9,10 @@ Apache-2.0).
 
 ## Is it finished?
 
-No. Music, Files, Now Playing, MIDI files, Pictures, Radio, Bluetooth
-audio, the games, Books and Settings run on the player every day; the
-Recorder, Steps, Stopwatch, the Authenticator, USB Drive and the screen
-reader run there but wait for a person's check of some functions. The
+No. Music, Files, Now Playing, MIDI files, Pictures, Radio, Bluetooth audio, the
+Recorder, the games, Books and Settings were used on the player; Steps, Stopwatch,
+the Authenticator, USB Drive and the screen reader run there but wait for a
+person's check of some functions. The
 [manual's app table](README.md#apps) says which is which. The Sequencer, a
 presentation remote, the USB sound card and tools for the headphone jack are
 built and run in the simulator, not on the player yet. A release, once there is one,
@@ -54,7 +54,7 @@ the card. Delete `/.orpheus/` at any time; the player rebuilds what it needs
 
 MP3, FLAC, WAV, Ogg Vorbis, Opus and Speex, and MIDI files (`.mid`, `.midi`,
 `.kar`, `.rmi`), which the player's own synthesiser plays with its own set of
-instruments. AAC, ALAC, WavPack and Monkey's Audio (APE) are new: the player
+instruments. AAC, ALAC, WavPack and Monkey's Audio (APE) play too: the player
 decodes them exactly as the test tools do, but nobody has listened to them
 there yet.
 

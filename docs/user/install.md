@@ -6,7 +6,8 @@ Edge, Opera, Brave or another Chromium-based browser on a computer. It shows
 which release it offers; without one only an update from a file works there,
 and the files come from building the firmware (`cargo xtask build`).
 
-**Tested so far (2026-12-30):** the backup worked on a real player. First
+<!-- OPEN (0.1.0): tested players, after our boot stages have run. -->
+**Tested so far (2026-12-31):** the backup worked on a real player. First
 install, update and restore from the page ran against a simulated player; their
 steps were tried one by one on one real player.
 
@@ -33,8 +34,10 @@ then *Start the other firmware* or *Reinstall Orpheus*. With the tools:
 
 ## First install
 
-**Orpheus is experimental, and in the worst case the player stays dark until
-its case is opened** ([why](faq.md#will-it-damage-my-player)). Charge the
+A first install replaces the original firmware; the way back is
+[restore](#restore-the-original-firmware), from your backup. **Orpheus is
+experimental and comes without a warranty; in the worst case the player stays
+dark until its case is opened** ([why](faq.md#will-it-damage-my-player)). Charge the
 battery fully and do not unplug before the page says that it is done.
 
 1. **Recovery mode.** The original firmware has no button for it. On a Linux

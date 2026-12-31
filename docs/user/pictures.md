@@ -86,7 +86,6 @@ picture that is not ready, for **Fill** and for full size the viewer says
 
 ## State
 
-The thumbnails, full size, remembered rotation, wallpaper, delete, and the
-slideshow's shuffle and repeat are new: they are in the player's firmware and
-have **not been tried on the player yet** (user check 47 in
-[USER-CHECKS.md](../USER-CHECKS.md)). Animated GIFs show their first frame.
+Thumbnails, full size, rotation, delete and the slideshow were tested on the
+player. **Not yet tried there**: the wallpaper, and pictures while a track is
+loaded (user check 47 in [USER-CHECKS.md](../USER-CHECKS.md)). Animated GIFs show their first frame.

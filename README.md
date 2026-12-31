@@ -6,8 +6,8 @@
 
 A new firmware for the **Yoton YM03** MP3 player, written from scratch in
 Rust on [Embassy](https://embassy.dev). It plays MP3, FLAC, Ogg Vorbis,
-Opus, Speex and WAV with gapless joins and an equaliser, and MIDI files
-through its own synthesiser; sorts folders of thousands of files, builds a
+Opus, Speex, WAV, AAC, Apple Lossless, WavPack and Monkey's Audio with gapless
+joins and an equaliser, and MIDI files through its own synthesiser; sorts folders of thousands of files, builds a
 music library, tunes FM radio, records, shows pictures, reads books, plays
 five games, counts steps and sends music to Bluetooth headphones, on a
 128 × 128 screen with 320 KiB of RAM. A screen reader with its own speech
@@ -19,16 +19,18 @@ voice can read every screen aloud.
   <img src="docs/shots/radio_playing_dark_latin.png" alt="Radio: a station with its frequency and RDS name" width="256">
 </p>
 
-**Status (2026-11-27):** runs every day on the reference player. Music,
-Files, Now Playing, MIDI files, Pictures, Radio, Bluetooth audio, the five
-games, Books and Settings work there, and firmware updates install over
-USB in about 40 s. Recorder, Steps, Stopwatch, the Authenticator, USB
-Drive and the screen reader run on the player but still wait for a
-person's check of some of their functions. The Sequencer (a drum machine)
-is built but runs only in the simulator, hidden from Home for now; the Bluetooth presenter remote, a USB
-sound card and the jack tools are planned. For releases see the
-[changelog](CHANGELOG.md), the [manual](docs/user/README.md) and the
-[detailed log](docs/STATUS.md).
+**Status (2026-12-31):** the first pre-release, 0.1.0, is being prepared.
+Orpheus runs every day on our own player. Music, Files, Pictures, Radio, the
+Recorder, Bluetooth audio, the games, Books and Settings were used there.
+Playlists, playback speed, the newer formats, radio tapes, reading aloud,
+Steps, Stopwatch, the Authenticator, USB Drive and the screen reader passed
+tests on the player, but a person has not judged all of what they do. The
+Sequencer (a drum machine), the presentation remote, the USB sound card and the
+jack tools are built, but switched off in the player's firmware. What works,
+what does not and what was never tried stands in the
+[release notes](CHANGELOG.md); the [verification
+report](docs/verification/report-2026-12.md) has the figures, the
+[log](docs/STATUS.md) every day's work.
 
 ## Try it
 
@@ -45,12 +47,22 @@ cargo run -p orpheus-sim --features window -- --window
 ## Install
 
 **From the browser**, with Chrome, Edge, Opera or Brave: the website's
-[Install page](https://timschmidt.github.io/orpheus/install.html) backs the
-player up, installs Orpheus for the first time, updates it and restores the
-original firmware. It offers the latest release, or says that there is none
-yet. Read it before a first install: Orpheus is experimental, and in the
-worst case the player's case must be opened. The manual has every step, and
-the command line for Linux: [install, update and restore](docs/user/install.md).
+[Install page](https://timschmidt.github.io/orpheus/install.html) does four
+things over the USB cable:
+
+* **Back up** the whole flash chip into a file. This is your way back.
+* **First install**: replaces the maker's firmware with Orpheus.
+* **Update** Orpheus; music and settings stay.
+* **Restore** the maker's firmware from your backup.
+
+It offers the latest release, or says that there is none yet. The first
+install and the restore need the player in recovery mode; for the first one
+you need a Linux computer once.
+
+**Read the page before a first install.** Orpheus is experimental and comes
+without any warranty. In the worst case the player stays dark until its case is
+opened. The manual has every step, and the command line for Linux:
+[install, update and restore](docs/user/install.md).
 
 ## Build
 

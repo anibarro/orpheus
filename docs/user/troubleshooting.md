@@ -64,8 +64,7 @@ works either way.
 ## A file does not play
 
 Orpheus plays MP3, FLAC, WAV, Ogg Vorbis, Opus, Speex and MIDI. It also plays
-AAC/M4A, ALAC, WavPack and APE, which are new (APE "Extra High" and "Insane"
-are refused). WMA does not play. In [Battery saver](power.md) some files are
+AAC/M4A, ALAC, WavPack and APE (APE "Extra High" and "Insane" are refused). WMA does not play. In [Battery saver](power.md) some files are
 too much for the slow processor and stutter or stop: switch Power mode to
 Automatic. "Sample rate too high": too much for the player, skipped
 ([Music](music.md#playing)).
@@ -74,8 +73,13 @@ A heavy MIDI file can sound thinner ([MIDI files](music.md#midi-files)).
 
 ## A recording has gaps
 
-A slow memory card can lose moments of sound. Recording as FLAC could also
-restart the player; that fix is not on the player yet, so use WAV until then.
+A slow memory card can lose moments of sound. Choose the format **WAV ADPCM**
+or another card ([Recorder](recorder.md)).
+
+## New songs are missing in the library
+
+Stop the music, then Settings › Storage › [**Rebuild
+library**](music.md#the-library).
 
 ## Pictures say "Stop playback to view pictures"
 
@@ -95,8 +99,8 @@ Settings › Date & time.
 
 ## Going back to the original firmware
 
-`cargo xtask dev restore vendor --i-have-a-backup` writes the saved copy
-of the original flash back. See [install](install.md#restore-the-original-firmware).
+From the backup you made before the first install, on the Install page:
+[restore](install.md#restore-the-original-firmware).
 
 ## Still stuck?
 

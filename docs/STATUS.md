@@ -97,6 +97,27 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-31 — SYNC-1: trial merge of the original repository, `d72b252e` (worker, no hardware)
+
+12 commits of `timschmidt/orpheus` since `162afc97`: BT-2 (Bluetooth silent
+at playback start, link shown as not connected), FLAC `metadata()` skipped
+once done, long list names scroll in whole font pixels, interrupts masked and
+`dsb` around the ADFU mailbox write, `xtask size --per-app --json`, funding
+file. Conflicts only in this file and in the usage text of `xtask`; both
+sides kept. No change to the card or USB code; throughput not measured.
+
+* **Open, before an install: `stack --check` FAILS**: margin 4,008 B, budget
+  4,096 B (`f5a9cba7`, same container: 4,264 B). No path got deeper (13,656 B
+  both). `wdt::reboot_keep_count` grew by 4 B (`dsb`), the resident image from
+  61,424 to 61,432 B, which costs the stack one 256 B step. 8 B less resident
+  code or `.bss` bring it back. Tried without success: `metadata` out of line,
+  no `yield` in the final loop (2 B), `reboot_after_fault` inlined (larger).
+* Passed: fmt and clippy (both workspaces), host tests 2,485 (goldens
+  included), pagelink, codecs (without the Opus RFC 8251 vectors: host not
+  reachable), fuzz smoke on stable, settings matrix, brand, site, build,
+  size, check-resident, `boot-emu`.
+* **Not run**: everything on a player, cargo-fuzz (no nightly).
+
 ### 2026-12-31 — USB-W2: large writes over the card reader failed on a player (worker; the player's owner ran the tests)
 
 * **Seen on a player** (`0d42d088`, before DEP-1; MacBook Pro, macOS, direct

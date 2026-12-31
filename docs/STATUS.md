@@ -97,6 +97,59 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-31 — DEP-1: Embassy releases of 2026-12-07 (worker, no hardware)
+
+`embassy-time` 0.5.1 → 0.5.2, `embassy-time-driver` 0.2.2 → 0.2.3,
+`embassy-sync` 0.8 → 0.9, `embassy-usb` 0.6 → 0.7, `embassy-usb-driver`
+0.2 → 0.3, in both workspaces, the bring-ups and the fuzz crate.
+`embassy-executor` 0.10.0 and `embassy-futures` 0.1.2 are the latest.
+**Not run on a player.** What changed in Orpheus:
+
+* **USB driver** (`atj2157_hal::usb`; 06 §2.2, §2.6): the control pipe is
+  part of `Bus`; `poll` reports bus events first, then a waiting SETUP. The
+  USB-W1 protections are kept (guard on the SETUP read, overtaken stages
+  given up). New: a control stage is also given up at once when a suspend
+  cuts it off, and an endpoint is enabled and disabled on its own (before:
+  one flag for all, never cleared by "configuration 0").
+* **Speed**: embassy-usb now describes the endpoints for the speed it is
+  told at a reset. Whether `DMCR` already shows high speed when the reset
+  interrupt comes is **not known**; so the first SETUP after a reset checks
+  it and the reset is reported again with the right speed if need be (host
+  model: `the_first_setup_corrects_the_speed_of_the_reset`). At full speed
+  the bulk endpoints are now described with 64 B, before with 512 B, which
+  USB forbids.
+* **Wakers**: embassy-sync's `AtomicWaker` no longer takes a critical
+  section. `audio::PCM_WAKER` and `speech::RT_WAKER` are woken from thread
+  mode and registered by the RT executor above it: preempted inside `wake`,
+  `register` would wake its task again and again and the `wake` never end.
+  All of them use `CriticalSectionWaker`, the old code (and 4 B less each).
+* **Keyboard**: `poll_ms` 4 → 1, so that high speed keeps the bInterval 4
+  (1 ms) tested on the player; full speed goes from 4 ms to 1 ms.
+* **RAM**: the signals, the USB device and its endpoints grew. The three
+  descriptor buffers are now as long as the largest personality needs
+  (512 → 308 B, `descriptor_buffers_hold_every_personality`).
+  `CriticalSectionRawMutex::lock` (60 B, no longer inlined) is resident:
+  paged it was one line more in `games-io` and `synth-render`.
+
+| | before (`162afc97`) | after |
+|---|---|---|
+| resident (budget 61,440 B) | 61,324 B | 61,416 B |
+| `.bss` | 146,792 B | 146,696 B |
+| stack margin (at least 4,096 B) | 4,256 B | 4,264 B |
+| room for code (at least 16,384 B) | 42,467 B | 36,876 B |
+| cluster `usb-msc` | 11,524 B, 12 lines | 11,936 B, 12 lines |
+
+Gate: host tests 2,430 passed, clippy and fmt (both workspaces), brand,
+site, settings matrix, pagelink self-test (emulator), codecs (without the
+Opus RFC 8251 vectors: host not reachable), fuzz smoke on stable, build,
+size, check-resident, stack, wasm. **Not run**: `dev hil smoke` and
+everything else on the player, cargo-fuzz (no nightly).
+
+**Before this goes on a player for daily use**: `dev suite`, `dev
+usb-cancel`, and **`dev msc-bench --check`**: the effect on the card
+reader's throughput is not measured. Look at `lsusb -v` too (bulk 512 B at
+high speed; 64 B behind a full-speed hub). **User check 43**.
+
 ### 2026-11-29 — AU-13b: FM recordings clipped; the FM front end follows the tuner's volume (worker, player)
 
 Brief (lead, main `006087c7`): FM recordings clip (the UI-5e tape: 59–70 %

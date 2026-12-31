@@ -34,7 +34,7 @@ use critical_section::Mutex;
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_sync::waitqueue::AtomicWaker;
+use embassy_sync::waitqueue::CriticalSectionWaker;
 use embassy_time::Timer;
 use orpheus_tts::mix::{self, Gains, MusicMode};
 use orpheus_tts::{Config as TtsConfig, Options, Speaker, Speed, Stop, Voice};
@@ -79,8 +79,9 @@ static PITCH: AtomicI8 = AtomicI8::new(0);
 static GAINS: AtomicU8 = AtomicU8::new(0);
 
 /// The card task is woken (speech to take, a stop) and wakes the speech
-/// task when room comes free.
-pub(crate) static RT_WAKER: AtomicWaker = AtomicWaker::new();
+/// task when room comes free. Not `AtomicWaker`: woken from thread mode,
+/// registered in the RT executor (`audio::PCM_WAKER`).
+pub(crate) static RT_WAKER: CriticalSectionWaker = CriticalSectionWaker::new();
 pub(crate) static RT_WANTED: AtomicBool = AtomicBool::new(false);
 static ROOM_ASKED: AtomicBool = AtomicBool::new(false);
 static ROOM: Signal<CriticalSectionRawMutex, ()> = Signal::new();

@@ -5,10 +5,11 @@ use core::sync::atomic::{AtomicU16, Ordering};
 
 use atj2157_hal::{executor, log, time, usb, wdt};
 use embassy_time::Timer;
-use embassy_usb::{Builder, Config};
+use embassy_usb::{Builder, Config, EndpointOptions};
 use orpheus_proto::devchan::{self as dc, Info};
 use orpheus_proto::{logring, mem};
 use orpheus_usb::devchan::{DevChannel, Target};
+use orpheus_usb::webusb;
 
 const REATTACH: u16 = 0x10;
 static REBOOT: AtomicU16 = AtomicU16::new(0xFFFF);
@@ -636,19 +637,18 @@ pub async fn supervisor() {
     }
 }
 
-/// 128 B each (BOOK-1/2, 2026-11-27: 256 → 128, `.bss` −256 B for the
-/// stack): the largest configuration descriptor of the four personalities
-/// is one interface with two bulk endpoints (≤ 41 B; the developer
-/// channel's is 26 B, `lsusb -v`), the BOS 64 B (WebUSB and MS OS 2.0
-/// capabilities). The MS OS 2.0 set (≈ 190 B) keeps 256.
-static mut CONFIG_DESC: [u8; 128] = [0; 128];
-static mut BOS_DESC: [u8; 128] = [0; 128];
-static mut MSOS_DESC: [u8; 256] = [0; 256];
+/// As long as the largest personality needs (host-tested,
+/// `orpheus_usb::webusb`; 2026-12-31: 512 → 308 B for the RAM embassy-usb
+/// 0.7 and embassy-sync 0.9 take).
+static mut CONFIG_DESC: [u8; webusb::CONFIG_DESC_LEN] = [0; webusb::CONFIG_DESC_LEN];
+static mut BOS_DESC: [u8; webusb::BOS_DESC_LEN] = [0; webusb::BOS_DESC_LEN];
+static mut MSOS_DESC: [u8; webusb::MSOS_DESC_LEN] = [0; webusb::MSOS_DESC_LEN];
 /// 1 KiB: the host moves at most 1 KiB per control transfer (stack room, 2026-11-24).
 static mut CONTROL_BUF: [u8; 1024] = [0; 1024];
 static mut DEVCHAN: DevChannel<Fw> = DevChannel { target: Fw, requests: 0 };
 static mut MSC_CLASS: MscClass = MscClass;
-static mut HID_STATE: embassy_usb::class::hid::State<'static> = embassy_usb::class::hid::State::new();
+static mut HID_STATE: embassy_usb::class::hid::device::State<'static> =
+    embassy_usb::class::hid::device::State::new();
 static mut KBD_REQUESTS: crate::kbd::Requests = crate::kbd::Requests;
 static mut KBD_BUS: crate::kbd::Bus = crate::kbd::Bus;
 /// The personality presented (INFO): 0 developer, 1 card reader, 2
@@ -853,22 +853,35 @@ fn msc_stats_reply() {
 struct BulkIn(usb::EndpointIn);
 struct BulkOut(usb::EndpointOut);
 impl embassy_usb_driver::Endpoint for BulkIn {
-    fn info(&self) -> &embassy_usb_driver::EndpointInfo {
+    fn info(&self) -> embassy_usb_driver::EndpointInfo {
         embassy_usb_driver::Endpoint::info(&self.0)
     }
     async fn wait_enabled(&mut self) {
         embassy_usb_driver::Endpoint::wait_enabled(&mut self.0).await;
     }
+    fn is_enabled(&self) -> bool {
+        embassy_usb_driver::Endpoint::is_enabled(&self.0)
+    }
+    async fn set_stalled(&mut self, stalled: bool) {
+        embassy_usb_driver::Endpoint::set_stalled(&mut self.0, stalled).await;
+    }
+    fn is_stalled(&self) -> bool {
+        embassy_usb_driver::Endpoint::is_stalled(&self.0)
+    }
 }
 impl embassy_usb_driver::EndpointIn for BulkIn {
-    async fn write(&mut self, buf: &[u8]) -> Result<(), embassy_usb_driver::EndpointError> {
-        embassy_usb_driver::EndpointIn::write(&mut self.0, buf).await
+    async fn write_transfer(
+        &mut self,
+        buf: &[u8],
+        needs_zlp: bool,
+    ) -> Result<(), embassy_usb_driver::EndpointError> {
+        embassy_usb_driver::EndpointIn::write_transfer(&mut self.0, buf, needs_zlp).await
     }
 }
 impl orpheus_usb::msc::bot::BulkIn for BulkIn {
     async fn send(&mut self, buf: &[u8]) -> Result<(), embassy_usb_driver::EndpointError> {
         let t0 = time::now_us() as u32;
-        let r = embassy_usb_driver::EndpointIn::write(&mut self.0, buf).await;
+        let r = embassy_usb_driver::EndpointIn::write_transfer(&mut self.0, buf, false).await;
         msc_add(T_IN, N_IN, t0);
         r
     }
@@ -895,18 +908,27 @@ impl orpheus_usb::msc::bot::BulkIn for BulkIn {
     }
 }
 impl embassy_usb_driver::Endpoint for BulkOut {
-    fn info(&self) -> &embassy_usb_driver::EndpointInfo {
+    fn info(&self) -> embassy_usb_driver::EndpointInfo {
         embassy_usb_driver::Endpoint::info(&self.0)
     }
     async fn wait_enabled(&mut self) {
         embassy_usb_driver::Endpoint::wait_enabled(&mut self.0).await;
     }
+    fn is_enabled(&self) -> bool {
+        embassy_usb_driver::Endpoint::is_enabled(&self.0)
+    }
+    async fn set_stalled(&mut self, stalled: bool) {
+        embassy_usb_driver::Endpoint::set_stalled(&mut self.0, stalled).await;
+    }
+    fn is_stalled(&self) -> bool {
+        embassy_usb_driver::Endpoint::is_stalled(&self.0)
+    }
 }
 impl embassy_usb_driver::EndpointOut for BulkOut {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, embassy_usb_driver::EndpointError> {
+    async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, embassy_usb_driver::EndpointError> {
         // The CBW (the transport reads its data with `receive`).
         let t0 = time::now_us() as u32;
-        let r = embassy_usb_driver::EndpointOut::read(&mut self.0, buf).await;
+        let r = embassy_usb_driver::EndpointOut::read_transfer(&mut self.0, buf).await;
         msc_add(T_CBW, N_CBW, t0);
         r
     }
@@ -1073,7 +1095,7 @@ async fn run_dev() -> Personality {
     // the browser installer opens it without a driver. With the developer
     // channel off the device has no interface (charging only; the host
     // still enumerates it, so the USB liveness check sees it answered).
-    let ep = if dev_channel() { orpheus_usb::webusb::dev_interface(&mut b, true) } else { None };
+    let ep = if dev_channel() { webusb::dev_interface(&mut b, true) } else { None };
     let mut dev = b.build();
     let r = embassy_futures::select::select4(
         dev.run(),
@@ -1125,8 +1147,8 @@ async fn run_msc() -> Personality {
         let mut func = b.function(0x08, 0x06, 0x50);
         let mut iface = func.interface();
         let mut alt = iface.alt_setting(0x08, 0x06, 0x50, None);
-        let ep_in = BulkIn(alt.endpoint_bulk_in(None, 512));
-        let ep_out = BulkOut(alt.endpoint_bulk_out(None, 512));
+        let ep_in = BulkIn(alt.endpoint_bulk_in(None, EndpointOptions::new()));
+        let ep_out = BulkOut(alt.endpoint_bulk_out(None, EndpointOptions::new()));
         drop(func);
         let mut dev = b.build();
         card_fast(&mut card).await;
@@ -1250,8 +1272,8 @@ async fn run_image() -> Personality {
         let mut func = b.function(0x08, 0x06, 0x50);
         let mut iface = func.interface();
         let mut alt = iface.alt_setting(0x08, 0x06, 0x50, None);
-        let ep_in = BulkIn(alt.endpoint_bulk_in(None, 512));
-        let ep_out = BulkOut(alt.endpoint_bulk_out(None, 512));
+        let ep_in = BulkIn(alt.endpoint_bulk_in(None, EndpointOptions::new()));
+        let ep_out = BulkOut(alt.endpoint_bulk_out(None, EndpointOptions::new()));
         drop(func);
         let mut dev = b.build();
         card_fast(&mut card).await;
@@ -1327,15 +1349,18 @@ async fn run_image() -> Personality {
 }
 
 /// The keyboard personality: the developer channel's interface and a HID
-/// boot keyboard (1 interrupt IN endpoint, 8-byte reports, 4 ms interval:
-/// bInterval 4 is 4 ms at full speed and 2^3 microframes = 1 ms at high
-/// speed). Back to the developer personality when no computer configures
-/// it within `kbd::CONFIGURE_TIMEOUT`.
+/// boot keyboard (1 interrupt IN endpoint, 8-byte reports, 1 ms interval:
+/// bInterval 4 = 2^3 microframes at high speed, as tested on the player
+/// (U-USB-11), and 1 at full speed; embassy-usb 0.7 encodes the interval
+/// for each speed, 0.6 sent `poll_ms` as it was). Back to the developer
+/// personality when no computer configures it within
+/// `kbd::CONFIGURE_TIMEOUT`.
 async fn run_kbd() -> Personality {
-    use embassy_usb::class::hid::{Config as HidConfig, HidBootProtocol, HidSubclass, HidWriter};
+    use embassy_usb::class::hid::device::{Config as HidConfig, HidWriter};
+    use embassy_usb::class::hid::{HidBootProtocol, HidSubclass};
     let mut b = builder("YM03 keyboard");
     if dev_channel() {
-        orpheus_usb::webusb::dev_interface(&mut b, false);
+        webusb::dev_interface(&mut b, false);
     }
     // SAFETY: as in `builder`: one device at a time; the previous one
     // (and its borrows of these statics) is gone.
@@ -1344,10 +1369,11 @@ async fn run_kbd() -> Personality {
         report_descriptor: &orpheus_hid::descriptor::BOOT_KEYBOARD,
         // SAFETY: as above.
         request_handler: Some(unsafe { &mut *(&raw mut KBD_REQUESTS) }),
-        poll_ms: 4,
+        poll_ms: 1,
         max_packet_size: 8,
         hid_subclass: HidSubclass::Boot,
         hid_boot_protocol: HidBootProtocol::Keyboard,
+        interface_name: None,
     };
     // SAFETY: as above.
     let mut w = HidWriter::<_, 8>::new(&mut b, unsafe { &mut *(&raw mut HID_STATE) }, config);

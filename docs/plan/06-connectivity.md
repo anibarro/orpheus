@@ -63,17 +63,17 @@ HAL implements its driver traits. Mapping:
 | Trait item | Hardware |
 |---|---|
 | `Driver::alloc_endpoint_in/out` | Assign a FIFO (0–3) and endpoint number; record type and max packet size; refuse when FIFOs run out. Bulk IN may claim two FIFOs for double buffering when the personality leaves room |
-| `Driver::start` | Controller bring-up; returns `Bus` and `ControlPipe` |
-| `Bus::poll` | Awaits a `Signal` set by the IRQ 12 handler: reset (re-program endpoint/FIFO maps, as `bus_reset()` in the port), suspend, resume; VBUS polled every 250 ms while waiting (`PowerRemoved` after 0.75 s without; §2.6) |
+| `Driver::start` | Controller bring-up; returns the `Bus`, which also runs the control pipe |
+| `Driver::max_speed` | High; embassy-usb then needs its `high-speed` feature and keeps each endpoint's full-speed packet size too |
+| `Bus::poll` | Awaits the IRQ 12 handler: reset (re-program endpoint/FIFO maps, as `bus_reset()` in the port) with the bus speed, suspend, resume, then a waiting SETUP (`CX_SETUP`: 8 bytes with DMA channel 0); VBUS polled every 250 ms while waiting (`PowerRemoved` after 0.75 s without; §2.6). The reset interrupt may come before the high-speed handshake is over, so the first SETUP after a reset (address 0) checks the speed reported and, if it was wrong, `poll` reports the reset again with the right one |
 | `Bus::enable/disable` | Soft attach/detach (`PHYTMSR` bit 0), PHY suspend, clock gate |
 | `Bus::endpoint_set_stalled/is_stalled` | Bit 11 of the endpoint's max-packet register; pulse bit 12 on clear (toggle reset) |
-| `ControlPipe::setup` | Wait for `CX_SETUP`, read 8 bytes with DMA channel 0 |
-| `ControlPipe::data_in/data_out` | DMA channel 0, chunked to the control max packet size; `first`/`last` flags drive when `CX_DONE` is written |
-| `ControlPipe::accept` | `CX_DONE` |
-| `ControlPipe::reject` | `CX_STALL` |
-| `ControlPipe::accept_set_address` | Write `DAR`, then `CX_DONE` |
-| `EndpointIn::write` | One DMA per call (≤ 64 KiB), await completion; zero-length packet per U-USB-2 |
-| `EndpointOut::read` | Wait for the FIFO's "packet present" interrupt, read the byte count, DMA exactly that many bytes (the vendor method; always correct). Fast path for the storage classes: `read_exact_dma(len)` — one DMA for a known-length data phase |
+| `Bus::control_data_in/out` | DMA channel 0, 64 bytes at a time; `control_data_in` ends with `CX_DONE`. Given up when a newer SETUP, a reset or a suspend cuts the transfer off; the event stays for `poll` |
+| `Bus::control_accept` | `CX_DONE` |
+| `Bus::control_reject` | `CX_STALL` |
+| `Bus::control_accept_set_address` | Write `DAR`, then `CX_DONE` |
+| `EndpointIn::write_transfer` | One DMA per call (≤ 64 KiB), await completion; zero-length packet per U-USB-2 |
+| `EndpointOut::read_transfer` | Wait for the FIFO's "packet present" interrupt, read the byte count, DMA exactly that many bytes (the vendor method; always correct). Fast path for the storage classes: `read_exact_dma(len)` — one DMA for a known-length data phase |
 
 Completion waits are `async`: the DMA status is checked from the IRQ handler
 when U-USB-3 shows a usable interrupt, otherwise from a 1 kHz timer that runs
@@ -81,13 +81,10 @@ only while a transfer is in flight. Buffers handed to the driver must be in
 SRAM0 and word-aligned; the driver bounces through a 512-byte buffer if not
 (log a warning in development builds: a bounce on a data path is a bug).
 
-The table is the intent, written against the released `embassy-usb-driver`
-0.2 traits. Embassy's `main` branch has since changed them (the control pipe
-merged into the bus, transfer-level endpoint methods) and gained in-tree
-mass-storage, MTP and UAC2 classes (docs/research/rust-ecosystem.md §1, §8).
-Pin one Embassy git revision for the workspace, write the driver against that
-revision's traits, and start the storage class from the in-tree one (adding
-the CD-ROM command set) unless it cannot do the zero-copy pump of §2.4.
+Written against the released `embassy-usb-driver` 0.3 (crates.io,
+2026-12-07; before 2026-12-31 against 0.2, whose control pipe was a trait of
+its own). embassy-usb 0.7 also has a mass-storage class; Orpheus keeps its
+own (`orpheus_usb::msc`: the CD-ROM commands and the zero-copy pump of §2.4).
 
 ### 2.3 Personalities
 
@@ -277,6 +274,12 @@ epoch, not on the sticky bit; a failed SETUP read yields before retrying;
 0.75 s and the next `enable` re-initialises the controller completely
 (resets pulsed, init sequence); a SETUP while suspended is reported as a
 resume.
+
+Since embassy-usb 0.7 (`embassy-usb-driver` 0.3, 2026-12-31) there is no
+`setup()` future to drop: `Bus::poll` reports bus events and SETUPs, and
+embassy-usb awaits it alone. The guard stays (the whole device future is
+still dropped at a personality change). A bus event goes before a waiting
+SETUP, and a SETUP read while a reset or suspend arrived is discarded.
 
 **Self-recovery** (`orpheus_usb::liveness`, host-tested; run once a second
 by the firmware's `watchdog` task, which runs whatever the USB task does):
@@ -719,7 +722,8 @@ test session.
   encryption prompts), digits as top-row or keypad usages (setting, for
   layouts where the top row needs Shift), optional Enter. Built in USB-5 /
   OTP-2 (2026-11-24): the keyboard personality (developer channel + HID boot
-  keyboard, 1 interrupt IN endpoint, 8-byte reports, bInterval 4), the
+  keyboard, 1 interrupt IN endpoint, 8-byte reports, every 1 ms: bInterval 4 at high
+  speed, 1 at full speed), the
   computer's layout as a setting (US, UK, German, French; characters behind
   dead keys are refused before anything is typed), a press and an
   all-released report per character 12 ms apart, all keys released on

@@ -272,7 +272,7 @@ symbols = [
     "firmware::audio::Apart<firmware::audio::run_player::*>::poll",
     # At a half boundary.
     "firmware::audio::Room as *>::poll",
-    "embassy_sync::waitqueue::atomic_waker::AtomicWaker>::register",
+    "embassy_sync::waitqueue::critical_section_waker::CriticalSectionWaker>::register",
     "firmware::audio::PcmOut>::after_half",
     # The half wait's poll (out of line at opt-level "z", PG-3).
     "firmware::audio::PcmOut>::half::*",
@@ -386,7 +386,7 @@ symbols = [
     "<atj2157_hal::sd::Sd>::write::{closure#0}", # 507 B, 4 calls from a root
     "<atj2157_hal::sd::Sd>::wait_ready::{closure#0}", # 259 B, 5 calls from a root
     "<embassy_time::timer::Timer as core::future::future::Future>::poll", # 109 B, 5 calls from a root
-    "<embassy_time::timer::Timer>::after", # 107 B, 5 calls from a root
+    "<embassy_time::timer::Timer>::after::<*", # 122 B, 5 calls from a root (generic since embassy-time 0.5.2)
     # PG-3: the write path's busy waits next to it (lines 8-9), not at the
     # end, where they shared physical lines 17-19 with `usb-msc`'s
     # `serve_one`: every card write of the card reader reloaded both.
@@ -822,9 +822,10 @@ symbols = [
     "firmware::usbdev::msc_add",
     "firmware::usbdev::card_done",
     "firmware::usbdev::msc_yield::*",
-    "<atj2157_hal::usb::EndpointOut as embassy_usb_driver::EndpointOut>::read::*",
+    "<atj2157_hal::usb::EndpointOut as embassy_usb_driver::EndpointOut>::read_transfer::*",
+    "atj2157_hal::usb::EndpointOut>::read_packet::*",
     "atj2157_hal::usb::EndpointOut>::read_exact::*",
-    "<atj2157_hal::usb::EndpointIn as embassy_usb_driver::EndpointIn>::write::*",
+    "<atj2157_hal::usb::EndpointIn as embassy_usb_driver::EndpointIn>::write_transfer::*",
     "atj2157_hal::usb::InFlight>::wait::*",
     "<atj2157_hal::usb::InFlight as core::ops::drop::Drop>::drop",
     "atj2157_hal::usb::dma_wait::*",

@@ -360,7 +360,7 @@ that. Added:
 | U-AUD-14 | ~~DAC and ADC running at once at the same rate family (full duplex)~~ **Answered 2026-12-25 [HW]: yes, and at different rates and families too** (20 s each, by the player's crystal, DAC / ADC Hz): 48,001.7 / 48,001.5; 44,099.5 / 44,099.3; 48,001.8 / 16,000.6; 44,099.4 / 48,001.7; 0 FIFO errors. The microphone's sound was not recorded (counters only) | Playback and microphone capture together without glitches | UAC-3 (M16) |
 | U-AUD-15 | Low-frequency and DC behaviour of the direct-drive output: how long a constant level holds (any DC servo or blocking), the swing at maximum PA gain into a light load and into an IR LED pair (~tens of Ω), the output impedance | Measured through the line input with USB disconnected (M13 rig), then with the owner's IR adapter | JACK-0 (M18) |
 | U-AUD-16 | DAC at 96 kHz (U-AUD-2) for IR carriers above 24 kHz (36–40 kHz directly); otherwise the anti-phase stereo method (each LED driven at half the carrier) at 48 kHz | Tone at 19 kHz anti-phase on L/R seen at 38 kHz across the adapter; 96 kHz rate test | JACK-0 (M18) |
-| U-AUD-17 | Does the vendor's `DAC_BIAS` (`+0x30`) `[14:12]` = 4, `[26:24]` = 6 (written at every stream start, B0:0x0D800856) and `PA_CTL` bit 27 (set at the amplifier's enable) change hiss or ticking? Read on the player 2026-11-28 without them: `DAC_BIAS` = `0x9B022544` (fields 2 and 3), `PA_CTL` = `0x000573FF` (bit 27 clear), `DIGCTL` = `0x0008031B` (OSR 64× as the vendor, dither and SDM on), `FIFOCTL` = `0x13` (DMA width bit 7 = 32-bit while the DMA writes 16-bit, as the Rockbox port: it plays, but the FIFO overflows — the ticks; `0x93` since AQ-0b, U-AUD-7) [HW] | `dev cmd 'dac vendor'` / `'dac default'` live during silence and a tone: **user check 40** (listen); then a capture with the M13 rig | AQ-0 / AQ-2 |
+| U-AUD-17 | Does the vendor's `DAC_BIAS` (`+0x30`) `[14:12]` = 4, `[26:24]` = 6 (written at every stream start, B0:0x0D800856) and `PA_CTL` bit 27 (set at the amplifier's enable) change hiss or ticking? Read on the player 2026-11-28 without them: `DAC_BIAS` = `0x9B022544` (fields 2 and 3), `PA_CTL` = `0x000573FF` (bit 27 clear), `DIGCTL` = `0x0008031B` (OSR 64× as the vendor, dither and SDM on), `FIFOCTL` = `0x13` (DMA width bit 7 = 32-bit while the DMA writes 16-bit, as the Rockbox port: it plays, but the FIFO overflows — the ticks; `0x93` since AQ-0b, U-AUD-7) [HW] | `dev cmd 'dac vendor'` / `'dac default'` live during silence and a tone: **user check 40** (listen); then a capture with the M13 rig. Second source, 2026-12-31: the Rockbox port's patches 0007 and 0008 (JoustaGuy, in `timschmidt/yoton-rockbox`) set both as standard and report a constant buzz gone, together with four other changes, so which one did it is not shown (table "Clean hardware audio of the Rockbox port" below) | AQ-0 / AQ-2 |
 
 ### Audio, radio, sensor, Bluetooth
 
@@ -526,6 +526,26 @@ recording), `rec raw` and recordings copied through the card reader
 | Preamp index (`CTL[11:8]`) | Index 8 at 30 kΩ: +12.8 dB over index 0 (datasheet +12); index 10 at 6 kΩ: +14 dB, the analogue stage then clips on a station | `fmgain::PG_DB10` |
 | FIFO words at 32-bit width | The low 14 bits read 0 (`0x1D084000`, `0x659F8000`, …): 18 significant bits at 44.1 kHz | `rec raw` |
 | Front end used since AU-13b | AUX1 30 kΩ, preamp index and digital step from the tuner's volume (UI 12, tuner 5: index 9, digital 1, `CTL` `0x040779FF`, `CH0` `0x180001`, `AUX_CTL` `0xFA00`), followed while recording: peaks −4…−8 dBFS and RMS −14…−18 dBFS over UI volume 1–30, no sample at full scale. The microphone's front end is unchanged (`CTL` `0x04070DAA`, `MIC_MIX_CTL` `0x10C`, `CH0` `0x180028`) | `rec::fm_front_end`, journey `fm_level` |
+
+### Clean hardware audio of the Rockbox port, noted 2026-12-31
+
+At the owner's request, from `timschmidt/yoton-rockbox` (main `326d7b0a`),
+patches 0007 and 0008 by JoustaGuy. They report a constant buzz of the DAC gone
+and more usable volume. Read for the register facts only: the patches are GPL,
+no code is taken (D-1). Nothing here was measured on Orpheus' player.
+
+| Point of the patches | Orpheus |
+|---|---|
+| `DAC_FIFOCTL` bit 7, FIFO width 16 bits like the DMA's | the same since AQ-0b (U-AUD-7); it was the cause of our ticks |
+| Volume by the DAC's own registers `+0x14`/`+0x18`, 0.375 dB a step, soft steps `0x33700`, `0xBF` = 0 dB as the top | the same; the player's top step is 3 dB below |
+| Amplifier gain `PA_CTL[14:12]` = 7; `DIGCTL[3:2]` = 2 (OSR 64×); `PA_ANTIPOP` `0x808` stays set | the same (`DIGCTL` reads so without a write) |
+| `DAC_BIAS` `[14:12]` = 4, `[26:24]` = 6 and `PA_CTL` bit 27, as the vendor | **not set**; test command `dac vendor` (U-AUD-17, user check 40 step 3, not yet listened to) |
+| ADC clock (`CLKEN1` bit 0) and reset bit 0 left alone when only the DAC plays; `CMU+0x80` still written | **both switched on** in `dac::power_up` |
+| Digital volume 0 while nothing plays, a soft step back at the start | **not done**: the volume stays; to be looked at together with pops at the start and the recorder's and radio's paths |
+
+The three points in bold are candidates of AQ-2: one at a time, first by
+listening and by the measuring rig, because the patches changed all of them
+together.
 
 ### Answered on the player by AQ-0b, 2026-11-28
 

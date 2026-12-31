@@ -2985,6 +2985,14 @@ fn lets_go(b: &Blk<'_>, srv: &mut Server) -> bool {
         && srv.let_go()
 }
 
+/// The player told that no file is open. Out of line: rare, and its callers
+/// lie in the full cluster `play-block` (hot.toml).
+#[inline(never)]
+fn at_rest(srv: &Server) {
+    let rest = srv.at_rest();
+    media::player_changed(|p| p.source = rest);
+}
+
 /// The paused loops' wait (codecs, synth): 200 ms, or speech to take (the
 /// screen reader alone while paused, TTS-3), or an `ls` to answer
 /// ([`PAUSED_CMDS`]).
@@ -3909,8 +3917,7 @@ async fn run_player(
     track_clock(0);
     dsp_clock_floor(false);
     STOP.store(false, Ordering::Relaxed);
-    let rest = srv.at_rest();
-    media::player_changed(|p| p.source = rest);
+    at_rest(srv);
     Apart(save_store(vol, srv, arena)).await;
 }
 
@@ -4558,8 +4565,7 @@ async fn player_request(
         Some(o) => Apart(run_player(vol, ring, arena, srv, o)).await,
         None => {
             // Stop, for a paused track whose decoder went.
-            let rest = srv.at_rest();
-            media::player_changed(|p| p.source = rest);
+            at_rest(srv);
             Apart(save_store(vol, srv, arena)).await;
         }
     }

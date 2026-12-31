@@ -252,6 +252,10 @@ function = "firmware::audio::lets_go"
 reason = "while a track is paused, once a pass of the paused loop (200 ms)"
 
 [[rare]]
+function = "firmware::audio::at_rest"
+reason = "once when the player stops or lets its decoder go"
+
+[[rare]]
 function = "orpheus_codec_mp3::parse_heads_behind"
 reason = "once per file, where the Info tag's count ends and the file goes on (files joined with `cat`)"
 

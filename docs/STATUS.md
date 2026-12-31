@@ -178,6 +178,12 @@ of every session. Newest entries first in §3.
   `0x7E0000`, the page's own steps, then the owner saw Orpheus on the screen
   and the player enumerated as `1209:0001` "YM03" at high speed 3 s after it
   left recovery mode.
+* **First update from the web page on a player** (2026-12-31, Chrome 160 on a
+  MacBook, `8bf8dc88` to `0d42d088`, with its owner's yes): written in 59 s
+  without a USB drop, one restart, back after 3.2 s. The page then said
+  "restarted with the previous firmware". **Bug in the page**: it took the
+  first Orpheus it found, which was the old one still saving its state.
+  Fixed (`waitForBuild`): an old build counts only after the player was away.
 * **That player drops off USB when it is moved (loose contact)** (first seen while
   Orpheus ran; Raspberry Pi 500,
   port of the RP1 controller, high speed). 9 drops from 33 s after the start,
@@ -205,7 +211,9 @@ of every session. Newest entries first in §3.
   gently with the cable in, no keys, 45 s: **4**. The player counted 2 bus
   resets a drop, no error, no restart. So a contact: which of cable, player
   socket or Pi port is open (other cable, other port next). The original
-  firmware has not been tried while moving.
+  firmware has not been tried while moving. Same cable on a MacBook,
+  57 s of the same movement: 0 drops, a deliberate unplug recorded. So the
+  Pi's port or the plug's fit in it is the suspect; another Pi port is next.
 * **Found on the way and fixed (host-tested, not yet on a player)**: that
   event was never sent, so the "computer connected" question and "When
   connected" did nothing and File transfer could not be chosen on the

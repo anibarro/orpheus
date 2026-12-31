@@ -53,7 +53,7 @@ if (!existsSync(join(pkg, 'orpheus_install_web_bg.wasm'))) {
 async function suite() {
   const w = await import(pathToFileURL(join(pkg, 'orpheus_install_web.js')));
   await w.default({ module_or_path: readFileSync(join(pkg, 'orpheus_install_web_bg.wasm')) });
-  const { WebUsbTransport } = await import(pathToFileURL(join(ROOT, 'site/install/usb.js')));
+  const { WebUsbTransport, waitForBuild } = await import(pathToFileURL(join(ROOT, 'site/install/usb.js')));
   const { MockUsb } = await import(pathToFileURL(join(ROOT, 'site/install/mockusb.js')));
   const P = { monitor: w.mockPayload('monitor'), norread: w.mockPayload('norread'), norwrite: w.mockPayload('norwrite'), norwrite0: w.mockPayload('norwrite0') };
   const quiet = () => {};
@@ -89,6 +89,25 @@ async function suite() {
     await w.switchSlot(t, P.monitor, P.norread, P.norwrite);
     assert.equal(mock.booted(), 0);
     assert.equal(mock.violations(), 0);
+  });
+
+  // 2026-12-31, the first update of a real player: the page asked before the
+  // player had left USB, got the old build and called the update failed.
+  await test('regress: the old build before the restart is no failure', async () => {
+    const player = { vendorId: 0x1209, productId: 1 };
+    const fast = { ms: 2000, leave: 200, step: 5 };
+    // What the player answers in turn; null: away; the last one stays.
+    const run = (answers) => {
+      let i = 0;
+      const next = () => answers[Math.min(i++, answers.length - 1)];
+      let now;
+      const usb = { getDevices: async () => ((now = next()) ? [player] : []) };
+      return waitForBuild(usb, 'new', async () => { if (now === 'lost') throw new Error('gone'); return now; }, fast);
+    };
+    assert.equal(await run(['old', 'old', 'old', null, null, 'new']), player);
+    assert.equal(await run(['old', 'lost', null, 'old', null, 'new']), player);
+    await assert.rejects(run(['old', null, 'old']), /previous firmware/);
+    await assert.rejects(run(['old']), /did not restart/);
   });
 
   await test('a damaged update file never reaches the player', async () => {

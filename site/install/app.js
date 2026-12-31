@@ -10,7 +10,7 @@
 // tests/web/install.mjs --device.
 
 import init, * as w from './pkg/orpheus_install_web.js';
-import { FILTERS, WebUsbTransport, kindOf, waitFor } from './usb.js';
+import { FILTERS, WebUsbTransport, kindOf, waitFor, waitForBuild } from './usb.js';
 import { MockUsb } from './mockusb.js';
 
 const $ = (id) => document.getElementById(id);
@@ -220,12 +220,15 @@ async function doUpdate(file) {
     say(`Written to slot ${slot === 0 ? 'A' : 'B'} and verified. Restarting…`);
     await w.reboot(t, 0);
     await t.close();
-    await reconnect('orpheus');
-    t = await open();
-    const info = JSON.parse(await w.devInfo(t));
-    if (info.build !== meta.build) {
-      throw new Error('the player restarted with the previous firmware: the new one did not start (see Recovery)');
-    }
+    dev = await waitForBuild(usb, meta.build, async (d) => {
+      const x = await WebUsbTransport.open(d);
+      try {
+        return JSON.parse(await w.devInfo(x)).build;
+      } finally {
+        await x.close();
+      }
+    });
+    await describe();
     say(`Done: Orpheus ${meta.version} is running.`, 'ok');
     return meta.version;
   });

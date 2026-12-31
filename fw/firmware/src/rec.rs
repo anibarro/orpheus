@@ -70,7 +70,7 @@ use orpheus_rec::chain::Chain;
 use orpheus_rec::encoder::MAX_HEADER;
 #[cfg(not(feature = "voice-rec"))]
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES};
-use orpheus_rec::keep::{Job, Keep};
+use orpheus_rec::keep::{Job, Keep, Longest};
 use orpheus_rec::name::{self, Path, Stamp};
 #[cfg(not(feature = "voice-rec"))]
 use orpheus_rec::session::{CHUNK, Config, FILE_MAX, RING_BYTES};
@@ -155,6 +155,9 @@ pub struct Shared {
     /// Write-behind ring fill and highest fill (bytes).
     ring: AtomicU32,
     ring_peak: AtomicU32,
+    /// The writer's longest step of each kind ([`KINDS`]) in the last
+    /// recording ([`Longest`]).
+    slow: [AtomicU32; 5],
     /// Recording time left (s), marks, AGC gain (tenths of a dB, as i32),
     /// the station.
     left_s: AtomicU32,
@@ -200,6 +203,7 @@ pub fn init() {
         lost_frames: AtomicU32::new(0),
         ring: AtomicU32::new(0),
         ring_peak: AtomicU32::new(0),
+        slow: [const { AtomicU32::new(0) }; 5],
         left_s: AtomicU32::new(u32::MAX),
         marks: AtomicU32::new(0),
         agc_db10: AtomicU32::new(0),
@@ -1143,6 +1147,34 @@ async fn small_job(vol: &mut Vol, file: &mut File, keep: &mut Keep, job: Job, h:
     keep.done(job, more);
 }
 
+/// What the writer's steps are ([`Shared::slow`]).
+const KINDS: [&[u8]; 5] = [t!(b"data"), t!(b"header"), t!(b"entry"), t!(b"back"), t!(b"room")];
+
+/// A step of kind `k`, begun at `since`, is over; the file is `at` bytes long.
+#[cfg(not(feature = "voice-rec"))]
+#[inline(never)]
+fn note(k: usize, since: u64, at: u64) {
+    if let Some(a) = shared().slow.get(k) {
+        a.store(Longest(a.load(Relaxed)).with(now_ms().saturating_sub(since), at).0, Relaxed);
+    }
+}
+
+/// Before the capture: the file's room, its entry and the card's table
+/// ([`Keep::before`]).
+#[cfg(not(feature = "voice-rec"))]
+#[inline(never)]
+async fn before(vol: &mut Vol, file: &mut File, keep: &mut Keep) {
+    let t = now_ms();
+    while let Some(job) = keep.before(now_ms() - t) {
+        small_job(vol, file, keep, job, &[]).await;
+        yoton_bsp::card::rest_beside(true).await;
+    }
+    keep.go(now_ms());
+    for a in &shared().slow {
+        a.store(0, Relaxed);
+    }
+}
+
 /// Publish the session's state.
 fn publish<B: AsRef<[i16]> + AsMut<[i16]>, S: AsRef<[u8]> + AsMut<[u8]>>(ss: &Session<B, S>, bps: u32) {
     let st = ss.status();
@@ -1359,6 +1391,10 @@ async fn record(
         chunk: CHUNK,
         max_wait_ms: MAX_WAIT_MS,
     };
+    let bps = s.params.bytes_per_second();
+    let mut keep =
+        Keep::new(bps, card_free, vol.cluster_size(), now_ms()).fixed_header(s.params.format.fixed_header());
+    before(vol, &mut file, &mut keep).await;
     // SAFETY: `session` is an aligned slot in the arena for exactly this
     // type (`carve`); written here, used only by this call, and never
     // dropped (it holds no resources).
@@ -1376,7 +1412,6 @@ async fn record(
     };
     ss.begin(now_ms(), &mut sink);
     shared().ended.store(0, Relaxed);
-    let bps = s.params.bytes_per_second();
     publish_kind(&s);
     shared().fm_khz.store(if s.source == Source::Fm { fm_khz } else { 0 }, Relaxed);
     let f = shared().flags.load(Relaxed);
@@ -1477,7 +1512,6 @@ async fn record(
     let mut turn = Turn::new(s, fm_khz);
     let writer = async {
         let mut h = [0u8; MAX_HEADER];
-        let mut keep = Keep::new(bps, card_free, vol.cluster_size(), now_ms());
         loop {
             let t = now_ms();
             #[cfg(feature = "card-trace")]
@@ -1491,6 +1525,7 @@ async fn record(
                 file.set_position(w.file_at);
                 let ok = vol.write(&mut file, bytes).await.is_ok();
                 cell.borrow_mut().written(ok, now_ms());
+                note(0, t, w.file_at);
                 #[cfg(feature = "card-trace")]
                 m.end("data", w.file_at as u32);
                 // On a card slower than the recording a write is always due.
@@ -1507,7 +1542,8 @@ async fn record(
                 cell.borrow_mut().next_file(free);
                 #[cfg(feature = "card-trace")]
                 m.end("over", 0);
-                keep = Keep::new(bps, free.unwrap_or(0), vol.cluster_size(), now_ms());
+                keep = Keep::new(bps, free.unwrap_or(0), vol.cluster_size(), now_ms())
+                    .fixed_header(s.params.format.fixed_header());
                 continue;
             }
             let (state, drained, soon) = {
@@ -1532,6 +1568,13 @@ async fn record(
                     Job::Room(_) => ts!(b"room"),
                 });
                 small_job(vol, &mut file, &mut keep, job, h.get(..n).unwrap_or(&[])).await;
+                let k = match job {
+                    Job::Header => 1,
+                    Job::Entry => 2,
+                    Job::Back => 3,
+                    Job::Room(_) => 4,
+                };
+                note(k, t, file.size());
                 #[cfg(feature = "card-trace")]
                 m.end(
                     match job {
@@ -2103,7 +2146,14 @@ pub fn status_reply() {
             .u(u64::from(s.ring.load(Relaxed)))
             .s(t!(b" ring_peak="))
             .u(u64::from(s.ring_peak.load(Relaxed)))
-            .s(t!(b" marks="))
+            .s(t!(b" slow"));
+        // KIND:LONGEST ms/how many of 0.1 s and more@KiB of the file.
+        for (a, kind) in s.slow.iter().zip(KINDS) {
+            let l = Longest(a.load(Relaxed));
+            w.s(b",").s(kind).s(b":").u(u64::from(l.ms())).s(b"/").u(u64::from(l.many()));
+            w.s(b"@").u(u64::from(l.kib()));
+        }
+        w.s(t!(b" marks="))
             .u(u64::from(v.marks))
             .s(t!(b" fm="))
             .u(u64::from(v.fm_khz))

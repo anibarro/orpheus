@@ -20,6 +20,11 @@
 
 use crate::reserve::Reserve;
 
+/// Finding room before the capture starts ends after this long, wherever it
+/// is: the user waits for it ([`Keep::before`]). The rest comes between the
+/// writes.
+pub const BEFORE_MS: u64 = 500;
+
 /// From the header to the entry and back.
 pub const EVERY_MS: u64 = 5_000;
 
@@ -49,6 +54,10 @@ pub struct Keep {
     entered: u64,
     /// The header had the last turn.
     header_last: bool,
+    /// The file's format has a header that never changes while it is written.
+    fixed: bool,
+    /// [`Keep::before`] has asked for the entry.
+    begun: bool,
 }
 
 impl Keep {
@@ -65,14 +74,47 @@ impl Keep {
             headed: 0,
             entered: 0,
             header_last: false,
+            fixed: false,
+            begun: false,
         }
+    }
+
+    /// The header is the same until the end (`Format::fixed_header`): it is
+    /// not written again meanwhile.
+    #[must_use]
+    pub fn fixed_header(self, fixed: bool) -> Keep {
+        Keep { fixed, ..self }
+    }
+
+    /// What to do before the capture starts, `ms` after the file was made:
+    /// the room, then the entry and the card's table, so that none of them is
+    /// between the first sound. `None`: go, and [`Keep::go`].
+    pub fn before(&mut self, ms: u64) -> Option<Job> {
+        if self.back {
+            return Some(Job::Back);
+        }
+        if self.begun {
+            return None;
+        }
+        if ms < BEFORE_MS
+            && let Some(len) = self.room.due(0)
+        {
+            return Some(Job::Room(len));
+        }
+        self.begun = true;
+        Some(Job::Entry)
+    }
+
+    /// The capture starts now.
+    pub fn go(&mut self, now_ms: u64) {
+        self.next_ms = now_ms + EVERY_MS;
     }
 
     /// A turn: the one that did not have the last, unless it knows it all
     /// already (paused); both the first time.
     fn turn(&mut self, written: u64) {
-        let (h, e) = (self.headed != written, self.entered != written);
-        let first = self.headed == 0;
+        let (h, e) = (!self.fixed && self.headed != written, self.entered != written);
+        let first = self.entered == 0;
         self.header = h && (first || !e || !self.header_last);
         self.entry = e && (first || !h || self.header_last);
         self.header_last = self.header && !first;
@@ -112,10 +154,46 @@ impl Keep {
     }
 }
 
+/// The longest of the writer's steps of one kind, in one word (the firmware
+/// had 24 B to spare for all five): ms in bits 31–20, how many took
+/// [`Longest::LONG_MS`] and more in 19–14, and how long the file was at the
+/// longest, in 64 KiB, in 13–0. Each stops at its largest value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Longest(pub u32);
+
+impl Longest {
+    pub const LONG_MS: u64 = 100;
+
+    /// One more step: `ms` long, the file `at` bytes.
+    #[must_use]
+    pub fn with(self, ms: u64, at: u64) -> Longest {
+        let many = (self.many() + u32::from(ms >= Self::LONG_MS)).min(0x3F);
+        let ms = ms.min(0xFFF) as u32;
+        let (ms, place) =
+            if ms > self.ms() { (ms, (at >> 16).min(0x3FFF) as u32) } else { (self.ms(), self.0 & 0x3FFF) };
+        Longest(ms << 20 | many << 14 | place)
+    }
+
+    #[must_use]
+    pub fn ms(self) -> u32 {
+        self.0 >> 20
+    }
+
+    #[must_use]
+    pub fn many(self) -> u32 {
+        self.0 >> 14 & 0x3F
+    }
+
+    #[must_use]
+    pub fn kib(self) -> u32 {
+        (self.0 & 0x3FFF) * 64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::vec::Vec;
+    use std::{vec, vec::Vec};
 
     /// The turns of a recording of `s` seconds, paused from `pause` on.
     fn turns(s: u64, pause: u64) -> Vec<(u64, Job)> {
@@ -141,6 +219,45 @@ mod tests {
             turns(26, 99),
             [(5, Header), (5, Entry), (10, Header), (15, Entry), (20, Header), (25, Entry)]
         );
+    }
+
+    #[test]
+    fn the_longest_step_and_how_many() {
+        let l = Longest(0).with(99, 1 << 20).with(1_136, 763_904).with(100, 9 << 20);
+        assert_eq!((l.ms(), l.many(), l.kib()), (1_136, 2, 704));
+        let l = (0..99).fold(l, |l, _| l.with(9_999, u64::MAX));
+        assert_eq!((l.ms(), l.many(), l.kib()), (4_095, 63, 0x3FFF * 64));
+    }
+
+    #[test]
+    fn a_fixed_header_is_left_alone() {
+        let mut k = Keep::new(10_000, 1 << 30, 16 << 10, 0).fixed_header(true);
+        let mut entries = vec![];
+        for ms in (0..26_000).step_by(20) {
+            while let Some(j) = k.next(ms, ms * 10, true) {
+                assert_ne!(j, Job::Header);
+                k.done(j, !matches!(j, Job::Back));
+                if j == Job::Entry {
+                    entries.push(ms / 1000);
+                }
+            }
+        }
+        assert_eq!(entries, [5, 10, 15, 20, 25]);
+    }
+
+    #[test]
+    fn before_the_capture_room_then_the_entry() {
+        for (step_ms, all) in [(1, true), (200, false)] {
+            let mut k = Keep::new(176_400, 1 << 30, 32 << 10, 0);
+            let (mut ms, mut jobs) = (0, vec![]);
+            while let Some(j) = k.before(ms) {
+                k.done(j, matches!(j, Job::Room(_)));
+                jobs.push(j);
+                ms += step_ms;
+            }
+            assert_eq!(jobs[jobs.len() - 2..], [Job::Entry, Job::Back]);
+            assert_eq!(k.next(ms, 0, false).is_none(), all, "{jobs:?}");
+        }
     }
 
     #[test]

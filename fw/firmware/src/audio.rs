@@ -65,7 +65,7 @@ use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::Timer;
 use orpheus_apps::services::StorageRequest;
 use orpheus_audio::chore::{self, Ask, Costs, DecPeak, Piece, Spent, Verdict};
-use orpheus_audio::pcm::{self, Book, Edge, Fed, Feeder, Frames, Look, Reading, Sink};
+use orpheus_audio::pcm::{self, Book, Early, Edge, Fed, Feeder, Frames, Look, Reading, Sink};
 use orpheus_audio::pool::{Beside, PIECE_WORDS, SPARE, Spare, USB_BUFFER, USB_EXTENTS, Use, beside_decoder};
 use orpheus_audio::ring::{Space, Target as Part};
 use orpheus_audio::synth::{SourceKind, Start as PlanStart, plan_start, source_of};
@@ -1311,6 +1311,11 @@ pub fn take_head_min() -> u32 {
 }
 static PCM_WAKER: AtomicWaker = AtomicWaker::new();
 
+/// Frames at the start of the half being played that the writer has taken
+/// for the next lap (`pcm::Book::early`, only at a song's tail; 0: none).
+/// The half interrupt leaves them alone and sets this back to 0.
+static EARLY: AtomicU32 = AtomicU32::new(0);
+
 fn on_dac_dma() {
     let what = dma::clear(DAC_CH);
     // Bit 1: the first half was played; bit 0: the second.
@@ -1322,10 +1327,12 @@ fn on_dac_dma() {
     // writer that comes late leaves silence, not the last lap
     // (`pcm::Edge`). The writer runs only after this interrupt. Speech alone
     // clears for itself (and its tap reads the half back).
+    // Its first frames may be the writer's already (`EARLY`).
     let half = PLAYED.fetch_add(n, Ordering::Relaxed) as usize % 2 * HALF;
+    let early = (EARLY.swap(0, Ordering::Relaxed) as usize).min(HALF);
     if !speech::alone_running() {
         // SAFETY: a half of the PCM ring in SRAM3; the DMA is in the other.
-        unsafe { (PCM_ADDR as *mut u32).add(half).write_bytes(0, HALF) };
+        unsafe { (PCM_ADDR as *mut u32).add(half + early).write_bytes(0, HALF - early) };
     }
     PCM_WAKER.wake();
 }
@@ -1430,7 +1437,13 @@ pub(crate) struct PcmOut {
     idle: u32,
     /// When the last block was written ([`PcmOut::keep_up`]).
     fed: u32,
+    /// Where the block being written ends ([`PcmOut::tail_wait`]).
+    end: u32,
 }
+
+/// [`PcmOut::tail_wait`]: more than a half, so the writer waits for the half
+/// interrupt.
+const FAR: u32 = 2 * HALF as u32;
 
 /// [`PcmOut::cap`]: any speed.
 const NO_CAP: u8 = 0xFF;
@@ -1522,6 +1535,7 @@ impl PcmOut {
             share: pace::Share::new(now),
             idle: 0,
             fed: now,
+            end: 0,
         }
     }
 
@@ -1602,7 +1616,7 @@ impl PcmOut {
     pub(crate) async fn half(&mut self) {
         mark(3);
         let t0 = now32();
-        Room(&self.book).await;
+        Room(&self.book, self.end).await;
         let now = now32();
         // A wait too short to let the UI do anything does not count.
         if now.wrapping_sub(t0) >= 1_000 {
@@ -1640,7 +1654,24 @@ impl PcmOut {
     /// One frame, waiting for room after a finished half (the silence of
     /// `finish` and the alert tone; a block goes through `Out`).
     async fn push(&mut self, frame: u32) {
+        if EARLY.load(Ordering::Relaxed) != 0 {
+            Apart(self.tail_wait(FAR)).await;
+        }
         if self.put(frame) {
+            self.half().await;
+        }
+    }
+
+    /// Before a block of `frames` at a song's tail ([`TAIL`]), and before
+    /// anything written while the writer is in the half being played
+    /// ([`EARLY`]): wait until there is room for all of it (`Book::early`),
+    /// or for the half interrupt where that is not possible.
+    #[cold]
+    async fn tail_wait(&mut self, frames: u32) {
+        // The time stretch and the decimation write another number of frames.
+        let plain = !self.tempo && self.speed() == 100 && self.keep.rate == RATE.load(Ordering::Relaxed);
+        self.end = self.book.abs().wrapping_add(if plain { frames.min(FAR) } else { FAR });
+        if self.running && self.book.full(PLAYED.load(Ordering::Acquire)) {
             self.half().await;
         }
     }
@@ -1687,6 +1718,9 @@ impl PcmOut {
     #[inline(never)]
     fn hush_ring(&mut self) {
         self.edge.hush(&mut self.book, Self::reading(), HUSH_MARGIN, fade_frames(EDGE_MS), &mut RingMem);
+        // What is left to be heard is short of the half being played: its
+        // interrupt silences all of it.
+        EARLY.store(0, Ordering::Relaxed);
     }
 
     /// Frames the DAC has ahead of it: the written halves it has not
@@ -1780,6 +1814,7 @@ impl PcmOut {
     pub(crate) fn stop(&mut self) {
         // SAFETY: channel 5 belongs to this module.
         unsafe { DmaCh::steal(DAC_CH) }.abort();
+        EARLY.store(0, Ordering::Relaxed);
         self.running = false;
         self.book.reset();
         self.edge = Edge::new();
@@ -2187,8 +2222,42 @@ impl<F> Drop for DropApart<F> {
     }
 }
 
+/// The writer may be in the half being played, or is.
+#[inline(always)]
+fn at_tail() -> bool {
+    TAIL.load(Ordering::Relaxed) || EARLY.load(Ordering::Relaxed) != 0
+}
+
+/// [`Room`] at a song's tail: whether the block that ends at `end` fits
+/// behind the DMA in the half it is in; else looked at again when it should.
+#[cold]
+#[inline(never)]
+fn early_room(book: &Book, end: u32, cx: &mut core::task::Context<'_>) -> bool {
+    let r = PcmOut::reading();
+    match book.early(r, end, fade_frames(LATE_MS)) {
+        Early::Half => false,
+        Early::In(n) => {
+            let us = u64::from(n) * 1_000_000 / u64::from(RATE.load(Ordering::Relaxed).max(8_000));
+            // Polled once: the waker is in the time driver's queue. (Were
+            // the time over already, the half interrupt wakes.)
+            let _ = core::pin::Pin::new(&mut Timer::after_micros(us + 20)).poll(cx);
+            false
+        }
+        Early::Now(claim) => {
+            EARLY.store(claim, Ordering::Relaxed);
+            // The half interrupt came since the reading: the half is free
+            // as a whole, and the claim was not for the one that began (the
+            // next interrupt is 32 ms away).
+            if PLAYED.load(Ordering::Acquire) != r.played {
+                EARLY.store(0, Ordering::Relaxed);
+            }
+            true
+        }
+    }
+}
+
 /// The PCM ring has room for a half (or a stop is asked for).
-struct Room<'a>(&'a Book);
+struct Room<'a>(&'a Book, u32);
 
 impl Future for Room<'_> {
     type Output = ();
@@ -2196,7 +2265,10 @@ impl Future for Room<'_> {
     #[inline(never)]
     fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> Poll<()> {
         PCM_WAKER.register(cx.waker());
-        if !self.0.full(PLAYED.load(Ordering::Acquire)) || STOP.load(Ordering::Relaxed) {
+        if !self.0.full(PLAYED.load(Ordering::Acquire))
+            || STOP.load(Ordering::Relaxed)
+            || at_tail() && early_room(self.0, self.1, cx)
+        {
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -3214,6 +3286,9 @@ async fn play_block(
                 return refused(b, srv, TOO_SLOW);
             }
             let (dsp, stereo, ch) = (b.dsp, b.stereo, b.ch);
+            if at_tail() {
+                Apart(out.tail_wait((block.len() / ch.max(1)) as u32)).await;
+            }
             let block = if tempo::wanted(out, &b.stretch) {
                 Apart(tempo::block(out, chain, &mut b.stretch, spare, block, &mut b.frames)).await
             } else {

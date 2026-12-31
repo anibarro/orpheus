@@ -65,6 +65,24 @@ pub struct Look {
     pub stale: u32,
 }
 
+/// How far the writer stays behind the DMA in the half both are in
+/// ([`Book::early`]): the position counts whole bursts (8 words), and the
+/// DAC's FIFO holds 16 more; those are fetched already. What is written there
+/// is fetched a lap later, so the time the writing takes does not matter.
+pub const BEHIND: u32 = 32;
+
+/// Answer of [`Book::early`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Early {
+    /// No: wait for the half interrupt.
+    Half,
+    /// In so many frames, or at the half interrupt.
+    In(u32),
+    /// Yes. The half's first so many frames are the writer's from now on: the
+    /// half interrupt silences only what follows them.
+    Now(u32),
+}
+
 /// The writer's side of the ring and the underruns already counted.
 #[derive(Clone, Copy, Debug)]
 pub struct Book {
@@ -135,6 +153,32 @@ impl Book {
         }
         self.stale_to = Some(last);
         Look { head, stale: n as u32 }
+    }
+
+    /// At a song's tail: may the writer go on in the half the DMA is still
+    /// in (`full`, so it is the half written next, too), behind the DMA?
+    /// `end` is where the block to be written ends ([`Self::abs`]), `fade`
+    /// the frames of silence-bound tail after it ([`Edge::tail`]). Only as a
+    /// whole: up to there the DMA must have passed, by [`BEHIND`] frames.
+    ///
+    /// Without this the writer waits for the half interrupt after every half
+    /// it finishes, and a song that ends there leaves the next one's opening
+    /// one half (32 ms) instead of nearly two.
+    #[must_use]
+    pub fn early(&self, r: Reading, end: u32, fade: u32) -> Early {
+        let rest = end.wrapping_sub(self.abs());
+        if self.written.wrapping_sub(r.played) != 2 || rest > self.half {
+            return Early::Half;
+        }
+        let claim = self.fill + rest + fade;
+        let need = claim + BEHIND;
+        if need > self.half {
+            Early::Half
+        } else if r.at >= need {
+            Early::Now(claim)
+        } else {
+            Early::In(need - r.at)
+        }
     }
 
     /// Take back what the writer wrote more than `margin` frames ahead of
@@ -676,6 +720,280 @@ mod tests {
                     let quiet = d.heard[sound_at..].iter().filter(|&&v| v == 0).count();
                     assert!(quiet as u32 >= late - fade, "{late} {blocks}: {quiet}");
                 }
+            }
+        }
+    }
+
+    /// The firmware's order at a song's tail (`PcmOut::tail_wait`, `Room`,
+    /// `early_room`, `on_dac_dma`), the DMA frame by frame. The interrupt
+    /// comes `late` frames after the half's end. Frames are numbers from 1,
+    /// 0 is silence, so an old one heard again shows.
+    struct Tail {
+        ring: Vec<u32>,
+        /// What the DMA has fetched already, as far as the writer knows:
+        /// nothing may be written within [`BEHIND`] frames behind it or
+        /// where it has not been.
+        frame: u32,
+        played: u32,
+        claim: u32,
+        late: u32,
+        heard: Vec<u32>,
+        b: Book,
+        stale: u32,
+    }
+
+    /// The tail's end after a song (frames of [`Edge::tail`]).
+    const FADE: u32 = 240;
+    const FAR: u32 = 2 * HALF;
+
+    impl Tail {
+        fn new(late: u32) -> Tail {
+            Tail {
+                ring: vec![0; 2 * HALF as usize],
+                frame: 0,
+                played: 0,
+                claim: 0,
+                late,
+                heard: Vec::new(),
+                b: Book::new(HALF),
+                stale: 0,
+            }
+        }
+        fn at(&self) -> Reading {
+            Reading { played: self.played, at: self.frame % HALF }
+        }
+        fn play(&mut self, n: u32) {
+            for _ in 0..n {
+                self.heard.push(self.ring[(self.frame % (2 * HALF)) as usize]);
+                self.frame += 1;
+                if self.frame >= HALF && (self.frame - self.late.min(self.frame)) / HALF > self.played {
+                    let half = (self.played % 2 * HALF) as usize;
+                    self.ring[half + core::mem::take(&mut self.claim) as usize..half + HALF as usize].fill(0);
+                    self.played += 1;
+                }
+            }
+        }
+        /// One frame, the DMA going on by one every `slow` of them.
+        fn put(&mut self, v: u32, slow: u32) {
+            let a = self.b.abs();
+            // The place's last lap has been fetched: with room to spare in
+            // the half the DMA is still in.
+            if let Some(was) = a.checked_sub(2 * HALF) {
+                let spare = if was / HALF == self.frame / HALF { BEHIND } else { 1 };
+                assert!(was + spare <= self.frame, "{was} {}", self.frame);
+            }
+            // And nobody silences it afterwards.
+            assert!(
+                self.b.written - self.played < 2 || a % HALF < self.claim || a < 2 * HALF,
+                "{a}: not the writer's"
+            );
+            self.ring[(a % (2 * HALF)) as usize] = v;
+            self.b.wrote();
+            if slow != 0 && a.is_multiple_of(slow) {
+                self.play(1);
+            }
+        }
+        /// `Room`.
+        fn room(&mut self, end: u32, tail: bool) {
+            while self.b.full(self.played) {
+                let r = self.at();
+                if (tail || self.claim != 0)
+                    && let Early::Now(n) = self.b.early(r, end, FADE)
+                {
+                    self.claim = n;
+                    return;
+                }
+                self.play(1);
+            }
+        }
+        /// `play_block` with a block of the frames `v`, `tail_wait` before it.
+        fn block(&mut self, v: core::ops::Range<u32>, plain: bool, tail: bool, slow: u32) {
+            let mut end = self.b.abs();
+            self.stale += self.b.look(self.at()).stale;
+            if tail || self.claim != 0 {
+                end += if plain { v.len() as u32 } else { FAR };
+                self.room(end, tail);
+            }
+            for k in v {
+                let w = self.b.written;
+                self.put(k, slow);
+                if self.b.written != w {
+                    self.room(end, tail);
+                    self.stale += self.b.boundary(self.at()).stale;
+                }
+            }
+            // `Edge::tail`: only where the DMA has been.
+            let room = (2 * HALF as i32 - self.b.headroom(self.at())).max(0) as u32;
+            for k in 0..FADE.min(room) {
+                let a = self.b.abs() + k;
+                self.ring[(a % (2 * HALF)) as usize] = 0;
+            }
+        }
+        /// A song of `n` frames numbered from `first`, in blocks; the last
+        /// 20,000 are its tail when there is a next song. Returns the
+        /// headroom at its end.
+        fn song(&mut self, first: u32, n: u32, block: u32, plain: bool, next: bool, slow: u32) -> i32 {
+            let mut k = 0;
+            while k < n {
+                let m = block.min(n - k);
+                // The decoder's time.
+                if k > 2 * HALF {
+                    self.play(m / 4);
+                }
+                self.block(first + k..first + k + m, plain, next && n - k < 20_000, slow);
+                k += m;
+            }
+            self.b.headroom(self.at())
+        }
+        /// `PcmOut::finish`.
+        fn finish(&mut self) {
+            let pad = (HALF - self.b.fill) % HALF + 2 * HALF;
+            for _ in 0..pad {
+                if self.claim != 0 {
+                    self.room(self.b.abs() + FAR, false);
+                }
+                let w = self.b.written;
+                self.put(0, 0);
+                if self.b.written != w {
+                    self.room(self.b.abs() + FAR, false);
+                }
+            }
+        }
+        /// Everything heard is `n` frames in their order, then silence.
+        fn heard_all(&self, n: u32, what: &str) {
+            for (i, &v) in self.heard.iter().enumerate() {
+                let want = if (i as u32) < n { i as u32 + 1 } else { 0 };
+                assert_eq!(v, want, "{what}: frame {i} of {n}");
+            }
+            assert!(self.heard.len() as u32 >= n, "{what}");
+        }
+    }
+
+    const BLOCKS: [u32; 7] = [576, 882, 960, 1024, 1152, 2048, 4096];
+    /// DMA frames per written frame, inverted: none (a fast clock), and one
+    /// per 20 and per 3 (144 and 48 MHz with the heaviest sound).
+    const SLOW: [u32; 3] = [0, 20, 3];
+    /// The half interrupt at once, 1 ms and 5 ms late (a NOR erase).
+    const LATE: [u32; 3] = [0, 48, 240];
+
+    /// 2026-12-31: every gapless join began with one half of the ring (about
+    /// 1,400 frames, 29 ms) when the song before ended at a half's end, as
+    /// songs of 12 s at 48 kHz do: the writer waited for the half interrupt
+    /// before it looked whether there was more to write. AAC and ALAC, which
+    /// open in 16 to 58 ms, lost sound in 3 of 5 joins. For every length:
+    /// nearly the whole ring, all frames once and in order through the join.
+    #[test]
+    fn regress_a_join_began_with_half_the_ring() {
+        let mut old_least = i32::MAX;
+        // Every length with some block size, clock and delay of the
+        // interrupt; every 64th with all of them.
+        let all = BLOCKS.len() * SLOW.len() * LATE.len();
+        for rest in 0..HALF {
+            let some = [0usize, 1, 2].map(|i| rest as usize * 5 + i * 23);
+            for k in (0..all).filter(|k| rest % 64 == 0 || some.iter().any(|s| s % all == *k)) {
+                let (block, slow) = (BLOCKS[k % 7], SLOW[k / 7 % 3]);
+                let late = LATE[k / 21];
+                let n = 16 * HALF + rest;
+                let what = std::format!("{n} in {block}, slow {slow}, late {late}");
+                let mut t = Tail::new(late);
+                let head = t.song(1, n, block, true, true, slow);
+                assert!(head >= if slow == 3 { 2_370 } else { 2_700 } - late as i32, "{what}: {head}");
+                // The next one opens for 50 ms (at 48 MHz for a little less
+                // than there is), its blocks follow.
+                t.play(2_400.min(head as u32 - 100));
+                t.song(n + 1, 5 * HALF, BLOCKS[(k + 3) % BLOCKS.len()], true, false, slow);
+                t.finish();
+                assert_eq!(t.stale, 0, "{what}");
+                t.heard_all(n + 5 * HALF, &what);
+                if late == 0 {
+                    old_least = old_least.min(Tail::new(late).song(1, n, block, true, false, slow));
+                }
+            }
+        }
+        assert!(old_least <= HALF as i32, "the old way: {old_least}");
+    }
+
+    /// The list ends after all, the next song has another rate, or a faded
+    /// pause plays out: silence up to the end, nothing old.
+    #[test]
+    fn a_tail_that_ends_there_is_followed_by_silence() {
+        for rest in 0..HALF {
+            for late in LATE {
+                let block = BLOCKS[rest as usize % BLOCKS.len()];
+                let n = 16 * HALF + rest;
+                let mut t = Tail::new(late);
+                t.song(1, n, block, true, true, 0);
+                t.finish();
+                t.heard_all(n, &std::format!("{n} in {block}, late {late}"));
+            }
+        }
+    }
+
+    /// The time stretch and the decimation write other numbers of frames
+    /// than the block has: the old way, whatever the tail; also when that
+    /// begins in the middle of the tail, behind a claim.
+    #[test]
+    fn a_tail_at_another_speed_waits_for_the_interrupt() {
+        for rest in (0..HALF).step_by(7) {
+            for late in LATE {
+                let block = BLOCKS[rest as usize % BLOCKS.len()];
+                let n = 16 * HALF + rest;
+                let what = std::format!("{n} in {block}, late {late}");
+                let mut t = Tail::new(late);
+                t.song(1, n, block, false, true, 0);
+                assert_eq!(t.claim, 0);
+                let from = n + 1;
+                t.song(from, n, block, true, true, 0);
+                t.song(from + n, n, block, false, true, 0);
+                t.finish();
+                t.heard_all(3 * n, &what);
+            }
+        }
+    }
+
+    /// A skip, a stop or a seek back in the tail ([`Edge::hush`]): the sound
+    /// fades and silence follows for a whole lap, whatever was claimed. The
+    /// claim is given back after the fade (`PcmOut::hush_ring`): with the
+    /// interrupt late, what lies there would sound again.
+    #[test]
+    fn a_tail_cut_short_leaves_nothing_old() {
+        for rest in (0..HALF).step_by(5) {
+            for late in LATE {
+                let block = BLOCKS[rest as usize % BLOCKS.len()];
+                let mut t = Tail::new(late);
+                t.song(1, 16 * HALF + rest, block, true, true, 0);
+                t.play(rest % 200);
+                let mut d = Dac { ring: t.ring.clone(), frame: 0, heard: Vec::new() };
+                let r = t.at();
+                Edge::new().hush(&mut t.b, r, 256, FADE, &mut d);
+                t.ring = d.ring;
+                t.claim = 0;
+                let left = t.b.headroom(t.at()) as u32;
+                let from = t.heard.len() + left as usize;
+                t.play(left + 2 * HALF);
+                assert!(t.heard[from..].iter().all(|&v| v == 0), "{rest} {late}");
+            }
+        }
+    }
+
+    /// The next song's opening takes longer than the whole ring: the tail's
+    /// end, then silence, the loss counted, and the song from its start on.
+    #[test]
+    fn a_tail_whose_next_song_comes_too_late() {
+        for rest in (0..HALF).step_by(11) {
+            for late in LATE {
+                let n = 16 * HALF + rest;
+                let mut t = Tail::new(late);
+                let head = t.song(1, n, 1024, true, true, 0) as u32;
+                // (While the interrupt is late a look sees one half too much.)
+                let mut stale = 0;
+                for _ in 0..head + 700 {
+                    t.play(1);
+                    let r = t.at();
+                    stale += t.b.look(r).stale;
+                }
+                assert!(t.heard[n as usize..].iter().all(|&v| v == 0), "{rest} {late}");
+                assert!(stale > 0, "{rest} {late}");
             }
         }
     }

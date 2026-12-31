@@ -69,6 +69,58 @@ fn installed() -> (MockPlayer, Vec<u8>, Vec<u8>) {
     (d.t, bk, fw)
 }
 
+/// BOOT-1, 2026-12-30: `install-stage2` programmed its sector from the
+/// bottom up, the magic in the first page of stage 2. A reset before the last
+/// page left a stage 2 that the companion's stage 1 starts (it checks the
+/// magic only), without the code behind it: a player that hangs at every
+/// start, and no way into recovery.
+#[test]
+fn regress_a_cut_while_stage2_is_replaced_never_leaves_a_half_that_starts() {
+    let (b, at) = (blobs(), dual::STAGE2 as usize);
+    let p = payloads(&b);
+    let mut old = orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes().to_vec();
+    old.resize(1000, 0x24);
+    let old = bootrec::seal_stage2(&old).unwrap().to_vec();
+    let new = mock::stage2();
+    let run = |cut: Option<usize>, seed: u8| {
+        let mut m = MockPlayer::stock(seed);
+        m.nor.data[at..at + 0x400].copy_from_slice(&old);
+        m.nor.data[STAGE2_SECTOR as usize..at].fill(0x21);
+        let before = m.chip();
+        let mut sector = before[STAGE2_SECTOR as usize..][..SECTOR as usize].to_vec();
+        sector[0x400..0x800].copy_from_slice(&new);
+        m.nor.ops = 0;
+        m.nor.cut_after = cut;
+        let mut d = Link::new(m);
+        let r = block_on(write_stage2(&mut d, &p, &sector));
+        assert_eq!(r.is_ok(), cut.is_none(), "{cut:?}");
+        let now = d.t.chip();
+        let (s, e) = (STAGE2_SECTOR as usize, (STAGE2_SECTOR + SECTOR) as usize);
+        assert!(now[..s] == before[..s] && now[e..] == before[e..] && d.t.violations == 0);
+        let two = &now[at..at + 0x400];
+        let magic = two[..4] == orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes();
+        assert!(!magic || two == old || two == new, "cut {cut:?}: a half with the magic");
+        if cut.is_some() {
+            // The same command finishes it.
+            d.t.nor.power_on();
+            d.t.ymon = false;
+            block_on(write_stage2(&mut d, &p, &sector)).unwrap();
+        }
+        assert!(d.t.chip()[s..e] == sector[..]);
+        d.t.nor.ops
+    };
+    let ops = run(None, 3);
+    assert!(ops > 5, "{ops}");
+    for cut in 0..ops {
+        for seed in 1..4 {
+            run(Some(cut), seed);
+        }
+    }
+    let mut d = Link::new(MockPlayer::stock(3));
+    assert!(block_on(write_stage2(&mut d, &p, &[0xFF; 0x1000])).is_err());
+    assert_eq!(d.t.nor.ops, 0);
+}
+
 #[test]
 fn first_install_from_stock() {
     let (mut m, bk, fw) = installed();

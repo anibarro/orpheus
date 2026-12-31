@@ -373,13 +373,16 @@ fn stage2_sector(cur: &[u8], stage2: &[u8]) -> Result<Vec<u8>> {
 pub fn cmd_install_stage2(_args: &mut Args) -> Result<String> {
     let img = crate::build::stage2()?;
     backup_verify()?;
+    let (ymon, nordump, norprog) = payloads_from_disk()?;
+    let p = nor_payloads(&ymon, &nordump, &norprog);
     let mut d = to_ymon()?;
     let (cur, _) = nor::read(&mut d, dual::BOOT_SECTOR, 0x1000)?;
     let sector = stage2_sector(&cur, &img)?;
     let old_s2 = &cur[0x400..0x800];
     std::fs::write(crate::util::root().join("local/stage2-previous.bin"), old_s2)
         .context("save old stage 2")?;
-    nor::write(&mut d, dual::BOOT_SECTOR, &sector, &mut |s| log(s))?;
+    orpheus_host::transport::block_on(orpheus_host::flows::write_stage2(&mut d.link, &p, &sector))
+        .context("stage 2 may be missing: keep the player connected and run the same command again")?;
     Ok(format!(
         "stage 2 ({} bytes) installed at 0x7DF400; previous one saved in local/stage2-previous.bin",
         img.len()

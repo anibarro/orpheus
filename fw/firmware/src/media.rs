@@ -1154,7 +1154,7 @@ pub struct Server {
     /// player state, `audio::save_store`).
     pub queue_dirty: bool,
     /// The listing waits for its index ([`Server::unshown`]).
-    unshown: Option<DirCursor>,
+    unshown: bool,
     /// Changes with the queue or its order.
     qgen: u32,
     /// A request for the idle loop (card hand-over).
@@ -1210,7 +1210,7 @@ impl Server {
             qlen: 0,
             queue_id: 0,
             queue_dirty: false,
-            unshown: None,
+            unshown: false,
             qgen: 0,
             pending: None,
             pending_play: None,
@@ -1565,7 +1565,7 @@ impl Server {
             if n <= INLINE_MAX {
                 // Idle and small: the caller builds the index before the
                 // listing shows (`audio::build_small`).
-                self.unshown = Some(start);
+                self.unshown = true;
                 return;
             }
         }
@@ -1577,7 +1577,7 @@ impl Server {
 
     /// The listing in on-disk order, its first window read already.
     fn show_unsorted(&mut self) {
-        self.unshown = None;
+        self.unshown = false;
         let (dir, lgen, n) = (self.dir, self.lgen, self.count);
         critical_section::with(|cs| {
             let mut w = BROWSE.borrow(cs).borrow_mut();
@@ -1594,22 +1594,31 @@ impl Server {
     /// built first ([`Server::browse`]).
     #[must_use]
     pub fn unshown(&self) -> bool {
-        self.unshown.is_some()
+        self.unshown
     }
 
     /// Its build failed or was cut short: the listing shows as it is, and
-    /// the index is built in the background.
-    pub fn show_unshown(&mut self) {
-        if let Some(start) = self.unshown {
+    /// the index is built in the background (if the folder at `start` could
+    /// be read).
+    pub fn show_unshown(&mut self, start: Option<DirCursor>) {
+        if self.unshown {
             self.show_unsorted();
-            self.want_build(start, Spec::from(self.filter));
+            if let Some(start) = start {
+                self.want_build(start, Spec::from(self.filter));
+            }
         }
     }
 
-    /// That build: its file, the folder's start and the builder.
-    pub fn small_build<'s>(&self, scratch: &'s mut [u8]) -> Option<(FileName, DirCursor, Builder<'s>)> {
-        let (start, spec) = (self.unshown?, Spec::from(self.filter));
-        Some((FileName::index(self.dircl, spec), start, Builder::new(scratch, self.dircl, spec, 0)?))
+    /// That folder's start. (Looked up again: in the server it would be 40
+    /// bytes of resident memory.)
+    pub async fn small_start(&self, vol: &mut Vol, e: &mut DirEntry) -> Option<DirCursor> {
+        Self::cursor(vol, self.entry, e).await
+    }
+
+    /// That build: its file and the builder.
+    pub fn small_build<'s>(&self, scratch: &'s mut [u8]) -> Option<(FileName, Builder<'s>)> {
+        let spec = Spec::from(self.filter);
+        Some((FileName::index(self.dircl, spec), Builder::new(scratch, self.dircl, spec, 0)?))
     }
 
     /// It is done.
@@ -1626,7 +1635,7 @@ impl Server {
     /// The listing just opened or sorted, from its index: around the
     /// focused file, which is looked for in pieces with rests between.
     async fn show_index(&mut self, vol: &mut Vol, ix: Index, e: &mut DirEntry) {
-        self.unshown = None;
+        self.unshown = false;
         let focus = critical_section::with(|cs| FOCUS.borrow(cs).get()).filter(|f| f.dir == self.dircl);
         let (mut at, mut first, mut from) = (None, None, 0);
         while let Some(f) = focus

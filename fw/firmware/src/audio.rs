@@ -4467,7 +4467,10 @@ async fn build_small(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
     // In this future, not on the stack (840 bytes).
     let mut e = DirEntry::new();
     let mut done = None;
-    if let Some((f, start, mut b)) = srv.small_build(media::index_scratch(arena)) {
+    let start = srv.small_start(vol, &mut e).await;
+    if let Some(start) = start
+        && let Some((f, mut b)) = srv.small_build(media::index_scratch(arena))
+    {
         orpheus_index::card::make_dirs(vol, f, None).await;
         let mut cur = start;
         while !work_waiting() || now32().wrapping_sub(from) < UNSHOWN_US {
@@ -4492,7 +4495,7 @@ async fn build_small(vol: &mut Volume<'static, Card>, srv: &mut Server, arena: &
     .await;
     match done {
         Some(ix) => srv.small_done(vol, ix, &mut e).await,
-        None => srv.show_unshown(),
+        None => srv.show_unshown(start),
     }
 }
 

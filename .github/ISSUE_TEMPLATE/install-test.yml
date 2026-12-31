@@ -1,0 +1,60 @@
+name: First install test
+description: You tried a first install and the way back on your own player (docs/dev/test-install.md).
+labels: ["install-test"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. The steps are in [Test a first install](https://github.com/timschmidt/orpheus/blob/main/docs/dev/test-install.md).
+        **Never attach the backup file or parts of it**: it holds your player's own data. Please leave out names, addresses and serial numbers.
+  - type: checkboxes
+    id: steps
+    attributes:
+      label: Which steps went as expected
+      options:
+        - label: 1. Memory test
+        - label: 2. Recovery mode from the original firmware
+        - label: 3. Backup, and the saved file read again
+        - label: 4. First install, Orpheus started
+        - label: 5. Started from power-off three times, once after an hour
+        - label: 6. Restore
+        - label: 7. The original firmware starts from power-off and plays
+  - type: textarea
+    id: other
+    attributes:
+      label: What was different
+      description: The step, the page's or program's text word for word, and what the screen showed. "Nothing" is a good answer.
+    validations:
+      required: true
+  - type: dropdown
+    id: now
+    attributes:
+      label: The player now
+      options:
+        - Runs its original firmware
+        - Runs Orpheus
+        - In recovery mode
+        - Stays dark
+    validations:
+      required: true
+  - type: input
+    id: release
+    attributes:
+      label: Release
+      description: As the Install page shows it, for example 0.1.0+1a2b3c4d.
+    validations:
+      required: true
+  - type: input
+    id: computer
+    attributes:
+      label: Browser and computer
+      placeholder: Chrome 143 on Windows 11; Raspberry Pi 4 for steps 1 and 2
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Private data
+      options:
+        - label: No backup file and nothing of its content is attached.
+          required: true

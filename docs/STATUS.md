@@ -184,6 +184,8 @@ of every session. Newest entries first in §3.
   "restarted with the previous firmware". **Bug in the page**: it took the
   first Orpheus it found, which was the old one still saving its state.
   Fixed (`waitForBuild`): an old build counts only after the player was away.
+  The page's own reading afterwards: build `54634b6cd26d`, the new one, and
+  the owner saw the "computer connected" question. **The update passed.**
 * **That player drops off USB when it is moved (loose contact)** (first seen while
   Orpheus ran; Raspberry Pi 500,
   port of the RP1 controller, high speed). 9 drops from 33 s after the start,
@@ -214,7 +216,7 @@ of every session. Newest entries first in §3.
   firmware has not been tried while moving. Same cable on a MacBook,
   57 s of the same movement: 0 drops, a deliberate unplug recorded. So the
   Pi's port or the plug's fit in it is the suspect; another Pi port is next.
-* **Found on the way and fixed (host-tested, not yet on a player)**: that
+* **Found on the way and fixed (the question seen on a player 2026-12-31; File transfer not yet)**: that
   event was never sent, so the "computer connected" question and "When
   connected" did nothing and File transfer could not be chosen on the
   player. `orpheus_usb::connect` (new) announces a computer (SETUP packets

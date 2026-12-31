@@ -10,9 +10,9 @@ the steps you confirm, nor the data the original firmware keeps at its
 end. Not sure? [Try the installer on a simulated player](install.html?demo)
 first.
 
-**State on 2026-12-30:** the backup and the first install on this page have
-worked on one real player that had its original firmware. The restore and
-the update from this page have run against a simulated player only. No
+**State on 2026-12-31:** the backup, the first install and an update from
+this page have worked on one real player that had its original firmware.
+The restore has run against a simulated player only. No
 release has been published, so there is nothing to install from here yet:
 an update needs an `.ofw` file you built yourself.
 

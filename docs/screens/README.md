@@ -21,7 +21,7 @@ the tests compare with what the code draws. Made again with
 | [Music](music.md) | 33 | 98 |
 | [Now playing](now-playing.md) | 17 | 102 |
 | [Pictures](pictures.md) | 35 | 71 |
-| [Radio](radio.md) | 30 | 138 |
+| [Radio](radio.md) | 32 | 142 |
 | [Recorder](recorder.md) | 24 | 146 |
 | [Remote](remote.md) | 29 | 105 |
 | [Sequencer](sequencer.md) | 39 | 82 |

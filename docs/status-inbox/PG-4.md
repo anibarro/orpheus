@@ -343,6 +343,41 @@ On `b0169fb2`. Description: 02 §3.8 "The link step", 07 §2 `same-bytes`.
   common pages free; with `usb-audio` 37,174 B and four.
 * Not run on a player.
 
+## More cold code, and which features fit together (2026-12-31)
+
+On `4423a222`. More rare code of the card task and the settings store is in
+`[cold]` (`resident.toml`): room for code 50,124 -> 70,812 B, common pages
+free 6 -> 8. Some of it runs beside NOR writes. No page can be loaded while
+the NOR is busy, wherever the caller lies: the whole busy time is inside
+`atj2157_hal::nor` with interrupts masked, that module is a residency root
+(`check-resident` follows it), and `the_nor_driver_is_a_residency_root` holds
+both.
+
+Every row is a build with the default features and those named. Limits: room
+32,768 B, 4 pages, resident 61,440 B less 500 B, slot 2,027,520 B, stack
+margin 4,096 B (nowhere near).
+
+| Features | Room for code | Pages free | Resident | Slot | Fits |
+|---|---|---|---|---|---|
+| default | 70,812 B | 8 | 60,424 B | 1,892,352 B | yes |
+| `remote` | 66,566 B | 8 | 60,588 B | 1,908,736 B | yes |
+| `otp-entry` | 68,322 B | 8 | 60,456 B | 1,900,544 B | yes |
+| `game-sound` | 68,368 B | 8 | 60,584 B | 1,892,352 B | room yes; beside the synth 23 lines of 18, five functions without a place |
+| `seq` | 51,448 B | 6 | 60,712 B | 1,974,272 B | yes |
+| `usb-audio` | 58,304 B | 7 | 60,728 B | 1,925,120 B | yes; `run_uac` does not load the overlay yet |
+| `meas` (a tool) | 55,704 B | 6 | 60,464 B | 1,908,736 B | yes |
+| `voice-rec` | 53,246 B | 6 | 61,096 B | 1,908,736 B | resident 156 B over; Speex's per-block functions are not counted yet |
+| `jack` | 42,624 B | 5 | 61,016 B | 1,941,504 B | resident 76 B over; one `bindex` step 74 loads of 70 |
+| `ir` (with `jack`) | 35,554 B | 4 | 61,200 B | 1,982,464 B | resident 260 B over |
+| `ir`, `remote`, `otp-entry` | 29,142 B | 3 | 61,380 B | 2,023,424 B | no: room, pages, resident |
+| ... and `game-sound` | 26,568 B | 3 | 61,540 B | 2,027,520 B | no |
+| ... and `voice-rec` | 11,516 B | 1 | 62,052 B | 2,043,904 B | no |
+| ... and `seq` | - | - | - | - | does not link: `idle-home` 12 B over its lines |
+| ... and `usb-audio` | - | - | - | - | does not link: `idle-home` 268 B over |
+| ... and `seq`, `game-sound` | - | - | - | - | larger than a slot |
+
+All of them together do not compile on this tree (settings keys).
+
 ## Per codec
 
 No decoder code is in a bank, cold parts included: MP3, FLAC, WAV, Vorbis,

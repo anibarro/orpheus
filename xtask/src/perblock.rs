@@ -658,6 +658,28 @@ mod tests {
         assert!(problems(&r, &c, &f(36), &hot)[0].contains("runs with dps, which"));
     }
 
+    /// 2026-12-31, found in the disassembly: `log_due`, asked after every
+    /// block, was in no cluster and on line 31 with `play_file`'s loop, two
+    /// line loads a block, 172 to 375 blocks a second. It was not in the list
+    /// of what a block runs, so nothing failed.
+    #[test]
+    fn regress_the_question_for_a_log_had_no_place() {
+        let rules: toml::Table = toml::from_str(include_str!("../../tests/per-block/rules.toml")).unwrap();
+        let hot: toml::Table = toml::from_str(include_str!("../../hot.toml")).unwrap();
+        let has = |t: &toml::Table, list: &str, name: &str, of: &str| {
+            t[list].as_array().unwrap().iter().any(|e| {
+                e["name"].as_str() == Some(name)
+                    && e[of]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|s| s.as_str() == Some("firmware::audio::log_due"))
+            })
+        };
+        assert!(has(&rules, "player", "playback", "functions"), "it is not counted");
+        assert!(has(&hot, "cluster", "play-pcm", "symbols"), "it has no place");
+    }
+
     /// A function split off a counted one, or new in it, is not in the
     /// lists: an error until it is counted or given a reason.
     #[test]

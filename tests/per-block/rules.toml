@@ -203,6 +203,7 @@ functions = [
     "firmware::audio::decode_timed",
     "firmware::audio::after_block",
     "firmware::audio::chore_due",
+    "firmware::audio::log_due",
     "firmware::audio::reader_check",
     "firmware::audio::note_as",
     "firmware::audio::books_due",

@@ -387,6 +387,7 @@ pub fn exercise<D: BlockDevice>(
                     }
                     bytes += total;
                     near_as_read(vol, &e, &mut buf).await?;
+                    stream_as_read(vol, &e, &mut buf).await?;
                 }
             }
         }
@@ -448,6 +449,51 @@ pub async fn near_as_read<D: BlockDevice>(
             f.set_position(at);
             let k = vol.read_exact_or_eof(&mut f, buf).await?;
             assert!(k == m && buf[..k] == want[..m], "the run claims too much at {at}");
+        }
+    }
+    Ok(())
+}
+
+/// The file `e` read as a stream beside music is ([`crate::Volume::known`],
+/// [`crate::Volume::find_on`]) and by [`crate::Volume::read`], up to 1 MiB:
+/// the same bytes. (On a damaged chain `read` may refuse earlier: it looks
+/// further ahead.)
+///
+/// # Panics
+/// If they differ.
+pub async fn stream_as_read<D: BlockDevice>(
+    vol: &mut crate::Volume<'_, D>,
+    e: &crate::DirEntry,
+    buf: &mut [u8],
+) -> Result<(), crate::Error<D::Error>> {
+    let (mut plain, mut f) = (vol.open_entry(e)?, vol.open_entry(e)?);
+    let mut want = std::vec![0u8; buf.len()];
+    while f.position() < 1 << 20 {
+        let k = vol.read(&mut plain, &mut want).await;
+        let mut got = 0;
+        while got < buf.len() {
+            let mut n = vol.known(&f, buf.len() - got);
+            if n < buf.len() - got {
+                n = match vol.find_on(&mut f, buf.len() - got).await {
+                    Ok(n) => n,
+                    Err(e) => {
+                        assert!(k.is_err(), "the stream refused what read gives");
+                        return Err(e);
+                    }
+                };
+            }
+            assert!(n > 0, "no way on");
+            match vol.read(&mut f, &mut buf[got..got + n]).await? {
+                0 => break,
+                m => got += m,
+            }
+        }
+        match k {
+            Ok(k) => assert!(k == got && buf[..k] == want[..k], "the stream has other bytes"),
+            Err(_) => return Ok(()),
+        }
+        if got == 0 {
+            break;
         }
     }
     Ok(())

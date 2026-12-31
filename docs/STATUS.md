@@ -12,7 +12,7 @@ of every session. Newest entries first in §3.
 | Player | **Runs Orpheus from NOR, full layout.** Stock firmware and the Rockbox port are erased. Card: **since 2026-11-27 a test card the owner says is safe to format** (permission to format given; CLAUDE.md rule 5); before that the owner's music card (exFAT/FAT, 238.3 GB), read only except `/.orpheus/`. Since 2026-12-25 another card of the owner's, 1.9 GB, FAT16, "No data on it need be saved" |
 | NOR | Sector 0: Rockbox-port stage 1 (unchanged). `0x001000`: full slot A (Orpheus, 544,768 B). `0x7DA000` settings, `0x7DE000` vault, `0x7DF400` Rust stage 2 (876 B, tries full A, full B, dual slot; no stock-firmware path; the T-6 fallback stage 2 (964 B) **installed and crash-tested 2026-11-24**; since UPD-1 two full slots A (`0x001000`) and B, 2,093,056 B each (image 1,605,632 B on 2026-11-27)). `0x7E0000–0x7FFFFF` vendor data, untouched. Backups: `yoton/dumps/nor_backup_8m.bin` (stock, verified), `local/nor-before-full.bin` (the chip just before the switch), `local/rockbox-nor-0x762000.bin`, `local/stage2-previous.bin`. Way back: `xtask dev restore vendor --i-have-a-backup` (`--verify` compares) |
 | Host | Fedora 43, Rust 1.98.1 pinned. Disk ≈ 60 GB free (2026-11-27; worker `target/` dirs deleted after each merge) |
-| Current milestone | (2026-12-26) New in the firmware since December: playlists, AAC, ALAC, WavPack, Monkey's Audio, speed, read aloud, the rest of Pictures. Built and off: Sequencer, Jack tools and IR remote, USB sound card, Remote, the games' sounds, text entry in the Authenticator (docs/status-inbox/INTEGRATION.md). (2026-11-27) On the player: Music, Files, Now Playing, Pictures, Bluetooth, Settings, Radio, Recorder, Steps, Tools, Authenticator, Games, MIDI, Books, speech and the screen reader (on-device suite 28/28 with BOOK-1/2b). Open: M13 measurements (owner's cables), the features that are off, the VER packages, REL |
+| Current milestone | (2026-12-31) Release candidates for 0.1.0; what is on, what is off and why: §3, first entry. New since November: playlists, AAC, ALAC, WavPack, Monkey's Audio, speed, read aloud, the rest of Pictures, lyrics, names typed on the player, alarms with a sound of their own. Built and off: Sequencer, Jack tools and IR remote, USB sound card, Remote, the games' sounds, text entry in the Authenticator, Speex and pre-record. Open: BOOT-1 and REL-1, the long soaks and the suite on the released image (`docs/verification/report-2026-12.md` §10), M13 measurements (owner's cables), the features that are off |
 
 ## 2. Work packages
 
@@ -110,8 +110,383 @@ of every session. Newest entries first in §3.
 | UAC-1…4, UAC-B | **done (host)**, feature `usb-audio` off: the loader is missing; user check 56 | USB sound card |
 | GAME-SND | **done (simulator)**, feature `game-sound` off; user check 57 | Sound effects of the games |
 | MEAS-1, 2, 4 | **done (host)**, feature `meas` off; user checks 58, 59 | Measuring runs for M13 |
+| PG-4 | **on the player**; places of the last round measured in part | Code banks, places in the code cache and their checks |
+| AU-13c | **done (simulator)**, feature `voice-rec` off: 156 B of resident memory too much; user check 66 | Speex, pre-record, monitor; files before 2 GiB are on |
+| SEQ-FW | **done (host)**, feature `seq` off, not run on the player | The Sequencer in the firmware |
+| SAFE-SAVE, QUEUE, TXT-1 | **on in the firmware**; saves beside music seen on the player | Small files replaced whole; a queue item knows its file; names typed on the player |
+| REC-FIX, TAPE-2 | **on the player**; recordings on the old card still have gaps; no tape run since the fix; user check 42 | Recordings without a reset, lost sound said |
+| REST-1 | **on the player**; its last limits not measured again | Every loop of card work gives thread mode its turn |
+| GAPS-1 | **on in the firmware**; the packed settings seen on the player; user checks 62 to 64 | Lyrics, alarm sounds, Month, Home's order, Diagnostics' checks |
+| BOOK-FIX, FORK-1 | **on in the firmware**, not run on the player; user checks 60, 61 | Books and the card; covers in pieces, the computer at the cable |
+| FLAC-BLK, REFILL, MP4LONG, OGG-LEN | **on the player**, measured | Dense songs and joins without a loss; the length of Ogg songs |
+| FORK-2 | **done (host)**; no first install or restore on a real player | First install in the browser, our own boot payloads |
+| VER-2, VER-5, VER-11 | **done (host)**; the runs on the released code are open | Tests for the uncovered code, sanitizers, the verification report |
 
 ## 3. Session log
+
+### 2026-12-31 — The packages of 25 to 31 December, collected from the inbox
+
+The entries of this collection replace files of `docs/status-inbox/`: those from
+here to "FORK-2", and SAFE-SAVE, QUEUE, TXT-1, VER-2, SEQ-FW and AU-13c further
+down. Left out: image sizes between two merges, finished merges, lists of
+passed checks, and steps for the player that are done. The full texts are in
+git: `git show ed00c06f:docs/status-inbox/REST-1.md`.
+
+**Corrected since they were written.** The entries say what holds now.
+
+* `clk=` in `status` is the synthesiser's own step, not the clock. The clock is
+  `cpu=`, or word 19 of `STATS`. Every "144 MHz" beside a FLAC figure rested
+  on it and is gone.
+* Until `7ef9f22d` each `status` held the audio task for 11 to 16 ms. So the
+  losses counted in FLAC on `48b5ca9e` and `0841bbb5`, and those at joins up to
+  `8a4c4e5b` (asked every 80 ms), came at least in part from our own polling.
+  A join without a loss stands. Losses are now read from the counters alone.
+* FLAC does not decode twice because of the new refill rule. Decoding took a
+  larger share on `ed889c7c` because the clock was lower (96 MHz).
+* ALAC's thin moments at 48 kHz came from card reads to addresses that are no
+  multiple of 4 (RINGALIGN, PREPSECT, both still in the inbox), not from the
+  decoder.
+
+**On** by default at ed00c06f: speech, books, read-aloud, playlists, wavpack,
+ape, alac, aac, speed, photos, names. **Off**, each alone with the default
+features on `4423a222` (12-30; limits: 4 pages free, resident 61,440 B less
+500 B):
+
+| Feature | Room for code | Pages free | Resident | Fits |
+|---|---|---|---|---|
+| none of them | 70,812 B | 8 | 60,424 B | yes |
+| `remote`; `otp-entry` | 66,566; 68,322 B | 8; 8 | 60,588; 60,456 B | yes |
+| `game-sound` | 68,368 B | 8 | 60,584 B | five functions without a place beside the synthesiser |
+| `seq`; `meas` | 51,448; 55,704 B | 6; 6 | 60,712; 60,464 B | yes |
+| `usb-audio` | 58,304 B | 7 | 60,728 B | yes, but `run_uac` does not load its overlay: **do not install** |
+| `voice-rec` | 53,246 B | 6 | 61,096 B | 156 B of resident too much |
+| `jack`; with `ir` | 42,624; 35,554 B | 5; 4 | 61,016; 61,200 B | 76; 260 B of resident too much |
+
+`remote` with `ir` and `otp-entry` does not fit, nor did any larger set tried.
+
+**Still in the inbox**: BOOT-1, REL-1, RINGALIGN, PREP-REST, PREPSPLIT, PREPSECT
+(in use, no entries yet); AU-13c, SEQ-FW, INTEGRATION, UAC-0-device, UAC-2-device
+(sources name them; steps for the player); UI-6b-device (steps); the log
+DEVICE-2026-12-25 (source of the verification report); PG-4, VER-5, BOOK-FIX,
+OGG-LEN, MP4LONG (unmerged branches write to them).
+
+### 2026-12-31 — The player from 25 to 31 December (worker, player)
+
+All figures: `docs/status-inbox/DEVICE-2026-12-25.md`; what is said here of
+`48b5ca9e` and later is in its state on `wp/device` (da015a63). The card is an old
+one of 1.9 GB at 24 MHz that stands still for up to 1.15 s inside single writes
+(01 §9). Slot B keeps the old image `0841bbb5` (build
+`4b7d7107`).
+
+**Found on the player and fixed**
+
+| Fault | Before | After |
+|---|---|---|
+| Format card failed; an unreadable card could not be formatted | the driver gave up at 1.0 s, the card was busy for 1.15 s | limit 4 s; passes |
+| A change of equaliser or bass dropped the sound for 50 ms to 0.5 s | every time (`0841bbb5`) | 0 of 15 changes in Vorbis, none in MP3 (`410173e2`) |
+| A track started while a book is laid out reset the player | 3 of 5 | 0 of 10 |
+| Hybrid Opus: the clock never rose | 30 to 40 underruns or a reset | 0 to 6 underruns, no reset (`7803083b`) |
+| A stream too heavy for the clock reset the player | 2 of 2 at 192 MHz | the playback loop gives thread mode its turn; the file is given up (`603fc046`) |
+| A bulk upload cut off by the computer hung the player | 4 of 4 | 0 of 12 (`be8182b1`) |
+| Now Playing woke the UI 17 to 20 times a second | MP3: 192 MHz, 30 % idle | 96 MHz, 56 % idle (`e4c4f8d0`) |
+| Deleting a file of 105 MB reset the player | reset | no reset, 6.5 s, longest answer 0.83 s (`4aa149d8`) |
+| Thumbnail of a JPEG of 7195x5897 reset the player | reset (`b0169fb2`) | 25.3 s (`ac26c5d4`); the PNG in full view 25.9 → 4.4 to 7.7 s |
+| Joins of Vorbis at 48 kHz | 42 of 42 at 144 MHz with a gap (`1a2c24e8`) | 0 of 20 (`ac26c5d4`, `97aa4ae9`, `48b5ca9e`) |
+
+**Playback now** (volume 0, Automatic, songs of 4.5 minutes, counters alone;
+least sound left in the DAC, in frames)
+
+| | Image | Losses | Least left |
+|---|---|---|---|
+| FLAC 48/24, 1.94 Mbit/s, 150 s | `ed889c7c` | 0 in 3 runs | 524 |
+| ALAC 48/16, 1.18 Mbit/s, 150 s | `ed889c7c` | 0 in 3 runs | 368 |
+| Joins into M4A and ALAC, large tables and 90 minutes too | `7ef9f22d` | 0 of 18 | 944 at the join |
+| Scrolling a list at 12 rows a second, 60 s | `7ef9f22d` | 0 | 484 (ALAC) |
+| Long ALAC 48/16 into the same, after a seek | `50c96709` | 2 of 5 (76, 588 frames) | |
+| the same | `ebefbdad` | 1 of 5 (20 frames) | |
+| the same | `4a418d32` | 0 of 7 | 108 |
+
+* **Card reader**, 64 MiB written over one file in place: 2.38 to 2.66 MB/s on
+  `48b5ca9e`, 2.47 to 2.75 on `0841bbb5`; read back 8.4 to 8.7. The card's own
+  time is 86 to 88 % of it; outside it 4.0 against 3.2 s, with twice the line
+  loads. New files: 3.1 to 4.4 MB/s.
+* **Settings and vault** were unchanged after every install; the sixteen
+  settings packed into new keys (GAPS-1) kept their values (`1a2c24e8`).
+* **Suite**: 27 of 31 on `1f8cb6f7` at first; the rest were the test's own files,
+  a mask, and one that passed on repeating. `radio` and `fm_level` are left out:
+  they play the radio aloud. No whole suite on `48b5ca9e` or later is in the log.
+* **Soak** `mixed`, 71.6 min on `4aa149d8`: no reset, but one gap of 65 ms.
+
+**Open**
+
+* That gap of 65 ms, 1.2 s into a new 48 kHz song (3 underruns by a request
+  served, 1 by the decoder). Cause not known.
+* `7ef9f22d`: 288 frames lost once after a seek past a song's end (a step of
+  preparing took 51 ms). `50c96709`: 10 and 12 frames right after a seek, 2 of 5.
+* The clock that Automatic picks for one song varies (96 or 144 MHz).
+* A folder without an index stays in the card's order while a song is loaded;
+  `docs/user/files.md` promises sorting in the background.
+* The first `playdir` within about 45 s of a start is refused; `dev put` right
+  after a start can time out and leaves the file broken (`stop` first).
+* Under overload a short press can count as a held one (seen with WavPack at
+  96 kHz).
+* Stereo FLAC in blocks of 8,192 samples does not play: 67,085 B needed, 64 KiB
+  there.
+* Battery saver: every gapless join has a gap (48 MHz). User check 65.
+
+### 2026-12-31 — PG-4: code banks, places in the code cache, and the checks that hold them (host and link)
+
+As built: 02 §3.7, §3.8; 07 §5.6. Details: `docs/status-inbox/PG-4.md`.
+
+* **Banks**: 16 of the 128 code pages are a window that eight groups of code
+  share (`books`, `games`, `pictures`, `auth`, `system`, `lists`, `radio`, `dev`).
+  This is what made room for playlists, the new formats, speed and Pictures.
+  Home, Now Playing, Files and Settings change no bank while they draw; the
+  most is 16 changes a frame (list of books), 16 µs each at 144 MHz. On the
+  player (`bd4869f9`, `43f2410b`): no fault, 0 changes in steady playback.
+* **Places**: a cluster of `hot.toml` names its lines. On the player, line
+  loads a second, old image → `29847454`: WAV 48/24 1,331 → 811, Vorbis 1,061 →
+  758, MP3 574 → 486, FLAC 547 → 554.
+* **Checks** in `stack --check`: no deadline code in a bank; `per-block` (no two
+  functions of one block on one line); `per-step` (line loads of a step of card
+  work or of a join: limit 60, joins 150, a few exceptions up to 120); `loops`
+  (from the image's own loops, no list needed). `bank-run` executes the
+  finished image in an emulated Cortex-M4.
+* **`loops` came from a fault on the player**: `speech::tap`, called for every
+  frame, lay on the mixer's line in `97aa4ae9`, and speech starved. With its
+  place the speech journeys pass (`8a4c4e5b`, `ed889c7c`).
+* The same bytes come out of every checkout (`same-bytes`).
+
+**Open**
+
+* `per-step` cannot tell when its traces are older than the code; a step of 254
+  loads passed that way. Way out: a hash of the traced sources.
+* `loops` does not see calls through pointers and most futures; the recorder's
+  and the tape's capture loops matter most.
+* `playlists::busy` is asked after every block and meets the 2:1 filter above
+  48 kHz, the time stretch, and at times Vorbis, ALAC and Speex: two line
+  loads each time.
+* Resident memory is the tightest limit. Cheapest gain: the first values of four
+  statics (`audio::SERVER`, `media::BROWSE`, `services::UI_BROWSE`, `UI_TEXT`),
+  13.8 KB of nearly all zeros; it needs one budget for `.data` and `.bss` together.
+
+### 2026-12-31 — FLAC-BLK: refills, and a `status` that held the audio task (host; measured on the player)
+
+* **The refill waits** until the decoded frames of a block are handed out, and
+  while 42 ms or more are left of a block for 48 ms ahead of the DAC
+  (`orpheus_audio::refill`). FLAC and ALAC decode a whole block in one call;
+  call and refill used to fall into one half of the DAC's ring. In the model a
+  block of 4,608 at 48 kHz may now take 31 ms with a refill of 13 ms (22 before).
+* **`status`** made its text in one critical section, with its code loaded from
+  the flash inside. It is masked piece by piece now (`7ef9f22d`): asked every
+  0.3 s, FLAC 48/24 keeps 548 frames, 60 to 160 before. **On an older image, no
+  `status` during a sound measurement.**
+
+**Open**
+
+* 24-bit FLAC above 14 KiB a frame stays tight: at 1.9 Mbit/s the model leaves
+  15 ms for the decoder.
+* A changed setting can compact the settings store: its sector erase masks
+  everything for tens of ms. Recordings are protected from it, playback is not.
+* What a song taught the governor (`Losses`) is forgotten at the next song.
+
+### 2026-12-31 — REFILL: a refill looks up only what it reads (host; cause and cure seen on the player)
+
+A file in two pieces lost sound where its second piece began, in every run: the
+read walked the whole FAT chain of the piece, 33 card commands in one refill
+(FAT32, 16 KiB clusters), 126 with 4 KiB. Now at most 2 or 3 (`Volume::known`,
+`find_on`). On the player a FLAC of 1.94 Mbit/s lost 824 and 884 frames there on
+`8a4c4e5b` (refill 36 ms) and nothing on `ed889c7c`.
+
+**Open**: `Volume::cluster_at` itself walks a piece to its end for every other
+reader. The library's scan would gain most: with 4 KiB clusters 58 commands to
+begin a song of 30 MB, where 1 or 2 would do. Seeking far on a FAT card still
+walks in one go.
+
+### 2026-12-31 — MP4LONG: the next song is prepared in time (host; joins measured on the player)
+
+An M4A needs 6 to 10 looks before its turn, and they came too late: into an ALAC
+of 90 minutes 3 of 3 joins lost sound on `48b5ca9e` (144 to 154 ms to open, `status` asked
+meanwhile). Now
+the next song is asked for 40 s before the end or at 256 KiB, one look a chore,
+one sector of the FAT a step (`Volume::read_near`). On `7ef9f22d`: 0 of 18 joins
+with a loss, 11 to 22 ms to open where it was shown.
+
+**Open**: the first look (30 to 42 ms) is one piece; Vorbis' setup header is read
+in one step; after a song of 12 s there is often no time.
+
+### 2026-12-31 — VER-5: ASan, Miri, a 32-bit `usize`, overflow checks (host)
+
+No memory error and no undefined behaviour in our code. Runs, commits and what
+was skipped: `docs/verification/report-2026-12.md` §4.
+
+* **Fixed**: with 32-bit addresses the fill of a gap in an exFAT file could
+  never end (`96875416`). An append to an exFAT log or to the infrared
+  favourites could write zeros over a whole gap (`ebac4783`, `d6d94b7e`).
+* **Tools**: `asan --lean` left out the tests behind features without a word;
+  asan, miri and host32 passed with 0 tests run; `xtask CMD --help` ran the
+  command (`gate` restarts the player). `cargo test` did not build in a fresh
+  clone.
+
+**Open**: the runs on the released code. Nothing in `fw/` runs under these tools.
+
+### 2026-12-30 — REST-1: every loop of card work gives thread mode its turn (host; first run on the player)
+
+Three watchdog resets in a week, and a fourth in a long tape, had one cause: a
+loop of the card task beside which the screen, USB and the watchdog got no turn.
+
+* **One account** of what thread mode is owed (`pace::owed_after`) and one helper,
+  `audio::rest()`, after every step of a loop. A step ends after one write
+  command or once 60 ms are owed. An awaited command rests for as long as pays
+  for what is owed. A source check fails on a loop without it
+  (`xtask/src/waits.rs`). As built: 02 §3.2.
+* **`rest`** on the developer channel shows the longest stretch; `dev suite` and
+  `dev soak` fail above 500 ms, beside sound above 1,100.
+* **On the player** (`ac26c5d4`) two were over: a folder's index 839 and 1,089 ms,
+  the library's update 1,051 ms, with single commands of 206 ms. Cause, by
+  counts on the host: up to 17 writes in one step. Since `9ce1fde5` one stop of
+  the card is 0.22 s in the model. **Not measured again.**
+* Fewer writes (sectors, before → after): the resume point 6 → 1; a file's
+  deletion, first step, 3 or 4 → 2; a cached picture 9 in a step → none.
+
+**Open**: `held` less its one command below 500 ms for a new folder's index,
+"Rebuild", pictures not seen before, deletions, pauses; the time of a library
+update and the speed of `fput` against `b0169fb2`.
+
+### 2026-12-30 — REC-FIX: recordings without a reset, honest about lost sound (host; measured on the player)
+
+* **FLAC from FM reset the player**: the encoder needed about 3,100 cycles a frame
+  in stereo. Now 440 (mono 1,012 → 195, WAV ADPCM 398 → 221; emulated, memory
+  that never waits). On `b0169fb2`: 180 s without a reset.
+* **Lost sound is said** at the end and in the log (`rec saved:`). An alarm rings
+  beside a recording (seen on `b0169fb2`, no gap more) and a tape.
+* **Halves of 35 ms lost** near the start (`1a2c24e8`): finding room ran 52 ms
+  without a wait. In steps of 8 clusters now; none lost since (`ac26c5d4`,
+  `97aa4ae9`).
+* The capture ring is in SRAM3 (the ADC's DMA writes there, 01 §9), the ring to
+  the card has 66 KiB.
+
+**Recordings on the old card still have gaps.** FM, WAV, milliseconds lost:
+
+| | 10 s, three times | 100 s |
+|---|---|---|
+| `ac26c5d4` | 2,664, 1,384, 888; later 6,922, 4,414, 1,541 | 2,769 |
+| `97aa4ae9`, small writes before the start (`71e8574b`) | 2,560, 1,776, 836 | 2,038, all in the first 4 s |
+
+What is left are the card's own stops of 1.1 s; why some 4 MiB blocks have them
+is not known (01 §9). Bridged at 44.1 kHz, stereo / mono, by the model: WAV
+0.31 / 0.62 s, FLAC 0.48 / 0.97, WAV ADPCM 1.32 / 2.71. The note after a
+recording with gaps names ADPCM; that it helps was not tried on the player.
+
+**Open**: a newer card was never measured. A start at a wholly free 4 MiB block
+is built and not merged (`wp/rec-place`, adb70485).
+
+### 2026-12-30 — TAPE-2: a tape on a slow card, the recording before the songs (host)
+
+A FLAC tape of 20 minutes lost 74.7 s on `b0169fb2` and then reset the player
+while a song of 525 s was cut out. Songs now wait while the card pauses and are
+saved after the tape ("saving songs"; OK held asks "Stop saving?"); a song that
+the ring overtakes is given up and counted. Model, 12 minutes of FLAC, seconds
+lost, before → after: good card 0.2 → 0.0, a card that pauses every 768 KB 251.5 →
+126.2, one that pauses after its writes moved 234.2 → 21.0 (nearest to the
+player's tape). As built: 05 §7.3.1 "Slow cards".
+
+**No tape has run on the player since.** First 5 minutes in FLAC and in ADPCM, then
+20, on an image with `tape-test`; user check 42. On the old card saving takes
+about as long as the songs last, or longer. **Not built**: an ADPCM ring file, a
+ring that grows instead of starting again.
+
+### 2026-12-30 — GAPS-1: gaps between plan and firmware (host; the settings on the player)
+
+Built and in the firmware: **lyrics** beside the file and in its tags (05 §7.1);
+the stopwatch over a restart; Properties of a queued track; Home's order; USB
+Drive's last three images; **the alarm's sound** (beep, music or radio, own
+volume, rising; a beep if nothing sounds within 6 s), which never becomes the
+player's own volume; Steps' Month tab (30 days); a slideshow over music, of
+pictures shown before; Diagnostics' checks (Keys, Display, Sound, Motion, Card
+speed). A row's label keeps half the row beside a long value.
+
+Sixteen settings share packed keys now; an older firmware started afterwards shows
+defaults for them. On the player (`1a2c24e8`) all sixteen kept their values, but
+all were at their defaults.
+
+**Language packs, measured, no code**: Russian needs about 39 KB and no font work,
+Japanese about 60 KB with a subset of the font; 581 and 632 texts to translate and
+a reader of each language come first. The player draws no Japanese at all today,
+file names included.
+
+**Open on the player**: underruns with lyrics open, Properties and a slideshow
+over FLAC; the alarm at volume 0, beside the radio and with Bluetooth headphones;
+Week in Steps the same as before. User checks 62 to 64.
+
+### 2026-12-30 — OGG-LEN: the length of Ogg songs (host; seen on the player)
+
+Vorbis, Opus and Speex showed `-0:00`, an empty bar, and made no automatic
+bookmark. The length now comes from the last page (`orpheus_ogg::length`, 04
+§2.1b): one read of 8 KiB more while the song is prepared, two at a fresh start
+and in the library's scan. None for cut, damaged or chained files. On
+`97aa4ae9`: Vorbis right after a start and a join, Opus after a start only; after
+a join it is fixed on the host since (`01905917`).
+
+**Open**: files already in the library get a length only when it is built anew or
+the file changes; the library does not read the tags of Ogg files; MP3 without
+Xing/VBRI and ADTS have no length (both are done on `wp/ogglen`, not merged).
+
+### 2026-12-30 — BOOK-FIX: books and the card (host)
+
+* A paused song no longer blocks a new EPUB; Play goes on where it was.
+* A read that fails is tried four times. If a read or write still fails, the
+  screen says so and the next opening prepares the book anew; before, the book
+  stayed short for good.
+* The place in a book is saved whole or not at all.
+* **Every book is prepared once more** at its next opening, because older texts
+  may have these faults or VER-2's. Place and bookmarks stay; if the text has
+  another length they go to the same share of it.
+
+**Open**: not run on the player. A book cut short had its place in the short text,
+so it opens later than where one was. User check 60.
+
+### 2026-12-30 — FORK-1: covers, names and the computer at the cable, from bertrandom/orpheus (host)
+
+From the public fork's branch `my-player` (Apache-2.0, by Bertrand Fan). A cover is
+drawn in pieces of 1 KiB as the sound allows; artist and title come from the
+library; the last cover stays until the next is ready; a running player notices a
+computer at the cable and asks what to do.
+
+**Left out**: names in Up next, the bookmarks and the resume point (a library
+search for each row); Home with three apps, the Home pictures, a build without
+Books and speech, the removal of the WebUSB landing page.
+
+**Open on the player**: 20 skips in Big art without an underrun (the needs of
+`job:artfind` and `job:art` are guesses, 12 and 8 ms); a cable out without an
+eject; no question at a charger. A cover replaced under the same name, size and
+time is not noticed. User check 61.
+
+### 2026-12-30 — FORK-2: the browser's first install and our own boot payloads (host)
+
+Contributor anibarro's 14 commits, merged with their history (their entries
+follow below), reviewed, six faults fixed. The critical one: "Reinstall
+Orpheus" on a player with its original firmware would have written slot A over it
+without a backup. The high ones: a restore took another player's backup; a tick
+counted as proof that the backup was saved. How it works: 09 §5 "As built".
+
+The image was byte for byte that of 695672b7. Nothing was run on a player by us.
+**Known and left**: a backup file under a name without its checksum cannot be
+checked for damage; an interrupted install cannot be finished by a release with
+other boot stages (restore first). Our own player's boot record is another one, so
+the page refuses a first install there; its restore would erase Orpheus.
+
+**Open**: a first install, a start from power-off and a restore on a real player.
+What the owner decided since, and the steps: REL-1 and BOOT-1 in the inbox.
+
+### 2026-12-30 — VER-11: the verification report (host)
+
+`docs/verification/report-2026-12.md`: what was tested, for a reader who does not know
+the project. `cargo xtask verify-report` makes six of its tables from the tree; no
+gate compares them. `metrics/coverage.csv` has the complete host run on
+`561f5d89` (86.83 % of the regions). **The first pre-release goes out without** full
+coverage, any coverage of `fw/`, a day of fuzzing per target, and the 8 and 24
+hour soaks. What is left to fill in: the report's §10.
 
 *The entries of 2026-12-30 marked WEB-3 / T-6 below come from the contributor
 anibarro's public fork (package FORK-2 took them over). "The player" and "its
@@ -363,10 +738,8 @@ first install and restore have still only met the simulated player.
 The entries below replace the files of the same names in
 `docs/status-inbox/`. Left out: image sizes of trees between two merges, the
 notes for merges that are done, and lists of checks that passed. The full
-texts are in git (`git show be5422cf:docs/status-inbox/AU-6.md`). Still in the
-inbox: PG-4, AU-13c, VER-2, SAFE-SAVE, SEQ-FW, the log of the player sessions
-(DEVICE-2026-12-25), what is switched off in the firmware (INTEGRATION), and
-the steps for the player (UAC-0, UAC-2, UI-6b).
+texts are in git (`git show be5422cf:docs/status-inbox/AU-6.md`). What came
+after them, and what is still in the inbox: the collection of 2026-12-31.
 
 "On" and "off" mean the firmware's default features at be5422cf. **On**: speech, books,
 read-aloud, playlists, wavpack, ape, alac, aac, speed, photos. **Off**:
@@ -374,16 +747,93 @@ game-sound, seq, jack, ir, usb-audio, remote, otp-entry, voice-rec, meas,
 card-late.
 
 What the player has shown of the packages that are on (DEVICE-2026-12-25 has
-the figures; the last merged image in it is `885c9252`, and nothing in it is
-from 1f8cb6f7 or later):
+the figures; the table stops at `885c9252`, later results are in "The player
+from 25 to 31 December"):
 
 | | Shown on the player | Not yet |
 |---|---|---|
-| AAC, ALAC, WavPack, APE | 19 files with the host's checksums, 0 underruns; seeking; APE Extra High refused with its text; gapless joins | Joins into an M4A lose 2 to 3 halves (`885c9252`); listening |
+| AAC, ALAC, WavPack, APE | 19 files with the host's checksums, 0 underruns; seeking; APE Extra High refused with its text; gapless joins | Listening (joins into an M4A lost 2 to 3 halves here, none since `48b5ca9e`) |
 | Playlists | An album to a list and a track to Favourites; 1,999 tracks into a list; 2,000 to the queue (stops at 256); Up next; a CUE sheet's third track; Delete in Files | A list made on a computer; listening |
 | Speed | 0.5×, 1.5×, 2× with MP3, FLAC and Vorbis | Listening |
 | 96 and 192 kHz | WAV 96 and 192, FLAC 96: no underruns in 60 s, flat | ALAC, WavPack and APE at 96 kHz on the image with DSP-96; the notice |
 | Read aloud, Pictures' grid, full size and wallpaper, Levels, fades | — | All of it |
+
+### 2026-12-26 — SAFE-SAVE: small files are replaced whole (host; saves seen on the player)
+
+A power cut or a full card while the queue, the bookmarks, a game, a preset or a
+Sequencer project was written left it empty or cut short. `Volume::save`,
+`save_step` and `replace` now write new clusters first and switch over with one
+sector write; after any cut the old file or the new one is there, whole
+(`tests/powercut_every.rs`, FAT12 to exFAT). Sectors written for a file of 300 B on
+FAT32: 10 → 6 with the same length, 10 → 11 with another. A failed save is said
+once ("Bookmarks not saved. Check card."). On the player (`1f8cb6f7`): five saves
+each beside MP3 and FLAC at 96 kHz, 0 lost.
+
+**Open**: the two messages with a full card, on the player.
+
+### 2026-12-26 — QUEUE: a queue item knows its file's name (host)
+
+A song was deleted, the next new file took its directory entry, and the queue
+played that. An item now carries 16 bits of the name's hash; another file is
+passed over with "Song not found". No card access more when a song opens; names
+that are missing are read in the next pause. `queue.bin` is `YQU2`; an older
+firmware starts with an empty queue.
+
+### 2026-12-26 — TXT-1: names typed on the player (host; on in the firmware)
+
+Rename… and New folder… in Files, Rename… for recordings and playlists, a typed
+name for a new playlist (05 §7.2). Queue, bookmarks and resume place follow a
+renamed song; playlists and `.cue` sheets do not, and the question says so for
+playlists. A cut at any write leaves the file whole under one of its names. The
+library lists the new name with its next update.
+
+**Open on the player**: rename the song that plays and let it run into the next;
+rename a folder while music from it plays; a new folder on a card with 128 KiB
+clusters beside music.
+
+### 2026-12-26 — VER-2: tests for the uncovered code, and what they found (host)
+
+Coverage of each crate before and after: `docs/verification/report-2026-12.md` §2.
+Every fault has its `regress_` test and a row in `docs/regressions.md`.
+
+* **Could hang or reset the player**: a WAV or AIFF chunk of 0xFFFFFFF8 bytes (only
+  with 32-bit addresses, so no host test could show it); wrong data read back
+  from the sort's files on a failing card; possibly the tags of a file shorter
+  than its entry says.
+* **Could lose data**: the Authenticator's journal, the only whole copy, was erased
+  when the flash lost the commit word: all accounts gone.
+* **Could leave no firmware that starts**: an update made while the fallback slot
+  runs, and cut short. The fix is in stage 2; until a
+  player has that, such an update is not safe against a cut.
+* **The library** could never be renewed after one damaged place in the old one,
+  and one unreadable song or folder left it empty.
+* **Sound**: thirteen faults of the decoders with odd or damaged files; MP3s
+  joined with `cat` play to their end; a missing Vorbis page is a gap, not noise.
+  Of 1,983 corpus files 1,981 decode as before, the other two were silent.
+* **Books** (12-30): nine faults, six of which left a shorter text for good.
+
+Decoders are as fast as before within 0.2 %, but for A-law and µ-law (4 to 6
+cycles a sample more). Exclusions
+for the owner: `coverage-exclusions.toml`.
+
+**Open on the player**: the time of "Rebuild library" and of an update before and
+after; a recording saved during a scan is listed.
+
+### 2026-12-26 — SEQ-FW: the Sequencer in the firmware (host; feature `seq`, off)
+
+The mode in the card task, saving and export in pieces, the screens in the bank
+`seq`; playing and card work take turns (05 §7.16 "SEQ-FW"). It fits alone
+(`4423a222`). By costs measured for MIDI, "Tram Lights" needs 64 % of 144 MHz
+in the mean and 114 % at most, so 288 MHz at times; the densest project is thinned
+to 7 voices or more ("Busy: …"). Music and an export exclude each other.
+
+Found on the way and fixed: `orpheus-fs`'s `rename` deleted the old name before it
+wrote the new one (a cut lost a tape's song, all infrared favourites, a project);
+a folder that grew into another FAT sector could end in a free cluster.
+
+**Not run on a player.** Ten steps for it: `docs/status-inbox/SEQ-FW.md`. Missing in
+the simulator too: MIDI clock over USB, micro-timing before the step, the choice of
+the project folder.
 
 ### 2026-12-26 — UI-7: the screens against the plan and the manual (simulator)
 
@@ -579,6 +1029,22 @@ and the manual's "not in the released firmware" out.
 
 **Open**: with the radio as the source, is the computer still heard? Full speed,
 drift over 5 minutes, the microphone's path. Steps: `UAC-2-device.md`.
+
+### 2026-12-25 — AU-13c: Speex, pre-record, the microphone in the headphones (simulator; feature `voice-rec`, off)
+
+A Speex encoder of our own (12.8, 20.6 and 27.8 kbit/s; 9.9 to 13.8 M multiply-adds
+a second; segmental SNR 0.1 to 0.4 dB below libspeex); the two seconds before OK;
+a monitor at −18 dB that switches itself off when it howls (04 §5.2, 05 §7.5). In
+every build: room on the card is reserved ahead, and no recording reaches 2 GiB,
+it goes on in the next file with the next sample. Two faults of the file system
+fixed: a cut could leave a file's chain on a free cluster.
+
+Off: 156 B of resident memory too much (12-30), and Speex's per-block functions
+have no counted places. **Not run on a player**; whether High is possible depends
+on the CPU load there. Steps: `docs/status-inbox/AU-13c.md`; user check 66.
+
+**Not built**: split at a mark. The two seconds before OK in full quality do not
+fit; they are stored as ADPCM on the way.
 
 ### 2026-12-25 — UI-6b, BT-4 host part: Remote (simulator)
 

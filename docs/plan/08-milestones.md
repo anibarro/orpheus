@@ -220,7 +220,7 @@ D-11 for the site's address.
 | DOC-4 | Open-source project files: LICENSE (D-1), CONTRIBUTING, CODE_OF_CONDUCT, SECURITY, CHANGELOG, issue/PR templates, GitHub Actions (host gate, docs checks) | 09 §2 | H | S | Choose the licence (D-1) |
 | WEB-1 | Site generator `xtask site`, page templates, Home/Install/Manual/Developers/Hardware/Changelog/FAQ, light/dark, accessibility; Pages deployment workflow and PR previews; link check, HTML validation, Lighthouse CI | 09 §3 | H | M | Review the site |
 | WEB-2 | Orpheus in the browser: `xtask wasm` (sim back ends, AudioWorklet, virtual card with CC0/CC-BY demo content, drag-and-drop files kept local, IndexedDB state, developer panel, key-sequence recorder compatible with the fuzz corpus); size and frame budgets; Playwright golden test | 09 §4 | H | L | Try it in three browsers |
-| WEB-3 | (**Built, not released**: 09 §5 "As built", `docs/status-inbox/FORK-2.md`) Browser installer: `orpheus-host` over a WebUSB transport in WASM; backup-first install, update via developer channel + UPD-1, restore stock, recovery; WebUSB/MS OS 2.0 descriptors in the firmware; mock-device suite and a Playwright HIL run on the reference player | 09 §5 | H+D | L | A first-time user installs and restores from the page alone |
+| WEB-3 | (**Built, not released**: 09 §5 "As built", STATUS 2026-12-30 "FORK-2") Browser installer: `orpheus-host` over a WebUSB transport in WASM; backup-first install, update via developer channel + UPD-1, restore stock, recovery; WebUSB/MS OS 2.0 descriptors in the firmware; mock-device suite and a Playwright HIL run on the reference player | 09 §5 | H+D | L | A first-time user installs and restores from the page alone |
 
 ### M14 — Games (owner's requirement 2026-11-25)
 

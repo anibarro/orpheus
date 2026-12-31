@@ -88,7 +88,7 @@ effect either, it has no effect at all.
 
 A save may lose the last change, never the project. (First as `SEQnn.NEW` and
 `.OLD` with a recovery; since SAFE-SAVE through `Volume::replace`, without a
-second name: `docs/status-inbox/SAFE-SAVE.md`.)
+second name: STATUS, 2026-12-26, SAFE-SAVE.)
 
 **The cause was `orpheus-fs`'s `rename`**: it deleted the old name before it
 wrote the new one. It now writes the new name first; a file that is replaced

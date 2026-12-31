@@ -196,43 +196,6 @@ pub fn rest_us(took_us: u32) -> u32 {
     took_us.clamp(2_000, 100_000)
 }
 
-/// When a long decode rests (a picture): everything since the last rest
-/// counts, its card reads too. They spin on the card and give the CPU to
-/// nobody below their executor.
-#[derive(Clone, Copy, Debug)]
-pub struct Pace {
-    rested: u64,
-}
-
-impl Pace {
-    /// This long without a rest at most, and the piece under way.
-    pub const EVERY_US: u64 = 8_000;
-
-    #[must_use]
-    pub fn new(now_us: u64) -> Pace {
-        Pace { rested: now_us }
-    }
-
-    /// How long it has not rested.
-    #[must_use]
-    pub fn since(&self, now_us: u64) -> u64 {
-        now_us.saturating_sub(self.rested)
-    }
-
-    /// After a piece: how long to rest now, if at all; then call
-    /// [`Pace::rested`]. A quarter of the time worked: thread mode (the
-    /// screen, USB, the watchdog's feeding) keeps a fifth of the CPU.
-    #[must_use]
-    pub fn rest_us(&self, now_us: u64) -> Option<u64> {
-        let el = self.since(now_us);
-        (el >= Self::EVERY_US).then(|| (el / 4).clamp(1_500, 50_000))
-    }
-
-    pub fn rested(&mut self, now_us: u64) {
-        self.rested = now_us;
-    }
-}
-
 /// What [`decide`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -517,28 +480,6 @@ impl<const N: usize> Costs<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Bug (2026-12-30, on the player): the folder with a picture of 9 MB
-    /// ended in a watchdog reset. The decode counted its 8 ms anew after
-    /// every card read, and never got there: 3 ms of decoding, 5 ms of
-    /// reading, for eight seconds.
-    #[test]
-    fn regress_a_decode_that_reads_all_the_time_never_rested() {
-        for (decode, read) in [(3_000, 5_000), (100, 700), (7_900, 0), (1_000, 40_000)] {
-            let (mut now, mut pace, mut rested, mut longest) = (77u64, Pace::new(77), 0, 0);
-            while now < 8_000_000 {
-                now += decode + read;
-                longest = longest.max(pace.since(now));
-                if let Some(us) = pace.rest_us(now) {
-                    now += us;
-                    rested += us;
-                    pace.rested(now);
-                }
-            }
-            assert!(longest <= Pace::EVERY_US + decode + read, "{longest} us without a rest");
-            assert!(rested > 8_000_000 / 7, "{rested} us of 8 s for the rest");
-        }
-    }
 
     const RATE: u32 = 48_000;
     const HALF: i32 = 1536;
@@ -1206,6 +1147,20 @@ mod tests {
         }
         assert!(lost(LOST_MS + 1, 0));
         assert!(!lost(5, 10) && !lost(3, u32::MAX - 3));
+    }
+
+    /// Regression (FORK-1, 2026-12-30, from a log of the player: `chore:
+    /// starved serve:picture 2/26 ms`): the request for a cover, which
+    /// takes no card work, was asked for at the need of a page of
+    /// thumbnails. Beside MP3 at 48 kHz that never fits: the cover began
+    /// after 4 s. At the need of the cover job's first piece (the seed of
+    /// `job:artfind`, 12 ms) it goes after [`WAIT_US`].
+    #[test]
+    fn regress_a_cover_began_at_the_need_of_thumbnails() {
+        for need_us in [26_000, 30_000] {
+            assert_eq!(decide(&ask(2_283, need_us, 2 * STARVE_US - 1)), Verdict::Wait);
+        }
+        assert!(matches!(decide(&ask(2_283, 12_000, WAIT_US)), Verdict::Run { .. }));
     }
 
     /// Regression (AU-PERF, 2026-11-25): a request kind with a variant that

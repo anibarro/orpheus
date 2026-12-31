@@ -600,7 +600,6 @@ pub async fn queue(
     act(From::Around(id, start.unwrap_or(0)), To::Queue);
     let mut n = 0usize;
     loop {
-        let t0 = crate::audio::now32();
         match step_as(vol, srv, mem, true).await {
             Did::Track(l) => match srv.queue.get_mut(n) {
                 Some(q) => {
@@ -620,15 +619,18 @@ pub async fn queue(
             Did::Done(_) | Did::Idle => return None,
             _ => {}
         }
-        rest(crate::audio::now32().wrapping_sub(t0)).await;
+        rest().await;
     }
 }
 
-/// Thread mode (the screen, USB) gets its turns after a step of `took_us`.
-async fn rest(took_us: u32) {
-    let notice = matches!(state(), Some(Some(s)) if s.tell != 0);
-    // WAITS: rest (10 ms while the UI has a notice to take)
-    embassy_time::Timer::after_micros(desk::pause_us(notice, took_us).into()).await;
+/// Thread mode (the screen, USB) gets its turns between two steps. While a
+/// notice waits for the UI no step does anything until the UI has run.
+async fn rest() {
+    if matches!(state(), Some(Some(s)) if s.tell != 0) {
+        // WAITS: rest (above `SHORT_MS`: the UI is not starved by it)
+        embassy_time::Timer::after_micros(desk::NOTICE_US).await;
+    }
+    crate::audio::rest().await;
 }
 
 /// Finish what is being changed on the card (before the card or the power
@@ -644,7 +646,7 @@ pub async fn finish(vol: &mut Vol, srv: &mut Server, mem: &mut [u8], free: bool)
             let _ = media::PLAY.try_receive();
         }
         step(vol, srv, mem).await;
-        rest(0).await;
+        rest().await;
     }
 }
 

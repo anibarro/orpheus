@@ -573,6 +573,18 @@ fn regress_deleting_a_long_file_was_one_piece() {
         });
         let free = block_on(d.vol.free_clusters()).unwrap();
         let l = locate(d.vol, "/long.mp3");
+        // Sectors wait in the cache: the first piece wrote them all (0.96 s
+        // without a turn for the screen on the player's card, 2026-12-30).
+        block_on(async {
+            for p in ["/.orpheus/w1", "/.orpheus/w2"] {
+                d.vol.create_dir(p).await.unwrap();
+                let mut f = d.vol.open(&format!("{p}/f"), OpenMode::Create).await.unwrap();
+                d.vol.write(&mut f, &[1; 700]).await.unwrap();
+                d.vol.close(f).await.unwrap();
+            }
+        });
+        let kept = free - block_on(d.vol.free_clusters()).unwrap();
+        let (before, free) = (before - kept, free - kept);
         d.most = (0, 0);
         assert_eq!(d.act(From::File(l), To::Bin), Outcome::Deleted(l));
         assert_eq!(d.last.as_str(), "/long.mp3");
@@ -972,12 +984,8 @@ fn power_cut_while_naming() {
 /// short waits, PG-4; not seen on a player).
 #[test]
 fn regress_finish_polled_for_the_ui() {
-    use orpheus_playlist::desk::pause_us;
-    assert_eq!(pause_us(true, 0), 10_000);
-    assert_eq!(pause_us(true, 60_000), 15_000);
-    // Between two steps of work: a quarter of the last one.
-    assert_eq!(pause_us(false, 0), 200);
-    assert_eq!(pause_us(false, 4_000), 1_000);
+    // Well above what the UI needs to load its code again (3 ms).
+    const { assert!(orpheus_playlist::desk::NOTICE_US >= 10_000) };
 }
 
 /// The home folder does not exist and the way to the source is long: how

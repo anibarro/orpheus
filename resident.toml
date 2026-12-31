@@ -61,6 +61,9 @@ symbols = [
     # roots: the RT executor's entry reaches every task body, which may
     # fault by design.
     "atj2157_hal::executor::on_rt",
+    # The end of a card command (REST-1, 68 B): on every path of the card,
+    # also the games' pieces beside music, whose paged lines are counted.
+    "yoton_bsp::card::ended",
     "atj2157_hal::usb::on_irq",
     "atj2157_hal::dma::*",
     # Executor core, wakers, run and timer queues (not the task bodies:
@@ -191,6 +194,7 @@ callers = [
     "firmware::audio::seek_to::*",
     # The player's idle loop: the chain's tail when the music ends.
     "*firmware::audio::Apart<firmware::audio::idle::*",
+    "firmware::audio::idle::*", # the same, out of line (REST-1)
 ]
 
 # Code in lent RAM (02 §3.8, UAC-B): the USB sound card's packet handler and
@@ -567,6 +571,9 @@ first = [
     "<orpheus_books::xhtml::On<orpheus_books::convert::Watched> as *",
     "<orpheus_books::xhtml::Parse>::*::<orpheus_books::convert::Watched>",
     "<orpheus_books::xml::Xml<64>>::*::<orpheus_books::xhtml::On<orpheus_books::convert::Watched>>",
+    # The two copies of `attr_done` are one; the linker names it after either.
+    "?<orpheus_books::xml::Xml<64>>::attr_done::<orpheus_books::xhtml::On<orpheus_books::norm::Emit>>", # merged under either name
+    "<orpheus_books::xml::Xml<64>>::push_val",
     "orpheus_books::xhtml::*",
     "*slice::iter::Iter<orpheus_books::xhtml::El>*",
     "<orpheus_books::convert::Converter>::feed_watched",
@@ -581,6 +588,7 @@ first = [
     "<orpheus_books::fb2::Parse>::*::<orpheus_books::convert::Watched>",
     "<orpheus_books::fb2::Parse>::para_kind",
     "<orpheus_books::xml::Xml<8>>::*::<orpheus_books::fb2::On<orpheus_books::convert::Watched>>",
+    "?<orpheus_books::xml::Xml<8>>::attr_done::<orpheus_books::fb2::On<orpheus_books::norm::Emit>>", # merged under either name
     "orpheus_books::fb2::element",
     "<orpheus_books::opf::*",
     "orpheus_books::opf::*",

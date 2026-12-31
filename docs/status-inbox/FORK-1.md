@@ -1,6 +1,6 @@
 # FORK-1: covers, names and the computer at the cable from bertrandom/orpheus (2026-12-30)
 
-Branch `wp/covers` on 695672b7. From the public fork's branch `my-player`
+Branch `wp/covers` on 695672b7, next-image (6bae44f9) merged in. From the public fork's branch `my-player`
 (Apache-2.0, by Bertrand Fan, who ran it on their own YM03). Host-tested and
 built here; **nothing of it has run on our player**. The figures "on the
 fork's player" are the fork's own and belong to its older tree.
@@ -28,19 +28,27 @@ covers, this about showing them.
 
 ## Figures (release build, default features)
 
-| | base 695672b7 | wp/covers |
-|---|---|---|
-| Resident | 60,372 B | 60,388 B (+16; limit 61,440) |
-| `.bss` | 141,548 B | 141,796 B (+248: the cover's state, the artist's name in the UI) |
-| Common code pages free | 6 | 5 |
-| Room for code | 50,610 B | 48,812 B |
+| | base 695672b7 | the four parts on it | merged with next-image |
+|---|---|---|---|
+| Resident (limit 61,440) | 60,372 B | 60,388 B | 60,500 B |
+| `.bss` | 141,548 B | 141,796 B | 141,908 B |
+| Common code pages free (at least 4) | 6 | 5 | 5 |
+| Room for code | 50,610 B | 48,812 B | 46,624 B |
 
-`check-resident` and `per-block` pass. `per-step`, and through it
-`stack --check`, fail only at Books' `bindex` steps, as in the base (base 82
-to 94 line loads, here 81 to 93, budget 70); PG-4's placement on the merged
-tree is to settle them.
+The merged column holds next-image's own changes too. On 695672b7 the
+per-step check failed at Books' `bindex` steps with and without this package
+(82 to 94 and 81 to 93 line loads, budget 70); on the merged tree it passes.
 
 No line of the USB or card data path changed; throughput was not measured.
+
+## Covers and gapless joins
+
+From the moment the current file is read to its end until the hand-over no
+request and no job runs, covers included (`tail` in `chore_due`, there
+before). After the hand-over a cover piece may run on the RT executor as soon
+as `chore::decide` allows it (it fits the PCM ring, or has starved for 2 s);
+nothing holds it back
+until the stream ring is full. No finding points at it, so nothing was built.
 
 ## For the device worker
 
@@ -49,7 +57,8 @@ No line of the USB or card data path changed; throughput was not measured.
    empty cover between two covers; the log's `art: shown after N ms, pieces M`
    gives the time to the cover (the fork: about 1 s on its player). Note the
    needs measured for `job:artfind` and `job:art` (seeds 12 and 8 ms,
-   guesses).
+   guesses); the cover's request itself goes at `job:artfind`'s need, so no
+   `starved serve:picture` line belongs to a cover any more.
 2. **First cover** of an album not seen before (delete nothing of the owner's;
    a copy under `/.orpheus/test/` with a new cover): the last cover stays until
    the new one is there, then `art: shown`. A key pressed meanwhile acts at
@@ -77,6 +86,5 @@ default was "Ask" all along, only it never came.
 
 ## Open
 
-* `xtask per-step` (and so `stack --check`): Books' `bindex` steps, see Figures.
 * A cover file that a computer replaced under the same name, size and time is
   not noticed (as before).

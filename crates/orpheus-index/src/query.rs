@@ -162,10 +162,21 @@ impl Index {
         store: &mut S,
         loc: Locator,
     ) -> Result<Option<u32>, Error<S::Error>> {
+        self.position_in(store, loc, 0..self.h.rows)
+    }
+
+    /// [`Index::position_of`] among the rows `part` only: a large folder in
+    /// pieces, with a rest after each (REST-1).
+    pub fn position_in<S: Storage>(
+        &self,
+        store: &mut S,
+        loc: Locator,
+        part: core::ops::Range<u32>,
+    ) -> Result<Option<u32>, Error<S::Error>> {
         let mut buf = [0u8; CHUNK * RECORD];
-        let mut i = 0u32;
-        while i < self.h.rows {
-            let m = ((self.h.rows - i) as usize).min(CHUNK);
+        let (mut i, end) = (part.start, part.end.min(self.h.rows));
+        while i < end {
+            let m = ((end - i) as usize).min(CHUNK);
             let b = &mut buf[..m * RECORD];
             if store.read_at(self.file, Self::rec_off(i), b)? != b.len() {
                 return Err(Error::Corrupt);

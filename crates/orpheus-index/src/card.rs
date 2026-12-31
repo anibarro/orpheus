@@ -39,6 +39,11 @@ pub type FsError<D> = orpheus_fs::Error<<D as BlockDevice>::Error>;
 /// The directory under which every index file lives.
 pub const INDEX_DIR: &str = "/.orpheus/index";
 
+/// Write commands after which a session's [`Storage`] is tired: the card
+/// task cannot rest inside a session, and a slow card takes 0.2 s for each
+/// (2026-12-30; a step of the library's update made 45).
+pub const SESSION_WRITES: u32 = 2;
+
 /// Files kept open at once (the index and the two scratch files).
 const OPEN: usize = 3;
 
@@ -197,6 +202,23 @@ fn path<'b>(f: FileName, alt: bool, base: Option<&str>, buf: &'b mut [u8; PATH])
     core::str::from_utf8(&buf[..n]).unwrap_or("")
 }
 
+/// The folders for `f` (in `base`, as [`CardIo::new_in`], or the index's),
+/// made if they are not there. Before a session that creates it: a new
+/// folder's cluster is written a sector at a time, and here the card's
+/// waits sleep and rest.
+pub async fn make_dirs<D: BlockDevice>(vol: &mut Volume<'_, D>, f: FileName, base: Option<&str>) {
+    let mut pb = [0u8; PATH];
+    let p = path(f, false, base, &mut pb);
+    if let Some((dir, _)) = p.rsplit_once('/')
+        && matches!(vol.exists(dir).await, Ok(true))
+    {
+        return;
+    }
+    for (i, _) in p.match_indices('/').skip(1) {
+        let _ = vol.create_dir(&p[..i]).await;
+    }
+}
+
 struct Inner<'a, 'v, 'c, D: BlockDevice> {
     vol: &'a mut Volume<'v, D>,
     cx: &'a mut Context<'c>,
@@ -206,6 +228,8 @@ struct Inner<'a, 'v, 'c, D: BlockDevice> {
     /// The place of one file: given ([`CardIo::reuse`]), or where a
     /// read-only session found it by path ([`CardIo::place`]).
     kept: Option<(FileName, Place)>,
+    /// `Volume::writes` when the session began.
+    writes: u32,
 }
 
 impl<'v, 'c, D: BlockDevice> Inner<'_, 'v, 'c, D> {
@@ -306,7 +330,8 @@ pub struct CardIo<'a, 'v, 'c, D: BlockDevice> {
 
 impl<'a, 'v, 'c, D: BlockDevice> CardIo<'a, 'v, 'c, D> {
     pub fn new(vol: &'a mut Volume<'v, D>, cx: &'a mut Context<'c>, h: &'a mut Handles, mode: Mode) -> Self {
-        CardIo { inner: RefCell::new(Inner { vol, cx, h, mode, base: None, kept: None }) }
+        let writes = vol.writes();
+        CardIo { inner: RefCell::new(Inner { vol, cx, h, mode, base: None, kept: None, writes }) }
     }
 
     /// A session whose [`Storage`] files live flat in `dir` (at most 22
@@ -319,7 +344,8 @@ impl<'a, 'v, 'c, D: BlockDevice> CardIo<'a, 'v, 'c, D> {
         mode: Mode,
         dir: &'static str,
     ) -> Self {
-        CardIo { inner: RefCell::new(Inner { vol, cx, h, mode, base: Some(dir), kept: None }) }
+        let writes = vol.writes();
+        CardIo { inner: RefCell::new(Inner { vol, cx, h, mode, base: Some(dir), kept: None, writes }) }
     }
 
     /// Reopen `f` from `at` (where an earlier session found it,
@@ -488,6 +514,11 @@ impl<D: BlockDevice> Storage for CardStore<'_, '_, '_, '_, D> {
         // The entry (size), then every dirty sector: data before anything
         // written later.
         self.io.borrow_mut().on(file, false, |vol, cx, f| spin_in(cx, || vol.flush_file(f))).map(|_| ())
+    }
+
+    fn tired(&mut self) -> bool {
+        let io = self.io.borrow();
+        io.vol.writes().wrapping_sub(io.writes) >= SESSION_WRITES
     }
 
     fn remove(&mut self, file: FileName) -> Result<(), Self::Error> {

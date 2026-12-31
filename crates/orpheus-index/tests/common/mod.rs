@@ -29,6 +29,8 @@ pub struct MemStore {
     /// that crosses it is torn).
     pub cut_after: Option<u64>,
     pub dead: bool,
+    /// Tired after every write (`Storage::tired`).
+    pub tired: bool,
     /// The read (counted from 1) that gives wrong data without an error,
     /// and how: 0 zeros, 1 ones, 2 half of it, else random bytes.
     pub garble: Option<(u64, u8)>,
@@ -61,6 +63,9 @@ impl MemStore {
 
 impl Storage for MemStore {
     type Error = IoErr;
+    fn tired(&mut self) -> bool {
+        self.tired
+    }
     fn len(&mut self, file: FileName) -> Result<Option<u32>, IoErr> {
         if self.dead {
             return Err(IoErr::Cut);

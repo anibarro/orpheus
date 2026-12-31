@@ -240,8 +240,7 @@ pub async fn pass(vol: &mut Volume<'static, Card>, buf: &mut [u8], pieces: u32) 
                     if phase == 1 {
                         bad += check(buf, k);
                     }
-                    // WAITS: rest
-                    embassy_time::Timer::after_millis(2).await;
+                    crate::audio::rest().await;
                 }
             }
             let _ = vol.close(f).await;

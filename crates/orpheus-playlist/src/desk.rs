@@ -43,17 +43,11 @@ pub const ACTS: usize = 3;
 /// The state stays below this.
 pub const STATE_MAX: usize = 2240;
 
-/// How long whoever runs the steps gives the CPU away after one of
-/// `took_us`: a quarter of it, 200 µs at least. While a notice waits for the
-/// UI (`notice`) no step does anything until the UI has run, so it gets
-/// 10 ms: on the player the steps' executor preempts it, and short wake-ups
-/// can starve it (docs/plan/02-architecture.md §3.2 item 7).
-#[must_use]
-pub const fn pause_us(notice: bool, took_us: u32) -> u32 {
-    let quarter = took_us / 4;
-    let least = if notice { 10_000 } else { 200 };
-    if quarter > least { quarter } else { least }
-}
+/// How long (µs) whoever runs the steps sleeps while a notice waits for the
+/// UI: no step does anything until the UI has run. On the player the steps'
+/// executor preempts it, and short wake-ups can starve it
+/// (docs/plan/02-architecture.md §3.2 item 7).
+pub const NOTICE_US: u64 = 10_000;
 const _: () = assert!(core::mem::size_of::<Desk>() <= STATE_MAX);
 /// [`Work`] fits the 2 KiB the firmware keeps free beside a decoder.
 const _: () = assert!(core::mem::size_of::<Work>() < 2048 && core::mem::align_of::<Work>() <= 2);
@@ -1432,6 +1426,12 @@ impl Desk {
                 self.again(a, l);
                 return Ok(Did::More);
             }
+        }
+        if a.to == To::Bin && cx.vol.write_back_one()? {
+            // What waits in the cache first, a sector a piece: the entry's
+            // removal writes all of it (REST-1).
+            self.again(a, l);
+            return Ok(Did::More);
         }
         self.done += 1;
         match a.to {

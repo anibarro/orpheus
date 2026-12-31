@@ -386,6 +386,26 @@ impl Ui {
         seq_release();
     }
 
+    /// Changed settings go to the NOR, at most `most`; the others keep
+    /// their marks for the next turn. (Without a store all go nowhere.)
+    async fn save_settings(&mut self, most: usize) {
+        for _ in 0..most {
+            let Some((k, v)) = self.fw.settings.pop_dirty() else { return };
+            // VER-12: a test session keeps every change in RAM (the
+            // reboot that ends the test brings the stored values back).
+            if session_on() {
+                SESSION_HELD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
+            let Some(store) = self.store.as_mut() else { continue };
+            let t0 = atj2157_hal::time::now_us();
+            let _ = store.set(k, &v).await;
+            let us = (atj2157_hal::time::now_us() - t0).min(0xFFFF) as u32;
+            SET_WRITES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            SET_LAST.store(u32::from(k) | us << 16, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     async fn after(&mut self, fb: &mut [u16]) {
         // The developer channel's normal reboot: through the same saves.
         if RESTART_REQ.swap(false, core::sync::atomic::Ordering::AcqRel) {
@@ -399,29 +419,11 @@ impl Ui {
         }
         self.settle();
         // Settings changed by the screens go to NOR.
+        if self.fw.settings.is_dirty() {
+            crate::frame::Own(self.save_settings(orpheus_apps::settings::WRITES_A_TURN)).await;
+        }
         if let Some(store) = self.store.as_mut() {
-            let mut dirty = [(0u16, [0u8; 2]); 8];
-            let mut n = 0;
-            for d in self.fw.settings.take_dirty() {
-                if n < dirty.len() {
-                    dirty[n] = d;
-                    n += 1;
-                }
-            }
-            // VER-12: a test session keeps every change in RAM (the
-            // reboot that ends the test brings the stored values back).
             let session = session_on();
-            if session {
-                SESSION_HELD.fetch_add(n as u16, core::sync::atomic::Ordering::Relaxed);
-                n = 0;
-            }
-            for (k, v) in &dirty[..n] {
-                let t0 = atj2157_hal::time::now_us();
-                let _ = store.set(*k, v).await;
-                let us = (atj2157_hal::time::now_us() - t0).min(0xFFFF) as u32;
-                SET_WRITES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                SET_LAST.store(u32::from(*k) | us << 16, core::sync::atomic::Ordering::Relaxed);
-            }
             // A newly connected Bluetooth device becomes the reconnect target.
             if let Some(a) = self.fw.bt_to_save.take()
                 && !session
@@ -492,6 +494,7 @@ impl Ui {
                 match p {
                     PowerRequest::Restart => self.restart().await,
                     PowerRequest::Recovery => {
+                        crate::frame::Own(self.save_settings(usize::MAX)).await;
                         // RAM survives the ROM's USB mode: no key in it.
                         crate::vault::wipe_secrets();
                         atj2157_hal::wdt::reboot(atj2157_hal::wdt::Target::Adfu)
@@ -573,6 +576,8 @@ impl Ui {
     /// at start-up reopened the track at its start (2026-11-26).
     #[inline(never)]
     async fn save_for_shutdown(&mut self) {
+        // Settings whose turn had not come.
+        crate::frame::Own(self.save_settings(usize::MAX)).await;
         // (An open project is saved when `PlayReq::Shutdown` takes its
         // memory.)
         seq_release();
@@ -1035,6 +1040,8 @@ static PENDING_SET: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU3
 /// `PENDING_SET` value asking for the `settings changed` list (no setting
 /// has id 0xFFFF).
 const CHANGED_REQ: u32 = u32::MAX;
+/// `PENDING_SET` value asking for every setting to be written again as it is.
+const REWRITE_REQ: u32 = u32::MAX - 1;
 /// `PENDING_SET` value field asking for the setting's default
 /// (`settings default ID`; no setting uses i16::MIN).
 const DEFAULT_MARK: i16 = i16::MIN;
@@ -1114,6 +1121,12 @@ pub fn settings_command(rest: &[u8]) -> bool {
         PENDING_SET.store(CHANGED_REQ, core::sync::atomic::Ordering::Relaxed);
         return true;
     }
+    if rest == b"rewrite" {
+        // Every setting is written again with the value it has: what a reset
+        // writes, and nothing is another value afterwards.
+        PENDING_SET.store(REWRITE_REQ, core::sync::atomic::Ordering::Relaxed);
+        return true;
+    }
     let Some(args) = rest.strip_prefix(b"test-set ") else { return false };
     let mut w = args.split(|&b| b == b' ').filter(|w| !w.is_empty());
     let (Some(id), Some(v)) = (w.next().and_then(parse_num), w.next().and_then(parse_num)) else {
@@ -1176,6 +1189,13 @@ fn soak_hooks(ui: &mut Ui) {
                     r.s(b" ").h(u32::from(d.id.0)).s(b"=").i(v);
                 }
             }
+        });
+        return;
+    }
+    if p == REWRITE_REQ {
+        ui.fw.settings.mark_all();
+        crate::audio::reply(|r| {
+            r.s(b"rewrite: ").u(orpheus_apps::settings::STORED as u64);
         });
         return;
     }
@@ -1529,6 +1549,10 @@ pub async fn ui() {
         // A key derivation waits one frame; the import file is awaited.
         if ui.fw.auth_busy() {
             deadline = deadline.min(t.0 + 2);
+        }
+        // Settings wait for their turn to be written.
+        if ui.fw.settings.is_dirty() {
+            deadline = deadline.min(t.0 + 20);
         }
         // The IR remote's macros and search, the end of a code.
         #[cfg(feature = "ir")]

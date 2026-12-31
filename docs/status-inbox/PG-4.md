@@ -378,6 +378,75 @@ margin 4,096 B (nowhere near).
 
 All of them together do not compile on this tree (settings keys).
 
+## Places for folders, new files and playlists; what is resident without need (2026-12-30)
+
+`per-step` now also runs a folder's listing (`listing`: `count`, `index`,
+`focus`, `rows`, `win`) and the playlists' desk (`lists`: `lread`, `lwrite`,
+`lfolder`). On next-image 722123b3 they, and the books' `bindex`, were far
+over: three functions of a folder entry's name lay on one line, and every
+merge moved `create_entry` (6.7 KB, in no cluster). Two clusters, `dir-read`
+and `make-entry` (hot.toml), and the `first` list of the bank `lists` hold
+them now; order and lines are from a search over all traces.
+
+| Kind | Loads before | Loads now | Lines of code | Limit |
+|---|---|---|---|---|
+| books `bindex` | 81 to 87 | 68 | 56 | 70 |
+| books `bscan` | 88 | 70 | 59 | 88 |
+| books `bconv`, the worst | 104 | 97 | 48 | 110 |
+| `listing` `count` | 276 | 18 | 18 | 60 |
+| `listing` `rows` | 99 | 39 | 31 | 60 |
+| `listing` `win` | 152 | 23 | 23 | 60 |
+| `lists` `lwrite` | 194 | 47 | 36 | 60 |
+| `lists` `lfolder` | 204 | 92 | 55 | 100 (new) |
+| `lists` `lread` | 305 | 110 | 59 | 120 (new) |
+
+(Loads of the model, nothing measured on the player.) The cost: 7,880 B of
+the room for code (52,326 B left) and one common page (6 free); resident
+memory and the slot are as before. `next_set` (`dir-walk`) and `read_dir`
+still meet in `lread`: for the last round, after the books and the tape.
+
+Checks on 722123b3 with these places: `per-step`, `per-block`, `size`,
+`check-resident`, `stack` (margin 9,428 B), `bank-run` with the emulated run,
+both clippies, golden, `site`, `settings-matrix`; 3,923 workspace tests pass
+and one fails, `the_nor_driver_is_a_residency_root`: it failed before this
+work too, and next-image's ccc68ac2 has the cure. `bank-run` failed as well:
+the faster JPEG code took `ycc` into its caller, so the emulator now runs
+`orpheus_img::probe` from the bank `pictures`. Wanted on the player: a list
+opened and a folder added beside music, no underrun (`lread` is about 20 ms
+of line loads at 180 us each).
+
+### The ten largest resident items that no interrupt or fault reaches
+
+From the relocations of the image (`needed` is what the vectors, the RT
+executor's entry, the timers, the pager and the NOR's writes reach: 16.6 KB
+of the 44.6 KB of code and constants). "Image" counts against the 61,440 B;
+"RAM" is what the stack would get. The audio task has a deadline, but it is
+a task: it may fault, and every decoder but MP3 runs paged. Nothing here was
+moved.
+
+| | Item | Image B | RAM B | Who needs it, and what moving it costs |
+|---|---|---|---|---|
+| 1 | constant pools `.rodata.cst4/8/16/32` | 5,056 | 5,056 | Read by paged code almost only (speech, Opus, AAC, synth, MP3). The linker merges them for the whole image. Paged as they are they would meet the tables of Opus and the synth in the 16 lines for constants: needs a run of `per-block` and the player |
+| 2 | `audio::SERVER` (`.data`) | 5,008 | 0 | 28 bytes are not zero |
+| 3 | `orpheus_codec_mp3::tables::TABS` | 4,328 | 4,328 | MP3's Huffman tables, every granule; 5 of the 16 lines for constants |
+| 4 | `media::BROWSE` (`.data`) | 3,616 | 0 | 196 bytes are not zero |
+| 5 | `services::UI_BROWSE` (`.data`) | 3,616 | 0 | the same |
+| 6 | `mp3::synth::synth::<i16, 2>` | 2,068 | 2,068 | MP3 in stereo, every frame. The playback clusters take all 32 lines, so it costs loads per frame |
+| 7 | `dsp::eq::Tone::process` | 1,696 | 1,696 | every block while bass or treble is set |
+| 8 | `services::UI_TEXT` (`.data`) | 1,556 | 0 | 4 bytes are not zero |
+| 9 | `dsp::eq::Equalizer::process` | 1,508 | 1,508 | every block while the equaliser is on |
+| 10 | `memmove` | 1,416 | 1,416 | called from everywhere; the first to leave alone |
+
+Next: `mp3::synth::synth::<i16, 1>` (1,308 B, mono files only, so it could
+share the lines of its stereo twin), `synth_pair` (1,184 B), `G_WIN` (960 B),
+`u64_div_rem` (864 B, no caller in an interrupt).
+
+Cheapest first: the `.data` items. `.data` is 15.8 KB, nearly all zeros. Its
+first values could lie in the paged constants and be copied at start-up
+(what runs before the pager would have to stay out), or the four statics
+above start as zeros and get their values in `main`. That is up to 13.8 KB
+of image for no cost while running, but no byte of RAM.
+
 ## Per codec
 
 No decoder code is in a bank, cold parts included: MP3, FLAC, WAV, Vorbis,

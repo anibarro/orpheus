@@ -844,7 +844,7 @@ driver exists because it is much faster than reboot cycles.
   makes it slow is two functions on one line that call each other in a loop:
   1,614 loads in a conversion step of an EPUB whose code has 52 lines.
   `tests/per-step/traces.gz` holds the order in which the functions ran on
-  the host (`steps` of orpheus-books over a real FAT32 image, `join` of the
+  the host (`steps`, `listing` and `lists` over a real FAT32 image, `join` of the
   codecs' conformance crate; valgrind; the firmware's optimisation levels),
   for a few steps of each kind that between them show every pair that
   alternates. The check runs them through a direct-mapped cache at the
@@ -861,8 +861,10 @@ driver exists because it is much faster than reboot cycles.
   `--update` (some minutes; `--only RUN` for one). `--trace books-epub --with FILE`
   runs every step of a book of one's own and writes nothing. **Limits**: other tasks that run while a step
   waits for the card, and the firmware's own code around a step or a join,
-  are not in it; of the chores only the books' are traced, not the listings
-  (`count` to `games`) and the playlists'. Compared with the player: joins
+  are not in it; of the chores the books', a folder's listing (`listing` of
+  orpheus-index, `count` to `win`) and the playlists' (`lists` of
+  orpheus-playlist) are traced since 2026-12-30, not Up next titles and the
+  games' saves. Compared with the player: joins
   from M4A to M4A rose by 546 loads in the model between two images, by 550
   to 690 on the player.
   The check knows only the code that its books and songs run: with a test book

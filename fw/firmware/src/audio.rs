@@ -2238,8 +2238,8 @@ fn early_room(book: &Book, end: u32, cx: &mut core::task::Context<'_>) -> bool {
         Early::Half => false,
         Early::In(n) => {
             let us = u64::from(n) * 1_000_000 / u64::from(RATE.load(Ordering::Relaxed).max(8_000));
-            // Polled once: the waker is in the time driver's queue. (Were
-            // the time over already, the half interrupt wakes.)
+            // WAITS: hardware (the DAC's DMA). Polled once: the waker is in the
+            // time driver's queue; were it late, the half interrupt wakes.
             let _ = core::pin::Pin::new(&mut Timer::after_micros(us + 20)).poll(cx);
             false
         }

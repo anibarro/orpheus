@@ -153,6 +153,8 @@ by itself after some seconds.
   can stop several times, for up to a second each (measured with an old, slow
   card). Until then the file can still be played. Stop the music before you
   delete.
+- On a card that is slow to write, the step counter can interrupt the music once
+  after a start, for about a second (calculated, not measured).
 - Speex: when you hold Next or Previous, the position follows slowly and can
   still move for some seconds after you let go.
 - Once in a long test the sound stopped for a moment (0.065 seconds) just after
@@ -205,6 +207,9 @@ by itself after some seconds.
   after a time or with an empty battery, is not yet checked without the cable.
 - The clock has stopped after some restarts. Set it again in Settings › Date
   and time.
+- When you switch it off, the player waits one second for the memory card. On a
+  very slow card the last place in a song or book and the last steps can be
+  lost (from reading the code, not yet seen).
 - An alarm does not wake a player that is switched off, and is heard only in
   the headphones.
 

@@ -8,6 +8,7 @@ use orpheus_proto::hash::{crc32, sum32};
 use orpheus_proto::layout::{NOR_SIZE, SECTOR, dual, full};
 use orpheus_proto::slot::{LAYOUT_DUAL, LAYOUT_FULL, SlotHeader};
 
+use super::boot::Stage1;
 use super::{backup_verify, to_ymon};
 use crate::args::Args;
 use crate::util::log;
@@ -310,6 +311,9 @@ pub fn describe_boot(mb: &orpheus_proto::mailbox::Mailbox) -> String {
         m::PATH_ADFU_COUNTER => format!("USB recovery: every slot failed ({})", names(i.tripped())),
         m::PATH_ADFU_NOIMAGE => "USB recovery: no valid slot".into(),
         m::PATH_ADFU_PANIC => "USB recovery: stage 2 panicked".into(),
+        m::PATH_STAGE1 => "stage 1 started, stage 2 has not decided".into(),
+        m::PATH_ADFU_HUNG => "USB recovery: the start before it hung in stage 1 or 2".into(),
+        m::PATH_ADFU_NOSTAGE2 => "USB recovery: stage 1 found no whole stage 2".into(),
         p => format!("path {p}"),
     };
     let (tripped, tries) = orpheus_proto::boot::parse_count(mb.boot_count);
@@ -369,13 +373,16 @@ fn stage2_sector(cur: &[u8], stage2: &[u8]) -> Result<Vec<u8>> {
 pub fn cmd_install_stage2(_args: &mut Args) -> Result<String> {
     let img = crate::build::stage2()?;
     backup_verify()?;
+    let (ymon, nordump, norprog) = payloads_from_disk()?;
+    let p = nor_payloads(&ymon, &nordump, &norprog);
     let mut d = to_ymon()?;
     let (cur, _) = nor::read(&mut d, dual::BOOT_SECTOR, 0x1000)?;
     let sector = stage2_sector(&cur, &img)?;
     let old_s2 = &cur[0x400..0x800];
     std::fs::write(crate::util::root().join("local/stage2-previous.bin"), old_s2)
         .context("save old stage 2")?;
-    nor::write(&mut d, dual::BOOT_SECTOR, &sector, &mut |s| log(s))?;
+    orpheus_host::transport::block_on(orpheus_host::flows::write_stage2(&mut d.link, &p, &sector))
+        .context("stage 2 may be missing: keep the player connected and run the same command again")?;
     Ok(format!(
         "stage 2 ({} bytes) installed at 0x7DF400; previous one saved in local/stage2-previous.bin",
         img.len()
@@ -410,8 +417,9 @@ fn plan_boot(
     if !bootrec::valid(descrambled) {
         bail!("the descrambled backup does not start with a valid boot record");
     }
-    let record = bootrec::pack(stage1).filter(|_| stage1[..16].iter().all(|&b| b == 0));
-    let Some(record) = record else { bail!("stage 1 image invalid ({} bytes)", stage1.len()) };
+    if stage1.len() != bootrec::LEN || !bootrec::valid(stage1) {
+        bail!("stage 1 record invalid ({} bytes)", stage1.len());
+    }
     if !bootrec::stage2_ok(stage2) {
         bail!("stage 2 image invalid ({} bytes)", stage2.len());
     }
@@ -425,12 +433,14 @@ fn plan_boot(
     boot[..0x400].copy_from_slice(&descrambled[..0x400]);
     boot[0x400..0x400 + stage2.len()].copy_from_slice(stage2);
     let mut sector0 = backup[..sector].to_vec();
-    sector0[..bootrec::LEN].copy_from_slice(&record);
+    sector0[..bootrec::LEN].copy_from_slice(stage1);
     Ok(BootSectors { boot, sector0 })
 }
 
-/// `install-boot --i-have-a-backup`: Orpheus's boot stages on a player with
-/// the stock firmware. Stage 2 first, sector 0 last: until then the stock
+/// `install-boot --i-have-a-backup --stage1 orpheus|ym03boot1`. On a player
+/// that already starts through our stages: only the boot record is
+/// exchanged ([`super::boot::swap`], with every check there). On one with
+/// the stock firmware: both boot stages. Stage 2 first, sector 0 last: until then the stock
 /// firmware starts, from then on USB recovery until `install-full` wrote
 /// the firmware. `restore vendor` undoes it.
 ///
@@ -438,23 +448,22 @@ fn plan_boot(
 /// purpose: this is the developers' way over ymon, whose hash file and whole
 /// `restore vendor` every other `dev` command relies on, and it leaves the
 /// descrambled vendor record beside stage 2, which the dual-boot layout and
-/// the Rockbox port use. It also keeps the companion repository's stage 1:
-/// that one has started players from power-off; ours (`fw/boot/stage1`) so
-/// far one player, after a watchdog restart. Once ours has too, use
-/// `build::stage1()` here. What the two share is the record's format and
+/// the Rockbox port use. What the two share is the record's format and
 /// checks (`bootrec`), stage 2 (`build::stage2`) and the write guards (`nor`).
 pub fn cmd_install_boot(args: &mut Args) -> Result<String> {
     if !args.flag("i-have-a-backup") {
         bail!("install-boot rewrites the boot record (sector 0); pass --i-have-a-backup");
     }
+    let choice = Stage1::from_args(args)?;
+    let check_only = args.flag("check");
     backup_verify()?;
     let read = |n: &str| std::fs::read(super::DUMPS.join(n)).with_context(|| format!("read {n}"));
     let backup = read("nor_backup_8m.bin")?;
     let descrambled = read("nor_descrambled_8m.bin")?;
-    let stage1 = std::fs::read(orpheus_host::adfu::payload_path("ym03boot1.raw"))
-        .context("read stage 1 (`make ym03boot1.raw` in the companion repository's payloads/)")?;
-    std::fs::metadata(orpheus_host::adfu::payload_path("norprog0.bin"))
-        .context("the sector-0 payload is missing")?;
+    if let Some(done) = super::boot::swap(choice, &backup, check_only)? {
+        return Ok(done);
+    }
+    let stage1 = choice.record()?;
     let stage2 = crate::build::stage2()?;
     let payload = norprog_payload()?;
     let mut d = to_ymon()?;
@@ -463,6 +472,9 @@ pub fn cmd_install_boot(args: &mut Args) -> Result<String> {
         bail!("unexpected flash chip (JEDEC {jedec:06x}); not a YM03?");
     }
     let plan = plan_boot(&cur, &backup, &descrambled, &stage1, &stage2)?;
+    if check_only {
+        return Ok("every check passed; nothing was written".into());
+    }
     log("the player matches the backup; writing stage 2, then the boot record");
     nor::write_full(&mut d, &payload, dual::BOOT_SECTOR, &plan.boot, &mut |s| log(s))?;
     nor::write_sector0(&mut d, &plan.sector0, &backup, &mut |s| log(s))?;
@@ -519,7 +531,7 @@ mod boot_tests {
         s1[16..].fill(0x47);
         let mut s2 = orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes().to_vec();
         s2.resize(900, 0x33);
-        (s1, bootrec::seal_stage2(&s2).unwrap().to_vec())
+        (bootrec::pack(&s1).unwrap().to_vec(), bootrec::seal_stage2(&s2).unwrap().to_vec())
     }
 
     /// 2026-12-22: no command could install the boot stages on a player
@@ -532,8 +544,7 @@ mod boot_tests {
         let p = plan_boot(&raw, &raw, &plain, &s1, &s2).unwrap();
         assert!(bootrec::valid(&p.sector0));
         assert_eq!(p.sector0[4..16], [0; 12]);
-        assert_eq!(p.sector0[16..304], s1[16..]);
-        assert_eq!(p.sector0[304..512], [0; 208]);
+        assert_eq!(p.sector0[..512], s1);
         assert_eq!(p.sector0[512..], raw[512..4096], "vendor bytes after the record stay");
         assert_eq!(p.boot[..0x400], plain[..0x400]);
         // What `install-stage2` checks before it replaces stage 2 later.

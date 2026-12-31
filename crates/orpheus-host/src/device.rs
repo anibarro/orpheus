@@ -66,6 +66,13 @@ pub fn state() -> State {
 
 /// Bring the player into ADFU with ymon loaded, from whatever runs now.
 pub fn to_ymon(log: &mut dyn FnMut(&str), timeout: Duration) -> Result<Adfu> {
+    let mut a = to_adfu(log, timeout)?;
+    a.ensure_ymon()?;
+    Ok(a)
+}
+
+/// Bring the player into ADFU, whichever program answers there.
+pub fn to_adfu(log: &mut dyn FnMut(&str), timeout: Duration) -> Result<Adfu> {
     let t0 = Instant::now();
     let mut asked = false;
     let mut last = State::Absent;
@@ -79,9 +86,7 @@ pub fn to_ymon(log: &mut dyn FnMut(&str), timeout: Duration) -> Result<Adfu> {
         }
         match st {
             State::Ymon | State::AdfuRom => {
-                let mut a = Adfu::open(Duration::from_secs(2))?;
-                a.ensure_ymon()?;
-                return Ok(a);
+                return Adfu::open(Duration::from_secs(2));
             }
             State::Rockbox | State::Stock if !asked => {
                 // usb-storage needs a moment to create the sg node.

@@ -135,8 +135,8 @@ undone from the backup. But no key of its own forces the chip into it. The key f
 recovery mode, *Next*, is read by Orpheus' own start code, which the first
 install writes. If the chip accepted that code and the code then hung, the
 player would not start until its case was opened. The code is small, bounds
-every wait, and has started a real player once, after a restart but never
-yet from power-off. The risk is not zero. The first install takes it; a
+every wait, and an earlier version of it has started a real player once,
+after a restart but never yet from power-off. The risk is not zero. The first install takes it; a
 restore writes the boot record too, but the original one.
 
 Updates never touch the boot record. An update is written next to the

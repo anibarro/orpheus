@@ -940,6 +940,55 @@ fn regress_reinstall_without_orpheus_is_refused() {
     }
 }
 
+/// Regression (found with the simulated player, 2027-01-01): the power went
+/// while slot A's header sector was erased or written, by a reinstall or by
+/// the switch to the other firmware, with nothing in slot B. Another
+/// release then said "there is no Orpheus in the player to replace": a dead
+/// end without a backup, as only the same release's body was recognised.
+#[test]
+fn regress_reinstall_after_a_cut_takes_another_release() {
+    let b = rom_blobs();
+    let p = monitored(&b);
+    let (first, second, third) = (image(1, 0x2000, 2), image(3, 0x1800, 1), image(4, 0x2000, 3));
+    let start = |superseded: bool| {
+        let mut m = MockPlayer::stock(5);
+        m.nor.data[0x1000..0x7E_0000].fill(0xFF);
+        m.nor.load(STAGE2_SECTOR + 0x400, &mock::stage2());
+        m.nor.data[..STAGE1_LEN].copy_from_slice(&mock::stage1());
+        m.nor.load(full::SLOT_A, &first);
+        if superseded {
+            m.nor.load(full::SLOT_A, &SUPERSEDED.to_le_bytes());
+        }
+        m
+    };
+    let (mut empty, mut all) = (0, 0);
+    for switch in [false, true] {
+        for cut in 0.. {
+            let mut d = Link::new(start(switch));
+            let finished = cut_at(&mut d, cut, &mut |d| {
+                if switch {
+                    block_on(switch_slot(d, &p))
+                } else {
+                    block_on(reinstall(d, &p, &second, &mut noop))
+                }
+                .is_ok()
+            });
+            if finished {
+                break;
+            }
+            let s = block_on(slots(&mut d, &p)).unwrap();
+            empty += usize::from((s.a, s.b) == (SlotState::Empty, SlotState::Empty));
+            all += 1;
+            d.t.monitor = false;
+            block_on(reinstall(&mut d, &p, &third, &mut noop))
+                .unwrap_or_else(|e| panic!("switch {switch}, cut {cut}: {e}"));
+            assert_eq!((d.t.booted(), d.t.violations), (Some(0), 0));
+            assert!(d.t.chip()[0x1000..0x1000 + third.len()] == third);
+        }
+    }
+    assert!(empty >= 4 && all > empty, "{empty} of {all} cuts left no header");
+}
+
 /// Regression (review of the fork, FORK-2, 2026-12-30): the restore took any stock
 /// backup, also another player's or one damaged in sector 0. The original
 /// firmware is scrambled differently in each player, so it would not start.

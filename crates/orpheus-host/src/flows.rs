@@ -533,8 +533,11 @@ async fn starts_through_our_stages<T: Transport>(d: &mut Link<T>, p: &Payloads<'
 
 /// Recovery: put a firmware image into slot A again (it starts first).
 /// Refused where slot A's place may hold another firmware (the original
-/// one, or the dual-boot layout's): there must be an Orpheus slot, or the
-/// remains of an earlier call, which writes the header sector last.
+/// one, or the dual-boot layout's): there must be an Orpheus slot, or what
+/// a cut leaves of one. Every write to a slot's header sector, of any
+/// release, this function's and [`switch_slot`]'s, leaves it blank after
+/// the header; the original firmware has code there. A first install cut in
+/// that sector is known by this release's body after it.
 pub async fn reinstall<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
@@ -553,7 +556,8 @@ pub async fn reinstall<T: Transport>(
         let n = SECTOR as usize;
         let (now, _) = nor::read(d, p, full::SLOT_A, 2 * n, &mut |_, _, _| {}).await?;
         let body = &firmware[n.min(firmware.len())..firmware.len().min(2 * n)];
-        if now[..n].iter().any(|x| *x != 0xFF) && (body.is_empty() || !now[n..].starts_with(body)) {
+        let header_only = now[slot::HEADER_SIZE..n].iter().all(|x| *x == 0xFF);
+        if !header_only && (body.is_empty() || !now[n..].starts_with(body)) {
             bail!(
                 "there is no Orpheus in the player to replace: use First install or Restore (nothing was written)"
             );

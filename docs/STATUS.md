@@ -134,7 +134,15 @@ of every session. Newest entries first in §3.
   take an update over USB from a host that sends without pauses: 4 of 4 broke off
   by the watchdog after 5 to 6 s (UPD-TURN, `docs/status-inbox/UPDTURN.md`). Against
   `bb09550b` it has one turn for the other tasks before each control request and the
-  speech cure below. **Its gate and its runs on the player are open.**
+  speech cure below. Its gate is open (the fuzz part runs).
+* **`a5d201b5` on the player** (both slots): `update-check` without pauses 3 of 3, and
+  once beside a playing song without a loss; an update takes 34 to 35 s with the
+  host's pauses, 31 to 32 s without (two code lines push each other out, UPDTURN.md;
+  cure on `post-0.1`); the Update screen installed it from the card. Beside music no
+  loss: ALAC 48/24 and 48/16 over their joins, FLAC 48/24, browsing (least headroom
+  once 44, before 88). Suite: 33 passed, 2 skipped (not in the image), 0 failed, with
+  the journeys that wait; `radio`, `fm_level`, `authenticator` left out. Vault and
+  settings unchanged.
 * **Why it was seen late**: the install script always started the old image first, so
   no new image had ever written an update. `xtask dev update-check` is the check for
   it; `docs/dev/how-to/release.md` asks for it.

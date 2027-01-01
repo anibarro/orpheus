@@ -424,6 +424,31 @@ fn regress_update_sent_its_chunks_without_a_pause() {
     assert_eq!(d.t.booted(), Some(0));
 }
 
+/// UPD-TURN, 2026-12-31: after an update over USB that broke off, the
+/// player's Update screen said "Another update is running" until a restart:
+/// nobody told the player that the update was over.
+#[test]
+fn regress_an_update_that_broke_off_kept_the_installer() {
+    let old = image(1, 0x2000, 2);
+    let file = ofw_file(&image(2, 0x2000, 1), "0.2.0");
+    let player = || DevLink::new(MockPlayer::new().with_orpheus(&old));
+    // A chunk refused twice, and a read-back that finds another byte.
+    for (chunk, spoil, want) in [(Some(3), false, "chunk 3: "), (None, true, "update failed: ")] {
+        let mut d = player();
+        (d.t.refuse_chunk, d.t.spoil_update) = (chunk, spoil);
+        let e = block_on(d.update(&file, &mut noop)).unwrap_err().to_string();
+        assert!(e.starts_with(want), "{e}");
+        assert!(!d.t.update_held(), "{e}: the installer is still taken");
+        assert_eq!(d.t.booted(), Some(0));
+        // And it takes the next one.
+        (d.t.refuse_chunk, d.t.spoil_update) = (None, false);
+        assert_eq!(block_on(d.update(&file, &mut noop)).unwrap(), 1);
+        // A finished install is not aborted: it starts next.
+        assert!(d.t.update_held());
+        assert_eq!(d.t.booted(), Some(1));
+    }
+}
+
 #[test]
 fn update_refused_by_the_player_reports_why() {
     let old = image(1, 0x2000, 2);

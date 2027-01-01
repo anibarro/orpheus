@@ -18,9 +18,10 @@ previous version or the new, complete one.
 
 * **From the browser**: plug in, *Choose the player*, *Update Orpheus*. No
   driver is needed.
-* **On the player** (not yet tried there): copy the `.ofw` file to the top
-  folder of the card, then *Settings › System › Update firmware*. Keep 30 %
-  battery or the cable in; music, settings and the card stay.
+* **On the player** (not yet tried there): copy `orpheus-….ofw` (keep the
+  name) to the card's top folder, then *Settings › System › Update firmware*.
+  Keep 30 % battery or the cable in; music, settings and the card stay. After
+  an update by cable that broke off, switch the player off and on first.
 * **With the project's tools** (about 40 s):
   `cargo xtask dev update target/orpheus/orpheus-*.ofw`
 

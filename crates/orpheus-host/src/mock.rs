@@ -118,6 +118,10 @@ pub struct MockPlayer {
     commit: bool,
     upd_error: u8,
     clock: u64,
+    /// The chunk of an update that it refuses, every time.
+    pub refuse_chunk: Option<u16>,
+    /// A byte of the image changes in the flash before it is read back.
+    pub spoil_update: bool,
     /// What an update's chunk takes (ms). Not 0: the player of 2026-12-31,
     /// whose tasks get a turn only while the host pauses ([`Self::LOOP_MS`]
     /// at least); after [`Self::WATCHDOG_MS`] without one it restarts.
@@ -170,6 +174,8 @@ impl MockPlayer {
             commit: false,
             upd_error: 0,
             clock: 0,
+            refuse_chunk: None,
+            spoil_update: false,
             chunk_ms: 0,
             held: (0, 0),
             most_held: (0, 0),
@@ -592,12 +598,17 @@ impl MockPlayer {
                 self.commit = false;
                 Ok(())
             })(),
+            wire::OP_DATA if self.refuse_chunk == Some(index) => Err(UpdError::State),
             wire::OP_DATA => match self.inst.as_mut() {
                 Some(i) => i.write(&mut self.nor, u32::from(index) * wire::CHUNK as u32, data),
                 None => Err(UpdError::State),
             },
             wire::OP_COMMIT => match self.inst.as_ref() {
                 Some(i) if i.phase() == Phase::Verifying => {
+                    if self.spoil_update {
+                        let at = orpheus_proto::layout::SLOTS[usize::from(i.target().index)] as usize;
+                        self.nor.data[at + 0x1234] ^= 1;
+                    }
                     self.commit = true;
                     Ok(())
                 }
@@ -611,6 +622,13 @@ impl MockPlayer {
         };
         self.upd_error = r.err().map_or(0, |e| e as u8);
         r.is_ok()
+    }
+
+    /// The installer belongs to an update over USB: the player's own Update
+    /// screen says "Another update is running".
+    #[must_use]
+    pub fn update_held(&self) -> bool {
+        self.inst.is_some()
     }
 
     /// The firmware's background read-back (its USB supervisor).

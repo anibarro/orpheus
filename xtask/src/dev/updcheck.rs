@@ -96,7 +96,11 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     };
     let live = verdict(before, Lives::read(&d)?, took)?;
     let name = ["A", "B"].get(usize::from(slot)).copied().unwrap_or("?");
-    Ok(format!("slot {name} holds {}, it starts at the next reboot; {live}", h.version_str().unwrap_or("?")))
+    Ok(format!(
+        "slot {name} holds {}, it starts at the next reboot; {live}. {}",
+        h.version_str().unwrap_or("?"),
+        super::stage::HELD
+    ))
 }
 
 #[cfg(test)]

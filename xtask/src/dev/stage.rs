@@ -205,6 +205,9 @@ pub fn cmd_restore_vendor(args: &mut Args) -> Result<String> {
     Ok("stock firmware restored; the player boots it on the next reset".into())
 }
 
+/// After an install without a restart (the installer is kept until then).
+pub const HELD: &str = "Until then its Update screen says \"Another update is running\"";
+
 /// `update FILE.ofw`: install into the inactive slot through the running
 /// firmware's developer channel (UPD-1), reboot, and check that the new
 /// build answers. No ADFU, no NOR payloads; the firmware's guards apply.
@@ -246,7 +249,7 @@ pub fn cmd_update(args: &mut Args) -> Result<String> {
     log(&format!("written and verified into slot {name} in {:.1} s", t0.elapsed().as_secs_f32()));
     if !reboot {
         return Ok(format!(
-            "slot {name} holds {}; it starts at the next reboot",
+            "slot {name} holds {}; it starts at the next reboot. {HELD}",
             h.version_str().unwrap_or("?")
         ));
     }

@@ -135,7 +135,7 @@ async function suite() {
     const e = await w.update(t, w.mockOfw(2, '0.2.0'), quiet).then(() => assert.fail(), (x) => x);
     assert.match(`${e.message}`, /^chunk 20: .*disconnected/);
     for (const text of [`${e.name} ${e.message}`, 'Error update failed: read-back differs', 'Error commit: refused']) {
-      assert.match(advice(text), /still runs the version it had.*once more.*Update firmware/, text);
+      assert.match(advice(text), /still runs the version it had.*once more.*switch the player off and on first.*orpheus-….ofw.*Update firmware/, text);
     }
     assert.equal(mock.booted(), 0);
   });

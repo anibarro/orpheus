@@ -279,8 +279,21 @@ async function open() {
 }
 
 async function connect() {
-  dev = DEMO ? (await usb.getDevices())[0] : await usb.requestDevice({ filters: FILTERS });
+  const d = DEMO
+    ? (await usb.getDevices())[0]
+    : await usb.requestDevice({ filters: FILTERS }).catch((e) => {
+        // Closing the browser's device dialogue is no error.
+        if (e?.name !== 'NotFoundError') throw e;
+      });
+  if (!d) return;
+  dev = d;
   await describe();
+}
+
+/// "Continue" is there whatever the player does by now: one that has been
+/// restarted may run Orpheus already, if that was whole.
+function inRecovery() {
+  if (dev && kindOf(dev) !== 'adfu') throw new Error('the player is not in recovery mode');
 }
 
 async function reconnect(kind) {
@@ -436,6 +449,7 @@ async function doFirstInstall() {
     const ofw = await releaseFile(updateName());
     const s2 = await releaseFile('stage2.bin');
     const s1 = await releaseFile('stage1.bin');
+    inRecovery();
     const t = await open();
     await asJob('first', b, () => w.firstInstall(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, ofw, s2, s1, true, progress('Install')));
     await w.resetPlayer(t);
@@ -450,6 +464,7 @@ async function doRestore() {
   if (!confirmed('inst-confirm-restore', 'Restore the original firmware')) return undefined;
   return busy('Restoring the original firmware', async () => {
     const p = await payloads(true, true);
+    inRecovery();
     const t = await open();
     let n = 0;
     await asJob('restore', b, async () => {
@@ -557,8 +572,7 @@ async function main() {
   const on = (id, f) =>
     $(id).addEventListener('click', () =>
       f().catch((e) => {
-        // Closing the browser's device dialogue is no error.
-        if (e?.name !== 'NotFoundError' && !(e instanceof Object && shown.has(e))) say(explain(e), 'error');
+        if (!(e instanceof Object && shown.has(e))) say(explain(e), 'error');
       }),
     );
   on('inst-connect', connect);

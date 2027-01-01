@@ -13,6 +13,7 @@ const KINDS = [
     `${KEPT} Wait until it shows its screen, choose it again and press Update once more: the update starts from the beginning. If it breaks off again, switch the player off and on first, copy the update file (orpheus-….ofw) to the main folder of the card and use Settings › System › Update firmware on the player.`,
   ],
   [/another tab/, ''],
+  [/not in recovery mode/, 'Press "Restart into recovery mode" under Update, choose the player again and continue.'],
   [/no player chosen/, 'Connect the cable, press "Choose the player" and pick it from the list.'],
   [
     /access denied|unable to claim|failed to open|securityerror|networkerror.*open/i,

@@ -282,6 +282,7 @@ async function suite() {
     const { advice } = await import(pathToFileURL(join(ROOT, 'site/install/advice.js')));
     const kinds = {
       'no player chosen': /Choose the player/,
+      'the player is not in recovery mode': /Restart into recovery mode/,
       "SecurityError Failed to execute 'open' on 'USBDevice': Access denied.": /WinUSB.*udev/,
       "NetworkError Failed to execute 'claimInterface' on 'USBDevice': Unable to claim interface.": /Another program/,
       'the backup does not show the original firmware: use Update or Recovery instead': /before the first install/,
@@ -523,6 +524,24 @@ async function halfWayPage(server) {
     await b.evaluate('orpheusInstall.mock.toRecovery()');
     await press(b, 'inst-slots-read', /Slots read/);
     assert.ok((await text(b, 'inst-slots')).includes(`Slot A: valid, build ${build.slice(0, 12)}`), await text(b, 'inst-slots'));
+    await press(b, 'inst-restore', /^Restored/);
+    assert.equal(await chip(), original);
+
+    // Broken off while the rest was erased: Orpheus is whole and has been
+    // started. "Continue" wants recovery mode again, and is not lost.
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
+    for (let cut = 200; (await b.evaluate('orpheusInstall.mock.booted()')) !== 0; cut += 5) {
+      await b.evaluate(`orpheusInstall.mock.failCall(${cut})`);
+      await press(b, 'inst-first', /failed.*Continue/);
+    }
+    await b.evaluate('orpheusInstall.mock.failCall(0); orpheusInstall.mock.restart()');
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'orpheus');
+    await press(b, 'inst-resume-go', /not in recovery mode.*Restart into recovery mode/);
+    assert.ok(await offered(b));
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'adfu');
+    await press(b, 'inst-resume-go', /^Installed/);
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
     await press(b, 'inst-restore', /^Restored/);
     assert.equal(await chip(), original);
 

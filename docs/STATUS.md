@@ -172,7 +172,11 @@ of every session. Newest entries first in §3.
   on purpose ended after 13.9 s from RAM and after 12.0 s from the flash. Vault and settings
   unchanged. The owner started it twice from power-off: "Worked normal".
 
-**Open**: `mixed` for 60 min on the candidate; the gate on the last commit; the player's rows of
+* **Soak** `mixed` on `a5d201b5`, about 71 min, volume 0, radio and recording left out:
+  passed. 0 underruns (least headroom 68 frames), 0 card errors, no restart, at most
+  4,351 line loads/s.
+
+**Open**: the gate on the last commit; the player's rows of
 `docs/verification/report-2026-12.md` §8.
 
 *Place for the player's entry on `ed00c06f`, `fe7c767f` and `bb09550b`: it comes with

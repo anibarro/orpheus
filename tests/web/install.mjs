@@ -124,6 +124,32 @@ async function suite() {
     assert.ok(most > 0 && most <= 5 && pauses >= 6, `${most} chunks without a pause, ${pauses} pauses`);
   });
 
+  await test('regress_page_took_the_firmware_before_for_the_restarted_one', async () => {
+    // The player of 2026-12-31: 0.1 s after the restart's command the
+    // firmware from before still answered, and the page said that it was done
+    // (or, from another version, that the new one had not started).
+    const { waitRestart } = await import(pathToFileURL(join(ROOT, 'site/install/usb.js')));
+    const player = (answers) => {
+      let n = 0;
+      return {
+        getDevices: async () => (answers[Math.min(n, answers.length - 1)] === 'off' ? (n++, []) : [{ vendorId: 0x1209, productId: 0x0001 }]),
+        info: async () => {
+          const a = answers[Math.min(n++, answers.length - 1)];
+          if (a === 'silent') throw new Error('The device was disconnected.');
+          return { uptime_ms: a };
+        },
+        asked: () => n,
+      };
+    };
+    const good = player([164_000, 164_300, 'silent', 'off', 'silent', 900]);
+    await waitRestart(good, good.info, 163_900);
+    assert.equal(good.asked(), 6);
+    const stays = player([164_000]);
+    await assert.rejects(waitRestart(stays, stays.info, 163_900, 700), /the player did not restart/);
+    const dark = player(['silent', 'off']);
+    await assert.rejects(waitRestart(dark, dark.info, 163_900, 700), /Orpheus did not start/);
+  });
+
   await test('an update that breaks off says that the version before still runs', async () => {
     const { advice } = await import(pathToFileURL(join(ROOT, 'site/install/advice.js')));
     const mock = w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0')));
@@ -354,7 +380,8 @@ async function tab(page, url) {
   // A call that is never answered says which one it was.
   const call = (method, params = {}) => new Promise((ok, bad) => {
     const n = ++id;
-    const t = setTimeout(() => bad(new Error(`no answer to ${method} ${JSON.stringify(params).slice(0, 200)}`)), 40000);
+    // (A whole update of a real player with its restart takes about 45 s.)
+    const t = setTimeout(() => bad(new Error(`no answer to ${method} ${JSON.stringify(params).slice(0, 200)}`)), 180000);
     const end = (f) => (v) => { clearTimeout(t); f(v); };
     pending.set(n, { ok: end(ok), bad: end(bad) });
     ws.send(JSON.stringify({ id: n, method, params }));

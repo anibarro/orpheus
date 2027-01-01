@@ -54,8 +54,8 @@ The way back is <i>Restore</i> below, with your backup. <b>Read this first:</b><
 <ul>
 <li><b>Orpheus is experimental</b>, and there is no warranty: you use it at
 your own risk. State on 2026-12-31: it runs every day
-on one player, the project's own, installed with other tools; the boot record
-that this page writes starts it, also from switched off. On a second player the
+on one player, the project's own, installed with other tools; this page updated
+it, and the boot record that this page writes starts it, also from switched off. On a second player the
 backup worked, and the other steps of this page were tried one by one and
 undone again. A complete first install or restore from this page has not been
 done on a real player.</li>

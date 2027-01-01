@@ -27,6 +27,7 @@ const KINDS = [
   [/too short|not an? (update|\.ofw)|bad magic/i, `${NOTHING} Choose an orpheus-….ofw file, downloaded again.`],
   [/did not start \(see Recovery\)/, 'The player works as before. Please report the version that did not start.'],
   [/did not enter recovery mode/, 'Unplug the player, hold Next, plug it in and choose it again.'],
+  [/the player did not restart/, 'The new version is written. Switch the player off and on: it starts then.'],
   [/Orpheus did not start/, 'Wait a minute: the player goes back to the previous version by itself. If the screen stays dark, choose the player again and see Recovery.'],
   [/no other firmware/, 'Use "Reinstall Orpheus" instead.'],
 ];

@@ -132,6 +132,8 @@ pub struct MockPlayer {
     pub most_held: (u64, u32),
     /// It restarted by its watchdog: off the bus.
     gone: bool,
+    /// The clock at the last start, for the uptime.
+    booted_at: u64,
 }
 
 impl Default for MockPlayer {
@@ -180,6 +182,7 @@ impl MockPlayer {
             held: (0, 0),
             most_held: (0, 0),
             gone: false,
+            booted_at: 0,
         }
     }
 
@@ -214,6 +217,7 @@ impl MockPlayer {
         self.away = false;
         self.inst = None;
         self.gone = false;
+        self.booted_at = self.clock;
         self.held = (0, 0);
         self.commit = false;
         self.mode = if pick.is_some() { Mode::Firmware } else { Mode::Adfu };
@@ -751,11 +755,15 @@ impl Transport for MockPlayer {
         }
         self.update_poll();
         let mut v = match c.request {
-            REQ_INFO => {
-                Info { version: VERSION, layout: 2, build_id: self.booted_build(), ..Info::default() }
-                    .to_bytes()
-                    .to_vec()
+            REQ_INFO => Info {
+                version: VERSION,
+                layout: 2,
+                build_id: self.booted_build(),
+                uptime_ms: (self.clock - self.booted_at) as u32,
+                ..Info::default()
             }
+            .to_bytes()
+            .to_vec(),
             REQ_UPDATE => self.update_status().to_bytes().to_vec(),
             REQ_TEST => b"mock".to_vec(),
             r => bail!("control IN {r:#x}: stalled"),

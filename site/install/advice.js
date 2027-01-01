@@ -18,8 +18,10 @@ const KINDS = [
     /access denied|unable to claim|failed to open|securityerror|networkerror.*open/i,
     'Another program or tab may be using the player: close it. On Windows, recovery mode needs the WinUSB driver once; on Linux, the udev rule or orpheus-recovery (both under "Recovery mode" below). Then reload this page.',
   ],
-  [/another player|not with this backup/, 'Choose the backup file that was made from this very player.'],
+  [/cannot be continued/, 'Use "Restore" with the same backup: it puts the original firmware back, and then First install can begin anew.'],
+  [/another player|not with this backup/, 'Choose the backup file that was made from this very player. If you are sure that this is the one, use "Restore" with it: it looks again and writes nothing unless it fits.'],
   [/not installed on this player/, 'Use "First install" on this page.'],
+  [/no Orpheus in the player to replace/, 'With a backup of this player, press Continue if it is offered, or use "Restore".'],
   [/not show the original firmware|not of the original firmware|backup of the original firmware first/, 'Choose the backup you made before the first install. If Orpheus runs already, use Update.'],
   [/choose the backup file you saved/, 'It is in your downloads folder, named ym03-backup-….bin.'],
   [/write-protected|unexpected flash chip/, 'This player differs from the ones Orpheus was made for. Unplug it; it keeps its firmware. Please report this text.'],
@@ -38,7 +40,7 @@ export function advice(text, writing = false) {
   const hit = KINDS.find(([re]) => re.test(text));
   if (hit) return hit[1];
   if (writing) {
-    return 'Leave the player charged and do not try to start it. Unplug the cable, plug it in again, choose the player and press Continue: the work goes on where it stopped. If the player is not in the list, hold Next while plugging it in.';
+    return 'Leave the player charged and do not try to start it. Unplug the cable, plug it in again, choose the player and press Continue: the work goes on where it stopped. If the player is not in the list, hold Next while plugging it in. If the original firmware starts, hardly anything was written: bring it into recovery mode once more, as before.';
   }
   return 'Unplug the player, plug it in again, choose it and try once more.';
 }

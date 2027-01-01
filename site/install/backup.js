@@ -30,3 +30,10 @@ export function notABackup(length, kind) {
   if (kind !== 'stock') return 'is not a backup of the original firmware.';
   return null;
 }
+
+/// Whether two backups are of one player: what follows the boot record is
+/// scrambled differently in each (the rule of orpheus-host's flows).
+export function samePlayer(a, b) {
+  for (let i = 512; i < 4096; i++) if (a[i] !== b[i]) return false;
+  return true;
+}

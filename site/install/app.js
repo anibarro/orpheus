@@ -14,7 +14,7 @@ import init, * as w from './pkg/orpheus_install_web.js';
 import { FILTERS, WebUsbTransport, kindOf, waitFor, waitRestart } from './usb.js';
 import { MockUsb } from './mockusb.js';
 import { advice } from './advice.js';
-import { backupName, notABackup, sumInName, undamaged } from './backup.js';
+import { backupName, notABackup, samePlayer, sumInName, undamaged } from './backup.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -92,23 +92,28 @@ async function takeOver() {
 
 /// A first install or a restore, with the backup it works from: "Continue"
 /// goes on with that one. A backup that the player refuses (nothing is
-/// written then) leaves an unfinished job before it as it was.
+/// written then) leaves the unfinished job as it was, this very one too;
+/// one that is done ends the jobs of its player, not those of another.
 async function asJob(flow, backup, f) {
   const job = await store.get('job');
   for (let j = job; j; j = j.before) if (j.backup) await keep(j.backup);
-  const before = job?.flow === flow && job.backup?.sha === backup.sha ? job.before : job;
+  const same = job?.flow === flow && job.backup?.sha === backup.sha;
+  const before = same ? job.before : job;
+  const back = (j) => (j ? store.put('job', j) : store.del('job'));
   await store.put('job', { flow, date: Date.now(), backup, before });
   try {
     await f();
   } catch (e) {
-    if (/another player|not with this backup/.test(e?.message || e)) {
-      await (before ? store.put('job', before) : store.del('job'));
+    if (/another player|not with this backup|cannot be continued/.test(e?.message || e)) {
+      await back(job);
       backupCache = await ownBackup();
     }
     throw e;
   }
   await keep(backup); // the player has taken it
-  await store.del('job');
+  let rest = before;
+  while (rest && (!rest.backup || samePlayer(rest.backup.bytes, backup.bytes))) rest = rest.before;
+  await back(rest);
 }
 
 /// The kept backups, each with its download.
@@ -592,6 +597,7 @@ async function main() {
       slots: doSlots,
       mock,
       sha: (bytes) => w.sha256Hex(bytes),
+      files,
     };
     window.orpheusInstallReady = true;
   }

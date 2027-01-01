@@ -291,7 +291,9 @@ async function suite() {
       'the player did not enter recovery mode': /hold Next/,
       'Orpheus did not start': /by itself/,
       'no other firmware to switch to': /Reinstall/,
-      'an install was begun on this player, but not with this backup: choose the backup that was made before it, or restore the original firmware from that one': /this very player/,
+      'an install was begun on this player, but not with this backup: choose the backup that was made before it, or restore the original firmware from that one': /this very player.*"Restore" with it/,
+      'the install that was begun with this backup cannot be continued, as something else has been written to the player since': /"Restore" with the same backup/,
+      'there is no Orpheus in the player to replace: use First install or Restore (nothing was written)': /Continue.*Restore/,
     };
     for (const [text, want] of Object.entries(kinds)) assert.match(advice(text), want, text);
     // What the flows themselves say, whatever its wording.
@@ -428,16 +430,13 @@ async function page() {
   }
   await releasePage(server);
   await stockPage(server);
+  await halfWayPage(server);
   await keptBackupsPage(server).finally(() => server.close());
 }
 
-// The backups that the browser keeps. Regression (VER-2, 2027-01-01): "First
-// install" and "Restore" put the chosen file in the place of the one kept
-// backup before the player had been looked at. With another player's file the
-// step was refused, and the kept backup of this player was gone, in the
-// middle of an install too. The backup of a second player replaced the first
-// one's as well, without a word.
-async function keptBackupsPage(server) {
+// A stock demo player in the browser, and the steps of a visitor; `again`
+// opens the page anew, as after a reload, with the same browser storage.
+async function stockTabs(server) {
   const url = `http://127.0.0.1:${server.address().port}/install.html?demo=stock&hil`;
   const b = await browser(url, false, mkdtempSync(join(tmpdir(), 'orpheus-install-')));
   const text = (t, id) => t.evaluate(`document.getElementById('${id}').textContent`);
@@ -475,6 +474,98 @@ async function keptBackupsPage(server) {
     return t;
   };
   const tick = (t, id) => t.evaluate(`document.getElementById('inst-confirm-${id}').checked = true`);
+  return { b, text, press, choose, friend, sum, again, tick };
+}
+
+// An install that broke off, and what happens then (VER-2, 2027-01-01).
+// Regression: with the site's files replaced by a later release's, "Continue"
+// refused the right backup once the original firmware had run since it was
+// read; the refusal took "Continue" itself away too; and the end of one
+// player's job ended another's.
+async function halfWayPage(server) {
+  const { b, text, press, choose, sum, again, tick } = await stockTabs(server);
+  const TOP = 0x7e0000;
+  const chip = () => b.evaluate(`orpheusInstall.sha(orpheusInstall.mock.chip().subarray(0, ${TOP}))`);
+  const offered = (t) => t.evaluate("!document.getElementById('inst-resume').hidden");
+  const ran = () => b.evaluate(`for (let i = 0; i < 32; i++) orpheusInstall.mock.poke(${TOP} + i * 4096, new Uint8Array(16).fill(Math.random() * 255))`);
+  const later = (seed) => b.evaluate(`(async () => {
+    const w = await import('/install/pkg/orpheus_install_web.js');
+    const ofw = w.mockOfw(${seed}, '0.3.${seed}-demo');
+    orpheusInstall.files.set('orpheus-demo.ofw', ofw);
+    return JSON.parse(w.checkOfw(ofw)).build;
+  })()`);
+  // Breaks off as soon as the firmware is begun.
+  const broken = async () => {
+    const begun = () => b.evaluate('orpheusInstall.sha(orpheusInstall.mock.chip().subarray(0x2000, 0x3000))');
+    const before = await begun();
+    for (let cut = 140; (await begun()) === before; cut += 3) {
+      await b.evaluate(`orpheusInstall.mock.failCall(${cut})`);
+      await press(b, 'inst-first', /failed.*Continue/);
+    }
+    await b.evaluate('orpheusInstall.mock.failCall(0)');
+    assert.equal(await b.evaluate('orpheusInstall.mock.booted()'), -1, 'not whole yet');
+  };
+  try {
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'adfu');
+    const original = await chip();
+    await press(b, 'inst-backup', /identical \(stock\)/);
+    await choose(b, 'mine.bin', 'own', /is complete/);
+    const mine = await sum(b);
+    await tick(b, 'first');
+    await tick(b, 'restore');
+
+    await ran();
+    await broken();
+    const build = await later(9);
+    await press(b, 'inst-resume-go', /^Installed/);
+    assert.equal((await b.evaluate('orpheusInstall.mock.booted()')), 0);
+    assert.ok(!(await offered(b)), 'done: nothing to continue');
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
+    await press(b, 'inst-slots-read', /Slots read/);
+    assert.ok((await text(b, 'inst-slots')).includes(`Slot A: valid, build ${build.slice(0, 12)}`), await text(b, 'inst-slots'));
+    await press(b, 'inst-restore', /^Restored/);
+    assert.equal(await chip(), original);
+
+    // "Continue" on another player: refused, and still there.
+    await b.evaluate('orpheusInstall.mock.toRecovery()');
+    await ran();
+    await broken();
+    const two = await again('&seed=9');
+    await tick(two, 'first');
+    assert.ok(await offered(two));
+    await press(two, 'inst-resume-go', /this very player/);
+    assert.ok(await offered(two), 'refused, but still offered');
+    assert.equal(await sum(two), mine);
+    // That player's own install from begin to end leaves the first one's.
+    await press(two, 'inst-backup', /identical \(stock\)/);
+    await choose(two, 'theirs.bin', 'own', /is complete/);
+    await press(two, 'inst-first', /^Installed/);
+    assert.ok(await offered(two), "the other player's job stays");
+    two.close();
+
+    // Something else was written: no way on, but the way back, with this backup.
+    await b.evaluate('orpheusInstall.mock.poke(0x300000, new Uint8Array(4096))');
+    await press(b, 'inst-resume-go', /cannot be continued.*"Restore" with the same backup/);
+    assert.ok(await offered(b), 'refused, but still offered');
+    assert.equal(await sum(b), mine);
+    await press(b, 'inst-restore', /^Restored/);
+    assert.equal(await chip(), original);
+    assert.ok(!(await offered(b)), 'the restore ends the install of this player');
+    assert.equal(await b.evaluate('orpheusInstall.mock.violations()'), 0);
+    console.log("installer page (Chromium): half way: continued with a later release, refused and still offered, Restore with the same backup, another player's job ok");
+  } finally {
+    b.close();
+  }
+}
+
+// The backups that the browser keeps. Regression (VER-2, 2027-01-01): "First
+// install" and "Restore" put the chosen file in the place of the one kept
+// backup before the player had been looked at. With another player's file the
+// step was refused, and the kept backup of this player was gone, in the
+// middle of an install too. The backup of a second player replaced the first
+// one's as well, without a word.
+async function keptBackupsPage(server) {
+  const { b, text, press, choose, friend, sum, again, tick } = await stockTabs(server);
   try {
     assert.equal(await b.evaluate('orpheusInstall.connect()'), 'adfu');
     await press(b, 'inst-backup', /identical \(stock\).*The file is the one that counts/);

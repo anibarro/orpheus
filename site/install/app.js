@@ -11,7 +11,7 @@
 // the browser's real storage and locks.
 
 import init, * as w from './pkg/orpheus_install_web.js';
-import { FILTERS, WebUsbTransport, kindOf, waitFor } from './usb.js';
+import { FILTERS, WebUsbTransport, kindOf, waitFor, waitRestart } from './usb.js';
 import { MockUsb } from './mockusb.js';
 import { advice } from './advice.js';
 import { backupName, sumInName, undamaged } from './backup.js';
@@ -266,11 +266,15 @@ async function doUpdate(file) {
     let t = await open();
     const slot = await w.update(t, file, progress('Update'));
     say(`Written to slot ${slot === 0 ? 'A' : 'B'} and verified. Restarting…`);
+    const infoOf = async (t) => JSON.parse(await w.devInfo(t));
+    const { uptime_ms: uptime } = await infoOf(t);
     await w.reboot(t, 0);
     await t.close();
-    await reconnect('orpheus');
+    say('Waiting for Orpheus to start…');
+    dev = await waitRestart(usb, async (d) => infoOf(await WebUsbTransport.open(d)), uptime);
+    await describe();
     t = await open();
-    const info = JSON.parse(await w.devInfo(t));
+    const info = await infoOf(t);
     if (info.build !== meta.build) {
       throw new Error('the player restarted with the previous firmware: the new one did not start (see Recovery)');
     }

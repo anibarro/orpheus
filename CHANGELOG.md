@@ -28,7 +28,8 @@ on our own player, but not every part was tried there. Read the known issues.
   new one does not.
 - **There is no warranty of any kind.** You use it at your own risk.
 - **Tested players: two.** On the project's own player this version was
-  installed as an update, over USB and from a file on the card. Our boot record
+  installed as an update: from the Install page, from our tools and from a file on
+  the card. Our boot record
   started it after 30 of 30 restarts and both times from switched off. On a
   second player the backup worked, and the steps of a first install and of the
   way back were tried one by one and undone. **Nobody has yet done a whole first

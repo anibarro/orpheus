@@ -131,3 +131,23 @@ export async function waitFor(usb, kind, ms = 60000) {
   }
   throw new Error(kind === 'adfu' ? 'the player did not enter recovery mode' : 'Orpheus did not start');
 }
+
+/// Wait until Orpheus has restarted, and return its device. The device alone
+/// does not tell: for a moment after the command the firmware from before is
+/// still there and answers. `uptime` is what `info(device)` (its `uptime_ms`)
+/// gave before the command; a firmware that restarted reports less.
+export async function waitRestart(usb, info, uptime, ms = 60000) {
+  const t0 = performance.now();
+  let old = false;
+  while (performance.now() - t0 < ms) {
+    const d = (await usb.getDevices()).find((x) => kindOf(x) === 'orpheus');
+    if (d) {
+      // No answer: it is going, or not ready yet.
+      const up = await timeout(info(d), 5000, 'info').then((i) => i.uptime_ms, () => null);
+      if (up !== null && up < uptime) return d;
+      old = up !== null;
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(old ? 'the player did not restart' : 'Orpheus did not start');
+}

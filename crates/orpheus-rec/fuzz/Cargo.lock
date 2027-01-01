@@ -91,21 +91,21 @@ dependencies = [
 
 [[package]]
 name = "orpheus-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "orpheus-codec-flac"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-audio",
 ]
 
 [[package]]
 name = "orpheus-codec-speex"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "orpheus-audio",
@@ -114,21 +114,21 @@ dependencies = [
 
 [[package]]
 name = "orpheus-codec-wav"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-audio",
 ]
 
 [[package]]
 name = "orpheus-ogg"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "orpheus-audio",
 ]
 
 [[package]]
 name = "orpheus-rec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "orpheus-codec-speex",

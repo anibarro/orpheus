@@ -36,11 +36,11 @@ dependencies = [
 
 [[package]]
 name = "orpheus-bt"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "orpheus-proto"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "safe_arch"

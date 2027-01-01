@@ -6,7 +6,7 @@ members = [
     "payloads/monitor", "payloads/norprog", "payloads/norread", "payloads/norwrite", "payloads/norwrite0", "payloads/ramtest", "payloads/rom", "firmware", "atj2157-hal", "yoton-bsp", "bringup/*", "boot/stage1", "boot/stage2"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.98"

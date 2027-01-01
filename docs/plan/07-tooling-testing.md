@@ -948,6 +948,13 @@ Host side in `xtask/src/dev/` (`script.rs`, `player.rs`, `mask.rs`,
   `PowerMode::for_governor`), so a suite does not run at 24 or 288 MHz
   because of it.
 
+**`cargo xtask dev update-check FILE.ofw`** (2026-12-31): the image that runs
+writes a whole update into the other slot and is not restarted after it. It
+fails if the player restarts meanwhile (uptime) or its screen stands still
+(fewer than half of its loop's turns). Before a release, with the image under
+test **running**: an install written by the other slot's older image says
+nothing about it.
+
 **`cargo xtask dev suite [NAME…] [--list] [--update-expected] [--setup]
 [--sim] [--with-sound] [--no-reboot]`**
 

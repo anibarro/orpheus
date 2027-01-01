@@ -18,6 +18,7 @@ mod script;
 pub(crate) mod soak;
 mod stage;
 mod suite;
+mod updcheck;
 mod usage;
 mod usbimage;
 mod usbtest;
@@ -70,6 +71,10 @@ cargo xtask dev <subcommand>
                                 (developer channel, inactive slot, no ADFU; UPD-1);
                                 --stop-after: write that much, then abort (timing the
                                 write path; with `prof --during`)
+  update-check FILE.ofw          the running image writes the whole file into the
+                                other slot, without a restart after it: fails if
+                                the player restarts or its screen stands still.
+                                Run it with the image under test running
   slots [--stay]                 ADFU: what full slots A and B hold, and which slot
                                 stage 2 started last (and after which failed, T-6).
                                 LEAVES THE FIRMWARE, as results, peek, dump, nordump,
@@ -486,6 +491,7 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
         }
         "stage" => stage::cmd_stage(args),
         "update" => stage::cmd_update(args),
+        "update-check" => updcheck::cmd(args),
         "slots" => stage::cmd_slots(),
         "switch-slot" => stage::cmd_switch_slot(),
         "install-stage2" => stage::cmd_install_stage2(args),

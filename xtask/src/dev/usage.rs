@@ -72,7 +72,7 @@ pub const USAGES: &[Usage] = &[
     u("time", (0, 0), &["set"], &[]),
     u("info", (0, 0), &[], &[]),
     u("stage", (1, 1), &[], &[]),
-    u("update", (1, 1), &["no-reboot"], &["stop-after"]),
+    u("update", (1, 1), &["no-reboot", "no-pauses"], &["stop-after"]),
     u("update-check", (1, 1), &[], &[]),
     u("slots", (0, 0), &["stay"], &[]),
     u("switch-slot", (0, 0), &[], &[]),

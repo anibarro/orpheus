@@ -214,6 +214,7 @@ pub fn cmd_update(args: &mut Args) -> Result<String> {
     let path = args.positional("FILE.ofw")?;
     let reboot = !args.flag("no-reboot");
     let stop_after = args.value("stop-after").map(|s| crate::args::num(&s)).transpose()?;
+    let no_pauses = args.flag("no-pauses");
     let file = std::fs::read(&path).with_context(|| format!("read {path}"))?;
     let (h, _) = check_file(&file)?;
     log(&format!(
@@ -223,6 +224,7 @@ pub fn cmd_update(args: &mut Args) -> Result<String> {
         h.image_len
     ));
     let mut d = DevChannel::open(Duration::from_secs(3))?;
+    d.link.pauses = !no_pauses;
     let t0 = std::time::Instant::now();
     let mut last = 0u64;
     let slot = d.update_part(&file, stop_after.map(|n| n as usize), &mut |what, done, total| {

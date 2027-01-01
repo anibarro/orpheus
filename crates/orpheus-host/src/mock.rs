@@ -118,6 +118,16 @@ pub struct MockPlayer {
     commit: bool,
     upd_error: u8,
     clock: u64,
+    /// What an update's chunk takes (ms). Not 0: the player of 2026-12-31,
+    /// whose tasks get a turn only while the host pauses ([`Self::LOOP_MS`]
+    /// at least); after [`Self::WATCHDOG_MS`] without one it restarts.
+    pub chunk_ms: u64,
+    /// The time and the chunks since the last turn, and the longest such
+    /// stretch.
+    held: (u64, u32),
+    pub most_held: (u64, u32),
+    /// It restarted by its watchdog: off the bus.
+    gone: bool,
 }
 
 impl Default for MockPlayer {
@@ -127,6 +137,12 @@ impl Default for MockPlayer {
 }
 
 impl MockPlayer {
+    /// The firmware's watchdog.
+    pub const WATCHDOG_MS: u64 = 5_600;
+    /// The USB loop's way round to where it waits, at the slow flash clock:
+    /// four lines of code of 693 µs each.
+    const LOOP_MS: u32 = 3;
+
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -154,6 +170,10 @@ impl MockPlayer {
             commit: false,
             upd_error: 0,
             clock: 0,
+            chunk_ms: 0,
+            held: (0, 0),
+            most_held: (0, 0),
+            gone: false,
         }
     }
 
@@ -187,6 +207,8 @@ impl MockPlayer {
         self.monitor = false;
         self.away = false;
         self.inst = None;
+        self.gone = false;
+        self.held = (0, 0);
         self.commit = false;
         self.mode = if pick.is_some() { Mode::Firmware } else { Mode::Adfu };
         if bootrec::valid(&self.nor.data) {
@@ -706,6 +728,9 @@ impl Transport for MockPlayer {
         if self.mode != Mode::Firmware {
             bail!("control IN: the developer channel is not running");
         }
+        if self.gone {
+            bail!("control IN {:#x}: Disconnected", c.request);
+        }
         self.update_poll();
         let mut v = match c.request {
             REQ_INFO => {
@@ -724,6 +749,19 @@ impl Transport for MockPlayer {
     async fn control_out(&mut self, c: Control, data: &[u8], _timeout_ms: u32) -> Result<()> {
         if self.mode != Mode::Firmware {
             bail!("control OUT: the developer channel is not running");
+        }
+        if self.gone {
+            bail!("control OUT {:#x}: Disconnected", c.request);
+        }
+        if c.request == REQ_UPDATE && c.value == wire::OP_DATA && self.chunk_ms > 0 {
+            self.clock += self.chunk_ms;
+            self.held = (self.held.0 + self.chunk_ms, self.held.1 + 1);
+            self.most_held = (self.most_held.0.max(self.held.0), self.most_held.1.max(self.held.1));
+            if self.held.0 >= Self::WATCHDOG_MS {
+                self.inst = None;
+                self.gone = true;
+                bail!("control OUT {:#x}: Disconnected", c.request);
+            }
         }
         match c.request {
             REQ_UPDATE => {
@@ -767,6 +805,9 @@ impl Transport for MockPlayer {
 
     async fn sleep_ms(&mut self, ms: u32) {
         self.clock += u64::from(ms);
+        if ms > Self::LOOP_MS {
+            self.held = (0, 0);
+        }
         if self.mode == Mode::Firmware {
             self.update_poll();
         }

@@ -4,7 +4,14 @@
 
 const NOTHING = 'Nothing was written.';
 
+// An update writes next to the version that runs, which stays untouched.
+const KEPT = 'The player still runs the version it had before.';
+
 const KINDS = [
+  [
+    /^(\w*Error )?(chunk \d+:|commit:|update failed|update did not finish|no update status|update stopped)/,
+    `${KEPT} Wait until it shows its screen, choose it again and press Update once more: the update starts from the beginning. If it breaks off again, copy the update file to the main folder of the card and use Settings › System › Update firmware on the player.`,
+  ],
   [/another tab/, ''],
   [/no player chosen/, 'Connect the cable, press "Choose the player" and pick it from the list.'],
   [

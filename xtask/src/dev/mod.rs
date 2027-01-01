@@ -66,15 +66,18 @@ cargo xtask dev <subcommand>
                                 USB-6: put images into /.orpheus/images/, present each,
                                 read the whole block device, compare hashes, detach
   stage IMAGE|NAME|FILE.yfw      write a YFW1 slot to slot A (0x762000)
-  update FILE.ofw [--no-reboot] [--stop-after BYTES]
+  update FILE.ofw [--no-reboot] [--no-pauses] [--stop-after BYTES]
                                 firmware update through the running Orpheus
                                 (developer channel, inactive slot, no ADFU; UPD-1);
                                 --stop-after: write that much, then abort (timing the
-                                write path; with `prof --during`)
+                                write path; with `prof --during`); --no-pauses: a
+                                test of the running firmware (one without UPD-TURN's
+                                cure restarts after about 5 s)
   update-check FILE.ofw          the running image writes the whole file into the
                                 other slot, without a restart after it: fails if
                                 the player restarts or its screen stands still.
-                                Run it with the image under test running
+                                Run it with the image under test running (always
+                                without pauses)
   slots [--stay]                 ADFU: what full slots A and B hold, and which slot
                                 stage 2 started last (and after which failed, T-6).
                                 LEAVES THE FIRMWARE, as results, peek, dump, nordump,

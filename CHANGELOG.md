@@ -19,18 +19,19 @@ detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
 
 ## [0.1.1] - 2027-01-01
 
-One fault of 0.1.0 is cured: the player could restart when you left a long book
-with Back held while it was still being prepared.
+One fault of 0.1.0 is cured: the player could restart while it prepared a long
+book that was opened for the first time.
 
 Nothing else in the player's firmware has changed, so the remarks, the risks
 and the known issues of 0.1.0 below hold for this version too.
 
 ### Fixed
 
-- **Books**: the first time a long book is opened, the player needs some time
-  to work out its pages. If you held Back in that time to go to Home, the
-  player could stop answering and restart after a few seconds. Now it goes on
-  preparing the book, and Home works meanwhile.
+- **Books**: the first time a long book is opened, the player needs up to a
+  minute or more to work out its pages. If the screen went dark in that time
+  because no key was pressed, or if you held Back to go to Home, the player
+  stopped answering and restarted after a few seconds. Now it goes on preparing
+  the book, and Home works meanwhile.
 - **Install page**: it keeps every backup of the original firmware that it
   makes, each on its own, and lists them. Before, the backup of another player
   or a wrong file could take the place of the one the browser kept. It says why
@@ -44,6 +45,9 @@ and the known issues of 0.1.0 below hold for this version too.
   a book for Home by holding Back. If the player is reset after that, or its
   battery runs empty, up to 16 pages are lost. A short press of Back keeps the
   place. 0.1.0 does the same.
+- When a song is paused or stopped, the keys and the screen can stand still for
+  about a second, as the player saves its state on the card. 0.1.0 does the
+  same.
 
 ## [0.1.0] - 2027-01-01
 

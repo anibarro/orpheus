@@ -198,6 +198,7 @@ by itself after some seconds.
 - While a song is loaded, Pictures shows only pictures that it has shown
   before.
 - A very large picture can take half a minute.
+- A deleted book stays in the list until you choose "Search again".
 
 #### Files and card
 

@@ -25,11 +25,11 @@ Install page says so.
    any commit, to look at. Nothing is published.
 3. **Test these very files**: `cargo xtask gate`, `cargo xtask same-bytes`,
    `cargo xtask boot-emu`, the update on the reference player with
-   `firmware.ofw`, and a [test on a volunteer's player](../test-install.md)
+   `orpheus-0.1.0.ofw`, and a [test on a volunteer's player](../test-install.md)
    with a start from power-off. The released image must itself write a whole
    update: an update that arrives tests the image that wrote it, not the one
    in it (2026-12-31). So with this release running on the player, `cargo
-   xtask dev update-check firmware.ofw` (into the other slot, without the
+   xtask dev update-check orpheus-0.1.0.ofw` (into the other slot, without the
    pauses that `dev update` makes), then once more from the Install page.
 4. **Publish** (the owner's decision):
 
@@ -37,7 +37,7 @@ Install page says so.
    cd target/orpheus/release/v0.1.0
    git tag v0.1.0 && git push origin v0.1.0
    gh release create v0.1.0 --verify-tag --prerelease --title "Orpheus 0.1.0" \
-     --notes-file NOTES.md *.bin firmware.ofw orpheus-recovery-* orpheus-ramtest-* manifest.json SHA256SUMS
+     --notes-file NOTES.md *.bin orpheus-0.1.0.ofw orpheus-recovery-* orpheus-ramtest-* manifest.json SHA256SUMS
    ```
 
 5. **Offer it on the website**: copy `release.toml` over `site/release.toml`,

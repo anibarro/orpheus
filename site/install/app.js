@@ -149,6 +149,12 @@ async function loadManifest() {
   }
 }
 
+/// The release's update file: its name has the version in it.
+function updateName() {
+  if (DEMO) return 'orpheus-demo.ofw';
+  return Object.keys(manifest?.files || {}).find((n) => n.endsWith('.ofw')) || 'update file';
+}
+
 /// A release file, checked against the manifest's SHA-256 and size.
 async function releaseFile(name) {
   if (files.has(name)) return files.get(name);
@@ -159,7 +165,7 @@ async function releaseFile(name) {
       'norread.bin': () => w.mockPayload('norread'),
       'norwrite.bin': () => w.mockPayload('norwrite'),
       'norwrite0.bin': () => w.mockPayload('norwrite0'),
-      'firmware.ofw': () => w.mockOfw(2, '0.2.0-demo'),
+      'orpheus-demo.ofw': () => w.mockOfw(2, '0.2.0-demo'),
       'stage1.bin': () => w.mockStage(1),
       'stage2.bin': () => w.mockStage(2),
     };
@@ -339,7 +345,7 @@ async function doFirstInstall() {
   if (!confirmed('inst-confirm-first', 'First install')) return undefined;
   return busy('Installing Orpheus', async () => {
     const p = await payloads(true, true);
-    const ofw = await releaseFile('firmware.ofw');
+    const ofw = await releaseFile(updateName());
     const s2 = await releaseFile('stage2.bin');
     const s1 = await releaseFile('stage1.bin');
     const t = await open();
@@ -399,7 +405,7 @@ async function doSwitch() {
 async function doReinstall() {
   return busy('Reinstalling Orpheus', async () => {
     const p = await payloads(true);
-    const ofw = await releaseFile('firmware.ofw');
+    const ofw = await releaseFile(updateName());
     const t = await open();
     await w.reinstall(t, p.monitor, p.norread, p.norwrite, ofw, progress('Reinstall'));
     await w.resetPlayer(t);
@@ -469,7 +475,7 @@ async function main() {
       }),
     );
   on('inst-connect', connect);
-  on('inst-update', async () => doUpdate($('inst-file').files[0] ? new Uint8Array(await $('inst-file').files[0].arrayBuffer()) : await releaseFile('firmware.ofw')));
+  on('inst-update', async () => doUpdate($('inst-file').files[0] ? new Uint8Array(await $('inst-file').files[0].arrayBuffer()) : await releaseFile(updateName())));
   on('inst-recovery', toRecovery);
   on('inst-backup', doBackup);
   on('inst-first', doFirstInstall);

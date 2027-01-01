@@ -29,7 +29,20 @@ use crate::util::{git_commit, git_date, out_dir, root};
 /// (`site/install/app.js`).
 const FILES: [&str; 6] =
     ["monitor.bin", "norread.bin", "norwrite.bin", "norwrite0.bin", "stage1.bin", "stage2.bin"];
-const FIRMWARE: &str = "firmware.ofw";
+/// The update file's name in a release, `orpheus-0.1.0.ofw` (without the
+/// commit: a `+` changes in some downloads). Copied to the card under this
+/// name the player's Update screen lists it ([`listed`]).
+fn firmware(version: &str) -> String {
+    format!("orpheus-{}.ofw", version.split('+').next().unwrap_or(version))
+}
+
+/// The rule of the Update screen for files in the card's top folder
+/// (`is_update_name`, `fw/firmware/src/update.rs`).
+fn listed(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.len() > "orpheus-.ofw".len() && n.starts_with("orpheus-") && n.ends_with(".ofw")
+}
+
 /// `orpheus-recovery` (from the original firmware into recovery mode), and
 /// the targets it is built for. The page links to those a release has.
 const TOOLS: [(&str, &str); 2] = [
@@ -41,7 +54,7 @@ const TOOLS: [(&str, &str); 2] = [
 /// (docs/dev/test-install.md).
 const RAMTEST: &str = "orpheus-ramtest-linux";
 
-type Files = Vec<(&'static str, Vec<u8>)>;
+type Files = Vec<(String, Vec<u8>)>;
 
 fn sha(data: &[u8]) -> String {
     Sha256::digest(data).iter().fold(String::new(), |mut s, b| {
@@ -50,7 +63,7 @@ fn sha(data: &[u8]) -> String {
     })
 }
 
-fn manifest(version: &str, files: &[(&str, Vec<u8>)]) -> String {
+fn manifest(version: &str, files: &[(String, Vec<u8>)]) -> String {
     let rows: Vec<String> = files
         .iter()
         .map(|(name, data)| {
@@ -67,7 +80,7 @@ fn read(p: &Path) -> Result<Vec<u8>> {
 /// The files belong together and the player could start them: the update
 /// file is whole and of this version, the boot stages pass the checks of
 /// the ROM and of stage 1.
-fn check(version: &str, files: &[(&str, Vec<u8>)]) -> Result<()> {
+fn check(version: &str, files: &[(String, Vec<u8>)]) -> Result<()> {
     let get = |name: &str| {
         files
             .iter()
@@ -78,10 +91,14 @@ fn check(version: &str, files: &[(&str, Vec<u8>)]) -> Result<()> {
     for name in FILES {
         get(name)?;
     }
-    let file = get(FIRMWARE)?;
-    let (h, _) = orpheus_host::devchan::check_file(file).map_err(|e| anyhow!("{FIRMWARE}: {e}"))?;
+    let name = firmware(version);
+    if !listed(&name) {
+        bail!("{name}: the player's Update screen does not list a file of this name");
+    }
+    let file = get(&name)?;
+    let (h, _) = orpheus_host::devchan::check_file(file).map_err(|e| anyhow!("{name}: {e}"))?;
     if h.version_str() != Some(version) {
-        bail!("{FIRMWARE} is version {:?}, not {version}", h.version_str());
+        bail!("{name} is version {:?}, not {version}", h.version_str());
     }
     if !bootrec::valid(get("stage1.bin")?) {
         bail!("stage1.bin: not a boot record");
@@ -95,10 +112,12 @@ fn check(version: &str, files: &[(&str, Vec<u8>)]) -> Result<()> {
 /// The files of this build.
 fn collect(version: &str) -> Result<Files> {
     let update = out_dir().join(format!("orpheus-{version}.ofw"));
-    let mut files =
-        vec![(FIRMWARE, read(&update).context("run `cargo xtask build` first, on this very commit")?)];
+    let mut files = vec![(
+        firmware(version),
+        read(&update).context("run `cargo xtask build` first, on this very commit")?,
+    )];
     for name in FILES {
-        files.push((name, read(&out_dir().join("install").join(name))?));
+        files.push((name.into(), read(&out_dir().join("install").join(name))?));
     }
     check(version, &files)?;
     Ok(files)
@@ -136,9 +155,10 @@ impl Pinned {
         if tag.strip_prefix('v') != version.split('+').next() {
             bail!("tag {tag} and version {version} do not belong together");
         }
+        let update = firmware(&version);
         let mut files = BTreeMap::new();
         for (name, e) in v.get("files").and_then(toml::Value::as_table).context("`files` is missing")? {
-            if name != FIRMWARE && !FILES.contains(&name.as_str()) && !TOOLS.iter().any(|t| t.0 == name) {
+            if *name != update && !FILES.contains(&name.as_str()) && !TOOLS.iter().any(|t| t.0 == name) {
                 bail!("{name}: not a file the page uses");
             }
             let size = e.get("size").and_then(toml::Value::as_integer).and_then(|n| usize::try_from(n).ok());
@@ -154,7 +174,7 @@ impl Pinned {
         Self::parse(&std::fs::read_to_string(&p)?).with_context(|| p.display().to_string())
     }
 
-    fn text(tag: &str, version: &str, files: &[(&str, Vec<u8>)]) -> String {
+    fn text(tag: &str, version: &str, files: &[(String, Vec<u8>)]) -> String {
         let mut s = format!("tag = \"{tag}\"\nversion = \"{version}\"\n\n[files]\n");
         for (name, data) in files {
             let _ = writeln!(s, "\"{name}\" = {{ size = {}, sha256 = \"{}\" }}", data.len(), sha(data));
@@ -165,13 +185,14 @@ impl Pinned {
     /// The files in `dir`, each the very one that is named here.
     fn verify(&self, dir: &Path) -> Result<Files> {
         let mut out = Vec::new();
-        for name in [FIRMWARE].into_iter().chain(FILES).chain(TOOLS.map(|t| t.0)) {
+        let update = firmware(&self.version);
+        for name in [update.as_str()].into_iter().chain(FILES).chain(TOOLS.map(|t| t.0)) {
             let Some((size, sum)) = self.files.get(name) else { continue };
             let data = read(&dir.join(name))?;
             if data.len() != *size || sha(&data) != *sum {
                 bail!("{name} of {} is not the file site/release.toml names", self.tag);
             }
-            out.push((name, data));
+            out.push((name.to_string(), data));
         }
         check(&self.version, &out)?;
         Ok(out)
@@ -312,7 +333,7 @@ pub fn cmd_release(args: &mut Args) -> Result<String> {
         let r = crate::build::cmd_backup_tool(&mut Args::from_vec(vec!["--target".into(), target.into()]));
         match r {
             Ok(_) => {
-                files.push((name, read(&out_dir().join(format!("orpheus-recovery-{target}")))?));
+                files.push((name.into(), read(&out_dir().join(format!("orpheus-recovery-{target}")))?));
                 let arch = target.split('-').next().unwrap_or(target);
                 extra.push((
                     format!("{RAMTEST}-{arch}"),
@@ -354,15 +375,17 @@ mod tests {
     #[test]
     fn the_manifest_names_every_file_the_page_asks_for() {
         let app = std::fs::read_to_string(crate::util::root().join("site/install/app.js")).unwrap();
-        for name in FILES.iter().chain(&["firmware.ofw"]) {
+        for name in FILES {
             assert!(app.contains(&format!("releaseFile('{name}')")), "{name}");
         }
+        // The update file by its ending: its name has the version.
+        assert!(app.contains("releaseFile(updateName())") && app.contains(".endsWith('.ofw')"));
         for (name, _) in TOOLS {
             assert!(app.contains(name), "{name}");
         }
         let asked = app.matches("releaseFile('").count();
-        assert!(asked > FILES.len());
-        let m = manifest("0.1", &[("a.bin", b"abc".to_vec())]);
+        assert!(asked >= FILES.len());
+        let m = manifest("0.1", &[("a.bin".into(), b"abc".to_vec())]);
         assert!(m.contains(
             "\"a.bin\": { \"size\": 3, \"sha256\": \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\" }"
         ));
@@ -373,10 +396,10 @@ mod tests {
         let img = orpheus_update::sim::image(3, 0x2000, 1);
         let mut s2 = vec![0u8; 0x400];
         s2[..4].copy_from_slice(&orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes());
-        let mut f = vec![(FIRMWARE, crate::ofw::build(&img, version, "x").unwrap())];
+        let mut f = vec![(firmware(version), crate::ofw::build(&img, version, "x").unwrap())];
         for name in FILES {
             f.push((
-                name,
+                name.to_string(),
                 match name {
                     "stage1.bin" => bootrec::pack(&[1; 0x100]).unwrap().to_vec(),
                     "stage2.bin" => s2.clone(),
@@ -417,6 +440,31 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 2026-12-31: the release called its update file `firmware.ofw`, and the
+    /// player's Update screen lists only `orpheus-….ofw` in the card's top
+    /// folder: who copied the file there saw nothing.
+    #[test]
+    fn regress_the_update_screen_did_not_list_the_releases_file() {
+        assert_eq!(firmware("0.1.0+abcdef12"), "orpheus-0.1.0.ofw");
+        assert!(listed(&firmware(env!("CARGO_PKG_VERSION"))));
+        assert!(!listed("firmware.ofw") && !listed("orpheus-.ofw") && !listed("orpheus-0.1.0.zip"));
+        // The manifest, which the page reads, and release.toml have it, and
+        // no other file of the release looks like one.
+        let f = files();
+        let m = manifest("0.1.0+abcdef12", &f);
+        assert!(m.contains("\"orpheus-0.1.0.ofw\"") && m.matches(".ofw").count() == 1, "{m}");
+        assert!(Pinned::text("v0.1.0", "0.1.0+abcdef12", &f).contains("\"orpheus-0.1.0.ofw\""));
+        // `listed` is the screen's rule as the firmware has it.
+        let fw = std::fs::read_to_string(root().join("fw/firmware/src/update.rs")).unwrap();
+        let rule = fw.split("fn is_update_name(").nth(1).unwrap().split("\n}").next().unwrap();
+        for part in [
+            "b.len() > 4 && b[b.len() - 4..].eq_ignore_ascii_case(b\".ofw\")",
+            "b.len() > 8 && b[..8].eq_ignore_ascii_case(b\"orpheus-\")",
+        ] {
+            assert!(rule.contains(part), "the Update screen's rule has changed: {rule}");
+        }
+    }
+
     #[test]
     fn release_toml_is_read_strictly() {
         // The one in the repository, whatever it says today.
@@ -431,6 +479,7 @@ mod tests {
             good.replace("v0.1.0", "v0.2.0"),
             format!("{good}\"../x\" = {{ size = 1, sha256 = \"00\" }}\n"),
             format!("{good}\"stage1.bin\" = {{ size = 1 }}\n"),
+            format!("{good}\"firmware.ofw\" = {{ size = 1, sha256 = \"00\" }}\n"),
         ] {
             assert!(Pinned::parse(&bad).is_err(), "{bad}");
         }

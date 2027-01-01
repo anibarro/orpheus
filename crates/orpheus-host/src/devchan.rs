@@ -145,6 +145,10 @@ impl<T: Transport> Link<T> {
     /// below that many image bytes, then `ABORT` (a measurement of the
     /// write path: nothing is committed, the target stays invalid as it
     /// was from `BEGIN` on). `Ok(None)` when stopped.
+    ///
+    /// After an error the player is told that the update is over, if it
+    /// still answers: else it keeps its installer until it restarts, and its
+    /// Update screen refuses. A finished install is left as it is.
     pub async fn update_part(
         &mut self,
         file: &[u8],
@@ -152,6 +156,23 @@ impl<T: Transport> Link<T> {
         progress: Progress<'_>,
     ) -> Result<Option<u8>> {
         let (h, _) = check_file(file)?;
+        let r = self.update_send(&h, file, stop_after, progress).await;
+        if r.is_err()
+            && let Ok(s) = self.update_status().await
+            && !matches!(s.state, State::Done | State::Card)
+        {
+            let _ = self.control_out(REQ_UPDATE, wire::OP_ABORT, 0, &[]).await;
+        }
+        r
+    }
+
+    async fn update_send(
+        &mut self,
+        h: &ofw::Header,
+        file: &[u8],
+        stop_after: Option<usize>,
+        progress: Progress<'_>,
+    ) -> Result<Option<u8>> {
         let image = &file[ofw::HEADER_SIZE..];
         let mut begin = Vec::with_capacity(wire::BEGIN_LEN);
         begin.extend_from_slice(&file[..ofw::HEADER_SIZE]);

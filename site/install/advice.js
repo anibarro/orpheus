@@ -18,7 +18,7 @@ const KINDS = [
     /access denied|unable to claim|failed to open|securityerror|networkerror.*open/i,
     'Another program or tab may be using the player: close it. On Windows, recovery mode needs the WinUSB driver once; on Linux, the udev rule or orpheus-recovery (both under "Recovery mode" below). Then reload this page.',
   ],
-  [/another player/, 'Choose the backup file that was made from this very player.'],
+  [/another player|not with this backup/, 'Choose the backup file that was made from this very player.'],
   [/not installed on this player/, 'Use "First install" on this page.'],
   [/not show the original firmware|not of the original firmware|backup of the original firmware first/, 'Choose the backup you made before the first install. If Orpheus runs already, use Update.'],
   [/choose the backup file you saved/, 'It is in your downloads folder, named ym03-backup-….bin.'],

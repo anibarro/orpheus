@@ -35,6 +35,7 @@ const store = await (async () => {
   const mem = new Map();
   const fallback = {
     get: async (k) => mem.get(k),
+    all: async (from) => [...mem].filter(([k]) => k.startsWith(from)).map(([, v]) => v),
     put: async (k, v) => mem.set(k, v),
     del: async (k) => mem.delete(k),
   };
@@ -55,6 +56,7 @@ const store = await (async () => {
       });
     return {
       get: (k) => tx('readonly', (s) => s.get(k)),
+      all: (from) => tx('readonly', (s) => s.getAll(IDBKeyRange.bound(from, `${from}\uffff`))),
       put: (k, v) => tx('readwrite', (s) => s.put(v, k)),
       del: (k) => tx('readwrite', (s) => s.delete(k)),
     };
@@ -62,6 +64,76 @@ const store = await (async () => {
     return fallback;
   }
 })();
+
+// The backups this browser keeps, each under its own checksum: two players,
+// or two states of one, are two entries, and none ever takes the place of
+// another.
+
+const kept = async () => (await store.all('kept:')).sort((a, b) => a.date - b.date);
+const keep = (b) => store.put(`kept:${b.sha}`, b);
+
+/// The backup to work with when none was chosen: that of an unfinished job,
+/// or the only one there is.
+async function ownBackup() {
+  const job = await store.get('job');
+  const all = await kept();
+  return job?.backup || (all.length === 1 ? all[0] : null);
+}
+
+/// A page of 0.1.0 kept one backup, under another name.
+async function takeOver() {
+  const old = await store.get('backup');
+  if (!old) return;
+  await keep(old);
+  const job = await store.get('job');
+  if (job && !job.backup) await store.put('job', { ...job, backup: old });
+  await store.del('backup');
+}
+
+/// A first install or a restore, with the backup it works from: "Continue"
+/// goes on with that one. A backup that the player refuses (nothing is
+/// written then) leaves an unfinished job before it as it was.
+async function asJob(flow, backup, f) {
+  const job = await store.get('job');
+  for (let j = job; j; j = j.before) if (j.backup) await keep(j.backup);
+  const before = job?.flow === flow && job.backup?.sha === backup.sha ? job.before : job;
+  await store.put('job', { flow, date: Date.now(), backup, before });
+  try {
+    await f();
+  } catch (e) {
+    if (/another player|not with this backup/.test(e?.message || e)) {
+      await (before ? store.put('job', before) : store.del('job'));
+      backupCache = await ownBackup();
+    }
+    throw e;
+  }
+  await keep(backup); // the player has taken it
+  await store.del('job');
+}
+
+/// The kept backups, each with its download.
+async function listKept() {
+  const all = await kept();
+  const row = (b) => {
+    const p = document.createElement('p');
+    const use = document.createElement('button');
+    use.type = 'button';
+    use.textContent = 'Use this one';
+    use.addEventListener('click', () => {
+      backupCache = b;
+      refreshButtons();
+      say('Backup chosen.', 'ok');
+    });
+    const get = document.createElement('button');
+    get.type = 'button';
+    get.textContent = 'Download';
+    get.addEventListener('click', () => download(b.bytes, backupName(b.date, b.sha)));
+    p.append(`${new Date(b.date).toLocaleString()}, SHA-256 ${b.sha.slice(0, 16)}… `, use, ' ', get);
+    return p;
+  };
+  show('inst-kept', all.length > 0);
+  $('inst-kept-list').replaceChildren(...all.map(row));
+}
 
 // ------------------------------------------------------------- page
 
@@ -121,6 +193,7 @@ async function busy(label, f, writing = false) {
     for (const b of document.querySelectorAll('#install button')) b.disabled = false;
     refreshButtons();
     if (writing) await offerContinue();
+    await listKept();
   }
 }
 
@@ -238,7 +311,7 @@ function refreshButtons() {
   const b = backupCache;
   $('inst-backup-info').textContent = b
     ? `Backup of ${new Date(b.date).toLocaleString()}: ${b.kind === 'stock' ? 'original firmware' : b.kind}, SHA-256 ${b.sha.slice(0, 16)}…`
-    : 'No backup yet.';
+    : 'No backup chosen.';
   $('inst-saved').textContent = !b
     ? ''
     : b.saved
@@ -289,17 +362,16 @@ async function doBackup() {
     const t = await open();
     const bytes = await w.backup(t, p.monitor, p.norread, progress('Backup'));
     const rec = { bytes, sha: w.sha256Hex(bytes), kind: w.classifyChip(bytes), date: Date.now() };
-    // The first backup of the original firmware is never replaced by a
-    // later one of a half-installed chip.
     download(bytes, backupName(rec.date, rec.sha));
-    const old = await store.get('backup');
-    if (!(old && old.kind === 'stock' && rec.kind !== 'stock')) {
+    // Only the original firmware is a way back.
+    let too = '';
+    if (rec.kind === 'stock') {
       // The same flash as before: its file has been checked already.
-      rec.saved = old?.sha === rec.sha && old.saved === true;
+      rec.saved = (await store.get(`kept:${rec.sha}`))?.saved === true;
       backupCache = rec;
-      await store.put('backup', rec);
+      too = await keep(rec).then(() => ' This browser keeps a copy, for a while.', () => ' This browser could not keep a copy.');
     }
-    say(`Backup read twice and identical (${rec.kind}). It is downloaded and kept in this browser too. Keep the file, and choose it below to have it checked.`, 'ok');
+    say(`Backup read twice and identical (${rec.kind}). It is downloaded.${too} The file is the one that counts: keep it, and choose it below to have it checked.`, 'ok');
     return rec;
   });
 }
@@ -312,9 +384,11 @@ async function chooseBackup(f) {
     say(`${f.name} is damaged: its content does not fit the checksum in its name. It is not used.`, 'error');
     return;
   }
-  const same = backupCache?.sha === sha;
-  backupCache = { bytes, sha, kind: w.classifyChip(bytes), date: same ? backupCache.date : f.lastModified, saved: true };
-  if (same) await store.put('backup', backupCache);
+  const own = await store.get(`kept:${sha}`);
+  const same = !!own || backupCache?.sha === sha;
+  backupCache = { bytes, sha, kind: w.classifyChip(bytes), date: own?.date || f.lastModified, saved: true };
+  if (own) await keep(backupCache);
+  await listKept();
   refreshButtons();
   say(
     same
@@ -353,10 +427,7 @@ async function doFirstInstall() {
     const s2 = await releaseFile('stage2.bin');
     const s1 = await releaseFile('stage1.bin');
     const t = await open();
-    await store.put('backup', b); // what "Continue" goes on with
-    await store.put('job', { flow: 'first', date: Date.now() });
-    await w.firstInstall(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, ofw, s2, s1, true, progress('Install'));
-    await store.del('job');
+    await asJob('first', b, () => w.firstInstall(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, ofw, s2, s1, true, progress('Install')));
     await w.resetPlayer(t);
     await t.close();
     say('Installed. The player restarts into Orpheus. Then switch it off and on once, and keep the backup file.', 'ok');
@@ -370,10 +441,10 @@ async function doRestore() {
   return busy('Restoring the original firmware', async () => {
     const p = await payloads(true, true);
     const t = await open();
-    await store.put('backup', b);
-    await store.put('job', { flow: 'restore', date: Date.now() });
-    const n = await w.restore(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, true, progress('Restore'));
-    await store.del('job');
+    let n = 0;
+    await asJob('restore', b, async () => {
+      n = await w.restore(t, p.monitor, p.norread, p.norwrite, p.norwrite0, b.bytes, true, progress('Restore'));
+    });
     await w.resetPlayer(t);
     await t.close();
     say(`Restored (${n} sectors written). The player starts the original firmware.`, 'ok');
@@ -443,7 +514,7 @@ async function main() {
   await init();
   manifest = await loadManifest();
   if (DEMO) {
-    mock = params.get('demo') === 'stock' ? w.MockDevice.stock(7) : w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0-demo')));
+    mock = params.get('demo') === 'stock' ? w.MockDevice.stock(Number(params.get('seed')) || 7) : w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0-demo')));
     usb = new MockUsb(mock);
     $('inst-demo').hidden = false;
   } else {
@@ -469,7 +540,9 @@ async function main() {
     $('inst-tools').append(a, ' ');
   }
   show('install');
-  backupCache = (await store.get('backup')) || null;
+  await takeOver();
+  backupCache = await ownBackup();
+  await listKept();
   await offerContinue();
   const on = (id, f) =>
     $(id).addEventListener('click', () =>

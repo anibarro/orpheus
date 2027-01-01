@@ -39,12 +39,18 @@ original firmware</a> · <a href="install.html?demo">start from Orpheus</a>.</p>
 <h2 id="inst-h-backup">Back up</h2>
 <p class="inst-when" data-needs="adfu">Needs the player in <a href="#recovery-mode">recovery mode</a>.</p>
 <p>Reads the whole flash chip twice and compares. The file holds your
-player's own data: keep it, and never post or send it.</p>
+player's own data: keep it, and never post or send it. <b>The downloaded file
+is the one that counts.</b> It fits this player only; with two players, make
+and keep one for each. Put a second copy on another disk.</p>
 <p><button type="button" id="inst-backup" disabled>Back up the whole flash</button></p>
 <p><label>Then choose the saved file (or an older one of this player): <input type="file" id="inst-backup-file" accept=".bin"></label></p>
 <p id="inst-backup-info"></p>
 <p id="inst-download"></p>
 <p id="inst-saved"></p>
+<div id="inst-kept" hidden><p>This browser keeps a copy of these too. Do not rely
+on it: it is gone when you clear the browser's data, and the browser may
+delete it by itself. Lost a file? Download it here again.</p>
+<div id="inst-kept-list"></div></div>
 </section>
 <section id="inst-first-way" aria-labelledby="inst-h-first">
 <h2 id="inst-h-first">First install</h2>

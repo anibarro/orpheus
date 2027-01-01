@@ -291,6 +291,7 @@ async function suite() {
       'the player did not enter recovery mode': /hold Next/,
       'Orpheus did not start': /by itself/,
       'no other firmware to switch to': /Reinstall/,
+      'an install was begun on this player, but not with this backup: choose the backup that was made before it, or restore the original firmware from that one': /this very player/,
     };
     for (const [text, want] of Object.entries(kinds)) assert.match(advice(text), want, text);
     // What the flows themselves say, whatever its wording.
@@ -426,7 +427,130 @@ async function page() {
     b.close();
   }
   await releasePage(server);
-  await stockPage(server).finally(() => server.close());
+  await stockPage(server);
+  await keptBackupsPage(server).finally(() => server.close());
+}
+
+// The backups that the browser keeps. Regression (VER-2, 2027-01-01): "First
+// install" and "Restore" put the chosen file in the place of the one kept
+// backup before the player had been looked at. With another player's file the
+// step was refused, and the kept backup of this player was gone, in the
+// middle of an install too. The backup of a second player replaced the first
+// one's as well, without a word.
+async function keptBackupsPage(server) {
+  const url = `http://127.0.0.1:${server.address().port}/install.html?demo=stock&hil`;
+  const b = await browser(url, false, mkdtempSync(join(tmpdir(), 'orpheus-install-')));
+  const text = (t, id) => t.evaluate(`document.getElementById('${id}').textContent`);
+  const until = async (t, want, what) => {
+    for (const t0 = Date.now(); !want.test(await text(t, 'inst-status')); ) {
+      if (Date.now() - t0 > 60000) throw new Error(`${what}: ${await text(t, 'inst-status')}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
+  const press = async (t, id, want) => {
+    assert.ok(!(await t.evaluate(`document.getElementById('${id}').disabled`)), `${id} is off`);
+    await t.evaluate(`document.getElementById('inst-status').textContent = ''; document.getElementById('${id}').click()`);
+    await until(t, want, id);
+  };
+  // `bytes`: an expression with `w` (the module) and `own` (the downloaded backup).
+  const choose = async (t, name, bytes, want) => {
+    await t.evaluate(`(async () => {
+      document.getElementById('inst-status').textContent = '';
+      const w = await import('/install/pkg/orpheus_install_web.js');
+      const a = document.querySelector('#inst-download a');
+      const own = a && new Uint8Array(await (await fetch(a.href)).arrayBuffer());
+      const t = new DataTransfer();
+      t.items.add(new File([${bytes}], ${JSON.stringify(name)}));
+      const i = document.getElementById('inst-backup-file');
+      i.files = t.files;
+      i.dispatchEvent(new Event('change'));
+    })()`);
+    await until(t, want, name);
+  };
+  const friend = (t) => choose(t, 'friend.bin', 'w.MockDevice.stock(9).chip()', /Backup file read/);
+  const sum = async (t) => (await text(t, 'inst-backup-info')).match(/SHA-256 ([0-9a-f]{16})/)?.[1];
+  const again = async (query = '') => {
+    const t = await b.another(url + query);
+    assert.equal(await t.evaluate('orpheusInstall.connect()'), 'adfu');
+    return t;
+  };
+  const tick = (t, id) => t.evaluate(`document.getElementById('inst-confirm-${id}').checked = true`);
+  try {
+    assert.equal(await b.evaluate('orpheusInstall.connect()'), 'adfu');
+    await press(b, 'inst-backup', /identical \(stock\).*The file is the one that counts/);
+    await choose(b, 'mine.bin', 'own', /is complete/);
+    const mine = await sum(b);
+
+    for (const id of ['first', 'restore']) {
+      await tick(b, id);
+      await friend(b);
+      await press(b, `inst-${id}`, /this very player/);
+      assert.equal(await sum(b), mine, `${id}: back to this player's backup`);
+      const t = await again();
+      assert.equal(await sum(t), mine, `${id}: still kept`);
+      assert.ok(await t.evaluate("document.getElementById('inst-resume').hidden"), 'nothing was begun');
+      t.close();
+    }
+
+    // In the middle of an install, where it is the way on and the way back.
+    const chip = () => b.evaluate('orpheusInstall.sha(orpheusInstall.mock.chip())');
+    const original = await chip();
+    for (let cut = 140; (await chip()) === original; cut += 5) {
+      await b.evaluate(`orpheusInstall.mock.failCall(${cut})`);
+      await press(b, 'inst-first', /failed.*Continue/);
+    }
+    await b.evaluate('orpheusInstall.mock.failCall(0)');
+    for (const id of ['inst-first', 'inst-restore']) {
+      await friend(b);
+      await press(b, id, /this very player/);
+      assert.equal(await sum(b), mine, id);
+      const t = await again();
+      assert.equal(await sum(t), mine, `after an interrupted install, ${id}`);
+      assert.match(await text(t, 'inst-resume-text'), /first install/, 'Continue goes on with the install');
+      t.close();
+    }
+    await press(b, 'inst-resume-go', /^Installed/);
+
+    // A second player: both are kept, and each can be had as a file again.
+    const two = await again('&seed=9');
+    await press(two, 'inst-backup', /identical \(stock\)/);
+    const other = await sum(two);
+    assert.notEqual(other, mine);
+    const three = await again();
+    const list = await text(three, 'inst-kept-list');
+    assert.ok(list.includes(mine) && list.includes(other), list);
+    assert.equal(await sum(three), undefined, 'with two players the page does not guess');
+    await three.shot(join(ROOT, 'target/orpheus/install-demo-kept.png'));
+    await three.evaluate(`[...document.querySelectorAll('#inst-kept-list p')].find((p) => p.textContent.includes('${mine}')).querySelectorAll('button').forEach((b) => b.click())`);
+    assert.equal(await sum(three), mine);
+    assert.match(await text(three, 'inst-download'), new RegExp(`-${mine.slice(0, 8)}\\.bin`));
+    await choose(three, 'again.bin', 'own', /is complete/);
+
+    // What the page of 0.1.0 had kept, in the middle of an install.
+    await three.evaluate(`new Promise((ok, bad) => {
+      const r = indexedDB.open('orpheus-install', 1);
+      r.onsuccess = () => {
+        const t = r.result.transaction('kv', 'readwrite');
+        const s = t.objectStore('kv');
+        const all = s.getAll(IDBKeyRange.bound('kept:', 'kept:z'));
+        all.onsuccess = () => {
+          s.clear();
+          s.put(all.result.find((x) => x.sha.startsWith('${mine}')), 'backup');
+          s.put({ flow: 'first', date: 1 }, 'job');
+        };
+        t.oncomplete = () => { r.result.close(); ok(); };
+        t.onerror = () => bad(t.error);
+      };
+    })`);
+    const old = await again();
+    assert.equal(await sum(old), mine);
+    assert.ok((await text(old, 'inst-kept-list')).includes(mine));
+    await tick(old, 'first');
+    await press(old, 'inst-resume-go', /^Installed/);
+    console.log('installer page (Chromium): backups kept: another player\'s file, an interrupted install, two players, the store of 0.1.0 ok');
+  } finally {
+    b.close();
+  }
 }
 
 // The page as visitors get it, without a player: what it says and offers
@@ -528,6 +652,7 @@ async function stockPage(server) {
       await b.evaluate(`document.getElementById('inst-status').textContent = ''; orpheusInstall.mock.failCall(${cut})`);
       await p.press('inst-first', /failed.*Continue/);
     }
+    for (let i = 0; i < 50 && (await p.hidden('inst-resume')); i++) await new Promise((r) => setTimeout(r, 100));
     assert.ok(!(await p.hidden('inst-resume')), 'Continue is offered at once');
     // The browser is opened again: backup and job are still there.
     const later = steps(await b.another(url));

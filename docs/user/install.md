@@ -47,7 +47,7 @@ battery fully and do not unplug before the page says that it is done.
    **Windows** the browser then needs the WinUSB driver once (for example with
    Zadig, device `10D6:10D6`).
 2. **Back up the whole flash**, then choose the saved file: the page checks it.
-   Keep that file; never post it, it holds your player's data.
+   Keep that file (the browser's copy may vanish), and never post it.
 3. **First install**: read the text, tick the box, *Install Orpheus*. If it is
    interrupted, plug in again and press *Continue*.
 

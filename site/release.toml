@@ -1,7 +1,13 @@
-# The release that the website offers (docs/dev/how-to/release.md): its tag
-# on GitHub and the size and SHA-256 of every file. The Pages workflow
-# downloads that release and stops if one file is another than named here.
-# `cargo xtask release` writes the new content of this file.
-#
-# Without an entry (now): no release yet; the site is built without release
-# files and the Install page says so.
+tag = "v0.1.0"
+version = "0.1.0+7b113199"
+
+[files]
+"orpheus-0.1.0.ofw" = { size = 1933696, sha256 = "787d4c73b25edd89e530dd272ef699d80df0afdc91962db6315d105d25877a6b" }
+"monitor.bin" = { size = 2048, sha256 = "387206c82d9bbaaa8bf8c45721b67e9b3ceac9bfcf6fe8829d7ed45f0235365d" }
+"norread.bin" = { size = 2188, sha256 = "55ae47e865c914db4207f2cc7f00e87aa77da1a0aba5d5cbc520655d14b8338d" }
+"norwrite.bin" = { size = 5412, sha256 = "f264de33ef6ce9fc287ff445b150ae0d507e73cdd066cc4276502f589f78418e" }
+"norwrite0.bin" = { size = 4048, sha256 = "5c9997f71b0669cc06bef60c9987989ca3764f0aa3603e1df924086e54531bcd" }
+"stage1.bin" = { size = 512, sha256 = "b928a1d10fa1096e21ccff60b87fbf9a47ba058b67d0cc13248dd4acd48fbab3" }
+"stage2.bin" = { size = 1024, sha256 = "ab5674a9ade1e46c5788abeb5c3d73d51655621f624413bfb46c981be4e31daa" }
+"orpheus-recovery-linux-x86_64" = { size = 451688, sha256 = "2983f562ca760f3d11238565be52eff0ea0d5f63496c0ab0750362e5ee12e22a" }
+"orpheus-recovery-linux-aarch64" = { size = 405304, sha256 = "ffbec85e1d95233f9f216daaed25e9716e191c51f7af8ba1e4c3528a76df72ed" }

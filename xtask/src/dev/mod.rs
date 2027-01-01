@@ -18,6 +18,7 @@ mod script;
 pub(crate) mod soak;
 mod stage;
 mod suite;
+mod updcheck;
 mod usage;
 mod usbimage;
 mod usbtest;
@@ -65,11 +66,18 @@ cargo xtask dev <subcommand>
                                 USB-6: put images into /.orpheus/images/, present each,
                                 read the whole block device, compare hashes, detach
   stage IMAGE|NAME|FILE.yfw      write a YFW1 slot to slot A (0x762000)
-  update FILE.ofw [--no-reboot] [--stop-after BYTES]
+  update FILE.ofw [--no-reboot] [--no-pauses] [--stop-after BYTES]
                                 firmware update through the running Orpheus
                                 (developer channel, inactive slot, no ADFU; UPD-1);
                                 --stop-after: write that much, then abort (timing the
-                                write path; with `prof --during`)
+                                write path; with `prof --during`); --no-pauses: a
+                                test of the running firmware (one without UPD-TURN's
+                                cure restarts after about 5 s)
+  update-check FILE.ofw          the running image writes the whole file into the
+                                other slot, without a restart after it: fails if
+                                the player restarts or its screen stands still.
+                                Run it with the image under test running (always
+                                without pauses)
   slots [--stay]                 ADFU: what full slots A and B hold, and which slot
                                 stage 2 started last (and after which failed, T-6).
                                 LEAVES THE FIRMWARE, as results, peek, dump, nordump,
@@ -486,6 +494,7 @@ fn dispatch(sub: &str, args: &mut Args) -> Result<String> {
         }
         "stage" => stage::cmd_stage(args),
         "update" => stage::cmd_update(args),
+        "update-check" => updcheck::cmd(args),
         "slots" => stage::cmd_slots(),
         "switch-slot" => stage::cmd_switch_slot(),
         "install-stage2" => stage::cmd_install_stage2(args),
@@ -824,8 +833,20 @@ fn key_script(args: &mut Args) -> Result<String> {
 
 fn keys(script: &str) -> Result<String> {
     let d = orpheus_host::devchan::DevChannel::open(Duration::from_secs(3))?;
-    let send =
-        |k: u8, down: bool| d.control_out(orpheus_proto::devchan::REQ_KEYS, 0, 0, &[k, u8::from(down)]);
+    use orpheus_proto::devchan::{REQ_KEYS, REQ_TEST};
+    keys_to(script, &|k, down| d.control_out(REQ_KEYS, 0, 0, &[k, u8::from(down)]), &mut || {
+        d.control_out(REQ_TEST, 0, 0, b"ui top")?;
+        Ok(String::from_utf8_lossy(&d.control_in(REQ_TEST, 0, 0, 1024)?).into_owned())
+    })
+}
+
+/// [`keys`] with the player behind two functions: a key edge, and `ui top`
+/// (asked before every OK: [`player::before_ok`]).
+fn keys_to(
+    script: &str,
+    send: &dyn Fn(u8, bool) -> Result<()>,
+    top: &mut dyn FnMut() -> Result<String>,
+) -> Result<String> {
     let idx = |n: &str| KEY_NAMES.iter().position(|x| *x == n).map(|i| i as u8);
     let mut n = 0;
     for tok in script.split_whitespace() {
@@ -851,6 +872,9 @@ fn keys(script: &str) -> Result<String> {
             .map(|k| idx(k).ok_or_else(|| anyhow::anyhow!("unknown key `{k}` (one of {KEY_NAMES:?})")))
             .collect::<Result<Vec<u8>>>()?;
         for _ in 0..times {
+            if chord.iter().any(|&k| KEY_NAMES.get(usize::from(k)) == Some(&"ok")) {
+                player::before_ok(top)?;
+            }
             for &k in &chord {
                 send(k, true)?;
             }
@@ -928,6 +952,37 @@ mod key_script_tests {
         assert_eq!(key_script(&mut Args::from_vec(words)).unwrap(), "up*3 wait:200 ok");
         let one = vec!["next*2 ok".to_string()];
         assert_eq!(key_script(&mut Args::from_vec(one)).unwrap(), "next*2 ok");
+    }
+
+    /// 2026-12-31: a script of keys sent without a look at the screen went
+    /// astray and into the Authenticator, whose vault is the owner's. `dev
+    /// keys` asks before every OK (alone, held or in a chord) and stops
+    /// there; the keys before it are sent, none after it.
+    #[test]
+    fn regress_dev_keys_sent_ok_blind() {
+        for ok in ["ok", "hold:ok", "back+ok"] {
+            let sent = std::cell::RefCell::new(Vec::new());
+            let mut asked = 0;
+            let e = keys_to(
+                &format!("ok next {ok} down"),
+                &|k, down| {
+                    if down {
+                        sent.borrow_mut().push(KEY_NAMES[usize::from(k)]);
+                    }
+                    Ok(())
+                },
+                &mut || {
+                    asked += 1;
+                    Ok(if asked == 1 { "top 0 Home depth=1" } else { "top 38 Authenticator depth=2" }.into())
+                },
+            )
+            .unwrap_err();
+            assert!(e.is::<player::VaultUp>(), "{e:#}");
+            assert_eq!((*sent.borrow()).as_slice(), ["ok", "next"]);
+        }
+        // No answer to the question: no OK either.
+        let none = keys_to("ok", &|_, _| panic!("sent"), &mut || Ok(String::new()));
+        assert!(none.unwrap_err().to_string().contains("OK not sent"));
     }
 }
 

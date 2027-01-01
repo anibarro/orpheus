@@ -72,7 +72,8 @@ pub const USAGES: &[Usage] = &[
     u("time", (0, 0), &["set"], &[]),
     u("info", (0, 0), &[], &[]),
     u("stage", (1, 1), &[], &[]),
-    u("update", (1, 1), &["no-reboot"], &["stop-after"]),
+    u("update", (1, 1), &["no-reboot", "no-pauses"], &["stop-after"]),
+    u("update-check", (1, 1), &[], &[]),
     u("slots", (0, 0), &["stay"], &[]),
     u("switch-slot", (0, 0), &[], &[]),
     u("install-boot", (0, 0), &["i-have-a-backup", "check"], &["stage1"]),
@@ -260,6 +261,7 @@ mod tests {
             &["update", "install-boot", "install-full", "stage2-ramtest", "restore"],
             include_str!("stage.rs"),
         );
+        src(&["update-check"], include_str!("updcheck.rs"));
         src(&["install-boot", "stage1-ramtest"], include_str!("boot.rs"));
         src(&["cmd", "stats", "put", "demo-card", "time", "restore"], DISPATCH);
     }

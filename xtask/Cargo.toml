@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 orpheus-proto.workspace = true
+orpheus-audio = { path = "../crates/orpheus-audio" }
 orpheus-host = { path = "../crates/orpheus-host" }
 orpheus-update = { path = "../crates/orpheus-update", features = ["std"] }
 orpheus-pager = { path = "../crates/orpheus-pager", features = ["sim"] }

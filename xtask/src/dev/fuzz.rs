@@ -141,7 +141,7 @@ pub const GUARD: [(&str, &str); 11] = [
 /// The step actually sent on `top`: harmful ones become a Back tap.
 pub fn guard(top: &Top, s: &Step, settings: bool) -> Step {
     let back = Step::Tap(Key::Back, 1);
-    let is_key = !matches!(s, Step::Wait(_) | Step::Shot(_) | Step::Expect(_));
+    let is_key = !matches!(s, Step::Wait(_) | Step::Shot(_) | Step::Expect(_) | Step::Rows(_));
     if top.dialog && is_key {
         return back;
     }

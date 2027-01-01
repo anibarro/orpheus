@@ -202,7 +202,50 @@ pub fn top(p: &mut dyn Player) -> Result<Top> {
     Top::parse(&r).ok_or_else(|| anyhow!("no `ui top` reply (got `{r}`): firmware older than VER-7?"))
 }
 
+/// OK was not sent: the Authenticator is up. The vault behind it is the
+/// owner's, and OK there enters a digit of a PIN or changes the vault. A run
+/// that gets this error ends at once, without another key.
+#[derive(Debug)]
+pub struct VaultUp;
+
+/// How [`VaultUp`] reads in a report (and how the suite knows it there).
+pub const VAULT_UP: &str = "the Authenticator is up: OK not sent, no further key";
+
+impl std::fmt::Display for VaultUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(VAULT_UP)
+    }
+}
+
+impl std::error::Error for VaultUp {}
+
+/// Before every OK a script sends: `ask` sends `ui top` and returns the
+/// reply. [`VaultUp`] on the Authenticator; an error too when the player
+/// does not say what is up. A key it has not handled yet does not show, so a
+/// script still waits for the screen it wants (`expect-screen`).
+pub fn before_ok(ask: &mut dyn FnMut() -> Result<String>) -> Result<()> {
+    let mut last = String::new();
+    for _ in 0..5 {
+        last = ask()?;
+        if let Some(t) = Top::parse(&last) {
+            return if t.name == "Authenticator" { Err(VaultUp.into()) } else { Ok(()) };
+        }
+    }
+    bail!("OK not sent: `ui top` does not say which screen is up (got `{last}`)")
+}
+
+fn guard_key(p: &mut dyn Player, k: Key) -> Result<()> {
+    if k != Key::Ok {
+        return Ok(());
+    }
+    before_ok(&mut || {
+        p.send("ui top")?;
+        p.reply()
+    })
+}
+
 pub fn tap(p: &mut dyn Player, k: Key) -> Result<()> {
+    guard_key(p, k)?;
     p.key(k, true)?;
     p.sleep(TAP_DOWN_MS);
     p.key(k, false)?;
@@ -229,6 +272,7 @@ pub fn hush(p: &mut dyn Player) -> Result<()> {
 }
 
 pub fn hold(p: &mut dyn Player, k: Key, ms: u64) -> Result<()> {
+    guard_key(p, k)?;
     p.key(k, true)?;
     p.sleep(ms);
     p.key(k, false)?;
@@ -249,6 +293,60 @@ pub fn expect_screen(p: &mut dyn Player, name: &str, timeout_ms: u64) -> Result<
         }
         p.sleep(50);
         waited += 50;
+    }
+}
+
+/// Whether the first row of a list under the status bar is drawn: its
+/// background is one colour across, or nothing at all.
+fn first_row_drawn(fb: &[u16]) -> bool {
+    let row = |y: usize| fb.get(y * 128 + 4..y * 128 + 120).unwrap_or_default();
+    (16..32).any(|y| row(y).iter().any(|c| Some(c) != row(16).first()))
+}
+
+/// Wait for a list's first row: the screen is up before the card has given
+/// the folder. Returns the milliseconds it took.
+pub fn expect_rows(p: &mut dyn Player, timeout_ms: u64) -> Result<u64> {
+    let t0 = std::time::Instant::now();
+    let mut waited = 0;
+    loop {
+        let fb = p.frame()?;
+        let ms = waited.max(t0.elapsed().as_millis() as u64);
+        if first_row_drawn(&fb) {
+            return Ok(ms);
+        }
+        if ms >= timeout_ms {
+            bail!("the list is still empty after {ms} ms");
+        }
+        p.sleep(100);
+        waited += 100;
+    }
+}
+
+/// Send `text` again until its reply matches: a state the player reaches in
+/// its own time ([`command`] sends once and waits for that one reply).
+/// Returns the reply and the milliseconds it took.
+pub fn command_until(
+    p: &mut dyn Player,
+    text: &str,
+    re: &regex::Regex,
+    timeout_ms: u64,
+) -> Result<(String, u64)> {
+    let t0 = std::time::Instant::now();
+    let mut waited = 0;
+    loop {
+        p.send(text)?;
+        p.sleep(50);
+        let r = p.reply()?;
+        waited += 50;
+        let ms = waited.max(t0.elapsed().as_millis() as u64);
+        if re.is_match(&r) {
+            return Ok((r, ms));
+        }
+        if ms >= timeout_ms {
+            bail!("`{text}`: no reply matched /{re}/ in {ms} ms, the last: `{r}`");
+        }
+        p.sleep(100);
+        waited += 100;
     }
 }
 
@@ -276,9 +374,15 @@ pub fn key_step(p: &mut dyn Player, s: &Step) -> Result<()> {
             }
         }
         Step::Hold(k, ms) => hold(p, *k, *ms)?,
-        Step::Press(k) => p.key(*k, true)?,
+        Step::Press(k) => {
+            guard_key(p, *k)?;
+            p.key(*k, true)?;
+        }
         Step::Release(k) => p.key(*k, false)?,
         Step::Wait(ms) => p.sleep(*ms),
+        Step::Rows(ms) => {
+            expect_rows(p, *ms)?;
+        }
         Step::Shot(_) | Step::Expect(_) => {}
     }
     Ok(())

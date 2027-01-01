@@ -91,6 +91,45 @@ async function suite() {
     assert.equal(mock.violations(), 0);
   });
 
+  await test('regress_update_sent_its_chunks_without_a_pause: the page pauses too', async () => {
+    const mock = w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0')));
+    const t = await open(mock);
+    const file = w.mockOfw(2, '0.2.0');
+    let run = 0;
+    let most = 0;
+    const out = t.controlOut.bind(t);
+    t.controlOut = (request, value, ...rest) => {
+      if (value === 1) most = Math.max(most, ++run);
+      return out(request, value, ...rest);
+    };
+    const sleep = t.sleep.bind(t);
+    t.sleep = async (ms) => {
+      const t0 = performance.now();
+      await sleep(ms);
+      // (A timer may be early by a fraction of a millisecond.)
+      if (performance.now() - t0 > 18) run = 0;
+    };
+    assert.ok(file.length > 40 * 1024, `${file.length} bytes`);
+    assert.equal(await w.update(t, file, quiet), 1);
+    assert.ok(most > 0 && most <= 32, `${most} chunks without a pause`);
+  });
+
+  await test('an update that breaks off says that the version before still runs', async () => {
+    const { advice } = await import(pathToFileURL(join(ROOT, 'site/install/advice.js')));
+    const mock = w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0')));
+    const t = await open(mock);
+    const out = t.controlOut.bind(t);
+    const gone = () => Promise.reject(new Error("Failed to execute 'controlTransferOut' on 'USBDevice': The device was disconnected."));
+    t.controlOut = (request, value, index, ...rest) => (value === 1 && index >= 20 ? gone() : out(request, value, index, ...rest));
+    t.controlIn = gone;
+    const e = await w.update(t, w.mockOfw(2, '0.2.0'), quiet).then(() => assert.fail(), (x) => x);
+    assert.match(`${e.message}`, /^chunk 20: .*disconnected/);
+    for (const text of [`${e.name} ${e.message}`, 'Error update failed: read-back differs', 'Error commit: refused']) {
+      assert.match(advice(text), /still runs the version it had.*once more.*Update firmware/, text);
+    }
+    assert.equal(mock.booted(), 0);
+  });
+
   await test('a damaged update file never reaches the player', async () => {
     const mock = w.MockDevice.withOrpheus(w.ofwImage(w.mockOfw(1, '0.1.0')));
     const t = await open(mock);

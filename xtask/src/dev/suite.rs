@@ -212,7 +212,7 @@ pub fn reference(appearance: &str, j: &Journey) -> Result<Vec<RefShot>> {
                 Item::Step(t, _) | Item::Sim(t) => {
                     sim.run_script(t).with_context(|| what.clone())?;
                 }
-                Item::Dev(_) | Item::Cmd { .. } => {}
+                Item::Dev(_) | Item::Cmd { .. } | Item::Until { .. } => {}
             }
         }
         // As on the player: a long Back, a short one first if a dialog
@@ -418,6 +418,9 @@ pub fn expected(f: &SuiteFile, js: &[&Journey]) -> Result<Expected> {
 /// and the UI redraws in its 1 s loop.
 pub const SHOT_RETRY_MS: u64 = 6000;
 
+/// How long an `until:` line asks again (ms).
+pub const UNTIL_MS: u64 = 10_000;
+
 /// The expected frame `fb` matches best: the first that passes, else the
 /// one with the fewest differing pixels; with the comparison and its diff.
 pub fn best_match<'a>(
@@ -577,6 +580,23 @@ pub fn run_journey(
                 Item::Step(_, Step::Expect(n)) | Item::Dev(Step::Expect(n)) => {
                     player::expect_screen(p, n, 2000)?;
                 }
+                Item::Step(_, Step::Rows(ms)) | Item::Dev(Step::Rows(ms)) => {
+                    // How long it took is in the report: a wait must not
+                    // hide a player that got slower.
+                    let took = player::expect_rows(p, *ms)?;
+                    r.cmds.push(("list drawn".into(), Ok(format!("after {took} ms"))));
+                }
+                Item::Until { text, want } => {
+                    let re = regex::Regex::new(want)?;
+                    let res = player::command_until(p, text, &re, UNTIL_MS)
+                        .map(|(got, ms)| format!("after {ms} ms: {got}"))
+                        .map_err(|e| format!("{e:#}"));
+                    let failed = res.is_err();
+                    r.cmds.push((text.clone(), res));
+                    if failed {
+                        bail!("stopped after `{text}` failed");
+                    }
+                }
                 Item::Step(_, s) | Item::Dev(s) => player::key_step(p, s)?,
                 Item::Sim(t) => p.mirror(t)?,
                 Item::Cmd { text, want } => {
@@ -597,6 +617,11 @@ pub fn run_journey(
     })();
     if let Err(e) = body {
         r.error = Some(format!("{e:#}"));
+        if e.is::<player::VaultUp>() {
+            // Not even Back: the run ends here (`ends_the_run`).
+            r.seconds = t0.elapsed().as_secs_f32();
+            return r;
+        }
         // The player's log as it is now: a fault that comes once in ten
         // runs is not there to be looked at later.
         if let Ok(l) = p.log_lines() {
@@ -634,6 +659,16 @@ pub fn run_journey(
     }
     r.seconds = t0.elapsed().as_secs_f32();
     r
+}
+
+/// Why no journey may follow one that ended with `error`.
+fn ends_the_run(j: &str, error: &str) -> Option<String> {
+    if error.contains(player::VAULT_UP) {
+        Some(format!("FAIL: suite stopped in journey {j}: {}", player::VAULT_UP))
+    } else {
+        (error.contains("could not return to Home") || error.contains("locked"))
+            .then(|| "suite stopped: the player is not at Home".into())
+    }
 }
 
 /// Length of each `--setup` tone (s): the queue must still play when the
@@ -676,7 +711,98 @@ pub fn fixtures() -> Vec<(String, Vec<u8>)> {
     for (ext, data) in made {
         v.push((format!("{FIXTURES}/joins/join.{ext}"), data.to_vec()));
     }
+    // The `long_blocks` journey: 0.77 s of dense sound (48 kHz, 24 bits,
+    // 2 Mbit/s, made by `tests/suite/long/README.md`) over and over, 132 s.
+    if let Some(long) = flac_repeated(LONG, 172) {
+        v.push((format!("{FIXTURES}/long/blocks.flac"), long));
+    }
     v
+}
+
+/// The `long_blocks` journey's sound: eight blocks of 4,608 frames.
+const LONG: &[u8] = include_bytes!("../../../tests/suite/long/dense.flac");
+
+/// The frames of the FLAC file `src` (blocks of one size, fewer than 128 in
+/// it or numbered on) `times` over in one file: the frames numbered on, with
+/// their checksums. `None`: not such a file.
+fn flac_repeated(src: &[u8], times: u32) -> Option<Vec<u8>> {
+    use orpheus_audio::crc::{crc8, crc16};
+    // A frame's length up to its number, that number, the length of its
+    // code and of what follows it in the head (block size, rate, CRC-8).
+    let head = |d: &[u8]| -> Option<(u32, usize, usize)> {
+        if d.len() < 16 || d[0] != 0xFF || d[1] != 0xF8 {
+            return None;
+        }
+        let ones = d[4].leading_ones() as usize;
+        let (n, mut v) =
+            if ones == 0 { (1, u32::from(d[4])) } else { (ones, u32::from(d[4]) & (0x7F >> ones)) };
+        if ones == 1 || n > 4 {
+            return None;
+        }
+        for b in &d[5..4 + n] {
+            v = v << 6 | u32::from(b & 0x3F);
+        }
+        let more = match d[2] >> 4 {
+            6 => 1,
+            7 => 2,
+            _ => 0,
+        } + match d[2] & 15 {
+            12 => 1,
+            13 | 14 => 2,
+            _ => 0,
+        };
+        let end = 4 + n + more;
+        (crc8(0, d.get(..end)?) == *d.get(end)?).then_some((v, n, more))
+    };
+    let mut at = 4;
+    loop {
+        let (last, len) = (
+            src.get(at)? & 0x80 != 0,
+            u32::from_be_bytes([0, *src.get(at + 1)?, *src.get(at + 2)?, *src.get(at + 3)?]),
+        );
+        at += 4 + len as usize;
+        if last {
+            break;
+        }
+    }
+    let mut starts = Vec::new();
+    for i in at..src.len() {
+        if head(&src[i..]).is_some_and(|(v, ..)| v == starts.len() as u32) {
+            starts.push(i);
+        }
+    }
+    let count = u32::try_from(starts.len()).ok().filter(|&n| n > 0 && starts[0] == at)?;
+    starts.push(src.len());
+    // The stream's information alone, as the only block: no MD5 of the
+    // sound, no longest frame, and the length of it all.
+    let mut out = src.get(..42)?.to_vec();
+    out[4] = 0x80;
+    out[12..18].fill(0);
+    let total = (u64::from(out[21] & 15) << 32 | u64::from(u32::from_be_bytes(out[22..26].try_into().ok()?)))
+        * u64::from(times);
+    out[21] = out[21] & 0xF0 | (total >> 32) as u8 & 15;
+    out[22..26].copy_from_slice(&(total as u32).to_be_bytes());
+    out[26..42].fill(0);
+    for t in 0..times {
+        for w in starts.windows(2) {
+            let f = &src[w[0]..w[1]];
+            let (v, n, more) = head(f)?;
+            let from = out.len();
+            out.extend(&f[..4]);
+            let v = v + t * count;
+            match v {
+                0..=0x7F => out.push(v as u8),
+                0x80..=0x7FF => out.extend([0xC0 | (v >> 6) as u8, 0x80 | (v & 63) as u8]),
+                _ => out.extend([0xE0 | (v >> 12) as u8, 0x80 | (v >> 6 & 63) as u8, 0x80 | (v & 63) as u8]),
+            }
+            out.extend(&f[4 + n..4 + n + more]);
+            out.push(crc8(0, &out[from..]));
+            out.extend(&f[4 + n + more + 1..f.len() - 2]);
+            let c = crc16(0, &out[from..]);
+            out.extend(c.to_be_bytes());
+        }
+    }
+    Some(out)
 }
 
 pub fn wav_tone(hz: f32, secs: f32) -> Vec<u8> {
@@ -990,13 +1116,10 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             r.seconds,
             r.error.as_deref().map(|e| format!(": {e}")).unwrap_or_default()
         ));
-        let fatal = r
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("could not return to Home") || e.contains("locked"));
+        let end = r.error.as_deref().and_then(|e| ends_the_run(&j.name, e));
         results.push(r);
-        if fatal {
-            notes.push("suite stopped: the player is not at Home".into());
+        if let Some(why) = end {
+            notes.push(why);
             break;
         }
     }
@@ -1165,6 +1288,23 @@ mod tests {
         assert!(to_home(&mut p, &homes, &masks).unwrap_err().to_string().contains("appearance"));
     }
 
+    /// The `long_blocks` journey's song: blocks of 4,608 frames, 132 s, and
+    /// our decoder's own checks of every frame (its numbers and checksums).
+    #[test]
+    fn the_long_flac_is_a_flac() {
+        assert_eq!(LONG[8..12], [0x12, 0, 0x12, 0], "blocks of 4,608 frames");
+        let long = flac_repeated(LONG, 172).unwrap();
+        // Dense, as real music is: an easy file is read too seldom to show
+        // what its reading costs.
+        assert!(long.len() / 132 > 1_500_000 / 8, "{} B", long.len());
+        if let Ok(p) = std::env::var("ORPHEUS_DUMP") {
+            std::fs::write(p, &long).unwrap();
+        }
+        // Its own frames are found again, all of them.
+        assert_eq!(flac_repeated(&long, 1).unwrap(), long);
+        assert_eq!(flac_repeated(&LONG[..100], 2), None);
+    }
+
     /// 2026-12-31: `screen_reader` stopped at a failed command and left the
     /// reader on; five journeys after it failed for that alone. A stopped
     /// journey's settings go back to what its script ends with, and only
@@ -1200,6 +1340,116 @@ mod tests {
             })
             .collect();
         assert!(sets_back(&items, &all).is_empty());
+    }
+
+    /// The simulator as a player whose card answers late: the list is empty
+    /// for the first looks at Files, `status` is idle for the first asks
+    /// after `playdir`.
+    struct Late {
+        p: SimPlayer,
+        frames: u32,
+        asks: u32,
+        idle: bool,
+    }
+
+    impl Player for Late {
+        fn key(&mut self, k: Key, down: bool) -> Result<()> {
+            self.p.key(k, down)
+        }
+        fn sleep(&mut self, ms: u64) {
+            self.p.sleep(ms);
+        }
+        fn send(&mut self, text: &str) -> Result<()> {
+            self.idle = text == "status" && self.asks > 0;
+            if self.idle {
+                self.asks -= 1;
+            }
+            self.p.send(text)
+        }
+        fn reply(&mut self) -> Result<String> {
+            let r = self.p.reply()?;
+            Ok(if self.idle { "idle frames=0 rate=44100 underruns=0 pos=1775 q=1/2".into() } else { r })
+        }
+        fn frame(&mut self) -> Result<Vec<u16>> {
+            let mut f = self.p.frame()?;
+            if self.frames > 0 && self.p.sim.screen() == "Files" {
+                self.frames -= 1;
+                f[14 * 128..].fill(0);
+            }
+            Ok(f)
+        }
+        fn health(&mut self) -> Result<player::Health> {
+            self.p.health()
+        }
+        fn fault(&mut self) -> Result<Option<orpheus_proto::fault::FaultRecord>> {
+            self.p.fault()
+        }
+        fn reboot(&mut self) -> Result<()> {
+            self.p.reboot()
+        }
+        fn reconnect(&mut self) -> Result<()> {
+            self.p.reconnect()
+        }
+        fn mirror(&mut self, cmd: &str) -> Result<()> {
+            self.p.mirror(cmd)
+        }
+    }
+
+    /// 2026-12-31: the second of two suites failed `files` (the menu opened
+    /// over a list the card had not given yet, without the folder's rows)
+    /// and `nowplaying` (`status` asked once, 1.5 s after `playdir ok`: still
+    /// idle). The journeys wait for the state, say how long it took, and
+    /// fail if it never comes.
+    #[test]
+    fn regress_suite_looked_once_at_a_player_still_reading_its_card() {
+        let f = load().unwrap();
+        let masks = MaskFile::load(&suite_dir().join("masks.toml")).unwrap();
+        let homes = home_frames(&f.appearance).unwrap();
+        let out = std::env::temp_dir().join(format!("orpheus-suite-late-{}", std::process::id()));
+        let run = |name: &str, frames, asks| {
+            let j = f.journey.iter().find(|j| j.name == name).unwrap();
+            let exp = expected(&f, &[j]).unwrap();
+            let mut p = Late { p: SimPlayer::one_session(), frames, asks, idle: false };
+            run_journey(&mut p, &f, j, &exp, &masks, &homes, &out)
+        };
+        let took = |r: &JourneyResult, cmd: &str| -> u64 {
+            let t = r.cmds.iter().find(|c| c.0 == cmd).unwrap().1.as_ref().unwrap();
+            t.strip_prefix("after ").unwrap().split(' ').next().unwrap().parse().unwrap()
+        };
+        let r = run("files", 20, 0);
+        assert!(r.pass(), "{r:?}");
+        assert!(took(&r, "list drawn") >= 1900, "{r:?}");
+        let r = run("nowplaying", 0, 15);
+        assert!(r.pass(), "{r:?}");
+        assert!(took(&r, "status") >= 2000, "{r:?}");
+        // A player that never gets there fails.
+        assert!(run("files", u32::MAX, 0).error.unwrap().contains("still empty"));
+        assert!(!run("nowplaying", 0, u32::MAX).pass());
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// 2026-12-31: keys sent blind went into the Authenticator, whose vault
+    /// is the owner's. A journey that gets there and would press OK stops:
+    /// the screen is still up (not even Back was sent), and the suite ends
+    /// with the journey's name.
+    #[test]
+    fn regress_a_stray_journey_pressed_ok_in_the_authenticator() {
+        let mut f = load().unwrap();
+        let j = f.journey.iter_mut().find(|j| j.name == "authenticator").unwrap();
+        j.script = "next*8 ok wait:200 ok down ok".into();
+        let j = &f.journey[f.journey.iter().position(|j| j.name == "authenticator").unwrap()];
+        let exp = expected(&load().unwrap(), &[]).unwrap();
+        let masks = MaskFile::load(&suite_dir().join("masks.toml")).unwrap();
+        let homes = home_frames(&f.appearance).unwrap();
+        let out = std::env::temp_dir().join(format!("orpheus-suite-vault-{}", std::process::id()));
+        let mut p = SimPlayer::one_session();
+        let r = run_journey(&mut p, &f, j, &exp, &masks, &homes, &out);
+        let _ = std::fs::remove_dir_all(&out);
+        let e = r.error.unwrap();
+        assert_eq!(e, player::VAULT_UP);
+        assert_eq!(player::top(&mut p).unwrap().name, "Authenticator");
+        assert!(ends_the_run("authenticator", &e).unwrap().contains("in journey authenticator"));
+        assert!(ends_the_run("x", "expected screen Files, top is Home").is_none());
     }
 
     /// A journey whose `requires` the player does not answer as asked
@@ -1284,7 +1534,7 @@ mod tests {
                 assert!(p.ends_with(".txt") || data.starts_with(b"PK\x03\x04"), "{p}");
                 continue;
             }
-            if p.contains("/joins/") {
+            if p.contains("/joins/") || p.contains("/long/") {
                 assert!(data.len() > 100_000, "{p}");
                 continue;
             }

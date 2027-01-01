@@ -413,6 +413,7 @@ impl DevChannel {
         let mut l = DevLink {
             t: Nusb { id: self.link.t.id, dev: self.link.t.dev.clone(), bulk: None, t0: self.link.t.t0 },
             chunk: self.link.chunk,
+            pauses: self.link.pauses,
         };
         f(&mut l)
     }

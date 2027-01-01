@@ -7,7 +7,15 @@ detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- Long texts in an enlarged font move in steps of whole font pixels: even while
+  they scroll. Thanks to [@earv1](https://github.com/earv1) (#4).
+
+### Added
+
+- For developers: `cargo xtask size --per-app` and `--json`. Thanks to
+  [@earv1](https://github.com/earv1) (#5).
 
 ## [0.1.0] - 2027-01-01
 

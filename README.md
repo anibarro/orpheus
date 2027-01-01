@@ -19,7 +19,8 @@ voice can read every screen aloud.
   <img src="docs/shots/radio_playing_dark_latin.png" alt="Radio: a station with its frequency and RDS name" width="256">
 </p>
 
-**Status (2026-12-31):** the first pre-release, 0.1.0, is being prepared.
+**Status (2027-01-01):** 0.1.0 is the first release, a pre-release for people
+who like to try things.
 Orpheus runs every day on our own player. Music, Files, Pictures, Radio, the
 Recorder, Bluetooth audio, the games, Books and Settings were used there.
 Playlists, playback speed, the newer formats, radio tapes, reading aloud,

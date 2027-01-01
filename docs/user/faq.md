@@ -15,8 +15,8 @@ the Authenticator, USB Drive and the screen reader run there but wait for a
 person's check of some functions. The
 [manual's app table](README.md#apps) says which is which. The Sequencer, a
 presentation remote, the USB sound card and tools for the headphone jack are
-built and run in the simulator, not on the player yet. A release, once there is one,
-is on the [Install page](https://timschmidt.github.io/orpheus/install.html).
+built and run in the simulator, not on the player yet. The release is on
+the [Install page](https://timschmidt.github.io/orpheus/install.html).
 [STATUS.md](../STATUS.md) is the detailed log, and the
 [changelog](../../CHANGELOG.md) summarises it.
 

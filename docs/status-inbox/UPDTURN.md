@@ -26,10 +26,22 @@ a pause in the test, by what a chunk takes:
 | 4 ms | 128 ms | 32 |
 | 10 ms (about what the player showed) | 200 ms | 20 |
 | 45 ms (a slow host; it leaves gaps of its own) | 225 ms | 5 |
-| 400 ms (the flash chip's slowest erase, every chunk) | 400 ms | 1 |
+| 400 ms (assumed: a very slow erase in every chunk) | 400 ms | 1 |
 
 About 2 s more per update. The page uses the same code and `setTimeout`; a tab
 in the background makes the pauses longer, never shorter. `dev update
 --no-pauses` leaves them out, to test the firmware; the page cannot.
 After an update that broke off the page says that the version before still
 runs, to try once more, and then to update from the card.
+
+**Firmware (the cure).** `ControlPipe::setup()` lets the executor round once
+before it takes a request that is there already. It holds for every control
+request, whatever the layout. Not reached by it, because they do not come
+through EP0: the card reader, File transfer and the data of `put` (bulk).
+Cost by calculation, for requests that come without a gap only: one round of
+the executor with the code lines it needs, some 10 µs with them in the cache,
+1 to 2 ms with 6 to 10 of them to load; over 1,888 chunks at most about 3 s.
+Not measured.
+
+**Open, for the player:** `dev update-check` on an image with the cure, then
+the same from the browser; the time of an update before and after.

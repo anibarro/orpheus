@@ -843,9 +843,20 @@ impl drv::ControlPipe for ControlPipe {
 
     async fn setup(&mut self) -> [u8; 8] {
         loop {
+            // One turn for the other tasks before each request, also when it
+            // is there already (UPD-TURN): a run of requests with work in
+            // them, an update's chunks, kept them from running for good.
+            let mut turn = orpheus_power::pace::Turn::default();
             poll_fn(|cx| {
                 SETUP_WAKER.register(cx.waker());
-                if SETUP_READY.load(Ordering::Acquire) { Poll::Ready(()) } else { Poll::Pending }
+                let ready = SETUP_READY.load(Ordering::Acquire);
+                if turn.take(ready) {
+                    return Poll::Ready(());
+                }
+                if ready {
+                    cx.waker().wake_by_ref();
+                }
+                Poll::Pending
             })
             .await;
             // Dropped here: the SETUP stays latched and is taken next time.

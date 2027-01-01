@@ -227,66 +227,107 @@ pub async fn write_slot<T: Transport>(
     nor::write_full(d, p, base, &image[..head], &mut |_, _, _| {}).await
 }
 
+/// What a first install finds on a player that `backup` is of.
+struct Found {
+    /// What sector 0 holds.
+    sector0: Sector0,
+    /// Everything between the two boot sectors is the backup's still.
+    untouched: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sector0 {
+    Original,
+    /// A whole stage 1 with the original's bytes after it.
+    Stage1,
+    /// Neither: cut while it was erased or written, or not of `backup`.
+    Torn,
+}
+
 /// Whether `backup` is the way back for the connected player.
 ///
 /// Before the first write everything an install may change (below
-/// `0x7E0000`) must equal it. The vendor data above is no part of that: an
-/// install and a restore never write it, and the original firmware does at
-/// every start (a stock player, 2026-12-30: 14 of its 32 sectors).
+/// `0x7E0000`) must equal it. The vendor data above is no proof in either
+/// direction: an install and a restore never write it, and it is a log that
+/// the original firmware writes at every start (01 §9).
 ///
-/// When an interrupted install continues (the boot record is ours already),
-/// the bytes after the boot record must be the backup's, and every sector
-/// the backup's, blank or this release's, but for two a cut may have torn.
-/// Untouched vendor data proves the player as well (a newer release may
-/// finish what an older one began).
+/// An install that broke off may have been another release's, so what it
+/// wrote is not compared with this release's files. What decides is what an
+/// install leaves of the player:
+/// * **sector 0 after the boot record**, scrambled differently in each
+///   player, once the boot record is a whole stage 1. It must be the
+///   backup's byte for byte. Besides, above slot A the install only erases
+///   (until Orpheus is complete and may have written there itself);
+/// * **everything between the boot sectors**, as long as sector 0 is torn:
+///   the install has written nothing else but stage 2 by then. What can be
+///   read of sector 0 must fit too ([`is_of`]). So sector 0 is never
+///   written again once the firmware is begun ([`first_install`]).
+///
+/// Neither: no.
+///
+/// That those bytes differ between players was seen on two units only
+/// (01 §9), and is not known of others. Were they the same in two players,
+/// so would be the key stream their flash is scrambled with, and the backup
+/// of either would fit both.
 async fn backup_is_of_this_player<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
     backup: &[u8],
-    rel: &Release<'_>,
     progress: Progress<'_>,
-) -> Result<()> {
+) -> Result<Found> {
     let (cur, _) =
         nor::read(d, p, 0, NOR_SIZE as usize, &mut |_, n, all| progress("check backup", n, all)).await?;
+    let (sector, s2) = (SECTOR as usize, STAGE2_SECTOR as usize);
     let same = |r: std::ops::Range<usize>| cur[r.clone()] == backup[r];
-    let (s2, top) = (STAGE2_SECTOR as usize, full::FREE_END as usize);
-    let sector = SECTOR as usize;
-    let ours = |at: usize, new: &[u8]| cur[at..at + new.len()] == *new;
-    // Only the two boot sectors are touched before the rest is complete, so
-    // as long as either may be torn, everything else proves the player.
-    let rest = same(sector..s2);
-    let known = || {
-        let strange = |a: &usize| {
-            let r = *a..*a + sector;
-            let new = rel.firmware.chunks(sector).nth((a - full::SLOT_A as usize) / sector).unwrap_or(&[]);
-            let now = &cur[r.clone()];
-            !same(r) && !(now.starts_with(new) && now[new.len()..].iter().all(|b| *b == 0xFF))
-        };
-        same(top..NOR_SIZE as usize)
-            || (sector..s2)
-                .step_by(sector)
-                .filter(|a| !cur[*a..*a + sector].iter().all(|b| *b == 0xFF))
-                .filter(strange)
-                .count()
-                <= 2
-    };
-    let started = !same(0..sector);
-    let ok = if started {
-        ours(s2 + 0x400, rel.stage2) && (rest || ours(0, rel.stage1) && same(STAGE1_LEN..sector) && known())
+    let stage2 = bootrec::stage2_ok(&cur[dual::STAGE2 as usize..dual::STAGE2 as usize + bootrec::STAGE2_LEN]);
+    let untouched = same(sector..s2);
+    let sector0 = if same(0..sector) {
+        Sector0::Original
+    } else if bootrec::valid(&cur) && same(STAGE1_LEN..sector) {
+        Sector0::Stage1
     } else {
-        rest
+        Sector0::Torn
     };
-    if !ok && started && bootrec::valid(&cur) {
+    let ok = match sector0 {
+        Sector0::Original => untouched,
+        // Stage 2 is written before sector 0: without one it is the backup
+        // that is damaged there.
+        Sector0::Torn => stage2 && untouched && is_of(&cur, backup),
+        Sector0::Stage1 => untouched || only_an_install_wrote(&cur, backup),
+    };
+    if ok {
+        return Ok(Found { sector0, untouched });
+    }
+    if sector0 == Sector0::Stage1 {
+        bail!(
+            "the install that was begun with this backup cannot be continued, as something else has been written to the player since"
+        );
+    }
+    if bootrec::valid(&cur) || sector0 == Sector0::Torn && stage2 {
         bail!(
             "an install was begun on this player, but not with this backup: choose the backup that was made before it, or restore the original firmware from that one"
         );
     }
-    if !ok {
-        bail!(
-            "this backup does not match the connected player: it is from another player, or the firmware was changed since. Make a new backup"
-        );
+    bail!(
+        "this backup does not match the connected player: it is from another player, or the firmware was changed since. Make a new backup"
+    );
+}
+
+/// Whether the firmware's area is what installs, of any release, leave of
+/// `backup`'s: slot A written, all above it erased, perhaps not to the end.
+/// An erase only sets bits, also when it is cut. Once a slot is whole
+/// Orpheus may have run and written its own areas.
+fn only_an_install_wrote(cur: &[u8], backup: &[u8]) -> bool {
+    let st = |b: u32| slots::state_of(&cur[b as usize..b as usize + slot::HEADER_SIZE]);
+    if st(full::SLOT_A) != SlotState::Empty || st(full::SLOT_B) != SlotState::Empty {
+        return true;
     }
-    Ok(())
+    let erased = |r: std::ops::Range<u32>| {
+        let r = r.start as usize..r.end as usize;
+        cur[r.clone()].iter().zip(&backup[r]).all(|(c, b)| c & b == *b)
+    };
+    // Between them: Orpheus' vault journal, settings and vault.
+    erased(full::SLOT_B..full::VAULT_JOURNAL)
 }
 
 /// Refuse a chip with write-protected blocks before anything is written.
@@ -322,19 +363,29 @@ pub async fn first_install<T: Transport>(
     check_release(rel)?;
     nor::ready(d, p).await?;
     unprotected(d, p).await?;
-    backup_is_of_this_player(d, p, backup, rel, progress).await?;
+    let found = backup_is_of_this_player(d, p, backup, progress).await?;
     // 1. Stage 2 beside the vendor record copy's sector.
     let s = STAGE2_SECTOR as usize;
     let mut sector = backup[s..s + SECTOR as usize].to_vec();
     sector[0x400..0x800].fill(0xFF);
     sector[0x400..0x400 + rel.stage2.len()].copy_from_slice(rel.stage2);
-    progress("stage 2", 0, 4);
-    nor::write_full(d, p, STAGE2_SECTOR, &sector, &mut |_, _, _| {}).await?;
     // 2. The boot record: stage 1, the vendor bytes after it unchanged.
-    progress("boot record", 1, 4);
     let mut s0 = backup[..SECTOR as usize].to_vec();
     s0[..STAGE1_LEN].copy_from_slice(rel.stage1);
-    nor::write_sector0(d, p, &s0, permit, &mut |_, _, _| {}).await?;
+    // An install that broke off is taken up, perhaps with another release:
+    // torn, sector 0 comes first, as stage 2 shows that an install tore it;
+    // whole, with the firmware begun, it stays as it is (like in every
+    // update), as it is then the proof of the player.
+    if found.sector0 == Sector0::Torn {
+        progress("boot record", 0, 4);
+        nor::write_sector0(d, p, &s0, permit, &mut |_, _, _| {}).await?;
+    }
+    progress("stage 2", 1, 4);
+    nor::write_full(d, p, STAGE2_SECTOR, &sector, &mut |_, _, _| {}).await?;
+    if found.sector0 != Sector0::Torn && found.untouched {
+        progress("boot record", 1, 4);
+        nor::write_sector0(d, p, &s0, permit, &mut |_, _, _| {}).await?;
+    }
     // 3. Orpheus.
     progress("firmware", 2, 4);
     write_slot(d, p, full::SLOT_A, rel.firmware, progress).await?;
@@ -348,14 +399,23 @@ pub async fn first_install<T: Transport>(
     Ok(())
 }
 
-/// Whether `backup` can be of the player whose sector 0 is `now`. An
-/// install replaces the first [`STAGE1_LEN`] bytes and keeps the rest, which
-/// is scrambled differently in each player (01 §9). A cut in the middle of
-/// an erase or a write leaves bits set there that are clear in the original,
-/// never the other way round.
-fn sector0_is_of(now: &[u8], backup: &[u8]) -> bool {
+/// Whether `backup` is of the player that holds `now` (its flash below
+/// `0x7E0000`). An install replaces the first [`STAGE1_LEN`] bytes of
+/// sector 0 and keeps the rest, which is scrambled differently in each
+/// player (01 §9). Cut while it is erased or written, sector 0 has bits set
+/// that are clear in the original, never the other way round; then a page
+/// of it that is whole decides, or the firmware after it, which both flows
+/// leave or make the backup's before they touch sector 0. A sector 0 that
+/// is blank would fit every backup: it alone proves nothing.
+fn is_of(now: &[u8], backup: &[u8]) -> bool {
     let kept = STAGE1_LEN..SECTOR as usize;
-    now[kept.clone()].iter().zip(&backup[kept]).all(|(n, b)| n & b == *b)
+    let fits = now[kept.clone()].iter().zip(&backup[kept.clone()]).all(|(n, b)| n & b == *b);
+    let page = || {
+        let (now, backup) = (now[kept.clone()].chunks(256), backup[kept.clone()].chunks(256));
+        now.zip(backup).any(|(n, b)| n == b && b.iter().any(|x| *x != 0xFF))
+    };
+    let body = SECTOR as usize..STAGE2_SECTOR as usize;
+    fits && (page() || now[body.clone()] == backup[body])
 }
 
 /// Restore the original firmware from `backup`: every sector that differs
@@ -378,7 +438,7 @@ pub async fn restore<T: Transport>(
     let end = full::FREE_END;
     let (cur, _) =
         nor::read(d, p, 0, end as usize, &mut |_, done, total| progress("compare", done, total)).await?;
-    if !sector0_is_of(&cur, backup) {
+    if !is_of(&cur, backup) {
         bail!("this backup is from another player, or damaged: nothing was written");
     }
     let differs = |a: u32| {
@@ -478,8 +538,11 @@ async fn starts_through_our_stages<T: Transport>(d: &mut Link<T>, p: &Payloads<'
 
 /// Recovery: put a firmware image into slot A again (it starts first).
 /// Refused where slot A's place may hold another firmware (the original
-/// one, or the dual-boot layout's): there must be an Orpheus slot, or the
-/// remains of an earlier call, which writes the header sector last.
+/// one, or the dual-boot layout's): there must be an Orpheus slot, or what
+/// a cut leaves of one. Every write to a slot's header sector, of any
+/// release, this function's and [`switch_slot`]'s, leaves it blank after
+/// the header; the original firmware has code there. A first install cut in
+/// that sector is known by this release's body after it.
 pub async fn reinstall<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,
@@ -498,7 +561,8 @@ pub async fn reinstall<T: Transport>(
         let n = SECTOR as usize;
         let (now, _) = nor::read(d, p, full::SLOT_A, 2 * n, &mut |_, _, _| {}).await?;
         let body = &firmware[n.min(firmware.len())..firmware.len().min(2 * n)];
-        if now[..n].iter().any(|x| *x != 0xFF) && (body.is_empty() || !now[n..].starts_with(body)) {
+        let header_only = now[slot::HEADER_SIZE..n].iter().all(|x| *x == 0xFF);
+        if !header_only && (body.is_empty() || !now[n..].starts_with(body)) {
             bail!(
                 "there is no Orpheus in the player to replace: use First install or Restore (nothing was written)"
             );

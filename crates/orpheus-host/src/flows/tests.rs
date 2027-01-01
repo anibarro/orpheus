@@ -657,6 +657,113 @@ fn regress_an_install_cut_inside_the_boot_sector_resumes() {
     }
 }
 
+/// The simulated player behind a cable that is pulled after `left` more
+/// transfers. The player has its battery: what the last one began, it ends.
+struct Cable {
+    m: MockPlayer,
+    left: usize,
+}
+
+impl Cable {
+    fn plugged(&mut self) -> anyhow::Result<&mut MockPlayer> {
+        if self.left == 0 {
+            anyhow::bail!("the device was disconnected");
+        }
+        self.left -= 1;
+        Ok(&mut self.m)
+    }
+}
+
+impl Transport for Cable {
+    async fn bulk_out(&mut self, data: &[u8], ms: u32) -> Result<()> {
+        self.plugged()?.bulk_out(data, ms).await
+    }
+    async fn bulk_in(&mut self, len: usize, ms: u32) -> Result<Vec<u8>> {
+        self.plugged()?.bulk_in(len, ms).await
+    }
+    fn packet_size(&self) -> usize {
+        self.m.packet_size()
+    }
+    async fn control_in(&mut self, c: crate::transport::Control, len: u16, ms: u32) -> Result<Vec<u8>> {
+        self.plugged()?.control_in(c, len, ms).await
+    }
+    async fn control_out(&mut self, c: crate::transport::Control, data: &[u8], ms: u32) -> Result<()> {
+        self.plugged()?.control_out(c, data, ms).await
+    }
+    async fn sleep_ms(&mut self, ms: u32) {
+        self.m.sleep_ms(ms).await;
+    }
+    fn now_ms(&self) -> u64 {
+        self.m.now_ms()
+    }
+}
+
+/// The cable pulled at every transfer around the boot sectors, and at a
+/// sample of the others, in an install and in a restore. The player works on
+/// from its memory, so no sector is left half written; its monitor then
+/// restarts it. It starts the original firmware or USB recovery, or Orpheus
+/// when that is whole, and both the same step and the way back go on.
+#[test]
+fn a_pulled_cable_leaves_whole_sectors_and_a_way_on() {
+    let b = rom_blobs();
+    let p = monitored(&b);
+    let (fw, s2, s1) = release_files();
+    let rel = Release { firmware: &fw, stage2: &s2, stage1: &s1 };
+    let bk = small_stock().chip();
+    let permit = Sector0Permit::new(&bk, true).unwrap();
+    let mut d = Link::new(small_stock());
+    block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop)).unwrap();
+    let orpheus = d.t.chip();
+    for restoring in [false, true] {
+        let from = if restoring { &orpheus } else { &bk };
+        let player = |chip: &[u8]| {
+            let mut m = MockPlayer::new();
+            m.nor.data.copy_from_slice(chip);
+            m
+        };
+        // `true`: it ended; with it the transfers used and where sector 0 changed.
+        let pulled = |left: usize| {
+            let mut d = Link::new(Cable { m: player(from), left });
+            let r = if restoring {
+                block_on(restore(&mut d, &p, &bk, &permit, &mut noop)).map(|_| ())
+            } else {
+                block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop))
+            };
+            (r.is_ok(), left - d.t.left, d.t.m)
+        };
+        let (done, all, _) = pulled(usize::MAX);
+        assert!(done);
+        // Where sector 0 is written: found by halving.
+        let (mut lo, mut hi) = (0, all);
+        while hi - lo > 1 {
+            let mid = lo.midpoint(hi);
+            if pulled(mid).2.chip()[..0x1000] == from[..0x1000] { lo = mid } else { hi = mid }
+        }
+        let cuts: Vec<usize> =
+            (0..all).filter(|i| i.abs_diff(hi) <= 16 || all - i <= 6 || i % (all / 12) == 0).collect();
+        in_parallel(&cuts, |cut| {
+            let (done, _, m) = pulled(cut);
+            let chip = m.chip();
+            assert!(!done && m.violations == 0);
+            for a in (0..0x7E_0000).step_by(0x1000).map(|a| a..a + 0x1000) {
+                let now = &chip[a.clone()];
+                let whole =
+                    now == &bk[a.clone()] || now == &orpheus[a.clone()] || now.iter().all(|x| *x == 0xFF);
+                assert!(whole, "restoring {restoring}, cut {cut}: {:#x} is half written", a.start);
+            }
+            assert_ne!(power_on(&chip, &bk), Start::Broken, "restoring {restoring}, cut {cut}");
+            let mut d = Link::new(player(&chip));
+            block_on(first_install(&mut d, &p, &bk, &rel, &permit, &mut noop))
+                .unwrap_or_else(|e| panic!("restoring {restoring}, cut {cut}: {e}"));
+            assert!(d.t.chip() == orpheus);
+            let mut d = Link::new(player(&chip));
+            block_on(restore(&mut d, &p, &bk, &permit, &mut noop)).unwrap();
+            assert!(d.t.chip() == bk, "restoring {restoring}, cut {cut}");
+        });
+        println!("restoring {restoring}: {} of {all} transfers; sector 0 after {hi}", cuts.len());
+    }
+}
+
 /// Another release's files, all three different.
 fn next_release_files() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut s2 = orpheus_proto::layout::STAGE2_MAGIC.to_le_bytes().to_vec();

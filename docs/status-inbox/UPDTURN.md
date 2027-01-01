@@ -45,3 +45,17 @@ Not measured.
 
 **Open, for the player:** `dev update-check` on an image with the cure, then
 the same from the browser; the time of an update before and after.
+
+**The layout is as it was.** In this branch's default image the head of the USB
+loop is still at 0x260234 (line 0) and `Installer::write` at the start of bank
+`system` (lines 0 and 1), as in `bb09550b`. `update-check` on it therefore
+tests the cure and not a lucky layout.
+
+**Also here**: POST-1's cure for a text without a word (`a93bdeaa`), so that the
+gate's fuzz target `tts_synth` passes. Its entry is on `post-0.1`.
+
+**Checked** (host): image, size, check-resident, stack (margin 8,468 B),
+per-block, per-step, both clippies, host tests, golden, settings-matrix, brand,
+site, wasm with the installer's suite and its page in Chromium; `tts_synth`
+fuzzed for 60 s. **Not run**: the emulated half of `bank-run` (no Unicorn here;
+its static half agrees), the whole gate, the player.

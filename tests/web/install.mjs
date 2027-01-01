@@ -97,9 +97,17 @@ async function suite() {
     const file = w.mockOfw(2, '0.2.0');
     let run = 0;
     let most = 0;
+    let pauses = 0;
+    // A player that takes 45 ms a chunk (the simulated one takes none).
+    let took = 0;
+    const now = t.now.bind(t);
+    t.now = () => now() + took;
     const out = t.controlOut.bind(t);
     t.controlOut = (request, value, ...rest) => {
-      if (value === 1) most = Math.max(most, ++run);
+      if (value === 1) {
+        most = Math.max(most, ++run);
+        took += 45;
+      }
       return out(request, value, ...rest);
     };
     const sleep = t.sleep.bind(t);
@@ -107,11 +115,13 @@ async function suite() {
       const t0 = performance.now();
       await sleep(ms);
       // (A timer may be early by a fraction of a millisecond.)
-      if (performance.now() - t0 > 18) run = 0;
+      if (performance.now() - t0 > 18) {
+        if (run) pauses++;
+        run = 0;
+      }
     };
-    assert.ok(file.length > 40 * 1024, `${file.length} bytes`);
     assert.equal(await w.update(t, file, quiet), 1);
-    assert.ok(most > 0 && most <= 32, `${most} chunks without a pause`);
+    assert.ok(most > 0 && most <= 5 && pauses >= 6, `${most} chunks without a pause, ${pauses} pauses`);
   });
 
   await test('an update that breaks off says that the version before still runs', async () => {

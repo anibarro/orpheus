@@ -52,12 +52,13 @@ player's own data: keep it, and never post or send it.</p>
 <p>Replaces the original firmware with Orpheus. Your music on the card stays.
 The way back is <i>Restore</i> below, with your backup. <b>Read this first:</b></p>
 <ul>
-<!-- OPEN (0.1.0): the sentence on tested players. Fill in after our boot stages have run: which players, first install, start from switched off, update, restore. -->
 <li><b>Orpheus is experimental</b>, and there is no warranty: you use it at
 your own risk. State on 2026-12-31: it runs every day
-on one player, the project's own, installed with other tools. On a second
-player the steps of this page were tried one by one and undone again. A
-complete first install from this page has not been done on a real player.</li>
+on one player, the project's own, installed with other tools; the boot record
+that this page writes starts it, also from switched off. On a second player the
+backup worked, and the other steps of this page were tried one by one and
+undone again. A complete first install or restore from this page has not been
+done on a real player.</li>
 <li><b>In the worst case the player stays dark until its case is opened</b>
 and it is repaired inside (<a href="#is-it-safe">why</a>).</li>
 <li><b>Not every part has been tried on a player.</b> The
@@ -138,11 +139,13 @@ overwritten, and the chip enters it by itself when it finds no valid boot
 record: an install that is interrupted ends there and can be continued or
 undone from the backup. But no key of its own forces the chip into it. The key for
 recovery mode, *Next*, is read by Orpheus' own start code, which the first
-install writes. If the chip accepted that code and the code then hung, the
-player would not start until its case was opened. The code is small, bounds
-every wait, and an earlier version of it has started a real player once,
-after a restart but never yet from power-off. The risk is not zero. The first install takes it; a
-restore writes the boot record too, but the original one.
+install writes. If that code hung, the chip's watchdog would restart the
+player after 11 seconds, and the second start would go to recovery mode by
+itself. This was tried on a real player with a hang made on purpose, and the
+code has started that player 30 times after a restart and twice from switched
+off. A fault in its first few instructions would still mean opening the case.
+The risk is small, not zero. The first install takes it; a restore writes the
+boot record too, but the original one.
 
 Updates never touch the boot record. An update is written next to the
 running firmware and only takes over once it is complete and checked; a

@@ -6,10 +6,10 @@ Edge, Opera, Brave or another Chromium-based browser on a computer. It shows
 which release it offers; without one only an update from a file works there,
 and the files come from building the firmware (`cargo xtask build`).
 
-<!-- OPEN (0.1.0): tested players, after our boot stages have run. -->
 **Tested so far (2026-12-31):** the backup worked on a real player. First
 install, update and restore from the page ran against a simulated player; their
-steps were tried one by one on one real player.
+steps were tried one by one on a real one. The boot record of a first install
+starts our own player, also from switched off.
 
 ## Update
 

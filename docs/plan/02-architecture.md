@@ -337,7 +337,10 @@ mask ROM ──► stage 1 (NOR 0, 512 B, loaded to 0x101000)
   repository's `ym03boot1`, which has started the reference player from
   power-off since November; Rust is `fw/boot/stage1`. Its version before the
   mark (BOOT-1) started once from the NOR, after a watchdog restart; the
-  present bytes have run on no player yet.
+  present bytes started the reference player from the NOR on 2026-12-31: 10
+  restarts of each kind (normal, watchdog, recovery), and 2 starts from
+  power-off (Power key; cable). A hang made on purpose ended in recovery after
+  12.0 s. Recommendation: Rust, for every player.
 
   | Point | C | Rust |
   |---|---|---|

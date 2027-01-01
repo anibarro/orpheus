@@ -121,7 +121,7 @@ of every session. Newest entries first in §3.
 | FLAC-BLK, REFILL, MP4LONG, OGG-LEN | **on the player**, measured | Dense songs and joins without a loss; the length of Ogg songs |
 | RINGALIGN, PREP-REST, PREPSPLIT, PREPSECT, NPFORMAT | **in the candidate**; measured or seen on the player (branch `wp/device`) | ALAC's reserve of sound, the next song prepared in short steps, the format on Now Playing |
 | REL-1 | **done (host)**; nothing published | Release files on the website, `cargo xtask release`, the Install page's four ways |
-| BOOT-1 | **prepared (host)**; nothing run on the player | Stage 1 with a guard against a hang; the checklist is in the inbox |
+| BOOT-1 | **done**, 2026-12-31 | Our boot record starts the owner's player: 30 of 30 restarts, a hang ends in recovery, 2 starts from power-off by the owner ("Worked normal") |
 | FORK-2 | **done (host)**; no first install or restore on a real player | First install in the browser, our own boot payloads |
 | VER-2, VER-5, VER-11 | **done (host)**; the runs on the released code are open | Tests for the uncovered code, sanitizers, the verification report |
 
@@ -165,7 +165,13 @@ of every session. Newest entries first in §3.
   and #5 (`xtask size --per-app`, `--json`) are merged (098723d6). They are not in the
   candidate.
 
-**Open**: BOOT-1 on the player; the places in REL-1's entry; the player's rows of
+* **BOOT-1 on the player** (log `docs/status-inbox/DEVICE-2026-12-25.md`): sector 0 holds
+  our stage 1 (`b928a1d1…`), 0x7DF400 our stage 2 (`ab5674a9…`). 10 of 10 restarts of each
+  kind (normal 3.7 to 4.3 s, watchdog 5.7 to 6.6 s, recovery 13.8 to 13.9 s); the hang made
+  on purpose ended after 13.9 s from RAM and after 12.0 s from the flash. Vault and settings
+  unchanged. The owner started it twice from power-off: "Worked normal".
+
+**Open**: `mixed` for 60 min on the candidate; the gate on the last commit; the player's rows of
 `docs/verification/report-2026-12.md` §8.
 
 *Place for the player's entry on `ed00c06f`, `fe7c767f` and `bb09550b`: it comes with

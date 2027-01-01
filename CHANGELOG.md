@@ -9,7 +9,7 @@ detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
 
 Nothing yet.
 
-## [0.1.0] - 2026-12-31
+## [0.1.0] - 2027-01-01
 
 Orpheus is a new, free firmware for the Yoton YM03 music player. This is a
 first pre-release, for people who like to try things. It plays music every day
@@ -27,15 +27,20 @@ on our own player, but not every part was tried there. Read the known issues.
   this risk: the version before stays on the player and starts again if the
   new one does not.
 - **There is no warranty of any kind.** You use it at your own risk.
-- **Tested players: [OPEN: which players did a first install, an update and a
-  restore, and whether they started from switched off].**
+- **Tested players: two.** On the project's own player this version was
+  installed as an update, over USB and from a file on the card. Our boot record
+  started it after 30 of 30 restarts and both times from switched off. On a
+  second player the backup worked, and the steps of a first install and of the
+  way back were tried one by one and undone. **Nobody has yet done a whole first
+  install or a whole way back with the Install page on a real player.**
 
 What the remarks below mean: *not yet tried* is something that nobody, and no
 test, has used on a player. *Tested, not judged* is something that our test
 tools ran on the player with the right result, but that nobody has listened to
 or used by hand. An app without a remark was used on the player by a person;
 that does not mean every function in it. All of this was seen on development
-versions. [OPEN: the released files themselves were tried on … (date).]
+versions. The program of this release was then tried on 2026-12-31: updates,
+33 tests of screens and functions, music beside other work.
 
 ### What it can do
 

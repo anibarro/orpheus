@@ -198,11 +198,6 @@ by itself after some seconds.
 - While a song is loaded, Pictures shows only pictures that it has shown
   before.
 - A very large picture can take half a minute.
-- Read aloud, started where only text without words is left in the book (a last
-  line of "♪", or Japanese), stays on silently and does not say that the book
-  has ended. Until you press OK or Back the player does not switch itself off,
-  and the music stays lowered or paused.
-- A deleted book stays in the list until you choose "Search again".
 
 #### Files and card
 
@@ -214,6 +209,8 @@ by itself after some seconds.
   seconds to start, and the screen stands still for up to 2 of them.
 - Deleting a long file frees its space over some seconds, beside music over a
   minute or more. Switched off before that, the space stays taken until a computer checks the card.
+- A memory card that stops answering while you switch off can cost the last
+  place or setting, or restart the player (read in the code, never seen).
 
 #### Power and clock
 

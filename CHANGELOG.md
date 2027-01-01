@@ -114,7 +114,8 @@ seconds to switch it on. Larger text, high contrast, slower keys. The voice is
 English, and so are the menus.
 
 **Install and update**: the website installs, updates, backs up and restores,
-in a browser. An update from a file on the card is not yet tried. If a new
+in a browser. An update from a file on the card works too (tested, not
+judged). Either takes about 35 seconds. If a new
 version does not start, the player starts the one before by itself.
 
 **Try it first**: the website runs the same screens in the browser, without a
@@ -387,8 +388,8 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - **Firmware updates**: `.ofw` update files written into the slot that is
   not running, checked, and switched to only when complete, safe against a
   power cut at any step; `cargo xtask dev update` (about 40 s on the
-  player); Settings › System › Update firmware from the card (not yet
-  checked on the player).
+  player); Settings › System › Update firmware from the card
+  (about 35 s).
 - **USB**: card reader for a computer; developer channel in every USB
   personality (logs, screenshots, key injection, test commands); a USB
   keyboard personality (boot keyboard; US, UK, German and French layouts;

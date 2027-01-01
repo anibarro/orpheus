@@ -22,12 +22,28 @@ detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
 One fault of 0.1.0 is cured: the player could restart when you left a long book
 with Back held while it was still being prepared.
 
+Nothing else in the player's firmware has changed, so the remarks, the risks
+and the known issues of 0.1.0 below hold for this version too.
+
 ### Fixed
 
 - **Books**: the first time a long book is opened, the player needs some time
   to work out its pages. If you held Back in that time to go to Home, the
   player could stop answering and restart after a few seconds. Now it goes on
   preparing the book, and Home works meanwhile.
+- **Install page**: it keeps every backup of the original firmware that it
+  makes, each on its own, and lists them. Before, the backup of another player
+  or a wrong file could take the place of the one the browser kept. It says why
+  a file is no backup. The file that you download is still the one that counts.
+- **Install page**: a first install that broke off can go on with the files of
+  a newer release. The right backup would have been refused.
+
+### Known issues
+
+- **Books**: the page that you turned to last is not remembered when you leave
+  a book for Home by holding Back. If the player is reset after that, or its
+  battery runs empty, up to 16 pages are lost. A short press of Back keeps the
+  place. 0.1.0 does the same.
 
 ## [0.1.0] - 2027-01-01
 

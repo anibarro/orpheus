@@ -390,6 +390,40 @@ fn update_through_the_developer_channel_then_switch_back() {
     assert_eq!(a.t.chip().len(), NOR_SIZE as usize);
 }
 
+/// UPD-TURN, 2026-12-31: an update written by an image of 0.1.0 broke off
+/// after 598 and 496 of its 1,888 chunks: the next one was always there
+/// already, the player's USB loop never waited, nothing else of its firmware
+/// ran and the watchdog restarted it. The host now pauses, by time and by
+/// count, whatever a chunk takes.
+#[test]
+fn regress_update_sent_its_chunks_without_a_pause() {
+    let old = image(1, 0x2000, 2);
+    // As large as the release's.
+    let new = image(2, 0xC000, 228);
+    let chunks = new.len().div_ceil(orpheus_update::wire::CHUNK);
+    assert!(chunks > 1_800, "{chunks}");
+    let file = ofw_file(&new, "0.2.0");
+    // From a chip that takes no time to one that takes its slowest erase
+    // for every chunk.
+    for (chunk_ms, most_ms) in [(1, 32), (4, 128), (10, 200), (45, 225), (400, 400)] {
+        let mut d = DevLink::new(MockPlayer::new().with_orpheus(&old));
+        d.t.chunk_ms = chunk_ms;
+        let slot = block_on(d.update(&file, &mut noop));
+        assert_eq!(slot.map_err(|e| e.to_string()), Ok(1), "{chunk_ms} ms a chunk");
+        let (ms, n) = d.t.most_held;
+        assert!(ms <= most_ms && n <= 32, "{chunk_ms} ms a chunk: {ms} ms, {n} chunks without a pause");
+    }
+    // The player's side of it, for its own test: without the pauses it
+    // restarts, and the version before is the one that starts.
+    let mut d = DevLink::new(MockPlayer::new().with_orpheus(&old));
+    d.t.chunk_ms = 10;
+    d.pauses = false;
+    let e = block_on(d.update(&file, &mut noop)).unwrap_err().to_string();
+    assert!(e.starts_with("chunk 559: ") && e.ends_with("Disconnected"), "{e}");
+    d.t.boot();
+    assert_eq!(d.t.booted(), Some(0));
+}
+
 #[test]
 fn update_refused_by_the_player_reports_why() {
     let old = image(1, 0x2000, 2);

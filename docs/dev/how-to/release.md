@@ -26,7 +26,11 @@ Install page says so.
 3. **Test these very files**: `cargo xtask gate`, `cargo xtask same-bytes`,
    `cargo xtask boot-emu`, the update on the reference player with
    `firmware.ofw`, and a [test on a volunteer's player](../test-install.md)
-   with a start from power-off.
+   with a start from power-off. The released image must itself write a whole
+   update: an update that arrives tests the image that wrote it, not the one
+   in it (2026-12-31). So with this release running on the player, `cargo
+   xtask dev update-check firmware.ofw` (into the other slot, without the
+   pauses that `dev update` makes), then once more from the Install page.
 4. **Publish** (the owner's decision):
 
    ```sh

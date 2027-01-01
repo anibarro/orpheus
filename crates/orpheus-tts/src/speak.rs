@@ -1191,6 +1191,7 @@ impl Speaker {
     /// the queue's whole 64 units at the start of an utterance (TTS-3b,
     /// 2026-11-28: on the player over music that first conversion took up
     /// to 0.5 s and the speech ring ran dry; the output is the same).
+    /// Not active any more after it: the text ended without a sound.
     fn pump(&mut self) -> bool {
         let mut any = false;
         while self.synth.space() > 0 && self.synth.ahead() < AHEAD {
@@ -1201,8 +1202,15 @@ impl Speaker {
                     any = true;
                 }
                 None => {
-                    if self.conv.is_done() && !self.synth.is_idle() {
-                        self.synth.finish();
+                    if self.conv.is_done() {
+                        if self.synth.is_idle() {
+                            // Nothing of the text can be spoken (" ", "♪",
+                            // another script): its end, which the renderer,
+                            // never begun, does not report.
+                            self.active = false;
+                        } else {
+                            self.synth.finish();
+                        }
                     }
                     break;
                 }
@@ -1213,13 +1221,18 @@ impl Speaker {
 
     /// Renders like [`Synth::render`], pulling tokens from the converter
     /// as needed. Returns fewer frames when more text is needed or when
-    /// everything was spoken ([`Event::End`]).
+    /// everything was spoken ([`Event::End`], once for each text, also for
+    /// one without a sound; not after a [`Speaker::stop`] before the first).
     pub fn render(&mut self, out: &mut [i16], mut ev: impl FnMut(usize, Event)) -> usize {
         let ch = usize::from(self.synth.channels());
         let frames = out.len() / ch;
         let mut done = 0;
         while self.active && done < frames {
             let pushed = self.pump();
+            if !self.active {
+                ev(done, Event::End);
+                break;
+            }
             let mut ended = false;
             let n = self.synth.render(&mut out[done * ch..frames * ch], |k, e| {
                 ended |= e == Event::End;
@@ -1241,6 +1254,10 @@ impl Speaker {
         let mut done = 0;
         while self.active && done < out.len() {
             let pushed = self.pump();
+            if !self.active {
+                ev(done, Event::End);
+                break;
+            }
             let mut ended = false;
             let n = self.synth.render_f32(&mut out[done..], |k, e| {
                 ended |= e == Event::End;

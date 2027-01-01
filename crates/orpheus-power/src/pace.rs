@@ -75,6 +75,26 @@ pub mod job {
     }
 }
 
+/// The turn the USB loop gives the rest of thread mode before each request
+/// (UPD-TURN): a computer that has the next one ready every time the loop
+/// looks would otherwise never let it wait, and nothing else of thread mode
+/// runs, the watchdog's task included.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Turn {
+    given: bool,
+}
+
+impl Turn {
+    /// The loop looks for a request, `ready`: one is there. Whether to take
+    /// it now; if not, the loop waits (and has itself woken at once when it
+    /// is `ready`). A request the loop had to wait for costs no more.
+    pub const fn take(&mut self, ready: bool) -> bool {
+        let now = ready && self.given;
+        self.given = true;
+        now
+    }
+}
+
 /// What the PCM ring must hold, beyond the rest and the piece after it,
 /// for a playback rest to start (µs): the outer loop's part or a card read
 /// that may come first, the rest's late end and the code-cache lines the
@@ -380,6 +400,34 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UPD-TURN, 2026-12-31: an update written by an image of 0.1.0 ended
+    /// in a watchdog restart after 5 to 6 s, 3 of 3: every chunk's request
+    /// was there before the USB loop looked for it, so the loop never
+    /// waited and the watchdog's task never ran.
+    #[test]
+    fn regress_update_chunks_kept_thread_mode_from_running() {
+        const CHUNKS: u32 = 1_888;
+        let (mut turns, mut held, mut most) = (0, 0, 0);
+        for _ in 0..CHUNKS {
+            // `ControlPipe::setup`, the request always there already.
+            let mut turn = Turn::default();
+            let mut looks = 1;
+            while !turn.take(true) {
+                turns += 1;
+                held = 0;
+                looks += 1;
+                assert!(looks <= 2, "a request waits for one turn only");
+            }
+            held += 10_000;
+            most = most.max(held);
+        }
+        assert_eq!((turns, most), (CHUNKS, 10_000));
+        // A request that the loop waited for is taken at once.
+        let mut turn = Turn::default();
+        assert!(!turn.take(false));
+        assert!(turn.take(true));
+    }
 
     /// Regression (2026-11-25): card loops on the RT executor never
     /// yielded and reset the player through the watchdog. A rest is due

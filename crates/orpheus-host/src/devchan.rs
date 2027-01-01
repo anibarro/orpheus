@@ -32,7 +32,7 @@ impl Pauses {
     /// code loads at its slowest flash clock) and for the tasks behind it.
     const MS: u32 = 20;
     /// A pause is due after this time, looked at before every chunk: a
-    /// chunk takes about 10 ms, the chip's slowest erase 0.4 s.
+    /// chunk takes about 10 ms, one with a slow erase a few 100.
     const EVERY_MS: u64 = 200;
     /// And after this many chunks, whatever the clock says.
     const EVERY_CHUNKS: u32 = 32;

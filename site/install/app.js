@@ -14,7 +14,7 @@ import init, * as w from './pkg/orpheus_install_web.js';
 import { FILTERS, WebUsbTransport, kindOf, waitFor, waitRestart } from './usb.js';
 import { MockUsb } from './mockusb.js';
 import { advice } from './advice.js';
-import { backupName, sumInName, undamaged } from './backup.js';
+import { backupName, notABackup, sumInName, undamaged } from './backup.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -382,6 +382,11 @@ async function chooseBackup(f) {
   const sha = w.sha256Hex(bytes);
   if (!undamaged(f.name, sha)) {
     say(`${f.name} is damaged: its content does not fit the checksum in its name. It is not used.`, 'error');
+    return;
+  }
+  const wrong = notABackup(bytes.length, w.classifyChip(bytes));
+  if (wrong) {
+    say(`${f.name} ${wrong} It is not used.`, 'error');
     return;
   }
   const own = await store.get(`kept:${sha}`);

@@ -511,6 +511,19 @@ async function keptBackupsPage(server) {
     }
     await press(b, 'inst-resume-go', /^Installed/);
 
+    // Regression (VER-2, 2027-01-01): a file that was cut short, or no
+    // backup at all, was answered with "Backup file read", in green; the
+    // buttons stayed off without a reason, and the good one was let go.
+    for (const [name, bytes, want] of [
+      ['short.bin', 'own.subarray(0, 0x700000)', /short\.bin is not a whole backup: it has 7340032 bytes, a backup has 8388608/],
+      ['empty.bin', 'new Uint8Array(0)', /not a whole backup/],
+      ['song.bin', 'new Uint8Array(0x800000).fill(7)', /not a backup of the original firmware/],
+      ['late.bin', 'orpheusInstall.mock.chip()', /Orpheus was installed already/],
+    ]) {
+      await choose(b, name, bytes, want);
+      assert.equal(await sum(b), mine, `${name}: the good one stays chosen`);
+    }
+
     // A second player: both are kept, and each can be had as a file again.
     const two = await again('&seed=9');
     await press(two, 'inst-backup', /identical \(stock\)/);

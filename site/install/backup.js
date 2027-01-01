@@ -18,3 +18,15 @@ export function undamaged(name, sha) {
   const sum = sumInName(name);
   return sum === null || sha.startsWith(sum);
 }
+
+/// The whole flash chip.
+const CHIP = 8 * 1024 * 1024;
+
+/// Why a file of this length and kind (`classifyChip`) is no way back to
+/// the original firmware; null if it may be one.
+export function notABackup(length, kind) {
+  if (length !== CHIP) return `is not a whole backup: it has ${length} bytes, a backup has ${CHIP}.`;
+  if (kind === 'orpheus') return 'is not a backup of the original firmware: Orpheus was installed already when it was made.';
+  if (kind !== 'stock') return 'is not a backup of the original firmware.';
+  return null;
+}

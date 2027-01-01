@@ -49,7 +49,7 @@ tools ran on the player with the right result, but that nobody has listened to
 or used by hand. An app without a remark was used on the player by a person;
 that does not mean every function in it. All of this was seen on development
 versions. The program of this release was then tried on 2026-12-31: updates,
-33 tests of screens and functions, music beside other work.
+31 tests of screens and functions, music beside other work.
 
 ### What it can do
 

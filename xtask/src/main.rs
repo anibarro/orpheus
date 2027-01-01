@@ -88,8 +88,10 @@ usage: cargo xtask <command> [options]
   boot-emu [--compare FILE]        run those files on an emulated Cortex-M4 with
                                    a simulated flash (needs `pip install unicorn`);
                                    --compare: another stage 1 beside ours
-  size [--check] [--bin NAME] [--elf PATH]
-                                   size report; --check enforces budgets.toml
+  size [--check] [--per-app] [--json] [--bin NAME] [--elf PATH]
+                                   size report; --per-app adds a per-app pager
+                                   breakdown, --json emits JSON, --check enforces
+                                   budgets.toml
   stack [--check] [--top N] [--root PATTERN] [--elf PATH]
                                    static worst-case MSP depth per task, handler and
                                    in total with interrupt nesting (stack.toml);
@@ -272,7 +274,9 @@ fn main() -> ExitCode {
     };
     match r {
         Ok(verdict) => {
-            println!("xtask {cmd}: {verdict}");
+            if !verdict.is_empty() {
+                println!("xtask {cmd}: {verdict}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

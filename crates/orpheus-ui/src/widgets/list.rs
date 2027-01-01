@@ -621,7 +621,8 @@ impl ListView {
                     };
                     if off > 0 {
                         let clip = Rect::new(right - vw, y, vw, row_h);
-                        g.with_clip(clip, |g| g.text(clip.x - off.min(vover), y + base, v, vf, dim));
+                        let off = snap_marquee_offset(off, vover, vf.style().scale);
+                        g.with_clip(clip, |g| g.text(clip.x - off, y + base, v, vf, dim));
                     } else {
                         g.text_in(right - vw, y + base, vw, v, vf, dim, Align::Right);
                     }
@@ -640,6 +641,7 @@ impl ListView {
                     } else {
                         self.scroll.show(g, text_id(it.text), over, now)
                     };
+                    let off = snap_marquee_offset(off, over, font.style().scale);
                     if off > 0 {
                         let clip = Rect::new(x, y, avail, row_h);
                         g.with_clip(clip, |g| g.text(x - off, y + base, it.text, font, fg));
@@ -657,6 +659,14 @@ impl ListView {
             self.scroll.rest();
         }
     }
+}
+
+/// Where a text that goes by is drawn: whole pixels of a font drawn at
+/// `scale` times its size, so that every step looks the same.
+#[inline]
+fn snap_marquee_offset(marquee: i16, overflow: i16, scale: u8) -> i16 {
+    let step = i16::from(scale).max(1);
+    (marquee.min(overflow) / step) * step
 }
 
 fn blend_text(g: &Gfx<'_>, accent: u16) -> u16 {
@@ -973,5 +983,85 @@ mod tests {
         l.set_focus(&Src, 3, 5, Instant(0));
         let a = l.handle(&Src, &tap(Key::Ok), 5, ON);
         assert_eq!(a, ListAction::Activated(3));
+    }
+
+    #[test]
+    fn marquee_snap_scale_one_is_noop_and_scaled_snaps_to_multiples() {
+        for overflow in [0i16, 1, 15, 30, 61] {
+            for raw in 0..=70i16 {
+                // scale == 1 (and defensive scale == 0) is an exact no-op.
+                assert_eq!(snap_marquee_offset(raw, overflow, 1), raw.min(overflow));
+                assert_eq!(snap_marquee_offset(raw, overflow, 0), raw.min(overflow));
+                // scale >= 2 snaps down to an integer multiple of scale.
+                for scale in [2u8, 3, 4] {
+                    let s = i16::from(scale);
+                    let got = snap_marquee_offset(raw, overflow, scale);
+                    assert_eq!(got % s, 0, "raw={raw} overflow={overflow} scale={scale}");
+                    assert!(got <= raw.min(overflow));
+                    assert!(raw.min(overflow) - got < s);
+                }
+            }
+        }
+    }
+
+    /// Regression (2026-12-27): with a pixel-scaled font (`scale >= 2`, such as
+    /// `TextSize::ExtraLarge` / `FontId::XLarge`), scrolling a focused list row
+    /// by raw 1 px increments stepped across sub-texel boundaries instead of
+    /// integer scaled pixels.
+    #[test]
+    fn regress_marquee_snaps_to_font_scale() {
+        extern crate std;
+        use crate::gfx::{DirtySet, FB_PIXELS};
+        use crate::theme::{Accent, Theme};
+        use crate::widgets::marquee::marquee_offset;
+
+        struct LongRow;
+        impl ListSource for LongRow {
+            fn len(&self) -> u32 {
+                1
+            }
+            fn row(&self, _i: u32) -> Row<'_> {
+                Row::Item(Item::new("A very long track title that overflows the list row width"))
+            }
+        }
+
+        let render_at = |text: TextSize, ms: u64| -> std::vec::Vec<u16> {
+            let mut fb = std::vec![0u16; FB_PIXELS];
+            let mut dirty = DirtySet::new();
+            let mut g = Gfx::new(&mut fb, &mut dirty, Theme::Dark.palette(Accent::Blue), None);
+            g.text = text;
+            let mut l = ListView::new();
+            l.set_focus(&LongRow, 0, 5, Instant(0));
+            // The first draw measures the row.
+            l.draw(&LongRow, &mut g, Dirty::All, Instant(0), Role::Bg);
+            assert!(l.wants_ticks(), "expected overflowing row for {text:?}");
+            // Second draw renders at the requested marquee timestamp.
+            l.draw(&LongRow, &mut g, Dirty::All, Instant(ms), Role::Bg);
+            fb
+        };
+
+        // At 30 px/s after an 800 ms hold:
+        // 800 + 34 ms -> 1 px, 800 + 67 ms -> 2 px, 800 + 100 ms -> 3 px, 800 + 134 ms -> 4 px.
+        assert_eq!(marquee_offset(834, 40), Some(1));
+        assert_eq!(marquee_offset(867, 40), Some(2));
+        assert_eq!(marquee_offset(900, 40), Some(3));
+        assert_eq!(marquee_offset(934, 40), Some(4));
+
+        // Normal text (scale == 1): 1 px increments render distinct frames.
+        let n2 = render_at(TextSize::Normal, 867);
+        let n3 = render_at(TextSize::Normal, 900);
+        assert_ne!(n2, n3, "scale=1 marquee must keep 1 px stepping");
+
+        // ExtraLarge text (FontId::XLarge, scale == 2): odd offsets snap to the
+        // preceding multiple of 2, and advance on the next multiple of 2.
+        let xl0 = render_at(TextSize::ExtraLarge, 0);
+        let xl1 = render_at(TextSize::ExtraLarge, 834);
+        let xl2 = render_at(TextSize::ExtraLarge, 867);
+        let xl3 = render_at(TextSize::ExtraLarge, 900);
+        let xl4 = render_at(TextSize::ExtraLarge, 934);
+        assert_eq!(xl0, xl1, "scale=2 off=1 snaps to 0");
+        assert_eq!(xl2, xl3, "scale=2 off=3 snaps to 2");
+        assert_ne!(xl0, xl2, "scale=2 advances from 0 to 2");
+        assert_ne!(xl2, xl4, "scale=2 advances from 2 to 4");
     }
 }

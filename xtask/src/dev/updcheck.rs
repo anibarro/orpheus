@@ -69,6 +69,9 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     let file = std::fs::read(&path).with_context(|| format!("read {path}"))?;
     let (h, _) = check_file(&file)?;
     let mut d = DevChannel::open(Duration::from_secs(3))?;
+    // The host's pauses give thread mode its turns whatever the firmware
+    // does: without them, always, or the check would prove the host.
+    d.link.pauses = false;
     let info = d.info()?;
     log(&format!(
         "{} writes {} ({} bytes) into the other slot",

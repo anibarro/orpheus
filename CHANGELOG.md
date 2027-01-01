@@ -45,9 +45,9 @@ and the known issues of 0.1.0 below hold for this version too.
   a book for Home by holding Back. If the player is reset after that, or its
   battery runs empty, up to 16 pages are lost. A short press of Back keeps the
   place. 0.1.0 does the same.
-- When a song is paused or stopped, the keys and the screen can stand still for
-  about a second, as the player saves its state on the card. 0.1.0 does the
-  same.
+- When a song starts, or is paused or stopped, the keys and the screen can
+  stand still for about a second while the player waits for the card. 0.1.0
+  does the same.
 
 ## [0.1.0] - 2027-01-01
 

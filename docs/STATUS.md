@@ -12,7 +12,7 @@ of every session. Newest entries first in §3.
 | Player | **Runs Orpheus from NOR, full layout.** Stock firmware and the Rockbox port are erased. Card: **since 2026-11-27 a test card the owner says is safe to format** (permission to format given; CLAUDE.md rule 5); before that the owner's music card (exFAT/FAT, 238.3 GB), read only except `/.orpheus/`. Since 2026-12-25 another card of the owner's, 1.9 GB, FAT16, "No data on it need be saved" |
 | NOR | Sector 0: Rockbox-port stage 1 (unchanged). `0x001000`: full slot A (Orpheus, 544,768 B). `0x7DA000` settings, `0x7DE000` vault, `0x7DF400` Rust stage 2 (876 B, tries full A, full B, dual slot; no stock-firmware path; the T-6 fallback stage 2 (964 B) **installed and crash-tested 2026-11-24**; since UPD-1 two full slots A (`0x001000`) and B, 2,093,056 B each (image 1,605,632 B on 2026-11-27)). `0x7E0000–0x7FFFFF` vendor data, untouched. Backups: `yoton/dumps/nor_backup_8m.bin` (stock, verified), `local/nor-before-full.bin` (the chip just before the switch), `local/rockbox-nor-0x762000.bin`, `local/stage2-previous.bin`. Way back: `xtask dev restore vendor --i-have-a-backup` (`--verify` compares) |
 | Host | Fedora 43, Rust 1.98.1 pinned. Disk ≈ 60 GB free (2026-11-27; worker `target/` dirs deleted after each merge) |
-| Current milestone | (2026-12-31) The candidate for 0.1.0 is `bb09550b`: §3, first entry; what is on, what is off and why: §3, "The packages of 25 to 31 December". New since November: playlists, AAC, ALAC, WavPack, Monkey's Audio, speed, read aloud, the rest of Pictures, lyrics, names typed on the player, alarms with a sound of their own. Built and off: Sequencer, Jack tools and IR remote, USB sound card, Remote, the games' sounds, text entry in the Authenticator, Speex and pre-record. Open: BOOT-1 on the player, publishing (REL-1), two failures in the suite's second run, the long soaks and the suite on the released image (`docs/verification/report-2026-12.md` §10), M13 measurements (owner's cables), the features that are off |
+| Current milestone | (2026-12-31) The candidate for 0.1.0 is `a5d201b5`: §3, first entry; what is on, what is off and why: §3, "The packages of 25 to 31 December". New since November: playlists, AAC, ALAC, WavPack, Monkey's Audio, speed, read aloud, the rest of Pictures, lyrics, names typed on the player, alarms with a sound of their own. Built and off: Sequencer, Jack tools and IR remote, USB sound card, Remote, the games' sounds, text entry in the Authenticator, Speex and pre-record. Open: BOOT-1 on the player, publishing (REL-1), two failures in the suite's second run, the long soaks and the suite on the released image (`docs/verification/report-2026-12.md` §10), M13 measurements (owner's cables), the features that are off |
 
 ## 2. Work packages
 
@@ -129,15 +129,24 @@ of every session. Newest entries first in §3.
 
 ### 2026-12-31 — 0.1.0: the candidate, the gate and the suite (lead)
 
-* **Candidate**: `bb09550b`, build `e95005163689e3fda13b224aa046133a`. Later commits
-  change documents only.
-* **Gate** on 273fbd11: every step passed except the fuzz target `tts_synth`: after a
+* **Candidate**: `a5d201b5`, build `f387ae85ceba5f5c3491d317f737dba5`. It replaces
+  `bb09550b` (build `e95005163689e3fda13b224aa046133a`), whose program could not
+  take an update over USB from a host that sends without pauses: 4 of 4 broke off
+  by the watchdog after 5 to 6 s (UPD-TURN, `docs/status-inbox/UPDTURN.md`). Against
+  `bb09550b` it has one turn for the other tasks before each control request and the
+  speech cure below. **Its gate and its runs on the player are open.**
+* **Why it was seen late**: the install script always started the old image first, so
+  no new image had ever written an update. `xtask dev update-check` is the check for
+  it; `docs/dev/how-to/release.md` asks for it.
+* **Gate** on 273fbd11 (program of `bb09550b`): every step passed except the fuzz target `tts_synth`: after a
   text with nothing to speak in it the `Speaker` never says that it is idle.
-  Harmless for the screen reader; for reading aloud it is being looked at. The cure is
-  on `post-0.1`, not in the candidate. The five targets behind it were run on their
+  Harmless for the screen reader; read aloud stayed on, silent. The cure is in
+  `a5d201b5`. The five targets behind it were run on their
   own, 60 s each, and passed.
 * **Suite on the player**: run 1: 31 passed, 2 skipped (not in the image), 3 left out
-  (`radio`, `fm_level`, `authenticator`). Run 2: **two failures, cause open.**
+  (`radio`, `fm_level`, `authenticator`). Run 2: `files` and `nowplaying` failed: the
+  card is slow right after the suite's upload; the journeys now wait (d528b1f7). Both
+  runs on `bb09550b`.
 * **Since ed00c06f in the firmware**: ALAC at 192 MHz from its first second (RINGALIGN,
   below), Now Playing's format (NPFORMAT), and a damaged Monkey's Audio header whose
   sizes went past 64 bits (`d1759095`, fuzz target `ape`).

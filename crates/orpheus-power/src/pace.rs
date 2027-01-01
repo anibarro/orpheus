@@ -95,6 +95,32 @@ impl Turn {
     }
 }
 
+/// One turn for the other tasks of thread mode (BOOKLOOP): the interface's
+/// loop awaits it once a round. Without it a round that waits for nothing
+/// goes straight on when its next wake-up is there already, inside one poll
+/// of the task, for as long as the wake-ups come faster than the rounds.
+pub fn others() -> Others {
+    Others(Turn::default())
+}
+
+/// The future of [`others`]: pending once, its task woken at once. Its poll
+/// is a function of its own: the interface's round, the largest function of
+/// the firmware, grows by a call only.
+#[must_use]
+pub struct Others(Turn);
+
+impl core::future::Future for Others {
+    type Output = ();
+    #[inline(never)]
+    fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<()> {
+        if self.0.take(true) {
+            return core::task::Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        core::task::Poll::Pending
+    }
+}
+
 /// What the PCM ring must hold, beyond the rest and the piece after it,
 /// for a playback rest to start (µs): the outer loop's part or a card read
 /// that may come first, the rest's late end and the code-cache lines the
@@ -427,6 +453,49 @@ mod tests {
         let mut turn = Turn::default();
         assert!(!turn.take(false));
         assert!(turn.take(true));
+    }
+
+    /// BOOKLOOP, 2027-01-01: a long book left by held Back while it was being
+    /// laid out ended in a watchdog restart, in 0.1.0 too. Every card step woke
+    /// the interface; on Home its round drew nothing and so waited for nothing,
+    /// and the next wake-up was there before the round was over. The
+    /// interface's task went on and on, and the watchdog's never ran.
+    #[test]
+    fn regress_wake_ups_faster_than_the_rounds_kept_the_other_tasks_from_running() {
+        use core::cell::Cell;
+        use core::pin::pin;
+        use core::task::{Context, Poll, Waker};
+
+        // 1,398 steps of the layout: one is over in every round.
+        const STEPS: u32 = 1_398;
+        // Rounds in one poll of the interface's task, at most; and how often
+        // the other tasks ran. As the executor does it: each task that was
+        // woken is polled once, then the next batch.
+        let run = |turns: bool| {
+            let (rounds, most, other) = (Cell::new(0u32), Cell::new(0u32), Cell::new(0u32));
+            let ui = async {
+                for _ in 0..STEPS {
+                    // (`READY` is full each time: the select does not wait.)
+                    rounds.set(rounds.get() + 1);
+                    most.set(most.get().max(rounds.get()));
+                    if turns {
+                        others().await;
+                    }
+                }
+            };
+            let mut ui = pin!(ui);
+            let mut cx = Context::from_waker(Waker::noop());
+            loop {
+                rounds.set(0);
+                let over = ui.as_mut().poll(&mut cx) == Poll::Ready(());
+                other.set(other.get() + 1);
+                if over {
+                    return (most.get(), other.get());
+                }
+            }
+        };
+        assert_eq!(run(false), (STEPS, 1), "what 0.1.0 did");
+        assert_eq!(run(true), (1, STEPS + 1));
     }
 
     /// Regression (2026-11-25): card loops on the RT executor never

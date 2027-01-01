@@ -1740,5 +1740,9 @@ pub async fn ui() {
         // The Books model goes back to the card task until the next loop.
         crate::books::ui_release();
         BUSY_US.fetch_add((atj2157_hal::time::now_us() - w0) as u32, core::sync::atomic::Ordering::Relaxed);
+        // The select above does not wait when a wake-up came meanwhile, and a
+        // round that draws nothing waits nowhere: the watchdog, the keys and
+        // USB get their turn here (BOOKLOOP).
+        orpheus_power::pace::others().await;
     }
 }

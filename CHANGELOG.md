@@ -17,6 +17,18 @@ detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
 - For developers: `cargo xtask size --per-app` and `--json`. Thanks to
   [@earv1](https://github.com/earv1) (#5).
 
+## [0.1.1] - 2027-01-01
+
+One fault of 0.1.0 is cured: the player could restart when you left a long book
+with Back held while it was still being prepared.
+
+### Fixed
+
+- **Books**: the first time a long book is opened, the player needs some time
+  to work out its pages. If you held Back in that time to go to Home, the
+  player could stop answering and restart after a few seconds. Now it goes on
+  preparing the book, and Home works meanwhile.
+
 ## [0.1.0] - 2027-01-01
 
 Orpheus is a new, free firmware for the Yoton YM03 music player. This is a
@@ -617,5 +629,6 @@ checks are in [docs/USER-CHECKS.md](docs/USER-CHECKS.md).
 - The lyrics of `.kar` files show in the simulator only.
 - Hybrid-mode Opus still causes more flash reads than other codecs.
 
-[Unreleased]: https://github.com/timschmidt/orpheus/compare/v0.1.0...main
+[Unreleased]: https://github.com/timschmidt/orpheus/compare/v0.1.1...main
+[0.1.1]: https://github.com/timschmidt/orpheus/releases/tag/v0.1.1
 [0.1.0]: https://github.com/timschmidt/orpheus/releases/tag/v0.1.0

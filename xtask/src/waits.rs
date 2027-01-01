@@ -97,6 +97,22 @@ fn regress_a_long_job_leaves_thread_mode_its_turns() {
     }
 }
 
+/// BOOKLOOP, 2027-01-01: the player restarted when a long book was left by held
+/// Back while it was being laid out (0.1.0 too): the interface's loop gave the
+/// other tasks of thread mode a turn only when it happened to wait
+/// (`orpheus_power::pace::others`, where the case is played through).
+#[test]
+fn regress_the_interfaces_loop_gave_no_turn() {
+    let ui = std::fs::read_to_string(crate::util::root().join("fw/firmware/src/ui.rs")).unwrap();
+    // The round of the loop with the select: to the brace of its indent.
+    let round = ui.split("\n    loop {\n").find(|t| t.contains("select4(KEYS.receive()")).expect("the loop");
+    let round = round.split("\n    }\n").next().unwrap();
+    assert!(
+        round.lines().any(|l| l == "        orpheus_power::pace::others().await;"),
+        "in every round, whatever it did"
+    );
+}
+
 /// AU-14b, 2026-12-25: thumbnails were made one after the other without a
 /// rest around their card work, and one that took seconds held up an alert,
 /// speech and a book read aloud. Found by reading; the feature `photos` was

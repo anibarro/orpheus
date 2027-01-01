@@ -134,7 +134,10 @@ of every session. Newest entries first in §3.
   take an update over USB from a host that sends without pauses: 4 of 4 broke off
   by the watchdog after 5 to 6 s (UPD-TURN, `docs/status-inbox/UPDTURN.md`). Against
   `bb09550b` it has one turn for the other tasks before each control request and the
-  speech cure below. Its gate is open (the fuzz part runs).
+  speech cure below.
+* **Gate** on a400d6fb (the same firmware source): passed, every step and every fuzz
+  target, `tts_synth` too; `dev hil smoke` not run (`--no-dev`), the suite on the
+  player took its place.
 * **`a5d201b5` on the player** (both slots): `update-check` without pauses 3 of 3, and
   once beside a playing song without a loss; an update takes 34 to 35 s with the
   host's pauses, 31 to 32 s without (two code lines push each other out, UPDTURN.md;

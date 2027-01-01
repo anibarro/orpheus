@@ -31,6 +31,20 @@ Install page says so.
    in it (2026-12-31). So with this release running on the player, `cargo
    xtask dev update-check orpheus-0.1.0.ofw` (into the other slot, without the
    pauses that `dev update` makes), then once more from the Install page.
+   **From the release before to this one.** Somebody's first install may break
+   off with the files of one release and go on with the next one's. Take the
+   files of the last published release, and those just built:
+
+   ```sh
+   gh release download v0.1.0 --dir target/orpheus/release/v0.1.0
+   ORPHEUS_ALL_CUTS=1 ORPHEUS_FROM=$PWD/target/orpheus/release/v0.1.0 \
+     ORPHEUS_TO=$PWD/target/orpheus/release/v0.1.1 \
+     cargo test -p orpheus-host --lib two_releases -- --ignored --nocapture
+   ```
+
+   The simulated player loses its power at some 1,900 places. At each one the
+   new release must go on, Restore must work, and another player's backup
+   must be refused. Without `ORPHEUS_ALL_CUTS=1` it is 200 places, in a minute.
 4. **Publish** (the owner's decision):
 
    ```sh

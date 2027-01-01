@@ -264,6 +264,11 @@ enum Sector0 {
 ///   written again once the firmware is begun ([`first_install`]).
 ///
 /// Neither: no.
+///
+/// That those bytes differ between players was seen on two units only
+/// (01 §9), and is not known of others. Were they the same in two players,
+/// so would be the key stream their flash is scrambled with, and the backup
+/// of either would fit both.
 async fn backup_is_of_this_player<T: Transport>(
     d: &mut Link<T>,
     p: &Payloads<'_>,

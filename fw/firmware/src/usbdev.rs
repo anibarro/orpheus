@@ -855,6 +855,7 @@ impl embassy_usb::Handler for MscClass {
             && req.recipient == Recipient::Interface
             && req.request == 0xFF
         {
+            usb::bulk_fault().fetch_or(MSC_RESET, Ordering::Relaxed);
             return Some(OutResponse::Accepted);
         }
         None
@@ -945,6 +946,12 @@ impl embassy_usb_driver::EndpointIn for BulkIn {
     }
 }
 impl orpheus_usb::msc::bot::BulkIn for BulkIn {
+    fn stall(&mut self) {
+        self.0.stall();
+    }
+    fn stalled(&self) -> bool {
+        self.0.stalled()
+    }
     async fn send(&mut self, buf: &[u8]) -> Result<(), embassy_usb_driver::EndpointError> {
         let t0 = time::now_us() as u32;
         let r = embassy_usb_driver::EndpointIn::write(&mut self.0, buf).await;
@@ -991,6 +998,12 @@ impl embassy_usb_driver::EndpointOut for BulkOut {
     }
 }
 impl orpheus_usb::msc::bot::BulkOut for BulkOut {
+    fn stall(&mut self) {
+        self.0.stall();
+    }
+    fn stalled(&self) -> bool {
+        self.0.stalled()
+    }
     async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, embassy_usb_driver::EndpointError> {
         let t0 = time::now_us() as u32;
         let r = self.0.read_exact(buf).await;
@@ -1020,27 +1033,68 @@ impl orpheus_usb::msc::bot::BulkOut for BulkOut {
 }
 
 /// The card's high-speed clock for a USB session ([`CARD_HS`]); logged.
-/// With the card at 48 MHz the core stays at or below
-/// `governor::CARD_HS_CAP` (`crate::CLOCK_CAP`) until [`card_slow`].
+/// Called before the computer sees the device. The core goes to
+/// `governor::CARD_HS_CAP` and stays there (`crate::CLOCK_CAP`) until
+/// [`card_slow`]: with the card at 48 MHz it must not run faster, and a
+/// level switch passes through 24 MHz, where USB does not work
+/// (U-PWR-5): it cut transfers (2026-12-31).
 async fn card_fast(card: &mut yoton_bsp::card::Card) {
+    usb::bulk_fault().store(0, Ordering::Relaxed);
+    let cap = orpheus_power::governor::CARD_HS_CAP;
+    crate::CLOCK_CAP.store(cap.as_floor(), Ordering::Relaxed);
+    if atj2157_hal::clock::current() != cap {
+        atj2157_hal::clock::set_level(cap);
+    }
     if CARD_HS.load(Ordering::Relaxed) {
         let khz = card.high_speed(50_000).await.unwrap_or(0);
-        if khz > 25_000 {
-            let cap = orpheus_power::governor::CARD_HS_CAP;
-            crate::CLOCK_CAP.store(cap.as_floor(), Ordering::Relaxed);
-            if atj2157_hal::clock::current() > cap {
-                atj2157_hal::clock::set_level(cap);
-            }
-        }
         let mut l = log::LineBuf::new();
         l.push_str("usb: card clock ").push_u32(khz).push_str(" kHz");
         l.emit();
     }
 }
 
-/// The card is back at its default clock: no ceiling.
+/// The card is back at its default clock: the governor rules again.
 fn card_slow() {
     crate::CLOCK_CAP.store(4, Ordering::Relaxed);
+}
+
+/// `usb::bulk_fault`: a Bulk-Only Mass Storage Reset came ([`MscClass`]).
+const MSC_RESET: u32 = 1 << 31;
+
+#[inline(never)]
+fn log_fault(commands: u32) {
+    let mut l = log::LineBuf::new();
+    l.push_str("usb: transfer failed ").push_hex(usb::bulk_fault().swap(0, Ordering::Relaxed));
+    l.push_str(" cmd ").push_u32(commands);
+    l.emit();
+}
+
+/// After the transport's error: nothing to do when the bus went away;
+/// else both endpoints stall until the computer has reset the transport
+/// (`Bot::fault`), and the log says what failed. Never returns without
+/// having slept: an error that comes back at once must not keep the
+/// executor (and so the watchdog's feed) from running.
+async fn msc_recover<B: orpheus_usb::msc::BlockDevice>(
+    bot: &mut orpheus_usb::msc::bot::Bot<'_, BulkIn, BulkOut, B>,
+) {
+    // WAITS: rest
+    Timer::after_millis(2).await;
+    if !usb::configured() {
+        return;
+    }
+    let resets = usb::RESETS.load(Ordering::Relaxed);
+    // (Clears `MSC_RESET` too, before the computer can see the stall.)
+    log_fault(bot.stats.commands);
+    bot.fault();
+    loop {
+        // WAITS: same executor (the computer's reset, `MscClass`)
+        Timer::after_millis(2).await;
+        let reset = usb::bulk_fault().load(Ordering::Relaxed) & MSC_RESET != 0
+            || usb::RESETS.load(Ordering::Relaxed) != resets;
+        if !usb::configured() || bot.recovered(reset) {
+            return;
+        }
+    }
 }
 
 /// The card reader's waits spin up to this long before they sleep (µs;
@@ -1249,6 +1303,7 @@ async fn serve_reader(card: &mut yoton_bsp::card::Card, data: &mut [u8]) -> Pers
                 }
                 last = msc_yield(last).await;
             }
+            msc_recover(&mut bot).await;
         }
     };
     let r = embassy_futures::select::select3(dev.run(), pump, next_mode(Personality::FileTransfer)).await;
@@ -1351,6 +1406,7 @@ async fn serve_image(
                         }
                     }
                     crate::drive::update(|i| i.host = false);
+                    msc_recover(&mut bot).await;
                 }
             };
             // A recovery ends the drive (the computer has lost it

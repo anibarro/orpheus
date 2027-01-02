@@ -72,6 +72,13 @@ pub fn csw(tag: u32, residue: u32, status: u8) -> [u8; 13] {
 /// 512 B per DMA, one wait each, 2.3 MB/s).
 #[allow(async_fn_in_trait)]
 pub trait BulkIn: EndpointIn {
+    /// Stall the endpoint (until the host clears it), if it can.
+    fn stall(&mut self) {}
+    /// Whether it is stalled now.
+    fn stalled(&self) -> bool {
+        false
+    }
+
     async fn send(&mut self, buf: &[u8]) -> Result<(), EndpointError> {
         let mps = usize::from(self.info().max_packet_size).max(1);
         for p in buf.chunks(mps) {
@@ -96,6 +103,13 @@ pub trait BulkIn: EndpointIn {
 /// host ended with a short packet. The default reads packet by packet.
 #[allow(async_fn_in_trait)]
 pub trait BulkOut: EndpointOut {
+    /// Stall the endpoint (until the host clears it), if it can.
+    fn stall(&mut self) {}
+    /// Whether it is stalled now.
+    fn stalled(&self) -> bool {
+        false
+    }
+
     async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
         let mps = usize::from(self.info().max_packet_size).max(1);
         let mut got = 0;
@@ -189,14 +203,48 @@ impl<'b, I: BulkIn, O: BulkOut, B: BlockDevice> Bot<'b, I, O, B> {
         (self.buf.len() / 2 / self.unit.block_size.max(1) as usize) as u32
     }
 
-    /// Serve one command. Returns `Err` only when the bus went away.
+    /// The transport lost its place (a transfer failed half way, or what
+    /// came is no CBW): the host may still be sending data or waiting for
+    /// a CSW. Both endpoints stall, so that it learns of it at once, until
+    /// its reset recovery (BOT §5.3.4, §6.6.1): [`Self::recovered`].
+    pub fn fault(&mut self) {
+        self.ahead = None;
+        self.last_end = u64::MAX;
+        self.stats.phase_errors += 1;
+        self.ep_in.stall();
+        self.ep_out.stall();
+    }
+
+    /// After [`Self::fault`], asked every few ms: whether the next CBW may
+    /// be read. `reset`: a Bulk-Only Mass Storage Reset or a bus reset came
+    /// since the fault. Before it, an endpoint the host merely cleared
+    /// stalls again (a host clears the IN endpoint alone to ask for the CSW
+    /// once more: without a new stall it would wait for its time-out).
+    pub fn recovered(&mut self, reset: bool) -> bool {
+        let (i, o) = (self.ep_in.stalled(), self.ep_out.stalled());
+        if !reset {
+            if !i {
+                self.ep_in.stall();
+            }
+            if !o {
+                self.ep_out.stall();
+            }
+            return false;
+        }
+        !i && !o
+    }
+
+    /// Serve one command. `Err`: the bus went away, or the transport lost
+    /// its place and the caller owes the host a [`Self::fault`].
     pub async fn serve_one(&mut self) -> Result<(), EndpointError> {
         // CBW (word aligned: a DMA reaches it without a bounce).
         let mut cbw_buf = Words([0u8; 32]);
         let n = self.ep_out.read(&mut cbw_buf.0[..31]).await?;
-        let Some(cbw) = Cbw::parse(&cbw_buf.0[..n]) else {
-            self.stats.phase_errors += 1;
+        if n == 0 {
             return Ok(());
+        }
+        let Some(cbw) = Cbw::parse(&cbw_buf.0[..n]) else {
+            return Err(EndpointError::BufferOverflow);
         };
         self.stats.commands += 1;
         let mut status = 0u8;
@@ -679,6 +727,100 @@ mod tests {
         // Host allocated 100 bytes: 100 sent, no residue.
         assert_eq!(sent[6].len(), 100);
         assert_eq!(&sent[7][8..13], &[0, 0, 0, 0, 0]);
+    }
+
+    /// An endpoint that can stall, and whose OUT side fails on demand.
+    struct SIn(In, bool);
+    struct SOut(Out, bool);
+    impl Endpoint for SIn {
+        fn info(&self) -> &EndpointInfo {
+            &self.0.info
+        }
+        async fn wait_enabled(&mut self) {}
+    }
+    impl Endpoint for SOut {
+        fn info(&self) -> &EndpointInfo {
+            &self.0.info
+        }
+        async fn wait_enabled(&mut self) {}
+    }
+    impl EndpointIn for SIn {
+        async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointError> {
+            self.0.write(buf).await
+        }
+    }
+    impl EndpointOut for SOut {
+        /// An empty piece in the queue stands for a DMA that failed.
+        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+            match self.0.read(buf).await {
+                Ok(0) => Err(EndpointError::Disabled),
+                r => r,
+            }
+        }
+    }
+    macro_rules! stalls {
+        ($t:ident, $e:ty) => {
+            impl $t for $e {
+                fn stall(&mut self) {
+                    self.1 = true;
+                }
+                fn stalled(&self) -> bool {
+                    self.1
+                }
+            }
+        };
+    }
+    stalls!(BulkIn, SIn);
+    stalls!(BulkOut, SOut);
+
+    /// 2026-12-31, a player on a Mac: a WRITE whose data transfer failed on
+    /// the player got no CSW and no stall. What was left of its data was
+    /// taken for commands, and the Mac waited 30 s for the status
+    /// ("endpoint 0x81: timeout"), then lost the card.
+    #[test]
+    fn regress_a_failed_write_stalls_until_the_reset_recovery() {
+        let data = vec![0x5Au8; 512];
+        let write = [0x2A, 0, 0, 0, 0, 5, 0, 0, 2, 0];
+        let mut q = VecDeque::new();
+        q.push_back(cbw(1, 1024, false, &write));
+        q.push_back(Vec::new());
+        // The rest of the data phase, then what follows the recovery.
+        q.push_back(data.clone());
+        q.push_back(cbw(2, 1024, false, &write));
+        q.push_back(data.clone());
+        q.push_back(data.clone());
+        let mut buf = vec![0u8; 1024];
+        let mut bot = Bot::new(
+            SIn(In { info: info(Direction::In), sent: Vec::new() }, false),
+            SOut(Out { info: info(Direction::Out), queue: q }, false),
+            Ram(vec![0; 64 * 512]),
+            unit(),
+            &mut buf,
+        );
+        block_on(async {
+            assert!(bot.serve_one().await.is_err());
+            // Data where a CBW belongs is an error of its own, never a
+            // command, never silently dropped.
+            assert!(bot.serve_one().await.is_err());
+            assert!(bot.ep_in.0.sent.is_empty());
+            bot.fault();
+            assert!(bot.ep_in.1 && bot.ep_out.1);
+            // The host clears the IN endpoint alone and asks for the CSW
+            // again: a stall again, not a wait.
+            bot.ep_in.1 = false;
+            assert!(!bot.recovered(false));
+            assert!(bot.ep_in.1 && bot.ep_out.1);
+            // The reset, then both endpoints cleared.
+            assert!(!bot.recovered(true));
+            bot.ep_in.1 = false;
+            assert!(!bot.recovered(true));
+            bot.ep_out.1 = false;
+            assert!(bot.recovered(true));
+            bot.serve_one().await.unwrap();
+        });
+        let sent = &bot.ep_in.0.sent;
+        assert_eq!((sent.len(), sent[0][12]), (1, 0));
+        assert_eq!(&bot.dev.0[5 * 512..5 * 512 + 512], &data[..]);
     }
 
     // ---- PERF-SD: the double-buffered pipeline -------------------------

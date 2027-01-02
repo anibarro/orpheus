@@ -588,7 +588,9 @@ impl Governor {
             PowerMode::High => Level::Max,
             PowerMode::Auto => self.auto(i),
         };
-        let want = capped(want, i.cap);
+        // A ceiling below Max pins the level: the card reader's session
+        // (every switch passes through 24 MHz, where USB does not work).
+        let want = if i.cap < Level::Max { i.cap } else { want };
         if mode != PowerMode::Auto {
             self.calm = 0;
         }
@@ -706,6 +708,24 @@ mod tests {
                     cur = l;
                 }
                 assert!(cur <= CARD_HS_CAP, "{mode:?}: {cur:?}");
+            }
+        }
+    }
+
+    /// 2026-12-31, a player on a Mac: 2 of 4 copies of 100 MB over the card
+    /// reader failed (USB transaction errors, then a CSW that never came).
+    /// A likely cause: the governor went up and down with the copy's pauses,
+    /// and every switch passes through 24 MHz, where USB does not work.
+    #[test]
+    fn regress_no_clock_switch_while_the_card_reader_runs() {
+        for mode in [PowerMode::Auto, PowerMode::High, PowerMode::Saver] {
+            let mut g = Governor::new();
+            for demand in [0, 1_000, 0, 0, 0, 0, 0, 0, 40, 100, 1_000, 0, 0, 0, 0, 0, 0] {
+                let i = Input {
+                    cap: CARD_HS_CAP,
+                    ..input(demand, CARD_HS_CAP, Low, periph::ALWAYS | periph::USB)
+                };
+                assert_eq!(g.step(i, mode), None, "{mode:?} at {demand} MHz");
             }
         }
     }

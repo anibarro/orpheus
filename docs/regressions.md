@@ -48,6 +48,8 @@ then passed with it).
 | Bluetooth shown as not connected while it played (link up during the start-up exchange) | 12-23 | this commit | `orpheus_bt::transmitter::regress_bt_link_up_during_start_up_kept` | new, R |
 | F-BT-1: sink volume above 127 set the player to maximum | 11-24 | `5c6dd83e` | `tests/regress/bt_tx/`, `tests/regress/bt_frame/`; `proto::volume_scaling` | covered (corpus) |
 | F-SET-1: settings programmed over bytes after the log end | 11-24 | `5c6dd83e` | `orpheus_settings::regress_settings_garbage_after_the_log_end`; `tests/regress/settings_mount/program-over-garbage-after-log-end` | covered |
+| Copies of 100 MB over the card reader failed: the clock switched under the transfer | 12-31 | this commit | `orpheus_power::governor::regress_no_clock_switch_while_the_card_reader_runs`; 100 MiB written and read back from a computer | new, R |
+| A failed WRITE left the computer waiting 30 s, then the card was lost | 12-31 | this commit | `orpheus_usb::msc::bot::regress_a_failed_write_stalls_until_the_reset_recovery` | new, R |
 | F-USB-1: READ DVD STRUCTURE head over the allocation length | 11-24 | `5c6dd83e` | `tests/regress/usb_scsi/` | covered (corpus) |
 | F-IDX-1: letter jump past the listing on a damaged index | 11-24 | `5c6dd83e` | `tests/regress/index_open/` | covered (corpus) |
 | F-LIB-1, F-LIB-2: library offset overflow, `file_len` below the header | 11-24 | `5c6dd83e` | `tests/regress/library_open/` | covered (corpus) |

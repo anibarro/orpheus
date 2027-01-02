@@ -299,7 +299,8 @@ pub fn power_mode() -> governor::PowerMode {
 /// unless the mode pins it (`governor::raise_for_floor`; Battery saver
 /// stays at its minimum, and nothing changes with the governor off).
 pub fn raise_to_floor(floor: u8) {
-    if !GOV_ON.load(core::sync::atomic::Ordering::Relaxed) {
+    // (Pinned by the card reader: a switch would cut its transfers.)
+    if !GOV_ON.load(core::sync::atomic::Ordering::Relaxed) || clock_cap() < Level::Max {
         return;
     }
     if let Some(l) = governor::raise_for_floor(power_mode(), clock::current(), Level::from_floor(floor)) {

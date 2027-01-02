@@ -17,6 +17,12 @@ detailed, dated log is [docs/STATUS.md](docs/STATUS.md).
 - For developers: `cargo xtask size --per-app` and `--json`. Thanks to
   [@earv1](https://github.com/earv1) (#5).
 
+### Fixed
+
+- Card reader: copying much to the player could fail, and the computer lost the
+  card. The clock now stays steady while the card is with the computer, and
+  after a USB error the computer can go on at once.
+
 ## [0.1.1] - 2027-01-01
 
 One fault of 0.1.0 is cured: the player could restart while it prepared a long

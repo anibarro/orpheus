@@ -808,14 +808,7 @@ impl drv::Bus for Bus {
             }
             return;
         }
-        let reg = if ep_addr.is_in() { in_mps(n) } else { out_mps(n) };
-        if stalled {
-            reg.set_bits(EP_STALL);
-        } else {
-            reg.clear_bits(EP_STALL);
-            reg.set_bits(EP_RSTG);
-            reg.clear_bits(EP_RSTG);
-        }
+        set_stall(ep_addr, stalled);
     }
 
     fn endpoint_is_stalled(&mut self, ep_addr: EndpointAddress) -> bool {
@@ -823,8 +816,7 @@ impl drv::Bus for Bus {
         if n == 0 {
             return false;
         }
-        let reg = if ep_addr.is_in() { in_mps(n) } else { out_mps(n) };
-        reg.read() & EP_STALL != 0
+        is_stalled(ep_addr)
     }
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
@@ -986,6 +978,32 @@ impl Drop for SetupRead {
     }
 }
 
+/// The bulk endpoints' own stalls, for a class that lost its place in a
+/// transfer (mass storage: `orpheus_usb::msc::bot::Bot::fault`).
+fn set_stall(ep_addr: EndpointAddress, stalled: bool) {
+    let n = ep_addr.index();
+    let reg = if ep_addr.is_in() { in_mps(n) } else { out_mps(n) };
+    if stalled {
+        reg.set_bits(EP_STALL);
+    } else {
+        reg.clear_bits(EP_STALL);
+        reg.set_bits(EP_RSTG);
+        reg.clear_bits(EP_RSTG);
+    }
+}
+
+fn is_stalled(ep_addr: EndpointAddress) -> bool {
+    let n = ep_addr.index();
+    let reg = if ep_addr.is_in() { in_mps(n) } else { out_mps(n) };
+    reg.read() & EP_STALL != 0
+}
+
+/// The host has configured the device (and no bus reset came since).
+#[must_use]
+pub fn configured() -> bool {
+    CONFIGURED.load(Ordering::Acquire)
+}
+
 async fn wait_configured() {
     while !CONFIGURED.load(Ordering::Acquire) {
         // WAITS: same executor (the bus events)
@@ -1035,8 +1053,8 @@ impl drv::EndpointIn for EndpointIn {
             dmak_addr(k).write(addr);
             DMA_EN.write(1);
             dmak_ctl(k).set_bits(UDMA_START);
-            if dma_wait(1 << (1 + k), 1 << (17 + k), false, DMA_MS).await.is_err() {
-                return Err(bulk_fail(k));
+            if let Err(f) = dma_wait(1 << (1 + k), 1 << (17 + k), false, DMA_MS).await {
+                return Err(bulk_fail(k, f));
             }
         }
         Ok(())
@@ -1044,6 +1062,15 @@ impl drv::EndpointIn for EndpointIn {
 }
 
 impl EndpointIn {
+    /// Stall this endpoint until the host clears it.
+    pub fn stall(&mut self) {
+        set_stall(self.info.addr, true);
+    }
+    #[must_use]
+    pub fn stalled(&self) -> bool {
+        is_stalled(self.info.addr)
+    }
+
     /// Start sending `buf` as one transfer (the controller packetises
     /// it) and return at once; [`InFlight::wait`] waits for its end.
     /// `None` (nothing started): not configured, empty, longer than
@@ -1087,8 +1114,8 @@ impl InFlight<'_> {
         let k = self.k;
         let r = dma_wait(1 << (1 + k), 1 << (17 + k), false, self.limit_ms).await;
         self.done = true;
-        if r.is_err() {
-            let e = bulk_fail(k);
+        if let Err(f) = r {
+            let e = bulk_fail(k, f);
             if self.out {
                 fibc(k).set_bits(FIBC_FFRST);
             }
@@ -1115,8 +1142,24 @@ const DMA_MS: u16 = 500;
 /// the host sends when it is ready.
 const OUT_DATA_MS: u16 = 2000;
 
+/// The last failed bulk DMA, for the log: FIFO (bits 3:0), [`Fail`] (7:4:
+/// 0 DMA, 1 time-out, 2 bus reset) and `DMA_STAT` shifted up by 8.
+/// Bit 31 is the firmware's (a class reset came). In the persistent area,
+/// for the RAM; random until the first `store`.
+#[must_use]
+pub fn bulk_fault() -> &'static AtomicU32 {
+    // SAFETY: an aligned word of the persistent area, reached only here.
+    unsafe { AtomicU32::from_ptr(orpheus_proto::mem::DIAG_BULK_FAULT as *mut u32) }
+}
+
 /// A bulk DMA on FIFO `k` failed: abort it, record it.
-fn bulk_fail(k: usize) -> EndpointError {
+fn bulk_fail(k: usize, f: Fail) -> EndpointError {
+    let kind = match f {
+        Fail::Dma => 0u32,
+        Fail::Timeout => 1,
+        _ => 2,
+    };
+    bulk_fault().store(DMA_STAT.read() << 8 | kind << 4 | k as u32, Ordering::Relaxed);
     abort_dma(dmak_ctl(k), 0x0002_0002 << k);
     note_error(uerr::ERR_BULK);
     EndpointError::Disabled
@@ -1191,8 +1234,8 @@ impl drv::EndpointOut for EndpointOut {
         dmak_addr(k).write(addr);
         DMA_EN.write(1);
         dmak_ctl(k).set_bits(UDMA_START);
-        if dma_wait(1 << (1 + k), 1 << (17 + k), false, DMA_MS).await.is_err() {
-            let e = bulk_fail(k);
+        if let Err(f) = dma_wait(1 << (1 + k), 1 << (17 + k), false, DMA_MS).await {
+            let e = bulk_fail(k, f);
             fibc(k).set_bits(FIBC_FFRST);
             return Err(e);
         }
@@ -1204,6 +1247,17 @@ impl drv::EndpointOut for EndpointOut {
 }
 
 impl EndpointOut {
+    /// Stall this endpoint until the host clears it.
+    pub fn stall(&mut self) {
+        set_stall(self.info.addr, true);
+        // What the host sent before it saw the stall is not kept.
+        fibc(self.k).set_bits(FIBC_FFRST);
+    }
+    #[must_use]
+    pub fn stalled(&self) -> bool {
+        is_stalled(self.info.addr)
+    }
+
     /// Receive exactly `buf.len()` bytes: one DMA start per 64 KiB, the
     /// controller taking the packets as they arrive (the ROM's WRITERAM
     /// command does this [ROM 0x620]; `yoton/re/usb_controller.md` §5),

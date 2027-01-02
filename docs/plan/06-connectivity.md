@@ -181,6 +181,11 @@ Medium removal mid-transfer returns NOT READY / MEDIUM NOT PRESENT and never
 hangs the bus. "Read-only card reader" setting reports write-protect in MODE
 SENSE and rejects writes.
 
+**Transport errors (USB-W2, 2026-12-31).** A bulk transfer that fails half way,
+or data where a CBW belongs, stalls both endpoints until the host's reset
+recovery (BOT §5.3.4, §6.6.1). The core's level is pinned for the session:
+a switch passes through 24 MHz, where USB does not work (U-PWR-5).
+
 ### 2.5 Developer channel (endpoint 0, vendor requests)
 
 *Settings › USB › Developer channel (VER-13).* On by default. Off, the

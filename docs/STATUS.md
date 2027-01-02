@@ -128,6 +128,25 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2027-01-02 — USB-W2: large copies over the card reader (host; the fix ran on a player in another build)
+
+* **Seen on a player** (2026-12-31, fork anibarro/orpheus, before the fix;
+  MacBook Pro): 2 of 4 copies of 100 MiB failed. Transaction errors on EP 0x02
+  and bus resets; once a WRITE got no CSW, and the Mac lost the card after 30 s.
+* **Likely cause, not proven**: the governor changed the core's level between
+  commands, and every switch passes through 24 MHz, where USB does not work
+  (U-PWR-5). **Found in the code**: after a failed bulk transfer the transport
+  sent neither a CSW nor a stall, and took the rest of the data for commands.
+* **Changes**: `CLOCK_CAP` below Max pins the level (the governor and
+  `raise_to_floor`) for the whole card reader and USB Drive session; a
+  transport error stalls both endpoints until the computer's reset recovery
+  (`Bot::fault`, `Bot::recovered`), sleeps before it goes on, and is logged as
+  `usb: transfer failed <word>` (`usb::bulk_fault`).
+* **On that player with the fix, on the code of 2026-12-31** (`0300e0de`,
+  `8f78c6b9`): 12 of 12 copies equal, written 8.2 MB/s, read 15.7 to 16.0 MB/s,
+  as before. One READ failed once just after a start of the card reader; the
+  Mac went on. This version, on top of 0.1.1, has **not run on a player**.
+
 ### 2026-12-31 — 0.1.0: the candidate, the gate and the suite (lead)
 
 * **Candidate**: `a5d201b5`, build `f387ae85ceba5f5c3491d317f737dba5`. It replaces

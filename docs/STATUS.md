@@ -138,6 +138,8 @@ MacBook Pro by its owner; back 3 s after the restart, 480 Mb/s):
 * After a plug-in the Mac often needed 1 or 2 more tries to set the player up
   (about 3 s), and the port lost the cable for a moment twice: contact
   suspected, not proven.
+* **Bluetooth** (2027-01-02): the owner reports that it works well with
+  Bluetooth headphones now.
 * **Not run**: `dev suite`, `dev usb-cancel`, `dev msc-bench --check`.
 
 ### 2026-12-31 — USB-W2: large writes over the card reader failed on a player (worker; the player's owner ran the tests)

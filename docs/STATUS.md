@@ -128,6 +128,24 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2027-01-02 — USB-W2 and DEP-1 on a player: 0.1.1+ac75b8f2 (owner's player of the fork)
+
+Updated from `0.1.0+8f78c6b9` with the install page (Chrome, MacBook Pro);
+the update worked. Card reader, 100 MiB written, remounted, read back, four
+times: **4 of 4 equal**, no USB error or reset in the Mac's log meanwhile,
+480 Mb/s, clean eject.
+
+| | `0.1.0+8f78c6b9` (2026-12-31) | `0.1.1+ac75b8f2` |
+|---|---|---|
+| written | 8.0 to 8.5 MB/s | 7.2 to 7.7 MB/s |
+| read | 15.8 to 16.3 MB/s | 16.1 to 16.6 MB/s |
+
+Writing is about 8 % slower. **Cause not known**: between the two lie 0.1.1's
+changes, the merge and DEP-1's rewritten bulk path; `dev msc-bench` was not
+run. One MODE SENSE (10) failed as the card reader started; the Mac mounted
+the card as writable. Not run: `dev suite`, `dev usb-cancel`, sleep and wake,
+USB keyboard. Music and Bluetooth: the owner has yet to say.
+
 ### 2027-01-02 — DEP-1: Embassy releases of 2026-12-07 (host; not run on a player)
 
 `embassy-time` 0.5.2, `embassy-sync` 0.9, `embassy-usb` 0.7,
